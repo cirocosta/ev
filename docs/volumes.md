@@ -129,6 +129,11 @@ the labels.
 | `copy` | Files copied from other volumes were duplicated. |
 | `none` | Files were written directly, as in a pulled volume. |
 
+Creation ownership, when recorded for a fresh local non-pod session volume,
+identifies the session that created it. It does not attest to the current
+contents, cleanliness, or whether the workspace is safe to remove. A session
+can still start when the filesystem cannot record ownership.
+
 Labels record where a volume came from:
 
 | Label | Set on |

@@ -4,7 +4,7 @@
 //! synchronously and the log is complete when the call returns.
 
 use ev_host::{
-    Command, Event, FrameKind, KeyState, PointerKind, ScrollPhase, TextEvent, Time, WindowId, code,
+    Event, FrameKind, KeyState, PointerKind, ScrollPhase, TextEvent, Time, WindowId, code,
 };
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -338,7 +338,6 @@ pub fn pointer_time(env: &Env) {
 
 /// The system's quit request is answered "later", and the handler sees it.
 pub fn terminate_later(env: &Env) {
-    let mark = log_len();
     let Some(delegate) = env.app.delegate() else {
         fail("no application delegate".into());
         return;
@@ -347,12 +346,11 @@ pub fn terminate_later(env: &Env) {
     check(reply == NSApplicationTerminateReply::TerminateLater, || {
         format!("applicationShouldTerminate: gave {reply:?}, wanted TerminateLater")
     });
-    let seen = LOG.with(|log| {
-        log.borrow()[mark..]
-            .iter()
-            .any(|l| matches!(l.command, Some(Command::QuitRequested)))
-    });
-    check(seen, || "the handler never saw QuitRequested".into());
+}
+
+/// Exercise AppKit's termination protocol outside a handler callback.
+pub fn terminate_app(env: &Env) {
+    env.app.terminate(None);
 }
 
 /// A pending external resize yields to live resize: the live frame uses

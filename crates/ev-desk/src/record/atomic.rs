@@ -97,15 +97,7 @@ fn ignoring(path: &Path, why: &dyn std::fmt::Display) {
 /// The bytes of a record: `None` when there is none, or it is larger than
 /// [`READ_LIMIT`] or unreadable (logged).
 pub fn read(path: &Path) -> Option<Vec<u8>> {
-    let result = File::open(path).and_then(|file| {
-        let mut bytes = Vec::new();
-        file.take(READ_LIMIT + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > READ_LIMIT {
-            return Err(io::Error::other("larger than 8 MiB"));
-        }
-        Ok(bytes)
-    });
-    match result {
+    match File::open(path).and_then(read_bounded) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => {
@@ -113,6 +105,53 @@ pub fn read(path: &Path) -> Option<Vec<u8>> {
             None
         }
     }
+}
+
+pub(super) fn open_regular_at(directory: &File, name: &str) -> io::Result<Option<File>> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = match openat(directory, name, flags, Mode::empty()) {
+        Ok(file) => File::from(file),
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    Ok(Some(file))
+}
+
+pub(super) fn read_json_at<T: DeserializeOwned>(
+    directory: &File,
+    path: &Path,
+) -> io::Result<Option<T>> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("fixed record name");
+    let Some(file) = open_regular_at(directory, name)
+        .map_err(|error| io::Error::new(error.kind(), format!("{name}: {error}")))?
+    else {
+        return Ok(None);
+    };
+    let value = read_bounded(file)
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::other));
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => {
+            ignoring(path, &error);
+            Ok(None)
+        }
+    }
+}
+
+pub(super) fn read_bounded(file: File) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(READ_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > READ_LIMIT {
+        return Err(io::Error::other("larger than 8 MiB"));
+    }
+    Ok(bytes)
 }
 
 /// The record at `path` decoded, or `None` when there is none or it does

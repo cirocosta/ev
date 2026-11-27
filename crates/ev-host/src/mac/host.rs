@@ -159,6 +159,22 @@ impl Host for MacHost {
     fn quit(&mut self) {
         app::quit(self.mtm);
     }
+
+    fn input_drained(&self) -> bool {
+        app::input_drained()
+    }
+
+    fn quit_waker(&self) -> Waker {
+        app::quit_waker().unwrap_or_else(|| self.waker())
+    }
+
+    fn defer_quit(&mut self) -> Option<u64> {
+        app::defer_quit()
+    }
+
+    fn resolve_quit(&mut self, token: u64, accept: bool) {
+        app::resolve_quit(token, accept);
+    }
 }
 
 /// The current time in the host's timebase.

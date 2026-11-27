@@ -57,6 +57,80 @@ pub struct Volume {
     pub path: PathBuf,
 }
 
+/// Creation evidence shared with the session journal, not part of Volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreationOwnership {
+    version: u8,
+    generation: String,
+    pub session_id: String,
+    pub incarnation: String,
+    pub handle: String,
+    pub path: PathBuf,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const CREATION_XATTR: &str = "user.ev.creation-ownership";
+
+/// Inspect existing store state without initializing directories or locks.
+pub fn confirms_creation(root: &Path, binding: &CreationOwnership) -> bool {
+    fn inspect(root: &Path, binding: &CreationOwnership) -> Option<()> {
+        if binding.version != 1 {
+            return None;
+        }
+        check_handle(&binding.handle).ok()?;
+        let root = stdfs::canonicalize(root).ok()?;
+        if root.join("live").join(&binding.handle).join("data") != binding.path {
+            return None;
+        }
+        use rustix::fs::{Mode, OFlags, open, openat};
+        let read = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        let dir = read | OFlags::DIRECTORY;
+        let mode = Mode::empty();
+        let root = open(&root, dir, mode).ok()?;
+        let locks = openat(&root, "locks", dir, mode).ok()?;
+        let lock = File::from(openat(&locks, binding.handle.as_str(), read, mode).ok()?);
+        fs::check_file(&lock, Path::new(&binding.handle)).ok()?;
+        // Busy is unproven for this passive check, not a reason to wait.
+        lock.try_lock_shared().ok()?;
+        let live = openat(&root, "live", dir, mode).ok()?;
+        let handle = openat(&live, binding.handle.as_str(), dir, mode).ok()?;
+        let header = File::from(openat(&handle, METADATA, read, mode).ok()?);
+        fs::check_file(&header, Path::new(METADATA)).ok()?;
+        let bytes = fs::read_from_file(header, 1 << 20).ok()?;
+        let header: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        let stored: CreationOwnership =
+            serde_json::from_value(header.get("creation_ownership")?.clone()).ok()?;
+        if &stored != binding || header["handle"].as_str()? != binding.handle {
+            return None;
+        }
+        let data = openat(&handle, "data", dir, mode).ok()?;
+        nonce_matches(&data, &binding.generation).then_some(())
+    }
+    inspect(root, binding).is_some()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn data_fd(path: &Path) -> rustix::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags, open};
+    open(
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn nonce_matches(fd: &std::os::fd::OwnedFd, generation: &str) -> bool {
+    let mut bytes = [0; 32];
+    rustix::fs::fgetxattr(fd, CREATION_XATTR, &mut bytes[..])
+        .is_ok_and(|len| len == bytes.len() && bytes == generation.as_bytes())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn nonce_matches(_: &std::os::fd::OwnedFd, _: &str) -> bool {
+    false
+}
+
 /// What to create. Staging a live handle again with the same labels returns
 /// the existing volume, so callers can retry with a recorded handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -560,12 +634,58 @@ impl Staged {
         Ok(destination)
     }
 
-    pub fn publish(mut self) -> Result<Volume> {
+    pub fn publish(self) -> Result<Volume> {
+        self.publish_with(None)
+    }
+
+    pub fn publish_session(
+        self,
+        session_id: &str,
+        incarnation: &str,
+    ) -> Result<Option<CreationOwnership>> {
+        let binding = self.mark_creation(session_id, incarnation);
+        self.publish_with(binding.as_ref())?;
+        Ok(binding)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn mark_creation(&self, session_id: &str, incarnation: &str) -> Option<CreationOwnership> {
+        check_handle(session_id).ok()?;
+        check_handle(incarnation).ok()?;
+        let generation = Volumes::new_handle().ok()?;
+        let fd = data_fd(&self.data()).ok()?;
+        rustix::fs::fsetxattr(
+            fd,
+            CREATION_XATTR,
+            generation.as_bytes(),
+            rustix::fs::XattrFlags::CREATE,
+        )
+        .ok()?;
+        Some(CreationOwnership {
+            version: 1,
+            generation,
+            session_id: session_id.to_owned(),
+            incarnation: incarnation.to_owned(),
+            handle: self.volume.handle.clone(),
+            path: self.store.path(&self.volume.handle),
+        })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn mark_creation(&self, _: &str, _: &str) -> Option<CreationOwnership> {
+        None
+    }
+
+    fn publish_with(mut self, binding: Option<&CreationOwnership>) -> Result<Volume> {
         self.volume.copy = self.copier.result();
         let data = self.data();
+        let mut header = serde_json::to_value(&self.volume)?;
+        if let Some(binding) = binding {
+            header["creation_ownership"] = serde_json::to_value(binding)?;
+        }
         fs::replace(
             &self.init.join(METADATA),
-            &serde_json::to_vec_pretty(&self.volume)?,
+            &serde_json::to_vec_pretty(&header)?,
         )?;
         sync_all(&data)?;
         let live = self.store.root.join("live").join(&self.volume.handle);

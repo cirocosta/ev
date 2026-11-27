@@ -445,7 +445,7 @@ fn a_system_quit_flushes_the_records_and_asks_the_host_to_quit() {
     rig.desk().set_sidebar_width(333.0);
     assert!(!rig.script.host().quit_called);
     rig.script.command(Command::QuitRequested);
-    rig.pump();
+    rig.settle("quit accepted", |desk| desk.quit_requested());
     assert!(rig.script.host().quit_called);
     assert!(rig.desk().quit_requested());
     // the layout was written before the host was told yes
@@ -468,14 +468,18 @@ fn a_system_quit_can_retry_a_failed_save_without_editing_the_draft() {
     std::fs::create_dir_all(&path).expect("block atomic replacement");
     rig.type_text("keep this exact draft");
     for _ in 0..2 {
+        rig.desk().notify("waiting for save".to_owned());
         rig.script.command(Command::QuitRequested);
-        rig.pump();
+        rig.settle("save refused", |desk| {
+            desk.notice()
+                .is_some_and(|n| n.contains("Could not save workspace state"))
+        });
         assert!(!rig.script.host().quit_called);
         assert!(!rig.desk().quit_requested());
     }
     std::fs::remove_dir(path).expect("allow atomic replacement");
     rig.script.command(Command::QuitRequested);
-    rig.pump();
+    rig.settle("retry accepted", |desk| desk.quit_requested());
     assert!(rig.script.host().quit_called);
     let (_, restored) = Persist::open(records).expect("reopen");
     assert_eq!(restored.session(&key).draft, "keep this exact draft");

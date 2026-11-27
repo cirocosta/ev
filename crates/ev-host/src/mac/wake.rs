@@ -1,8 +1,9 @@
 //! The cross-thread wake. Any thread flips an atomic flag; the one that
-//! finds it clear also queues a block on the main dispatch queue, which
-//! `AppKit` services in every run loop mode, including menu tracking and
-//! live resize. The main thread clears the flag right before it calls the
-//! handler, so a wake that lands during the callback runs again.
+//! finds it clear also queues a block on the main dispatch queue. This
+//! wake does not guarantee delivery in `NSModalPanelRunLoopMode`; a deferred
+//! termination decision needs an independent modal-capable signal. The main
+//! thread clears the flag right before it calls the handler, so a wake that
+//! lands during the callback runs again.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;

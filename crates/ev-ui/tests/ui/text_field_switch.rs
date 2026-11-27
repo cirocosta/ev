@@ -12,8 +12,26 @@ use std::rc::Rc;
 use common::Rig;
 use common::events::{cancel_compose, compose, key_down, pointer_down, pointer_up, text_commit};
 use common::field::{BUTTON, single_style};
-use ev_host::{Event, Key, TextInput};
+use ev_host::{Event, Host, Key, TextInput};
 use ev_ui::{Id, Role, Sizing, Style, TextFieldState, Ui};
+
+#[test]
+fn quit_wake_observes_queued_text_before_checking_receipt() {
+    let mut fixture = two();
+    fixture.click_a();
+    fixture.rig.send(text_commit("last edit"));
+    assert_eq!(
+        Two::text(&fixture.a),
+        "",
+        "no frame has applied the commit yet"
+    );
+    let field = fixture.a.clone();
+    let app = fixture.rig.app();
+    app.drain_before_wake = true;
+    app.on_wake = Some(Box::new(move || assert_eq!(Two::text(&field), "last edit")));
+    fixture.rig.script.host().waker().wake();
+    assert!(fixture.rig.script.wake_pending());
+}
 
 const A: Id = Id::new("a");
 const B: Id = Id::new("b");

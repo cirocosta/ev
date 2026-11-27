@@ -840,6 +840,370 @@ fn admitted_remote_fixture(parent: &Session, ready: bool) -> String {
     child
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn blocked_launch_admission_xps() {
+    let tasks = || std::fs::read_dir("/proc/self/task").unwrap().count();
+    for total in [1usize, 8, 32, 34] {
+        let mut stops = Vec::new();
+        let mut peak = 0;
+        for _ in 0..if total == 34 { 1 } else { 7 } {
+            let (entered, entry) = std::sync::mpsc::channel();
+            let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+            let held = gate.clone();
+            let fixture = Fixture::with(|config| {
+                config.machine = Some(Arc::new(|| "near".into()));
+                config.remote_children = Some(Arc::new(crate::RemotePool::new(
+                    Arc::new(move |route| {
+                        entered.send(route.to_owned()).unwrap();
+                        let (open, wake) = &*held;
+                        let (open, _) = wake
+                            .wait_timeout_while(lock(open), Duration::from_secs(10), |open| !*open)
+                            .unwrap();
+                        assert!(*open);
+                        Err(SessionError::unavailable("fixture offline"))
+                    }),
+                    Arc::new(|_| Ok(json!([]))),
+                )));
+            });
+            let parent = fixture.session("root", &new_id(), None);
+            let baseline = tasks();
+            let start = |call: &str, machine: &str| {
+                delegate(
+                    &parent,
+                    call,
+                    json!({"task":"wait","machine":machine,"max_active_subagents":64}),
+                )
+            };
+            for i in 0..total {
+                let result = start(&format!("a-{i}"), "far");
+                assert!(!result.failed, "{}", result.text);
+            }
+            for _ in 0..total.min(2) {
+                assert_eq!(entry.recv_timeout(Duration::from_secs(5)).unwrap(), "far");
+            }
+            let counts = (total.min(2), total.saturating_sub(2));
+            wait(|| fixture.manager.launches.counts() == counts);
+            peak = peak.max(tasks().saturating_sub(baseline));
+            if total == 34 {
+                let before = lock(&parent.inner).state.view.delegations().len();
+                let busy = start("busy", "far");
+                assert!(busy.failed && busy.text.contains("retry"), "{}", busy.text);
+                assert_eq!(lock(&parent.inner).state.view.delegations().len(), before);
+                let recovered = fixture.session("root", &new_id(), None);
+                let child = ev_protocol::child_id(&id_of(&recovered), "recovered-b");
+                recovered.append(
+                    &mut lock(&recovered.inner), "delegation", "delegation",
+                    json!({"action":"start","child":child,"call":"recovered-b","task":"wait","machine":"other","source_machine":"near","permissions":"full-access","remote_launch":"pending","tree_budget":true,"status":"starting"}),
+                    AppendClass::Normal,
+                ).unwrap();
+                recovered.resume_delegations();
+                assert_eq!(entry.recv_timeout(Duration::from_secs(5)).unwrap(), "other");
+                assert_eq!(fixture.manager.launches.counts(), (3, 32));
+                recovered
+                    .stop_child(&child, true, &AtomicBool::new(false), &Instant::now)
+                    .unwrap();
+            }
+            assert!(!start("independent", "other").failed);
+            assert_eq!(entry.recv_timeout(Duration::from_secs(5)).unwrap(), "other");
+            for call in (0..total)
+                .map(|i| format!("a-{i}"))
+                .chain(["independent".into()])
+            {
+                let child = ev_protocol::child_id(&id_of(&parent), &call);
+                let begin = Instant::now();
+                let result = parent
+                    .stop_child(&child, true, &AtomicBool::new(false), &Instant::now)
+                    .unwrap();
+                if call != "independent" {
+                    stops.push(begin.elapsed());
+                }
+                assert!(result.text.contains("cancelled before remote admission"));
+            }
+            let (open, wake) = &*gate;
+            *lock(open) = true;
+            wake.notify_all();
+            wait(|| fixture.manager.launches.counts() == (0, 0));
+            assert!(entry.try_recv().is_err());
+            fixture.manager.shutdown().unwrap();
+        }
+        stops.sort_unstable();
+        println!(
+            "pending Stop: intents={total} running={} waiting={} peak_extra_tasks={peak} samples={} p95={:?}; independent route entered while A held",
+            total.min(2),
+            total.saturating_sub(2),
+            stops.len(),
+            stops[(95 * stops.len()).div_ceil(100) - 1]
+        );
+    }
+}
+
+#[test]
+fn recovered_route_progresses_while_promoted_waiter_is_held() {
+    let fixture = Fixture::with(|_| {});
+    let (a, b) = (new_id(), new_id());
+    for (id, route, total) in [(&a, "far", 34), (&b, "other", 1)] {
+        let parent = fixture.session("root", id, None);
+        for i in 0..total {
+            let call = format!("queued-{i}");
+            let child = ev_protocol::child_id(id, &call);
+            parent.append(&mut lock(&parent.inner), "delegation", "delegation",
+                json!({"action":"start","child":child,"call":call,"task":"wait","machine":route,"source_machine":"near","permissions":"full-access","remote_launch":"pending","tree_budget":true,"status":"starting"}), AppendClass::Normal).unwrap();
+        }
+    }
+    fixture.manager.shutdown().unwrap();
+
+    let (entered, entry) = std::sync::mpsc::channel();
+    let mut restarted = config(&fixture.root, fixture.router.clone());
+    restarted.machine = Some(Arc::new(|| "near".into()));
+    restarted.remote_children = Some(Arc::new(crate::RemotePool::new(
+        Arc::new(move |route| {
+            let (release, gate) = std::sync::mpsc::channel();
+            entered.send((route.to_owned(), release)).unwrap();
+            gate.recv_timeout(Duration::from_secs(10)).unwrap();
+            Err(SessionError::unavailable("fixture offline"))
+        }),
+        Arc::new(|_| Ok(json!([]))),
+    )));
+    let manager = Manager::open(restarted).unwrap();
+    let a = manager.get(&a).unwrap();
+    let next = || entry.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (first_route, first) = next();
+    let (second_route, second) = next();
+    assert_eq!(
+        (first_route.as_str(), second_route.as_str()),
+        ("far", "far")
+    );
+    assert_eq!(manager.launches.counts(), (2, 32));
+
+    // stage the recovered owner without a load notification: the only wake
+    // after staging it comes from the first A worker returning its claim.
+    let recovered = manager.load_locked(&b).unwrap();
+    recovered.remote_refill.store(true, Ordering::Release);
+    manager.insert_loaded(&b, &recovered);
+    first.send(()).unwrap();
+    let (route1, release1) = next();
+    let (route2, release2) = next();
+    assert!(matches!(
+        (route1.as_str(), route2.as_str()),
+        ("far", "other") | ("other", "far")
+    ));
+    assert_eq!(manager.launches.counts(), (3, 31));
+    assert!(entry.try_recv().is_err());
+    assert_eq!(lock(&a.inner).state.view.delegations().len(), 34);
+    assert_eq!(lock(&recovered.inner).state.view.delegations().len(), 1);
+
+    manager.shutdown().unwrap();
+    for release in [second, release1, release2] {
+        release.send(()).unwrap();
+    }
+    wait(|| manager.launches.counts() == (0, 0));
+    assert!(entry.try_recv().is_err());
+}
+
+#[test]
+fn durable_launch_overflow_refills_after_restart() {
+    let fixture = Fixture::with(|_| {});
+    let id = new_id();
+    let parent = fixture.session("root", &id, None);
+    let children: Vec<_> = (0..35).map(|i| {
+        let call = format!("overflow-{i}");
+        let child = ev_protocol::child_id(&id, &call);
+        parent.append(&mut lock(&parent.inner), "delegation", "delegation",
+            json!({"action":"start","child":child,"call":call,"task":"wait","machine":"far","source_machine":"near","permissions":"full-access","remote_launch":"pending","tree_budget":true,"status":"starting"}), AppendClass::Normal).unwrap();
+        child
+    }).collect();
+    fixture.manager.shutdown().unwrap();
+    drop(parent);
+    let (entered, entry) = std::sync::mpsc::channel();
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let held = gate.clone();
+    let mut restarted = config(&fixture.root, fixture.router.clone());
+    restarted.machine = Some(Arc::new(|| "near".into()));
+    restarted.remote_children = Some(Arc::new(crate::RemotePool::new(
+        Arc::new(move |_| {
+            entered.send(()).unwrap();
+            let (open, wake) = &*held;
+            let (open, _) = wake
+                .wait_timeout_while(lock(open), Duration::from_secs(10), |open| !*open)
+                .unwrap();
+            assert!(*open);
+            Err(SessionError::unavailable("fixture offline"))
+        }),
+        Arc::new(|_| Ok(json!([]))),
+    )));
+    crate::delegation::FAIL_REFILL_START.set(true);
+    let error = Manager::open(restarted.clone())
+        .err()
+        .expect("coordinator failure must surface");
+    assert!(
+        error
+            .to_string()
+            .contains("injected coordinator startup failure")
+    );
+    assert!(entry.try_recv().is_err());
+    let manager = Manager::open(restarted).unwrap();
+    let parent = manager.get(&id).unwrap();
+    for _ in 0..2 {
+        entry.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    assert_eq!(manager.launches.counts(), (2, 32));
+    let (open, wake) = &*gate;
+    *lock(open) = true;
+    wake.notify_all();
+    for _ in 2..children.len() {
+        entry.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    wait(|| {
+        children
+            .iter()
+            .all(|child| status_of(&parent, child) == "error")
+            && manager.launches.counts() == (0, 0)
+    });
+    assert!(entry.try_recv().is_err());
+    manager.shutdown().unwrap();
+}
+
+#[test]
+fn repaired_remote_start_is_refilled_without_resubmission() {
+    let (entered, entry) = std::sync::mpsc::channel();
+    let fixture = Fixture::with(|config| {
+        config.machine = Some(Arc::new(|| "near".into()));
+        config.remote_children = Some(Arc::new(crate::RemotePool::new(
+            Arc::new(move |route| {
+                entered.send(route.to_owned()).unwrap();
+                Err(SessionError::unavailable("fixture offline"))
+            }),
+            Arc::new(|_| Ok(json!([]))),
+        )));
+    });
+    let parent = fixture.session("root", &new_id(), None);
+    lock(&parent.inner).journal.fail_next_sync();
+    let result = delegate(&parent, "repair", json!({"task":"wait","machine":"far"}));
+    assert!(result.failed);
+    assert_eq!(fixture.manager.launches.counts(), (0, 0));
+    assert!(entry.try_recv().is_err());
+    parent.repair_storage(&mut lock(&parent.inner)).unwrap();
+    assert_eq!(entry.recv_timeout(Duration::from_secs(5)).unwrap(), "far");
+    let child = ev_protocol::child_id(&id_of(&parent), "repair");
+    wait(|| status_of(&parent, &child) == "error" && fixture.manager.launches.counts() == (0, 0));
+    assert!(entry.try_recv().is_err());
+    fixture.manager.shutdown().unwrap();
+}
+
+#[test]
+fn accepted_launch_retries_after_consecutive_spawn_failures_without_enqueue() {
+    let (failed, failure) = std::sync::mpsc::channel();
+    let (entered, entry) = std::sync::mpsc::channel();
+    let fixture = Fixture::with(|config| {
+        config.machine = Some(Arc::new(|| "near".into()));
+        config.remote_children = Some(Arc::new(crate::RemotePool::new(
+            Arc::new(move |route| {
+                entered.send((route.to_owned(), Instant::now())).unwrap();
+                Err(SessionError::unavailable("fixture offline"))
+            }),
+            Arc::new(|_| Ok(json!([]))),
+        )));
+    });
+    let parent = fixture.session("root", &new_id(), None);
+    fixture.manager.launches.fail_next_spawn(failed.clone());
+    fixture.manager.launches.fail_next_spawn(failed);
+    let result = delegate(&parent, "retry", json!({"task":"wait","machine":"far"}));
+    assert!(!result.failed, "{}", result.text);
+    let first = failure.recv_timeout(Duration::from_secs(5)).unwrap();
+    let second = failure.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(second.duration_since(first) >= Duration::from_millis(100));
+    let (route, resolved) = entry.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(route, "far");
+    assert!(resolved.duration_since(second) >= Duration::from_millis(100));
+    wait(|| fixture.manager.launches.counts() == (0, 0));
+    fixture.manager.shutdown().unwrap();
+}
+
+#[test]
+fn held_recovered_launch_remains_charged_after_stop_and_shutdown() {
+    for shutdown_before_release in [false, true] {
+        stop_held_recovered_launch(shutdown_before_release, true);
+    }
+}
+
+#[test]
+fn manager_shutdown_fences_held_resolver_without_child_stop() {
+    stop_held_recovered_launch(true, false);
+}
+
+fn stop_held_recovered_launch(shutdown_before_release: bool, stop_child: bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (entered, entry) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let gate = Mutex::new(gate);
+    let fixture = Fixture::with(|config| {
+        config.machine = Some(Arc::new(|| "near".into()));
+        config.remote_children = Some(Arc::new(crate::RemotePool::new(
+            Arc::new(move |route| {
+                entered.send(route.to_owned()).unwrap();
+                lock(&gate).recv_timeout(Duration::from_secs(10)).unwrap();
+                Ok(ev_client::Client::from_url(&url, "fixture").unwrap())
+            }),
+            Arc::new(|_| Ok(json!([]))),
+        )));
+    });
+    let parent = fixture.session("root", &new_id(), None);
+    let child = if stop_child {
+        let child = admitted_remote_fixture(&parent, true);
+        parent.resume_delegations();
+        child
+    } else {
+        assert!(!delegate(&parent, "shutdown", json!({"task":"wait","machine":"far"})).failed);
+        ev_protocol::child_id(&id_of(&parent), "shutdown")
+    };
+    assert_eq!(entry.recv_timeout(Duration::from_secs(5)).unwrap(), "far");
+    if stop_child {
+        let result = parent
+            .stop_child(&child, true, &AtomicBool::new(false), &Instant::now)
+            .unwrap();
+        assert!(result.text.contains("cancelled before remote dispatch"));
+        assert_eq!(status_of(&parent, &child), "interrupted");
+    } else {
+        // hold session cancellation behind the manager's launch fence.
+        fixture.manager.launches.stop();
+        assert!(!parent.observer_cancel.is_set());
+        release.send(()).unwrap();
+        wait(|| fixture.manager.launches.counts() == (0, 0));
+        let owner = lock(&parent.inner);
+        assert!(owner.state.view.subagent_budget.reservations.is_empty());
+        let delegation = &owner.state.view.delegations()[0];
+        assert!(!delegation.remote_reservation_ready);
+        assert_eq!(
+            delegation.remote_launch,
+            Some(ev_protocol::RemoteLaunch::Pending)
+        );
+        drop(owner);
+        fixture.manager.shutdown().unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        return;
+    }
+    assert_eq!(fixture.manager.launches.counts(), (1, 0));
+    if shutdown_before_release {
+        fixture.manager.shutdown().unwrap();
+        assert_eq!(fixture.manager.launches.counts(), (1, 0));
+    }
+    release.send(()).unwrap();
+    wait(|| fixture.manager.launches.counts() == (0, 0));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    if !shutdown_before_release {
+        fixture.manager.shutdown().unwrap();
+    }
+}
+
 #[test]
 fn stop_releases_an_undispatched_reservation_after_restart() {
     for immediate in [false, true] {

@@ -740,7 +740,18 @@ mod window_test {
                 27 => {
                     Self::probe(host, probes::terminate_later);
                 }
-                28 => Self::probe(host, probes::no_clock_resize),
+                28 => {
+                    if self.quit_requests < 1 && self.poll(host) {
+                        return;
+                    }
+                    check(self.quit_requests == 1, || {
+                        format!(
+                            "direct delegate: {} QuitRequested commands, wanted 1",
+                            self.quit_requests
+                        )
+                    });
+                    Self::probe(host, probes::no_clock_resize);
+                }
                 29 => {
                     self.log_mark = log_len();
                     self.animate = 1;
@@ -842,12 +853,20 @@ mod window_test {
                     });
                     self.wait(host);
                 }
-                _ => {
-                    check(self.quit_requests == 1, || {
-                        format!("{} QuitRequested commands, wanted 1", self.quit_requests)
+                37 => Self::probe(host, probes::terminate_app),
+                38 => {
+                    if self.quit_requests < 2 && self.poll(host) {
+                        return;
+                    }
+                    check(self.quit_requests == 2, || {
+                        format!(
+                            "AppKit terminate: {} QuitRequested commands, wanted 2",
+                            self.quit_requests
+                        )
                     });
                     self.finish(host);
                 }
+                _ => self.finish(host),
             }
         }
     }
@@ -1112,6 +1131,17 @@ mod window_test {
             if command == Command::QuitRequested {
                 // the test says no: the answer to the system is "cancel".
                 self.quit_requests += 1;
+                let mode = objc2_core_foundation::CFRunLoop::current()
+                    .and_then(|loop_| loop_.current_mode())
+                    .map(|mode| {
+                        <_ as AsRef<objc2_foundation::NSString>>::as_ref(&*mode).to_string()
+                    });
+                eprintln!("QuitRequested #{} mode: {mode:?}", self.quit_requests);
+                if self.quit_requests == 2 {
+                    check(mode.as_deref() == Some("NSModalPanelRunLoopMode"), || {
+                        format!("real AppKit terminate delivered in {mode:?}")
+                    });
+                }
                 return;
             }
             let Command::Timer(token) = command else {

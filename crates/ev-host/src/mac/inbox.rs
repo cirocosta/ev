@@ -26,6 +26,10 @@ impl<T> Inbox<T> {
         }
     }
 
+    pub(super) fn has_queued(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
     /// Offers an item. `Some` means the caller must run it now and then
     /// call [`finished`](Self::finished); `None` means the inbox kept it.
     pub(super) fn offer(&mut self, item: T, is_start: bool) -> Option<T> {

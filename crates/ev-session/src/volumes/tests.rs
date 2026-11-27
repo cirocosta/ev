@@ -60,6 +60,185 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn creation_ownership_survives_reopening_a_non_git_workspace() {
+    let fixture = Fixture::new();
+    let input = std::env::temp_dir().join(format!("ev-plain-{}", new_id()));
+    fs::create_dir(&input).unwrap();
+    fs::write(input.join("large"), vec![0; 8 * 1024 * 1024]).unwrap();
+    let id = new_id();
+    let session = fixture
+        .create(&id, &json!([{"name":"plain","directory":input}]))
+        .unwrap();
+    assert!(fixture.manager.confirms_volume_creation(&session));
+    let mut info = session.event(1).unwrap()["session"].clone();
+    let mut ready = durable_ready(&session);
+    let binding = serde_json::from_value(ready["creation_ownership"].clone()).unwrap();
+    assert!(creation_matches_session(&binding, &info, &ready));
+    let original_cwd = info["cwd"].clone();
+    info["cwd"] = json!("/other");
+    assert!(!creation_matches_session(&binding, &info, &ready));
+    info["cwd"] = original_cwd;
+    ready["path"] = json!("/other");
+    assert!(!creation_matches_session(&binding, &info, &ready));
+    info["cwd"] = ready["path"].clone();
+    assert!(!creation_matches_session(&binding, &info, &ready));
+    assert_eq!(
+        fs::metadata(cwd(&session).join("plain/large"))
+            .unwrap()
+            .len(),
+        8 * 1024 * 1024
+    );
+    let mut config = (*fixture.manager.config).clone();
+    config.bugs = None;
+    drop(session);
+    fixture.manager.shutdown().unwrap();
+    let reopened = Manager::open(config).unwrap();
+    let session = reopened.get(&id).unwrap();
+    let ready = durable_ready(&session);
+    let record = &ready["creation_ownership"];
+    let header = private_volume_metadata(&session);
+    assert!(record.is_object());
+    assert_eq!(record, &header["creation_ownership"]);
+    assert_eq!(record["session_id"], id);
+    assert_eq!(
+        record["incarnation"],
+        session.event(1).unwrap()["session"]["incarnation"]
+    );
+    assert_eq!(record["handle"], header["handle"]);
+    assert_eq!(record["path"], ready["path"]);
+    let generation = record["generation"].as_str().unwrap().as_bytes();
+    assert_eq!(generation.len(), 32);
+    let mut raw = [0; 32];
+    let len = rustix::fs::fgetxattr(
+        std::fs::File::open(cwd(&session)).unwrap(),
+        "user.ev.creation-ownership",
+        &mut raw[..],
+    )
+    .unwrap();
+    assert_eq!(&raw[..len], generation);
+    assert!(reopened.confirms_volume_creation(&session));
+    assert!(lock(&session.inner).state.workspace_ready());
+    reopened.shutdown().unwrap();
+    fs::remove_dir_all(input).unwrap();
+}
+
+fn durable_ready(session: &Session) -> Value {
+    session
+        .events()
+        .into_iter()
+        .find(|event| event["type"] == "workspace_ready")
+        .unwrap()["workspace_ready"]
+        .clone()
+}
+
+fn private_volume_metadata(session: &Session) -> Value {
+    let bytes = fs::read(cwd(session).parent().unwrap().join("volume.json")).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+type PublishHook = Box<dyn FnOnce(&Path)>;
+
+thread_local! {
+    pub(super) static BEFORE_PUBLISH: std::cell::Cell<Option<PublishHook>> = const { std::cell::Cell::new(None) };
+    pub(super) static INTERRUPT_AFTER_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[test]
+fn creation_ownership_is_not_recovered_after_interrupted_publication() {
+    let fixture = Fixture::new();
+    let input = std::env::temp_dir().join(format!("ev-plain-{}", new_id()));
+    fs::create_dir(&input).unwrap();
+    let inputs = json!([{"name":"plain","directory":input}]);
+    let id = new_id();
+    INTERRUPT_AFTER_PUBLISH.with(|flag| flag.set(true));
+    let error = fixture
+        .create(&id, &inputs)
+        .err()
+        .expect("injected failure");
+    assert!(error.to_string().contains("interrupted after publish"));
+    let session = fixture.manager.get(&id).unwrap();
+    assert!(cwd(&session).exists());
+    assert!(!fixture.manager.confirms_volume_creation(&session));
+    drop(session);
+    let mut config = (*fixture.manager.config).clone();
+    config.bugs = None;
+    fixture.manager.shutdown().unwrap();
+    let reopened = Manager::open(config).unwrap();
+    let session = reopened.create_volumes(
+        json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
+        Vec::new(), false, &CancellationToken::new(), &|_| {},
+    ).unwrap();
+    assert!(lock(&session.inner).state.workspace_ready());
+    assert!(!reopened.confirms_volume_creation(&session));
+    reopened.shutdown().unwrap();
+    fs::remove_dir_all(input).unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn creation_ownership_denied_by_filesystem_still_replays_and_reuses() {
+    use rustix::{
+        fs::{XattrFlags, fsetxattr},
+        io::Errno,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipping xattr permission regression: run as an unprivileged user");
+        return;
+    }
+    let fixture = Fixture::new();
+    let id = new_id();
+    let inputs = json!([]);
+    BEFORE_PUBLISH.with(|hook| {
+        hook.set(Some(Box::new(|data| {
+            fs::set_permissions(data, fs::Permissions::from_mode(0o500)).unwrap();
+            let fd = std::fs::File::open(data).unwrap();
+            let error = fsetxattr(
+                fd,
+                "user.ev.creation-ownership",
+                b"probe",
+                XattrFlags::CREATE,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, Errno::ACCESS | Errno::PERM),
+                "unexpected xattr refusal: {error}"
+            );
+        })))
+    });
+    let session = fixture.create(&id, &inputs).unwrap();
+    assert!(BEFORE_PUBLISH.with(|hook| hook.take().is_none()));
+    let check = |manager: &Manager, session: &Session| {
+        assert!(lock(&session.inner).state.workspace_ready());
+        assert!(durable_ready(session).get("creation_ownership").is_none());
+        assert!(
+            private_volume_metadata(session)
+                .get("creation_ownership")
+                .is_none()
+        );
+        assert!(!manager.confirms_volume_creation(session));
+    };
+    check(&fixture.manager, &session);
+    // Make the published directory writable before retry to show that reuse
+    // cannot add ownership even after the original refusal is gone.
+    fs::set_permissions(cwd(&session), fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = (*fixture.manager.config).clone();
+    config.bugs = None;
+    drop(session);
+    fixture.manager.shutdown().unwrap();
+    let reopened = Manager::open(config).unwrap();
+    check(&reopened, &reopened.get(&id).unwrap());
+    let session = reopened.create_volumes(
+        json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
+        Vec::new(), false, &CancellationToken::new(), &|_| {},
+    ).unwrap();
+    check(&reopened, &session);
+    reopened.shutdown().unwrap();
+}
+
 fn git(directory: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .current_dir(directory)

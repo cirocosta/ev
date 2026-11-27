@@ -23,6 +23,10 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType, NSMenuItem,
+    NSModalPanelRunLoopMode,
+};
+use objc2_core_foundation::{
+    CFRetained, CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext, kCFRunLoopDefaultMode,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSURL};
 
@@ -49,6 +53,7 @@ pub(super) enum Queued {
         generation: u64,
     },
     Wake,
+    QuitWake,
 }
 
 pub(super) enum Fallback {
@@ -65,6 +70,8 @@ enum Terminate {
     Asked,
     /// The handler saw `QuitRequested`; the answer follows its return.
     Delivered,
+    Deferred,
+    Resolved(bool),
 }
 
 /// The delayed wheel hint belongs to one window for one handler callback.
@@ -82,9 +89,12 @@ struct Core {
     host: RefCell<MacHost>,
     inbox: RefCell<Inbox<Queued>>,
     wake_pending: Arc<AtomicBool>,
+    quit_source: CFRetained<CFRunLoopSource>,
+    quit_wake_pending: Arc<AtomicBool>,
     terminate: Cell<Terminate>,
     /// `Host::quit` ran while a system request waited for the answer.
     quit_wanted: Cell<bool>,
+    quit_token: Cell<u64>,
 }
 
 thread_local! {
@@ -121,7 +131,11 @@ impl Core {
                 None => break,
             }
         }
-        self.settle_terminate();
+        if self.terminate.get() == Terminate::Delivered {
+            self.terminate
+                .set(Terminate::Resolved(self.quit_wanted.replace(false)));
+            self.quit_source.signal();
+        }
     }
 
     fn run(&self, item: Queued) {
@@ -170,6 +184,10 @@ impl Core {
                         if host.timers.fire(token, generation) {
                             handler.command(host, Command::Timer(token));
                         }
+                    }
+                    Queued::QuitWake => {
+                        self.quit_wake_pending.swap(false, Ordering::AcqRel);
+                        handler.wake(host);
                     }
                     Queued::Wake => {
                         // swap, not store: the acquire half makes what the
@@ -228,15 +246,55 @@ impl Core {
     /// Answers the system's quit request once the handler has seen it:
     /// yes if the handler called `Host::quit`, else no.
     fn settle_terminate(&self) {
-        if self.terminate.get() != Terminate::Delivered {
+        let Terminate::Resolved(quit) = self.terminate.get() else {
             return;
-        }
+        };
         self.terminate.set(Terminate::Idle);
-        let quit = self.quit_wanted.replace(false);
+        self.quit_wanted.set(false);
         if let Some(mtm) = MainThreadMarker::new() {
             NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(quit);
         }
     }
+}
+
+fn make_quit_source(run_loop: &CFRunLoop) -> CFRetained<CFRunLoopSource> {
+    unsafe extern "C-unwind" fn perform(_: *mut std::ffi::c_void) {
+        guard(|| {
+            let core = CORE.with(|slot| slot.borrow().clone());
+            if let Some(core) = core {
+                if core.terminate.get() == Terminate::Asked {
+                    core.post(Queued::Command(Command::QuitRequested));
+                }
+                if core.quit_wake_pending.load(Ordering::Acquire) {
+                    core.post(Queued::QuitWake);
+                }
+                core.settle_terminate();
+            }
+        });
+    }
+    let mut context = CFRunLoopSourceContext {
+        version: 0,
+        info: std::ptr::null_mut(),
+        retain: None,
+        release: None,
+        copyDescription: None,
+        equal: None,
+        hash: None,
+        schedule: None,
+        cancel: None,
+        perform: Some(perform),
+    };
+    // SAFETY: Core Foundation copies the context; it has no borrowed data.
+    let source =
+        unsafe { CFRunLoopSource::new(None, 0, &mut context) }.expect("AppKit quit source");
+    // SAFETY: AppKit owns this process-lifetime constant.
+    run_loop.add_source(
+        Some(&source),
+        Some(unsafe { NSModalPanelRunLoopMode }.as_ref()),
+    );
+    // SAFETY: Core Foundation owns this process-lifetime constant.
+    run_loop.add_source(Some(&source), unsafe { kCFRunLoopDefaultMode });
+    source
 }
 
 /// The system asks to quit: have the handler decide, and answer later.
@@ -246,9 +304,81 @@ fn request_terminate() -> NSApplicationTerminateReply {
     let Some(core) = core else {
         return NSApplicationTerminateReply::TerminateNow;
     };
+    if core.terminate.get() != Terminate::Idle {
+        return NSApplicationTerminateReply::TerminateLater;
+    }
+    // Posting directly can drain and reply before AppKit receives Later.
+    core.quit_token
+        .set(core.quit_token.get().checked_add(1).expect("quit token"));
     core.terminate.set(Terminate::Asked);
-    core.post(Queued::Command(Command::QuitRequested));
+    core.quit_source.signal();
+    if let Some(run_loop) = CFRunLoop::main() {
+        run_loop.wake_up();
+    }
     NSApplicationTerminateReply::TerminateLater
+}
+
+struct QuitSignal(CFRetained<CFRunLoopSource>);
+
+// SAFETY: the retained source has no context data. Core Foundation permits
+// signaling a source and waking its run loop from another thread.
+unsafe impl Send for QuitSignal {}
+unsafe impl Sync for QuitSignal {}
+
+impl QuitSignal {
+    fn signal(&self) {
+        self.0.signal();
+        if let Some(run_loop) = CFRunLoop::main() {
+            run_loop.wake_up();
+        }
+    }
+}
+
+pub(super) fn input_drained() -> bool {
+    CORE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_none_or(|core| !core.inbox.borrow().has_queued())
+    })
+}
+
+pub(super) fn quit_waker() -> Option<crate::Waker> {
+    CORE.with(|slot| {
+        let slot = slot.borrow();
+        let core = slot.as_ref()?;
+        let signal = QuitSignal(core.quit_source.clone());
+        Some(crate::Waker::new(
+            Arc::clone(&core.quit_wake_pending),
+            Arc::new(move || signal.signal()),
+        ))
+    })
+}
+
+pub(super) fn defer_quit() -> Option<u64> {
+    CORE.with(|slot| {
+        let slot = slot.borrow();
+        let core = slot.as_ref()?;
+        if core.terminate.get() != Terminate::Delivered {
+            return None;
+        }
+        core.terminate.set(Terminate::Deferred);
+        Some(core.quit_token.get())
+    })
+}
+
+pub(super) fn resolve_quit(token: u64, accept: bool) {
+    CORE.with(|slot| {
+        if let Some(core) = slot.borrow().as_ref()
+            && core.terminate.get() == Terminate::Deferred
+            && core.quit_token.get() == token
+        {
+            core.terminate.set(Terminate::Resolved(accept));
+            core.quit_source.signal();
+            if let Some(loop_) = CFRunLoop::main() {
+                loop_.wake_up();
+            }
+        }
+    });
 }
 
 /// `Host::quit`: end the run loop, or, when the system asked to quit,
@@ -275,19 +405,25 @@ pub fn run(handler: impl Handler + 'static) {
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let delegate = AppDelegate::new(mtm);
     let (waker, wake_pending) = wake::waker();
+    let run_loop = CFRunLoop::main().expect("AppKit main run loop");
+    let quit_source = make_quit_source(&run_loop);
     let core = Rc::new(Core {
         handler: RefCell::new(Box::new(handler)),
         host: RefCell::new(MacHost::new(mtm, delegate.clone(), waker)),
         inbox: RefCell::new(Inbox::new()),
         wake_pending,
+        quit_source: quit_source.clone(),
+        quit_wake_pending: Arc::new(AtomicBool::new(false)),
         terminate: Cell::new(Terminate::Idle),
         quit_wanted: Cell::new(false),
+        quit_token: Cell::new(0),
     });
     CORE.with(|slot| *slot.borrow_mut() = Some(core));
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     // AppKit drops key-ups of command combinations; the monitor sees them.
     let _key_up_monitor = input::install_key_up_monitor();
     app.run();
+    quit_source.invalidate();
     // drop the handler and its windows before the delegate goes.
     let core = CORE.with(|slot| slot.borrow_mut().take());
     drop(core);

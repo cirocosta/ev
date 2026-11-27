@@ -335,7 +335,7 @@ impl App {
                 ));
             }
         }
-        let prompt = words_or_stdin(&args)?;
+        let prompt = session_prompt(&args)?;
         if prompt.is_empty() {
             return Err(Error::Usage("ask requires a prompt".into()));
         }
@@ -400,7 +400,7 @@ impl App {
     fn judge(&self, input: &[String]) -> Result<()> {
         let args = Args::parse(input, &[], &[])?;
         args.check_retry()?;
-        let question = words_or_stdin(&args)?;
+        let question = words_or_stdin(&args, prompt_from)?;
         if question.is_empty() {
             return Err(Error::Usage("decide requires a question".into()));
         }
@@ -723,7 +723,7 @@ impl App {
             {
                 return Err(Error::Usage(refusal));
             }
-            let prompt = words_or_stdin(&args)?;
+            let prompt = session_prompt(&args)?;
             if !terminal_available() && prompt.is_empty() {
                 return Err(Error::Message(
                     "the interactive client needs a terminal on stdin and stdout and a TERM other than dumb; pass a prompt, or use ev ask in scripts".into(),
@@ -1441,25 +1441,99 @@ fn delivered_input(event: &ev_protocol::Event) -> &str {
     }
 }
 
+const MAX_STDIN_BYTES: usize = 2 << 20;
+
+/// Validate the text before creating a session or taking control of one.
+fn session_prompt(args: &Args) -> Result<String> {
+    let prompt = words_or_stdin(args, session_stdin)?;
+    check_prompt_length(prompt.len())?;
+    Ok(prompt)
+}
+
+fn check_prompt_length(bytes: usize) -> Result<()> {
+    if bytes > ev_protocol::MAX_INPUT_TEXT {
+        return Err(Error::Usage(format!(
+            "prompt exceeds the 1 MiB session limit (at least {bytes} bytes)"
+        )));
+    }
+    Ok(())
+}
+
 /// The prompt in the arguments, or else on stdin when it is no terminal.
-fn words_or_stdin(args: &Args) -> Result<String> {
-    // a blank prompt is a usage error: the server would drop it unseen.
+fn words_or_stdin(
+    args: &Args,
+    read: impl FnOnce(std::io::Stdin) -> Result<String>,
+) -> Result<String> {
     let prompt = args.words.join(" ").trim().to_owned();
     if prompt.is_empty() && !std::io::stdin().is_terminal() {
-        return Ok(prompt_from(std::io::stdin())?.trim().to_owned());
+        return Ok(read(std::io::stdin())?.trim().to_owned());
     }
     Ok(prompt)
+}
+
+/// A session message may fit after trimming boundary whitespace. Once another
+/// non-whitespace character makes it too long, the producer need not close.
+fn session_stdin(mut input: impl Read) -> Result<String> {
+    let mut bytes = Vec::new();
+    let mut checked = 0;
+    let mut first = None;
+    let mut chunk = [0; 8192];
+    loop {
+        let limit = if bytes.len() <= ev_protocol::MAX_INPUT_TEXT {
+            ev_protocol::MAX_INPUT_TEXT
+        } else {
+            MAX_STDIN_BYTES
+        };
+        let count = chunk.len().min(limit + 1 - bytes.len());
+        let read = match input.read(&mut chunk[..count]) {
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if read == 0 {
+            return decode_prompt(bytes);
+        }
+        if bytes.len() + read > MAX_STDIN_BYTES {
+            return Err(Error::Usage("prompt exceeds 2 MiB".into()));
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        if bytes.len() <= ev_protocol::MAX_INPUT_TEXT {
+            continue;
+        }
+        let upcoming = &bytes[checked..];
+        let valid = match std::str::from_utf8(upcoming) {
+            Ok(text) => text,
+            Err(err) if err.error_len().is_none() => {
+                // the next read can complete a character at this boundary.
+                std::str::from_utf8(&upcoming[..err.valid_up_to()]).expect("valid prefix")
+            }
+            Err(_) => return Err(Error::Usage("prompt is not valid UTF-8".into())),
+        };
+        let significant = valid.trim_end();
+        if !significant.is_empty() {
+            let start = first.get_or_insert_with(|| {
+                checked + significant.len() - significant.trim_start().len()
+            });
+            check_prompt_length(checked + significant.len() - *start)?;
+        }
+        checked += valid.len();
+    }
+}
+
+fn decode_prompt(bytes: Vec<u8>) -> Result<String> {
+    String::from_utf8(bytes).map_err(|_| Error::Usage("prompt is not valid UTF-8".into()))
 }
 
 /// The limit comes before decoding: a cut inside a character would
 /// otherwise report invalid UTF-8 instead of the size.
 fn prompt_from(input: impl Read) -> Result<String> {
     let mut prompt = Vec::new();
-    input.take((2 << 20) + 1).read_to_end(&mut prompt)?;
-    if prompt.len() > 2 << 20 {
+    input
+        .take((MAX_STDIN_BYTES + 1) as u64)
+        .read_to_end(&mut prompt)?;
+    if prompt.len() > MAX_STDIN_BYTES {
         return Err(Error::Usage("prompt exceeds 2 MiB".into()));
     }
-    String::from_utf8(prompt).map_err(|_| Error::Usage("prompt is not valid UTF-8".into()))
+    decode_prompt(prompt)
 }
 
 /// Why words that begin with a command, or nearly, are no prompt. An exact
@@ -1523,6 +1597,63 @@ mod prompt_tests {
         assert!(error.to_string().contains("exceeds 2 MiB"), "{error}");
         assert_eq!(prompt_from("ok".as_bytes()).unwrap(), "ok");
         assert!(prompt_from(&b"\xff"[..]).is_err());
+    }
+
+    #[test]
+    fn a_full_message_can_end_in_whitespace_split_across_reads() {
+        let full = "é".repeat(ev_protocol::MAX_INPUT_TEXT / 2);
+        let input = "\u{2002}"
+            .as_bytes()
+            .chain(full.as_bytes())
+            .chain(&[0xe3][..])
+            .chain(&[0x80, 0x80, b'\n'][..]);
+        assert_eq!(session_stdin(input).unwrap().trim(), full);
+        let invalid = full.as_bytes().chain(&[0xe3][..]);
+        assert!(
+            session_stdin(invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("valid UTF-8")
+        );
+        assert!(
+            session_stdin(std::io::repeat(b' '))
+                .unwrap_err()
+                .to_string()
+                .contains("2 MiB")
+        );
+    }
+
+    #[test]
+    fn another_character_makes_trailing_padding_count_without_another_read() {
+        struct StillOpen;
+        impl Read for StillOpen {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("read past a known oversized message");
+            }
+        }
+        let full = "x".repeat(ev_protocol::MAX_INPUT_TEXT);
+        let input = full
+            .as_bytes()
+            .chain(&b"\n"[..])
+            .chain(&b"z"[..])
+            .chain(StillOpen);
+        assert!(
+            session_stdin(input)
+                .unwrap_err()
+                .to_string()
+                .contains("1 MiB")
+        );
+    }
+
+    #[test]
+    fn session_prompt_counts_trimmed_utf8_bytes() {
+        let at_limit = "é".repeat(ev_protocol::MAX_INPUT_TEXT / 2);
+        let mut args = Args::default();
+        args.words.push(format!("  {at_limit}\n"));
+        assert_eq!(session_prompt(&args).unwrap(), at_limit);
+        args.words = vec![format!("{at_limit}x")];
+        let error = session_prompt(&args).unwrap_err();
+        assert!(error.to_string().contains("1048577 bytes"), "{error}");
     }
 
     #[test]

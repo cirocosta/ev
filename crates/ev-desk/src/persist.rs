@@ -200,6 +200,7 @@ struct Model {
     terminal_active: Option<usize>,
     sessions: FxHashMap<SessionKey, PerSession>,
     dirty: bool,
+    generation: u64,
     stop: bool,
 }
 
@@ -211,7 +212,8 @@ struct Shared {
     /// takes it: only the writers wait on each other.
     turn: Mutex<()>,
     wake: Condvar,
-    workbench_write: Mutex<Result<Option<Receipt>, io::Error>>,
+    // The generation belongs to the snapshot, not the time its receipt resolves.
+    workbench_write: Mutex<Option<(u64, Result<Receipt, io::Error>)>>,
     drafts: Arc<Mutex<DraftState>>,
     #[cfg(all(target_os = "macos", feature = "native-measure"))]
     trace: Option<Arc<measure::Trace>>,
@@ -301,6 +303,8 @@ pub struct Persist {
     recorder: Arc<Recorder>,
     records: Records,
     thread: Option<JoinHandle<()>>,
+    // dropped after the recorder has drained and joined its worker.
+    _workbench_lock: Option<std::fs::File>,
 }
 
 impl Persist {
@@ -312,7 +316,7 @@ impl Persist {
     pub fn open(records: Records) -> std::io::Result<(Self, Restored)> {
         Self::open_inner(
             records,
-            Recorder::new()?,
+            crate::record::DELAY,
             #[cfg(all(target_os = "macos", feature = "native-measure"))]
             None,
         )
@@ -323,18 +327,24 @@ impl Persist {
         records: Records,
         trace: Arc<measure::Trace>,
     ) -> std::io::Result<(Self, Restored)> {
-        Self::open_inner(records, Recorder::new()?, Some(trace))
+        Self::open_inner(records, crate::record::DELAY, Some(trace))
     }
 
     fn open_inner(
         records: Records,
-        recorder: Recorder,
+        delay: std::time::Duration,
         #[cfg(all(target_os = "macos", feature = "native-measure"))] trace: Option<
             Arc<measure::Trace>,
         >,
     ) -> std::io::Result<(Self, Restored)> {
-        let layout = Layout::load(&records.layout()).clamped();
-        let (mut file, set_aside) = match WorkbenchFile::load(&records.workbench()) {
+        let crate::record::OpenWorkbench {
+            loaded,
+            layout,
+            mut seen,
+            writer_lock,
+        } = records.open_workbench()?;
+        let recorder = Recorder::with_delay(delay)?;
+        let (mut file, set_aside) = match loaded {
             Loaded::Empty => (WorkbenchFile::default(), false),
             Loaded::Ready(file) => (*file, false),
             Loaded::Unusable(why) => {
@@ -345,7 +355,6 @@ impl Persist {
                 (WorkbenchFile::default(), true)
             }
         };
-        let mut seen = Seen::load(&records.seen());
         seen.prune(chrono::Utc::now().fixed_offset());
         let mut restored = restored(&records, &layout, &file);
         let drafts = Arc::new(Mutex::new(DraftState {
@@ -382,13 +391,14 @@ impl Persist {
                 })
                 .collect(),
             dirty: false,
+            generation: 0,
             stop: false,
         };
         let shared = Arc::new(Shared {
             model: Mutex::new(model),
             turn: Mutex::new(()),
             wake: Condvar::new(),
-            workbench_write: Mutex::new(Ok(None)),
+            workbench_write: Mutex::new(None),
             drafts,
             #[cfg(all(target_os = "macos", feature = "native-measure"))]
             trace,
@@ -407,6 +417,7 @@ impl Persist {
                 recorder,
                 records,
                 thread: Some(thread),
+                _workbench_lock: writer_lock,
             },
             restored,
         ))
@@ -464,6 +475,9 @@ impl Persist {
         let mut model = lock(&self.shared.model);
         if !model.claimed.iter().any(|one| same_placement(one, &tab)) {
             model.claimed.push(tab);
+            if model.placement_changed {
+                self.touch(model);
+            }
         }
     }
 
@@ -586,6 +600,10 @@ impl Persist {
 
     fn touch(&self, mut model: MutexGuard<'_, Model>) {
         model.dirty = true;
+        model.generation = model
+            .generation
+            .checked_add(1)
+            .expect("workbench generation");
         drop(model);
         self.shared.wake.notify_one();
     }
@@ -594,35 +612,26 @@ impl Persist {
     /// An in-flight writer pass gets its turn through enqueue before
     /// flush takes a newer snapshot.
     pub fn flush(&self) -> Result<(), crate::record::FlushError> {
-        #[cfg(test)]
-        if let Err(TryLockError::WouldBlock) = self.shared.turn.try_lock() {
-            self.shared.gate.placed();
+        self.flush_handle().flush_generation().1
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        lock(&self.shared.model).generation
+    }
+
+    pub(crate) fn retire_saved(self) {
+        std::thread::spawn(move || {
+            let mut persist = self;
+            persist.stop_writer();
+        });
+    }
+
+    pub(crate) fn flush_handle(&self) -> FlushHandle {
+        FlushHandle {
+            shared: Arc::clone(&self.shared),
+            recorder: Arc::clone(&self.recorder),
+            records: self.records.clone(),
         }
-        let _turn = lock(&self.shared.turn);
-        write_now(
-            &self.shared,
-            &self.recorder,
-            self.failed(),
-            &self.records,
-            #[cfg(all(target_os = "macos", feature = "native-measure"))]
-            None,
-        );
-        #[cfg(test)]
-        self.shared.gate.placed();
-        let result = self.recorder.flush();
-        if let Some(cause) = workbench_failure(&self.shared) {
-            let mut error = result.err().unwrap_or(crate::record::FlushError {
-                failures: Vec::new(),
-                omitted_failures: 0,
-                timed_out: false,
-            });
-            error.include_workbench(crate::record::Failure {
-                path: self.records.workbench(),
-                error: cause,
-            });
-            return Err(error);
-        }
-        result
     }
 
     pub(crate) fn blocks_exit(&self, error: &crate::record::FlushError) -> bool {
@@ -636,6 +645,92 @@ impl Persist {
     }
 }
 
+/// Access to the serialized write/barrier without ownership of the writer thread.
+pub(crate) struct FlushHandle {
+    shared: Arc<Shared>,
+    recorder: Arc<Recorder>,
+    records: Records,
+}
+
+impl FlushHandle {
+    #[cfg(all(target_os = "macos", feature = "probe"))]
+    fn hold_quit_probe(&self) {
+        let Some(root) = std::env::var_os("EV_DESK_QUIT_PROBE") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        // Only a disposable workbench rooted under the explicit probe directory.
+        if !root.is_absolute() || !self.records.workbench().starts_with(root.join("state")) {
+            return;
+        }
+        let hold = root.join("hold-write");
+        if !hold.is_file() {
+            return;
+        }
+        eprintln!(
+            "Desk quit probe: write held; remove {} to release",
+            hold.display()
+        );
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while hold.is_file() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    pub(crate) fn flush_generation(&self) -> (u64, Result<(), crate::record::FlushError>) {
+        #[cfg(test)]
+        if let Err(TryLockError::WouldBlock) = self.shared.turn.try_lock() {
+            self.shared.gate.placed();
+        }
+        let _turn = lock(&self.shared.turn);
+        #[cfg(all(target_os = "macos", feature = "probe"))]
+        self.hold_quit_probe();
+        write_now(
+            &self.shared,
+            &self.recorder,
+            workbench_failure(&self.shared).is_some(),
+            &self.records,
+            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            None,
+        );
+        #[cfg(test)]
+        self.shared.gate.placed();
+        let mut result = self.recorder.flush();
+        let (generation, durable) = lock(&self.shared.workbench_write).as_ref().map_or(
+            (0, false),
+            |(generation, receipt)| {
+                (
+                    *generation,
+                    matches!(
+                        receipt.as_ref().ok().and_then(Receipt::result),
+                        Some(Ok(()))
+                    ),
+                )
+            },
+        );
+        if durable && let Err(error) = &mut result {
+            let path = self.records.workbench();
+            error.failures.retain(|failure| failure.path != path);
+            if error.failures.is_empty() && error.omitted_failures == 0 && !error.timed_out {
+                result = Ok(());
+            }
+        }
+        if let Some(cause) = workbench_failure(&self.shared) {
+            let mut error = result.err().unwrap_or(crate::record::FlushError {
+                failures: Vec::new(),
+                omitted_failures: 0,
+                timed_out: false,
+            });
+            error.include_workbench(crate::record::Failure {
+                path: self.records.workbench(),
+                error: cause,
+            });
+            return (generation, Err(error));
+        }
+        (generation, result)
+    }
+}
+
 fn workbench_failure(shared: &Shared) -> Option<io::Error> {
     fn copy_error(error: &io::Error) -> io::Error {
         error.raw_os_error().map_or_else(
@@ -644,18 +739,18 @@ fn workbench_failure(shared: &Shared) -> Option<io::Error> {
         )
     }
     match &*lock(&shared.workbench_write) {
-        Err(error) => Some(copy_error(error)),
-        Ok(Some(receipt)) => receipt
+        Some((_, Err(error))) => Some(copy_error(error)),
+        Some((_, Ok(receipt))) => receipt
             .result()
             .and_then(Result::err)
             .as_deref()
             .map(copy_error),
-        Ok(None) => None,
+        None => None,
     }
 }
 
-impl Drop for Persist {
-    fn drop(&mut self) {
+impl Persist {
+    fn stop_writer(&mut self) {
         {
             let mut model = lock(&self.shared.model);
             model.stop = true;
@@ -664,8 +759,16 @@ impl Drop for Persist {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        // the writer's last pass may have been cut short by `stop`
-        let _ = self.flush();
+    }
+}
+
+impl Drop for Persist {
+    fn drop(&mut self) {
+        if !lock(&self.shared.model).stop {
+            self.stop_writer();
+            // the writer's last pass may have been cut short by `stop`
+            let _ = self.flush();
+        }
     }
 }
 
@@ -713,7 +816,7 @@ fn write_now(
         requested: measurement_now(),
         ..measure::WritePass::default()
     });
-    let (layout, mut file, updates, seen, folds) = {
+    let (generation, layout, mut file, updates, seen, folds) = {
         let mut model = lock(&shared.model);
         #[cfg(all(target_os = "macos", feature = "native-measure"))]
         if let Some(timing) = &mut timing {
@@ -747,7 +850,7 @@ fn write_now(
         if let Some(timing) = &mut timing {
             timing.before_unlock = measurement_now();
         }
-        (layout, file, updates, seen, folds)
+        (model.generation, layout, file, updates, seen, folds)
     };
     #[cfg(test)]
     shared.gate.pass();
@@ -769,7 +872,7 @@ fn write_now(
         timing.enqueued = measurement_now();
         trace.record(timing);
     }
-    *lock(&shared.workbench_write) = outcome.map(Some).map_err(io::Error::other);
+    *lock(&shared.workbench_write) = Some((generation, outcome.map_err(io::Error::other)));
     if let Some(bytes) = layout {
         let _ = recorder.put(&records.layout(), bytes);
     }
@@ -1500,6 +1603,68 @@ mod tests {
     }
 
     #[test]
+    fn isolated_rejects_unsafe_layout_and_seen_entries() {
+        for path in [Records::layout, Records::seen] {
+            for fifo in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let records = Records::new(dir.path()).isolated();
+                crate::record::atomic::private_directory(&records.workbench_directory()).unwrap();
+                let entry = path(&records);
+                if fifo {
+                    assert!(
+                        std::process::Command::new("mkfifo")
+                            .arg(&entry)
+                            .status()
+                            .unwrap()
+                            .success()
+                    );
+                } else {
+                    let target = dir.path().join("target.json");
+                    std::fs::write(&target, "{}").unwrap();
+                    std::os::unix::fs::symlink(&target, &entry).unwrap();
+                }
+                let error = Persist::open(records)
+                    .err()
+                    .expect("unsafe entry must fail startup");
+                assert!(
+                    error
+                        .to_string()
+                        .contains(entry.file_name().unwrap().to_str().unwrap())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn coexisting_workbench_writers_restore_distinct_layout_and_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let default = Records::new(dir.path());
+        let isolated = default.clone().isolated();
+        let now = chrono::Utc::now().fixed_offset();
+        let earlier = now - chrono::Duration::minutes(10);
+        let (legacy_writer, _) = Persist::open(default.clone()).unwrap();
+        let (isolated_writer, fresh) = Persist::open(isolated.clone()).unwrap();
+        assert!(fresh.seen.is_empty());
+        legacy_writer.layout(300.0, false);
+        legacy_writer.see(&key(1), earlier);
+        legacy_writer.flush().unwrap();
+        isolated_writer.layout(360.0, true);
+        isolated_writer.see(&key(1), now);
+        isolated_writer.flush().unwrap();
+        drop(legacy_writer);
+        drop(isolated_writer);
+        for (records, width, open, at) in [
+            (default, 300.0, false, earlier),
+            (isolated, 360.0, true, now),
+        ] {
+            let (_, restored) = Persist::open(records).unwrap();
+            assert_eq!(restored.sidebar_width, width);
+            assert_eq!(restored.sidebar_open, open);
+            assert_eq!(restored.seen.last("alpha", "s1"), Some(at));
+        }
+    }
+
+    #[test]
     fn what_the_reader_saw_is_kept_in_view_seen_json_and_comes_back() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
@@ -1637,6 +1802,209 @@ mod tests {
     }
 
     #[test]
+    fn isolated_store_does_not_change_legacy_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = Records::new(dir.path());
+        let isolated = legacy.clone().isolated();
+        let key = key(1);
+        let (old, _) = Persist::open(legacy.clone()).unwrap();
+        old.tabs([&key].into_iter(), Some(0));
+        old.draft(&key, "legacy café");
+        old.flush().unwrap();
+        let manifest = std::fs::read(legacy.workbench()).unwrap();
+        let payload = std::fs::read_dir(legacy.workbench_directory().join("draft-payloads"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mtime = payload.metadata().unwrap().modified().unwrap();
+        let (new, restored) = Persist::open(isolated.clone()).unwrap();
+        assert!(restored.session(&key).draft.is_empty());
+        for (writer, records) in [(&old, &legacy), (&new, &isolated)] {
+            writer.tabs([&key].into_iter(), Some(0));
+            for draft in ["first edit", "second edit", ""] {
+                writer.draft(&key, draft);
+                writer.flush().unwrap();
+            }
+            assert!(
+                std::fs::read_dir(records.workbench_directory().join("draft-payloads"))
+                    .unwrap()
+                    .count()
+                    >= 2
+            );
+        }
+        drop(old);
+        // model an older writer republishing a cached reference, not rewriting its payload.
+        std::fs::write(legacy.workbench(), manifest).unwrap();
+        assert_eq!(payload.metadata().unwrap().modified().unwrap(), mtime);
+        let (_, restored) = Persist::open(legacy).unwrap();
+        assert_eq!(
+            restored.session(&key).draft.as_bytes(),
+            "legacy café".as_bytes()
+        );
+    }
+
+    #[test]
+    fn isolated_store_rejects_a_legacy_directory_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = Records::new(dir.path());
+        let isolated = legacy.clone().isolated();
+        std::fs::create_dir(legacy.workbench_directory()).unwrap();
+        std::os::unix::fs::symlink(legacy.workbench_directory(), isolated.workbench_directory())
+            .unwrap();
+        assert!(Persist::open(isolated).is_err());
+        assert_eq!(
+            std::fs::read_dir(legacy.workbench_directory())
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn isolated_rejects_reverse_directory_aliases() {
+        for relative in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let legacy = Records::new(dir.path());
+            let isolated = legacy.clone().isolated();
+            let absolute = isolated.workbench_directory();
+            let target = if relative {
+                std::path::Path::new(absolute.file_name().unwrap())
+            } else {
+                &absolute
+            };
+            std::os::unix::fs::symlink(target, legacy.workbench_directory()).unwrap();
+            let error = Persist::open(isolated)
+                .err()
+                .expect("reverse alias must be refused");
+            assert!(error.to_string().contains("legacy workbench aliases"));
+            assert!(!legacy.workbench().exists());
+        }
+    }
+
+    #[test]
+    fn isolated_rejects_manifest_symlinks() {
+        for dangling in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let records = Records::new(dir.path()).isolated();
+            crate::record::atomic::private_directory(&records.workbench_directory()).unwrap();
+            let target = dir.path().join("other.json");
+            let bytes = WorkbenchFile::default().encode().unwrap();
+            if !dangling {
+                std::fs::write(&target, &bytes).unwrap();
+            }
+            std::os::unix::fs::symlink(&target, records.workbench()).unwrap();
+            assert!(Persist::open(records.clone()).is_err());
+            assert_eq!(std::fs::read_link(records.workbench()).unwrap(), target);
+            if !dangling {
+                assert_eq!(std::fs::read(target).unwrap(), bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_rejects_manifest_fifo_without_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::new(dir.path()).isolated();
+        crate::record::atomic::private_directory(&records.workbench_directory()).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(records.workbench())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let error = Persist::open(records).err().expect("FIFO must be refused");
+        assert!(
+            error
+                .to_string()
+                .contains("workbench.json: not a regular file")
+        );
+    }
+
+    #[test]
+    fn isolated_process_handoff() {
+        use std::io::{BufRead, Read, Write};
+        use std::process::{Command, Stdio};
+        const DRAFT: &str = "final café\n  雪\n";
+        let session = key(1);
+        let own_instance = |root: &std::path::Path, name: &str| {
+            use crate::instance::{Identity, Instance, Role};
+            let default =
+                Identity::new(&root.join("server.sock"), &root.join(name), root, root).unwrap();
+            let Role::Owner(default_owner) = Instance::acquire(&default).unwrap() else {
+                panic!("expected independent default routing");
+            };
+            let Role::Owner(isolated_owner) = Instance::acquire(&default.isolated()).unwrap()
+            else {
+                panic!("expected independent isolated routing");
+            };
+            (default_owner, isolated_owner)
+        };
+        if let Some(path) = std::env::var_os("EV_TEST_ISOLATED_HANDOFF") {
+            let _owners = own_instance(std::path::Path::new(&path), "child-settings");
+            let records = Records::new(path).isolated();
+            let (persist, _) = Persist::open(records).unwrap();
+            let (entered, ready) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            persist
+                .recorder
+                .transact(&persist.records.state().join("gate"), move || {
+                    entered.send(()).unwrap();
+                    released.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            persist.tabs([&session].into_iter(), Some(0));
+            persist.draft(&session, DRAFT);
+            std::thread::scope(|scope| {
+                let shutdown = scope.spawn(move || drop(persist));
+                ready.recv().unwrap();
+                println!("RECORDER BUSY");
+                std::io::stdin().read_exact(&mut [0]).unwrap();
+                release.send(()).unwrap();
+                shutdown.join().unwrap();
+            });
+            println!("RECORDER STOPPED");
+            std::io::stdin().read_exact(&mut [0]).unwrap();
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::new(dir.path()).isolated();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "persist::tests::isolated_process_handoff",
+                "--nocapture",
+            ])
+            .env("EV_TEST_ISOLATED_HANDOFF", dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _owners = own_instance(dir.path(), "parent-settings");
+        let mut input = child.stdin.take().unwrap();
+        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.by_ref().any(|line| line.unwrap() == "RECORDER BUSY"));
+        let error = Persist::open(records.clone())
+            .err()
+            .expect("writer contention");
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        assert!(error.to_string().contains("close it and retry"));
+        input.write_all(b"1").unwrap();
+        assert!(lines.any(|line| line.unwrap() == "RECORDER STOPPED"));
+        let (_persist, restored) = Persist::open(records).unwrap();
+        assert_eq!(
+            restored.session(&session).draft.as_bytes(),
+            DRAFT.as_bytes()
+        );
+        input.write_all(b"2").unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
     fn measure_retained_payloads_after_revisions_and_send_clear() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
@@ -1707,8 +2075,19 @@ mod tests {
 
     #[test]
     fn a_set_aside_workbench_keeps_its_published_draft_recoverable() {
+        for isolated in [false, true] {
+            assert_set_aside_draft_recoverable(isolated);
+        }
+    }
+
+    fn assert_set_aside_draft_recoverable(isolated: bool) {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
+        let records = if isolated {
+            records.isolated()
+        } else {
+            records
+        };
         let (persist, _) = Persist::open(records.clone()).expect("open");
         let session = key(1);
         let name = record_key(&session).name();
@@ -1776,7 +2155,7 @@ mod tests {
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open_inner(
             records.clone(),
-            Recorder::with_delay(Duration::from_secs(60)).expect("recorder"),
+            Duration::from_secs(60),
             #[cfg(all(target_os = "macos", feature = "native-measure"))]
             None,
         )
@@ -1979,6 +2358,28 @@ mod tests {
     }
 
     #[test]
+    fn a_noop_flush_reuses_the_workbench_generation() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let (persist, _) = Persist::open(records.clone()).expect("open");
+        persist.draft(&key(1), "first draft");
+        let handle = persist.flush_handle();
+        let (first, result) = handle.flush_generation();
+        result.expect("first flush");
+        assert!(first > 0);
+        persist.draft(&key(1), "first draft");
+        let (unchanged, result) = handle.flush_generation();
+        result.expect("no-op flush");
+        assert_eq!(unchanged, first);
+        persist.draft(&key(1), "latest draft");
+        let (latest, result) = std::thread::spawn(move || handle.flush_generation())
+            .join()
+            .expect("flush worker");
+        result.expect("latest flush");
+        assert!(latest > unchanged);
+    }
+
+    #[test]
     fn the_tail_is_remembered_as_no_anchor() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
@@ -2006,10 +2407,21 @@ mod tests {
             let busy = lock(&persist.shared.model);
             assert!(!persist.anchor(&key(1), None));
             drop(busy);
-            persist.flush().expect("flush");
+            let handle = persist.flush_handle();
+            let (old, saved) = handle.flush_generation();
+            saved.expect("old receipt");
+            anchored(&persist, &key(1), Some((9, 2.0)));
+            assert_ne!(
+                persist.generation(),
+                old,
+                "old receipt cannot cover the retried anchor"
+            );
+            let (new, saved) = handle.flush_generation();
+            saved.expect("new receipt");
+            assert_eq!(new, persist.generation());
         }
         let (_persist, restored) = Persist::open(records).expect("reopen");
-        assert_eq!(restored.session(&key(1)).anchor, Some((5, 1.0)));
+        assert_eq!(restored.session(&key(1)).anchor, Some((9, 2.0)));
     }
 
     #[test]

@@ -3,6 +3,7 @@ use crate::ErrorCode;
 use crate::journal::AppendClass;
 use crate::remote_children::parent_client;
 mod follow;
+pub(crate) mod launch;
 pub(crate) mod task;
 pub(crate) use follow::Followers;
 #[cfg(test)]
@@ -56,7 +57,191 @@ pub(crate) const SCOPE_EXCLUDES: &str = "Leave these alone:";
 /// child is asked to repeat it.
 pub(crate) const SCOPE_REPORT: &str = "Begin your report with one line per owned item: the item exactly as given above, then done, partial, or not done, and a few words.";
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_REFILL_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl Manager {
+    pub(crate) fn start_remote_launches(&self) -> Result<()> {
+        let mut started = lock(&self.launches.started);
+        if *started {
+            return Ok(());
+        }
+        #[cfg(test)]
+        if FAIL_REFILL_START.replace(false) {
+            return Err(std::io::Error::other("injected coordinator startup failure").into());
+        }
+        let manager = Arc::downgrade(&self.0);
+        let launches = self.launches.clone();
+        thread::Builder::new()
+            .name("remote-launch-refill".into())
+            .spawn(move || {
+                let mut offset = 0usize;
+                while let Some(generation) = launches.generation() {
+                    let Some(manager) = manager.upgrade() else {
+                        break;
+                    };
+                    let mut sessions: Vec<_> = lock(&manager.sessions).values().cloned().collect();
+                    if !sessions.is_empty() {
+                        let len = sessions.len();
+                        sessions.rotate_left(offset % len);
+                        offset = offset.wrapping_add(1);
+                    }
+                    drop(manager);
+                    let mut retry = None::<Instant>;
+                    let mut deferred = |session: &Session, delay: bool| {
+                        let mut deadline = lock(&session.remote_retry);
+                        let now = Instant::now();
+                        if delay {
+                            *deadline = Some(now + Duration::from_millis(100));
+                        }
+                        if let Some(at) = *deadline
+                            && at > now
+                        {
+                            retry = Some(retry.map_or(at, |old| old.min(at)));
+                            true
+                        } else {
+                            *deadline = None;
+                            false
+                        }
+                    };
+                    let mut jobs = std::mem::take(&mut *lock(&launches.ready));
+                    for session in sessions {
+                        if !deferred(&session, false)
+                            && session.refill_remote_launches(&launches, &mut jobs)
+                        {
+                            deferred(&session, true);
+                        }
+                    }
+                    let mut waiting = Vec::new();
+                    for job in jobs {
+                        let Some(session) = job.session.upgrade() else {
+                            continue;
+                        };
+                        if deferred(&session, false) {
+                            if job.claim.waiting() {
+                                waiting.push(job);
+                            } else {
+                                session.remote_refill.store(true, Ordering::Release);
+                            }
+                            continue;
+                        }
+                        let valid = match session.inner.try_lock() {
+                            Ok(owner) => Some(
+                                !owner.ending()
+                                    && !owner.unloaded
+                                    && owner.state.view.delegations().iter().any(|d| {
+                                        d.child == text(&job.intent, "child") && !d.terminal()
+                                    }),
+                            ),
+                            Err(_) => None,
+                        };
+                        // a contended owner can refill from its journal; do not
+                        // park a run claim behind its lock.
+                        if valid != Some(true) {
+                            if valid.is_none() {
+                                if job.claim.waiting() {
+                                    waiting.push(job);
+                                } else {
+                                    session.remote_refill.store(true, Ordering::Release);
+                                }
+                                deferred(&session, true);
+                            }
+                            continue;
+                        }
+                        if !job.claim.try_run() {
+                            waiting.push(job);
+                        } else if session
+                            .follow_remote(&launches, job.intent, job.stopped, job.claim)
+                            .is_err()
+                        {
+                            session.remote_refill.store(true, Ordering::Release);
+                            deferred(&session, true);
+                        }
+                    }
+                    {
+                        let mut ready = lock(&launches.ready);
+                        if launches.generation().is_some() {
+                            waiting.append(&mut ready);
+                            *ready = waiting;
+                        }
+                    }
+                    launches.wait(
+                        generation,
+                        retry.map(|at| at.saturating_duration_since(Instant::now())),
+                    );
+                }
+            })?;
+        *started = true;
+        Ok(())
+    }
+}
+
 impl Session {
+    pub(crate) fn capture_recovered_stops(&self) {
+        let owner = lock(&self.inner);
+        *lock(&self.recovered_remote_stops) = owner
+            .state
+            .view
+            .delegations()
+            .iter()
+            .filter(|d| !d.machine.is_empty() && !d.terminal() && d.stop_requested)
+            .map(|d| d.child.clone())
+            .collect();
+    }
+
+    fn refill_remote_launches(
+        self: &Arc<Self>,
+        launches: &Arc<launch::Launches>,
+        jobs: &mut Vec<launch::Job>,
+    ) -> bool {
+        if !self.remote_refill.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        let Ok(owner) = self.inner.try_lock() else {
+            self.remote_refill.store(true, Ordering::Release);
+            return true;
+        };
+        if owner.ending() || owner.unloaded || owner.broken.is_some() {
+            return false;
+        }
+        for child in owner.state.view.delegations() {
+            if child.machine.is_empty() || child.terminal() {
+                continue;
+            }
+            let claim = match launches.claim(
+                launch::Key {
+                    parent: text(&owner.state.session, "id").into(),
+                    child: child.child.clone(),
+                },
+                &child.machine,
+            ) {
+                Ok(claim) => claim,
+                Err(launch::Refusal::Full) => {
+                    self.remote_refill.store(true, Ordering::Release);
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            let needle = format!("\"{}\"", child.child);
+            let Some(mut record) = owner.journal.mentioning(&needle).find(|record| {
+                text(record, "type") == "delegation"
+                    && text(&record["delegation"], "action") == "start"
+                    && text(&record["delegation"], "child") == child.child
+            }) else {
+                continue;
+            };
+            jobs.push(launch::Job {
+                session: Arc::downgrade(self),
+                intent: record["delegation"].take(),
+                stopped: lock(&self.recovered_remote_stops).contains(&child.child),
+                claim,
+            });
+        }
+        false
+    }
+
     pub(crate) fn manager(&self) -> Result<Manager> {
         lock(&self.manager)
             .as_ref()
@@ -212,6 +397,25 @@ impl Session {
                 if !text(&intent, "machine").is_empty() {
                     intent["remote_launch"] = json!(RemoteLaunch::Pending);
                 }
+                let remote_admission = if text(&intent, "machine").is_empty() {
+                    None
+                } else {
+                    let manager = self.manager()?;
+                    manager.start_remote_launches()?;
+                    let launches = manager.launches.clone();
+                    let claim = launches
+                        .claim(
+                            launch::Key {
+                                parent: text(&owner.state.session, "id").into(),
+                                child: child.clone(),
+                            },
+                            text(&intent, "machine"),
+                        )
+                        .map_err(|_| {
+                            SessionError::unavailable("remote launch busy; retry this start")
+                        })?;
+                    Some((launches, claim))
+                };
                 self.append(
                     &mut owner,
                     "delegation",
@@ -220,7 +424,16 @@ impl Session {
                     AppendClass::Normal,
                 )?;
                 drop(owner);
-                self.follow_delegation(intent, false);
+                if let Some((launches, claim)) = remote_admission {
+                    launches.publish(launch::Job {
+                        session: Arc::downgrade(self),
+                        intent,
+                        stopped: false,
+                        claim,
+                    });
+                } else {
+                    self.follow_delegation(intent);
+                }
                 return Ok(delegation_result(
                     &child,
                     "starting",
@@ -303,6 +516,7 @@ impl Session {
                     AppendClass::Finalization,
                 )?;
                 drop(owner);
+                self.wake_remote_launches();
                 self.start_turn();
                 return Ok(delegation_result(child, TURN_INTERRUPTED, message));
             }
@@ -540,28 +754,32 @@ impl Session {
                     continue;
                 }
                 let child = text(intent, "child");
-                if let Some(delegation) = owner
+                if owner
                     .state
                     .view
                     .delegations()
                     .iter()
-                    .find(|d| d.child == child && !d.terminal())
+                    .any(|d| d.child == child && !d.terminal() && d.machine.is_empty())
                 {
-                    intents.push((intent.clone(), delegation.stop_requested));
+                    intents.push(intent.clone());
                 }
             }
         }
-        for (intent, stop) in intents {
-            self.follow_delegation(intent, stop);
+        for intent in intents {
+            self.follow_delegation(intent);
+        }
+        self.enable_remote_refill();
+    }
+    pub(crate) fn enable_remote_refill(&self) {
+        self.remote_refill.store(true, Ordering::Release);
+        self.wake_remote_launches();
+    }
+    pub(crate) fn wake_remote_launches(&self) {
+        if let Ok(manager) = self.manager() {
+            manager.launches.dirty();
         }
     }
-    /// Follow the child of `intent`; `stopped` if this session asked it to
-    /// stop before it loaded again.
-    fn follow_delegation(self: &Arc<Self>, intent: Value, stopped: bool) {
-        if !text(&intent, "machine").is_empty() {
-            self.follow_remote(intent, stopped);
-            return;
-        }
+    fn follow_delegation(self: &Arc<Self>, intent: Value) {
         if let Ok(manager) = self.manager() {
             manager.followers.launch(Arc::downgrade(self), intent);
         }
@@ -947,11 +1165,17 @@ impl Session {
         clippy::too_many_lines,
         reason = "one worker owns the complete remote launch and reconnect lifetime"
     )]
-    fn follow_remote(self: &Arc<Self>, intent: Value, stopped: bool) {
+    fn follow_remote(
+        self: &Arc<Self>,
+        launches: &launch::Launches,
+        intent: Value,
+        stopped: bool,
+        claim: launch::Claim,
+    ) -> std::io::Result<()> {
         let weak = Arc::downgrade(self);
         let remote = self.config.remote_children.clone();
         let cancel = self.observer_cancel.clone();
-        thread::spawn(move || {
+        launches.spawn(move || {
             let Some(session) = weak.upgrade() else {
                 return;
             };
@@ -981,7 +1205,7 @@ impl Session {
             let mut attempts = 0_u32;
             let target = text(&intent, "machine");
             let (handle, observe_stopped) = loop {
-                if cancel.is_set() {
+                if cancel.is_set() || !claim.active() {
                     return;
                 }
                 let Some(session) = weak.upgrade() else {
@@ -1023,6 +1247,7 @@ impl Session {
                         cancel.flag(),
                     );
                     if cancel.is_set()
+                        || !claim.active()
                         || !matches!(
                             session.advance_remote_pending(&id, launch.as_ref().err()),
                             Ok(true)
@@ -1037,6 +1262,9 @@ impl Session {
                 } else {
                     None
                 };
+                if cancel.is_set() || !claim.active() {
+                    return;
+                }
                 let reservation = session.reserve_subagent_intent(
                     ev_protocol::peer::PeerAddress {
                         session: id.clone(),
@@ -1106,11 +1334,14 @@ impl Session {
                 drop(session);
                 // claim each outbound mutation under the same lock as Stop.
                 // one already claimed may have been sent when Stop wins.
-                let claim = || {
+                let claim_dispatch = || {
+                    if !claim.active() {
+                        return Ok(false);
+                    }
                     weak.upgrade()
                         .map_or(Ok(false), |session| session.claim_remote_dispatch(&id))
                 };
-                let launched = prepared.and_then(|launch| launch(cancel.flag(), &claim));
+                let launched = prepared.and_then(|launch| launch(cancel.flag(), &claim_dispatch));
                 match launched {
                     Ok(Some(handle)) => break (handle, false),
                     Ok(None) => {}
@@ -1147,6 +1378,7 @@ impl Session {
                     }
                 }
             };
+            claim.observe();
             // only replay can finish a stop automatically. a live graceful
             // stop still owns its report window in `stop_child`.
             let mut finish_stop = stopped;
@@ -1240,7 +1472,7 @@ impl Session {
                     return;
                 }
             }
-        });
+        })
     }
     fn child_activity(&self, child: &str, machine: &str, mut activity: Value) {
         let mut owner = lock(&self.inner);

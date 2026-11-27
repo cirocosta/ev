@@ -45,7 +45,8 @@ pub fn run(args: &[String]) -> u8 {
     // before any work, so that every later panic leaves a record.
     log::install(paths.panic_log());
     match command {
-        Command::Window(launch) => window(&env, &paths, launch),
+        Command::Window(launch) => window(&env, &paths, launch, false),
+        Command::IsolatedWindow(launch) => window(&env, &paths, launch, true),
         Command::Sessions => sessions_command(&paths),
         Command::Dump { source, full } => dump_command(&paths, &source, full),
         Command::Perf(rest) => perf(&rest),
@@ -93,7 +94,7 @@ fn write_out(text: &str) {
     let _ = std::io::stdout().lock().write_all(text.as_bytes());
 }
 
-fn window(env: &Env, paths: &Paths, launch: Launch) -> u8 {
+fn window(env: &Env, paths: &Paths, launch: Launch, isolated: bool) -> u8 {
     let launch = if let Launch::Review(root) = launch {
         match std::path::absolute(&root) {
             Ok(path) => match path.into_os_string().into_string() {
@@ -109,13 +110,18 @@ fn window(env: &Env, paths: &Paths, launch: Launch) -> u8 {
         Ok(identity) => identity,
         Err(error) => return fail(&format!("{}: {error}", paths.state.display())),
     };
+    let identity = if isolated {
+        identity.isolated()
+    } else {
+        identity
+    };
     match Instance::acquire(&identity) {
         Err(error) => fail(&error),
         Ok(Role::Other(other)) => match other.send(launch.into()) {
             Ok(()) => 0,
             Err(error) => fail(&error),
         },
-        Ok(Role::Owner(owner)) => run_window(owner, env, launch),
+        Ok(Role::Owner(owner)) => run_window(owner, env, launch, isolated),
     }
 }
 
@@ -124,14 +130,20 @@ fn window(env: &Env, paths: &Paths, launch: Launch) -> u8 {
 /// instance owner. Dropping `owner` removes the instance's socket and
 /// releases its lock.
 #[cfg(target_os = "macos")]
-fn run_window(owner: Owner, env: &Env, launch: Launch) -> u8 {
-    let mut setup = real_setup(env, Some(owner), launch);
+fn run_window(owner: Owner, env: &Env, launch: Launch, isolated: bool) -> u8 {
+    let mut setup = match real_setup(env, Some(owner), launch, isolated) {
+        Ok(setup) => setup,
+        Err(error) => return workbench_startup_failure(&error),
+    };
     setup.dictation = Some(crate::dictation::Host::native(env.dictation));
     crate::window::run(setup, None, None)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn run_window(owner: Owner, _env: &Env, _launch: Launch) -> u8 {
+fn run_window(owner: Owner, env: &Env, _launch: Launch, isolated: bool) -> u8 {
+    if isolated && let Err(error) = open_workbench(&workbench_records(env, true)) {
+        return fail(&error);
+    }
     drop(owner);
     eprintln!("ev-view: the window needs macOS");
     2
@@ -140,7 +152,12 @@ fn run_window(owner: Owner, _env: &Env, _launch: Launch) -> u8 {
 /// The setup of the window on the real server: the client source over
 /// the server's socket, the records, and the viewer's own settings.
 #[cfg(target_os = "macos")]
-fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Setup {
+fn real_setup(
+    env: &Env,
+    owner: Option<Owner>,
+    launch: Launch,
+    isolated: bool,
+) -> std::io::Result<crate::app::Setup> {
     use std::sync::Arc;
 
     use ev_live::{ClientConfig, ClientSource, Config};
@@ -148,8 +165,7 @@ fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Se
     use crate::app::Setup;
     use crate::keys::Keys;
     use crate::paths::Theme;
-    use crate::persist::{Persist, Restored};
-    use crate::record::Records;
+    use crate::persist::Restored;
     use crate::shortcuts::Keymap;
 
     let paths = env.paths();
@@ -163,18 +179,14 @@ fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Se
         client: client.into(),
         ..Config::default()
     };
-    let records = Records::new(paths.state.clone());
-    let restored = std::thread::scope(|scope| {
-        scope
-            .spawn(|| Persist::open(records.clone()))
-            .join()
-            .expect("persistence restore worker")
-    });
+    let records = workbench_records(env, isolated);
+    let restored = open_workbench(&records);
     match restored {
         Ok((persist, restored)) => {
             setup.persist = Some(persist);
             setup.restored = restored;
         }
+        Err(error) if isolated => return Err(error),
         Err(error) => {
             eprintln!(
                 "ev-view: cannot keep records in {}: {error}",
@@ -199,7 +211,52 @@ fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Se
     setup.trace = env.trace.is_some();
     setup.owner = owner;
     setup.launch = launch;
-    setup
+    Ok(setup)
+}
+
+fn workbench_records(env: &Env, isolated: bool) -> crate::record::Records {
+    let records = crate::record::Records::new(env.paths().state);
+    if isolated {
+        records.isolated()
+    } else {
+        records
+    }
+}
+
+fn open_workbench(
+    records: &crate::record::Records,
+) -> std::io::Result<(crate::persist::Persist, crate::persist::Restored)> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| crate::persist::Persist::open(records.clone()))
+            .join()
+            .expect("persistence restore worker")
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn workbench_startup_failure(error: &std::io::Error) -> u8 {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSAlert, NSApplication, NSApplicationActivationPolicy, NSModalPanelWindowLevel,
+    };
+    use objc2_foundation::NSString;
+    use std::io::IsTerminal;
+
+    if !std::io::stderr().is_terminal()
+        && let Some(mtm) = MainThreadMarker::new()
+    {
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        app.finishLaunching();
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str("Cannot open isolated workbench"));
+        alert.setInformativeText(&NSString::from_str(&error.to_string()));
+        // the other viewer can still be frontmost.
+        alert.window().setLevel(NSModalPanelWindowLevel);
+        alert.runModal();
+    }
+    fail(error)
 }
 
 /// `showcase`: the window on the firehose, or its scripted run.
@@ -267,10 +324,10 @@ fn auto_real(env: &Env, paths: &Paths, screenshot: &str) -> u8 {
     match Instance::acquire(&identity) {
         Err(error) => fail(&error),
         Ok(Role::Other(_)) => fail(&"another viewer owns this EV_STATE"),
-        Ok(Role::Owner(owner)) => {
-            let setup = real_setup(env, Some(owner), Launch::Activate);
-            crate::auto::run_real(setup, screenshot)
-        }
+        Ok(Role::Owner(owner)) => match real_setup(env, Some(owner), Launch::Activate, false) {
+            Ok(setup) => crate::auto::run_real(setup, screenshot),
+            Err(error) => fail(&error),
+        },
     }
 }
 

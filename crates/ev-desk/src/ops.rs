@@ -587,7 +587,7 @@ impl Desk {
         if self.quit_blocked() {
             return;
         }
-        self.quit_requested = self.try_shutdown();
+        self.local_quit = true;
     }
 
     /// Whether unsaved file edits stop the window from ending: it shows
@@ -636,16 +636,18 @@ impl Desk {
             if let Some(window) = cx.native_window() {
                 window.hide();
             }
-        } else if !self.try_shutdown() {
+        } else {
             cx.handled();
-            cx.request_frame();
+            self.begin_quit(cx.host(), None);
         }
     }
 
     /// Writes the records and releases the instance: before the process
     /// ends.
     pub fn shutdown(&mut self) {
-        self.try_shutdown();
+        if !self.quit_requested {
+            self.try_shutdown();
+        }
     }
 
     fn try_shutdown(&mut self) -> bool {
@@ -681,6 +683,11 @@ impl Desk {
                 None => {}
             }
         }
+        self.finish_shutdown();
+        true
+    }
+
+    pub(crate) fn finish_shutdown(&mut self) {
         if let Some(dictation) = &mut self.dictation {
             dictation.stop();
         }
@@ -689,7 +696,6 @@ impl Desk {
         // the socket and the lock go with the owner
         self.owner = None;
         self.retire_file_previews();
-        true
     }
 
     // -- second launches -------------------------------------------------

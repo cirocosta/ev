@@ -50,10 +50,18 @@ pub use seen::Seen;
 pub use small::{Drafts, ForkIntent, Placement};
 pub use workbench::WorkbenchFile;
 
+pub(crate) struct OpenWorkbench {
+    pub loaded: workbench::Loaded,
+    pub layout: Layout,
+    pub seen: Seen,
+    pub writer_lock: Option<std::fs::File>,
+}
+
 /// The record files under one state directory.
 #[derive(Clone, Debug)]
 pub struct Records {
     state: PathBuf,
+    isolated: bool,
 }
 
 impl Records {
@@ -61,17 +69,101 @@ impl Records {
     pub fn new(state: impl Into<PathBuf>) -> Self {
         Self {
             state: state.into(),
+            isolated: false,
         }
+    }
+
+    pub(crate) fn isolated(mut self) -> Self {
+        self.isolated = true;
+        self
+    }
+
+    pub(crate) fn open_workbench(&self) -> std::io::Result<OpenWorkbench> {
+        use rustix::fs::{Mode, OFlags, open, openat};
+        use std::os::unix::fs::MetadataExt;
+
+        if !self.isolated {
+            return Ok(OpenWorkbench {
+                loaded: WorkbenchFile::load(&self.workbench()),
+                layout: Layout::load(&self.layout()),
+                seen: Seen::load(&self.seen()),
+                writer_lock: None,
+            });
+        }
+        let path = self.workbench_directory();
+        let lock = || -> std::io::Result<_> {
+            atomic::private_directory(&path)?;
+            let flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let dir = std::fs::File::from(open(&path, flags | OFlags::DIRECTORY, Mode::empty())?);
+            let uid = rustix::process::geteuid().as_raw();
+            let meta_dir = dir.metadata()?;
+            if meta_dir.uid() != uid || meta_dir.mode() & 0o077 != 0 {
+                return Err(std::io::Error::other("workbench directory is not private"));
+            }
+            let file = std::fs::File::from(openat(
+                &dir,
+                "writer.lock",
+                flags | OFlags::RDWR | OFlags::CREATE | OFlags::NONBLOCK,
+                Mode::RUSR | Mode::WUSR,
+            )?);
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 || meta.nlink() != 1
+            {
+                return Err(std::io::Error::other(
+                    "workbench lock is not a private regular file",
+                ));
+            }
+            file.try_lock().map_err(|err| match err {
+                std::fs::TryLockError::WouldBlock => std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "another viewer owns this workbench; close it and retry",
+                ),
+                std::fs::TryLockError::Error(err) => err,
+            })?;
+            // Compare resolved directory identities: a relative legacy link can
+            // name this directory just as an absolute link can.
+            match std::fs::metadata(self.state.join("view-workbench")) {
+                Ok(legacy) if legacy.dev() == meta_dir.dev() && legacy.ino() == meta_dir.ino() => {
+                    return Err(std::io::Error::other(
+                        "legacy workbench aliases the isolated store",
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            let loaded = workbench::WorkbenchFile::load_isolated(&dir).map_err(|error| {
+                std::io::Error::new(error.kind(), format!("workbench.json: {error}"))
+            })?;
+            Ok(OpenWorkbench {
+                loaded,
+                layout: atomic::read_json_at::<Layout>(&dir, &self.layout())?
+                    .unwrap_or_default()
+                    .clamped(),
+                seen: atomic::read_json_at(&dir, &self.seen())?
+                    .unwrap_or_else(|| Seen::new(chrono::Utc::now().fixed_offset())),
+                writer_lock: Some(file),
+            })
+        };
+        lock().map_err(|err| std::io::Error::new(err.kind(), format!("{}: {err}", path.display())))
     }
 
     /// `view-layout.json`.
     pub fn layout(&self) -> PathBuf {
-        self.state.join("view-layout.json")
+        self.viewer_state_record("view-layout.json")
     }
 
     /// `view-seen.json`.
     pub fn seen(&self) -> PathBuf {
-        self.state.join("view-seen.json")
+        self.viewer_state_record("view-seen.json")
+    }
+
+    fn viewer_state_record(&self, name: &str) -> PathBuf {
+        if self.isolated {
+            self.workbench_directory().join(name)
+        } else {
+            self.state.join(name)
+        }
     }
 
     /// `view-placement.json`.
@@ -96,7 +188,11 @@ impl Records {
 
     /// `view-workbench/`.
     pub fn workbench_directory(&self) -> PathBuf {
-        self.state.join("view-workbench")
+        self.state.join(if self.isolated {
+            "view-workbench-v2"
+        } else {
+            "view-workbench"
+        })
     }
 
     /// `view-workbench/workbench.json`.

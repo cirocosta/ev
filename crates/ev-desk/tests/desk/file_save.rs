@@ -326,7 +326,11 @@ fn quitting_with_unsaved_file_edits_refuses_until_they_are_saved_or_discarded() 
     type_in(&mut rig, "X");
     rig.desk().activate_tab(0);
     rig.pump();
-    rig.desk().run(ev_desk::keys::Action::Quit);
+    let quit = ev_host::Command::Menu(ev_desk::keys::Action::Quit.menu_id());
+    rig.script.command(quit.clone());
+    rig.settle("quit refused", |desk| {
+        desk.notice() == Some(ev_desk::ops::QUIT_BLOCKED)
+    });
     assert!(!rig.desk().quit_requested(), "the quit was refused");
     assert_eq!(rig.desk().notice(), Some(ev_desk::ops::QUIT_BLOCKED));
     assert!(rig.desk().file_tabs().shown.is_some(), "the file is shown");
@@ -334,9 +338,14 @@ fn quitting_with_unsaved_file_edits_refuses_until_they_are_saved_or_discarded() 
     // a save in flight also blocks: its outcome is not known
     command(&mut rig, "w");
     rig.settle("the save is sent", |_| bus.file_calls().len() == 2);
-    rig.desk().run(ev_desk::keys::Action::Quit);
+    rig.desk().notify("waiting for quit".to_owned());
+    rig.script.command(quit.clone());
+    rig.settle("in-flight save blocks quit", |desk| {
+        desk.notice() == Some(ev_desk::ops::QUIT_BLOCKED)
+    });
     assert!(!rig.desk().quit_requested());
     consumed(&mut rig, || bus.answer_save(1, Ok("v2")));
-    rig.desk().run(ev_desk::keys::Action::Quit);
-    assert!(rig.desk().quit_requested(), "saved: nothing to lose");
+    rig.script.command(quit);
+    rig.settle("quit accepted", |desk| desk.quit_requested());
+    assert!(rig.script.host().quit_called);
 }
