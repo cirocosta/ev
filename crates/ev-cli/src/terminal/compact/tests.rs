@@ -1205,3 +1205,73 @@ fn program_without_calls_stays_bare_and_expanded_mode_keeps_the_source() {
     assert!(header.starts_with("λ (call"), "{header}");
     assert_eq!(expanded.running(), None);
 }
+
+#[test]
+fn direct_shell_runs_and_polls_preview_bounded_output_and_keep_the_exit() {
+    let mut tools = Tools::new(true);
+    for (action, running, exit) in [("run", true, None), ("poll", false, Some(7))] {
+        tools.start(
+            "",
+            &call("c", "shell", json!({"action":action,"id":"sh1"})),
+            40,
+        );
+        let text = json!({"id":"sh1","running":running,"exit_code":exit,
+            "output":"line one\n界\u{1b}[2J\nthird\nfourth\nnot previewed\n"})
+        .to_string();
+        let shown = tools.finish_from("", outcome(&text), 40, true);
+        assert!(
+            shown.contains(if running { "running" } else { "exit 7" }),
+            "{shown}"
+        );
+        assert_eq!(shown.matches("line one").count(), 1, "{shown}");
+        assert!(
+            shown.contains(
+                "  │ line one\n  │ 界\\u{1b}[2J\n  │ third\n  │ fourth\n  │ … preview truncated"
+            ),
+            "{shown}"
+        );
+        assert!(
+            !shown.contains("not previewed") && !shown.contains('\u{1b}'),
+            "{shown}"
+        );
+    }
+    tools.start(
+        "",
+        &call("c", "shell", json!({"action":"poll","id":"sh1"})),
+        40,
+    );
+    let silent = r#"{"id":"sh1","running":true,"output":""}"#;
+    assert_eq!(tools.finish_from("", outcome(silent), 40, true), "");
+}
+
+#[test]
+fn only_direct_shell_output_from_a_valid_run_or_poll_envelope_expands_in_compact_mode() {
+    let envelope = r#"{"id":"sh1","running":false,"exit_code":0,"output":"kept private"}"#;
+    for (parent, name, action, human_shell, text) in [
+        ("", "shell", "run", false, envelope),
+        ("program", "shell", "poll", false, envelope),
+        ("", "read_file", "run", true, envelope),
+        ("", "shell", "stop", true, envelope),
+        (
+            "",
+            "shell",
+            "run",
+            true,
+            r#"{"id":"sh1","exit_code":0,"output":"kept private"}"#,
+        ),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start(parent, &call("c", name, json!({"action":action})), 80);
+        let row = tools.finish_from(parent, outcome(text), 80, human_shell);
+        assert!(!row.is_empty() && !row.contains("kept private"), "{row}");
+    }
+
+    for human_shell in [false, true] {
+        let mut tools = Tools::new(false);
+        tools.start("", &call("c", "shell", json!({"action":"run"})), 80);
+        assert_eq!(
+            tools.finish_from("", outcome(envelope), 80, human_shell),
+            "· shell sh1\n  │ kept private"
+        );
+    }
+}

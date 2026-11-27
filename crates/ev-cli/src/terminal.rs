@@ -974,7 +974,12 @@ impl<'a> Ui<'a> {
         let discarded = discard
             .and_then(|discard| {
                 let mut queue = self.state.queue().iter();
-                queue.find(|input| input.id == discard.input)
+                queue
+                    .find(|input| input.id == discard.input)
+                    .filter(|input| {
+                        input.from != ev_protocol::INPUT_FROM_HUMAN_SHELL
+                            || discard.reason != ev_protocol::HUMAN_SHELL_CONSUMED
+                    })
             })
             .map(|input| (input.text.clone(), input.compact));
         if event.persisted() {
@@ -1358,7 +1363,7 @@ impl<'a> Ui<'a> {
             let (kind, mut rendered) = if message.role == "tool" {
                 (
                     feed::Kind::Detail,
-                    self.tools.finish(
+                    self.tools.finish_from(
                         "",
                         compact::Outcome {
                             id: &message.tool_call_id,
@@ -1370,6 +1375,7 @@ impl<'a> Ui<'a> {
                             run: message.run.as_ref(),
                         },
                         width,
+                        message.human_shell,
                     ),
                 )
             } else {
@@ -1476,10 +1482,19 @@ impl<'a> Ui<'a> {
     }
 }
 
+fn layout_control(ch: char) -> bool {
+    matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 fn display_text(text: &str) -> String {
+    display_text_with(text, |_| false)
+}
+
+fn display_text_with(text: &str, extra_control: impl Fn(char) -> bool) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
-        if character.is_control() && !matches!(character, '\n' | '\t') {
+        if (character.is_control() && !matches!(character, '\n' | '\t')) || extra_control(character)
+        {
             let _ = write!(out, "\\u{{{:x}}}", u32::from(character));
         } else {
             out.push(character);

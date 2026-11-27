@@ -146,6 +146,16 @@ impl Tools {
     }
 
     pub fn finish(&mut self, parent: &str, result: Outcome<'_>, width: usize) -> String {
+        self.finish_from(parent, result, width, false)
+    }
+
+    pub fn finish_from(
+        &mut self,
+        parent: &str,
+        result: Outcome<'_>,
+        width: usize,
+        human_shell: bool,
+    ) -> String {
         if !self.compact {
             return self
                 .expanded
@@ -163,9 +173,14 @@ impl Tools {
         let action = call.as_ref().map_or("", |call| call.action.as_str());
         let mut summary = Summary::new(&result, detail);
         let shell = name == "shell" || result.facts.is_some_and(|facts| facts.shell.is_some());
-        if shell {
-            summary.shell(&result, action);
-        }
+        let output = if shell {
+            let preview_width =
+                (human_shell && name == "shell" && matches!(action, "run" | "poll"))
+                    .then_some(width);
+            summary.shell(&result, action, preview_width)
+        } else {
+            None
+        };
         if let Some(facts) = result.facts {
             summary.facts(facts, &result);
         }
@@ -177,11 +192,19 @@ impl Tools {
         if summary.suppressed {
             return String::new();
         }
-        if result.failed && summary.reason.is_empty() && (!shell || result.failed_tests().is_none())
+        if result.failed
+            && output.is_none()
+            && summary.reason.is_empty()
+            && (!shell || result.failed_tests().is_none())
         {
             summary.reason = first_line(result.text);
         }
-        row(verb(name, action), &summary, width)
+        let mut rendered = row(verb(name, action), &summary, width);
+        if let Some(output) = output.filter(|text| !text.is_empty()) {
+            rendered.push('\n');
+            rendered.push_str(&feed::output(&output, false));
+        }
+        rendered
     }
 }
 
@@ -228,14 +251,19 @@ impl Summary {
         fit(&format!("{} | {}", self.reason, self.detail), cells)
     }
 
-    fn shell(&mut self, result: &Outcome<'_>, action: &str) {
+    fn shell(
+        &mut self,
+        result: &Outcome<'_>,
+        action: &str,
+        preview_width: Option<usize>,
+    ) -> Option<String> {
         // interpret envelopes only after call metadata or facts prove shell provenance.
         let value = serde_json::from_str::<serde_json::Value>(result.text).ok();
         if action == "list" {
             if let Some(processes) = value.as_ref().and_then(serde_json::Value::as_array) {
                 self.detail = format!("{} processes", processes.len());
             }
-            return;
+            return None;
         }
         let shell = result.facts.and_then(|facts| facts.shell.as_ref());
         let exit = shell
@@ -303,7 +331,10 @@ impl Summary {
         {
             self.duration = Some(shell.duration_ms);
         }
-        if self.reason.is_empty()
+        let output =
+            preview_width.and_then(|width| feed::compact_shell_preview(value.as_ref()?, width));
+        if output.is_none()
+            && self.reason.is_empty()
             && (result.failed
                 || !stopped && exit.is_some_and(|e| e != 0)
                 || result.failed_tests().is_some())
@@ -322,6 +353,7 @@ impl Summary {
             && error.is_empty()
             && !truncated
             && value.as_ref().and_then(|value| value["output"].as_str()) == Some("");
+        output
     }
 
     fn facts(&mut self, facts: &Facts, result: &Outcome<'_>) {
