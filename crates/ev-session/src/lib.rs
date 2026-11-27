@@ -578,6 +578,17 @@ impl Manager {
     /// replayed, and recovered outside the operation lock, under a
     /// reservation of `id`.
     pub fn get(&self, id: &str) -> Result<Arc<Session>> {
+        self.get_with_reclaim_policy(id, false)
+    }
+
+    /// Load for an archive lifecycle mutation, without trimming a fenced journal.
+    pub fn get_for_archive_mutation(&self, id: &str) -> Result<Arc<Session>> {
+        let session = self.get_with_reclaim_policy(id, true)?;
+        refuse_disabled_reclaim(&lock(&session.inner).state)?;
+        Ok(session)
+    }
+
+    fn get_with_reclaim_policy(&self, id: &str, refuse_reclaim: bool) -> Result<Arc<Session>> {
         validate_id(id)?;
         if let Some(session) = self.loaded(id) {
             return Ok(session);
@@ -596,7 +607,7 @@ impl Manager {
         if let Some(session) = self.loaded(id) {
             return Ok(session);
         }
-        let session = self.open_session(id)?;
+        let session = self.open_session(id, refuse_reclaim)?;
         self.publish_loaded(id, &session)?;
         drop(running);
         drop(reservation);
@@ -624,17 +635,17 @@ impl Manager {
     }
     /// `get` for a caller that holds the operation fence.
     fn load_locked(&self, id: &str) -> Result<Arc<Session>> {
-        let session = self.open_session(id)?;
+        let session = self.open_session(id, false)?;
         self.publish_loaded(id, &session)?;
         Ok(session)
     }
     /// Open, replay, and recover the journal of `id`.
-    fn open_session(&self, id: &str) -> Result<Arc<Session>> {
+    fn open_session(&self, id: &str, refuse_reclaim: bool) -> Result<Arc<Session>> {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }
         let path = self.path(id);
-        let (journal, state) = match self.open_managed_journal(id) {
+        let (journal, state) = match self.open_managed_journal(id, refuse_reclaim) {
             Ok(opened) => opened,
             Err(_) if matches!(path.try_exists(), Ok(false)) => {
                 return Err(SessionError::not_found());
@@ -3190,10 +3201,31 @@ fn claimable(owner: &Inner) -> bool {
 /// which keeps message records as the journal's lines. Each record folds
 /// from its line's text, which most records need not decode as a value.
 fn open_journal(path: &Path, on_trim: impl FnOnce()) -> Result<(Journal, AuthoritativeState)> {
+    open_journal_with_reclaim_policy(path, false, on_trim)
+}
+
+fn refuse_disabled_reclaim(state: &AuthoritativeState) -> Result<()> {
+    if state.archive_reclaim.is_some() {
+        return Err(SessionError::conflict("archive reclamation is disabled"));
+    }
+    Ok(())
+}
+
+fn open_journal_with_reclaim_policy(
+    path: &Path,
+    refuse_reclaim: bool,
+    on_trim: impl FnOnce(),
+) -> Result<(Journal, AuthoritativeState)> {
     let mut state = AuthoritativeState::default();
     let journal = Journal::open_with_lines(
         path,
-        |text, line| state.apply_text(text, line).map_err(SessionError::from),
+        |text, line| {
+            state.apply_text(text, line)?;
+            if refuse_reclaim {
+                refuse_disabled_reclaim(&state)?;
+            }
+            Ok(())
+        },
         on_trim,
     )?;
     Ok((journal, state))

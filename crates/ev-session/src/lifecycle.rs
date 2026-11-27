@@ -534,7 +534,7 @@ impl Manager {
     /// Confirm resource teardown for an existing archive, without changing its
     /// durable review, retention choice, or controller. Ordinary load recovery applies.
     pub fn confirm_archive_cleanup(&self, id: &str) -> Result<()> {
-        self.confirm_archive_cleanup_loaded(&self.get(id)?)
+        self.confirm_archive_cleanup_loaded(&self.get_for_archive_mutation(id)?)
     }
 
     /// Confirm cleanup for the same incarnation whose external owners drained.
@@ -549,6 +549,7 @@ impl Manager {
             return Err(SessionError::not_found());
         }
         let owner = lock(&session.inner);
+        crate::refuse_disabled_reclaim(&owner.state)?;
         if owner.unloaded || !owner.state.closed || !owner.state.archive_complete() {
             return Err(SessionError::conflict(
                 "resource cleanup confirmation requires a completed archive",
@@ -591,7 +592,7 @@ impl Manager {
     }
 
     pub fn archive_with(&self, id: &str, client: &str, archive: ArchiveRequest) -> Result<()> {
-        self.archive_loaded(&self.get(id)?, client, archive, |_| {})
+        self.archive_loaded(&self.get_for_archive_mutation(id)?, client, archive, |_| {})
     }
 
     /// Archive exactly the loaded session, even if its ID is reused.
@@ -626,6 +627,7 @@ impl Manager {
         }
         let id = session.id();
         let _lifecycle = lock(&session.lifecycle);
+        crate::refuse_disabled_reclaim(&lock(&session.inner).state)?;
         if let Some(expected) = archive.expected_incarnation.as_deref() {
             Session::check_archive_incarnation(&lock(&session.inner), expected)?;
         }
@@ -783,9 +785,7 @@ impl Manager {
         if !valid_id(id) {
             return Err(SessionError::not_found());
         }
-        // a deleted session never loads again with the environment it had.
-        lock(&self.environments).remove(id);
-        let loaded = match self.get(id) {
+        let loaded = match self.get_for_archive_mutation(id) {
             Ok(session) => Some(session),
             Err(error) if error.code == ErrorCode::NotFound => return Ok(()),
             Err(error) if error.code == ErrorCode::Closed => None,
@@ -799,7 +799,7 @@ impl Manager {
         let session = if let Some(session) = loaded {
             session
         } else {
-            let (journal, state) = match self.open_managed_journal(id) {
+            let (journal, state) = match self.open_managed_journal(id, true) {
                 Ok(opened) => opened,
                 Err(_) if !self.path(id).exists() => return Ok(()),
                 Err(error) => return Err(error),
@@ -810,6 +810,7 @@ impl Manager {
         };
         let description = {
             let owner = lock(&session.inner);
+            crate::refuse_disabled_reclaim(&owner.state)?;
             if !owner.state.closed {
                 return Err(SessionError::conflict(
                     "archive the session before deleting it",
@@ -820,6 +821,8 @@ impl Manager {
         // closed sessions use a fresh bounded coordination flag: their
         // observer flag was cancelled by close. Do this before the exclusive
         // manager fence, since reconciliation can load the root or a parent.
+        // a deleted session never loads again with the environment it had.
+        lock(&self.environments).remove(id);
         session.preflight_subagent_delete()?;
         drain(&session);
         let operation = self.operation();

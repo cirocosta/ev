@@ -2455,3 +2455,66 @@ mod admission_tests {
         }
     }
 }
+
+#[test]
+fn reclaim_fence_is_private_and_cannot_be_replaced_or_deleted() {
+    let mut s = AuthoritativeState::default();
+    let id = "a".repeat(32);
+    let handle = "b".repeat(32);
+    let incarnation = "c".repeat(32);
+    let cwd = format!("/state/volumes/live/{handle}/data");
+    let binding = json!({"version":1,"session_id":id,"handle":handle,"incarnation":incarnation,"generation":"d".repeat(32),"path":cwd});
+    apply(
+        &mut s,
+        "session",
+        "session",
+        json!({"id":id,"incarnation":incarnation,"cwd":cwd,"volume":{"handle":handle,"request_hash":"e".repeat(64),"inputs":[]}}),
+    );
+    apply(
+        &mut s,
+        "workspace_ready",
+        "workspace_ready",
+        json!({"id":id,"path":cwd,"creation_ownership":binding}),
+    );
+    assert!(
+        s.workspace
+            .as_ref()
+            .unwrap()
+            .get("creation_ownership")
+            .is_none()
+    );
+    let receipt =
+        json!({"archive":{"expected_turn":"","keep_workspace":{"version":1,"binding":binding}}});
+    let mut legacy = s.clone();
+    apply(&mut legacy, "close", "close", json!({}));
+    assert!(
+        legacy
+            .apply(&event(&legacy, "close", "close", receipt.clone()))
+            .is_err()
+    );
+    apply(&mut s, "close", "close", receipt.clone());
+    for (phase, complete) in [("armed", false), ("retired", false), ("reclaimed", true)] {
+        assert!(s.apply(&event(&s, "close", "close", json!({}))).is_err());
+        assert!(
+            s.apply(&event(&s, "close", "close", receipt.clone()))
+                .is_err()
+        );
+        assert!(s.apply(&event(&s, "delete", "delete", json!({}))).is_err());
+        assert!(
+            s.apply(&event(
+                &s,
+                "archive",
+                "archive",
+                json!({"reclaim_phase":phase,"complete":!complete})
+            ))
+            .is_err()
+        );
+        apply(
+            &mut s,
+            "archive",
+            "archive",
+            json!({"reclaim_phase":phase,"complete":complete}),
+        );
+    }
+    assert!(s.apply(&event(&s, "delete", "delete", json!({}))).is_err());
+}

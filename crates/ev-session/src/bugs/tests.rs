@@ -669,7 +669,7 @@ fn journal_lookup_denied_by_an_ancestor_is_not_not_found() {
     let original = std::fs::metadata(&dir).unwrap().permissions();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o600)).unwrap();
     let lookup = fixture.manager.path(&id).try_exists();
-    let opened = fixture.manager.open_session(&id);
+    let opened = fixture.manager.open_session(&id, false);
     std::fs::set_permissions(&dir, original).unwrap();
     if lookup.is_ok() {
         // a privileged runner can traverse the directory without search permission.
@@ -681,7 +681,7 @@ fn journal_lookup_denied_by_an_ancestor_is_not_not_found() {
     );
     assert_eq!(opened.err().unwrap().code, ErrorCode::Unavailable);
     assert_eq!(
-        fixture.manager.open_session(&new_id()).err().unwrap().code,
+        fixture.manager.open_session(&new_id(), false).err().unwrap().code,
         ErrorCode::NotFound
     );
 }

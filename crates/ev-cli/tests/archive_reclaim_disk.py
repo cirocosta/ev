@@ -66,7 +66,7 @@ def server(binary, root):
                 proc.wait()
 
 
-def case(binary, terminal, torn, delete, fenced, reader=None):
+def case(binary, phase, torn, action, fenced, reader=None, candidate=False):
     sid = "a" * 32
     route = "/v1/sessions/" + sid
     with tempfile.TemporaryDirectory(prefix="ev-reclaim-") as directory:
@@ -103,44 +103,75 @@ def case(binary, terminal, torn, delete, fenced, reader=None):
 
         choice = {"version": 1, "binding": binding} if fenced else False
         append("close", {"archive": {"expected_turn": "", "keep_workspace": choice}})
-        if terminal:
-            if fenced:
-                for phase in ("armed", "retired"):
-                    append("archive", {"reclaim_phase": phase, "complete": False})
-                append("archive", {"reclaim_phase": "reclaimed", "complete": True})
-            else:
-                append("archive", {"complete": True})
+        if fenced:
+            for step in ("armed", "retired", "reclaimed"):
+                append(
+                    "archive", {"reclaim_phase": step, "complete": step == "reclaimed"}
+                )
+                if step == phase:
+                    break
+        else:
+            append("archive", {"complete": True})
         data = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
         journal.write_bytes(data + (b'{"type":' if torn else b""))
         path = Path(binding["path"])
+        (path / "original").write_bytes(b"original workspace bytes")
         tomb = (
             path.parents[2]
             / "dead"
             / ("reclaim-v1-" + binding["handle"] + "-" + binding["generation"])
         )
+        if phase in ("retired", "reclaimed") and fenced:
+            path.parent.rename(tomb)
+            os.setxattr(tomb, "user.ev.reclaim-v1", binding["generation"].encode())
+            if phase == "reclaimed":
+                import shutil
+
+                shutil.rmtree(tomb)
+            path.mkdir(parents=True)
         companion = hashlib.sha256(b"ev companion\0" + sid.encode()).hexdigest()[:32]
         files = [
             journals / "companions" / (companion + ".jsonl"),
             journals / (sid + ".blobs") / "image",
-            path / "replacement",
-            tomb / "original",
+            path / ("original" if phase == "armed" else "replacement"),
         ]
         for file in files:
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(file.name.encode())
-        before = {file: file.read_bytes() for file in [journal, *files]}
-        with server(binary, root) as request:
-            status, body = (
-                request("DELETE", route)
-                if delete
-                else request("PUT", route + "/archive")
+
+        def snapshot():
+            return (
+                {
+                    str(file): file.read_bytes()
+                    for base in (path.parent, tomb, journals / (sid + ".blobs"))
+                    for file in base.rglob("*")
+                    if file.is_file()
+                },
+                journal.read_bytes(),
+                files[0].read_bytes(),
+                tomb.exists(),
+                (os.getxattr(tomb, "user.ev.reclaim-v1") if tomb.exists() else None),
             )
+
+        before = snapshot()
+        with server(binary, root) as request:
+            method, suffix = {
+                "delete": ("DELETE", ""),
+                "archive": ("PUT", "/archive"),
+                "confirm": ("DELETE", "/archive/workspace"),
+            }[action]
+            status, body = request(method, route + suffix)
             if fenced:
-                assert status == 400 and b"invalid payload" in body, (status, body)
-                assert {file: file.read_bytes() for file in before} == before
+                expected = (
+                    (409, b"reclamation is disabled")
+                    if candidate
+                    else (400, b"invalid payload")
+                )
+                assert status == expected[0] and expected[1] in body, (status, body)
+                assert snapshot() == before
             else:
                 assert 200 <= status < 300, (status, body)
-                assert journal.exists() != delete
+                assert journal.exists() == (action != "delete")
         if reader and fenced:
             with server(reader, root) as request:
                 status, body = request("GET", route)
@@ -148,13 +179,26 @@ def case(binary, terminal, torn, delete, fenced, reader=None):
                     status,
                     body,
                 )
-        print(f"ok: {terminal=} {torn=} {delete=} {fenced=}", flush=True)
+                assert "creation_ownership" not in json.loads(body)["provisioning"]
+                status, body = request("GET", "/v1/sessions")
+                assert status == 200 and b"creation_ownership" not in body, (
+                    status,
+                    body,
+                )
+        print(f"ok: {phase=} {torn=} {action=} {fenced=} {candidate=}", flush=True)
 
 
 if __name__ == "__main__":
     baseline = str(Path(sys.argv[1]).resolve(strict=True))
     reader = str(Path(sys.argv[2]).resolve(strict=True))
-    for terminal, torn, delete in itertools.product((False, True), repeat=3):
-        case(baseline, terminal, torn, delete, fenced=True, reader=reader)
-    for delete in (False, True):
-        case(baseline, True, False, delete, fenced=False)
+    for phase, torn, action in itertools.product(
+        ("armed", "retired", "reclaimed"),
+        (False, True),
+        ("archive", "delete", "confirm"),
+    ):
+        if action != "confirm":
+            case(baseline, phase, torn, action, fenced=True, reader=reader)
+        case(reader, phase, torn, action, fenced=True, candidate=True)
+    for action in ("archive", "delete", "confirm"):
+        case(baseline, "legacy", False, action, fenced=False)
+        case(reader, "legacy", False, action, fenced=False, candidate=True)

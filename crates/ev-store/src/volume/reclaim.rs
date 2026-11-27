@@ -20,7 +20,13 @@ fn os<T>(result: rustix::io::Result<T>) -> Result<T> {
     Ok(result.map_err(io::Error::from)?)
 }
 fn directory(parent: &impl AsFd, name: &str) -> Result<Option<OwnedFd>> {
-    match rf::openat(parent, name, DIR, rf::Mode::empty()) {
+    match rf::openat2(
+        parent,
+        name,
+        DIR,
+        rf::Mode::empty(),
+        rf::ResolveFlags::NO_XDEV,
+    ) {
         Ok(fd) => Ok(Some(fd)),
         Err(Errno::NOENT) => Ok(None),
         Err(err) => os(Err(err)),
@@ -206,7 +212,9 @@ fn remove_contents(fd: &OwnedFd, check: &dyn Fn() -> Result<()>) -> Result<()> {
             continue;
         }
         check()?;
-        match rf::openat(fd, name, DIR, rf::Mode::empty()) {
+        // NO_XDEV also refuses same-device bind mounts. No fallback to
+        // openat on kernels that do not support openat2.
+        match rf::openat2(fd, name, DIR, rf::Mode::empty(), rf::ResolveFlags::NO_XDEV) {
             Ok(child) => {
                 // Check the full pinned ancestry on each descent and unlink.
                 // This detects observed moves, not arbitrary races with actors
@@ -344,4 +352,55 @@ fn changed_tombstone_marker_stops_partial_unlink() {
     rf::fsetxattr(&fd, MARKER, b"changed", rf::XattrFlags::empty()).unwrap();
     assert!(reclaim.remove_retired().is_err());
     assert!(tombstone.join(METADATA).is_file());
+}
+
+#[test]
+fn no_xdev_rejects_existing_mount_without_mutation() {
+    let root = rf::open("/", DIR, rf::Mode::empty()).unwrap();
+    assert!(
+        matches!(directory(&root, "proc"), Err(Error::Io(err)) if err.raw_os_error() == Some(Errno::XDEV.raw_os_error()))
+    );
+}
+
+#[test]
+#[ignore = "run only in an isolated private mount namespace with bind privileges"]
+fn nested_same_device_bind_is_not_traversed() {
+    use std::os::unix::fs::MetadataExt;
+    use std::process::Command;
+
+    let (tmp, volumes, binding) = fixture();
+    let external = tmp.path().join("external");
+    stdfs::create_dir(&external).unwrap();
+    stdfs::write(external.join("sentinel"), b"outside").unwrap();
+    let reclaim = Reclaim::open(&volumes, &binding).unwrap();
+    assert_eq!(reclaim.retire().unwrap(), Retirement::Retired);
+    let mountpoint = volumes
+        .root
+        .join("dead")
+        .join(&reclaim.name)
+        .join("data/mount");
+    stdfs::create_dir(&mountpoint).unwrap();
+    assert!(
+        Command::new("mount")
+            .arg("--bind")
+            .arg(&external)
+            .arg(&mountpoint)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let same_device =
+        stdfs::metadata(&external).unwrap().dev() == stdfs::metadata(&mountpoint).unwrap().dev();
+    let result = reclaim.remove_retired();
+    let unmounted = Command::new("umount")
+        .arg(&mountpoint)
+        .status()
+        .unwrap()
+        .success();
+    assert!(unmounted);
+    assert!(same_device);
+    assert!(
+        matches!(result, Err(Error::Io(err)) if err.raw_os_error() == Some(Errno::XDEV.raw_os_error()))
+    );
+    assert_eq!(stdfs::read(external.join("sentinel")).unwrap(), b"outside");
 }

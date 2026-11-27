@@ -62,6 +62,7 @@ pub struct AuthoritativeState {
     pub archive_close: Option<Value>,
     /// Exact binding from the fenced close receipt, if present.
     pub archive_reclaim: Option<Value>,
+    creation_ownership: Option<Value>,
     pub review: Option<Value>,
     pub delete: Option<Value>,
     pub bug_reports: Vec<Value>,
@@ -860,7 +861,13 @@ impl AuthoritativeState {
             "memory" => self.check_memory(payload(raw, "memory")?),
             "voice" => check_voice(payload(raw, "voice")?),
             "diagram.repair" => self.check_diagram(payload(raw, "diagram_repair")?),
+            "close" if self.archive_reclaim.is_some() => {
+                Err("archive reclaim receipt cannot be replaced".into())
+            }
             "close" if raw["close"]["archive"]["keep_workspace"].is_object() => {
+                if self.closed || self.turn.is_some() || !self.queue().is_empty() {
+                    return Err("archive reclaim receipt requires the first idle close".into());
+                }
                 let receipt = &raw["close"]["archive"]["keep_workspace"];
                 let binding = &receipt["binding"];
                 if receipt["version"] != 1
@@ -870,8 +877,7 @@ impl AuthoritativeState {
                     || present(&self.session, "pod")
                     || present(&self.session, "workspace")
                     || !present(&self.session, "volume")
-                    || binding
-                        != &self.workspace.as_ref().expect("ready workspace")["creation_ownership"]
+                    || Some(binding) != self.creation_ownership.as_ref()
                     || text(binding, "session_id") != text(&self.session, "id")
                     || text(binding, "incarnation") != text(&self.session, "incarnation")
                     || text(binding, "handle") != text(&self.session["volume"], "handle")
@@ -884,6 +890,9 @@ impl AuthoritativeState {
             "archive" => self.check_archive(payload(raw, "archive")?),
             "archive.review" => self.check_review(payload(raw, "review")?),
             "delete" => {
+                if self.archive_reclaim.is_some() {
+                    return Err("archive reclamation is disabled".into());
+                }
                 payload(raw, "delete")?;
                 if !self.closed || self.turn.is_some() || !self.queue().is_empty() {
                     return Err("only closed idle sessions can be deleted".into());
@@ -1377,9 +1386,7 @@ impl AuthoritativeState {
                 let w = self.workspace.as_mut().expect("validated managed intent");
                 w["ready"] = json!(true);
                 w["error"] = Value::Null;
-                if let Some(binding) = raw["workspace_ready"].get("creation_ownership") {
-                    w["creation_ownership"] = binding.clone();
-                }
+                self.creation_ownership = raw["workspace_ready"].get("creation_ownership").cloned();
                 for field in ["instructions", "instruction_sources", "skills"] {
                     self.session[field] = raw["workspace_ready"][field].clone();
                 }
