@@ -9,9 +9,9 @@ struct WriteSheet: View {
     let client: EvClient
     let repository: GitHub.Repository
     let target: GitHub.DraftTarget
+    var lineContext: String?
     var base: GitHub.Expect?
     var defaultBranch: String?
-    var lineContext: String?
     var completed: ((GitHub.OperationStatus) -> Void)?
     let done: (GitHub.OperationStatus) -> Void
     var drafts = Drafts.shared
