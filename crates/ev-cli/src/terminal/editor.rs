@@ -1070,6 +1070,27 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_that_fits_stays_whole_as_the_caret_moves() {
+        let mut draft = Draft::default();
+        for text in [
+            "0123456789abcdef",
+            "abc橋de橋漢字",
+            "abcd\nmore",
+            "a👩‍🔧e\u{301}abc",
+        ] {
+            draft.set(text);
+            let visible = escape(text);
+            let width = visible.width() + 1;
+            for _ in 0..=text.graphemes(true).count() {
+                let (rendered, after) = draft.display(width);
+                assert_eq!(rendered, visible, "cursor {} in {text:?}", draft.cursor);
+                assert_eq!(after, escape(&text[draft.cursor..]).width());
+                draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
+            }
+        }
+    }
+
+    #[test]
     fn paste_normalizes_newlines_and_the_viewport_does_not_overflow() {
         let mut draft = Draft::default();
         draft.insert("first\r\nsecond\rthird");
