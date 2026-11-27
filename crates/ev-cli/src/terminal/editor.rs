@@ -202,8 +202,8 @@ impl Draft {
 
     pub fn display(&self, width: usize) -> (String, usize) {
         let budget = width.saturating_sub(1);
-        // a wide pane can fit a short draft with more than one window's
-        // grapheme count on either side of the caret.
+        // a wide pane can fit more than one window's grapheme count. Keep the
+        // byte bound even when a longer combining sequence takes very few cells.
         let (window, cursor) = if budget > WINDOW_SIDE_SEQUENCES && self.len() <= WINDOW_SIDE_BYTES
         {
             (self.text.as_str(), self.cursor)
@@ -1137,6 +1137,19 @@ mod tests {
                 assert_eq!(draft.display(200), (text.clone(), text[cursor..].width()));
             }
         }
+    }
+
+    #[test]
+    fn a_wide_pane_keeps_the_byte_bound_even_when_the_draft_fits() {
+        let cluster = "e\u{301}\u{302}";
+        let text = cluster.repeat(130);
+        let mut draft = Draft::default();
+        draft.set(&text);
+        assert_eq!(text.width(), 130);
+        let (visible, after) = draft.display(200);
+        assert_eq!(visible, cluster.repeat(WINDOW_SIDE_BYTES / cluster.len()));
+        assert_eq!(after, 0);
+        assert_eq!(draft.text, text);
     }
 
     #[test]
