@@ -159,7 +159,7 @@ struct AudioWorker {
 
 enum Sound {
     Native,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "probe"))]
     Fixture(device::Config),
 }
 impl Sound {
@@ -169,7 +169,7 @@ impl Sound {
                 device::request_microphone().await.map_err(problem)?;
                 Ok(device::Config::default())
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "probe"))]
             Self::Fixture(config) => Ok(config),
         }
     }
@@ -326,6 +326,31 @@ impl Voice {
             c.overflow.cancel();
             c.close_audio();
         }
+    }
+}
+#[cfg(feature = "probe")]
+impl crate::app::Desk {
+    /// Start the real coordinator on a synthetic audio device and a test endpoint.
+    pub fn start_voice_fixture(
+        &mut self,
+        key: SessionKey,
+        client: ev_client::Client,
+        route: ev_live::DirectoryRoute,
+        output: std::path::PathBuf,
+    ) -> u64 {
+        let wake = self.cx.waker.clone();
+        self.voice.start_on(
+            self.wiring.hub(),
+            key,
+            Some((client, route)),
+            Sound::Fixture(device::Config {
+                output: Some(output),
+                ..Default::default()
+            }),
+            false,
+            move || wake.wake(),
+        );
+        self.voice.state().attempt
     }
 }
 impl Drop for Voice {
