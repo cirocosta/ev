@@ -89,7 +89,7 @@ struct GitHubDestination: View {
 /// GitHub, or older than the GitHub routes, has none.
 @MainActor @Observable
 final class GitHubCatalog {
-    private(set) var found: [URL: [GitHub.Repository]] = [:]
+    private var found: [Endpoint: [GitHub.Repository]] = [:]
     @ObservationIgnored private var checked: [URL: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var endpoints: [URL: Endpoint] = [:]
     @ObservationIgnored private var pending: [URL: Task<Void, Never>] = [:]
@@ -106,8 +106,19 @@ final class GitHubCatalog {
         self.read = read
     }
 
-    func load(_ machines: [Machine]) async {
-        guard !Task.isCancelled else { return }
+    isolated deinit {
+        for read in pending.values {
+            read.cancel()
+        }
+    }
+
+    func repositories(for machine: Machine) -> [GitHub.Repository] {
+        found[machine.client.endpoint] ?? []
+    }
+
+    @discardableResult
+    func load(_ machines: [Machine]) -> [Task<Void, Never>] {
+        guard !Task.isCancelled else { return [] }
         let previous = endpoints
         endpoints = Dictionary(
             machines.map { ($0.id, $0.client.endpoint) },
@@ -116,7 +127,7 @@ final class GitHubCatalog {
         let changed = endpoints != previous
         for (id, endpoint) in previous where endpoints[id] != endpoint {
             pending.removeValue(forKey: id)?.cancel()
-            found[id] = nil
+            found[endpoint] = nil
             checked[id] = nil
         }
         for machine in machines where pending[machine.id] == nil {
@@ -126,10 +137,7 @@ final class GitHubCatalog {
                 start(machine)
             }
         }
-        let reads = Array(pending.values)
-        for read in reads {
-            await read.value
-        }
+        return Array(pending.values)
     }
 
     private func start(_ machine: Machine) {
@@ -146,10 +154,10 @@ final class GitHubCatalog {
             pending[id] = nil
             switch result {
             case let .success(repositories):
-                found[id] = repositories
+                found[client.endpoint] = repositories
                 checked[id] = .now
             case let .failure(error) where GitHub.Retained<GitHub.Page>.loses(error):
-                found[id] = nil
+                found[client.endpoint] = nil
                 checked[id] = .now
             case .failure:
                 break
@@ -171,11 +179,11 @@ struct GitHubSection: View {
     let catalog: GitHubCatalog
 
     var body: some View {
-        let machines = model.machines.filter { !(catalog.found[$0.id] ?? []).isEmpty }
+        let machines = model.machines.filter { !catalog.repositories(for: $0).isEmpty }
         if !machines.isEmpty {
             Section("GitHub") {
                 ForEach(machines, id: \.id) { machine in
-                    ForEach(catalog.found[machine.id] ?? []) { repository in
+                    ForEach(catalog.repositories(for: machine)) { repository in
                         NavigationLink(value: GitHubRoute.repository(machine.id, repository)) {
                             Label {
                                 VStack(alignment: .leading, spacing: Space.hair) {
