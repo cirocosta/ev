@@ -1,0 +1,271 @@
+//! One native voice admission on the server that owns the open session.
+use ev_protocol::voice_room::{self as wire, Packet};
+use futures_util::{SinkExt as _, StreamExt as _};
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
+
+use crate::{Client, Error, Transport, VoiceLine, escape, refusal, websocket};
+
+const HEADER: &str = "X-Ev-Voice-Attempt";
+const RELEASE: &str = "voice-room-release-by-attempt-v1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Control {
+    Mute,
+    Unmute,
+    Interrupt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Connecting,
+    Ready,
+    Listening,
+    Speaking,
+    Muted,
+    Ending,
+    Ended,
+    Error,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Snapshot {
+    attempt: String,
+    pub room: String,
+    pub generation: u64,
+    pub state: Status,
+    pub muted: bool,
+    pub epoch: u64,
+    pub capture_epoch: u64,
+    pub revision: Option<u64>,
+    pub error: Option<String>,
+    pub cause: Option<String>,
+    pub transcripts: Vec<VoiceLine>,
+}
+
+/// The attempt and attachment stay pinned through release, even if discovery changes.
+pub struct Attempt {
+    client: Client,
+    transport: Transport,
+    base: String,
+    attempt: String,
+}
+
+impl Attempt {
+    pub fn new(client: Client, session: &str) -> Result<Self, Error> {
+        Ok(Self {
+            transport: client.transport()?,
+            client,
+            base: format!("/v1/sessions/{}/voice/rooms", escape(session)),
+            attempt: uuid::Uuid::new_v4().to_string(),
+        })
+    }
+
+    pub async fn check(&self) -> Result<(), Error> {
+        let info = self.transport.info().await?;
+        if [wire::CAPABILITY, wire::JOURNAL_IDENTITY, RELEASE]
+            .iter()
+            .all(|cap| info.capabilities.iter().any(|c| c == cap))
+        {
+            Ok(())
+        } else {
+            Err(Error::Invalid(
+                "Update ev on this session's machine to use Live Voice.".into(),
+            ))
+        }
+    }
+
+    async fn exchange(
+        &self,
+        method: Method,
+        suffix: &str,
+        body: Option<Value>,
+    ) -> Result<crate::shared::Reply, Error> {
+        let mut req = self
+            .transport
+            .request(method.clone(), &format!("{}{suffix}", self.base))
+            .header(HEADER, &self.attempt);
+        if let Some(body) = body {
+            req = req
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+        }
+        let timeout = if method == Method::DELETE { 30 } else { 8 };
+        self.transport
+            .exchange_within(req, 2 << 20, Duration::from_secs(timeout))
+            .await
+    }
+
+    fn snapshot(&self, body: &[u8], prior: Option<&Snapshot>) -> Result<Snapshot, Error> {
+        let s: Snapshot = serde_json::from_slice(body)
+            .map_err(|_| Error::Decode("invalid voice room snapshot".into()))?;
+        if s.attempt != self.attempt
+            || s.generation == 0
+            || s.epoch == 0
+            || s.room.is_empty()
+            || matches!(s.room.as_str(), "." | "..")
+            || prior.is_some_and(|p| p.generation != s.generation || p.room != s.room)
+        {
+            return Err(Error::Decode("voice room identity changed".into()));
+        }
+        Ok(s)
+    }
+
+    pub async fn open(&self) -> Result<Snapshot, Error> {
+        let r = self
+            .exchange(
+                Method::POST,
+                "",
+                Some(json!({"attempt":self.attempt,"version":wire::VERSION,"format":wire::FORMAT})),
+            )
+            .await?;
+        if r.status != 200 {
+            return Err(refusal(r.status, &r.body));
+        }
+        self.snapshot(&r.body, None)
+    }
+
+    pub async fn status(&self, prior: &Snapshot) -> Result<Option<Snapshot>, Error> {
+        let mut suffix = format!("/{}", escape(&prior.room));
+        if let Some(revision) = prior.revision {
+            use std::fmt::Write as _;
+            let _ = write!(suffix, "?since={revision}");
+        }
+        let r = self.exchange(Method::GET, &suffix, None).await?;
+        if r.status != 200 {
+            return Err(refusal(r.status, &r.body));
+        }
+        #[derive(Deserialize)]
+        struct Unchanged {
+            unchanged: bool,
+        }
+        if prior.revision.is_some()
+            && serde_json::from_slice::<Unchanged>(&r.body).is_ok_and(|u| u.unchanged)
+        {
+            return Ok(None);
+        }
+        self.snapshot(&r.body, Some(prior)).map(Some)
+    }
+
+    pub async fn control(&self, prior: &Snapshot, action: Control) -> Result<Snapshot, Error> {
+        let suffix = format!("/{}/control", escape(&prior.room));
+        let r = self
+            .exchange(
+                Method::POST,
+                &suffix,
+                Some(json!({"generation":prior.generation,"action":action})),
+            )
+            .await?;
+        if r.status != 200 {
+            return Err(refusal(r.status, &r.body));
+        }
+        self.snapshot(&r.body, Some(prior))
+    }
+
+    pub async fn release(&self, room: Option<&Snapshot>) -> Result<(), Error> {
+        let suffix = room.map_or_else(String::new, |r| {
+            format!("/{}?generation={}", escape(&r.room), r.generation)
+        });
+        let r = self.exchange(Method::DELETE, &suffix, None).await?;
+        if r.status == 204 || (room.is_some() && r.status == 404) {
+            Ok(())
+        } else {
+            Err(refusal(r.status, &r.body))
+        }
+    }
+
+    pub async fn media(&self, room: &Snapshot) -> Result<Media, Error> {
+        let path = format!(
+            "{}/{}/media?generation={}",
+            self.base,
+            escape(&room.room),
+            room.generation
+        );
+        let mut req = websocket::request(self.client.endpoint(), self.client.id(), &path)?;
+        req.headers_mut().insert(
+            HEADER,
+            self.attempt.parse().expect("UUID is a header value"),
+        );
+        let config = WebSocketConfig::default()
+            .max_frame_size(Some(wire::PACKET_BYTES))
+            .max_message_size(Some(wire::PACKET_BYTES))
+            .write_buffer_size(0)
+            .max_write_buffer_size(4096);
+        let connect = websocket::connect(
+            self.client.endpoint().clone(),
+            req,
+            config,
+            Some(websocket::tls_connector()),
+        );
+        let (socket, _) = tokio::time::timeout(Duration::from_secs(8), connect)
+            .await
+            .map_err(|_| Error::Invalid("voice media connection timed out".into()))?
+            .map_err(Error::Invalid)?;
+        Ok(Media(socket))
+    }
+}
+
+pub struct Media(websocket::Socket);
+impl Media {
+    pub async fn capture(&mut self, packet: Packet<'_>) -> Result<(), String> {
+        tokio::time::timeout(
+            Duration::from_millis(250),
+            self.0.send(Message::Binary(packet.encode().into())),
+        )
+        .await
+        .map_err(|_| "voice capture stalled".to_owned())?
+        .map_err(|e| e.to_string())
+    }
+    pub async fn receive(&mut self) -> Result<Option<bytes::Bytes>, String> {
+        match self.0.next().await {
+            Some(Ok(Message::Binary(data))) if Packet::decode(&data).is_some() => Ok(Some(data)),
+            Some(Ok(Message::Ping(_))) => {
+                tokio::time::timeout(Duration::from_millis(250), self.0.flush())
+                    .await
+                    .map_err(|_| "voice pong stalled".to_owned())?
+                    .map_err(|e| e.to_string())?;
+                Ok(None)
+            }
+            Some(Ok(Message::Pong(_))) => Ok(None),
+            Some(Ok(Message::Close(_))) | None => Err("Voice media connection closed.".into()),
+            Some(Err(e)) => Err(e.to_string()),
+            _ => Err("Invalid voice media packet.".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn uncertain_admission_requires_release_receipt_on_original_route() {
+        let (transport, mut requests, task) = crate::scripted::serve(vec![
+            crate::scripted::refused("404 Not Found", "{}"),
+            crate::scripted::refused("204 No Content", ""),
+        ])
+        .await;
+        let client = Client::new(crate::Endpoint::Tcp("localhost:1".into()), "test");
+        let mut a = Attempt::new(client, "session").unwrap();
+        a.transport = transport;
+        assert!(a.release(None).await.is_err());
+        assert!(a.release(None).await.is_ok());
+        for _ in 0..2 {
+            let r = requests.recv().await.unwrap();
+            assert!(
+                r.head
+                    .starts_with("DELETE /v1/sessions/session/voice/rooms ")
+            );
+            assert!(
+                r.head
+                    .to_lowercase()
+                    .contains(&format!("x-ev-voice-attempt: {}", a.attempt))
+            );
+        }
+        task.await.unwrap();
+    }
+}

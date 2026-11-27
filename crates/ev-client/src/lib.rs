@@ -53,6 +53,7 @@ mod stop;
 pub use stop::Stop;
 mod terminal;
 pub use terminal::{TerminalConnection, TerminalInput};
+pub mod room;
 mod voice;
 mod websocket;
 pub use ssh::{SSHAlias, SSHAliases, SSHOperation, SSHRequest};
