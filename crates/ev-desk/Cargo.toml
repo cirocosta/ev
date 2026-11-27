@@ -70,6 +70,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 
 [dev-dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-tungstenite = "0.28"
 ev-desk = { path = ".", default-features = false, features = ["probe"] }
 # the real server, started in process on a socket of a temp directory, so
 # the follow path is run against its own router and not a fake one.

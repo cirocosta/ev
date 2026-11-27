@@ -1,0 +1,207 @@
+//! Duplex PCM and serialized control for an admitted room.
+use super::*;
+pub(super) async fn conversation(
+    c: &Call,
+    a: &Attempt,
+    first: &Snapshot,
+    media: &mut Media,
+    audio: (MicrophoneLease, device::Config),
+    controls: mpsc::Receiver<(Control, u64)>,
+    captions: &(impl Fn(&str, u64, &[ev_client::VoiceLine]) + Sync),
+) -> Result<(), Failure> {
+    // The opening worker owns its reservation even if cancelled during setup.
+    let cancel = c.stop.child_token();
+    let _cancel = cancel.clone().drop_guard();
+    let (opened, mut opening) = tokio::sync::oneshot::channel();
+    let (hold, closed) = std::sync::mpsc::channel::<()>();
+    let task = tokio::task::spawn_blocking(move || {
+        let (_lease, config) = audio;
+        let result = Device::open_room(config, &cancel).and_then(|mut device| {
+            let frames = device.take_capture()?;
+            Ok((Arc::new(device), frames))
+        });
+        match result {
+            Ok((device, frames)) => {
+                if opened.send(Ok((device.clone(), frames))).is_ok() {
+                    let _ = closed.recv();
+                }
+            }
+            Err(e) => {
+                let _ = opened.send(Err(e));
+            }
+        }
+    });
+    *c.audio_worker.lock() = Some(AudioWorker { hold, task });
+    let (device, mut frames) = loop {
+        tokio::select! {
+            ready = &mut opening => break ready.map_err(problem)?.map_err(problem)?,
+            packet = media.receive() => {packet.map_err(lost)?;}
+        }
+    };
+    c.gates.lock().device = Some(device.clone());
+    tokio::select! {
+        result = monitor(c,a,first,controls,captions) => result,
+        result = duplex(c,&device,media,&mut frames) => result,
+    }
+}
+async fn monitor(
+    c: &Call,
+    a: &Attempt,
+    first: &Snapshot,
+    mut controls: mpsc::Receiver<(Control, u64)>,
+    captions: &(impl Fn(&str, u64, &[ev_client::VoiceLine]) + Sync),
+) -> Result<(), Failure> {
+    let mut current = first.clone();
+    let mut receipt = None;
+    let mut prior_lines = Vec::new();
+    let mut start_muted = c.state.lock().muted;
+    if start_muted {
+        c.gates.lock().pending_mute = true;
+    }
+    loop {
+        if current.transcripts != prior_lines {
+            captions(current.room(), current.generation(), &current.transcripts);
+            prior_lines.clone_from(&current.transcripts);
+        }
+        if start_muted
+            && matches!(
+                current.state,
+                Status::Ready | Status::Listening | Status::Muted | Status::Speaking
+            )
+        {
+            current = a.control(&current, Control::Mute).await.map_err(lost)?;
+            receipt = Some((Control::Mute, 0));
+            start_muted = false;
+        }
+        if let Some(result) = adopt(c, &current, receipt.take()) {
+            return result;
+        }
+        let poll = async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            a.status(&current).await
+        };
+        let command = tokio::select! {
+            command = controls.recv() => command,
+            result = poll => {
+                if let Some(next) = result.map_err(lost)? { current = next; }
+                continue;
+            }
+        };
+        let Some((action, ticket)) = command else {
+            return Ok(());
+        };
+        current = a
+            .control(&current, action)
+            .await
+            .map_err(|e| lost(format!("Voice control was not confirmed: {e}")))?;
+        receipt = Some((action, ticket));
+    }
+}
+async fn duplex(
+    c: &Call,
+    device: &Device,
+    media: &mut Media,
+    frames: &mut mpsc::Receiver<device::Captured>,
+) -> Result<(), Failure> {
+    let mut seq = 0;
+    let mut next = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            frame = async {
+                tokio::time::sleep_until(next).await;
+                frames.recv().await
+            } => {
+                let frame = frame.ok_or_else(|| lost(device.error().unwrap_or_else(|| "Voice microphone disconnected.".into())))?;
+                if !frame.is_fresh(std::time::Instant::now()) {continue;}
+                let epoch = c.gates.lock().capture.filter(|_|
+                    frame.generation == device.generation() && !c.stop.is_cancelled()
+                );
+                if let Some(epoch) = epoch {
+                    seq += 1;
+                    let now = tokio::time::Instant::now();
+                    next = (next + Duration::from_millis(20)).max(now + Duration::from_millis(15));
+                    c.update_level(&c.mic_level, &frame.pcm);
+                    let pcm = frame.pcm.as_slice().try_into().map_err(problem)?;
+                    media.capture(Packet { sequence: seq, epoch, pcm }).await.map_err(lost)?;
+                }
+            }
+            result = media.receive() => {
+                let Some(bytes) = result.map_err(lost)? else {continue};
+                let p=Packet::decode(&bytes).expect("validated packet");
+                let mut g=c.gates.lock();
+                if p.epoch<g.epoch || p.sequence<=g.sequence {continue;}
+                if p.epoch > g.epoch {
+                    device.interrupt();
+                    g.epoch = p.epoch;
+                }
+                g.sequence = p.sequence;
+                if !g.joined || g.cut || c.stop.is_cancelled() {continue;}
+                c.update_level(&c.speaker_level, p.pcm);
+                device.play(p.pcm.to_vec()).map_err(lost)?;
+            }
+        }
+    }
+}
+fn adopt(c: &Call, s: &Snapshot, receipt: Option<(Control, u64)>) -> Option<Result<(), Failure>> {
+    let phase = match s.state {
+        Status::Ended | Status::Ending | Status::Error => return Some(terminal(s)),
+        Status::Connecting => Phase::Joining,
+        _ if s.muted => Phase::Muted,
+        Status::Speaking => Phase::Speaking,
+        _ => Phase::Listening,
+    };
+    let mut g = c.gates.lock();
+    if c.stop.is_cancelled() {
+        return Some(Ok(()));
+    }
+    if let Some((action, ticket)) = receipt {
+        match action {
+            Control::Interrupt => g.cut = false,
+            Control::Mute | Control::Unmute if ticket == g.latest_mute => {
+                if s.muted != (action == Control::Mute) {
+                    return Some(Err(lost("Microphone control was not confirmed.")));
+                }
+                g.pending_mute = false;
+                g.rejoin_muted = s.muted;
+            }
+            _ => {}
+        }
+    }
+    let d = g.device.as_ref()?;
+    if let Some(e) = d.error() {
+        return Some(Err(lost(e)));
+    }
+    let joined = phase != Phase::Joining;
+    let capture = (joined && !s.muted && !g.pending_mute).then_some(s.capture_epoch);
+    if capture != g.capture {
+        d.set_muted(true);
+        if capture.is_some() {
+            d.set_muted(false);
+        }
+    }
+    if s.epoch > g.epoch {
+        d.interrupt();
+    }
+    g.capture = capture;
+    g.joined = joined;
+    g.epoch = g.epoch.max(s.epoch);
+    drop(g);
+    c.publish(|state| {
+        if state.phase != Phase::Ending {
+            state.phase = phase;
+            state.muted = s.muted;
+        }
+    });
+    None
+}
+
+pub(super) fn meter(pcm: &[u8]) -> f32 {
+    let peak = pcm
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|v| i16::from_le_bytes(*v).unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    (f32::from(peak) / 32768.0).sqrt()
+}
