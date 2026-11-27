@@ -142,6 +142,9 @@ impl Ui<'_> {
     /// A server acknowledgement or failure can change a recalled draft while
     /// it is a search result. Refresh the preview without taking keyboard focus.
     pub(super) fn recover_draft(&mut self, text: &str) {
+        if &*self.draft != text {
+            self.painted_prompt.draft_changed();
+        }
         self.draft.set(text);
         if self.recalled < self.history.len() {
             self.refresh_search();

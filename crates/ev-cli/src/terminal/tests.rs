@@ -1304,9 +1304,28 @@ fn escape_keeps_the_turn_it_saw_without_holding_message_input() {
         ));
 
         // Enter and Tab still target the same message composer across turns.
-        ui.draft.set("next task");
+        ui.paste("next task");
         ui.key_read(KeyCode::Tab.into(), old).unwrap();
         assert_eq!(ui.unconfirmed[0].1, "next task");
+        assert!(matches!(
+            next(),
+            Update::Finished(Completion {
+                failure: Failure::Input(_),
+                ..
+            })
+        ));
+
+        // restoring a draft on the same turn only changes what Enter and Tab do.
+        ui.recover_draft("try again");
+        assert_ne!(ui.paint_prompt(), current);
+        ui.key_read(KeyCode::Esc.into(), current).unwrap();
+        assert!(matches!(
+            next(),
+            Update::Finished(Completion {
+                result: Err(_),
+                failure: Failure::Report
+            })
+        ));
     }
 }
 
@@ -2468,18 +2487,30 @@ fn a_replayed_replacement_question_releases_the_attempt_behind_a_parked_draft() 
 fn the_recovered_reply_follows_its_history_row() {
     use crossterm::event::KeyCode;
     let app = test_app();
-    let mut ui = test_ui(&app);
-    let failed = submit_question(&mut ui, "last reply");
-    ui.receive(failed).unwrap();
-    ui.key(KeyCode::Up.into()).unwrap();
-    assert_eq!(&*ui.draft, "last reply");
-    recorded_answer(
-        &mut ui,
-        serde_json::json!({"answers":[{"options":[0]},{"text":"last reply"}]}),
-    );
-    assert_eq!(&*ui.draft, "last reply");
-    ui.key(KeyCode::Down.into()).unwrap();
-    assert!(ui.draft.is_empty());
+    for parked in [false, true] {
+        let mut ui = test_ui(&app);
+        let failed = submit_question(&mut ui, "last reply");
+        ui.receive(failed).unwrap();
+        if parked {
+            ui.key(KeyCode::Up.into()).unwrap();
+        }
+        assert_eq!(&*ui.draft, "last reply");
+        // an observer keeps the same prompt when the question is settled.
+        ui.controller = "other".into();
+        let shown = ui.paint_prompt();
+        recorded_answer(
+            &mut ui,
+            serde_json::json!({"answers":[{"options":[0]},{"text":"last reply"}]}),
+        );
+        if parked {
+            assert_eq!(ui.paint_prompt(), shown);
+            assert_eq!(&*ui.draft, "last reply");
+            ui.key(KeyCode::Down.into()).unwrap();
+        } else {
+            assert_ne!(ui.paint_prompt(), shown);
+        }
+        assert!(ui.draft.is_empty());
+    }
 }
 
 #[test]
