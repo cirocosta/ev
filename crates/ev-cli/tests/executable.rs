@@ -2273,28 +2273,37 @@ fn ask_can_append_piped_context_to_an_instruction_as_one_message() {
     let root = dir.path();
     local_home(root);
     let _guard = guard(root);
-    let provider = fixture_chat(root, 1, |body| {
-        let messages: Vec<_> = body["messages"]
+    let (sent, received) = mpsc::channel();
+    let provider = fixture_chat(root, 2, move |body| {
+        let users: Vec<_> = body["messages"]
             .as_array()
             .unwrap()
             .iter()
             .filter(|message| message["role"] == "user")
+            .map(|message| message["content"].as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(messages.len(), 1);
-        assert_eq!(
-            messages[0]["content"],
-            "Explain this diff\n\n  first line\n\tsecond café"
-        );
+        sent.send(users).unwrap();
         json!({"role":"assistant","content":"two lines"})
     });
     let path = root.join("context");
     fs::write(&path, "  first line\n\tsecond café\n").unwrap();
     let mut ev = command(root);
     ev.args(["ask", "--json", "--stdin", "Explain", "this", "diff"])
-        .stdin(fs::File::open(path).unwrap());
+        .stdin(fs::File::open(&path).unwrap());
     let output = checked(bounded(ev));
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result = json_result(&output.stdout);
+    let combined = "Explain this diff\n\n  first line\n\tsecond café";
+    assert_eq!(received.recv().unwrap(), [combined]);
     assert_eq!(result["answer"], "two lines");
+
+    fs::write(&path, "  another question\n").unwrap();
+    let mut ev = command(root);
+    ev.args(["ask", "--json", "--id", "last", "--stdin"])
+        .stdin(fs::File::open(path).unwrap());
+    let continued = json_result(&checked(bounded(ev)).stdout);
+    assert_eq!(continued["session"], result["session"]);
+    assert_ne!(continued["turn"], result["turn"]);
+    assert_eq!(received.recv().unwrap(), [combined, "another question"]);
     provider.join().unwrap();
 }
 
