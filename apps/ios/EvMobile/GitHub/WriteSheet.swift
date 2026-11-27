@@ -9,6 +9,7 @@ struct WriteSheet: View {
     let client: EvClient
     let repository: GitHub.Repository
     let target: GitHub.DraftTarget
+    var lineContext: String?
     var base: GitHub.Expect?
     var defaultBranch: String?
     var mayEditLabels = false
@@ -50,22 +51,7 @@ struct WriteSheet: View {
         NavigationStack {
             Form {
                 if let anchor = target.anchor {
-                    // what the comment is about, as the diff showed it.
-                    Section {
-                        Label {
-                            VStack(alignment: .leading, spacing: Space.hair) {
-                                Text(anchor.path)
-                                    .font(.footnote.monospaced())
-                                    .lineLimit(1)
-                                    .truncationMode(.head)
-                                Text("Line \(anchor.line), \(anchor.side == "LEFT" ? "as it was" : "as it is now")")
-                                    .font(.caption)
-                                    .foregroundStyle(Theme.inkDim)
-                            }
-                        } icon: {
-                            Image(systemName: "text.bubble")
-                        }
-                    }
+                    LineCommentContext(anchor: anchor, preview: lineContext)
                 }
                 if let draft {
                     if let pull = draft.createdPull {

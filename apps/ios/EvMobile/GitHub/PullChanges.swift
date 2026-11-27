@@ -13,7 +13,7 @@ struct PullChangesPage: View {
     @State private var model: PullChangesModel
     @State private var folded: Set<String> = []
     /// A comment on a line, being written.
-    @State private var writing: GitHub.DraftTarget?
+    @State private var writing: LineComment?
     /// Choosing a line to act on with an ordinary tap or the keyboard,
     /// the way in that needs no long-press (#1543).
     @State private var choosing = false
@@ -27,6 +27,15 @@ struct PullChangesPage: View {
         let file: String
         let row: Diff.Row
         let anchor: GitHub.Anchor?
+    }
+
+    private struct LineComment: Identifiable {
+        let target: GitHub.DraftTarget
+        let code: String
+
+        var id: GitHub.DraftTarget {
+            target
+        }
     }
 
     init(
@@ -128,8 +137,8 @@ struct PullChangesPage: View {
         .onChange(of: model.first.map { "\($0.headSha) \($0.baseSha)" }) { chosen = nil }
         .onChange(of: chosen) { copied = false }
         .sensoryFeedback(.success, trigger: copied) { _, now in now }
-        .sheet(item: $writing) { target in
-            WriteSheet(client: client, repository: repository, target: target) { _ in
+        .sheet(item: $writing) { comment in
+            WriteSheet(client: client, repository: repository, target: comment.target, lineContext: comment.code) { _ in
                 Task { await model.reloadThreads() }
             }
         }
@@ -194,17 +203,19 @@ struct PullChangesPage: View {
     /// the model says where it goes, at the pair on screen.
     private func comment(on row: Diff.Row, in file: GitHub.PullFile) {
         guard let anchor = model.anchor(for: row, path: file.path) else { return }
-        write(at: anchor)
+        write(at: anchor, code: row.text)
     }
 
-    private func write(at anchor: GitHub.Anchor) {
+    private func write(at anchor: GitHub.Anchor, code: String) {
         // the same guard for every way in: a line of a pair no longer on
         // screen is not written about.
         guard model.holds(anchor) else { return }
-        writing = GitHub.DraftTarget(
+        let target = GitHub.DraftTarget(
             server: client.endpoint.baseURL, repository: repository, purpose: "line-comment", kind: .pull,
             number: number, anchor: anchor
         )
+        let preview = Excerpt.head(of: code, lines: 2, bytes: 509) ?? code
+        writing = LineComment(target: target, code: preview)
     }
 
     private func choose(_ row: Diff.Row, in file: GitHub.PullFile) {
@@ -240,8 +251,8 @@ struct PullChangesPage: View {
         }
         ToolbarItem(placement: .bottomBar) {
             Button("Comment", systemImage: "text.bubble") {
-                if let anchor = chosen?.anchor {
-                    write(at: anchor)
+                if let chosen, let anchor = chosen.anchor {
+                    write(at: anchor, code: chosen.row.text)
                 }
             }
             .disabled(chosen?.anchor.map(model.holds) != true)

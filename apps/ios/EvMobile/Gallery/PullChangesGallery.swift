@@ -25,16 +25,21 @@
         static let repository = GitHub.Repository(owner: "fixture", name: "app")
 
         nonisolated static func files() throws -> GitHub.PullFiles {
-            let patch = """
-            @@ -172,6 +172,8 @@ struct JobPage: View {
-                 @State private var log = GitHub.LogModel()
-                 @State private var attempt: Int
-            -    @State private var annotations: [GitHub.Annotation] = []
-            +    /// Whether the lines above the first error are shown.
-            +    @State private var whole = false
-            +    @State private var annotations: [GitHub.Annotation] = []
-                 init(client: EvClient, route: JobRoute) {
-            """
+            let long = ProcessInfo.processInfo.environment["EV_GALLERY_LONG_DIFF"] == "1"
+            let patch = if long {
+                "@@ -0,0 +174,1 @@\n+const config=" + String(repeating: "abcdefghijklmnop", count: 1024) + ";"
+            } else {
+                """
+                @@ -172,6 +172,8 @@ struct JobPage: View {
+                     @State private var log = GitHub.LogModel()
+                     @State private var attempt: Int
+                -    @State private var annotations: [GitHub.Annotation] = []
+                +    /// Whether the lines above the first error are shown.
+                +    @State private var whole = false
+                +    @State private var annotations: [GitHub.Annotation] = []
+                     init(client: EvClient, route: JobRoute) {
+                """
+            }
             let json: [String: Any] = [
                 "items": [[
                     "path": "apps/ios/EvMobile/GitHub/CheckPages.swift", "status": "modified", "additions": 3,
