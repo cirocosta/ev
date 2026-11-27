@@ -599,6 +599,25 @@ fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
 }
 
 #[test]
+fn a_history_search_reports_replay_before_a_historical_approval() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.search = Some(history::Search::default());
+    ui.approval = Some(Approval::default());
+    assert_eq!(
+        ui.status(80),
+        "replaying session · Esc returns to the prompt"
+    );
+    ui.reconnect = Reconnect::Disconnected;
+    assert_eq!(ui.status(80), "disconnected · Esc returns to the prompt");
+    ui.go_live(None).unwrap();
+    assert_eq!(
+        ui.status(80),
+        "approval pending · Esc returns to the prompt"
+    );
+}
+
+#[test]
 fn replay_progress_never_presents_a_historical_queue_as_current() {
     let app = test_app();
     let mut ui = test_ui(&app);
@@ -616,6 +635,7 @@ fn replay_progress_never_presents_a_historical_queue_as_current() {
 fn a_lost_server_leaves_no_claim_of_live_work_in_the_status() {
     let app = test_app();
     let mut ui = test_ui(&app);
+    ui.live = true;
     ui.turn = "turn".into();
     ui.activity = "waiting for model".into();
     assert_eq!(ui.status(80), "[waiting for model] ");
@@ -2871,6 +2891,7 @@ fn the_terminal_reader_stops_while_the_queue_is_full() {
 fn a_long_command_leaves_what_is_pending_in_the_status() {
     let app = test_app();
     let mut ui = test_ui(&app);
+    ui.live = true;
     accepted_input(&mut ui, "pending steer");
     ui.turn = "turn".into();
     ui.planning = true;

@@ -210,7 +210,7 @@ session with `/close` or `ev close`; see [Sessions](sessions.md).
 When no turn runs, Enter and Tab do the same thing: they start a turn. A
 message can hold at most 1 MB of text.
 
-The `loading> ` prompt appears while the terminal reads session history. You can edit a draft, read `/help`, or detach with `/quit` or `/exit`. Once the live prompt appears, press Enter or Tab to send the draft.
+The `loading> ` prompt appears while the terminal reads session history. The status row shows the last journal event read. You can edit a draft, read `/help`, or detach with `/quit` or `/exit`. Once the live prompt appears, press Enter or Tab to send the draft.
 
 When a question or approval changes while Enter, Tab, or Esc is queued,
 the terminal keeps the draft. Read the new prompt and press the key again
