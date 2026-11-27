@@ -165,6 +165,15 @@ impl Registry {
         })
     }
 
+    pub(super) fn voice_route(&self, machine: &str) -> Option<(Client, crate::DirectoryRoute)> {
+        let state = self.state.lock();
+        let known = state.machines.get(machine)?;
+        Some((
+            known.client.clone(),
+            crate::DirectoryRoute::new(known.current.clone(), self.changed.subscribe()),
+        ))
+    }
+
     /// The stamp a folder listing of `machine` starts under. Without a
     /// registration it lasts until one is made.
     pub(super) fn directory_route(&self, machine: &str) -> crate::DirectoryRoute {

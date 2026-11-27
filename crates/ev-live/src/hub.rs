@@ -565,6 +565,10 @@ impl Hub {
         self.spawn_task(make(self.inner.cancel.child_token()));
     }
 
+    pub fn voice_route(&self, machine: &str) -> Option<(ev_client::Client, crate::DirectoryRoute)> {
+        self.inner.source.voice_route(machine)
+    }
+
     /// Looks up a phone address on demand, without extending the health poll.
     pub fn phone_pairing(
         &self,
