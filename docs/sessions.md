@@ -55,7 +55,9 @@ example, `ev sesions` fails and suggests `ev sessions`; `ev -- sesions`
 sends the word as a prompt.
 
 A session ID is 32 lowercase hexadecimal characters. Commands that take
-an ID also accept a unique prefix of it, and most accept `last`.
+an ID also accept a unique prefix of it, and most accept `last`. If a
+prefix matches several sessions, the error lists up to three matching
+IDs with their machine names and gives the number of remaining matches.
 
 ## Inputs
 

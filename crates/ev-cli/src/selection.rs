@@ -1,5 +1,7 @@
 //! Session selection and bounded cross-machine reads shared by CLI commands.
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::fmt::Write as _;
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -8,9 +10,10 @@ use ev_client::{Client, Server, SessionInfo};
 use crate::{Error, Result};
 
 pub fn select(
-    sessions: Vec<SessionInfo>,
+    mut sessions: Vec<SessionInfo>,
     reference: &str,
     cwd: Option<&str>,
+    machine: &str,
 ) -> Result<Option<SessionInfo>> {
     if reference == "last" {
         return Ok(sessions
@@ -29,16 +32,61 @@ pub fn select(
                 }
             }));
     }
-    let mut matches = sessions
-        .into_iter()
-        .filter(|session| session.id.starts_with(reference));
-    let first = matches.next();
-    if matches.next().is_some() {
-        return Err(Error::Usage(format!(
-            "session prefix {reference:?} is ambiguous"
-        )));
+    sessions.retain(|session| session.id.starts_with(reference));
+    if sessions.len() > 1 {
+        let machine = match machine {
+            "" => "local",
+            vm if vm.starts_with("vm:") => "selected VM",
+            name => name,
+        };
+        return Err(ambiguous(
+            reference,
+            sessions.iter().map(|s| (machine, s.id.as_str())),
+        ));
     }
-    Ok(first)
+    Ok(sessions.pop())
+}
+
+/// Names only session IDs and their machines; titles and directories can be private.
+pub fn ambiguous<'a>(
+    reference: &str,
+    candidates: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Error {
+    const SHOWN: usize = 3;
+    let mut groups: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (machine, id) in candidates {
+        groups.entry(machine).or_default().insert(id);
+    }
+    let count: usize = groups.values().map(BTreeSet::len).sum();
+    let across = if groups.len() > 1 {
+        " across machines"
+    } else {
+        ""
+    };
+    let mut message = format!("session prefix {} is ambiguous{across}", label(reference));
+    // show one from each machine first, even if the first has many matches.
+    let first = groups
+        .iter()
+        .map(|(machine, ids)| (machine, ids.first().expect("nonempty group")));
+    let rest = groups
+        .iter()
+        .flat_map(|(machine, ids)| ids.iter().skip(1).map(move |id| (machine, id)));
+    for (machine, id) in first.chain(rest).take(SHOWN) {
+        let _ = write!(message, "\n  {} on {}", label(id), label(machine));
+    }
+    if count > SHOWN {
+        let _ = write!(message, "\n  {} more", count - SHOWN);
+    }
+    Error::Usage(message)
+}
+
+fn label(value: &str) -> String {
+    let mut chars = value.chars();
+    let mut text: String = chars.by_ref().take(64).collect();
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    format!("{text:?}")
 }
 
 /// How many servers are listed at once.
@@ -167,13 +215,16 @@ mod tests {
             session("wanted", "/here", "idle", "2026-10-23T09:00:00Z"),
         ];
         assert_eq!(
-            select(rows.clone(), "last", Some("/here"))
+            select(rows.clone(), "last", Some("/here"), "local")
                 .unwrap()
                 .unwrap()
                 .id,
             "wanted"
         );
-        assert_eq!(select(rows, "last", None).unwrap().unwrap().id, "new-other");
+        assert_eq!(
+            select(rows, "last", None, "local").unwrap().unwrap().id,
+            "new-other"
+        );
     }
     #[test]
     fn prefixes_are_unique_and_missing_sessions_are_distinct_from_errors() {
@@ -181,10 +232,14 @@ mod tests {
             session("abc2", "/b", "closed", "2026-10-23T11:00:00Z"),
             session("abc1", "/a", "idle", "2026-10-23T12:00:00Z"),
         ];
-        assert!(select(rows.clone(), "abc", None).is_err());
-        assert!(select(rows.clone(), "missing", None).unwrap().is_none());
+        assert!(select(rows.clone(), "abc", None, "local").is_err());
+        assert!(
+            select(rows.clone(), "missing", None, "local")
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
-            select(rows, "abc2", None).unwrap().unwrap().status,
+            select(rows, "abc2", None, "local").unwrap().unwrap().status,
             "closed"
         );
     }
@@ -196,7 +251,10 @@ mod tests {
             session("second", "/a", "idle", "2026-10-23T12:00:00Z"),
         ];
         assert_eq!(
-            select(rows, "last", Some("/a")).unwrap().unwrap().id,
+            select(rows, "last", Some("/a"), "local")
+                .unwrap()
+                .unwrap()
+                .id,
             "first"
         );
     }

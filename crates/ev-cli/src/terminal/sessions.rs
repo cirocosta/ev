@@ -231,7 +231,7 @@ mod tests {
         for line in &visible[1..=RECENT] {
             let id = line.split_whitespace().next().unwrap();
             assert!(
-                crate::selection::select(rows.clone(), id, None)
+                crate::selection::select(rows.clone(), id, None, "local")
                     .unwrap()
                     .is_some()
             );

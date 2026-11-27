@@ -300,10 +300,49 @@ fn default_lookup_keeps_local_precedence_and_foreign_fallback() {
     wait_b.join().unwrap();
     assert_eq!(
         error.to_string(),
-        format!("session prefix {prefix:?} is ambiguous across machines")
+        format!(
+            "session prefix {prefix:?} is ambiguous across machines\n  {ID:?} on \"a\"\n  {OTHER:?} on \"b\""
+        )
     );
 }
 
+#[test]
+fn ambiguous_prefix_shows_distinct_matches_in_machine_and_id_order() {
+    let machine = "remote\n\u{202e}line";
+    let mut rows: Vec<_> = (1..=5).rev().map(|i| row(&format!("aa{i:030x}"))).collect();
+    rows.push(rows[0].clone());
+    let expected = format!(
+        "session prefix \"aa\" is ambiguous\n  \"aa{one:030x}\" on {machine:?}\n  \"aa{two:030x}\" on {machine:?}\n  \"aa{three:030x}\" on {machine:?}\n  2 more",
+        one = 1,
+        two = 2,
+        three = 3,
+    );
+    for _ in 0..2 {
+        let message = locate(vec![list(&json!(rows))], machine, "aa")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(message, expected);
+        rows.reverse();
+    }
+
+    let vm = locate(vec![list(&json!(rows))], "vm:/private/state", "aa").unwrap_err();
+    assert!(vm.to_string().contains("selected VM"));
+    assert!(!vm.to_string().contains("/private/state"));
+
+    let long = "a".repeat(1024);
+    let mut first = row(&format!("{long}one"));
+    first["cwd"] = json!("/private/workspace");
+    first["title"] = json!("private prompt");
+    let error = locate(
+        vec![list(&json!([first, row(&format!("{long}two"))]))],
+        &long,
+        &long,
+    )
+    .unwrap_err();
+    let text = error.to_string();
+    assert!(text.len() < 500 && text.contains('…'), "{text}");
+    assert!(!text.contains("private"), "{text}");
+}
 
 #[test]
 fn an_ambiguous_peer_lists_matches_from_both_catalogues() {
@@ -321,7 +360,16 @@ fn an_ambiguous_peer_lists_matches_from_both_catalogues() {
     wait_b.join().unwrap();
     assert!(matches!(error, Error::Usage(_)));
     let message = error.to_string();
-    for (machine, id) in [("alpha.one", ID), ("alpha.two", OTHER), ("alpha.two", third)] {
-        assert!(message.lines().any(|line| line.contains(machine) && line.contains(id)), "{message}");
+    for (machine, id) in [
+        ("alpha.one", ID),
+        ("alpha.two", OTHER),
+        ("alpha.two", third),
+    ] {
+        assert!(
+            message
+                .lines()
+                .any(|line| line.contains(machine) && line.contains(id)),
+            "{message}"
+        );
     }
 }
