@@ -872,6 +872,19 @@ try:
     request('POST', '/v1/sessions/'+session_id+'/commands', {'type':'control.claim'})
     wait_for(lambda: y >= 2 and 'observing' in ''.join(rows[y-2]), 'observe another controller')
     assert controller() == 'observer-qa'
+    if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
+        committed = [''.join(row) for row in rows[:max(0, y-3)]]
+        os.write(master, b'draft\x1b[D\x12second')
+        wait_for(lambda: line().strip() == 'find> second' and 'second test prompt' in ''.join(rows[y-2]), 'find prior input')
+        assert_committed()
+        os.write(master, b'\x03!')
+        wait_for(lambda: line().strip() == '> draf!t', 'cancel restores the cursor')
+        os.write(master, b'\x12second\r')
+        wait_for(lambda: line().strip() == '> second test prompt', 'Enter selects without sending')
+        assert controller() == 'observer-qa', 'selecting history took control'
+        assert_committed()
+        os.write(master, b'\x03')
+        wait_for(lambda: line().strip() == '>', 'clear selected input')
     for command, marker in [('model', b'ev: model: fixture-model'), ('provider', b'ev: provider: fixture'),
                             ('effort', b'ev: effort: provider default'), ('status', b'Reported tokens (ended turns)'),
                             ('help', b'Commands:')]:

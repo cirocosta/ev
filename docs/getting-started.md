@@ -191,6 +191,7 @@ session with `/close` or `ev close`; see [Sessions](sessions.md).
 | Ctrl-J, Alt-Enter, Shift-Enter | Inserts a newline. |
 | Esc | Denies a pending approval; otherwise interrupts the running turn. |
 | Up, Down | Recalls earlier inputs of this client, up to 100. |
+| Ctrl-R | Searches those inputs for the text you type. In search, Ctrl-R or Up shows an older match and Down shows a newer one. Enter selects the match for editing. Esc or Ctrl-C returns to your draft. |
 | Ctrl-C | Clears the draft. On an empty draft, detaches. |
 | Ctrl-D | On an empty draft, detaches. |
 | Ctrl-Z | Suspends the client, as in a shell. |
