@@ -296,6 +296,42 @@ fn a_message_over_the_input_limit_stays_in_the_draft_unsent() {
 }
 
 #[test]
+fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    for (draft, expected) in [
+        ("/", "/help lists commands"),
+        ("/p", "/provider [NAME [MODEL]]  /plan [on|off|implement]"),
+        ("/plan ", "/plan [on|off|implement]"),
+        ("/plan on", ""),
+        ("/quit", ""),
+        (" /plan", ""),
+        ("/tmp/notes", ""),
+    ] {
+        ui.draft.set(draft);
+        assert_eq!(ui.status(), expected, "{draft}");
+    }
+    ui.draft.set("/mo");
+    assert_eq!(ui.status(), "/model [ID]");
+    ui.transition = true;
+    assert_eq!(ui.status(), "");
+    ui.transition = false;
+    ui.turn = "running".into();
+    ui.activity = "waiting".into();
+    assert_eq!(ui.status(), "[waiting] ");
+    ui.turn.clear();
+    ui.question = Some(Question::default());
+    assert_eq!(ui.status(), "");
+    ui.question = None;
+    ui.approval = Some(Approval::default());
+    assert_eq!(ui.status(), "");
+    ui.approval = None;
+    ui.controller = "another client".into();
+    assert_eq!(ui.status(), "[observing] ");
+}
+
+#[test]
 fn a_lost_server_leaves_no_claim_of_live_work_in_the_status() {
     let app = test_app();
     let mut ui = test_ui(&app);
