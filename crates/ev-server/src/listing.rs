@@ -934,6 +934,7 @@ mod tests {
     #[tokio::test]
     async fn session_list_hints_are_advisory() {
         use axum::http::{StatusCode, header::ETAG};
+        use std::fmt::Write as _;
         let (root, app) = finished(16);
         let id = finished_id(16);
         let child = finished_id(17);
@@ -953,7 +954,7 @@ mod tests {
             let mut journal = format!("{event}\n");
             if close {
                 let closed = json!({"seq":2,"time":time,"type":"close"});
-                journal.push_str(&format!("{closed}\n"));
+                writeln!(journal, "{closed}").unwrap();
             }
             std::fs::write(
                 root.path().join(format!("state/sessions/{id}.jsonl")),
