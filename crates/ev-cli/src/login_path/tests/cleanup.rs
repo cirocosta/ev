@@ -70,8 +70,15 @@ fn a_stopped_signal_helper_is_reaped_at_the_cleanup_deadline() {
     let start = Instant::now();
     let budget = Duration::from_millis(100);
     reap_helper(helper, done, start + budget);
-    assert!(start.elapsed() >= budget);
-    assert!(rustix::process::getpgid(Some(pid)).is_err());
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed >= budget && elapsed < Duration::from_secs(3),
+        "{elapsed:?}"
+    );
+    assert!(matches!(
+        waitpid(Some(pid), WaitOptions::NOHANG),
+        Err(rustix::io::Errno::CHILD)
+    ));
 }
 
 #[test]
