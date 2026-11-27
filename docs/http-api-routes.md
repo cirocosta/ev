@@ -132,6 +132,7 @@ never echoes a credential.
 | `POST /v1/sessions` | client | Creates a session, or returns the one that `id` already names. Answers the session entry. See below. |
 | `GET /v1/sessions/{id}` | client | One session's entry of the list, with an `ETag`. Does not load the session. [HTTP API](http-api.md) lists the entry's fields. |
 | `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |
+| `GET /v1/sessions/{id}/volume-witness` | client | Passive creation provenance inspection. Returns `{"status":"witnessed"}` for matching local and journal records, `unwitnessed` without a journal witness, or `mismatch` if the expected record cannot be confirmed. Does not establish source trust or authorize cleanup. The CLI displays `unknown` on older servers without this route. |
 | `GET /v1/sessions/{id}/events` | client | NDJSON event stream. `after=N` is the cursor; `view=compact` opts into [smaller message records](http-api.md#event-streams). |
 | `POST /v1/sessions/{id}/commands` | client | Runs one command. See [Session commands](http-api-commands.md). |
 | `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`, [`expected_turn`, `expected_incarnation`, and `stop_children`](http-api.md#conditional-archive). A repeat without a precondition succeeds if the archive decisions agree and cleanup completes. |
@@ -144,9 +145,8 @@ never echoes a credential.
 
 ### Archiving a session
 
-Without `expected_turn`, archive can stop whichever turn is active. Send `""`
-for no active turn, or the confirmed turn ID (a turn waiting for approval or an
-answer is still active). A mismatch returns `409 archive_turn_mismatch`.
+Without `expected_turn`, archive can stop any active turn. Send `""` for no active turn,
+or the confirmed turn ID. A mismatch returns `409 archive_turn_mismatch`.
 
 Send `expected_incarnation` with the nonempty `incarnation` from the selected
 session entry to guard against ID reuse. A mismatch or a journal without an

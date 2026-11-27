@@ -156,8 +156,6 @@ impl ArchiveReview {
 /// One entry of `GET /v1/sessions`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SessionInfo {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volume_witness_status: Option<String>,
     #[serde(default)]
     pub fork: Option<ev_protocol::Fork>,
     /// The effective organizational association, including durable moves.

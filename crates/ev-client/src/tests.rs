@@ -518,22 +518,6 @@ fn explicit_volume_witness_route_is_optional_on_old_servers() {
 }
 
 #[test]
-fn volume_witness_status_is_additive_on_the_wire() {
-    #[derive(serde::Deserialize)]
-    struct LegacyRow {
-        id: String,
-    }
-    let mut row = serde_json::json!({"id":"a","cwd":"/w","title":"fixture","status":"idle","updated":"2026-10-19T10:00:00Z"});
-    let old: SessionInfo = serde_json::from_value(row.clone()).unwrap();
-    assert_eq!(old.volume_witness_status, None);
-    row["volume_witness_status"] = serde_json::json!("witnessed");
-    let legacy: LegacyRow = serde_json::from_value(row.clone()).unwrap();
-    assert_eq!(legacy.id, "a");
-    let new: SessionInfo = serde_json::from_value(row).unwrap();
-    assert_eq!(new.volume_witness_status.as_deref(), Some("witnessed"));
-}
-
-#[test]
 fn a_person_s_title_wins_over_the_label() {
     let listed = |meta: &str| -> SessionInfo {
         serde_json::from_str(&format!(
