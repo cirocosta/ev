@@ -1981,6 +1981,58 @@ fn accepted_input_after_failure_clears_only_the_unchanged_recovered_draft() {
     }
 }
 #[test]
+fn a_full_replay_never_restores_a_previous_journals_discard() {
+    let app = test_app();
+    for (incarnation, discard_before_live, draft) in [
+        ("a", true, ""),
+        ("b", true, "newer draft"),
+        ("b", false, ""),
+        ("b", false, "newer draft"),
+    ] {
+        let mut ui = test_ui(&app);
+        let session = |inc: &str| {
+            serde_json::from_value(serde_json::json!({
+                "seq":1,"time":"2026-10-23T00:00:00Z","type":"session",
+                "session":{"id":"abc","cwd":"/tmp","incarnation":inc.repeat(32)}
+            }))
+            .unwrap()
+        };
+        ui.event(session("a")).unwrap();
+        ui.go_live(None).unwrap();
+        ui.submit("local input", "queue").unwrap();
+        let id = ui.unconfirmed[0].0.clone();
+        accepted_input_with_id(&mut ui, &id, "local input");
+        ui.update(Update::Follow(Signal::Reset)).unwrap();
+        ui.event(session(incarnation)).unwrap();
+        accepted_input_with_id(&mut ui, &id, "local input");
+        ui.draft.set(draft);
+        let discard = serde_json::from_value(serde_json::json!({
+            "seq":3,"time":"2026-10-23T00:00:00Z","type":"discard",
+            "discard":{"input":id,"reason":"server restarted"}
+        }))
+        .unwrap();
+        let live = serde_json::from_value(serde_json::json!({"controller":"test-client"})).unwrap();
+        if discard_before_live {
+            ui.event(discard).unwrap();
+            assert!(
+                ui.replay
+                    .take_text("abc")
+                    .iter()
+                    .any(|line| line.contains("discarded"))
+            );
+            ui.go_live(Some(&live)).unwrap();
+        } else {
+            ui.go_live(Some(&live)).unwrap();
+            ui.event(discard).unwrap();
+        }
+        assert_eq!(
+            &*ui.draft, draft,
+            "incarnation {incarnation}; discard before live {discard_before_live}"
+        );
+    }
+}
+
+#[test]
 fn missed_discards_wait_for_the_reconnected_controller() {
     let app = test_app();
     for (controller, newer, expected) in [
