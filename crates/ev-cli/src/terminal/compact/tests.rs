@@ -225,6 +225,43 @@ fn shell_exit_and_error_are_visible_even_without_failed_flag() {
 }
 
 #[test]
+fn compact_test_failures_name_the_case_before_runner_output() {
+    let facts: Facts = serde_json::from_value(json!({
+        "tests": {
+            "totals":{"tests":3,"failed":1,"skipped":1},
+            "files":[{"cases":[{"name":"tests::adds","status":"pass"},
+                               {"name":"tests::totals","status":"fail"}]}]
+        }
+    }))
+    .unwrap();
+    for (exit, error, reason) in [
+        (101, "", "tests::totals"),
+        (0, "", "tests::totals"),
+        (1, "pipe failed", "pipe failed"),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start(
+            "",
+            &call("c", "shell", json!({"command":"cargo test --workspace"})),
+            80,
+        );
+        let envelope = json!({"id":"sh1","exit_code":exit,"output":"Compiling shop","error":error})
+            .to_string();
+        let row = tools.finish(
+            "",
+            Outcome {
+                facts: Some(&facts),
+                ..outcome(&envelope)
+            },
+            80,
+        );
+        assert!(row.contains(reason), "{row}");
+        assert!(!row.contains("Compiling shop"), "{row}");
+        assert!(row.contains("tests failed"), "{row}");
+    }
+}
+
+#[test]
 fn partial_shell_facts_do_not_establish_success() {
     let mut tools = Tools::new(true);
     tools.start(
