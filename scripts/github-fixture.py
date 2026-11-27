@@ -87,6 +87,34 @@ INLINE = [
      "body": "This anchor moved in a later push.", "user": user("dev")},
 ]
 
+DENSE_REVIEW_LINES = 31
+
+
+def long_review_reply(heading):
+    pieces = [
+        f"**Step {index}** calls `parse(token)` before `flush(saved[{index}])` "
+        "and [reads details](https://example.com/log)."
+        for index in range(660)
+    ]
+    return heading + "\n\n" + "\n".join(pieces)[:63000]
+
+
+def dense_review():
+    INLINE.append({
+        "id": 75, "in_reply_to_id": 71, "body": long_review_reply("Code-heavy latest reply."), "user": user("dev"),
+    })
+    for index in range(DENSE_REVIEW_LINES):
+        root = 100 + index * 10
+        INLINE.append({
+            "id": root, "path": "src/parse.rs", "line": 42 + index, "side": "RIGHT", "commit_id": HEAD,
+            "body": f"Keep the `token_{index}` boundary.", "user": user("dev"),
+        })
+        for offset in range(1, 3):
+            INLINE.append({
+                "id": root + offset, "in_reply_to_id": root,
+                "body": f"Checked line {42 + index}, case `{offset}`.", "user": user("maria"),
+            })
+
 
 def job(job_id, attempt, conclusion, step):
     return {
@@ -191,9 +219,13 @@ class Handler(BaseHTTPRequestHandler):
                 comments = list(INLINE)
             return self.reply(200, comments)
         if path == REPO + "/pulls/42/files":
+            dense = state["dense_review"]
+            count = 1 + (DENSE_REVIEW_LINES if dense else 0)
+            patch = f"@@ -41 +41,{count} @@\n-use crate::headers;\n+use crate::parser;"
+            if dense:
+                patch += "".join(f"\n+let token_{index} = parser.next();" for index in range(DENSE_REVIEW_LINES))
             return self.reply(200, [{
-                "filename": "src/parse.rs", "status": "modified", "additions": 1, "deletions": 1,
-                "patch": "@@ -41 +41 @@\n-use crate::headers;\n+use crate::parser;",
+                "filename": "src/parse.rs", "status": "modified", "additions": count, "deletions": 1, "patch": patch,
             }])
         m = re.fullmatch(REPO + r"/pulls/(\d+)(?:/(reviews|comments))?", path)
         if m:
@@ -253,6 +285,8 @@ class Handler(BaseHTTPRequestHandler):
                     "html_url": f"https://github.com/fixture/app/pull/42#discussion_r{state['next']}",
                 }
                 INLINE.append(comment)
+                if state["dense_review"]:
+                    next(row for row in INLINE if row["id"] == 75)["body"] = long_review_reply("Refreshed code-heavy reply.")
             return self.reply(201, comment)
         if path == REPO + "/pulls":
             if not all(body.get(key) for key in ("head", "base", "title")):
@@ -363,9 +397,14 @@ def main():
     parser.add_argument("--reject-pull-labels-once", action="store_true",
                         help="refuse the first label write to a newly created pull request")
     parser.add_argument("--hold-counts", type=Path, help="wait for this file before returning open counts")
+    parser.add_argument("--dense-review", action="store_true", help="add many threads and a long review reply to PR 42")
     args = parser.parse_args()
     state["slow"], state["lag"], state["drop"] = args.slow, args.lag, args.drop
     state["hold_counts"] = args.hold_counts
+    state["dense_review"] = args.dense_review
+    if args.dense_review:
+        PULL["additions"] += DENSE_REVIEW_LINES
+        dense_review()
     state["hold_issue_labels"] = args.hold_issue_labels
     state["hold_label_page"] = args.hold_label_page
     state["label_pages"] = max(1, args.label_pages)

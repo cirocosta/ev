@@ -304,7 +304,7 @@ final class GitHubTests: XCTestCase {
         keep("live-7-commented", of: app)
     }
 
-    func launch(_ key: String, name: String) throws -> XCUIApplication {
+    func launch(_ key: String, name: String, size: String? = nil) throws -> XCUIApplication {
         guard let spec = ProcessInfo.processInfo.environment[key] else {
             throw XCTSkip("set TEST_RUNNER_\(key) to url,token")
         }
@@ -312,6 +312,9 @@ final class GitHubTests: XCTestCase {
         let app = XCUIApplication()
         // the fragment names the machine on screen.
         app.launchEnvironment = ["EV_URL": "\(parts[0])#\(name)", "EV_TOKEN": parts.count > 1 ? parts[1] : ""]
+        if let size {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", size]
+        }
         app.launch()
         return app
     }
