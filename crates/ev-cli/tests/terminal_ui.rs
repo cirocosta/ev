@@ -737,6 +737,14 @@ try:
     assert_committed()
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'Ctrl-C clears draft')
+    if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
+        os.write(master, b'\x1b[200~first\nkeep old\nlast\x1b[201~')
+        # Ctrl-A, Left and Ctrl-U clear the middle line for its replacement.
+        os.write(master, b'\x01\x1b[D\x15keep new')
+        wait_for(lambda: line().strip() == r'> first\nkeep new\nlast', 'edit the middle of a paste')
+        assert_committed()
+        os.write(master, b'\x03')
+        wait_for(lambda: line().strip() == '>', 'clear edited paste')
     session_id = re.search(rb'ev session ([a-f0-9]+)', raw).group(1).decode()
     def session_info():
         return request('GET', '/v1/sessions/'+session_id)
