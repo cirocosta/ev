@@ -27,15 +27,16 @@ const SLOW_ROUTES: usize = 3;
 const ID: usize = 12;
 
 impl App {
-    pub fn top(&self, input: &[String]) -> Result<()> {
+    pub fn top(input: &[String]) -> Result<()> {
         let args = Args::plain(input, &["remote", "interval"], &["once"])?;
+        let app = Self::find()?;
         no_words(&args)?;
         let interval = if args.has("interval") {
             interval(args.get("interval"))?
         } else {
             INTERVAL
         };
-        let client = self.connect(args.get("remote"))?;
+        let client = app.connect(args.get("remote"))?;
         let mut jitter = Jitter::new();
         let (mut before, mut at) = read(&client)?;
         let mut stdout = std::io::stdout();

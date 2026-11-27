@@ -5,8 +5,9 @@ use ev_client::remotes::Profiles;
 
 use crate::{Error, Result, app::App, args::Args};
 
-pub fn run(app: &App, input: &[String]) -> Result<()> {
+pub fn run(input: &[String]) -> Result<()> {
     let args = Args::plain(input, &["remote", "address"], &["allow-redirected-qr"])?;
+    let app = App::find()?;
     crate::app::no_words(&args)?;
     let address = args.has("address").then(|| args.get("address"));
     if args.has("remote") && address.is_some() {
@@ -32,7 +33,7 @@ pub fn run(app: &App, input: &[String]) -> Result<()> {
             token: remote.token.clone(),
         }
     } else {
-        local_target(app, address)?
+        local_target(&app, address)?
     };
     let parsed = target.url().map_err(|error| {
         let message = match (args.has("remote"), error) {

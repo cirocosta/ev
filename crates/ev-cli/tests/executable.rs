@@ -185,6 +185,54 @@ fn a_standalone_help_flag_needs_no_home_directory() {
 }
 
 #[test]
+fn option_help_uses_the_command_parser_without_a_home_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| command(dir.path()).env_clear().args(args).output().unwrap();
+    for (topic, args) in [
+        ("show", &["show", "--transcript", "--help"][..]),
+        ("sessions", &["sessions", "--top-level", "-help"]),
+        ("ask", &["ask", "--json", "-h"]),
+        ("sessions", &["sessions", "delete", "--yes", "-h"]),
+        ("view", &["view", "./missing", "-h"]),
+    ] {
+        let expected = checked(run(&["help", topic]));
+        let actual = checked(run(args));
+        assert_eq!(actual.stdout, expected.stdout, "{args:?}");
+        assert_eq!(actual.stderr, b"");
+        let configured = checked(command(dir.path()).args(args).output().unwrap());
+        assert_eq!(configured.stdout, expected.stdout, "{args:?}");
+        assert_eq!(configured.stderr, b"");
+    }
+    let mut ask = command(dir.path());
+    ask.env_clear()
+        .args(["ask", "--stdin", "--help"])
+        .stdin(Stdio::piped());
+    // bounded keeps the writer open until the process exits.
+    let actual = checked(bounded(ask));
+    assert_eq!(actual.stdout, checked(run(&["help", "ask"])).stdout);
+    assert_eq!(actual.stderr, b"");
+
+    let decision = run(&["decide", "--model", "small", "--help"]);
+    assert_eq!(decision.status.code(), Some(2));
+    assert_eq!(decision.stdout, b"");
+    assert!(String::from_utf8_lossy(&decision.stderr).contains("decide answers a question"));
+
+    // These invocations reach path discovery: the help spelling was an
+    // option value or a literal session reference, or no help was requested.
+    for args in [
+        &["show", "--remote", "--help"][..],
+        &["show", "--", "--help"],
+        &["view", "./missing"],
+    ] {
+        let actual = run(args);
+        assert_eq!(actual.status.code(), Some(1), "{args:?}");
+        assert_eq!(actual.stdout, b"", "{args:?}");
+        assert_eq!(actual.stderr, b"ev: HOME is required to locate ev files\n");
+    }
+    assert!(!dir.path().join("state").exists());
+}
+
+#[test]
 fn root_help_fits_one_screen_and_links_to_the_complete_offline_reference() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {

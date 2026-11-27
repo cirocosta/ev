@@ -15,12 +15,13 @@ use crate::app::App;
 use crate::{Error, Result, args::Args, selection::single_line, turn::Outcome};
 
 impl App {
-    pub fn show(&self, input: &[String]) -> Result<()> {
+    pub fn show(input: &[String]) -> Result<()> {
         let args = Args::plain(
             input,
             &["remote", "last"],
             &["answer", "transcript", "json"],
         )?;
+        let app = Self::find()?;
         let reference = match args.words.as_slice() {
             [reference] => reference,
             [] => {
@@ -42,7 +43,7 @@ impl App {
             ));
         }
         let last = last_turns(&args)?;
-        let (client, session, _) = self.locate(&args, reference)?;
+        let (client, session, _) = app.locate(&args, reference)?;
         let view = if args.flag("transcript") {
             View::Transcript
         } else {

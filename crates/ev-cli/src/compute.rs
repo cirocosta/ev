@@ -10,10 +10,11 @@ use crate::{Result, args::Args, selection::single_line};
 const WIDTH: usize = 100;
 
 impl App {
-    pub fn compute(&self, input: &[String]) -> Result<()> {
+    pub fn compute(input: &[String]) -> Result<()> {
         let args = Args::plain(input, &["remote"], &["refresh", "json"])?;
+        let app = Self::find()?;
         no_words(&args)?;
-        let client = self.connect(args.get("remote"))?;
+        let client = app.connect(args.get("remote"))?;
         let pools = client.compute(args.flag("refresh"))?;
         if args.flag("json") {
             writeln!(

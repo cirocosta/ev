@@ -208,8 +208,9 @@ fn scratch_file() -> Result<std::fs::File> {
 }
 
 impl App {
-    pub fn volumes(&self, input: &[String]) -> Result<()> {
+    pub fn volumes(input: &[String]) -> Result<()> {
         let args = Args::plain(input, &["remote"], &[])?;
+        let app = Self::find()?;
         let words = args.words.iter().map(String::as_str).collect::<Vec<_>>();
         // a mistake needs no server, and is reported before any machine error.
         if !matches!(
@@ -218,7 +219,7 @@ impl App {
         ) {
             return Err(Error::Usage(USAGE.into()));
         }
-        let client = self.connect(args.get("remote"))?;
+        let client = app.connect(args.get("remote"))?;
         match words.as_slice() {
             [] => {
                 for volume in client.volumes()? {
