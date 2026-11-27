@@ -284,7 +284,8 @@ One client at a time controls a session. To watch from another terminal,
 open the session on its running server with `ev resume --observe ID`.
 You can read `/status` and `/edits --file PATH` while the controller works.
 To take control from this watcher, detach with Ctrl-D at an empty prompt,
-then run `ev resume ID`.
+then run `ev resume ID`. For a named server, add `--remote NAME` to both
+resume commands.
 
 An ordinary `ev resume ID` takes control on attachment. If another
 client later takes control, the ordinary terminal prints:
