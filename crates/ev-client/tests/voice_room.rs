@@ -190,7 +190,6 @@ async fn selected_origin_exchanges_duplex_media_and_keyed_controls() {
             })
             .await
             .unwrap();
-        assert!(socket.receive().await.unwrap().is_none());
         let reply = socket.receive().await.unwrap().unwrap();
         let packet = Packet::decode(&reply).unwrap();
         assert_eq!((packet.sequence, packet.epoch), (3, 7));

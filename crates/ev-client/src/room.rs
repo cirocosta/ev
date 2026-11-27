@@ -249,23 +249,33 @@ impl Media {
         .map_err(|_| "voice capture stalled".to_owned())?
         .map_err(|e| e.to_string())
     }
+    /// A normal peer close ends the call. An unframed disconnect interrupts it.
     pub async fn receive(&mut self) -> Result<Option<bytes::Bytes>, String> {
-        match self.0.next().await {
-            Some(Ok(Message::Binary(data))) if Packet::decode(&data).is_some() => Ok(Some(data)),
-            Some(Ok(Message::Ping(_))) => {
-                tokio::time::timeout(Duration::from_millis(250), self.0.flush())
-                    .await
-                    .map_err(|_| "voice pong stalled".to_owned())?
-                    .map_err(|e| e.to_string())?;
-                Ok(None)
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+        loop {
+            match self.0.next().await {
+                Some(Ok(Message::Binary(data))) if Packet::decode(&data).is_some() => {
+                    return Ok(Some(data));
+                }
+                Some(Ok(Message::Ping(_))) => {
+                    tokio::time::timeout(Duration::from_millis(250), self.0.flush())
+                        .await
+                        .map_err(|_| "voice pong stalled".to_owned())?
+                        .map_err(|e| e.to_string())?;
+                }
+                Some(Ok(Message::Pong(_))) => {}
+                Some(Ok(Message::Close(Some(frame)))) if frame.code == CloseCode::Normal => {
+                    return Ok(None);
+                }
+                Some(Ok(Message::Close(Some(frame)))) if !frame.reason.is_empty() => {
+                    return Err(frame.reason.to_string());
+                }
+                Some(Ok(Message::Close(_))) | None => {
+                    return Err("Voice media connection closed.".into());
+                }
+                Some(Err(e)) => return Err(e.to_string()),
+                _ => return Err("Invalid voice media packet.".into()),
             }
-            Some(Ok(Message::Pong(_))) => Ok(None),
-            Some(Ok(Message::Close(Some(frame)))) if !frame.reason.is_empty() => {
-                Err(frame.reason.to_string())
-            }
-            Some(Ok(Message::Close(_))) | None => Err("Voice media connection closed.".into()),
-            Some(Err(e)) => Err(e.to_string()),
-            _ => Err("Invalid voice media packet.".into()),
         }
     }
 }
