@@ -1,6 +1,6 @@
 //! One native voice admission on the server that owns the open session.
 use ev_protocol::voice_room::{self as wire, Packet};
-use futures_util::{SinkExt as _, StreamExt as _};
+use futures_util::{Sink, SinkExt as _, Stream, StreamExt as _};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -230,40 +230,106 @@ impl Attempt {
             .await
             .map_err(|_| Error::Invalid("voice media connection timed out".into()))?
             .map_err(Error::Invalid)?;
-        Ok(Media(socket))
+        Ok(Media::from(socket))
     }
 }
 
-pub struct Media(websocket::Socket);
+type SocketError = tokio_tungstenite::tungstenite::Error;
+
+trait MediaSocket:
+    Stream<Item = Result<Message, SocketError>> + Sink<Message, Error = SocketError> + Unpin + Send
+{
+}
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> MediaSocket
+    for tokio_tungstenite::WebSocketStream<S>
+{
+}
+
+type Connection = std::sync::Mutex<Box<dyn MediaSocket>>;
+pub struct Media(Connection);
+
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>
+    From<tokio_tungstenite::WebSocketStream<S>> for Media
+{
+    fn from(socket: tokio_tungstenite::WebSocketStream<S>) -> Self {
+        Self(std::sync::Mutex::new(Box::new(socket)))
+    }
+}
+
+pub struct Playback<'a>(&'a Connection);
+pub struct Capture<'a>(&'a Connection);
+
 impl Media {
+    /// Both halves borrow this attempt. Hold the socket only for one nonblocking poll.
+    pub fn split(&mut self) -> (Playback<'_>, Capture<'_>) {
+        (Playback(&self.0), Capture(&self.0))
+    }
+
     /// Flush a normal close before releasing the room over HTTP.
     pub async fn close(&mut self) {
-        let _ = tokio::time::timeout(Duration::from_millis(250), self.0.close(None)).await;
+        let socket = self.0.get_mut().expect("voice socket mutex");
+        let _ = tokio::time::timeout(
+            Duration::from_millis(250),
+            socket.send(Message::Close(None)),
+        )
+        .await;
     }
+
     pub async fn capture(&mut self, packet: Packet<'_>) -> Result<(), String> {
+        let (_, mut writer) = self.split();
+        writer.start(packet)?;
+        writer.flush().await
+    }
+
+    pub async fn receive(&mut self) -> Result<Option<bytes::Bytes>, String> {
+        self.split().0.receive().await
+    }
+}
+impl Capture<'_> {
+    /// Submit under the caller's microphone gate. Flush before submitting again.
+    /// Once committed to the websocket, a partially written frame cannot be withdrawn.
+    pub fn start(&mut self, packet: Packet<'_>) -> Result<(), String> {
+        self.0
+            .lock()
+            .expect("voice socket mutex")
+            .start_send_unpin(Message::Binary(packet.encode().into()))
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn flush(&mut self) -> Result<(), String> {
         tokio::time::timeout(
             Duration::from_millis(250),
-            self.0.send(Message::Binary(packet.encode().into())),
+            std::future::poll_fn(|cx| {
+                self.0
+                    .lock()
+                    .expect("voice socket mutex")
+                    .poll_flush_unpin(cx)
+            }),
         )
         .await
         .map_err(|_| "voice capture stalled".to_owned())?
         .map_err(|e| e.to_string())
     }
+}
+impl Playback<'_> {
     /// A normal peer close ends the call. An unframed disconnect interrupts it.
     pub async fn receive(&mut self) -> Result<Option<bytes::Bytes>, String> {
         use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
         loop {
-            match self.0.next().await {
+            let message = std::future::poll_fn(|cx| {
+                self.0
+                    .lock()
+                    .expect("voice socket mutex")
+                    .poll_next_unpin(cx)
+            })
+            .await;
+            match message {
                 Some(Ok(Message::Binary(data))) if Packet::decode(&data).is_some() => {
                     return Ok(Some(data));
                 }
-                Some(Ok(Message::Ping(_))) => {
-                    tokio::time::timeout(Duration::from_millis(250), self.0.flush())
-                        .await
-                        .map_err(|_| "voice pong stalled".to_owned())?
-                        .map_err(|e| e.to_string())?;
-                }
-                Some(Ok(Message::Pong(_))) => {}
+                // tungstenite retries its automatic pong on each read poll, including
+                // write-ready wakes, and continues reading when the pong would block.
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 Some(Ok(Message::Close(Some(frame)))) if frame.code == CloseCode::Normal => {
                     return Ok(None);
                 }
@@ -279,7 +345,6 @@ impl Media {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
