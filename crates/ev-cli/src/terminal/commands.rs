@@ -83,6 +83,10 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         "Work",
         &[
             (
+                "/shell COMMAND",
+                "Runs the literal command in this session’s workspace. Press Enter while controlling an idle session. After an unconfirmed request, Enter on the same command retries its original ID.",
+            ),
+            (
                 "/edits [--all]",
                 "Lists files with recorded edits in this session. Shows up to eight files with edit counts and available net line changes. Use --all for the full list.",
             ),

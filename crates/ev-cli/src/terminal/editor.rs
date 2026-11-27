@@ -8,6 +8,7 @@ use unicode_width::UnicodeWidthStr as _;
 #[derive(Clone, Debug)]
 pub(super) enum Recovery {
     Input(String),
+    Shell(String),
     Reply(std::sync::Weak<ev_protocol::Answer>),
 }
 
