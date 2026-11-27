@@ -3193,6 +3193,44 @@ fn a_burst_of_updates_paints_once_and_a_flood_still_paints() {
 }
 
 #[test]
+fn a_new_turn_starts_without_activity_from_the_previous_turn_or_idle_children() {
+    let app = test_app();
+    for idle_child in [false, true] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        recorded_turn_endings(&mut ui, &[("interrupted", "")]);
+        // the server can finish a turn without sending an empty status.
+        ui.activity = "compacting".into();
+        if idle_child {
+            ui.event(serde_json::from_value(serde_json::json!({
+                "time":"2026-10-23T00:00:00Z", "type":"child.activity",
+                "child_activity":{"child":"worker","machine":"remote","tool":"read_file","hint":"old"}
+            })).unwrap()).unwrap();
+            assert!(ui.activity.contains("read_file"));
+        }
+
+        ui.event(
+            serde_json::from_value(serde_json::json!({
+                "seq":4,"time":"2026-10-23T00:00:00Z","type":TYPE_TURN_START,
+                "turn_start":{"id":"next"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ui.activity, "");
+
+        ui.event(
+            serde_json::from_value(serde_json::json!({
+                "time":"2026-10-23T00:00:00Z","type":"status","status":{"activity":"reading"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(ui.status(90).contains("reading"));
+    }
+}
+
+#[test]
 fn streamed_changes_paint_once_a_frame_and_input_paints_at_once() {
     let start = Instant::now();
     let at = |millis| start + Duration::from_millis(millis);
