@@ -27,8 +27,8 @@ a record written by the command, prove that it wrote anything, or say
 that its work finished.
 
 - `meta.change` returns the sequence of its metadata record, including
-  on an exact request replay. A guarded title edit can also return the
-  original `title_edit` receipt.
+  on replay with the same recorded `request_id` and matching change.
+  A guarded title edit can also return its `title_edit` receipt.
 - `project.move` returns `project` and the high-water mark sampled while
   the manager holds the lock of the session it operates on. An exact
   replay does not append an association and can return a later `seq`
@@ -164,9 +164,9 @@ A `compact` input waits in the queue like any other. Its turn records a
 and ends without a model request; see [Compact on
 demand](context.md#compact-on-demand). It answers `409` when the session
 has fewer than 4 messages, when a compaction request is already queued
-or running, or when the session uses the `claude` adapter. As with any input,
-the response's `seq` proves only that the input is recorded: the
-compaction's records come later.
+or running, or when the session uses the `claude` adapter. Correlate
+admission by input ID, not response `seq`; follow the compaction records
+and that turn's `turn.end` for the outcome.
 
 ### `input.discard`
 
