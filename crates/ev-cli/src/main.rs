@@ -12,6 +12,7 @@ mod args;
 mod compute;
 mod devcontainer;
 mod dictate;
+mod help;
 mod judge;
 mod login_path;
 mod mcp;
@@ -38,7 +39,7 @@ use std::fmt;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const BUILD: &str = env!("EV_BUILD");
-const USAGE: &str = "ev: a coding agent whose sessions live on a server\n\nUsage:\n  ev [flags] [PROMPT]\n  ev ask [--json] [flags] PROMPT  --json: one JSON object on stdout, with session, turn, status, answer, usage\n  ev ask --id ID|PREFIX|last [flags] PROMPT  Continues that idle session, taking control of it\n  ev decide [flags] QUESTION  Jev's answer as JSON; exits 0 yes, 1 no or uncertain, 3 failed\n  ev resume [flags] [ID|last]\n  ev show [--remote NAME] [--answer|--transcript] [--json] ID|PREFIX  The last ended turn's answer as ev ask printed it, or every turn; takes no control\n  ev sessions [--remote NAME] [--status STATUSES] [--top-level]\n  ev sessions delete [--remote NAME] [--yes] ID|PREFIX  Removes a closed session and its volume\n  ev mcp list [--connect] | show|remove|enable|disable|auth|logout NAME | add NAME FILE | trust approve|reject NAME FINGERPRINT\n  ev volumes [show H | remove H | export H | pull MACHINE H] [--remote NAME]\n  ev machines\n  ev compute [--remote NAME] [--refresh] [--json]\n  ev top [--remote NAME] [--interval SECONDS] [--once]  Busy sessions' time by regime and worst sync, and the server's sync and request tails\n  ev vm doctor\n  ev vm up --state DIR [--cache DIR]\n  ev vm run --state DIR --config FILE\n  ev vm status|shutdown|stop|recover --state DIR\n  ev view [open ID | review [DIRECTORY] | DIR [--resume ID]]\n  ev view --linux-preview [--demo | --socket ABSOLUTE_PATH]  Experimental Linux X11 viewer\n  ev close [--remote NAME] [--keep-workspace|--discard-workspace] ID|last\n  ev pod [--remote NAME] ID\n  ev serve [--listen ADDR] [--tailscale=false] [--tailscale-announce=false] [--mdns=false]\n  ev stop | restart [--force]\n  ev remote add NAME --url URL --token-stdin [--default]\n  ev remote list | remove NAME\n  ev pair [--remote NAME | --address HOST:PORT] [--allow-redirected-qr]  Print a phone pairing QR code; opt in for non-terminal stdout\n  ev dictate [--stdio]\n  ev version | --version | -v\n\nSession flags:\n  --remote NAME  --cwd DIR  --provider NAME  --model ID\n  --effort LEVEL  --permissions full-access|ask|read-only\n  --compact=false  Expanded tool output in interactive sessions (default: compact)\n  --input NAME=git:ENDPOINT#BRANCH[#COMMIT]  --input NAME=volume:HANDLE[/PATH]  --input NAME=dir:PATH\n  --input NAME=github-pr:URL  A pull request's discussion and a checkout of its head\n  --input NAME=github-issue:URL  One issue captured by the configured GitHub server\n  --input NAME=jira:https://SITE/browse/KEY  One ticket captured by the configured server\n  Inputs occupy named subdirectories; NAME cannot be . for a new session.\n  --pod POOL  --on POOL|KEY=VALUE[,KEY=VALUE]  --image IMAGE  --id ID\n  --  Ends the flags; what follows is prompt text\n";
+const USAGE: &str = include_str!("usage.txt");
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -136,13 +137,12 @@ fn main() {
             })
         })
         .collect::<Result<Vec<_>>>();
-    let code = match args.and_then(|args| app::run(&args)) {
+    let result = args.and_then(|args| match app::run(&args) {
+        Err(Error::Help) => help::print(&args),
+        result => result,
+    });
+    let code = match result {
         Ok(()) => 0,
-        Err(Error::Help) => {
-            // a reader that stopped early, as in ev help | head, is no failure.
-            let _ = std::io::Write::write_all(&mut std::io::stdout(), USAGE.as_bytes());
-            0
-        }
         // std ignores SIGPIPE, so a closed stdout surfaces here instead.
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => 0,
         Err(Error::Usage(message)) => {
