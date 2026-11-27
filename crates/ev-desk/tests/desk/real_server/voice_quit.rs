@@ -196,8 +196,15 @@ async fn lifecycle() {
         serial,
         "tab close abandoned release"
     );
-    next.script.send(next.window, Event::Visibility(false));
     next.script.command(Command::QuitRequested);
+    let sidebar = next.desk().sidebar_open();
+    next.cmd('b', ev_host::code::B);
+    assert_eq!(
+        next.desk().sidebar_open(),
+        sidebar,
+        "input after the final save"
+    );
+    next.script.send(next.window, Event::Visibility(false));
     assert!(!next.script.host().quit_called);
     let reply = owner(&server, "DELETE", &base, &release.attempt, &[]).await;
     assert!(reply.starts_with("HTTP/1.1 204 "), "{reply}");

@@ -175,7 +175,9 @@ impl Core {
                         }
                     }
                     Queued::Command(command) => {
-                        if command == Command::QuitRequested {
+                        if command == Command::QuitRequested
+                            && self.terminate.get() == Terminate::Asked
+                        {
                             self.terminate.set(Terminate::Delivered);
                         }
                         handler.command(host, command);
