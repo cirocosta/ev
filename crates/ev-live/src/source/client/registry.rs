@@ -41,6 +41,8 @@ pub(super) struct Known {
 /// the same endpoint moved nothing, and an open follow tells by this.
 struct Beacon {
     endpoint: Endpoint,
+    /// The endpoint of an open follow outlives a temporary discovery absence.
+    origin: Arc<AtomicBool>,
     /// Rises whenever the endpoint (url, socket path or token) changes.
     generation: u64,
     /// Holds `generation`; a follow waits on it.
@@ -165,9 +167,31 @@ impl Registry {
         })
     }
 
-    pub(super) fn voice_route(&self, machine: &str) -> Option<(Client, crate::DirectoryRoute)> {
+    pub(super) fn follow_origin(
+        &self,
+        machine: &str,
+        generation: u64,
+    ) -> Option<Arc<crate::DirectoryRoute>> {
+        let state = self.state.lock();
+        let beacon = state.beacons.get(machine)?;
+        (beacon.generation == generation).then(|| {
+            Arc::new(crate::DirectoryRoute::new(
+                Arc::clone(&beacon.origin),
+                self.changed.subscribe(),
+            ))
+        })
+    }
+
+    pub(super) fn voice_route(
+        &self,
+        machine: &str,
+        origin: &crate::DirectoryRoute,
+    ) -> Option<(Client, crate::DirectoryRoute)> {
         let state = self.state.lock();
         let known = state.machines.get(machine)?;
+        if !Arc::ptr_eq(&state.beacons.get(machine)?.origin, &origin.current) {
+            return None;
+        }
         Some((
             known.client.clone(),
             crate::DirectoryRoute::new(known.current.clone(), self.changed.subscribe()),
@@ -397,6 +421,8 @@ impl Registry {
 fn note_endpoint(beacons: &mut BTreeMap<Arc<str>, Beacon>, name: &Arc<str>, endpoint: &Endpoint) {
     match beacons.get_mut(name) {
         Some(beacon) if beacon.endpoint != *endpoint => {
+            beacon.origin.store(false, Ordering::Release);
+            beacon.origin = Arc::new(AtomicBool::new(true));
             beacon.endpoint = endpoint.clone();
             beacon.generation += 1;
             beacon.moved.send_replace(beacon.generation);
@@ -407,6 +433,7 @@ fn note_endpoint(beacons: &mut BTreeMap<Arc<str>, Beacon>, name: &Arc<str>, endp
                 Arc::clone(name),
                 Beacon {
                     endpoint: endpoint.clone(),
+                    origin: Arc::new(AtomicBool::new(true)),
                     generation: 0,
                     moved: watch::channel(0).0,
                 },

@@ -102,13 +102,21 @@ pub(super) async fn run(
             (route.transport, route.generation) = (transport, generation);
         }
         let transport = route.transport.clone();
+        let origin = inner
+            .registry
+            .follow_origin(&session.machine, route.generation);
         let stream = transport.follow_batches(
             &session.id,
             seq.load(Ordering::Acquire),
             cancel.clone(),
             |signals| {
                 let next = cursor_after(seq.load(Ordering::Acquire), &signals);
-                let batch = Batch::now(signals.into_iter().map(Signal::from).collect());
+                let mut batch = Batch::now(signals.into_iter().map(Signal::from).collect());
+                if matches!(batch.signals.as_slice(), [Signal::Connected])
+                    && let Some(origin) = &origin
+                {
+                    batch.signals.push(Signal::FollowOrigin(Arc::clone(origin)));
+                }
                 let (out, cancel, seq) = (&out, &cancel, &seq);
                 async move {
                     // awaiting a full channel is the back-pressure.

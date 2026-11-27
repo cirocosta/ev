@@ -223,6 +223,9 @@ pub enum Signal {
     /// A connection came up; the replay of missed events follows and ends
     /// with a `live` frame.
     Connected,
+    /// The endpoint that accepted the preceding connection, when the source
+    /// can identify it. The folder publishes it with the replayed session.
+    FollowOrigin(Arc<DirectoryRoute>),
     /// The connection dropped; the source reconnects.
     Lost(Arc<str>),
     /// The server no longer has the events after the last sequence: drop
@@ -346,8 +349,12 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Ok(()) })
     }
 
-    /// The session machine's client and a guard for that exact route.
-    fn voice_route(&self, _machine: &str) -> Option<(ev_client::Client, DirectoryRoute)> {
+    /// Binds a voice attempt only if this machine still has the followed origin.
+    fn voice_route(
+        &self,
+        _machine: &str,
+        _origin: &DirectoryRoute,
+    ) -> Option<(ev_client::Client, DirectoryRoute)> {
         None
     }
 

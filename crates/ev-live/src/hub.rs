@@ -565,8 +565,26 @@ impl Hub {
         self.spawn_task(make(self.inner.cancel.child_token()));
     }
 
-    pub fn voice_route(&self, machine: &str) -> Option<(ev_client::Client, crate::DirectoryRoute)> {
-        self.inner.source.voice_route(machine)
+    /// Resolves the route that supplied the session visible at Start. A stale
+    /// click cannot open a room on a replacement for the same machine name.
+    pub fn voice_route(
+        &self,
+        session: &SessionKey,
+        shown: &SessionSnap,
+    ) -> Option<(ev_client::Client, crate::DirectoryRoute)> {
+        let origin = shown.voice_origin()?;
+        let current = {
+            let follows = self.inner.follows.lock();
+            let entry = follows.by_key.get(session)?;
+            if entry.opened == 0 || session.id != shown.id {
+                return None;
+            }
+            entry.slot.load()
+        };
+        if current.voice_origin() != Some(origin) {
+            return None;
+        }
+        self.inner.source.voice_route(&session.machine, origin)
     }
 
     /// Looks up a phone address on demand, without extending the health poll.
