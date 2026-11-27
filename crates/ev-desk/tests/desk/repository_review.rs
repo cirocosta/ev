@@ -982,11 +982,12 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
                 .collect(),
         )
     };
-    for (split, superseded, late_above) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
+    for (split, superseded, late_above, batch) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (false, true, false, false),
+        (false, false, true, false),
+        (false, false, true, true),
     ] {
         let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
         rig.resize(1300.0, 640.0);
@@ -1080,8 +1081,12 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
                 .clone()
                 .expect("the held drag selects loaded code");
             assert!(selected.contains("continuation"), "{selected:?}");
-            assert!(row > 0);
-            assert!(source.starts_with("continuation"));
+            if !batch {
+                draw_answer(&mut rig, &bus, 7, lines("earlier.txt", "Earlier"));
+                let (next_row, next_source, next_top, _) = visible_code(&mut rig);
+                assert_eq!((next_row, next_source), (row, source));
+                assert!((next_top - top).abs() < 0.5);
+            }
             rig.send(at(PointerKind::Up, 260.0, 30.0));
             rig.pump();
             rig.script.host_mut().clipboard = None;
@@ -1090,6 +1095,9 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
                 rig.script.host().clipboard.as_deref(),
                 Some(selected.as_str())
             );
+            if !batch {
+                continue;
+            }
             rig.resize(1300.0, 1400.0);
             rig.send(Event::Scroll(
                 Scroll::new((0.0, 20_000.0), ScrollUnit::Pixels).with_position((1000.0, 300.0)),
@@ -1105,8 +1113,7 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
             ));
             for kind in [PointerKind::Down, PointerKind::Up] {
                 rig.send(Event::Pointer(
-                    Pointer::new(kind, (x + w / 2.0, y + h / 2.0))
-                        .with_button(Button::Left),
+                    Pointer::new(kind, (x + w / 2.0, y + h / 2.0)).with_button(Button::Left),
                 ));
             }
             let before = rig.frames();
@@ -1116,7 +1123,13 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
                     .lines
                     .splice(0..1, ["-old_B".into(), "+new_B".into()]);
             }
-            queue_reply(&mut rig, &bus, 7, b);
+            let views = rig.desk().views();
+            let serial = views.shown.unwrap();
+            let Body::Review(review) = &views.get(serial).unwrap().body else {
+                panic!("commit reader");
+            };
+            let ticket = review.pending_patch_ticket().unwrap();
+            queue_reply(&mut rig, &bus, 7, b, Some((serial, ticket)));
             rig.script.wake_pending();
             assert!(rig.script.frame_now(rig.window));
             assert_eq!(rig.frames(), before + 1);
@@ -1132,6 +1145,18 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
             };
             let (declared, expected) = review.patch_extents().unwrap();
             assert_eq!(declared, expected);
+            assert!(
+                review.patch_rows().any(|row| {
+                    let sources: Vec<_> = row
+                        .chunk
+                        .into_iter()
+                        .flat_map(ev_draw::chunk::Chunk::texts)
+                        .filter_map(|text| text.shaped.source())
+                        .collect();
+                    sources.contains(&"old_B") && sources.contains(&"new_B")
+                }),
+                "first Split frame contains both B markers on the same row"
+            );
             continue;
         }
         if split {
@@ -1197,11 +1222,17 @@ fn decline_discovery(bus: &Bus) {
 
 fn draw_reply(rig: &mut Rig, bus: &Bus, index: usize, value: Answer) {
     rig.pump();
-    queue_reply(rig, bus, index, value);
+    queue_reply(rig, bus, index, value, None);
     rig.pump();
 }
 
-fn queue_reply(rig: &mut Rig, bus: &Bus, index: usize, value: Answer) {
+fn queue_reply(
+    rig: &mut Rig,
+    bus: &Bus,
+    index: usize,
+    value: Answer,
+    expected: Option<(u64, u64)>,
+) {
     use ev_desk::wiring::Mail;
     use ev_host::Host;
     use std::time::{Duration, Instant};
@@ -1215,7 +1246,7 @@ fn queue_reply(rig: &mut Rig, bus: &Bus, index: usize, value: Answer) {
     let mut pending = Vec::new();
     loop {
         if let Some(mail) = inbox.pop() {
-            let arrived = matches!(mail, Mail::Review(..));
+            let arrived = matches!(mail, Mail::Review(serial, ticket, _) if expected.is_none_or(|id| id == (serial, ticket)));
             pending.push(mail);
             if arrived {
                 break;

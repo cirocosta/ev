@@ -179,6 +179,14 @@ impl Review {
         self.diff.view.surface().shown_rows()
     }
 
+    /// Ticket of the current Git review request.
+    #[cfg(feature = "probe")]
+    pub fn pending_patch_ticket(&self) -> Option<u64> {
+        self.pending.as_ref().and_then(|(ticket, operation)| {
+            matches!(operation, Operation::Patch { .. }).then_some(*ticket)
+        })
+    }
+
     /// Patch extent declared and expected at entry to reader layout.
     #[cfg(feature = "probe")]
     pub fn patch_extents(&self) -> Option<(f64, f64)> {
