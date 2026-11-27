@@ -245,7 +245,8 @@ final class QuestionFlowTests: XCTestCase {
 
     func testACancelledAnswerKeepsTheSheetAndCanBeSentAgain() {
         let app = launch("cancel")
-        app.buttons.containing(.staticText, identifier: "Answer").firstMatch.tap()
+        let banner = app.buttons.containing(.staticText, identifier: "Answer").firstMatch
+        banner.tap()
         let send = app.buttons["send-answer"].firstMatch
         XCTAssertTrue(send.waitForExistence(timeout: 5))
         app.buttons["Blue"].firstMatch.tap()
@@ -260,9 +261,27 @@ final class QuestionFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Blue"].firstMatch.isSelected)
         XCTAssertEqual(words.value as? String, "Keep these words")
         keep("cancelled-answer-ready-to-retry", of: app)
+
+        let close = app.buttons["Close"].firstMatch
+        close.tap()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(stage(app, "answer-attempts"), "answer attempts: 1")
+        banner.tap()
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertTrue(app.buttons["Blue"].firstMatch.isSelected)
+        XCTAssertEqual(words.value as? String, "Keep these words")
+        keep("cancelled-answer-reopened", of: app)
+
+        close.tap()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(stage(app, "answer-attempts"), "answer attempts: 1", "reopening must not send")
+        banner.tap()
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
         send.tap()
         XCTAssertTrue(send.waitForNonExistence(timeout: 10), "only the accepted retry closes the sheet")
         XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5))
+        XCTAssertEqual(stage(app, "answer-attempts"), "answer attempts: 2")
         keep("cancelled-answer-retry-accepted", of: app)
     }
 

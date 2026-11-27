@@ -99,6 +99,10 @@
                         .accessibilityIdentifier("stage-question")
                     Text(model.state.isRunning ? "running" : "idle")
                         .accessibilityIdentifier("stage-turn")
+                    if QuestionFixture.mode == "cancel", let attempts = server?.answerAttempts {
+                        Text("answer attempts: \(attempts)")
+                            .accessibilityIdentifier("stage-answer-attempts")
+                    }
                     if let replays = server?.replays {
                         Text("replays: \(replays)")
                             .accessibilityIdentifier("stage-replays")
@@ -123,6 +127,7 @@
             /// once one was.
             @ObservationIgnored private var log: [String] = []
             private(set) var replays: Int?
+            private(set) var answerAttempts = 0
             /// Another life the stream named, once it did.
             private(set) var life: String?
             private var queued: [(id: String, text: String)] = []
@@ -203,6 +208,7 @@
                         #""type":"input","input":{"id":"\#(id)","text":"\#(text)","mode":"\#(mode.rawValue)"\#(steer)}"#
                     )
                 case let .answer(question, answers, _, _):
+                    answerAttempts += 1
                     try await Task.sleep(for: answerDelay)
                     if refusals > 0 {
                         refusals -= 1
