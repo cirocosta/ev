@@ -115,7 +115,33 @@ struct AudioWorker {
     task: tokio::task::JoinHandle<()>,
 }
 
+enum Sound {
+    Native,
+    #[cfg(test)]
+    Fixture(device::Config),
+}
+impl Sound {
+    async fn prepare(self) -> Result<device::Config, Failure> {
+        match self {
+            Self::Native => {
+                device::request_microphone().await.map_err(problem)?;
+                Ok(device::Config::default())
+            }
+            #[cfg(test)]
+            Self::Fixture(config) => Ok(config),
+        }
+    }
+}
+
 impl Voice {
+    #[cfg(feature = "probe")]
+    pub fn probe(state: State) -> Self {
+        Self {
+            idle: Arc::new(state),
+            ..Self::default()
+        }
+    }
+
     pub fn level(&self) -> f32 {
         use std::sync::atomic::Ordering::Relaxed;
         self.call.as_ref().map_or(0.0, |c| {
@@ -132,6 +158,20 @@ impl Voice {
         &mut self,
         hub: &Hub,
         key: SessionKey,
+        shown: &ev_live::SessionSnap,
+        muted: bool,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) {
+        let route = hub.voice_route(&key, shown);
+        self.start_on(hub, key, route, Sound::Native, muted, wake);
+    }
+
+    fn start_on(
+        &mut self,
+        hub: &Hub,
+        key: SessionKey,
+        route: Option<(ev_client::Client, ev_live::DirectoryRoute)>,
+        audio: Sound,
         muted: bool,
         wake: impl Fn() + Send + Sync + 'static,
     ) {
@@ -163,11 +203,12 @@ impl Voice {
         });
         self.call = Some(c.clone());
         (c.wake)();
-        let route = hub.voice_route(&key.machine);
+
         let captions = hub.voice_captions(&key);
         hub.spawn_owned(move |shutdown| async move {
             let mut room = None;
             let mut asked = false;
+            let mut socket = None;
             let Some((client, guard)) = route else {
                 c.publish(|s| {
                     s.phase = Phase::Error;
@@ -188,7 +229,7 @@ impl Voice {
             let work = async {
                 a.check().await.map_err(problem)?;
                 let lease = MicrophoneLease::for_room().map_err(problem)?;
-                device::request_microphone().await.map_err(problem)?;
+                let config = audio.prepare().await?;
                 if c.stop.is_cancelled() || !guard.is_current() {
                     return Err(lost("Voice start cancelled."));
                 }
@@ -209,8 +250,9 @@ impl Voice {
                     }
                 });
                 let first = room.as_ref().expect("admitted room");
-                let media = a.media(first).await.map_err(problem)?;
-                conversation(&c, &a, first, media, lease, rx, &captions).await
+                socket = Some(a.media(first).await.map_err(problem)?);
+                let media = socket.as_mut().expect("attached socket");
+                conversation(&c, &a, first, media, (lease, config), rx, &captions).await
             };
             let mut outcome = tokio::select! {biased;
                 ()=c.stop.cancelled()=>Ok(()),
@@ -220,6 +262,9 @@ impl Voice {
                 result=work=>result,
             };
             c.close_audio();
+            if let Some(media) = &mut socket {
+                media.close().await;
+            }
             c.gates.lock().device.take();
             let worker = c.audio_worker.lock().take();
             if let Some(worker) = worker {
@@ -336,8 +381,8 @@ async fn conversation(
     c: &Call,
     a: &Attempt,
     first: &Snapshot,
-    mut media: Media,
-    lease: MicrophoneLease,
+    media: &mut Media,
+    audio: (MicrophoneLease, device::Config),
     mut controls: mpsc::Receiver<(Control, u64)>,
     captions: &(impl Fn(&str, u64, &[ev_client::VoiceLine]) + Sync),
 ) -> Result<(), Failure> {
@@ -421,13 +466,19 @@ async fn conversation(
     };
     let sound = async {
         let mut seq = 0;
+        let mut next = tokio::time::Instant::now();
         loop {
             tokio::select! {
-                frame=frames.recv()=>{
+                frame = async {
+                    tokio::time::sleep_until(next).await;
+                    frames.recv().await
+                } => {
                     let frame=frame.ok_or_else(||lost(device.error().unwrap_or_else(||"Voice microphone disconnected.".into())))?;
+                    if !frame.is_fresh(std::time::Instant::now()) {continue;}
                     let epoch={let g=c.gates.lock();g.capture.filter(|_|frame.generation==device.generation()&&!c.stop.is_cancelled())};
                     if let Some(epoch) = epoch {
                         seq += 1;
+                        next = tokio::time::Instant::now() + Duration::from_millis(20);
                         c.update_level(&c.mic_level, &frame.pcm);
                         let pcm = frame.pcm.as_slice().try_into().map_err(problem)?;
                         media.capture(Packet { sequence: seq, epoch, pcm }).await.map_err(lost)?;
@@ -526,3 +577,6 @@ fn meter(pcm: &[u8]) -> f32 {
         .unwrap_or(0);
     (f32::from(peak) / 32768.0).sqrt()
 }
+
+#[cfg(test)]
+mod tests;
