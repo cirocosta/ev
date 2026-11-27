@@ -391,10 +391,14 @@ struct DiffFileHeader: View {
         file.status == "renamed" ? file.previousPath : nil
     }
 
-    private var counts: String { "\(file.additions) added, \(file.deletions) removed" }
+    private var counts: String {
+        "\(file.additions) added, \(file.deletions) removed"
+    }
 
     private var fileDescription: String {
-        if let previousPath { return "\(file.path), renamed from \(previousPath), \(counts)" }
+        if let previousPath {
+            return "\(file.path), renamed from \(previousPath), \(counts)"
+        }
         return "\(file.path), \(counts)"
     }
 
@@ -671,7 +675,7 @@ struct DiffLineRow: View {
 
     private var sideNumbers: [String] {
         guard row.kind != .note else { return [] }
-        return [row.old.map { "Old \($0)" }, row.new.map { "New \($0)" }].compactMap { $0 }
+        return [row.old.map { "Old \($0)" }, row.new.map { "New \($0)" }].compactMap(\.self)
     }
 
     private var metadata: String {

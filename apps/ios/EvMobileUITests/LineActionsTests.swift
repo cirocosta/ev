@@ -19,7 +19,9 @@ final class LineActionsTests: XCTestCase {
         if longLine {
             app.launchEnvironment["EV_GALLERY_LONG_DIFF"] = "1"
         }
-        if baseline { app.launchEnvironment["EV_GALLERY_DIFF_BASELINE"] = "1" }
+        if baseline {
+            app.launchEnvironment["EV_GALLERY_DIFF_BASELINE"] = "1"
+        }
         if accessibility || longLine {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }
@@ -87,8 +89,12 @@ final class LineActionsTests: XCTestCase {
         removed.tap()
         XCTAssertEqual(status.label, "Line 174")
         XCTAssertEqual(status.value as? String, "Removed")
-        if removed.exists { XCTAssertTrue(removed.isSelected) }
-        if added.exists { XCTAssertFalse(added.isSelected, "two lines chosen at once") }
+        if removed.exists {
+            XCTAssertTrue(removed.isSelected)
+        }
+        if added.exists {
+            XCTAssertFalse(added.isSelected, "two lines chosen at once")
+        }
         XCTAssertTrue(app.buttons["Copy Line"].exists, "Copied stayed on another line")
         app.buttons["line-comment"].tap()
         XCTAssertTrue(
@@ -160,7 +166,9 @@ final class LineActionsTests: XCTestCase {
         let renamed = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "renamed from src/")).firstMatch
         XCTAssertTrue(renamed.waitForExistence(timeout: 5))
         keepScreen("renamed-ax5-landscape-pinned")
-        let details = app.buttons.matching(NSPredicate(format: "label == %@", "File details for renamed_parser.rs")).firstMatch
+        let details = app.buttons.matching(
+            NSPredicate(format: "label == %@", "File details for renamed_parser.rs")
+        ).firstMatch
         XCTAssertTrue(details.waitForExistence(timeout: 5))
         details.tap()
         let current = app.buttons["diff-current-path-toggle"]
