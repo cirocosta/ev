@@ -16,7 +16,7 @@ mod voice;
 use composer::{Pacer, Paint, PaintedPrompt};
 use editor::Draft;
 pub(crate) use replay::{child_activity, turn_outcome, unmark};
-use requests::{Completion, Failure, Lane, Requests, RetryDraft};
+use requests::{Completion, Failure, Lane, PendingReply, Requests};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
@@ -242,7 +242,7 @@ struct Ui<'a> {
     deciding: Option<String>,
     decision_attempt: u64,
     retry_decision: Option<ev_protocol::Decision>,
-    retry_reply: Option<RetryDraft>,
+    pending_reply: Option<PendingReply>,
     replay: replay::Replay,
     activity: String,
     voice: voice::View,
@@ -426,7 +426,7 @@ impl<'a> Ui<'a> {
             deciding: None,
             decision_attempt: 0,
             retry_decision: None,
-            retry_reply: None,
+            pending_reply: None,
             replay: replay::Replay::default(),
             activity: String::new(),
             voice: voice::View::default(),
@@ -621,6 +621,15 @@ impl<'a> Ui<'a> {
             }
             return Ok(());
         }
+        if let Failure::Reply(answer) = &failure
+            && self
+                .pending_reply
+                .as_ref()
+                .is_none_or(|p| !Arc::ptr_eq(&p.answer, answer))
+        {
+            // the journal already settled this request, or a newer attempt replaced it.
+            return Ok(());
+        }
         self.print(&format!("ev: {error}"))?;
         if matches!(&error,Error::Client(error) if error.code()==Some("not_controller")) {
             self.controller.clear();
@@ -675,18 +684,15 @@ impl<'a> Ui<'a> {
                 }
                 self.retry_input = Some(*input);
             }
-            Failure::Reply(retry)
-                if self
-                    .question
-                    .as_ref()
-                    .is_some_and(|pending| pending.id == retry.target) =>
-            {
-                self.replies.pop();
-                if self.draft.is_empty() {
-                    self.recover_draft(&retry.draft);
+            Failure::Reply(answer) => {
+                if let Some(draft) = self.pending_reply.as_mut().and_then(|p| p.draft.take()) {
+                    self.replies.pop();
+                    if self.draft.is_empty() {
+                        self.recover_draft(&draft);
+                        self.draft.recovered_reply = Some(Arc::downgrade(&answer));
+                    }
+                    self.print_question()?;
                 }
-                self.retry_reply = Some(retry);
-                self.print_question()?;
             }
             _ => {}
         }
@@ -874,7 +880,7 @@ impl<'a> Ui<'a> {
         self.reconnect = Reconnect::None;
         self.deciding = None;
         self.retry_decision = None;
-        self.retry_reply = None;
+        self.pending_reply = None;
         self.generation += 1;
         self.current_generation
             .store(self.generation, Ordering::Release);
@@ -942,18 +948,6 @@ impl<'a> Ui<'a> {
                 }
                 None
             }
-            // a reason means the question was withdrawn and the reply never landed,
-            // so keep it, unless option numbers would go out as a prompt.
-            "answer" => event.answer.as_ref().and_then(|answer| {
-                let retry = self
-                    .retry_reply
-                    .take_if(|retry| retry.target == answer.question)?;
-                let options = retry
-                    .draft
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || c == ',' || c.is_whitespace());
-                (answer.reason.is_empty() || options).then_some(retry.draft)
-            }),
             _ => None,
         };
         if acknowledged.is_some_and(|text| text == *self.draft) {
@@ -1007,6 +1001,9 @@ impl<'a> Ui<'a> {
             self.print_block(&line)?;
         }
         if first {
+            let question = self.question.as_ref().map(|q| &q.id);
+            self.pending_reply
+                .take_if(|p| Some(&p.answer.question) != question);
             let pending = self.approval.as_ref().map(|approval| &approval.id);
             self.deciding.take_if(|id| Some(&*id) != pending);
             self.retry_decision
@@ -1056,6 +1053,9 @@ impl<'a> Ui<'a> {
             "decision" => self.approval = None,
             TYPE_QUESTION => self.pending_question(event.question.map(|question| *question))?,
             "answer" => {
+                if let Some(answer) = &event.answer {
+                    self.settle_reply(answer);
+                }
                 self.question = None;
                 self.replies.clear();
             }
@@ -1139,8 +1139,20 @@ impl<'a> Ui<'a> {
             if question.questions.is_empty() {
                 return self.print("ev: server sent an empty question");
             }
+            if let Some(pending) = self
+                .pending_reply
+                .as_ref()
+                .filter(|p| p.answer.question == question.id)
+            {
+                // a cursor reset can replay this question while its answer is unresolved.
+                self.replies.clone_from(&pending.answer.answers);
+                if pending.draft.is_none() {
+                    self.replies.pop();
+                }
+            } else {
+                self.replies.clear();
+            }
             self.question = Some(question);
-            self.replies.clear();
             if self.live {
                 self.print_question()?;
             }
@@ -1153,6 +1165,7 @@ impl<'a> Ui<'a> {
         if self.live {
             self.deciding = None;
             self.retry_decision = None;
+            self.pending_reply = None;
         }
         self.approval = None;
         self.question = None;

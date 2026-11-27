@@ -1,4 +1,50 @@
-use ev_protocol::{Query, Reply};
+use ev_protocol::{Answer, Query, Reply};
+
+use super::Ui;
+
+impl Ui<'_> {
+    pub(super) fn settle_reply(&mut self, answer: &Answer) {
+        let Some(pending) = self
+            .pending_reply
+            .take_if(|p| p.answer.question == answer.question)
+        else {
+            return;
+        };
+        // a withdrawn selection only made sense at the question prompt.
+        let clear = if answer.reason.is_empty() {
+            answer.answers == pending.answer.answers
+        } else {
+            pending
+                .answer
+                .answers
+                .last()
+                .is_some_and(|reply| !reply.options.is_empty())
+        };
+        // parked drafts can outlive the session that restored them.
+        let attempt = std::sync::Arc::downgrade(&pending.answer);
+        let mut cleared = false;
+        for draft in std::iter::once(&mut self.draft).chain(self.edits.values_mut()) {
+            if draft
+                .recovered_reply
+                .take_if(|owner| owner.ptr_eq(&attempt))
+                .is_some()
+                && clear
+            {
+                draft.clear();
+                cleared = true;
+            }
+        }
+        if !clear
+            && self.draft.is_empty()
+            && let Some(spelling) = pending.draft
+        {
+            // another answer reached the journal before the request finished.
+            self.recover_draft(&spelling);
+        } else if cleared {
+            self.refresh_search();
+        }
+    }
+}
 
 pub(super) fn approval(text: &str) -> Option<bool> {
     match text.trim().to_ascii_lowercase().as_str() {

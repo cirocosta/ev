@@ -5,7 +5,7 @@ use ev_client::{Client, Create, SessionInfo};
 use ev_protocol::command::{self, Command};
 use ev_protocol::{Answer, Decision, Input, Question};
 
-use super::requests::{Failure, Lane, RetryDraft, no_session};
+use super::requests::{Failure, Lane, PendingReply, no_session};
 use super::{Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replies};
 use crate::selection::single_line;
 use crate::{Error, Result};
@@ -520,17 +520,18 @@ impl Ui<'_> {
         if self.replies.len() < count {
             return self.print_question();
         }
-        let answer = Answer {
-            question: id.clone(),
+        let answer = std::sync::Arc::new(Answer {
+            question: id,
             answers: self.replies.clone(),
             ..Answer::default()
-        };
+        });
+        self.pending_reply = Some(PendingReply {
+            answer: answer.clone(),
+            draft: Some(text),
+        });
         if let Err(failure) = self.schedule(
             Lane::Urgent,
-            Failure::Reply(RetryDraft {
-                target: id,
-                draft: text,
-            }),
+            Failure::Reply(answer.clone()),
             move |client, id| no_session(client.answer(&id, &answer)),
         ) {
             self.queue_full("control queue is full; reply kept", failure)?;
