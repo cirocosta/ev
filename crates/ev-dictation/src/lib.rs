@@ -30,6 +30,9 @@ mod typist;
 
 pub use status::Status;
 
+#[cfg(target_os = "macos")]
+pub use menu_bar::{VoiceMenu, VoiceMenuAction, install_voice_menu, set_voice_menu};
+
 /// The synthetic overlay fixture behind `ev-view dictation-preview`.
 #[cfg(target_os = "macos")]
 pub use overlay::preview;
