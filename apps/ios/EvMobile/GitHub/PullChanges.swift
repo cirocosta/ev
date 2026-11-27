@@ -472,14 +472,13 @@ struct DiffFileDetails: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.block) {
-                    Text(file.path).font(.body.monospaced())
-                        .accessibilityIdentifier("diff-current-path")
+                    path(file.path, title: "Current path", id: "diff-current-path")
                     if file.status == "renamed", let previousPath = file.previousPath {
-                        Text("Renamed from").font(.headline)
-                        Text(previousPath).font(.body.monospaced())
-                            .accessibilityIdentifier("diff-previous-path")
+                        path(previousPath, title: "Previous path", id: "diff-previous-path")
                     }
                     Text("\(file.additions) added, \(file.deletions) removed")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.inkDim)
                 }
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -494,6 +493,32 @@ struct DiffFileDetails: View {
                 }
             }
         }
+    }
+
+    private func path(_ value: String, title: LocalizedStringKey, id: String) -> some View {
+        DisclosureGroup {
+            Text(value)
+                .font(.footnote.monospaced())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, Space.close)
+        } label: {
+            VStack(alignment: .leading, spacing: Space.hair) {
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(Theme.inkDim)
+                Text((value as NSString).lastPathComponent)
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+            .accessibilityElement(children: .combine)
+            .accessibilityAction(named: Text("Copy Path")) { UIPasteboard.general.string = value }
+            .contextMenu {
+                Button("Copy Path", systemImage: "document.on.document") { UIPasteboard.general.string = value }
+            }
+        }
+        .accessibilityIdentifier("\(id)-toggle")
     }
 }
 

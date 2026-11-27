@@ -163,17 +163,49 @@ final class LineActionsTests: XCTestCase {
         let details = app.buttons.matching(NSPredicate(format: "label == %@", "File details for renamed_parser.rs")).firstMatch
         XCTAssertTrue(details.waitForExistence(timeout: 5))
         details.tap()
-        let current = app.staticTexts["diff-current-path"]
+        let current = app.buttons["diff-current-path-toggle"]
+        let previous = app.buttons["diff-previous-path-toggle"]
+        let currentPath = "src/" + String(repeating: "exceptionally-long-directory/", count: 6)
+            + "renamed_parser.rs"
+        let previousPath = "src/" + String(repeating: "previous-long-directory/", count: 6) + "old_parser.rs"
+        let currentText = app.staticTexts.matching(NSPredicate(
+            format: "identifier == %@ AND label == %@", "diff-current-path-toggle", currentPath
+        )).firstMatch
+        let previousText = app.staticTexts.matching(NSPredicate(
+            format: "identifier == %@ AND label == %@", "diff-previous-path-toggle", previousPath
+        )).firstMatch
         XCTAssertTrue(current.waitForExistence(timeout: 5))
-        XCTAssertEqual(current.label,
-                       "src/" + String(repeating: "exceptionally-long-directory/", count: 6) + "renamed_parser.rs")
-        XCTAssertEqual(app.staticTexts["diff-previous-path"].label,
-                       "src/" + String(repeating: "previous-long-directory/", count: 6) + "old_parser.rs")
+        XCTAssertTrue(current.isHittable)
+        XCTAssertTrue(previous.isHittable)
+        XCTAssertFalse(currentText.exists)
+        XCTAssertFalse(previousText.exists)
+        keepScreen("renamed-ax5-landscape-details")
+        current.tap()
+        XCTAssertTrue(currentText.waitForExistence(timeout: 5))
+        current.tap()
+        previous.tap()
+        XCTAssertFalse(currentText.exists)
+        XCTAssertTrue(previousText.waitForExistence(timeout: 5))
+        previous.tap()
+        UIPasteboard.general.items = []
+        previous.press(forDuration: 0.8)
+        let copy = app.buttons["Copy Path"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        copy.tap()
+        XCTAssertTrue(UIPasteboard.general.hasStrings)
         app.buttons["Close"].tap()
         XCTAssertEqual(renamed.value as? String, "Shown")
         app.buttons["Jump to File"].tap()
         app.buttons["parse.rs"].tap()
         XCTAssertTrue(line.isSelected)
+
+        app.buttons["line-done"].tap()
+        app.buttons["Jump to File"].tap()
+        app.buttons["renamed_parser.rs"].tap()
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.79))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.47))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        keepScreen("renamed-ax5-landscape-after-hunk")
     }
 
     private func keepScreen(_ name: String) {
