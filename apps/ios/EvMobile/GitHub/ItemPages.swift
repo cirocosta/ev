@@ -22,6 +22,7 @@ struct ItemPage: View {
     @State var loadingLabels = false
     @State var labelNotice: ErrorText?
     @State private var merges = GitHub.MergeEvidence()
+    @State private var description = GitHubDescription()
     @Environment(\.githubCapabilities) var capabilities
 
     var detail: GitHub.Detail? {
@@ -36,7 +37,9 @@ struct ItemPage: View {
     }
 
     private var itemList: some View {
-        List {
+        let owner = descriptionOwner
+        let projection = description.project(descriptionRoot, owner: owner)
+        return List {
             if case let .stale(checked, reason) = shown.phase {
                 GitHubStaleStatus(checked: checked, reason: reason) { await load() }
             }
@@ -48,13 +51,13 @@ struct ItemPage: View {
                         .workItemInsets(top: Space.block, bottom: Space.block)
                         .listRowSeparator(.hidden)
                     if kind == .issue {
-                        description(detail, gitHub: gitHub)
+                        descriptionRows(projection.rows, owner: owner, gitHub: gitHub)
                     }
                 }
                 .listRowBackground(Color.clear)
                 if kind == .pull {
                     pullSection(detail)
-                    Section { description(detail, gitHub: gitHub) }
+                    Section { descriptionRows(projection.rows, owner: owner, gitHub: gitHub) }
                         .listRowBackground(Color.clear)
                 }
                 if let reviews = detail.reviews, !reviews.isEmpty {
@@ -144,6 +147,14 @@ struct ItemPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
         .task(id: refreshRequest) { await load() }
+        .task(id: projection.pending) {
+            guard let request = projection.pending, let detail else { return }
+            let rows = await GitHubDescription.prepare(request.source, gitHub: markdown(for: detail.item))
+            guard !Task.isCancelled,
+                  description.project(descriptionRoot, owner: descriptionOwner).pending == request
+            else { return }
+            description.install(rows, for: request)
+        }
         .task(id: shown.phase) {
             guard shown.isCurrent, let detail else { return }
             await MarkdownText.prepare(GitHubMarkdown.discussionHead(detail), gitHub: markdown(for: detail.item))
@@ -282,14 +293,9 @@ struct ItemPage: View {
         default: nil
         }
     }
+}
 
-    private func markdown(for item: GitHub.Item) -> GitHubMarkdown {
-        GitHubMarkdown(
-            address: item.htmlUrl, repository: repository, kind: kind, number: number,
-            previews: capabilities.contains(.mermaidPreviews) ? client : nil
-        )
-    }
-
+extension ItemPage {
     func load() async {
         let read = shown.begin()
         let result: Result<GitHub.Detail, Error>
@@ -312,11 +318,35 @@ struct ItemPage: View {
         } catch {
             result = .failure(error)
         }
-        shown.apply(read, result)
+        if shown.apply(read, result) {
+            if detail == nil {
+                description = GitHubDescription()
+            } else {
+                description.reconcileRoot(descriptionRoot, owner: descriptionOwner)
+            }
+        }
     }
 }
 
 private extension ItemPage {
+    func markdown(for item: GitHub.Item) -> GitHubMarkdown {
+        GitHubMarkdown(
+            address: item.htmlUrl, repository: repository, kind: kind, number: number,
+            previews: capabilities.contains(.mermaidPreviews) ? client : nil
+        )
+    }
+
+    var descriptionRoot: [GitHubMarkdownRow] {
+        GitHubDescription.rootRows(detail?.item.body)
+    }
+
+    var descriptionOwner: GitHubDescription.Owner {
+        GitHubDescription.Owner(
+            client: client.cacheScope, repository: repository, kind: kind, number: number,
+            page: detail.flatMap { markdown(for: $0.item).page }
+        )
+    }
+
     enum DiscussionAnchor: Hashable {
         case review(Int), thread(Int), comment(Int)
     }
@@ -361,22 +391,35 @@ private extension ItemPage {
             .foregroundStyle(Theme.inkDim)
     }
 
-    @ViewBuilder func description(_ detail: GitHub.Detail, gitHub: GitHubMarkdown) -> some View {
-        if let body = detail.item.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let rows = MarkdownBlock.cached(body).flatMap(FeedLine.markdownRows(of:))
-            ForEach(rows.indices, id: \.self) { index in
-                let row = rows[index]
-                MarkdownText.row(row.block, gitHub: gitHub)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("github-description-block-\(index)")
-                    .readingWidth()
-                    .workItemInsets(
-                        top: descriptionGap(row, first: index == 0),
-                        bottom: index == rows.count - 1 ? Space.block : 0
-                    )
-                    .listRowSeparator(.hidden)
+    func descriptionRows(
+        _ rows: [GitHubDescription.Row], owner: GitHubDescription.Owner, gitHub: GitHubMarkdown
+    ) -> some View {
+        ForEach(rows) { row in
+            let prefix = row.id.count == 1 ? "github-description-block" : "github-description-child"
+            descriptionBlock(row, owner: owner, gitHub: gitHub)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("\(prefix)-\(row.index)")
+                .readingWidth()
+                .workItemInsets(
+                    top: descriptionGap(row),
+                    bottom: row.id == rows.last?.id ? Space.block : 0
+                )
+                .listRowSeparator(.hidden)
+        }
+    }
+
+    @ViewBuilder func descriptionBlock(
+        _ row: GitHubDescription.Row, owner: GitHubDescription.Owner, gitHub: GitHubMarkdown
+    ) -> some View {
+        if let expanded = row.expanded, case let .disclosure(summary, _, _) = row.markdown.block {
+            GitHubDisclosureButton(expanded: expanded) {
+                description.toggle(row.id, owner: owner, expanded: expanded)
+            } label: {
+                GitHubDisclosureButton.title(summary)
             }
+        } else {
+            MarkdownText.row(row.markdown.block, gitHub: gitHub)
         }
     }
 
@@ -390,14 +433,14 @@ private extension ItemPage {
             .accessibilityAddTraits(.isHeader)
     }
 
-    func descriptionGap(_ row: FeedLine.MarkdownRow, first: Bool) -> CGFloat {
-        if first {
-            return 0
+    func descriptionGap(_ row: GitHubDescription.Row) -> CGFloat {
+        if row.index == 0 {
+            return row.id.count == 1 ? 0 : Space.close
         }
-        if case .heading = row.block {
+        if row.id.count == 1, case .markdown(.heading) = row.markdown.block {
             return Space.card
         }
-        return row.gap ?? Space.block
+        return row.markdown.gap ?? Space.block
     }
 }
 
