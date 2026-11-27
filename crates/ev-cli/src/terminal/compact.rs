@@ -2,6 +2,7 @@
 use super::feed;
 use ev_protocol::{Facts, Run, ToolCall};
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -45,6 +46,22 @@ pub(super) struct Outcome<'a> {
     pub skipped: bool,
     pub facts: Option<&'a Facts>,
     pub run: Option<&'a Run>,
+}
+
+impl Outcome<'_> {
+    fn failed_test(&self) -> Option<String> {
+        let tests = self.facts?.tests.as_ref()?;
+        if self.skipped || self.interrupted || tests.totals.failed == 0 {
+            return None;
+        }
+        tests
+            .files
+            .iter()
+            .flat_map(|file| &file.cases)
+            .filter(|case| case.failed())
+            .map(|case| one_line(&case.name))
+            .find(|name| !name.is_empty())
+    }
 }
 
 impl Tools {
@@ -198,7 +215,7 @@ impl Summary {
                 ""
             }
             .into(),
-            reason: String::new(),
+            reason: result.failed_test().unwrap_or_default(),
             duration: result.run.map(|run| run.duration_ms).filter(|ms| *ms >= 0),
             // a skip is what steering does, whatever failure it records.
             attention: !result.skipped && (result.failed || result.interrupted),
@@ -304,13 +321,17 @@ impl Summary {
     fn facts(&mut self, facts: &Facts, result: &Outcome<'_>) {
         if let Some(tests) = &facts.tests {
             self.suppressed = false;
-            append(
-                &mut self.detail,
-                &format!(
-                    "{} tests, {} failed, {} skipped",
-                    tests.totals.tests, tests.totals.failed, tests.totals.skipped
-                ),
-            );
+            let totals = &tests.totals;
+            let noun = if totals.tests == 1 { "test" } else { "tests" };
+            let mut counts = format!("{} {noun}", totals.tests);
+            if totals.failed > 0 {
+                let _ = write!(counts, ", {} failed", totals.failed);
+            }
+            if totals.skipped > 0 {
+                let _ = write!(counts, ", {} skipped", totals.skipped);
+            }
+            append(&mut counts, &self.detail);
+            self.detail = counts;
             if tests.totals.failed > 0 && !result.skipped && !result.interrupted {
                 append(&mut self.status, "tests failed");
                 self.attention = true;

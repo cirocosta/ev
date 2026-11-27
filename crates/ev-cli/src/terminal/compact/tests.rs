@@ -262,6 +262,35 @@ fn compact_test_failures_name_the_case_before_runner_output() {
 }
 
 #[test]
+fn a_long_test_command_keeps_its_counts_in_view() {
+    for (total, skipped, expected) in [(1, 0, "1 test |"), (20, 2, "20 tests, 2 skipped |")] {
+        let mut tools = Tools::new(true);
+        tools.start(
+            "",
+            &call(
+                "c",
+                "shell",
+                json!({"command":"cargo test --package the-long-package-name --all-features"}),
+            ),
+            55,
+        );
+        let facts =
+            serde_json::from_value(json!({"tests":{"totals":{"tests":total,"skipped":skipped}}}))
+                .unwrap();
+        let row = tools.finish(
+            "",
+            Outcome {
+                facts: Some(&facts),
+                ..outcome(r#"{"exit_code":0}"#)
+            },
+            55,
+        );
+        assert!(row.contains(expected), "{row}");
+        assert!(!row.contains("0 failed"), "{row}");
+    }
+}
+
+#[test]
 fn partial_shell_facts_do_not_establish_success() {
     let mut tools = Tools::new(true);
     tools.start(
