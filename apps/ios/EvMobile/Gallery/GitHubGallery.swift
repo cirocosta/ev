@@ -19,12 +19,13 @@
         }
 
         let part: Part
+        var framed = true
         @State private var releaseSecondPage = false
         @State private var refreshRequest = 0
         @State private var started: [Int] = []
         @State private var picturedDraft: Drafts?
         @State private var openedLink: URL?
-        @State private var pullReads = 0
+        @State private var pullRefresh = 0
         static let server = URL(string: "http://gallery.test:7448")!
         private static let client = EvClient(endpoint: Endpoint(baseURL: server, token: ""))
         static let repository = GitHub.Repository(owner: "acme", name: "checkout")
@@ -120,14 +121,15 @@
                 }
             case .pullReading:
                 frame("A pull request with a longer review thread") {
-                    ItemPage(
-                        client: Self.client, server: Self.server, repository: Self.repository, kind: .pull,
-                        number: 42, start: { _, _, _, _ in },
-                        fetch: {
-                            pullReads += 1
-                            return pullReads > 1 ? Self.refreshedPullDiscussion : Self.pullDiscussion
-                        }
-                    )
+                    VStack {
+                        Button("Refresh Pull Request") { pullRefresh += 1 }
+                        ItemPage(
+                            client: Self.client, server: Self.server, repository: Self.repository, kind: .pull,
+                            number: 42, start: { _, _, _, _ in },
+                            fetch: { pullRefresh > 0 ? Self.refreshedPullDiscussion : Self.pullDiscussion },
+                            refreshRequest: pullRefresh
+                        )
+                    }
                 }
             case .issueSelection:
                 frame("A selection while the issue list refreshes") {
@@ -168,15 +170,20 @@
             ))
         }
 
+        @ViewBuilder
         private func frame(_ name: String, @ViewBuilder _ page: () -> some View) -> some View {
-            VStack(alignment: .leading, spacing: Space.tight) {
-                Text(name.uppercased())
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Theme.faint)
+            if framed {
+                VStack(alignment: .leading, spacing: Space.tight) {
+                    Text(name.uppercased())
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.faint)
+                    NavigationStack { page() }
+                        .frame(height: 560)
+                        .clipShape(.rect(cornerRadius: Radius.card))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Theme.border))
+                }
+            } else {
                 NavigationStack { page() }
-                    .frame(height: 560)
-                    .clipShape(.rect(cornerRadius: Radius.card))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Theme.border))
             }
         }
 
@@ -384,6 +391,13 @@
                 ]],
             ])]
             return item
+        }
+    }
+
+    extension GitHubGallery {
+        static func readingPage(_ section: String) -> AnyView? {
+            guard let part = Part(rawValue: section), part == .issueReading || part == .pullReading else { return nil }
+            return AnyView(Self(part: part, framed: false))
         }
     }
 #endif
