@@ -518,6 +518,9 @@ def status_freshness():
             os.write(master, b'\r')
             wait(lambda: 'Reported tokens (ended turns)' in text(mark), 'current snapshot')
             assert 'last known' not in text(mark), text(mark)
+            mark = len(raw)
+            os.write(master, b'/help close\r')
+            wait(lambda: 'Closes this session' in text(mark), 'read help as a live observer')
             os.write(master, b'/quit\r')
             ended(process, 'quit after current status cleared the draft')
             assert len(requests) == 1 and requests[0][0] == 'GET', requests
@@ -896,19 +899,31 @@ try:
         wait_for(lambda: line().strip() == '>', 'clear selected input')
     for command, marker in [('model', b'ev: model: fixture-model'), ('provider', b'ev: provider: fixture'),
                             ('effort', b'ev: effort: provider default'), ('status', b'Reported tokens (ended turns)'),
-                            ('help', b'Commands:')]:
+                            ('help', b'Commands:'), ('help /close', b'Closes this session'),
+                            ('help /exit', b'Detaches this terminal')]:
         start = len(raw)
         os.write(master, ('/' + command + '\r').encode())
         wait_for(lambda: marker in raw[start:] and line().strip() == '>', 'read-only /' + command)
         assert b'usage:' not in raw[start:] and b'taking control' not in raw[start:], bytes(raw[start:])
         assert controller() == 'observer-qa', 'local query took control: /' + command
         assert y >= 2 and 'observing' in ''.join(rows[y-2]), 'local query left observing mode'
+    if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
+        committed = [''.join(row) for row in rows[:max(0, y-3)]]
+        start = len(raw)
+        os.write(master, b'/help closX\r')
+        wait_for(lambda: b'unknown help topic' in raw[start:] and line().strip() == '> /help closX', 'keep unrecognized topic for correction')
+        assert controller() == 'observer-qa'
+        os.write(master, b'\x7fe\r')
+        wait_for(lambda: b'Closes this session' in raw[start:] and line().strip() == '>', 'correct topic in place')
+        assert controller() == 'observer-qa'
+        assert_committed()
     start = len(raw)
-    os.write(master, b'ordinary observer prompt\r')
-    wait_for(lambda: b'taking control' in raw[start:] and line().strip() == '> ordinary observer prompt', 'ordinary prompt claims and keeps draft')
-    wait_for(lambda: controller() != 'observer-qa', 'ordinary prompt takes controller ownership')
+    # A leading space quotes even an exact local command, including /quit.
+    os.write(master, b' /quit\r')
+    wait_for(lambda: b'taking control' in raw[start:] and line().strip() == '>  /quit', 'escaped /quit claims and keeps literal draft')
+    wait_for(lambda: controller() != 'observer-qa', 'literal input takes controller ownership')
     os.write(master, b'\x03')
-    wait_for(lambda: line().strip() == '>', 'clear unsent ordinary prompt')
+    wait_for(lambda: line().strip() == '>', 'clear unsent literal prompt')
     if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
         start = len(raw)
         os.write(master, b'\x12second\r again')

@@ -210,9 +210,18 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
 }
 
 #[test]
-fn a_leading_space_sends_status_as_ordinary_text() {
+fn a_leading_space_sends_slash_commands_as_ordinary_text() {
     let app = test_app();
-    for text in [" /status", " /status route is broken"] {
+    for text in [
+        " /status",
+        " /status route is broken",
+        " /quit",
+        " /help",
+        " /model",
+        " /resume",
+        " /fork example",
+        "\n/quit",
+    ] {
         let mut ui = test_ui(&app);
         ui.live = true;
         ui.draft.set(text);
@@ -235,7 +244,7 @@ fn an_observer_reads_locally_whatever_is_pending() {
         "/voice status",
         "/quit",
         "/exit",
-        " /model \t",
+        "/model \t",
     ] {
         for pending in ["nothing", "approval", "question"] {
             let mut ui = test_ui(&app);
@@ -256,6 +265,40 @@ fn an_observer_reads_locally_whatever_is_pending() {
             assert_eq!(ui.controller, "other");
         }
     }
+}
+
+#[test]
+fn an_observer_can_look_up_close_without_claiming_or_closing() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.controller = "other".into();
+    ui.draft.set("/help close");
+    ui.send_line("/help close".into(), "steer").unwrap();
+    assert!(ui.draft.is_empty(), "the help request was handled locally");
+    assert_eq!(ui.history, vec!["/help close"]);
+    assert_eq!(ui.controller, "other");
+    assert!(!ui.done);
+    assert!(!ui.transition);
+}
+
+#[test]
+fn malformed_help_stays_in_the_draft_and_a_leading_space_sends_it_literally() {
+    let app = test_app();
+    for text in ["/help clos", "/help close now", "/help //exit"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.controller = "other".into();
+        ui.draft.set(text);
+        ui.send_line(text.into(), "queue").unwrap();
+        assert_eq!(&*ui.draft, text);
+        assert_eq!(ui.history, Vec::<String>::new());
+        assert!(!ui.done);
+    }
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.send_line(" /help close".into(), "queue").unwrap();
+    assert_eq!(ui.unconfirmed[0].1, " /help close");
 }
 
 #[test]
@@ -642,7 +685,7 @@ fn moving_through_history_loses_neither_an_edit_nor_the_draft_before_it() {
 #[test]
 fn observer_exit_commands_detach_locally() {
     let app = test_app();
-    for text in ["/quit", "/exit", " /quit \t", " /exit \t"] {
+    for text in ["/quit", "/exit", "/quit \t", "/exit \t"] {
         let mut ui = test_ui(&app);
         ui.live = true;
         ui.controller = "other".into();
@@ -665,6 +708,7 @@ fn local_commands_preserve_replay_transition_and_attention_precedence() {
         "/effort",
         "/status",
         "/help",
+        "/help close",
         "/quit",
         "/exit",
     ] {
@@ -704,6 +748,8 @@ fn a_question_takes_paths_and_spaced_lines_runs_what_reads_and_keeps_other_comma
         ("/status extra", false, "/status extra"),
         (" /status", true, ""),
         ("/help", false, ""),
+        ("/help /exit", false, ""),
+        (" /help close", true, ""),
         ("/quit", false, ""),
         ("/exit", false, ""),
         ("/resume", false, ""),
@@ -743,7 +789,6 @@ fn observing_keeps_prompts_and_mutating_commands_on_the_control_path() {
         "/model new-model",
         "/provider fixture",
         "/effort high",
-        "/help extra",
         "/close",
         "/quit extra",
         "/exit extra",

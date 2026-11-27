@@ -212,7 +212,7 @@ with a space to send it as text instead.
 
 | Command | Effect |
 | --- | --- |
-| `/help` | Lists keys and commands. |
+| `/help [COMMAND]` | Lists keys and commands. Use `/help close` or `/help /close` to read what one command does. |
 | `/status` | Shows the session ID, server, workspace, model settings, permissions, and token counts reported by ended turns. Observers can read it while another client works. |
 | `/quit`, `/exit` | Detaches. |
 | `/close` | Closes the session and exits. |
