@@ -11,6 +11,7 @@
             id: "gallery", info: nil, submit: { _ in }
         )
 
+        @State private var inspectedDiff: GitHub.PullFile?
         @State private var diffThreads: PullChangesModel.ThreadIndex = [:]
 
         static var isOn: Bool {
@@ -127,6 +128,9 @@
         }
 
         private func page(_ section: Section) -> AnyView? {
+            if section == .changes {
+                return AnyView(PullChangesGallery())
+            }
             if section == .browseRows {
                 return AnyView(NavigationStack { BrowseRowsGallery().navigationTitle(section.title) })
             }
@@ -162,6 +166,7 @@
                 .navigationTitle("Components")
                 .navigationBarTitleDisplayMode(.inline)
             }
+            .sheet(item: $inspectedDiff) { DiffFileDetails(file: $0) }
             .environment(\.sessionServer, URL(string: "http://gallery.test:7448"))
             .environment(\.openSession) { _ in }
         }
@@ -215,7 +220,7 @@
             case .errors: errorStates
             case .thinking: thinkingStates
             case .diff: diffStates
-            case .changes: PullChangesGallery()
+            case .changes: PullChangesGallery().frame(height: 560)
             case .voice: voiceStates
             }
         }
@@ -279,7 +284,7 @@
         @ViewBuilder private var diffStates: some View {
             state("A file with a review thread") {
                 VStack(spacing: 0) {
-                    DiffFileHeader(file: Fixture.file, folded: false) {}
+                    DiffFileHeader(file: Fixture.file, folded: false, showDetails: { inspectedDiff = Fixture.file }) {}
                     DiffFileBody(
                         file: Fixture.file, rows: Diff.rows(Fixture.patch),
                         threads: diffThreads[Fixture.file.path] ?? [:]
@@ -294,7 +299,7 @@
                 }
             }
             state("Folded, renamed") {
-                DiffFileHeader(file: Fixture.renamed, folded: true) {}
+                DiffFileHeader(file: Fixture.renamed, folded: true, showDetails: { inspectedDiff = Fixture.renamed }) {}
                     .padding(.horizontal, -(Space.block + 4))
             }
             state("No diff to show") {

@@ -13,6 +13,8 @@ struct PullChangesPage: View {
     let number: Int
     @State private var model: PullChangesModel
     @State private var folded: Set<String> = []
+    @State private var viewportHeight: CGFloat = 0
+    @State private var inspectedFile: GitHub.PullFile?
     /// A new comment or a thread reply, being written.
     @State private var writing: CommentSheet?
     /// Choosing a line to act on with an ordinary tap or the keyboard,
@@ -76,7 +78,10 @@ struct PullChangesPage: View {
                                 )
                             }
                         } header: {
-                            DiffFileHeader(file: file, folded: folded.contains(file.id)) {
+                            DiffFileHeader(
+                                file: file, folded: folded.contains(file.id), viewportHeight: viewportHeight,
+                                showDetails: { inspectedFile = file }
+                            ) {
                                 if folded.contains(file.id) {
                                     folded.remove(file.id)
                                 } else {
@@ -102,6 +107,11 @@ struct PullChangesPage: View {
                             }
                     }
                 }
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                max(0, geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom)
+            } action: { _, height in
+                viewportHeight = height
             }
             .background { Theme.background.ignoresSafeArea() }
             .overlay { placeholder }
@@ -144,6 +154,7 @@ struct PullChangesPage: View {
         .onChange(of: model.first.map { "\($0.headSha) \($0.baseSha)" }) { chosen = nil }
         .onChange(of: chosen) { copied = false }
         .sensoryFeedback(.success, trigger: copied) { _, now in now }
+        .sheet(item: $inspectedFile) { DiffFileDetails(file: $0) }
         .sheet(item: $writing) { comment in
             WriteSheet(client: client, repository: repository, target: comment.target, lineContext: comment.code) { _ in
                 Task { await model.reloadThreads() }
@@ -266,6 +277,7 @@ struct PullChangesPage: View {
             Text(lineStatus)
                 .font(.subheadline)
                 .lineLimit(1)
+                .accessibilityValue(lineSide)
                 .accessibilityIdentifier("line-status")
         }
         ToolbarSpacer(.flexible, placement: .bottomBar)
@@ -291,6 +303,14 @@ struct PullChangesPage: View {
         }
     }
 
+    private var lineSide: String {
+        switch chosen?.row.kind {
+        case .added: "Added"
+        case .removed: "Removed"
+        default: ""
+        }
+    }
+
     /// What the bar says: which line is chosen, or how to choose one, or
     /// why the chosen one takes no comment.
     private var lineStatus: String {
@@ -308,10 +328,22 @@ struct PullChangesPage: View {
 struct DiffFileHeader: View {
     let file: GitHub.PullFile
     let folded: Bool
+    var viewportHeight: CGFloat? = nil
+    let showDetails: () -> Void
     let toggle: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .footnote) private var codeLineHeight: CGFloat = 18
 
     var body: some View {
+        if typeSize.isAccessibilitySize {
+            accessibleHeader
+        } else {
+            regularHeader
+        }
+    }
+
+    private var regularHeader: some View {
         Button {
             withAnimation(Motion.toggle(reduceMotion)) { toggle() }
         } label: {
@@ -349,6 +381,118 @@ struct DiffFileHeader: View {
         .buttonStyle(.plain)
         .accessibilityLabel("\(file.path), \(file.additions) added, \(file.deletions) removed")
         .accessibilityValue(folded ? "Folded" : "Shown")
+    }
+
+    private var previousPath: String? {
+        file.status == "renamed" ? file.previousPath : nil
+    }
+
+    private var counts: String { "\(file.additions) added, \(file.deletions) removed" }
+
+    private var fileDescription: String {
+        if let previousPath { return "\(file.path), renamed from \(previousPath), \(counts)" }
+        return "\(file.path), \(counts)"
+    }
+
+    private var accessibleHeader: some View {
+        // budget two path lines, a counts line and padding only when the
+        // scroll viewport can still show two full lines of code.
+        let compact = viewportHeight.map { $0 < 5 * codeLineHeight + 24 } ?? false
+        return VStack(alignment: .leading, spacing: Space.hair) {
+            if compact || previousPath != nil {
+                pathPreview(lines: compact ? 1 : 2)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    pathButton(lines: 1, idealWidth: true)
+                    pathPreview(lines: 2)
+                }
+            }
+            if !compact {
+                HStack(spacing: Space.close) {
+                    Text("+\(file.additions)").foregroundStyle(Theme.running)
+                    Text("−\(file.deletions)").foregroundStyle(Theme.failed)
+                }
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, Space.block)
+        .padding(.vertical, Space.close)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.border).frame(height: 0.5) }
+    }
+
+    private func pathPreview(lines: Int) -> some View {
+        HStack(spacing: Space.hair) {
+            pathButton(lines: lines)
+            Button(action: showDetails) {
+                Image(systemName: "info.circle")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("File details for \((file.path as NSString).lastPathComponent)")
+            .accessibilityIdentifier("diff-file-details-\(file.id)")
+        }
+    }
+
+    private func pathButton(lines: Int, idealWidth: Bool = false) -> some View {
+        Button {
+            withAnimation(Motion.toggle(reduceMotion)) { toggle() }
+        } label: {
+            HStack(spacing: Space.close) {
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.inkDim)
+                    .rotationEffect(.degrees(folded ? 0 : 90))
+                Text(file.path)
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(lines)
+                    .truncationMode(.head)
+                    .fixedSize(horizontal: idealWidth, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(fileDescription)
+        .accessibilityValue(folded ? "Folded" : "Shown")
+    }
+}
+
+struct DiffFileDetails: View {
+    let file: GitHub.PullFile
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.block) {
+                    Text(file.path).font(.body.monospaced())
+                        .accessibilityIdentifier("diff-current-path")
+                    if file.status == "renamed", let previousPath = file.previousPath {
+                        Text("Renamed from").font(.headline)
+                        Text(previousPath).font(.body.monospaced())
+                            .accessibilityIdentifier("diff-previous-path")
+                    }
+                    Text("\(file.additions) added, \(file.deletions) removed")
+                }
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Space.block)
+            }
+            .background { Theme.background.ignoresSafeArea() }
+            .navigationTitle("File Details")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
     }
 }
 
@@ -415,6 +559,7 @@ struct DiffLineRow: View {
     /// row stays plain text, as quiet as without the mode.
     var choose: (() -> Void)?
     @ScaledMetric(relativeTo: .caption2) private var gutter: CGFloat = 30
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if row.kind == .hunk {
@@ -444,23 +589,36 @@ struct DiffLineRow: View {
     }
 
     private var content: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-            number(row.old)
-            number(row.new)
-            Text(sign)
-                .foregroundStyle(tint ?? Theme.inkDim)
-                .frame(width: 14)
-            Text(row.text.isEmpty ? " " : row.text)
-                .foregroundStyle(row.kind == .note ? Theme.inkDim : Theme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Space.hair) {
+                    if !metadata.isEmpty {
+                        Text(metadata)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(tint ?? Theme.inkDim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    code
+                }
+                .padding(.leading, Space.close)
+                .padding(.vertical, Space.tight)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    number(row.old)
+                    number(row.new)
+                    Text(sign)
+                        .foregroundStyle(tint ?? Theme.inkDim)
+                        .frame(width: 14)
+                    code
+                }
+            }
         }
         .font(.footnote.monospaced())
         // code is no language: typeset as English, a wrapped line
         // was hyphenated, as `error.-` then `code`.
         .typesettingLanguage(.explicit(Locale.Language(identifier: "zxx")))
         .padding(.vertical, 1)
-        .padding(.trailing, Space.block)
+        .padding(.trailing, typeSize.isAccessibilitySize ? Space.close : Space.block)
         .background(tint.map { $0.opacity(0.12) } ?? .clear)
         .overlay(alignment: .leading) {
             if chosen {
@@ -476,6 +634,22 @@ struct DiffLineRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibility)
         .accessibilityActions { actions }
+    }
+
+    private var code: some View {
+        Text(row.text.isEmpty ? " " : row.text)
+            .foregroundStyle(row.kind == .note ? Theme.inkDim : Theme.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var sideNumbers: [String] {
+        guard row.kind != .note else { return [] }
+        return [row.old.map { "Old \($0)" }, row.new.map { "New \($0)" }].compactMap { $0 }
+    }
+
+    private var metadata: String {
+        (sideNumbers + (sign.isEmpty ? [] : [sign])).joined(separator: "  ")
     }
 
     /// The menu's actions, named, for VoiceOver's actions rotor: none of
@@ -518,11 +692,12 @@ struct DiffLineRow: View {
 
     private var accessibility: String {
         let what = switch row.kind {
-        case .added: "Added"
-        case .removed: "Removed"
+        case .added: "Added line"
+        case .removed: "Removed line"
         default: "Line"
         }
-        return "\(what)\(line.map { " line \($0)" } ?? ""): \(row.text)"
+        let sides = sideNumbers.isEmpty ? "" : ", " + sideNumbers.joined(separator: ", ")
+        return "\(what)\(line.map { " \($0)" } ?? "")\(sides): \(row.text)"
     }
 }
 
