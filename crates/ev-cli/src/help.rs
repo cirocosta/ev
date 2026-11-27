@@ -74,7 +74,9 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         Some("ask") => {
             "  ev ask --json \"explain this repository\"\n  ev ask --id last \"summarize the changes\"\n  git diff --stat | ev ask --stdin \"summarize this diff\""
         }
-        Some("sessions") => "  ev sessions --status running",
+        Some("sessions") => {
+            "  ev sessions --status running\n  ev sessions --search \"release notes\""
+        }
         Some("resume") => "  ev resume last",
         Some("top") => "  ev top --once",
         _ => return Ok(()),

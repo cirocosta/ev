@@ -122,6 +122,18 @@ fn ordered<E>(
     Ok(())
 }
 
+/// Match a displayed field against one phrase, folding the query once per listing.
+pub fn search_phrase(phrase: &str) -> impl Fn(&str) -> bool {
+    let phrase = phrase.trim();
+    let folded = unicase::UniCase::new(phrase).to_folded_case();
+    move |field| {
+        field.contains(phrase)
+            || unicase::UniCase::new(field)
+                .to_folded_case()
+                .contains(&folded)
+    }
+}
+
 pub fn single_line(text: &str) -> String {
     text.chars()
         .map(|character| {
