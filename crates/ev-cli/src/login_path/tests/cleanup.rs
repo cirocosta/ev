@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn a_finished_profile_needs_one_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("scans");
+    let ps = script(
+        dir.path(),
+        "ps",
+        &format!("echo scanned >> '{}'\nexec /bin/ps \"$@\"", log.display()),
+    );
+    let shell = shell(dir.path(), &answer("/go/bin"));
+    assert_eq!(in_session(&shell, &ps, AMPLE).as_deref(), Some("/go/bin"));
+    assert_eq!(std::fs::read_to_string(log).unwrap(), "scanned\n");
+}
+
+#[test]
+fn an_exited_job_is_skipped_even_if_its_group_still_exists() {
+    let own = std::process::id();
+    assert_eq!(processes(&format!("{own} {own} Z+")).count(), 0);
+    assert_eq!(processes(&format!("{own} {own} S+")).count(), 1);
+}
+
+#[test]
 fn a_profile_job_that_forks_after_the_listing_is_collected_is_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let held = held(dir.path());

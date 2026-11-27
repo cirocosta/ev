@@ -14,7 +14,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process_group};
 
@@ -174,8 +174,7 @@ fn known(shell: &OsStr) -> Option<&Path> {
 }
 
 /// Asks `shell`, run as a login and interactive shell, for its `PATH`,
-/// within `time`. When this process leads its session, as the refresh
-/// does, nothing that the shell started in that session outlives the call.
+/// within `time`. The refresh also clears jobs it finds in its own session.
 fn capture(shell: &Path, ps: &Path, time: Time) -> Option<String> {
     // new for each run, so nothing a profile prints passes for one.
     let marker = format!("__ev_login_path_{}__", ev_client::new_input_id());
@@ -187,8 +186,11 @@ fn capture(shell: &Path, ps: &Path, time: Time) -> Option<String> {
         read(printed, marker.as_bytes())
     })?;
     // the answer is in or the shell's time is up.
-    end(Pid::from_child(&child), ps, time.listing);
+    // the child still reserves its group ID while we signal it.
+    let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+    let _ = child.kill();
     let _ = child.wait();
+    end_jobs(ps, time.listing);
     path.filter(|path| valid(path))
 }
 
@@ -218,36 +220,51 @@ fn started<T: Send + 'static>(
     Some((child, made))
 }
 
-/// Kills `shell` and what it left in the session of this process. A shell
-/// with job control gives each job a process group of its own, and a shell
-/// that exited is no longer the parent of its jobs: only the session still
-/// holds them all.
-fn end(shell: Pid, ps: &Path, listing: Duration) {
-    // stopped first, so that it starts nothing while the session is listed.
-    let _ = kill_process_group(shell, Signal::STOP);
+/// a background job can create another group after ps takes its snapshot.
+fn end_jobs(ps: &Path, listing: Duration) {
     let own = rustix::process::getpid();
-    // only a session that this process leads is its own to clear.
-    if rustix::process::getsid(None) == Ok(own) {
-        let mut killed = Vec::new();
-        for (pid, group) in processes(&listed(ps, listing)) {
-            // the group of the leader is this process alone.
+    if rustix::process::getsid(None) != Ok(own) {
+        return;
+    }
+    let start = Instant::now();
+    for _ in 0..4 {
+        let Some(remaining) = listing.checked_sub(start.elapsed()) else {
+            break;
+        };
+        let mut groups = HashSet::new();
+        for (pid, group) in processes(&listed(ps, remaining)) {
             if group != own
-                && !killed.contains(&group)
                 && rustix::process::getsid(Some(pid)) == Ok(own)
+                && rustix::process::getpgid(Some(pid)) == Ok(group)
             {
-                let _ = kill_process_group(group, Signal::KILL);
-                killed.push(group);
+                groups.insert(group);
             }
         }
+        if groups.is_empty() {
+            break;
+        }
+        for group in groups {
+            if start.elapsed() >= listing {
+                return;
+            }
+            // joining the group pins its identity. the kernel refuses to join
+            // a group that disappeared or whose ID now belongs to another session.
+            let _ = Command::new("/bin/sh")
+                .args(["-c", "kill -s KILL 0"])
+                .process_group(group.as_raw_pid())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
-    let _ = kill_process_group(shell, Signal::KILL);
 }
 
 /// What `ps` prints: the pid and the process group of every process. A ps
 /// that takes longer than `wait` is killed and lists nothing.
 fn listed(ps: &Path, wait: Duration) -> String {
     let mut command = Command::new(ps);
-    command.args(["-A", "-o", "pid=", "-o", "pgid="]);
+    command.args(["-A", "-o", "pid=", "-o", "pgid=", "-o", "stat="]);
     let Some((mut child, listed)) = started(&mut command, wait, |mut printed| {
         let mut listed = String::new();
         printed.read_to_string(&mut listed).ok()?;
@@ -263,10 +280,10 @@ fn listed(ps: &Path, wait: Duration) -> String {
 /// The pid and the process group that each line of `listed` gives.
 fn processes(listed: &str) -> impl Iterator<Item = (Pid, Pid)> {
     listed.lines().filter_map(|line| {
-        let mut fields = line
-            .split_whitespace()
-            .map(|field| Pid::from_raw(field.parse::<u32>().ok()?.try_into().ok()?));
-        Some((fields.next()??, fields.next()??))
+        let mut fields = line.split_whitespace();
+        let pid = Pid::from_raw(fields.next()?.parse::<u32>().ok()?.try_into().ok()?)?;
+        let group = Pid::from_raw(fields.next()?.parse::<u32>().ok()?.try_into().ok()?)?;
+        (!fields.next()?.starts_with('Z')).then_some((pid, group))
     })
 }
 
@@ -483,8 +500,7 @@ mod tests {
 
     #[test]
     fn each_line_of_the_listing_is_a_process_and_its_group() {
-        let listed =
-            "    1     1\n   10    10\n 4012   10\nnot a line\n   30\n    0     0\n   -5    7\n";
+        let listed = "1 1 Ss\n 10 10 R\n 4012 10 S+\nnot a line\n30\n0 0 S\n-5 7 S\n42 42 Z\n";
         let pid = |raw| Pid::from_raw(raw).unwrap();
         assert_eq!(
             processes(listed).collect::<Vec<_>>(),
@@ -560,7 +576,7 @@ mod tests {
             );
             let shell = shell(dir.path(), &body);
             let started = Instant::now();
-            assert_eq!(capture(&shell, ps(), Time { answer, ..AMPLE }), None);
+            assert_eq!(in_session(&shell, ps(), Time { answer, ..AMPLE }), None);
             assert!(started.elapsed() >= answer);
             held.gone()
         });
@@ -577,7 +593,7 @@ mod tests {
         );
         let shell = shell(dir.path(), &body);
         let started = Instant::now();
-        assert_eq!(capture(&shell, ps(), AMPLE).as_deref(), Some("/go/bin"));
+        assert_eq!(in_session(&shell, ps(), AMPLE).as_deref(), Some("/go/bin"));
         assert!(started.elapsed() < AMPLE.answer);
         assert_eq!(held.gone(), "");
     }
