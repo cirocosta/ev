@@ -109,7 +109,9 @@ pub(super) struct PaintedPrompt {
 
 impl PaintedPrompt {
     fn matches(&self, session: u64, controller: &str, prompt: &Prompt) -> bool {
-        self.session == session && self.controller == controller && self.prompt == *prompt
+        self.session == session
+            && self.prompt == *prompt
+            && (*prompt == Prompt::Loading || self.controller == controller)
     }
 }
 
