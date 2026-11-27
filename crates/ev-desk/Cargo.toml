@@ -47,6 +47,7 @@ ev-protocol.workspace = true
 # decodes attachments and draws Mermaid and SVG.
 ev-raster = { path = "../ev-raster" }
 ev-ui.workspace = true
+ev-voice = { path = "../ev-voice" }
 parking_lot = "0.12"
 png = "0.18"
 rustc-hash = "2.1"
