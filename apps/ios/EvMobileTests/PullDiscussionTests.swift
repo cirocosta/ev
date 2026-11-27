@@ -234,8 +234,8 @@ import Testing
         let (dispatched, notifyDispatch) = AsyncStream<Void>.makeStream()
         let (waitForCancel, finishWait) = AsyncStream<Void>.makeStream()
         defer { finishWait.finish() }
-        func make() -> PullDiscussion {
-            let discussion = PullDiscussion(fetch: { try Self.detail() }, isOwner: { true })
+        func make(node: String = "node") -> PullDiscussion {
+            let discussion = PullDiscussion(fetch: { try Self.detail(node: node) }, isOwner: { true })
             discussion.configureWrites(client: client, repository: repo, number: 3, directory: directory, submit: {
                 posts.append($0)
                 if cancelAfterDispatch {
@@ -267,9 +267,15 @@ import Testing
         await sending.value
         await first.send(intent, placementIsCurrent: { true })
         let id = try #require(posts.first?.id)
-        let reopened = make()
+        let reopened = make(node: "replacement")
         await reopened.open()
-        let entry = try #require(reopened.record(root: 9, node: "node"))
+        let newTarget = try #require(reopened.shown.value?.threads?.first?.resolutionTarget)
+        #expect(newTarget.threadId == "replacement")
+        #expect(reopened.record(root: 9, node: newTarget.threadId) == nil)
+        #expect(reopened.intent(root: 9, target: newTarget) == nil)
+        let entry = try #require(reopened.record(root: 9))
+        #expect(entry.operation.threadId == "node")
+        #expect(reopened.canCheck(entry))
         #expect(entry.operation.id == id)
         await reopened.check(entry)
         #expect(reopened.record(root: 9, node: "node")?.acknowledged == false)
@@ -284,7 +290,7 @@ import Testing
         #expect(posts.count == 1)
     }
 
-    private nonisolated static func detail(title: String = "t") throws -> GitHub.Detail {
+    private nonisolated static func detail(title: String = "t", node: String = "node") throws -> GitHub.Detail {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try decoder.decode(GitHub.Detail.self, from: Data("""
@@ -292,7 +298,7 @@ import Testing
         "item":{"id":1,"number":3,"kind":"pull","title":"\(title)","state":"open"},
         "head_sha":"h1","base_sha":"b1",
         "threads":[{"id":9,"path":"a.swift","line":1,"outdated":false,"comments":[],"resolved":false,
-        "resolution_target":{"thread_id":"node","viewer_can_resolve":true,"viewer_can_unresolve":true}}]}
+        "resolution_target":{"thread_id":"\(node)","viewer_can_resolve":true,"viewer_can_unresolve":true}}]}
         """.utf8))
     }
 }

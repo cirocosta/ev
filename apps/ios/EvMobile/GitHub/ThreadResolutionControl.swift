@@ -9,7 +9,7 @@ struct ThreadResolutionControl: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let entry = discussion.record(root: root, node: target?.threadId) {
+            if let entry = discussion.record(root: root) {
                 Text(entry.acknowledged ? "Outcome unconfirmed" : "Waiting for confirmation")
                     .font(.caption)
                 Button("Check Status") { Task { await discussion.check(entry) } }

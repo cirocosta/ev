@@ -210,7 +210,7 @@ final class PullDiscussion {
         }
     }
 
-    func record(root: Int, node: String?) -> Pending? {
+    func record(root: Int, node: String? = nil) -> Pending? {
         pending.first { $0.operation.commentId == root && (node == nil || $0.operation.threadId == node) }
     }
 
