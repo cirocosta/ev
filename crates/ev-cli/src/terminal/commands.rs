@@ -83,10 +83,6 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         "Work",
         &[
             (
-                "/shell COMMAND",
-                "Runs the literal command in this session’s workspace. Press Enter while controlling an idle session. After an unconfirmed request, Enter on the same command retries its original ID. Bare /shell forgets an uncertain retry.",
-            ),
-            (
                 "/edits [--all]",
                 "Lists files with recorded edits in this session. Shows up to eight files with edit counts and available net line changes. Use --all for the full list.",
             ),
@@ -114,6 +110,10 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             (
                 "/queue [--all | edit [ID]]",
                 "Shows recorded inputs still waiting, oldest first. Use --all for every row. Use /queue edit to withdraw your latest waiting message for editing, or give its exact ID.",
+            ),
+            (
+                "/shell COMMAND",
+                "Runs the literal command in this session's workspace. Press Enter while controlling an idle session. After an unconfirmed request, Enter on the same command retries its original ID. Bare /shell forgets an uncertain retry.",
             ),
             (
                 "/voice [status|mute|unmute|off]",

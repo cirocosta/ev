@@ -33,14 +33,16 @@ impl Ui<'_> {
         if !confirmed && let Some(attempt) = &mut self.shell {
             attempt.ticket = None;
             attempt.uncertain = true;
-            let id = attempt.request.id.clone();
-            self.settle_recovery(|r| matches!(r, Recovery::Shell(i) if *i == id), false);
+            // A later journal receipt can still settle the original draft.
         }
     }
 
     pub(super) fn shell_line(&mut self, spelling: &str, text: &str, enter: bool) -> Result<()> {
         if !enter {
             return self.print("ev: Enter runs a shell command; draft kept");
+        }
+        if !self.live || self.transition || self.reconnect != Reconnect::None {
+            return self.print("ev: waiting for the session connection; draft kept");
         }
         if text.is_empty() && spelling == "/shell" {
             if self
@@ -54,9 +56,6 @@ impl Ui<'_> {
                     .print("ev: forgot the local shell retry; the command may already have run");
             }
             return self.print("ev: usage: /shell COMMAND; press Enter to run it in this session");
-        }
-        if !self.live || self.transition || self.reconnect != Reconnect::None {
-            return self.print("ev: waiting for the session connection; draft kept");
         }
         if !self.shell_control || self.controller != self.client.id() {
             return self.print(&format!(
@@ -74,7 +73,10 @@ impl Ui<'_> {
                 "ev: wait for the session to be idle before running a shell command; draft kept",
             );
         }
-        if self.state.session.settings.permissions == ev_protocol::PERMISSIONS_READ_ONLY {
+        if self.state.session.settings.permissions == ev_protocol::PERMISSIONS_READ_ONLY
+            || self.state.session.settings.permissions.is_empty()
+                && self.session.permissions == ev_protocol::PERMISSIONS_READ_ONLY
+        {
             return self.print("ev: this session is read-only; shell command kept in the draft");
         }
         if self.planning {

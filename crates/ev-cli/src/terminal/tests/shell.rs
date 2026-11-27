@@ -473,3 +473,93 @@ fn only_a_retained_opening_in_the_original_journal_settles_an_uncertain_shell() 
         quiet(&ui, &updates, &listener);
     }
 }
+
+#[test]
+fn a_replayed_shell_opening_settles_only_the_original_draft_after_losing_control() {
+    let app = test_app();
+    for edit in [
+        "untouched",
+        "empty",
+        "identical",
+        "edited",
+        "parked",
+        "parked-identical",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ui, listener, updates) = attached(&app, dir.path());
+        record(
+            &mut ui,
+            "session",
+            "session",
+            &json!({"id":"abc","cwd":"/tmp","settings":{}}),
+        );
+        let spelling = "/shell pwd";
+        ui.draft.set(spelling);
+        press(&mut ui, KeyCode::Enter);
+        let (post, body) = request(&listener);
+        let id = body["id"].as_str().unwrap();
+        match edit {
+            "empty" => ui.draft.clear(),
+            "identical" | "parked-identical" => ui.draft.set(spelling),
+            "edited" => ui.draft.set("new"),
+            _ => {}
+        }
+        if edit.starts_with("parked") {
+            ui.recall(0);
+            ui.draft.set("new");
+        }
+        if edit == "untouched" {
+            ui.update(Update::Follow(Signal::Lost("fixture".into())))
+                .unwrap();
+            drop(post);
+            completed(&mut ui, &updates);
+            ui.update(Update::Follow(Signal::Connected)).unwrap();
+        } else {
+            ui.observe_controller("other");
+            accept(post);
+            completed(&mut ui, &updates);
+        }
+        assert!(ui.shell.is_some(), "stale worker completion for {edit}");
+        record(
+            &mut ui,
+            "input",
+            "input",
+            &json!({"id":id,"text":"pwd","mode":"queue","from":"human_shell"}),
+        );
+        record(
+            &mut ui,
+            "turn.start",
+            "turn_start",
+            &json!({"id":"turn","human_shell":true}),
+        );
+        record(
+            &mut ui,
+            "discard",
+            "discard",
+            &json!({"input":id,"reason":ev_protocol::HUMAN_SHELL_CONSUMED}),
+        );
+        record(
+            &mut ui,
+            "message",
+            "message",
+            &json!({"role":"assistant","human_shell":true,"tool_calls":[{"id":format!("human-shell-{id}"),"name":"shell","arguments":{"command":"pwd","action":"run"}}]}),
+        );
+        ui.go_live(Some(&ev_protocol::Live {
+            controller: app.client_id.clone(),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(ui.shell.is_none());
+        let expected = match edit {
+            "untouched" | "empty" => "",
+            "identical" => spelling,
+            _ => "new",
+        };
+        assert_eq!(&*ui.draft, expected, "{edit}");
+        if edit.starts_with("parked") {
+            ui.recall(1);
+            assert_eq!(&*ui.draft, if edit == "parked" { "" } else { spelling });
+        }
+        quiet(&ui, &updates, &listener);
+    }
+}
