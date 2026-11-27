@@ -358,6 +358,7 @@ fn moving_through_history_loses_neither_an_edit_nor_the_draft_before_it() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     const UP: &str = "<up>";
     const DOWN: &str = "<down>";
+    const LEFT: &str = "<left>";
     const CLEAR: &str = "<ctrl-u>";
     const CANCEL: &str = "<ctrl-c>";
     const SEND: &str = "<enter>";
@@ -372,6 +373,17 @@ fn moving_through_history_loses_neither_an_edit_nor_the_draft_before_it() {
             (DOWN, "new"),
             (DOWN, ""),
         ][..],
+        // a round trip restores the insertion point in each draft.
+        &[
+            ("a界c", "a界c"),
+            (LEFT, "a界c"),
+            (UP, "three"),
+            (LEFT, "three"),
+            (DOWN, "a界c"),
+            ("b", "a界bc"),
+            (UP, "three"),
+            ("!", "thre!e"),
+        ],
         // a stray key on a recall leaves the draft before it reachable.
         &[
             ("orig", "orig"),
@@ -432,6 +444,7 @@ fn moving_through_history_loses_neither_an_edit_nor_the_draft_before_it() {
             match *input {
                 UP => ui.key(KeyCode::Up.into()).unwrap(),
                 DOWN => ui.key(KeyCode::Down.into()).unwrap(),
+                LEFT => ui.key(KeyCode::Left.into()).unwrap(),
                 CLEAR => ui.key(ctrl('u')).unwrap(),
                 CANCEL => ui.key(ctrl('c')).unwrap(),
                 SEND => ui.key(KeyCode::Enter.into()).unwrap(),

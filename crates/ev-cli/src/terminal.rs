@@ -186,7 +186,7 @@ struct Ui<'a> {
     history: Vec<String>,
     recalled: usize,
     // what each history line, or the draft past the newest, held when left.
-    edits: HashMap<usize, String>,
+    edits: HashMap<usize, Draft>,
     approval: Option<Approval>,
     question: Option<Question>,
     replies: Vec<Reply>,
@@ -481,7 +481,7 @@ impl<'a> Ui<'a> {
                 let text = if line == self.recalled {
                     &*self.draft
                 } else {
-                    self.edits.get(&line)?.as_str()
+                    self.edits.get(&line)?
                 };
                 let sent = self.history.get(line).is_some_and(|sent| sent == text);
                 (!sent && !text.trim().is_empty()).then_some(text)
