@@ -64,7 +64,7 @@ impl Search {
 }
 
 impl Ui<'_> {
-    fn search_blocked(&self) -> Option<&'static str> {
+    pub(super) fn search_blocked(&self) -> Option<&'static str> {
         let controls = self.controller == self.client.id();
         if self.transition {
             Some("changing sessions")
@@ -130,7 +130,9 @@ impl Ui<'_> {
     }
 
     pub(super) fn paste(&mut self, text: &str) {
-        if let Some(mut search) = self.search.take() {
+        if let Some(picker) = &mut self.file_picker {
+            picker.paste(text);
+        } else if let Some(mut search) = self.search.take() {
             if self.search_blocked().is_none() {
                 search.query.insert(text);
                 search.latest(self);
@@ -144,6 +146,7 @@ impl Ui<'_> {
     /// A server acknowledgement or failure can change a recalled draft while
     /// it is a search result. Refresh the preview without taking keyboard focus.
     pub(super) fn recover_draft(&mut self, text: &str) {
+        self.cancel_file_picker();
         if &*self.draft != text {
             self.painted_prompt.draft_changed();
         }
@@ -174,6 +177,7 @@ impl Ui<'_> {
             }
         }
         if had_text && self.draft.is_empty() && self.search.is_none() {
+            self.cancel_file_picker();
             self.painted_prompt.draft_changed();
         }
         if selection_cleared {

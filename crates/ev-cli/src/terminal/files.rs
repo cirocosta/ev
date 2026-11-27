@@ -88,17 +88,45 @@ fn edits(cwd: &str, mut files: Vec<FileChange>, all: bool) -> String {
     text
 }
 
-fn matches(phrase: &str, listing: WorkspaceFiles, pod: bool) -> String {
-    let contains = search_phrase(phrase);
-    let mut paths = listing.files;
-    paths.retain(|path| contains(path));
-    let count = paths.len();
-    if count > LIMIT {
-        paths.select_nth_unstable(LIMIT);
-        paths.truncate(LIMIT);
-    }
-    paths.sort_unstable();
+pub(super) struct FileMatches {
+    pub(super) paths: Vec<String>,
+    pub(super) count: usize,
+    pub(super) partial: bool,
+}
 
+impl FileMatches {
+    pub(super) fn new(phrase: &str, listing: WorkspaceFiles) -> Self {
+        let contains = search_phrase(phrase);
+        let mut paths = listing.files;
+        paths.retain(|path| contains(path));
+        let count = paths.len();
+        if count > LIMIT {
+            paths.select_nth_unstable(LIMIT);
+            paths.truncate(LIMIT);
+        }
+        paths.sort_unstable();
+        let paths = paths
+            .iter()
+            .map(|path| {
+                let mut printable = String::new();
+                push_escaped(&mut printable, path);
+                printable
+            })
+            .collect();
+        Self {
+            paths,
+            count,
+            partial: listing.truncated,
+        }
+    }
+}
+
+fn matches(phrase: &str, listing: WorkspaceFiles, pod: bool) -> String {
+    let FileMatches {
+        paths,
+        count,
+        partial,
+    } = FileMatches::new(phrase, listing);
     let mut query = editor::fit(phrase, 48);
     if query.len() < phrase.len() {
         query.push('…');
@@ -107,7 +135,7 @@ fn matches(phrase: &str, listing: WorkspaceFiles, pod: bool) -> String {
     if pod {
         text.push_str(" (server copy of pod workspace)");
     }
-    if listing.truncated {
+    if partial {
         text.push_str(" · partial workspace listing");
     }
     if count == 0 {
@@ -115,7 +143,7 @@ fn matches(phrase: &str, listing: WorkspaceFiles, pod: bool) -> String {
     }
     for path in paths {
         text.push('\n');
-        push_escaped(&mut text, &path);
+        text.push_str(&path);
     }
     if count > LIMIT {
         let _ = write!(
@@ -128,7 +156,7 @@ fn matches(phrase: &str, listing: WorkspaceFiles, pod: bool) -> String {
 
 // Preserve ordinary names for copying. Escape controls, directional
 // marks and the backslash itself so distinct names stay distinct.
-fn push_escaped(text: &mut String, value: &str) {
+pub(super) fn push_escaped(text: &mut String, value: &str) {
     for ch in value.chars() {
         if ch.is_control()
             || matches!(ch, '\\' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')

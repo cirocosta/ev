@@ -170,7 +170,7 @@ fn help_index() -> String {
             .join(" ");
         let _ = write!(text, "\n  {label:<8} {names}");
     }
-    text.push_str("\nKeys:\n  Enter send/steer    Tab queue\n  Ctrl-J newline      Up/Down recall\n  Ctrl-R search       Ctrl-Z suspend\n  Ctrl-W cut word     Ctrl-Y paste cut\n  Esc interrupts a running turn.\n  At approval, Esc denies the request.\n  In history search, Esc cancels.\n  Ctrl-C clears the draft.\n  Ctrl-C/D on empty draft detaches.\nWork keeps running. Use ev resume ID.\nType //quit to send /quit as text.\nA leading space is sent as typed.");
+    text.push_str("\nKeys:\n  Enter send/steer    Tab queue\n  Ctrl-J newline      Up/Down recall\n  Ctrl-R history      Ctrl-T file path\n  Ctrl-Z suspend\n  Ctrl-W cut word     Ctrl-Y paste cut\n  Esc interrupts a running turn.\n  At approval, Esc denies the request.\n  In a search, Esc cancels.\n  Ctrl-C clears the draft.\n  Ctrl-C/D on empty draft detaches.\nWork keeps running. Use ev resume ID.\nType //quit to send /quit as text.\nA leading space is sent as typed.");
     text
 }
 

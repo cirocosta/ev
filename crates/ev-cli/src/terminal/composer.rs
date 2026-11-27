@@ -69,6 +69,7 @@ enum Prompt {
     Observing,
     Loading,
     Search,
+    Files,
     Waiting,
     Approval(String, u64),
     Deciding(String),
@@ -84,6 +85,7 @@ impl Prompt {
         match self {
             Self::Message | Self::Observing => "> ",
             Self::Search => "find> ",
+            Self::Files => "file> ",
             Self::Loading => "loading> ",
             Self::Waiting => "waiting> ",
             Self::Approval(_, _) => "approve [y/N]> ",
@@ -104,6 +106,8 @@ pub(super) struct PaintedPrompt {
     interrupt_turn: Option<String>,
     send_since: u64,
     queue_since: u64,
+    picker_since: u64,
+    typing_since: u64,
     escape_since: u64,
     pub(super) token: Arc<AtomicU64>,
 }
@@ -113,6 +117,20 @@ impl PaintedPrompt {
         // only the UI publishes tokens. reserve its next paint for the restored text.
         self.send_since = self.token.load(Ordering::Relaxed) + 1;
         self.send_since
+    }
+
+    pub(super) fn picker_changed(&mut self) {
+        self.picker_since = self.draft_changed();
+        self.escape_since = self.picker_since;
+    }
+
+    pub(super) fn picker_cancelled(&mut self) {
+        self.picker_changed();
+        self.typing_since = self.picker_since;
+    }
+
+    pub(super) fn accepts_text(&self, token: u64) -> bool {
+        token >= self.typing_since
     }
 
     pub(super) fn queue_changed(&mut self) {
@@ -179,6 +197,9 @@ impl Ui<'_> {
     fn status_and_completion(&self, columns: usize, rows: u16) -> (String, Option<&'static str>) {
         if rows == 1 {
             return (String::new(), None);
+        }
+        if let Some(picker) = &self.file_picker {
+            return (picker.hint().into(), None);
         }
         if let Some(search) = &self.search {
             return (search.status(self, columns), None);
@@ -277,6 +298,9 @@ impl Ui<'_> {
     }
 
     fn prompt_destination(&self) -> Prompt {
+        if self.file_picker.is_some() {
+            return Prompt::Files;
+        }
         if self.search.is_some() {
             return Prompt::Search;
         }
@@ -317,6 +341,7 @@ impl Ui<'_> {
             && self.reconnect == super::Reconnect::None
             && self.controller == self.client.id()
             && self.approval.is_none()
+            && self.file_picker.is_none()
             && self.search.is_none()
             && !self.turn.is_empty())
         .then_some(self.turn.as_str())
@@ -366,6 +391,15 @@ impl Ui<'_> {
             KeyCode::Tab | KeyCode::Esc => true,
             _ => false,
         };
+        let picker_key = action
+            || matches!(key.code, KeyCode::Up | KeyCode::Down)
+            || key.modifiers == KeyModifiers::CONTROL
+                && matches!(key.code, KeyCode::Char('t' | 'c'));
+        if !self.painted_prompt.accepts_text(token)
+            || picker_key && token < self.painted_prompt.picker_since
+        {
+            return Ok(());
+        }
         if key.code == KeyCode::Enter
             && key.modifiers.is_empty()
             && self
@@ -409,17 +443,21 @@ impl Ui<'_> {
         let (columns, rows) = self.window_size();
         let columns = usize::from(columns);
         self.erase_composer(&mut out, columns)?;
-        let draft = self
-            .search
-            .as_ref()
-            .map_or(&self.draft, |search| &search.query);
-        let layout = editor::Layout::new(
-            draft,
-            prompt.label(),
-            &self.status_and_completion(columns, rows).0,
-            columns,
-            rows,
-        );
+        let layout = if let Some(picker) = &self.file_picker {
+            picker.layout(columns, rows)
+        } else {
+            let draft = self
+                .search
+                .as_ref()
+                .map_or(&self.draft, |search| &search.query);
+            editor::Layout::new(
+                draft,
+                prompt.label(),
+                &self.status_and_completion(columns, rows).0,
+                columns,
+                rows,
+            )
+        };
         if layout.leading_gap {
             write!(out, "\r\n")?;
         }
@@ -448,7 +486,7 @@ impl Ui<'_> {
     }
 
     pub(super) fn key(&mut self, key: KeyEvent) -> Result<()> {
-        if self.search_key(key) {
+        if self.file_key(key) || self.search_key(key) {
             return Ok(());
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
