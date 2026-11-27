@@ -11,6 +11,17 @@
         )
 
         var body: some View {
+            let environment = ProcessInfo.processInfo.environment
+            if environment["EV_PREVIEW_RETRY_FIXTURE"] == "mermaid-scroll",
+               let address = environment["EV_URL"], let owner = URL(string: address)
+            {
+                MermaidScrollFixture(owner: owner)
+            } else {
+                retry
+            }
+        }
+
+        private var retry: some View {
             ScrollView {
                 VStack(alignment: .leading) {
                     Text("Preview fixture anchor")
@@ -31,7 +42,7 @@
             /// does; anything else, as a full renderer queue.
             private let offline = ProcessInfo.processInfo.environment["EV_PREVIEW_RETRY_FIXTURE"] == "offline"
 
-            func image() throws -> CGImage {
+            func image() throws -> PreviewPicture {
                 if failing {
                     failing = false
                     if offline {
@@ -44,7 +55,37 @@
                       let source = CGImageSourceCreateWithData(data as CFData, nil),
                       let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
                 else { throw CocoaError(.fileReadCorruptFile) }
-                return image
+                return PreviewPicture(image)
+            }
+        }
+    }
+
+    /// Real visible rows against a disposable owner for cold and warm scroll captures.
+    private struct MermaidScrollFixture: View {
+        @State private var client: EvClient
+        private let stages = ["Accepted", "Queued", "Started", "Verified", "Published", "Merged"]
+
+        init(owner: URL) {
+            _client = State(initialValue: EvClient(endpoint: Endpoint(baseURL: owner, token: "")))
+        }
+
+        var body: some View {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.block) {
+                        ForEach(stages, id: \.self) { stage in
+                            let source = "flowchart LR\n    A[Work] --> B[\(stage)]"
+                            Text(stage).font(.headline)
+                            VisualPreviewRow(
+                                client: client, origin: .mermaid(Data(source.utf8)), language: "Mermaid", source: source
+                            )
+                        }
+                    }
+                    .padding(Space.block)
+                }
+                .background(Theme.background)
+                .navigationTitle("Mermaid previews")
+                .navigationBarTitleDisplayMode(.inline)
             }
         }
     }

@@ -26,16 +26,16 @@ func lateVisualResultBelongsOnlyToItsServer(size: VisualPreviewLocator.Size) asy
     let (gate, release) = AsyncStream<Void>.makeStream()
     let slowA = Task { @MainActor in
         for await _ in gate {}
-        return VisualPreviewResult(identity: requestA, image: red)
+        return VisualPreviewResult(identity: requestA, picture: PreviewPicture(red))
     }
-    let resultB = VisualPreviewResult(identity: requestB, image: blue)
-    #expect(resultB.matching(requestB)?.image === blue)
+    let resultB = VisualPreviewResult(identity: requestB, picture: PreviewPicture(blue))
+    #expect(resultB.matching(requestB)?.picture?.image === blue)
 
     release.finish() // A completes after B has taken ownership of the row.
     let lateA = await slowA.value
-    #expect(lateA.matching(requestA)?.image === red)
+    #expect(lateA.matching(requestA)?.picture?.image === red)
     #expect(lateA.matching(requestB) == nil)
-    let shownOnB = lateA.matching(requestB)?.image ?? resultB.matching(requestB)?.image
+    let shownOnB = lateA.matching(requestB)?.picture?.image ?? resultB.matching(requestB)?.picture?.image
     #expect(shownOnB === blue)
 }
 
@@ -61,11 +61,11 @@ func aPreviewCardTakesThePicturesGround() throws {
         UIColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1).setFill()
         context.cgContext.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
     }.cgImage)
-    let ground = try #require(VisualPreviewResult.ground(of: solid)?.components)
+    let ground = try #require(PreviewPicture.ground(of: solid)?.components)
     #expect(abs(ground[0] - 0.2) < 0.02 && abs(ground[1] - 0.4) < 0.02 && abs(ground[2] - 0.6) < 0.02)
     // a clear corner gives none: the card keeps the app's own fill.
     let clear = try #require(renderer.image { _ in }.cgImage)
-    #expect(VisualPreviewResult.ground(of: clear) == nil)
+    #expect(PreviewPicture.ground(of: clear) == nil)
 }
 
 @Test
@@ -99,8 +99,9 @@ func mermaidPreviewIdentityUsesTheOwnerAndExactSourceBytes() throws {
             UIColor.red.setFill()
             draw.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
         }.cgImage)
-        let renderer = HeldMermaid(gate: gate, pixel: pixel)
-        let cache = PreviewImages { _, _ in try await renderer.render() }
+        let picture = PreviewPicture(pixel)
+        let renderer = HeldMermaid(gates: [gate], pictures: [picture])
+        let cache = PreviewImages { _, _ in await renderer.render() }
         let first = Task { try await cache.image(request, from: client) }
         let second = Task { try await cache.image(request, from: client) }
         defer {
@@ -130,26 +131,96 @@ func mermaidPreviewIdentityUsesTheOwnerAndExactSourceBytes() throws {
         #expect(cancelled == true, "the reader must leave before the renderer answers")
 
         release.finish()
-        #expect(try await second.value === pixel)
-        #expect(try await cache.image(request, from: client) === pixel)
+        #expect(try await second.value === picture)
+        #expect(try await cache.image(request, from: client) === picture)
         #expect(await renderer.calls == 1)
     }
 
-    private actor HeldMermaid {
-        let gate: AsyncStream<Void>
-        let pixel: CGImage
-        private(set) var calls = 0
-
-        init(gate: AsyncStream<Void>, pixel: CGImage) {
-            self.gate = gate
-            self.pixel = pixel
+    @MainActor
+    @Test
+    func theLastCancelledReaderCannotTakeTheReplacementPreview() async throws {
+        let endpoint = try Endpoint(baseURL: #require(URL(string: "https://preview.example")), token: "fixture")
+        let client = EvClient(endpoint: endpoint)
+        let request = VisualPreviewIdentity(
+            client: client,
+            request: .mermaid(Data("flowchart LR; A --> B".utf8), .feed, .light)
+        )
+        let (firstGate, releaseFirst) = AsyncStream<Void>.makeStream()
+        let (secondGate, releaseSecond) = AsyncStream<Void>.makeStream()
+        let pixels = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2))
+        let pictures = try [UIColor.red, .blue].map { color in
+            let image = try #require(pixels.image { draw in
+                color.setFill()
+                draw.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+            }.cgImage)
+            return PreviewPicture(image)
+        }
+        let renderer = HeldMermaid(gates: [firstGate, secondGate], pictures: pictures)
+        let cache = PreviewImages { _, _ in await renderer.render() }
+        let original = Task { try await cache.image(request, from: client) }
+        defer {
+            original.cancel()
+            releaseFirst.finish()
+            releaseSecond.finish()
         }
 
-        func render() async throws -> CGImage {
+        try await #require(waitForPreview { await renderer.calls == 1 })
+        let oldWork = try await #require(cache.pendingWork(for: request))
+        original.cancel()
+        try await #require(waitForPreview { await cache.subscriberCount(for: request) == 0 })
+        #expect(oldWork.isCancelled)
+
+        let replacement = Task { try await cache.image(request, from: client) }
+        defer { replacement.cancel() }
+        try await #require(waitForPreview { await renderer.calls == 2 })
+
+        // the first renderer ignores cancellation and answers after the second has subscribed.
+        releaseFirst.finish()
+        await oldWork.value
+        #expect(await cache.subscriberCount(for: request) == 1)
+        let laterReader = Task { try await cache.image(request, from: client) }
+        defer { laterReader.cancel() }
+        try await #require(waitForPreview { await cache.subscriberCount(for: request) == 2 })
+        let newWork = try await #require(cache.pendingWork(for: request))
+        releaseSecond.finish()
+        await newWork.value
+        #expect(await cache.subscriberCount(for: request) == 0)
+        #expect(try await replacement.value === pictures[1])
+        #expect(try await laterReader.value === pictures[1])
+        #expect(try await cache.image(request, from: client) === pictures[1])
+        #expect(await renderer.calls == 2)
+    }
+
+    @MainActor
+    private func waitForPreview(_ condition: () async -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await !condition() {
+            if ContinuousClock.now >= deadline {
+                return false
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return true
+    }
+
+    private actor HeldMermaid {
+        let gates: [AsyncStream<Void>]
+        let pictures: [PreviewPicture]
+        private(set) var calls = 0
+
+        init(gates: [AsyncStream<Void>], pictures: [PreviewPicture]) {
+            self.gates = gates
+            self.pictures = pictures
+        }
+
+        func render() async -> PreviewPicture {
+            let index = min(calls, pictures.count - 1)
             calls += 1
-            for await _ in gate {}
-            try Task.checkCancellation()
-            return pixel
+            let (gate, picture) = (gates[index], pictures[index])
+            return await Task.detached {
+                for await _ in gate {}
+                return picture
+            }.value
         }
     }
 #endif
