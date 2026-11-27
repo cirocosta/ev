@@ -446,6 +446,180 @@ async fn visual_preview_retries_after_queue_saturation() {
     app.sessions.shutdown().unwrap();
 }
 
+const MERMAID_PREVIEW: &str = "/v1/mermaid-preview";
+const MERMAID_SOURCE: &str = "flowchart LR\nA --> B";
+
+#[tokio::test]
+async fn mermaid_preview_auth_and_capability() {
+    let (_root, app) = fixture(false);
+    for (token, client, status, code) in [
+        (None, true, 401, "unauthorized"),
+        (Some("Bearer wrong"), true, 401, "unauthorized"),
+        (Some("Bearer secret"), false, 400, "invalid"),
+    ] {
+        let mut req = Request::builder().method("POST").uri(MERMAID_PREVIEW);
+        if let Some(token) = token {
+            req = req.header("Authorization", token);
+        }
+        if client {
+            req = req.header("X-Ev-Client", "test");
+        }
+        let response = crate::router(app.clone())
+            .oneshot(req.body(Body::from(vec![b'x'; 16385])).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(value(response).await["code"], code);
+    }
+    let response = crate::router(app.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(MERMAID_PREVIEW)
+                .header("Authorization", "Bearer secret")
+                .header("X-Ev-Client", "test")
+                .body(Body::from(MERMAID_SOURCE))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    preview_bytes(response).await;
+    let info = remote_request(app.clone(), "GET", "/v1/info").await;
+    assert_eq!(info.status(), StatusCode::OK);
+    assert!(
+        value(info).await["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("github-mermaid-previews-v1"))
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn mermaid_preview_body_and_option_limits() {
+    let (_root, app) = fixture(true);
+    let prefix = format!("{MERMAID_SOURCE}\n%% é");
+    let boundary = prefix.clone() + &"x".repeat(16384 - prefix.len());
+    preview_bytes(request(app.clone(), "POST", MERMAID_PREVIEW, &boundary).await).await;
+    let chunks = [Bytes::from(boundary), Bytes::from_static(b"x")];
+    let body = Body::from_stream(futures_util::stream::iter(
+        chunks.map(Ok::<_, std::io::Error>),
+    ));
+    let response = crate::router(app.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(MERMAID_PREVIEW)
+                .header("X-Ev-Client", "test")
+                .body(body)
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(value(response).await["code"], "invalid");
+    let response = crate::router(app.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(MERMAID_PREVIEW)
+                .header("X-Ev-Client", "test")
+                .body(Body::from(vec![0xff]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(value(response).await["code"], "invalid");
+    for query in ["size=big", "theme=auto"] {
+        let path = format!("{MERMAID_PREVIEW}?{query}");
+        let response = request(app.clone(), "POST", &path, MERMAID_SOURCE).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(value(response).await["code"], "invalid");
+    }
+    for body in ["", "flowchart LR\nA[", "pie\n\"A\": 1"] {
+        let response = request(app.clone(), "POST", MERMAID_PREVIEW, body).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body:?}"
+        );
+        assert_eq!(value(response).await["code"], "invalid_visual");
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn mermaid_preview_shares_journal_queue_and_cache() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    seed_preview_journal(
+        &app,
+        &id,
+        [
+            json!({"type":"session","session":{"id":id,"cwd":root.path(),"settings":{}}}),
+            json!({"type":"turn.start","turn_start":{"id":"turn"}}),
+            json!({"type":"message","message":{"role":"assistant","text":format!("```mermaid\n{MERMAID_SOURCE}\n```")}}),
+            json!({"type":"turn.end","turn_end":{"id":"turn","status":"done"}}),
+        ],
+    );
+    drop(app.sessions.get(&id).unwrap());
+    let route = format!("/v1/sessions/{id}/visual-preview?seq=3&block=1");
+    let post = |path| request(app.clone(), "POST", path, MERMAID_SOURCE);
+    let png = preview_bytes(post(MERMAID_PREVIEW).await).await;
+    let (feed, dark) = preview_pixels(&png);
+    assert_eq!(feed.width.max(feed.height), 512);
+    assert_eq!(app.previews.render_count(), 1);
+    assert_eq!(
+        preview_bytes(request(app.clone(), "GET", &route, "").await).await,
+        png
+    );
+    assert_eq!(app.previews.render_count(), 1);
+    let light = preview_bytes(post("/v1/mermaid-preview?size=feed&theme=light").await).await;
+    let (light_feed, light) = preview_pixels(&light);
+    assert_eq!(
+        (light_feed.width, light_feed.height),
+        (feed.width, feed.height)
+    );
+    assert_ne!(light, dark);
+    assert_eq!(app.previews.render_count(), 2);
+    let detail = preview_bytes(post("/v1/mermaid-preview?size=detail&theme=").await).await;
+    let (detail, _) = preview_pixels(&detail);
+    assert_eq!(detail.width.max(detail.height), 1024);
+    assert_eq!(app.previews.render_count(), 3);
+
+    let worker = app.previews.hold_worker().await;
+    let mut waiting = Vec::new();
+    for index in 0..8 {
+        let mut pending = Box::pin(if index % 2 == 0 {
+            request(app.clone(), "GET", &route, "")
+        } else {
+            post(MERMAID_PREVIEW)
+        });
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        waiting.push(pending);
+    }
+    for response in [
+        post(MERMAID_PREVIEW).await,
+        request(app.clone(), "GET", &route, "").await,
+    ] {
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(value(response).await["code"], "visual_preview_busy");
+    }
+    drop(worker);
+    for response in futures_util::future::join_all(waiting).await {
+        assert_eq!(preview_bytes(response).await, png);
+    }
+    assert_eq!(preview_bytes(post(MERMAID_PREVIEW).await).await, png);
+    assert_eq!(app.previews.render_count(), 3);
+
+    assert_eq!(app.sessions.unload_idle(Duration::ZERO), [id.as_str()]);
+    let response = request(app.clone(), "GET", &route, "").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(value(response).await["code"], "visual_preview_dormant");
+    app.sessions.shutdown().unwrap();
+}
+
 async fn preview_bytes(response: Response) -> axum::body::Bytes {
     assert!(
         response.status() == StatusCode::OK,

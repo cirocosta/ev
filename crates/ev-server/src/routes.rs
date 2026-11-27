@@ -274,6 +274,7 @@ fn table() -> Vec<Route> {
         route(M::POST, "/v1/sessions/{}/blobs", CLIENT, Read(ev_session::MAX_BLOB), Blocking(sessions::put_blob)),
         route(M::GET, "/v1/sessions/{}/blobs/{}", CLIENT, Empty, Blocking(sessions::blob)),
         route(M::GET, "/v1/sessions/{}/visual-preview", CLIENT, Empty, Async(crate::visual_preview::get)),
+        route(M::POST, "/v1/mermaid-preview", CLIENT, Read(16 << 10), Async(crate::visual_preview::post_mermaid)),
         route(M::GET, "/v1/sessions/{}/skill/file", CLIENT, Empty, Blocking(sessions::read_skill_file)),
         route(M::PUT, "/v1/sessions/{}/skill/file", CLIENT, file, Blocking(sessions::save_skill_file)),
         route(M::GET, "/v1/sessions/{}/skill/files", CLIENT, Empty, Blocking(sessions::list_skill_files)),
