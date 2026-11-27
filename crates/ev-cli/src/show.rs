@@ -38,18 +38,28 @@ impl App {
             ));
         }
         let (client, session, _) = self.locate(&args, reference)?;
-        let history = History::read(&client, &session.id)?;
-        if args.flag("transcript") {
-            history.print_turns(args.flag("json"))
+        let view = if args.flag("transcript") {
+            View::Transcript
         } else {
-            history.print_answer(args.flag("json"))
+            View::Answer
+        };
+        let history = History::read(&client, &session.id, view)?;
+        match history.view {
+            View::Transcript => history.print_turns(args.flag("json")),
+            View::Answer => history.print_answer(args.flag("json")),
         }
     }
+}
+
+enum View {
+    Answer,
+    Transcript,
 }
 
 /// A session's turns, as far as the server's replay of its events went.
 struct History {
     session: String,
+    view: View,
     transcript: Transcript,
     /// What `ev ask --json` gives for each turn that started, in order.
     outcomes: Vec<Outcome>,
@@ -179,9 +189,10 @@ fn tool_status(tool: &ToolCallItem, ended: bool, state: &State) -> &'static str 
 }
 
 impl History {
-    fn new(session: &str) -> Self {
+    fn new(session: &str, view: View) -> Self {
         Self {
             session: session.to_owned(),
+            view,
             transcript: Transcript::default(),
             outcomes: Vec::new(),
         }
@@ -191,8 +202,8 @@ impl History {
     /// the server's `live` frame, or the close of a closed session. The
     /// stream itself never ends, and `follow` retries a lost one for good;
     /// a command that runs once fails at the first loss instead.
-    fn read(client: &Client, session: &str) -> Result<Self> {
-        let mut history = Self::new(session);
+    fn read(client: &Client, session: &str, view: View) -> Result<Self> {
+        let mut history = Self::new(session, view);
         let mut failed = None;
         client.follow(session, 0, |signal| {
             let pushed = match signal {
@@ -242,11 +253,29 @@ impl History {
             },
             _ => None,
         };
-        match note {
-            Some(Note::Error(error)) if error.seq == seq => {
-                Err(format!("cannot fold session history: {error}"))
-            }
-            _ => Ok(()),
+        if let Some(Note::Error(error)) = note
+            && error.seq == seq
+        {
+            return Err(format!("cannot fold session history: {error}"));
+        }
+        if matches!(self.view, View::Answer) {
+            self.release_tool_output(seq);
+        }
+        Ok(())
+    }
+
+    fn release_tool_output(&mut self, seq: u64) {
+        let transcript = &mut self.transcript;
+        // the shell viewer also indexes output. An answer uses neither copy.
+        transcript.shells = ev_protocol::Shells::default();
+        // the original text determined whether the result has a visible source.
+        if let Some((entry, item)) = transcript.source(seq)
+            && let Some(Entry::Turn(turn)) = transcript.entries.get_mut(entry)
+            && let Some(Item::Tool(tool)) = turn.items.get_mut(item)
+            && let Some(result) = &mut tool.result
+            && result.seq == seq
+        {
+            result.text = String::new();
         }
     }
 
@@ -347,7 +376,11 @@ mod tests {
 
     /// The history of a session whose log is `events` after its first.
     fn history(events: &[Value]) -> History {
-        let mut history = History::new("abc");
+        history_in(View::Transcript, events)
+    }
+
+    fn history_in(view: View, events: &[Value]) -> History {
+        let mut history = History::new("abc", view);
         let first = json!({"type": "session", "session": {"id": "abc", "cwd": "/"}});
         for (index, event) in std::iter::once(&first).chain(events).enumerate() {
             let mut event = event.clone();
@@ -589,7 +622,7 @@ mod tests {
     fn reading_an_answer_releases_tool_output() {
         let output = "x".repeat(16 << 10);
         let shell = json!({"id":"proc","running":false,"exit_code":0,"output":output}).to_string();
-        let history = history(&[
+        let events = [
             start("t1"),
             message(&json!({"role":"assistant","tool_calls":[
                 {"id":"s","name":"shell","arguments":{"command":"cat log"}}
@@ -602,16 +635,56 @@ mod tests {
             result("p", ""),
             says("done"),
             end("t1", "done", ""),
-        ]);
-        assert_eq!(history.last_answer().unwrap().printed(), Some("done"));
-        for seq in [4, 7] {
-            let at = history.transcript.source(seq).unwrap();
-            let tool = history.transcript.tool(at.0, at.1).unwrap();
-            let result = tool.result.as_ref().unwrap();
-            assert_eq!(result.seq, seq);
-            assert_eq!(result.text.capacity(), 0, "retained output at event {seq}");
-            assert!(history.transcript.shells.process(at).is_none());
+        ];
+        for view in [View::Answer, View::Transcript] {
+            let history = history_in(view, &events);
+            assert_eq!(history.last_answer().unwrap().printed(), Some("done"));
+            let transcript = &history.transcript;
+            for (seq, text) in [(4, &shell), (7, &output)] {
+                let (entry, item) = transcript.source(seq).unwrap();
+                let result = transcript
+                    .tool(entry, item)
+                    .unwrap()
+                    .result
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(result.seq, seq);
+                match history.view {
+                    View::Answer => assert_eq!(result.text.capacity(), 0, "retained event {seq}"),
+                    View::Transcript => assert_eq!(&result.text, text),
+                }
+            }
+            let shell = transcript.source(4).unwrap();
+            assert_eq!(
+                transcript.shells.process(shell).is_some(),
+                matches!(history.view, View::Transcript)
+            );
         }
+    }
+
+    #[test]
+    fn a_fork_of_a_hidden_result_keeps_its_place_in_the_answer_view() {
+        let history = history_in(
+            View::Answer,
+            &[
+                start("t1"),
+                calls("c", "read"),
+                message(
+                    &json!({"role":"tool","tool_call_id":"c","text":"Voice discussion context (old)"}),
+                ),
+                says("previous answer"),
+                end("t1", "done", ""),
+                json!({"type":"input","input":{"id":"i","mode":"queue","compact":true}}),
+                start("t2"),
+                // the hidden result has no visible source. Its fork note lands in t2.
+                json!({"type":"fork.created","fork_created":{
+                "session":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","seq":4,"title":"branch"}}),
+                json!({"type":"discard","discard":{"input":"i","reason":ev_protocol::COMPACT_REQUESTED}}),
+                end("t2", "done", ""),
+            ],
+        );
+        // the first item was the fork note, so t2 supplies the empty answer.
+        assert_eq!(history.last_answer().unwrap().printed(), None);
     }
 
     /// A reader's `/compact` is a turn of its own that says nothing.
