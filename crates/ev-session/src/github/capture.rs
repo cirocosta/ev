@@ -330,6 +330,9 @@ pub(super) fn threads(
                 "html_url": first["html_url"],
                 "comments": rows.iter().map(|row| {
                     let mut c = comment(row, login);
+                    if live && let Some(revision) = super::preview_revision(row) {
+                        c["preview_revision"] = json!(revision);
+                    }
                     c["diff_hunk"] = row["diff_hunk"].clone();
                     c
                 }).collect::<Vec<_>>(),
@@ -393,6 +396,18 @@ mod tests {
             assert_eq!(thread["outdated"], true);
             assert_eq!(thread, captured);
         }
+    }
+
+    #[test]
+    fn inline_preview_revision_stays_out_of_captures() {
+        let inline = [json!({"id":1,"path":"src.rs","line":3,"body":"text"})];
+        let live = threads(&inline, "owner", &[], true);
+        let captured = threads(&inline, "owner", &[], false);
+        assert_eq!(
+            live[0]["comments"][0]["preview_revision"],
+            json!(super::super::preview_revision(&inline[0]))
+        );
+        assert!(captured[0]["comments"][0].get("preview_revision").is_none());
     }
 
     #[test]

@@ -476,6 +476,28 @@ pub(crate) fn home() -> Home {
 }
 
 #[test]
+fn typed_issue_capture_excludes_preview_proof() {
+    let fixture = Fixture::start(|world, request, url| match request.path.as_str() {
+        "/repos/o/r/issues/7" => {
+            Reply::Json(200, json!({"id": 7, "number": 7, "body": "issue body"}))
+        }
+        "/repos/o/r/issues/7/comments" => {
+            Reply::Json(200, json!([{"id": 8, "body": "comment body"}]))
+        }
+        _ => github(world, request, url),
+    });
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let (_, bytes) = run(service.capture_issue("https://github.com/o/r/issues/7")).unwrap();
+    let capture: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(capture["issue"]["body"], "issue body");
+    assert_eq!(capture["comments"][0]["body"], "comment body");
+    assert!(capture.get("preview_generation").is_none());
+    assert!(capture["issue"].get("preview_revision").is_none());
+    assert!(capture["comments"][0].get("preview_revision").is_none());
+}
+
+#[test]
 fn repository_viewer_never_requests_optional_counts() {
     let fixture = Fixture::start(|world, request, url| match request.path.as_str() {
         "/graphql" => Reply::Hold,
@@ -729,7 +751,8 @@ fn browser_issue_detail_keeps_viewer_and_actions() {
     let service = service(&fixture, home.path(), "t1");
     let detail = run(service.issue(OWNER, REPO, 7)).unwrap();
     assert_eq!(fixture.count("GET", "/repos/o/r"), 1);
-    assert_eq!(detail.as_object().unwrap().len(), 5);
+    assert_eq!(detail.as_object().unwrap().len(), 6);
+    assert_eq!(detail["preview_generation"].as_str().unwrap().len(), 64);
     assert_eq!(detail["repository"], "o/r");
     assert_eq!(
         detail["viewer"],
@@ -1214,6 +1237,24 @@ fn cli_service(home: &std::path::Path, program: PathBuf) -> Service {
     let mut service = Service::new(home.join(SETTINGS_FILE), home.join("state"));
     service.gh_programs = vec![home.join("missing-gh"), program];
     service
+}
+
+#[test]
+fn explicit_cli_refresh_publishes_rotation_inside_normal_ttl() {
+    let home = home();
+    configure_without_token(home.path());
+    let service = cli_service(home.path(), fake_gh(home.path(), "gho_a", 0));
+    run(async {
+        assert_eq!(service.gh_token(false).await.unwrap(), "gho_a");
+        fake_gh(home.path(), "gho_b", 0);
+        service.gh_token.lock().await.as_mut().unwrap().1 = Instant::now() - Duration::from_secs(2);
+        assert_eq!(service.gh_token(false).await.unwrap(), "gho_a");
+        let (a, b) = tokio::join!(service.gh_token(true), service.gh_token(true));
+        assert_eq!(a.unwrap(), "gho_b");
+        assert_eq!(b.unwrap(), "gho_b");
+        assert_eq!(service.gh_token(false).await.unwrap(), "gho_b");
+    });
+    assert_eq!(gh_runs(home.path()), 2);
 }
 
 /// A file without a token uses the GitHub CLI's login, asked once and

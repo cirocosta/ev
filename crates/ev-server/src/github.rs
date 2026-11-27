@@ -146,9 +146,14 @@ pub(crate) fn issue(call: Call) -> Pending {
     Box::pin(async move {
         let n = number(call.param(2), "an issue number")?;
         let github = &call.app.github;
-        Ok(json_response(
-            github.issue(call.param(0), call.param(1), n).await?,
-        ))
+        let detail = if call.query("refresh_viewer") == "1" {
+            github
+                .refresh_issue(call.param(0), call.param(1), n)
+                .await?
+        } else {
+            github.issue(call.param(0), call.param(1), n).await?
+        };
+        Ok(json_response(detail))
     })
 }
 
@@ -156,9 +161,12 @@ pub(crate) fn pull(call: Call) -> Pending {
     Box::pin(async move {
         let n = number(call.param(2), "a pull request number")?;
         let github = &call.app.github;
-        Ok(json_response(
-            github.pull(call.param(0), call.param(1), n).await?,
-        ))
+        let detail = if call.query("refresh_viewer") == "1" {
+            github.refresh_pull(call.param(0), call.param(1), n).await?
+        } else {
+            github.pull(call.param(0), call.param(1), n).await?
+        };
+        Ok(json_response(detail))
     })
 }
 

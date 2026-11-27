@@ -4,7 +4,6 @@ use base64::Engine as _;
 use pulldown_cmark::{Event, Parser, Tag};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -33,6 +32,14 @@ pub struct PreviewRequest {
     source: Source,
     source_id: Option<u64>,
     assets: Vec<String>,
+    proof: Option<PreviewProof>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewProof {
+    revision: String,
+    generation: String,
 }
 
 #[derive(Default)]
@@ -104,6 +111,16 @@ fn references(body: &str) -> impl Iterator<Item = &str> {
         Event::InlineHtml(pulldown_cmark::CowStr::Borrowed(tag)) => html_asset(tag),
         _ => None,
     })
+}
+
+fn recheck_retryable(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap) -> bool {
+    status.is_server_error()
+        || status.as_u16() == 429
+        || (status.as_u16() == 403
+            && (headers.contains_key(reqwest::header::RETRY_AFTER)
+                || headers
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|value| value == "0")))
 }
 
 fn html_asset(tag: &str) -> Option<&str> {
@@ -189,6 +206,7 @@ impl Service {
             source,
             source_id,
             assets,
+            proof,
         } = request;
         let bad = || SessionError::invalid("invalid image preview batch");
         if number == 0
@@ -223,45 +241,57 @@ impl Service {
         }
         let repo_id = repo["id"].as_u64().filter(|id| *id > 0).ok_or_else(bad)?;
         let settings = access.settings.clone();
-        let source = self
-            .get(&access, &path, &[], "the image source")
-            .await?
-            .body;
+        let answer = self.get(&access, &path, &[], "the image source").await?;
+        let etag = answer.headers.get(reqwest::header::ETAG).cloned();
+        let source = answer.body;
         let api_repo = format!("https://api.github.com{}", access.repo_path(""));
-        let is_parent = if path == item {
-            source["number"].as_u64() == Some(number)
-                && (pull || source.get("pull_request").is_none())
-        } else if path.starts_with("/issues/comments/") {
-            source["issue_url"]
-                .as_str()
-                .is_some_and(|url| url.eq_ignore_ascii_case(&format!("{api_repo}/issues/{number}")))
-                && (pull
+        let valid_source = async |source: &Value| {
+            let is_parent = if path == item {
+                source["number"].as_u64() == Some(number)
+                    && (pull || source.get("pull_request").is_none())
+            } else if path.starts_with("/issues/comments/") {
+                source["issue_url"].as_str().is_some_and(|url| {
+                    url.eq_ignore_ascii_case(&format!("{api_repo}/issues/{number}"))
+                }) && (pull
                     || self
                         .get(&access, &item, &[], "the issue")
                         .await?
                         .body
                         .get("pull_request")
                         .is_none())
-                && (!pull
-                    || self
-                        .get(&access, &item, &[], "the pull request")
-                        .await?
-                        .body["number"]
-                        .as_u64()
-                        == Some(number))
-        } else {
-            source["pull_request_url"]
-                .as_str()
-                .is_some_and(|url| url.eq_ignore_ascii_case(&format!("{api_repo}{item}")))
+                    && (!pull
+                        || self
+                            .get(&access, &item, &[], "the pull request")
+                            .await?
+                            .body["number"]
+                            .as_u64()
+                            == Some(number))
+            } else {
+                source["pull_request_url"]
+                    .as_str()
+                    .is_some_and(|url| url.eq_ignore_ascii_case(&format!("{api_repo}{item}")))
+            };
+            Ok::<_, SessionError>(
+                is_parent && id.is_none_or(|id| source["id"].as_u64() == Some(id)),
+            )
         };
-        if !is_parent || id.is_some_and(|id| source["id"].as_u64() != Some(id)) {
+        if !valid_source(&source).await? {
             return Ok(json!({"images": []}));
         }
         let body = source["body"]
             .as_str()
             .filter(|body| body.len() <= 256 << 10)
             .unwrap_or_default();
-        let revision = format!("{:x}", Sha256::digest(body));
+        let revision = super::super::preview_revision(&source);
+        let generation = self.preview_generation(&access);
+        if let Some(proof) = proof.as_ref()
+            && (revision.as_deref() != Some(proof.revision.as_str())
+                || generation != proof.generation)
+        {
+            return Err(SessionError::conflict(
+                "image preview source or viewer changed",
+            ));
+        }
         // Local cache keys stay on the owner; do not disclose a credential digest.
         let scope = format!(
             "{repo_id}:{}:{}:{:x}",
@@ -275,10 +305,68 @@ impl Service {
                 self.public_image(&id).await
             })
             .await;
-        if self.settings()?.generation != settings.generation {
+        // Without a validator, proof describes the admission snapshot. With one,
+        // recheck the exact source before returning bytes from a potentially held fill.
+        if proof.is_some()
+            && images.iter().any(|image| image.get("data").is_some())
+            && let Some(etag) = etag
+        {
+            let recheck = async {
+                let response = self
+                    .github_request(
+                        &settings,
+                        reqwest::Method::GET,
+                        &access.repo_path(&path),
+                        &[],
+                    )
+                    .header(reqwest::header::IF_NONE_MATCH, etag)
+                    .send()
+                    .await
+                    .map_err(|_| SessionError::unavailable("image source recheck failed"))?;
+                let status = response.status();
+                if status == reqwest::StatusCode::NOT_MODIFIED {
+                    return Ok(());
+                }
+                if recheck_retryable(status, response.headers()) {
+                    return Err(SessionError::unavailable(
+                        "image source recheck temporarily unavailable",
+                    ));
+                }
+                let changed = || {
+                    SessionError::conflict("image preview source changed or could not be verified")
+                };
+                if status != reqwest::StatusCode::OK {
+                    return Err(changed());
+                }
+                let bytes = read_bounded(response, 512 << 10).await.map_err(|_| {
+                    SessionError::unavailable("image source recheck body unavailable")
+                })?;
+                let current: Value = serde_json::from_slice(&bytes).map_err(|_| changed())?;
+                if super::super::preview_revision(&current) != revision
+                    || current["id"].as_u64() != source["id"].as_u64()
+                    || !valid_source(&current).await?
+                {
+                    return Err(changed());
+                }
+                Ok(())
+            };
+            tokio::time::timeout(Duration::from_secs(2), recheck)
+                .await
+                .map_err(|_| SessionError::unavailable("image source recheck timed out"))??;
+        }
+        let mut current = self.settings()?;
+        if current.token.is_empty() {
+            current.token = self.gh_token(proof.is_some()).await?;
+        }
+        if current.generation != settings.generation
+            || super::super::credential(&current) != access.credential
+            || self.settings()?.generation != settings.generation
+        {
             return Err(SessionError::unavailable("repository settings changed"));
         }
-        Ok(json!({"revision": revision, "viewer_login": access.login, "images": images}))
+        Ok(
+            json!({"revision": revision, "viewer_login": access.login, "generation": generation, "images": images}),
+        )
     }
 }
 
@@ -626,6 +714,41 @@ mod tests {
                 assert!(first[0]["data"].is_string());
                 assert_eq!(fills.get(), 1);
             });
+    }
+
+    #[test]
+    fn proof_generation_changes_with_login_or_credential() {
+        use super::super::super::{Access, credential};
+        let owner = Service::new("unused".into(), "unused".into());
+        let settings =
+            serde_json::from_value(json!({"repositories": ["o/r"], "token": "fixture-one"}))
+                .unwrap();
+        let mut access = Access {
+            credential: credential(&settings),
+            settings,
+            login: "viewer".into(),
+            owner: "o".into(),
+            name: "r".into(),
+        };
+        let original = owner.preview_generation(&access);
+        access.login = "other".into();
+        assert_ne!(owner.preview_generation(&access), original);
+        access.login = "viewer".into();
+        access.settings.token = "fixture-two".into();
+        access.credential = credential(&access.settings);
+        assert_ne!(owner.preview_generation(&access), original);
+    }
+
+    #[test]
+    fn source_rechecks_distinguish_throttling_from_denial() {
+        use reqwest::{StatusCode, header::HeaderMap};
+        let mut headers = HeaderMap::new();
+        assert!(recheck_retryable(StatusCode::TOO_MANY_REQUESTS, &headers));
+        assert!(recheck_retryable(StatusCode::BAD_GATEWAY, &headers));
+        assert!(!recheck_retryable(StatusCode::NOT_FOUND, &headers));
+        assert!(!recheck_retryable(StatusCode::FORBIDDEN, &headers));
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        assert!(recheck_retryable(StatusCode::FORBIDDEN, &headers));
     }
 
     #[test]
