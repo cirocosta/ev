@@ -22,23 +22,22 @@ fn outcome(text: &str) -> Outcome<'_> {
 
 #[test]
 fn a_long_name_with_nothing_to_report_is_one_row() {
-    assert_eq!(
-        row("present_plan", None, "", "", false, 80),
-        "· present_plan"
-    );
-    // narrow terminals still wrap the name.
-    assert_eq!(
-        row("present_plan", None, "", "", false, 6),
-        "· pre\nsent_\nplan"
-    );
+    let mut summary = Summary::new(&outcome(""), String::new());
+    assert_eq!(row("present_plan", &summary, 80), "· present_plan");
+    assert_eq!(row("present_plan", &summary, 6), "· pre\nsent_\nplan");
     // anything to say keeps the second row.
+    summary.duration = Some(5);
     assert_eq!(
-        row("present_plan", None, "presented", "failed", true, 80),
-        "! present_plan\n! tool             presented [failed]"
-    );
-    assert_eq!(
-        row("present_plan", Some(5), "", "", false, 80),
+        row("present_plan", &summary, 80),
         "· present_plan\n· tool        5ms"
+    );
+    summary.duration = None;
+    summary.attention = true;
+    summary.detail = "presented".into();
+    summary.status = "failed".into();
+    assert_eq!(
+        row("present_plan", &summary, 80),
+        "! present_plan\n! tool             presented [failed]"
     );
 }
 
@@ -257,7 +256,70 @@ fn compact_test_failures_name_the_case_before_runner_output() {
         );
         assert!(row.contains(reason), "{row}");
         assert!(!row.contains("Compiling shop"), "{row}");
-        assert!(row.contains("tests failed"), "{row}");
+        assert!(row.contains("3 tests, 1 failed"), "{row}");
+    }
+}
+
+#[test]
+fn narrow_test_failures_keep_the_exit_counts_and_diagnostic() {
+    let qualified = "checkout::integration::catalog::recovery::retries_preserve_draft";
+    for (case, output, diagnostic) in [
+        (Some(qualified), "Compiling shop", "retries_preserve_draft"),
+        (
+            None,
+            "cannot open the test database",
+            "cannot open the test database",
+        ),
+        (
+            None,
+            "ERROR | database unavailable",
+            "ERROR | database unavailable",
+        ),
+        (None, "", ""),
+    ] {
+        let cases: Vec<_> = case
+            .into_iter()
+            .map(|name| json!({"name":name,"status":"fail"}))
+            .collect();
+        let facts: Facts = serde_json::from_value(json!({"tests":{
+            "totals":{"tests":24,"failed":2,"skipped":1}, "files":[{"cases":cases}]
+        }}))
+        .unwrap();
+        for width in [30, 32, 40, 48, 58, 60, 78, 80] {
+            let mut tools = Tools::new(true);
+            tools.start(
+                "",
+                &call(
+                    "c",
+                    "shell",
+                    json!({
+                        "command":"cargo test --workspace --all-targets --all-features --release"
+                    }),
+                ),
+                width,
+            );
+            let envelope = json!({"id":"sh1","exit_code":101,"output":output}).to_string();
+            let row = tools.finish(
+                "",
+                Outcome {
+                    failed: true,
+                    facts: Some(&facts),
+                    ..outcome(&envelope)
+                },
+                width,
+            );
+            for label in ["exit 101", "24 tests", "2 failed", "1 skipped", diagnostic] {
+                assert!(
+                    row.contains(label),
+                    "width {width}, missing {label:?}: {row}"
+                );
+            }
+            assert!(
+                !row.contains("exit_code") && !row.contains("Compiling shop"),
+                "{row}"
+            );
+            assert!(row.lines().all(|line| line.width() < width), "{row}");
+        }
     }
 }
 
@@ -717,7 +779,7 @@ fn shell_attention_remains_visible_with_informational_status() {
         100,
     );
     assert!(
-        row.starts_with('!') && row.contains("tests failed"),
+        row.starts_with('!') && row.contains("3 tests, 1 failed"),
         "{row}"
     );
 }
