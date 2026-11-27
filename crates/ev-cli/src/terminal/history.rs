@@ -143,9 +143,13 @@ impl Ui<'_> {
     /// it is a search result. Refresh the preview without taking keyboard focus.
     pub(super) fn recover_draft(&mut self, text: &str) {
         self.draft.set(text);
-        if self.recalled < self.history.len()
-            && let Some(mut search) = self.search.take()
-        {
+        if self.recalled < self.history.len() {
+            self.refresh_search();
+        }
+    }
+
+    pub(super) fn refresh_search(&mut self) {
+        if let Some(mut search) = self.search.take() {
             search.latest(self);
             self.search = Some(search);
         }

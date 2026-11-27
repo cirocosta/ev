@@ -2145,82 +2145,227 @@ fn matching_decision_after_failure_preserves_even_identical_new_text() {
         assert!(ui.retry_decision.is_none());
     }
 }
-#[test]
-fn matching_answer_after_failure_clears_only_unchanged_recovered_reply_text() {
-    for edited in [false, true] {
-        let app = test_app();
-        let mut ui = test_ui(&app);
-        ui.question = Some(Question {
-            id: "question".into(),
-            ..Question::default()
-        });
-        ui.replies = vec![Reply {
-            text: "last reply".into(),
-            ..Reply::default()
-        }];
-        ui.failed(
-            &Error::Message("response lost".into()),
-            Failure::Reply(RetryDraft {
-                target: "question".into(),
-                draft: "last reply".into(),
-            }),
-        )
-        .unwrap();
-        if edited {
-            ui.draft.set("new text");
-        }
-        let event:Event=serde_json::from_value(serde_json::json!({"type":"answer","time":"2026-10-23T00:00:00Z","answer":{"question":"question","answers":[{"text":"last reply"}]}})).unwrap();
-        ui.apply_history(&event).unwrap();
-        assert_eq!(&*ui.draft, if edited { "new text" } else { "" });
-        assert!(ui.retry_reply.is_none());
+// Return the failed worker completion so the test controls its order relative
+// to the server's journal. The test client connects to a nonexistent socket.
+fn submit_question(ui: &mut Ui<'_>, last: &str) -> Envelope {
+    let (sender, updates) = mpsc::sync_channel(4);
+    ui.requests = Requests::new(sender, ui.current_generation.clone());
+    replay_question(ui, "q");
+    ui.send_line("1".into(), "queue").unwrap();
+    ui.send_line(last.into(), "queue").unwrap();
+    updates.recv_timeout(Duration::from_secs(5)).unwrap()
+}
+
+fn replay_question(ui: &mut Ui<'_>, id: &str) {
+    use serde_json::json;
+    for frame in [
+        json!({"seq":1,"type":"session","session":{"id":"abc","cwd":"/tmp"}}),
+        json!({"seq":2,"type":"turn.start","turn_start":{"id":"t"}}),
+        json!({"seq":3,"type":"question","question":{"id":id,"questions":[
+            {"question":"Which service?","options":[{"title":"web"},{"title":"api"}]},
+            {"question":"Which port?","options":[{"title":"default"},{"title":"automatic"}]}
+        ]}}),
+        json!({"type":"live","live":{}}),
+    ] {
+        let mut frame = frame;
+        frame["time"] = json!("2026-10-23T00:00:00Z");
+        ui.event(serde_json::from_value(frame).unwrap()).unwrap();
     }
 }
-#[test]
-fn a_question_the_turn_withdrew_leaves_the_failed_reply_in_the_draft_and_history() {
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.live = true;
-    ui.question = Some(Question {
-        id: "question".into(),
-        questions: vec![ev_protocol::Query::default()],
-        ..Question::default()
+
+fn recorded_answer(ui: &mut Ui<'_>, body: serde_json::Value) {
+    let mut answer = body;
+    answer["question"] = "q".into();
+    let frame = serde_json::json!({
+        "seq":4,"time":"2026-10-23T00:00:00Z","type":"answer","answer":answer
     });
-    ui.send_line("only copy".into(), "queue").unwrap();
-    assert_eq!(ui.history, vec!["only copy"]);
-    ui.failed(
-        &Error::Message("Connection refused".into()),
-        Failure::Reply(RetryDraft {
-            target: "question".into(),
-            draft: "only copy".into(),
-        }),
-    )
-    .unwrap();
-    let event:Event=serde_json::from_value(serde_json::json!({"type":"answer","time":"2026-10-23T00:00:00Z","answer":{"question":"question","reason":"the turn ended before an answer"}})).unwrap();
-    ui.apply_history(&event).unwrap();
-    assert_eq!(&*ui.draft, "only copy");
-    assert!(ui.retry_reply.is_none());
+    ui.event(serde_json::from_value(frame).unwrap()).unwrap();
+    assert!(ui.question.is_none());
+    assert!(ui.pending_reply.is_none());
 }
+
 #[test]
-fn a_withdrawn_option_number_leaves_nothing_to_send_as_a_prompt() {
+fn another_clients_multipart_answer_preserves_the_recovered_draft() {
+    for recorded_first in [false, true] {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        let failed = submit_question(&mut ui, "port from my notes");
+        let different =
+            serde_json::json!({"answers":[{"options":[1]},{"text":"port from my notes"}]});
+        if recorded_first {
+            recorded_answer(&mut ui, different);
+            ui.receive(failed).unwrap();
+        } else {
+            ui.receive(failed).unwrap();
+            assert_eq!(&*ui.draft, "port from my notes");
+            assert_eq!(ui.replies.len(), 1);
+            assert_eq!(ui.replies[0].options, [0]);
+            recorded_answer(&mut ui, different);
+        }
+        assert_eq!(&*ui.draft, "port from my notes");
+    }
+}
+
+#[test]
+fn matching_answer_clears_only_the_automatically_restored_draft() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    for typed in [
+        "unchanged",
+        "before failure",
+        "after failure",
+        "new text",
+        "cleared",
+    ] {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        let failed = submit_question(&mut ui, "last reply");
+        if typed == "before failure" {
+            ui.paste("last reply");
+        }
+        ui.receive(failed).unwrap();
+        if matches!(typed, "after failure" | "new text" | "cleared") {
+            ui.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+                .unwrap();
+            if typed != "cleared" {
+                ui.paste(if typed == "new text" {
+                    "new text"
+                } else {
+                    "last reply"
+                });
+            }
+        }
+        recorded_answer(
+            &mut ui,
+            serde_json::json!({"answers":[{"options":[0]},{"text":"last reply"}]}),
+        );
+        let expected = match typed {
+            "unchanged" | "cleared" => "",
+            "new text" => "new text",
+            _ => "last reply",
+        };
+        assert_eq!(&*ui.draft, expected, "{typed}");
+    }
+}
+
+#[test]
+fn matching_answer_before_a_worker_error_keeps_an_independent_draft() {
     let app = test_app();
     let mut ui = test_ui(&app);
-    ui.question = Some(Question {
-        id: "question".into(),
-        questions: vec![ev_protocol::Query::default()],
-        ..Question::default()
+    let mut failed = submit_question(&mut ui, "last reply");
+    ui.paste("last reply");
+    recorded_answer(
+        &mut ui,
+        serde_json::json!({"answers":[{"options":[0]},{"text":"last reply"}]}),
+    );
+    let Update::Finished(completion) = &mut failed.update else {
+        panic!("expected failure")
+    };
+    completion.result = Err(Error::Client(ev_client::Error::Refused {
+        status: 409,
+        code: "not_controller".into(),
+        text: "no longer in control".into(),
+    }));
+    ui.receive(failed).unwrap();
+    assert_eq!(ui.controller, ui.client.id());
+    assert_eq!(&*ui.draft, "last reply");
+}
+
+#[test]
+fn settling_a_reply_preserves_an_independent_history_search_selection() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.remember("needle oldest");
+    ui.remember("needle newest");
+    let _failure = submit_question(&mut ui, "last reply");
+    ui.controller = "other".into();
+    ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+        .unwrap();
+    ui.paste("needle");
+    ui.key(KeyCode::Up.into()).unwrap();
+    assert!(ui.status(80).contains("needle oldest"));
+    recorded_answer(
+        &mut ui,
+        serde_json::json!({"answers":[{"options":[0]},{"text":"last reply"}]}),
+    );
+    assert!(ui.status(80).contains("needle oldest"));
+}
+
+#[test]
+fn replay_of_the_pending_question_keeps_its_earlier_parts() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let failed = submit_question(&mut ui, " port 9090 ");
+    ui.update(Update::Follow(Signal::Reset)).unwrap();
+    ui.receive(failed).unwrap();
+    replay_question(&mut ui, "q");
+    assert_eq!(ui.replies.len(), 1);
+    assert_eq!(ui.replies[0].options, [0]);
+    assert_eq!(&*ui.draft, " port 9090 ");
+    recorded_answer(
+        &mut ui,
+        serde_json::json!({"answers":[{"options":[0]},{"text":" port 9090 "}]}),
+    );
+    assert!(ui.draft.is_empty());
+}
+
+#[test]
+fn a_replayed_replacement_question_releases_the_attempt_behind_a_parked_draft() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let failed = submit_question(&mut ui, "local port");
+    ui.receive(failed).unwrap();
+    ui.key(KeyCode::Up.into()).unwrap();
+    let parked = ui.history.len();
+    let original = ui.edits[&parked].recovered_reply.clone().unwrap();
+    assert!(original.upgrade().is_some());
+    ui.update(Update::Follow(Signal::Reset)).unwrap();
+    replay_question(&mut ui, "replacement");
+    assert!(ui.pending_reply.is_none());
+    assert!(original.upgrade().is_none());
+    let frame = serde_json::json!({
+        "seq":4,"time":"2026-10-23T00:00:00Z","type":"answer",
+        "answer":{"question":"replacement","answers":[{"options":[0]},{"text":"local port"}]}
     });
-    ui.draft.set("1, 2");
-    ui.failed(
-        &Error::Message("Connection refused".into()),
-        Failure::Reply(RetryDraft {
-            target: "question".into(),
-            draft: "1, 2".into(),
-        }),
-    )
-    .unwrap();
-    let event:Event=serde_json::from_value(serde_json::json!({"type":"answer","time":"2026-10-23T00:00:00Z","answer":{"question":"question","reason":"the turn ended before an answer"}})).unwrap();
-    ui.apply_history(&event).unwrap();
-    assert_eq!(&*ui.draft, "");
+    ui.event(serde_json::from_value(frame).unwrap()).unwrap();
+    ui.key(KeyCode::Down.into()).unwrap();
+    assert_eq!(&*ui.draft, "local port");
+}
+
+#[test]
+fn the_recovered_reply_follows_its_history_row() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let failed = submit_question(&mut ui, "last reply");
+    ui.receive(failed).unwrap();
+    ui.key(KeyCode::Up.into()).unwrap();
+    assert_eq!(&*ui.draft, "last reply");
+    recorded_answer(
+        &mut ui,
+        serde_json::json!({"answers":[{"options":[0]},{"text":"last reply"}]}),
+    );
+    assert_eq!(&*ui.draft, "last reply");
+    ui.key(KeyCode::Down.into()).unwrap();
+    assert!(ui.draft.is_empty());
+}
+
+#[test]
+fn a_withdrawn_question_keeps_free_text_and_retires_its_option_spelling() {
+    for (typed, expected) in [(" only copy ", " only copy "), ("+1", "")] {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        let failed = submit_question(&mut ui, typed);
+        ui.receive(failed).unwrap();
+        assert_eq!(&*ui.draft, typed);
+        recorded_answer(
+            &mut ui,
+            serde_json::json!({"reason":"the turn ended before an answer"}),
+        );
+        assert_eq!(&*ui.draft, expected);
+        assert_eq!(ui.history, ["1", typed]);
+    }
 }
 
 #[test]
@@ -2387,36 +2532,6 @@ fn failed_submit_restores_draft_and_keeps_the_same_retry_identity() {
     )
     .unwrap();
     assert_eq!(&*ui.draft, "newer user draft");
-}
-#[test]
-fn failed_last_answer_preserves_earlier_answers_and_restores_only_last_draft() {
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.question = Some(Question {
-        id: "q".into(),
-        ..Question::default()
-    });
-    ui.replies = vec![
-        Reply {
-            text: "first".into(),
-            ..Reply::default()
-        },
-        Reply {
-            text: "second".into(),
-            ..Reply::default()
-        },
-    ];
-    ui.failed(
-        &Error::Message("response lost".into()),
-        Failure::Reply(RetryDraft {
-            target: "q".into(),
-            draft: "second".into(),
-        }),
-    )
-    .unwrap();
-    assert_eq!(ui.replies.len(), 1);
-    assert_eq!(ui.replies[0].text, "first");
-    assert_eq!(&*ui.draft, "second");
 }
 #[test]
 fn unrelated_approval_draft_stays_local_and_control_updates_do_not_change_it() {
