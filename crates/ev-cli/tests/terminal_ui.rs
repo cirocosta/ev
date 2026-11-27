@@ -850,10 +850,17 @@ x = y = 0
 viewport_top = 0
 cleared_frames = []
 pending = ''
+saved_cursor = None
 def screen_feed(text):
-    global x, y, pending
+    global x, y, pending, saved_cursor
     pending += text
     while pending:
+        if pending == '\x1b': return
+        if pending.startswith(('\x1b7', '\x1b8')):
+            if pending[1] == '7': saved_cursor = (x, y)
+            else: x, y = saved_cursor
+            pending = pending[2:]
+            continue
         if pending.startswith('\x1b['):
             match = re.match(r'\x1b\[([0-9;?]*)([ -/]*[@-~])', pending)
             if not match:
