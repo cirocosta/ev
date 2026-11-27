@@ -276,6 +276,71 @@ fn a_leading_space_sends_slash_commands_as_ordinary_text() {
 }
 
 #[test]
+fn literal_slash_drafts_round_trip_through_recall_and_the_wire_limit() {
+    let app = test_app();
+    let mut ui = test_ui_with_prompt(&app, "/quit");
+    let (reports, _finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    assert_eq!(ui.history, ["//quit"]);
+    ui.go_live(None).unwrap();
+    assert_eq!(ui.unconfirmed[0].1, "/quit");
+    for (spelling, raw) in [
+        ("//", "/"),
+        ("///Host/Share", "//Host/Share"),
+        (" //quit", " //quit"),
+    ] {
+        ui.draft.set(spelling);
+        ui.send_line(spelling.into(), "queue").unwrap();
+        assert_eq!(ui.history.last().unwrap(), spelling);
+        assert_eq!(ui.unconfirmed.last().unwrap().1, raw);
+    }
+    let limit = ev_protocol::MAX_INPUT_TEXT;
+    let mut spelling = format!("//{}", "x".repeat(limit - 1));
+    ui.draft.set(&spelling);
+    ui.send_line(spelling.clone(), "queue").unwrap();
+    let raw = &ui.unconfirmed.last().unwrap().1;
+    assert_eq!(raw.len(), limit);
+    assert!(
+        raw.strip_prefix('/')
+            .unwrap()
+            .bytes()
+            .all(|byte| byte == b'x')
+    );
+    spelling.push('x');
+    ui.draft.set(&spelling);
+    ui.send_line(spelling.clone(), "queue").unwrap();
+    assert_eq!(&*ui.draft, spelling);
+    assert_eq!(ui.unconfirmed.last().unwrap().1.len(), limit);
+}
+
+#[test]
+fn a_literal_retry_echo_leaves_a_new_slash_command_alone() {
+    let app = test_app();
+    for spelling in ["//quit", "/quit"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.send_line("//quit".into(), "queue").unwrap();
+        let id = ui.unconfirmed[0].0.clone();
+        ui.failed(
+            &Error::Message("response lost".into()),
+            Failure::Input(Box::new(Input {
+                id: id.clone(),
+                text: "/quit".into(),
+                mode: "queue".into(),
+                ..Input::default()
+            })),
+        )
+        .unwrap();
+        assert_eq!(&*ui.draft, "//quit");
+        if spelling == "/quit" {
+            ui.draft.set(spelling);
+        }
+        accepted_input_with_id(&mut ui, &id, "/quit");
+        assert_eq!(&*ui.draft, if spelling == "/quit" { "/quit" } else { "" });
+    }
+}
+
+#[test]
 fn an_observer_reads_locally_whatever_is_pending() {
     let app = test_app();
     for text in [
@@ -2180,7 +2245,10 @@ fn an_identical_message_from_another_client_stays_out_of_the_draft() {
 fn a_discarded_draft_accepts_only_keys_read_after_its_repaint() {
     use crossterm::event::KeyCode;
     let app = test_app();
-    for (text, key) in [("send again", KeyCode::Enter), ("/quit", KeyCode::Tab)] {
+    for (text, spelling, key) in [
+        ("send again", "send again", KeyCode::Enter),
+        ("/quit", "//quit", KeyCode::Tab),
+    ] {
         let mut ui = test_ui(&app);
         ui.live = true;
         let (reports, _finished) = mpsc::sync_channel(4);
@@ -2199,18 +2267,17 @@ fn a_discarded_draft_accepts_only_keys_read_after_its_repaint() {
         )
         .unwrap();
         ui.key_read(key.into(), empty).unwrap();
-        assert_eq!(&*ui.draft, text, "key acted before repaint");
+        assert_eq!(&*ui.draft, spelling, "key acted before repaint");
         let restored = ui.paint_prompt();
         ui.key_read(key.into(), empty).unwrap();
-        assert_eq!(&*ui.draft, text, "old key acted after repaint");
+        assert_eq!(&*ui.draft, spelling, "old key acted after repaint");
         assert!(!ui.done && ui.unconfirmed.is_empty());
         ui.key_read(key.into(), restored).unwrap();
-        if text == "/quit" {
-            assert!(ui.done && ui.unconfirmed.is_empty());
-        } else {
-            assert_eq!(ui.unconfirmed.len(), 1);
-            assert_eq!(ui.unconfirmed[0].1, text);
-        }
+        assert!(!ui.done);
+        assert_eq!(ui.unconfirmed.len(), 1);
+        assert_ne!(ui.unconfirmed[0].0, id);
+        assert_eq!(ui.unconfirmed[0].1, text);
+        assert_eq!(ui.history.last().unwrap(), spelling);
     }
 }
 
