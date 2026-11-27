@@ -3,17 +3,20 @@ import SwiftUI
 
 /// One visit owns its selections until the caller accepts them.
 struct GitHubLabelPicker: View {
-    private let initial: Set<String>
+    private static let visiblePageSize = 100
     let confirmTitle: LocalizedStringKey
-    let onlySelected: Bool
     let load: (Int) async throws -> GitHub.LabelPage
     let confirm: (Set<String>) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var selection: Set<String>
-    @State private var labels: [GitHub.Label]?
+    @State private var catalog: GitHub.LabelCatalog
+    @State private var result: (query: String, matches: GitHub.LabelMatches)?
+    @State private var visibleLimit = Self.visiblePageSize
+    @State private var canConfirm: Bool
     @State private var query = ""
-    @State private var nextPage: Int? = 1
+    @State private var revision = 0
+    @State private var nextPage: Int?
     @State private var retry = 0
     @State private var loadFailure: ErrorText?
     @State private var failure: ErrorText?
@@ -23,12 +26,23 @@ struct GitHubLabelPicker: View {
         selected: Set<String>, confirmTitle: LocalizedStringKey, onlySelected: Bool = false,
         load: @escaping (Int) async throws -> GitHub.LabelPage, confirm: @escaping (Set<String>) async throws -> Void
     ) {
-        initial = selected
         self.confirmTitle = confirmTitle
-        self.onlySelected = onlySelected
         self.load = load
         self.confirm = confirm
         _selection = State(initialValue: selected)
+        _catalog = State(initialValue: GitHub.LabelCatalog(selected: selected))
+        _canConfirm = State(initialValue: onlySelected || !selected.isEmpty)
+        _nextPage = State(initialValue: onlySelected ? nil : 1)
+    }
+
+    private struct Search: Equatable {
+        let query: String
+        let revision: Int
+        let limit: Int
+    }
+
+    private var search: Search {
+        Search(query: query, revision: revision, limit: visibleLimit)
     }
 
     var body: some View {
@@ -40,19 +54,19 @@ struct GitHubLabelPicker: View {
                         .foregroundStyle(Theme.failed)
                         .errorDetail(failure)
                 }
-                if let labels {
-                    let filtered = labels.filter { label in
-                        query.isEmpty || label.name.localizedStandardContains(query)
-                    }
-                    if filtered.isEmpty, nextPage == nil {
+                if let result {
+                    if result.matches.labels.isEmpty, result.query == query, nextPage == nil {
                         if query.isEmpty {
                             ContentUnavailableView("No Labels", systemImage: "tag")
                         } else {
                             ContentUnavailableView.search(text: query)
                         }
                     }
-                    ForEach(filtered) { label in
+                    ForEach(result.matches.labels) { label in
                         row(label)
+                    }
+                    if result.matches.more, result.query == query {
+                        Button("Show More Labels") { visibleLimit += Self.visiblePageSize }
                     }
                 }
                 if let loadFailure {
@@ -70,6 +84,7 @@ struct GitHubLabelPicker: View {
             .navigationTitle("Labels")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "Find Labels")
+            .onChange(of: query) { visibleLimit = Self.visiblePageSize }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -77,13 +92,19 @@ struct GitHubLabelPicker: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(confirmTitle) { Task { await apply() } }
-                        .disabled(labels == nil || applying)
+                        .disabled(!canConfirm || applying)
                         .accessibilityIdentifier("confirm-github-labels")
                 }
             }
         }
         .interactiveDismissDisabled(applying)
         .task(id: retry) { await reload() }
+        .task(id: search) { [search] in
+            guard let latest = try? await catalog.matches(search.query, limit: search.limit),
+                  !Task.isCancelled, search == self.search
+            else { return }
+            result = (search.query, latest)
+        }
     }
 
     private func row(_ label: GitHub.Label) -> some View {
@@ -128,11 +149,6 @@ struct GitHubLabelPicker: View {
 
     private func reload() async {
         loadFailure = nil
-        if onlySelected {
-            labels = initial.sorted().map { GitHub.Label(name: $0) }
-            nextPage = nil
-            return
-        }
         do {
             while let page = nextPage {
                 let response = try await load(page)
@@ -140,16 +156,10 @@ struct GitHubLabelPicker: View {
                 guard response.nextPage.map({ $0 > page }) ?? true else {
                     throw URLError(.cannotParseResponse)
                 }
-                var catalog = Dictionary(uniqueKeysWithValues: (labels ?? []).map { ($0.name, $0) })
-                for label in response.labels {
-                    catalog[label.name] = label
-                }
-                for name in initial where catalog[name] == nil {
-                    catalog[name] = GitHub.Label(name: name)
-                }
-                labels = catalog.values.sorted {
-                    $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                }
+                await catalog.append(response.labels)
+                try Task.checkCancellation()
+                revision += 1
+                canConfirm = true
                 nextPage = response.nextPage
             }
         } catch {
