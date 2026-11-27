@@ -126,7 +126,7 @@ struct SessionView: View {
         .environment(\.readWhole) { reading = $0 }
         .environment(\.sessionServer, model.client.endpoint.baseURL)
         .background { Announcer(model: model, live: live) }
-        .task { await model.follow() }
+        .task(id: model.planningReconnect) { await model.follow() }
         // for the title's menu, which is built before it is opened.
         .task { await model.loadCatalog() }
         .task {

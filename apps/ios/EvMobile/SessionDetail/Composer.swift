@@ -10,7 +10,7 @@ struct Composer: View {
     /// card's row and the field stays open for typing.
     let live: LiveVoice
     @Binding var draft: String
-    @FocusState private var focused: Bool
+    @State private var focused = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var heightClass
@@ -18,11 +18,15 @@ struct Composer: View {
     @State private var picking = false
     /// What the words being written are for, when not a message.
     @Binding var planDraft: PlanDraft?
-    @State private var aim: UUID?
-    @State private var selection: TextSelection?
+    @Binding var aim: UUID?
+    @Binding var planRequest: UUID?
+    @State private var awaitingSeparator = false
     @State private var revision = 0
     @State private var settingGoal = false
-    @State private var planRequest: UUID?
+    @State private var menuReceipt: SessionModel.PlanningReceipt?
+    @State private var menuFailure: String?
+    @State private var menuUnknown: Int?
+    @State private var menuUnknownLineage: String?
 
     enum PlanDraft: Equatable {
         case pending
@@ -38,11 +42,15 @@ struct Composer: View {
     }
 
     private var canSend: Bool {
-        aim == nil && (planDraft == nil || (model.canSendPlanningDraft && proof.map(model.confirmsPlanning) == true))
+        planRequest == nil && aim == nil && (planDraft == nil || (model.canSendPlanningDraft && proof.map { model.confirmsPlanning($0) } == true))
     }
 
     private var status: String? {
-        switch planDraft {
+        if menuSuperseded { return "Plan change superseded" }
+        if menuUnknown != nil { return "Plan change unconfirmed" }
+        if planRequest != nil { return "Confirming Plan change…" }
+        if let menuFailure { return menuFailure }
+        return switch planDraft {
         case .pending: "Confirming Plan…"
         case .receipt: canSend ? "Plan draft" : "Plan not confirmed"
         case .refused: "Plan change refused"
@@ -52,10 +60,89 @@ struct Composer: View {
         }
     }
 
+    private var menuSettled: Bool {
+        if let menuUnknown {
+            return model.planningFeedReplayed(after: menuUnknown)
+                && model.lineage == menuUnknownLineage && !model.state.planning
+        }
+        if let menuReceipt {
+            return model.planningReceiptReached && model.confirmsPlanning(menuReceipt, enabled: false)
+        }
+        return false
+    }
+
+    private var menuSuperseded: Bool {
+        guard model.caughtUp else { return false }
+        if let menuUnknown {
+            return model.planningFeedReplayed(after: menuUnknown)
+                && (model.lineage != menuUnknownLineage || model.state.planning)
+        }
+        guard let menuReceipt else { return false }
+        return Self.modeWasSuperseded(
+            sameLineage: model.lineage == menuReceipt.lineage,
+            reachedReceipt: model.planningReceiptReached,
+            matchesMode: !model.state.planning
+        )
+    }
+
+    nonisolated static func modeWasSuperseded(sameLineage: Bool, reachedReceipt: Bool, matchesMode: Bool) -> Bool {
+        !sameLineage || (reachedReceipt && !matchesMode)
+    }
+
+    private func changeMenuPlan(_ enabled: Bool) {
+        guard planRequest == nil, !settingGoal, planDraft == nil || canCancelPlanDraft else { return }
+        menuFailure = nil
+        if enabled {
+            awaitingSeparator = false
+            requestPlan()
+            return
+        }
+        planRequest = UUID()
+        awaitingSeparator = false
+        aim = nil
+        let lineage = model.lineage
+        Task {
+            switch await model.confirmPlan(enabled) {
+            case let .accepted(receipt):
+                menuReceipt = receipt
+            case .unknown:
+                let generation = model.planningFeedGeneration
+                menuUnknownLineage = lineage
+                menuUnknown = generation
+                model.reconcilePlanning()
+            case .refused:
+                menuFailure = "Could not turn off Plan mode"
+                planRequest = nil
+            case .notAttempted:
+                menuFailure = "Plan mode unchanged: no current owner journal"
+                planRequest = nil
+            }
+        }
+    }
+
+    nonisolated static func canChooseGoal(planPending: Bool, settingGoal: Bool, goalAvailable: Bool) -> Bool {
+        !planPending && !settingGoal && goalAvailable
+    }
+
+    private var canChooseGoal: Bool {
+        Self.canChooseGoal(planPending: planRequest != nil, settingGoal: settingGoal, goalAvailable: goalAvailable)
+    }
+
+    private var canCancelPlanDraft: Bool {
+        guard planRequest == nil else { return false }
+        guard case let .unknown(generation) = planDraft else { return true }
+        return model.planningFeedReplayed(after: generation)
+    }
+
+    private var cancelPlanTitle: String {
+        if case .unknown = planDraft { return "Keep Draft and Use Current Mode" }
+        return "Cancel Plan Draft"
+    }
+
     private var canRetryPlan: Bool {
         guard model.caughtUp, planRequest == nil else { return false }
         switch planDraft {
-        case let .unknown(generation): return model.planningFeedGeneration > generation
+        case let .unknown(generation): return model.planningFeedReplayed(after: generation)
         case .receipt: return !canSend
         case .refused, .notAttempted: return model.lineage != nil
         default: return false
@@ -67,39 +154,53 @@ struct Composer: View {
         let request = UUID()
         planRequest = request
         aim = nil
+        menuFailure = nil
         planDraft = .pending
-        let generation = model.planningFeedGeneration
         Task {
             let outcome = await model.confirmPlan()
             guard planRequest == request else { return }
             planRequest = nil
             guard planDraft == .pending else { return }
-            switch outcome {
-            case let .accepted(receipt): planDraft = .receipt(receipt)
-            case .refused: planDraft = .refused
-            case .notAttempted: planDraft = .notAttempted
-            case .unknown: planDraft = .unknown(generation)
-            }
+            planDraft = Self.planDraft(after: outcome, generation: model.planningFeedGeneration)
+            if case .unknown = outcome { model.reconcilePlanning() }
+        }
+    }
+
+    nonisolated static func planDraft(after outcome: SessionModel.PlanningOutcome, generation: Int) -> PlanDraft {
+        switch outcome {
+        case let .accepted(receipt): .receipt(receipt)
+        case .refused: .refused
+        case .notAttempted: .notAttempted
+        case .unknown: .unknown(generation)
         }
     }
 
     private var editor: Binding<String> {
         Binding(get: { draft }, set: { raw in
             revision += 1
-            guard let parsed = Draft.Mode.parse(raw) else { draft = raw; return }
-            let suffix = zip(draft.reversed(), raw.reversed()).prefix { $0.0 == $0.1 }.count
-            let offset = max(0, parsed.text.count - suffix)
-            draft = parsed.text
-            selection = TextSelection(insertionPoint: draft.index(draft.startIndex, offsetBy: offset))
-            switch parsed.mode {
-            case .plan:
-                if planRequest != nil { aim = nil; planDraft = .pending }
-                else { requestPlan() }
-            case .goal:
-                planDraft = nil
-                aim = UUID()
-            }
+            draft = raw
         })
+    }
+
+    private func rewrite(_ raw: String, caret: Int) -> (String, Int)? {
+        let swallow = Self.isShortcutSeparator(raw, afterBareShortcut: awaitingSeparator && draft.isEmpty)
+        awaitingSeparator = false
+        if swallow { return ("", 0) }
+        if case let .unknown(generation) = planDraft, !model.planningFeedReplayed(after: generation) { return nil }
+        guard planRequest == nil, !settingGoal, let parsed = Draft.Mode.parse(raw) else { return nil }
+        awaitingSeparator = raw == parsed.mode.rawValue
+        switch parsed.mode {
+        case .plan: requestPlan()
+        case .goal:
+            planDraft = nil
+            aim = UUID()
+        }
+        let removed = raw.utf16.count - parsed.text.utf16.count
+        return (parsed.text, max(0, min(parsed.text.utf16.count, caret - removed)))
+    }
+
+    nonisolated static func isShortcutSeparator(_ text: String, afterBareShortcut: Bool) -> Bool {
+        afterBareShortcut && text.count == 1 && text.first?.isWhitespace == true
     }
 
     /// The draft's images; the session view owns them, so a refused
@@ -159,7 +260,15 @@ struct Composer: View {
             }
             card(state: model.state)
         }
-        .onChange(of: proof, initial: true) { _, receipt in model.watchPlanningReceipt(receipt) }
+        .onChange(of: menuReceipt ?? proof, initial: true) { _, receipt in model.watchPlanningReceipt(receipt) }
+        .onChange(of: menuSettled) { _, settled in
+            if settled {
+                planDraft = nil
+                menuUnknown = nil
+                menuReceipt = nil
+                planRequest = nil
+            }
+        }
         .onChange(of: focused) { _, now in typing = now }
         .animation(Motion.toggle(reduceMotion), value: aim)
         .animation(Motion.toggle(reduceMotion), value: model.state.planning)
@@ -244,32 +353,40 @@ struct Composer: View {
             Divider()
             // what is written next is not a message but what the
             // session works toward, turn after turn, until it is done.
-            if aim != nil {
-                Button("Cancel Goal", systemImage: "flag.slash") { aim = nil }
+            if menuSuperseded {
+                Button("Keep Draft and Use Current Mode", systemImage: "xmark") {
+                    guard menuSuperseded else { return }
+                    menuReceipt = nil
+                    menuUnknown = nil
+                    planRequest = nil
+                }
+            } else if aim != nil {
+                Button("Cancel Goal", systemImage: "flag.slash") { awaitingSeparator = false; aim = nil }
             } else if planDraft != nil {
                 if canRetryPlan {
                     Button("Retry Plan", systemImage: "arrow.clockwise", action: requestPlan)
                 }
-                Button("Cancel Plan Draft", systemImage: "xmark") { planDraft = nil }
-                    .disabled(planRequest != nil)
+                Button(cancelPlanTitle, systemImage: "xmark") {
+                    guard canCancelPlanDraft else { return }
+                    awaitingSeparator = false
+                    planDraft = nil
+                }
+                .disabled(!canCancelPlanDraft)
             } else {
                 Button("Goal", systemImage: "flag") {
+                    guard canChooseGoal else { return }
+                    awaitingSeparator = false
                     aim = UUID()
                     focused = true
                 }
-                .disabled(model.state.goal.map { $0.status != .done } ?? false)
+                .disabled(!canChooseGoal)
             }
             // the model drafts a plan and changes nothing until asked.
             Toggle("Plan Mode", systemImage: "list.bullet.clipboard", isOn: Binding(
-                get: { aim == nil && model.state.planning },
-                set: { on in
-                    aim = nil
-                    if on != model.state.planning {
-                        Task { await model.plan(on) }
-                    }
-                }
+                get: { aim == nil && (planDraft != nil || model.state.planning) },
+                set: changeMenuPlan
             ))
-            .disabled(planDraft != nil || planRequest != nil)
+            .disabled(planRequest != nil || settingGoal || (planDraft != nil && !canCancelPlanDraft))
         } label: {
             let planning = aim == nil && (planDraft != nil || model.state.planning)
             let symbol = planning ? "list.bullet.clipboard" : aim != nil || workingGoal ? "flag" : "plus"
@@ -283,8 +400,8 @@ struct Composer: View {
         // the accent is send's; this is neutral.
         .tint(Theme.inkDim)
         .accessibilityLabel("Add")
-        .accessibilityValue(aim != nil ? "Goal draft" : model.state.planning ? "Plan mode"
-            : workingGoal ? "Goal in progress" : "")
+        .accessibilityValue(status ?? (aim != nil ? "Goal draft" : model.state.planning ? "Plan mode"
+            : workingGoal ? "Goal in progress" : ""))
         .photosPicker(
             isPresented: $picking, selection: $photos,
             maxSelectionCount: max(1, room), matching: .images
@@ -325,7 +442,8 @@ struct Composer: View {
         let running = state.isRunning
         let target = SessionModel.InputTarget(mode, runningTurn: state.runningTurn)
         return ComposerCard(
-            placeholder: placeholder(running: running), text: editor, focused: $focused, selection: $selection, lines: 1 ... 6,
+            placeholder: placeholder(running: running), text: editor,
+            native: (focus: $focused, rewrite: rewrite), lines: 1 ... 6,
             compact: compact, singleRow: singleRow, glow: glow
         ) {
             adding
@@ -343,7 +461,7 @@ struct Composer: View {
                 DictationButton(text: $draft, color: glow ?? Theme.inkDim) { model.error = ErrorText(summary: $0) }
             }
         } action: {
-            if aim == nil, planDraft == nil, let stop = state.stopCommand, draft.isEmpty, attachments.isEmpty {
+            if aim == nil, let stop = state.stopCommand, draft.isEmpty, attachments.isEmpty {
                 ComposerAction(title: "Stop", symbol: "stop.fill", look: .stop) {
                     stops += 1
                     Task { await model.run(stop) }
@@ -403,7 +521,7 @@ struct Composer: View {
 
     private func setGoal() {
         let objective = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let intent = aim, goalAvailable, !settingGoal, !objective.isEmpty else { return }
+        guard let intent = aim, planDraft == nil, planRequest == nil, goalAvailable, !settingGoal, !objective.isEmpty else { return }
         let submittedRevision = revision
         let submittedText = draft
         settingGoal = true
@@ -423,7 +541,7 @@ struct Composer: View {
         guard canSend, !uploading else { return }
         let images = attachments
         guard model.send(draft, mode: mode, attachments: images, planningReceipt: proof) != nil else { return }
-        planDraft = nil
+        // Keep the selected Plan intent for the next draft, not just this send.
         draft = ""
         attachments = []
         // a refused send hands these back to the draft, pictures and all.
