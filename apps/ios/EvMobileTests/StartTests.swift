@@ -138,6 +138,8 @@ func aResumedStartKeepsTheModelItWasSentWith() {
     #expect(original.entries == [remembered, next, other])
     #expect(RecentRepositories.distinct(original.entries + [typed]) == [remembered, next, other])
     #expect(RecentRepositories(original.recording(typed)).entries == [typed, next, other])
+    #expect(RecentRepositories.selecting(typed, in: [other, remembered, next]) == [other, typed, next])
+    #expect(RecentRepositories.selecting(typed, in: [other, next]) == [other, next, typed])
 }
 
 /// What goes on the wire names the provider, except the server's usual.

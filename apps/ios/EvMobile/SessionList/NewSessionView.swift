@@ -127,7 +127,7 @@ struct NewSessionView: View {
             let selected = Set(chosen.map(RecentRepositories.identity))
             RepositorySheet(recent: repositories.filter { !selected.contains(RecentRepositories.identity($0)) }) { repository in
                 remember(repository)
-                place = .repositories(RecentRepositories.distinct(chosen + [repository]))
+                place = .repositories(RecentRepositories.selecting(repository, in: chosen))
             }
         }
         .animation(.smooth, value: progress)
@@ -595,7 +595,7 @@ private extension NewSessionView {
         return Binding {
             chosen.contains { RecentRepositories.identity($0) == identity }
         } set: { on in
-            let all = on ? RecentRepositories.distinct(chosen + [repository])
+            let all = on ? RecentRepositories.selecting(repository, in: chosen)
                 : chosen.filter { RecentRepositories.identity($0) != identity }
             withAnimation(.snappy) { place = all.isEmpty ? .ownFolder : .repositories(all) }
         }
