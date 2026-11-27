@@ -67,7 +67,17 @@ final class LineActionsTests: XCTestCase {
             app.navigationBars["Comment on Line 174"].waitForExistence(timeout: 5),
             "Comment did not open the line's comment"
         )
+        let code = app.staticTexts["line-comment-code"]
+        XCTAssertTrue(app.staticTexts["Line 174, as it was"].exists)
+        XCTAssertTrue(code.label.contains("@State private var annotations"), code.label)
         keep("3-comment-sheet", of: app)
+
+        app.buttons["Close"].tap()
+        added.tap()
+        app.buttons["line-comment"].tap()
+        XCTAssertTrue(app.staticTexts["Line 174, as it is now"].waitForExistence(timeout: 5))
+        XCTAssertTrue(code.label.contains("Whether the lines above the first error are shown."), code.label)
+        keep("4-comment-sheet-new-side", of: app)
     }
 
     /// The mode passes the system's accessibility audit: each line is a

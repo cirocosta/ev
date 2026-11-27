@@ -11,6 +11,7 @@ struct WriteSheet: View {
     let target: GitHub.DraftTarget
     var base: GitHub.Expect?
     var defaultBranch: String?
+    var lineContext: String?
     var completed: ((GitHub.OperationStatus) -> Void)?
     let done: (GitHub.OperationStatus) -> Void
     var drafts = Drafts.shared
@@ -57,6 +58,16 @@ struct WriteSheet: View {
                                 Text("Line \(anchor.line), \(anchor.side == "LEFT" ? "as it was" : "as it is now")")
                                     .font(.caption)
                                     .foregroundStyle(Theme.inkDim)
+                                if let lineContext {
+                                    Text(lineContext.allSatisfy(\.isWhitespace) ? "Blank line" : lineContext)
+                                        .font(.footnote.monospaced())
+                                        .foregroundStyle(Theme.ink)
+                                        .typesettingLanguage(.explicit(Locale.Language(identifier: "zxx")))
+                                        .lineLimit(2)
+                                        .truncationMode(.middle)
+                                        .padding(.top, Space.hair)
+                                        .accessibilityIdentifier("line-comment-code")
+                                }
                             }
                         } icon: {
                             Image(systemName: "text.bubble")
