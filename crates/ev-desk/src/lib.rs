@@ -97,6 +97,8 @@ pub mod term_tabs;
 mod view_ops;
 pub mod views;
 mod voice;
+#[cfg(feature = "probe")]
+pub use voice::{Phase as VoicePhase, State as VoiceState};
 #[cfg(target_os = "macos")]
 mod voice_menu;
 mod voice_ops;
