@@ -151,6 +151,58 @@ mod tests {
     }
 
     #[test]
+    fn literal_answers_remove_one_leading_equals_and_keep_the_rest() {
+        let query = query(true);
+        for (typed, expected) in [
+            ("=9090", "9090"),
+            ("=1, 2", "1, 2"),
+            ("==port", "=port"),
+            ("=", "="),
+            ("=/close", "/close"),
+            ("=  2 ", "  2 "),
+            (" =9090", " =9090"),
+        ] {
+            assert_eq!(
+                parse(&query, typed).unwrap(),
+                Reply {
+                    text: expected.into(),
+                    ..Reply::default()
+                },
+                "{typed:?}"
+            );
+        }
+        let limit = "é".repeat(4000);
+        assert_eq!(parse(&query, &format!("={limit}")).unwrap().text, limit);
+        assert!(parse(&query, &format!("={limit}é")).is_err());
+    }
+
+    #[test]
+    fn literal_answers_distinguish_a_comma_from_a_skipped_question() {
+        let query = query(false);
+        for punctuation in [",", " , , ", ",\n,"] {
+            assert_eq!(parse(&query, punctuation).unwrap().text, punctuation);
+        }
+        assert_eq!(parse(&query, " \t\n").unwrap(), Reply::default());
+        assert_eq!(parse(&query, "  +2  ").unwrap().options, [1]);
+    }
+
+    #[test]
+    fn literal_answers_keep_overflowing_option_numbers_for_correction() {
+        let query = query(true);
+        let huge = "9".repeat(80);
+        for typed in [huge.clone(), format!("1,-{huge}"), "9090".into()] {
+            let error = parse(&query, &typed).unwrap_err();
+            assert!(
+                error.contains("1 to 2") && error.contains("=TEXT"),
+                "{error}"
+            );
+        }
+        for text in [format!("{huge} apples"), format!("{huge}x")] {
+            assert_eq!(parse(&query, &text).unwrap().text, text);
+        }
+    }
+
+    #[test]
     fn a_command_is_no_reply_unless_a_space_says_it_is_text_but_a_path_is() {
         for text in [
             "/help me",
