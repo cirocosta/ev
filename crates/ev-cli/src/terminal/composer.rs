@@ -446,7 +446,7 @@ impl Ui<'_> {
                     .modifiers
                     .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
             {
-                self.draft.edit(key);
+                self.draft.edit_with_cut(key, &mut self.last_cut);
             }
             KeyCode::Enter | KeyCode::Tab => {
                 let text = self.draft.to_string();
@@ -462,7 +462,7 @@ impl Ui<'_> {
                 }
             }
             _ => {
-                self.draft.edit(key);
+                self.draft.edit_with_cut(key, &mut self.last_cut);
             }
         }
         Ok(())
