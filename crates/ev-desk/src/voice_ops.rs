@@ -234,7 +234,7 @@ fn buttons(ui: &mut Ui, styles: &Styles, items: &[(&'static str, Act)]) -> Optio
 
 impl Desk {
     /// Installs a fixed room publication for a window test, without opening devices.
-    #[cfg(feature = "probe")]
+    #[cfg(any(target_os = "macos", feature = "probe"))]
     pub fn stage_voice(&mut self, state: State) {
         self.voice = crate::voice::Voice::probe(state);
         self.cx.waker.wake();
