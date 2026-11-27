@@ -878,7 +878,9 @@ mod tests {
         let full = edit_facts(path, before, after, false).edit.unwrap();
         let summary = edit_summary(path, before, after, false);
         assert_eq!(summary, full, "{before:?} -> {after:?}");
-        (summary.added, summary.removed)
+        let counts = edit_counts(before, after);
+        assert_eq!(counts, (full.added, full.removed));
+        counts
     }
 
     #[test]
