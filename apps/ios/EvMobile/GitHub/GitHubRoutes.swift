@@ -37,6 +37,7 @@ enum GitHubCapability: String {
     case warmPulls = "github-warm-pulls-v1"
     case imageUploads = "github-image-uploads-v1"
     case issueInputs = "github-issue-input-v1"
+    case mermaidPreviews = "github-mermaid-previews-v1"
 }
 
 extension EnvironmentValues {

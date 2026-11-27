@@ -277,7 +277,10 @@ struct ItemPage: View {
     }
 
     private func markdown(for item: GitHub.Item) -> GitHubMarkdown {
-        GitHubMarkdown(address: item.htmlUrl, repository: repository, kind: kind, number: number)
+        GitHubMarkdown(
+            address: item.htmlUrl, repository: repository, kind: kind, number: number,
+            previews: capabilities.contains(.mermaidPreviews) ? client : nil
+        )
     }
 
     private func load() async {

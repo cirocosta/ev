@@ -67,3 +67,19 @@ func aPreviewCardTakesThePicturesGround() throws {
     let clear = try #require(renderer.image { _ in }.cgImage)
     #expect(VisualPreviewResult.ground(of: clear) == nil)
 }
+
+@Test
+func mermaidPreviewIdentityUsesTheOwnerAndExactSourceBytes() throws {
+    let endpoint = try Endpoint(baseURL: #require(URL(string: "https://preview.example")), token: "fixture")
+    let first = EvClient(endpoint: endpoint)
+    let second = EvClient(endpoint: endpoint)
+    let original = Data("flowchart LR; A[é]".utf8)
+    let decomposed = Data("flowchart LR; A[e\u{0301}]".utf8)
+    let identity = VisualPreviewIdentity(client: first, request: .mermaid(original, .feed, .light))
+
+    #expect(identity == VisualPreviewIdentity(client: first, request: .mermaid(original, .feed, .light)))
+    #expect(identity != VisualPreviewIdentity(client: second, request: .mermaid(original, .feed, .light)))
+    #expect(identity != VisualPreviewIdentity(client: first, request: .mermaid(decomposed, .feed, .light)))
+    #expect(identity != VisualPreviewIdentity(client: first, request: .mermaid(original, .feed, .dark)))
+    #expect(identity != VisualPreviewIdentity(client: first, request: .mermaid(original, .detail, .light)))
+}

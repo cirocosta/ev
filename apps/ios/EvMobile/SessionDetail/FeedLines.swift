@@ -365,8 +365,8 @@ struct FeedLineRow: View {
             case let .prose(block):
                 if case let .visual(language, source, offset) = block, let answer = line.answer {
                     VisualPreviewRow(
-                        client: model.client, session: model.id, sequence: answer.seq,
-                        offset: offset, language: language, source: source
+                        client: model.client, origin: .journal(session: model.id, sequence: answer.seq, offset: offset),
+                        language: language, source: source
                     )
                 } else {
                     prose(MarkdownText.row(block))
