@@ -320,8 +320,9 @@ can include unrelated records and does not identify a command's record,
 prove a write, or indicate turn completion. Follow `turn.end` for the
 turn's outcome (`done`, `interrupted`, or `error`).
 
-`meta.change` returns its metadata record's sequence (also on replay)
-and can include a guarded `title_edit` receipt. `project.move` returns
+`meta.change` returns its metadata record's sequence and can include a
+guarded `title_edit` receipt. Replay requires the same recorded
+`request_id` and matching change. `project.move` returns
 its `project` acknowledgement and the high-water mark sampled under the
 manager's session lock, not necessarily the original association record's
 sequence on replay. See [command responses](http-api-commands.md).
@@ -341,7 +342,8 @@ Two other shapes report slow work:
 
 1. Before sending `input.submit`, keep the client-generated input `id` and
    exact request, including attachment refs. Pin the owner, session ID,
-   and [journal lineage](#event-streams).
+   and [journal lineage](#event-streams). In v1, the client verifies
+   lineage; the command endpoint does not check it as a precondition.
 2. After an ambiguous response, replay or follow that journal from a
    verified cursor that covers the submission, or replay from zero.
    Match the durable `input` by `input.id`. Do not look it up at response
