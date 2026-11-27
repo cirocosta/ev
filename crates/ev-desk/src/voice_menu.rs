@@ -176,9 +176,11 @@ impl Desk {
             if action == Show || (action == Start && !self.voice_ui.explained) {
                 if let Some(at) = self.tabs.find(&key) {
                     self.activate_tab(at);
-                    self.voice_ui.menu.show();
-                    self.again = true;
+                } else {
+                    self.open_session(&key);
                 }
+                self.voice_ui.menu.show();
+                self.again = true;
                 if action == Show {
                     continue;
                 }
@@ -190,7 +192,10 @@ impl Desk {
                 End => Act::End,
                 Show => unreachable!(),
             };
-            if let Some(shown) = self.voice_ui.menu.shown.clone() {
+            if act == Act::End && self.voice.state().key.as_ref() == Some(&key) {
+                // a closed tab can still own a release that needs a retry.
+                self.voice.end();
+            } else if let Some(shown) = self.voice_ui.menu.shown.clone() {
                 self.voice_action_shown(&key, act, None, shown);
             }
             self.sync_voice_menu();
