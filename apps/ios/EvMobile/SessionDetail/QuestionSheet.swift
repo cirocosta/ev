@@ -8,6 +8,7 @@ struct QuestionSheet: View {
     /// The session's draft for this question: closing the sheet keeps it.
     @State private var draft: QuestionDraft
     @State private var detent: PresentationDetent
+    @State private var confirmingDecline = false
     /// The question waited when the sheet opened: one that stops waiting
     /// meanwhile was settled elsewhere. State, so it keeps the value of
     /// the opening: the parent builds the sheet again on every change.
@@ -67,6 +68,12 @@ struct QuestionSheet: View {
             }
         }
         .presentationDetents([.medium, .large], selection: $detent)
+        .alert("Decline this question?", isPresented: $confirmingDecline) {
+            Button("Cancel", role: .cancel) {}
+            Button("Decline", role: .destructive) { model.decline(draft) }
+        } message: {
+            Text("The session will continue without your answer.")
+        }
         // the server took this question's answer or decline. a reply of
         // another question's draft never closes this one.
         .onChange(of: draft.taken, initial: true) { _, taken in
@@ -123,7 +130,7 @@ struct QuestionSheet: View {
             // close button, which costs nothing.
             Section {
                 Button("Decline to Answer", role: .destructive) {
-                    model.decline(draft)
+                    confirmingDecline = true
                 }
                 // as Send: nothing goes until the feed is caught up.
                 .disabled(draft.sending || !model.caughtUp)
