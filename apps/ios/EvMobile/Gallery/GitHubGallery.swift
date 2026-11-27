@@ -16,6 +16,8 @@
             case photos = "github-draft-photos"
             case issueSelection = "github-issue-selection", issueReading = "github-issue-reading"
             case pullReading = "github-pull-reading"
+            case disclosureRefresh = "github-disclosure-refresh"
+            case disclosurePerformance = "github-disclosure-performance"
         }
 
         let part: Part
@@ -26,6 +28,7 @@
         @State private var picturedDraft: Drafts?
         @State private var openedLink: URL?
         @State private var pullRefresh = 0
+        @State private var disclosureRefresh = 0
         static let server = URL(string: "http://gallery.test:7448")!
         private static let client = EvClient(endpoint: Endpoint(baseURL: server, token: ""))
         static let repository = GitHub.Repository(owner: "acme", name: "checkout")
@@ -133,6 +136,10 @@
                         )
                     }
                 }
+            case .disclosureRefresh:
+                frame("A disclosure whose comment changes on refresh") { disclosureRefreshPage }
+            case .disclosurePerformance:
+                frame("A disclosure with 201 Markdown blocks") { disclosurePerformancePage }
             case .issueSelection:
                 frame("A selection while the issue list refreshes") {
                     VStack {
@@ -371,6 +378,96 @@
             ])
         }
 
+        var disclosureRefreshPage: some View {
+            VStack {
+                Button("Refresh Issue") { disclosureRefresh += 1 }
+                ItemPage(
+                    client: Self.client, server: Self.server, repository: Self.repository, kind: .issue,
+                    number: 24, start: { _, _, _, _ in },
+                    fetch: { Self.disclosureIssue(revision: disclosureRefresh) },
+                    refreshRequest: disclosureRefresh,
+                    shown: Self.seeded(Self.disclosureIssue(revision: 0))
+                )
+            }
+        }
+
+        static func disclosureIssue(revision: Int) -> GitHub.Detail {
+            var detail = issue
+            detail.item.body = "Refresh the same comment, then replace it."
+            detail.comments[0].id = revision < 2 ? 38 : 39
+            let line = revision == 0 ? "The release note is pending." : "The release note is ready."
+            detail.comments[0].body = """
+            <details>
+            <summary>Release details</summary>
+
+            \(line)
+
+            <details>
+            <summary>Receipt details</summary>
+
+            The original receipt is retained.
+
+            </details>
+
+            </details>
+            """
+            return detail
+        }
+
+        var disclosurePerformancePage: some View {
+            ItemPage(
+                client: Self.performanceClient, server: Self.performanceClient.endpoint.baseURL,
+                repository: Self.repository, kind: .issue, number: 24, start: { _, _, _, _ in },
+                fetch: { Self.performanceIssue }, shown: Self.seeded(Self.performanceIssue)
+            )
+            .environment(\.githubCapabilities, [.mermaidPreviews])
+        }
+
+        /// A scrolled-to diagram can exercise the preview lifecycle without a remote service.
+        static let performanceClient = EvClient(endpoint: Endpoint(
+            baseURL: URL(string: "http://127.0.0.1:1")!, token: ""
+        ))
+
+        static let performanceIssue: GitHub.Detail = {
+            var detail = issue
+            detail.item.title = "Disclosure preparation"
+            detail.comments = []
+            let blocks = (1 ... 40).map { section in
+                """
+                ### Sample position \(section)
+
+                Verify the receipt after retry \(section). See #17 and the [checkout guide](../blob/main/checkout.md).
+
+                | Check | Result |
+                |---|---|
+                | Receipt | Kept `receipt_\(section)` |
+                | Retry | Ready |
+
+                ```swift
+                let retry = Retry(receipt: "receipt_\(section)")
+                retry.run()
+                ```
+
+                - [x] Retained the order ID.
+                - [ ] Review the staging log.
+                """
+            }.joined(separator: "\n\n")
+            detail.item.body = """
+            <details>
+            <summary>Open performance sample</summary>
+
+            \(blocks)
+
+            ```mermaid
+            flowchart LR
+              Checkout --> Retry --> Receipt
+            ```
+
+            </details>
+            """
+            return detail
+        }()
+
         static let pullDiscussion = makePullDiscussion(changed: false)
         static let refreshedPullDiscussion = makePullDiscussion(changed: true)
 
@@ -417,8 +514,13 @@
         }
 
         static func readingPage(_ section: String) -> AnyView? {
-            guard let part = Part(rawValue: section), part == .issueReading || part == .pullReading else { return nil }
-            return AnyView(Self(part: part, framed: false))
+            guard let part = Part(rawValue: section) else { return nil }
+            switch part {
+            case .issueReading, .pullReading, .disclosureRefresh, .disclosurePerformance:
+                return AnyView(Self(part: part, framed: false))
+            default:
+                return nil
+            }
         }
     }
 #endif

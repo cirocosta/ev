@@ -380,6 +380,48 @@ extension GalleryTests {
         keep("github-disclosure-open-comment", of: app)
     }
 
+    func testGitHubDisclosureKeepsItsExpansionAcrossTheSameCommentRefresh() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-disclosure-refresh")
+        let original = app.otherElements["comment-38"]
+        let disclosure = original.buttons["Release details"]
+        let pending = original.staticTexts["The release note is pending."]
+        let ready = original.staticTexts["The release note is ready."]
+        let receipt = original.staticTexts["The original receipt is retained."]
+        let refresh = app.buttons["Refresh Issue"]
+
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
+        XCTAssertFalse(pending.exists)
+        keep("github-disclosure-closed-default", of: app)
+        disclosure.tap()
+        XCTAssertTrue(pending.waitForExistence(timeout: 5))
+        keep("github-disclosure-open-default", of: app)
+        let nested = original.buttons["Receipt details"]
+        XCTAssertTrue(nested.isHittable)
+        XCTAssertFalse(disclosure.frame.intersects(nested.frame))
+        XCTAssertEqual(disclosure.value as? String, "Expanded")
+        XCTAssertEqual(nested.value as? String, "Collapsed")
+        nested.tap()
+        XCTAssertTrue(pending.exists, "Opening the receipt should leave the release disclosure open")
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        XCTAssertEqual(nested.value as? String, "Expanded")
+        refresh.tap()
+        XCTAssertTrue(ready.waitForExistence(timeout: 5))
+        XCTAssertFalse(pending.exists)
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+
+        refresh.tap()
+        XCTAssertTrue(original.waitForNonExistence(timeout: 5))
+        let replacement = app.otherElements["comment-39"]
+        let replacementDisclosure = replacement.buttons["Release details"]
+        let replacementBody = replacement.staticTexts["The release note is ready."]
+        XCTAssertTrue(replacementDisclosure.waitForExistence(timeout: 5))
+        XCTAssertFalse(replacementBody.exists)
+        replacementDisclosure.tap()
+        XCTAssertTrue(replacementBody.waitForExistence(timeout: 5))
+        XCTAssertFalse(replacement.staticTexts["The original receipt is retained."].exists)
+    }
+
     func testGitHubPullJumpReachesReviewsAndThread() {
         XCUIDevice.shared.orientation = .portrait
         let app = open("github-pull-reading")
