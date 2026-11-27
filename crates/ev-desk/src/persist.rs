@@ -1637,6 +1637,118 @@ mod tests {
     }
 
     #[test]
+    fn measure_retained_payloads_after_revisions_and_send_clear() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let (persist, _) = Persist::open(records.clone()).expect("open");
+        let (sent, other) = (key(1), key(2));
+        let other_text = "keep this draft";
+        persist.tabs([&sent, &other].into_iter(), Some(0));
+        persist.draft(&other, other_text);
+
+        let read_manifest = || {
+            let Loaded::Ready(file) = WorkbenchFile::load(&records.workbench()) else {
+                panic!("expected published workbench");
+            };
+            file.content.drafts
+        };
+        let measure = |stage: &str| {
+            let (mut count, mut bytes) = (0, 0);
+            for entry in std::fs::read_dir(records.workbench_directory().join("draft-payloads"))
+                .expect("payload directory")
+            {
+                let entry = entry.expect("payload entry");
+                let name = entry.file_name();
+                let name = name.as_encoded_bytes();
+                if name.len() == 64
+                    && name.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    && entry.file_type().expect("entry type").is_file()
+                {
+                    count += 1;
+                    bytes += entry.metadata().expect("payload metadata").len();
+                }
+            }
+            // Observational baseline, not a contract to retain orphaned payloads.
+            println!(
+                "{stage}: {count} payload files, {bytes} logical bytes (includes other draft)"
+            );
+        };
+        let body = "é".repeat(524_280);
+        for revision in 1..=8 {
+            let text = format!("{revision}{body}");
+            persist.draft(&sent, &text);
+            persist.flush().expect("publish revision");
+            let drafts = read_manifest();
+            let name = record_key(&sent).name();
+            let reference = &drafts[&name];
+            assert!(matches!(reference, Draft::Payload(_)));
+            assert_eq!(
+                draft_payload::load(&records, &name, reference).expect("payload"),
+                text
+            );
+            measure(&format!("revision {revision}"));
+        }
+
+        // Send reports the emptied composer through remember_draft.
+        persist.draft(&sent, "");
+        persist.flush().expect("publish clear");
+        let drafts = read_manifest();
+        assert!(!drafts.contains_key(&record_key(&sent).name()));
+        assert!(matches!(
+            drafts[&record_key(&other).name()],
+            Draft::Payload(_)
+        ));
+        measure("after Send-style clear");
+        drop(persist);
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        assert_eq!(restored.session(&sent).draft, "");
+        assert_eq!(restored.session(&other).draft, other_text);
+    }
+
+    #[test]
+    fn a_set_aside_workbench_keeps_its_published_draft_recoverable() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let (persist, _) = Persist::open(records.clone()).expect("open");
+        let session = key(1);
+        let name = record_key(&session).name();
+        let original = "recover this exact text: café\n";
+        persist.tabs([&session].into_iter(), Some(0));
+        persist.draft(&session, original);
+        persist.flush().expect("publish original draft");
+        drop(persist);
+
+        let Loaded::Ready(mut file) = WorkbenchFile::load(&records.workbench()) else {
+            panic!("expected published workbench");
+        };
+        assert!(matches!(file.content.drafts[&name], Draft::Payload(_)));
+        file.version += 1;
+        let unsupported = file.encode().expect("encode unsupported workbench");
+        std::fs::write(records.workbench(), &unsupported).expect("install unsupported workbench");
+
+        let (persist, restored) = Persist::open(records.clone()).expect("open");
+        assert_eq!(restored.session(&session).draft, "");
+        persist.tabs([&session].into_iter(), Some(0));
+        persist.draft(&session, "new draft");
+        persist.flush().expect("publish after set-aside");
+        drop(persist);
+
+        let aside = records
+            .workbench_directory()
+            .join("workbench.json.unusable");
+        let bytes = std::fs::read(aside).expect("read set-aside workbench");
+        assert_eq!(bytes, unsupported);
+        let backup: WorkbenchFile = serde_json::from_slice(&bytes).expect("decode recovery refs");
+        assert_eq!(
+            draft_payload::load(&records, &name, &backup.content.drafts[&name])
+                .expect("recover set-aside payload"),
+            original
+        );
+        let (_persist, restored) = Persist::open(records).expect("reopen fresh workbench");
+        assert_eq!(restored.session(&session).draft, "new draft");
+    }
+
+    #[test]
     fn a_refused_draft_keeps_its_previous_text_without_blocking_others() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
