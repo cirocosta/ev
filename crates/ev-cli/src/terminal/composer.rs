@@ -93,6 +93,9 @@ impl Ui<'_> {
 
     /// The line above the prompt: streamed text, or what the session is doing.
     pub(super) fn status(&self, columns: usize) -> String {
+        if let Some(search) = &self.search {
+            return search.status(self, columns);
+        }
         // what was running is unknown: recovery ends a turn the server lost.
         if self.reconnect == super::Reconnect::Disconnected {
             return "[disconnected] ".into();
@@ -173,7 +176,9 @@ impl Ui<'_> {
             return Ok(());
         }
         let mut out = self.output.lock();
-        let prompt = if self.approval.is_some() {
+        let prompt = if self.search.is_some() {
+            "find> "
+        } else if self.approval.is_some() {
             "approve [y/N]> "
         } else if self.question.is_some() {
             "answer [blank skips]> "
@@ -182,7 +187,11 @@ impl Ui<'_> {
         };
         let columns = usize::from(self.columns());
         self.erase_composer(&mut out)?;
-        let layout = editor::Layout::new(&self.draft, prompt, &self.status(columns), columns);
+        let draft = self
+            .search
+            .as_ref()
+            .map_or(&self.draft, |search| &search.query);
+        let layout = editor::Layout::new(draft, prompt, &self.status(columns), columns);
         if !layout.status.is_empty() {
             write!(
                 out,
@@ -208,6 +217,9 @@ impl Ui<'_> {
     }
 
     pub(super) fn key(&mut self, key: KeyEvent) -> Result<()> {
+        if self.search_key(key) {
+            return Ok(());
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Char('d') if ctrl && self.draft.is_empty() => self.done = true,
@@ -288,7 +300,7 @@ impl Ui<'_> {
 
     /// Moves to history line `target`, keeping what this line holds for a
     /// return to it. The line past the newest is the draft before any recall.
-    fn recall(&mut self, target: usize) {
+    pub(super) fn recall(&mut self, target: usize) {
         self.edits
             .insert(self.recalled, std::mem::take(&mut self.draft));
         self.recalled = target;
@@ -300,6 +312,7 @@ impl Ui<'_> {
     }
 
     pub(super) fn remember(&mut self, text: &str) {
+        self.search = None;
         if !text.is_empty() && self.history.last().is_none_or(|last| last != text) {
             self.history.push(text.to_owned());
             if self.history.len() > 100 {

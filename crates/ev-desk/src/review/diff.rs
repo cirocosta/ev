@@ -49,14 +49,37 @@ enum Content {
     Split(Option<Line>, Option<Line>),
 }
 
+// Source identity is independent of the draw ID and of the destination format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Side {
+    Before,
+    After,
+}
+
 impl Content {
+    fn source_lines(&self) -> [Option<(Side, u64)>; 2] {
+        let (before, after) = match self {
+            Self::Unified(before, after, _) => (*before, *after),
+            Self::Split(before, after) => (
+                before.as_ref().map(|line| line.number),
+                after.as_ref().map(|line| line.number),
+            ),
+            _ => (None, None),
+        };
+        [
+            before.map(|n| (Side::Before, n)),
+            after.map(|n| (Side::After, n)),
+        ]
+    }
+
     fn same_source(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Unified(before, after, _), Self::Split(old, new))
-            | (Self::Split(old, new), Self::Unified(before, after, _)) => {
-                old.as_ref()
-                    .is_some_and(|line| Some(line.number) == *before)
-                    || new.as_ref().is_some_and(|line| Some(line.number) == *after)
+            (Self::Unified(..), Self::Split(..)) | (Self::Split(..), Self::Unified(..)) => {
+                let other = other.source_lines();
+                self.source_lines()
+                    .into_iter()
+                    .flatten()
+                    .any(|line| other.contains(&Some(line)))
             }
             _ => self == other,
         }
@@ -457,11 +480,66 @@ impl PreparedPatch {
     fn content(&self, split: bool) -> &[Content] {
         if split { &self.split } else { &self.unified }
     }
+
+    #[cfg(feature = "perf")]
+    pub(super) fn fixture_text(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.unified
+            .iter()
+            .chain(&self.split)
+            .flat_map(|row| match row {
+                Content::File(_) => [None, None],
+                Content::Header(text) => [Some(text), None],
+                Content::Unified(_, _, line) => [Some(&line.text), None],
+                Content::Split(left, right) => [
+                    left.as_ref().map(|line| &line.text),
+                    right.as_ref().map(|line| &line.text),
+                ],
+            })
+            .flatten()
+    }
+
+    #[cfg(feature = "perf")]
+    pub(super) fn fixture_bytes(&self) -> usize {
+        let arc =
+            |text: &str| (text.len() + 2 * size_of::<usize>()).next_multiple_of(size_of::<usize>());
+        size_of::<Self>()
+            + (self.unified.capacity() + self.split.capacity()) * size_of::<Content>()
+            + self
+                .unified
+                .iter()
+                .chain(&self.split)
+                .map(|row| match row {
+                    Content::Header(text) => arc(text),
+                    Content::Unified(_, _, line) => arc(&line.text),
+                    Content::Split(left, right) => {
+                        left.as_ref().map_or(0, |line| arc(&line.text))
+                            + right
+                                .as_ref()
+                                .filter(|line| {
+                                    !left
+                                        .as_ref()
+                                        .is_some_and(|left| Arc::ptr_eq(&line.text, &left.text))
+                                })
+                                .map_or(0, |line| arc(&line.text))
+                    }
+                    Content::File(_) => unreachable!("file titles are not in prepared patches"),
+                })
+                .sum::<usize>()
+    }
 }
 
 struct Group {
     heading: Item,
     ready: bool,
+}
+
+#[cfg(feature = "perf")]
+pub(super) struct BuiltStack {
+    source: BTreeMap<(usize, Side, u64), u64>,
+    surface: Surface<Rows, Draw>,
+    rows: Rows,
+    groups: Vec<Group>,
+    serial: u64,
 }
 
 pub(super) struct Diff {
@@ -486,6 +564,73 @@ impl Diff {
             comparison_source: None,
             serial: 0,
         }
+    }
+
+    #[cfg(feature = "perf")]
+    pub(super) fn build_stack(
+        cx: &Context,
+        files: &[File],
+        patches: &BTreeMap<usize, PreparedPatch>,
+        split: bool,
+        width: f32,
+        serial: u64,
+    ) -> BuiltStack {
+        let mut builder = Self::new(cx);
+        // The fixture reserves a disjoint range so adoption cannot carry old chunks.
+        builder.serial = serial;
+        let rows = builder.stack_rows(files, patches, split);
+        let mut surface = Surface::new(Arc::new(Draw(Arc::clone(&cx.shapes))), &cx.pool);
+        surface.fill(rows.clone(), [], width);
+        let mut source = BTreeMap::new();
+        for row in rows.0.iter() {
+            if let Some(file) = row.group {
+                for (side, line) in row.content.source_lines().into_iter().flatten() {
+                    source.entry((file, side, line)).or_insert(row.id);
+                }
+            }
+        }
+        BuiltStack {
+            source,
+            surface,
+            rows,
+            groups: builder.groups,
+            serial: builder.serial,
+        }
+    }
+
+    #[cfg(feature = "perf")]
+    pub(super) fn adopt_stack(&mut self, mut built: BuiltStack) -> BuiltStack {
+        let surface = self.view.surface_mut();
+        let destination = match surface.anchor() {
+            Anchor::Row { id, .. } => surface
+                .row_index(id)
+                .and_then(|at| self.rows.0.get(at))
+                .and_then(|row| {
+                    let file = row.group?;
+                    row.content
+                        .source_lines()
+                        .into_iter()
+                        .flatten()
+                        .find_map(|(side, line)| built.source.get(&(file, side, line)).copied())
+                        .or_else(|| built.groups.get(file).map(|group| group.heading.id))
+                }),
+            Anchor::Tail => None,
+        };
+        surface.adopt(
+            &mut built.surface,
+            &[Change {
+                old: 0..self.rows.len(),
+                new: 0..built.rows.len(),
+            }],
+        );
+        if let Some(top) = destination.and_then(|id| surface.row_content_top(id)) {
+            // the format changes wrapping, so restore the source at row top
+            surface.set_external_offset(top);
+        }
+        std::mem::swap(&mut self.rows, &mut built.rows);
+        std::mem::swap(&mut self.groups, &mut built.groups);
+        std::mem::swap(&mut self.serial, &mut built.serial);
+        built
     }
 
     fn item(&mut self, group: Option<usize>, content: Content) -> Item {
@@ -606,17 +751,8 @@ impl Diff {
     ) {
         self.comparison_source = None;
         if reset || self.groups.len() != files.len() {
-            self.groups.clear();
-            let mut rows = Vec::new();
-            for (index, file) in files.iter().enumerate() {
-                let heading = self.file_item(file, index);
-                let body = self.stack_body(index, file, patches.get(&index), split);
-                rows.push(heading.clone());
-                let ready = body.is_some();
-                rows.extend(body.into_iter().flatten());
-                self.groups.push(Group { heading, ready });
-            }
-            self.replace_rows(Rows(rows.into_iter().collect()));
+            let rows = self.stack_rows(files, patches, split);
+            self.replace_rows(rows);
             if reset {
                 self.view.surface_mut().scroll_to_top();
             }
@@ -657,6 +793,25 @@ impl Diff {
                 .surface_mut()
                 .set_rows(self.rows.clone(), &changes);
         }
+    }
+
+    fn stack_rows(
+        &mut self,
+        files: &[File],
+        patches: &BTreeMap<usize, PreparedPatch>,
+        split: bool,
+    ) -> Rows {
+        self.groups.clear();
+        let mut rows = Vec::new();
+        for (index, file) in files.iter().enumerate() {
+            let heading = self.file_item(file, index);
+            let body = self.stack_body(index, file, patches.get(&index), split);
+            rows.push(heading.clone());
+            let ready = body.is_some();
+            rows.extend(body.into_iter().flatten());
+            self.groups.push(Group { heading, ready });
+        }
+        Rows(rows.into_iter().collect())
     }
 
     fn stack_body(

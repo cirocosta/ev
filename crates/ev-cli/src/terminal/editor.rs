@@ -19,6 +19,13 @@ impl std::ops::Deref for Draft {
 }
 
 impl Draft {
+    pub(super) fn excerpt(text: &str, at: usize) -> Self {
+        let (window, cursor) = render_window(text, at, WINDOW_SIDE_BYTES);
+        Self {
+            text: window.to_owned(),
+            cursor,
+        }
+    }
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
@@ -411,7 +418,7 @@ impl Layout {
         let budget = columns.saturating_sub(1);
         let short = if prompt.starts_with("approve") {
             "y/N> "
-        } else if prompt.starts_with("answer") {
+        } else if prompt.starts_with("answer") || prompt == "find> " {
             "?> "
         } else {
             "> "

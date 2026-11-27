@@ -4,6 +4,7 @@ mod compact;
 mod composer;
 mod editor;
 mod feed;
+mod history;
 mod replay;
 mod replies;
 mod requests;
@@ -192,6 +193,7 @@ struct Ui<'a> {
     args: Args,
     draft: Draft,
     history: Vec<String>,
+    search: Option<history::Search>,
     recalled: usize,
     // what each history line, or the draft past the newest, held when left.
     edits: HashMap<usize, Draft>,
@@ -375,6 +377,7 @@ impl<'a> Ui<'a> {
             args,
             draft: Draft::default(),
             history: Vec::new(),
+            search: None,
             recalled: 0,
             edits: HashMap::new(),
             approval: None,
@@ -595,7 +598,7 @@ impl<'a> Ui<'a> {
                     self.unconfirmed.retain(|(id, _)| *id != input.id);
                 }
                 if self.draft.is_empty() {
-                    self.draft.set(&input.text);
+                    self.recover_draft(&input.text);
                 } else if *self.draft != *input.text {
                     // a full queue leaves the text in the draft and out of history.
                     // no clip: its notice would say the session holds this text.
@@ -616,7 +619,7 @@ impl<'a> Ui<'a> {
                     .is_some_and(|pending| pending.id == retry.target) =>
             {
                 if self.draft.is_empty() {
-                    self.draft.set(&retry.draft);
+                    self.recover_draft(&retry.draft);
                 }
                 self.retry_decision = Some(retry);
             }
@@ -628,7 +631,7 @@ impl<'a> Ui<'a> {
             {
                 self.replies.pop();
                 if self.draft.is_empty() {
-                    self.draft.set(&retry.draft);
+                    self.recover_draft(&retry.draft);
                 }
                 self.retry_reply = Some(retry);
                 self.print_question()?;
@@ -671,7 +674,7 @@ impl<'a> Ui<'a> {
                 return Ok(Paint::Now);
             }
             Update::Terminal(TerminalEvent::Paste(text)) => {
-                self.draft.insert(&text);
+                self.paste(&text);
                 return Ok(Paint::Now);
             }
             Update::Terminal(TerminalEvent::Resize(_, _)) => return Ok(Paint::Now),
@@ -812,6 +815,7 @@ impl<'a> Ui<'a> {
             self.fork_attempt = None;
         }
         self.transition = false;
+        self.search = None;
         self.reconnect = Reconnect::None;
         self.retry_decision = None;
         self.retry_reply = None;
@@ -897,7 +901,7 @@ impl<'a> Ui<'a> {
             _ => None,
         };
         if acknowledged.is_some_and(|text| text == *self.draft) {
-            self.draft.clear();
+            self.recover_draft("");
         }
         self.streamed.apply(event);
         match (&event.discard, discarded) {
@@ -1045,7 +1049,7 @@ impl<'a> Ui<'a> {
             && self.controller == self.client.id()
             && self.history.iter().any(|sent| sent == text)
         {
-            self.draft.set(text);
+            self.recover_draft(text);
         }
         let text = replay::clip(text, 16 << 10);
         self.emit(feed::block(

@@ -436,6 +436,108 @@ fn a_closed_session_leaves_the_unsent_draft_in_scrollback() {
 }
 
 #[test]
+fn history_search_traverses_edited_inputs_and_keeps_a_recovered_draft() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.remember("first original");
+    ui.remember("second check π");
+    ui.recall(0);
+    ui.draft.set("first\ncheck π edited");
+    ui.recall(2);
+    ui.draft.set("original draft");
+
+    let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+    let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    ui.key(ctrl_r).unwrap();
+    ui.paste("check π");
+    assert!(ui.status(80).contains("second check π"));
+    ui.key(ctrl_r).unwrap();
+    assert!(ui.status(80).contains(r"first\ncheck π edited"));
+    ui.key(plain(KeyCode::Down)).unwrap();
+    assert!(ui.status(80).contains("second check π"));
+    ui.key(plain(KeyCode::Up)).unwrap();
+    ui.key(plain(KeyCode::Enter)).unwrap();
+    assert_eq!(&*ui.draft, "first\ncheck π edited");
+    assert_eq!(ui.history[0], "first original");
+    assert_eq!(ui.unconfirmed, Vec::<(String, String)>::new());
+
+    ui.key(ctrl_r).unwrap();
+    ui.paste("edited");
+    ui.recover_draft("restored after send failure");
+    assert!(ui.status(80).contains("no matching input"));
+    ui.key(plain(KeyCode::Enter)).unwrap();
+    assert!(ui.search.is_some());
+    ui.key(plain(KeyCode::Esc)).unwrap();
+    assert_eq!(&*ui.draft, "restored after send failure");
+    ui.key(plain(KeyCode::Down)).unwrap();
+    ui.key(plain(KeyCode::Down)).unwrap();
+    assert_eq!(&*ui.draft, "original draft");
+}
+
+#[test]
+fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    let event = |fields| serde_json::from_value::<Event>(fields).unwrap();
+    ui.event(event(serde_json::json!({"seq":1,"time":"2026-11-13T00:00:00Z","type":"session","session":{"id":"abc"}}))).unwrap();
+    ui.event(event(serde_json::json!({"seq":2,"time":"2026-11-13T00:00:00Z","type":"turn.start","turn_start":{"id":"t"}}))).unwrap();
+    ui.remember("a prior command");
+    ui.draft.set("y");
+    let key = |code, modifiers| TerminalEvent::Key(KeyEvent::new(code, modifiers));
+    ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+        .unwrap();
+    ui.paste("command");
+    let (sender, queue) = mpsc::sync_channel(4);
+    for input in [
+        key(KeyCode::Enter, KeyModifiers::NONE),
+        key(KeyCode::Enter, KeyModifiers::NONE),
+        key(KeyCode::Enter, KeyModifiers::SHIFT),
+        TerminalEvent::Paste("yes".to_owned()),
+    ] {
+        sender
+            .send(Envelope {
+                generation: ANY_GENERATION,
+                update: Update::Terminal(input),
+            })
+            .unwrap();
+    }
+    let approval = event(
+        serde_json::json!({"seq":3,"time":"2026-11-13T00:00:00Z","type":"approval","approval":{"id":"approval","tool":"shell"}}),
+    );
+    ui.batch(
+        Envelope {
+            generation: ui.generation,
+            update: Update::Follow(Signal::Event(Box::new(approval))),
+        },
+        &queue,
+    )
+    .unwrap();
+    assert_eq!(
+        ui.status(80),
+        "approval pending · Esc returns to the prompt"
+    );
+    assert_eq!(&*ui.draft, "y");
+    assert_eq!(&*ui.search.as_ref().unwrap().query, "command");
+    ui.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(ui.search.is_none());
+    assert!(ui.approval.is_some());
+    assert_eq!(&*ui.draft, "y");
+    ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(ui.search.is_none());
+    ui.controller = "other".into();
+    ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+        .unwrap();
+    ui.paste("command");
+    assert!(ui.status(80).contains("observing · match: a prior command"));
+}
+
+#[test]
 fn moving_through_history_loses_neither_an_edit_nor_the_draft_before_it() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     const UP: &str = "<up>";
