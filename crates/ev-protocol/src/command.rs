@@ -366,13 +366,12 @@ pub struct VoiceEvent {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Accepted {
-    /// The session log's length when the command was accepted. Every
-    /// record the command appended is at or before it, so a follower whose
-    /// cursor reaches it has seen them. Commands that append nothing, such
-    /// as `control.claim` and `turn.interrupt`, prove nothing more by it: an
-    /// interrupted turn's end is recorded later. A `meta.change` answers
-    /// its record's seq, also when a repeat of its `request_id` appends
-    /// nothing.
+    /// For ordinary commands, the journal high-water mark sampled after
+    /// handling, not a command-specific record ID, proof of a write, or
+    /// turn outcome. Correlate `input.submit` by input ID instead.
+    /// `meta.change` returns its metadata record's sequence even on replay.
+    /// `project.move` samples the mark under the manager's session lock;
+    /// on replay it need not equal the original association sequence.
     pub seq: u64,
     /// The recorded result of a `project.move` command; its `request` is
     /// the association as the log records it.

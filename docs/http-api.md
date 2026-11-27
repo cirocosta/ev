@@ -314,15 +314,20 @@ sequenceDiagram
     S-->>C: events stream: turn.start ... turn.end
 ```
 
-The response to `POST /v1/sessions/{id}/commands` is `{"seq": N}`: the
-length of the session's log when the server accepted the command. Every
-record that the command itself appended has a `seq` of at most `N`, so a
-follower whose cursor has reached `N` has seen them. It says nothing
-about the turn. To learn that a turn finished, follow the event stream
-until the `turn.end` record and read its `status`: `done`, `interrupted`,
-or `error`. Commands that append nothing, such as `control.claim` and
-`turn.interrupt`, return the current length; an interrupted turn records
-its `turn.end` later.
+For ordinary commands, `POST /v1/sessions/{id}/commands` returns
+`{"seq": N}`, the journal high-water mark sampled after handling. It
+can include unrelated records and does not identify a command's record,
+prove a write, or indicate turn completion. Follow `turn.end` for the
+turn's outcome (`done`, `interrupted`, or `error`).
+
+`meta.change` returns its metadata record's sequence (also on replay)
+and can include a guarded `title_edit` receipt. `project.move` returns
+its `project` acknowledgement and the high-water mark sampled under the
+manager's session lock, not necessarily the original association record's
+sequence on replay. See [command responses](http-api-commands.md).
+
+After an ambiguous `input.submit` response, [recover by input ID, not
+response `seq`](http-api-commands.md#recover-a-submitted-input).
 
 Two other shapes report slow work:
 
