@@ -2067,6 +2067,51 @@ fn accepted_input_after_failure_clears_only_the_unchanged_recovered_draft() {
     }
 }
 #[test]
+fn a_delayed_input_record_preserves_independently_typed_and_recalled_text() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    for scenario in ["typed before failure", "edited back", "parked", "untouched"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.submit("//quit", "steer").unwrap();
+        let id = ui.unconfirmed[0].0.clone();
+        if scenario == "typed before failure" {
+            ui.paste("//quit");
+        }
+        ui.failed(
+            &Error::Message("response lost".into()),
+            Failure::Input(Box::new(Input {
+                id: id.clone(),
+                text: "/quit".into(),
+                mode: "steer".into(),
+                ..Input::default()
+            })),
+        )
+        .unwrap();
+        if scenario == "edited back" {
+            ui.paste("z");
+            ui.key(KeyCode::Backspace.into()).unwrap();
+        } else if scenario == "parked" {
+            ui.key(KeyCode::Up.into()).unwrap();
+        }
+        ui.key(KeyCode::Left.into()).unwrap();
+
+        accepted_input_with_id(&mut ui, &id, "/quit");
+        assert!(ui.retry_input.is_none());
+        if scenario == "untouched" {
+            assert_eq!(&*ui.draft, "");
+        } else {
+            ui.paste("!");
+            assert_eq!(&*ui.draft, "//qui!t", "{scenario}");
+        }
+        if scenario == "parked" {
+            ui.key(KeyCode::Down.into()).unwrap();
+            assert_eq!(&*ui.draft, "");
+        }
+    }
+}
+
+#[test]
 fn a_full_replay_never_restores_a_previous_journals_discard() {
     let app = test_app();
     for (incarnation, discard_before_live, draft) in [
