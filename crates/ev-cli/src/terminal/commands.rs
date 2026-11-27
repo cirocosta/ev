@@ -8,29 +8,102 @@ use super::{Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replie
 use crate::selection::single_line;
 use crate::{Error, Result};
 
-const USAGES: &[&str] = &[
-    "/new",
-    "/resume [ID]",
-    "/status",
-    "/close",
-    "/provider [NAME [MODEL]]",
-    "/model [ID]",
-    "/effort [LEVEL]",
-    "/fork [PROMPT]",
-    "/plan [on|off|implement]",
-    "/compact",
-    "/goal OBJECTIVE|pause|resume|clear",
-    "/voice [status|mute|unmute|off]",
-    "/quit",
-    "/exit",
-    "/help",
+type HelpEntry = (&'static str, &'static str);
+
+const COMMANDS: &[(&str, &[HelpEntry])] = &[
+    (
+        "Sessions",
+        &[
+            (
+                "/new",
+                "Starts a session in the same directory with the current settings.",
+            ),
+            (
+                "/resume [ID]",
+                "Lists sessions, or switches to the session with this ID or unique prefix.",
+            ),
+            (
+                "/fork [PROMPT]",
+                "Copies the conversation to a new session and switches to it. An optional prompt starts its next turn.",
+            ),
+            (
+                "/close",
+                "Closes this session and exits the terminal client.",
+            ),
+        ],
+    ),
+    (
+        "Client",
+        &[
+            (
+                "/help [COMMAND]",
+                "Lists keys and commands, or explains one command.",
+            ),
+            (
+                "/status",
+                "Shows the session, workspace, model, permissions and reported token usage.",
+            ),
+            (
+                "/quit",
+                "Detaches this terminal. The session stays open. Use ev resume ID to return.",
+            ),
+            ("/exit", "Detaches this terminal, just like /quit."),
+        ],
+    ),
+    (
+        "Settings",
+        &[
+            (
+                "/provider [NAME [MODEL]]",
+                "Shows the current provider, or sets the provider and optional model for the next turn.",
+            ),
+            (
+                "/model [ID]",
+                "Shows the current model, or sets a model for the next turn.",
+            ),
+            (
+                "/effort [LEVEL]",
+                "Shows the current reasoning effort, or sets it for the next turn.",
+            ),
+        ],
+    ),
+    (
+        "Work",
+        &[
+            (
+                "/plan [on|off|implement]",
+                "Toggles plan mode. Use on or off to set it explicitly, or implement to start a presented plan.",
+            ),
+            (
+                "/goal OBJECTIVE|pause|resume|clear",
+                "Starts a goal, or pauses, resumes or clears the current goal.",
+            ),
+            (
+                "/compact",
+                "Compacts earlier messages to free context. A running turn finishes first.",
+            ),
+            (
+                "/voice [status|mute|unmute|off]",
+                "Starts voice input, shows its status, mutes or unmutes it, or stops it with off or stop.",
+            ),
+        ],
+    ),
 ];
 
-pub(super) fn usage(name: &str) -> Option<&'static str> {
-    USAGES
-        .iter()
-        .copied()
-        .find(|usage| usage.split_ascii_whitespace().next() == Some(name))
+fn entries() -> impl Iterator<Item = HelpEntry> {
+    COMMANDS.iter().flat_map(|(_, group)| group.iter().copied())
+}
+
+fn name(syntax: &str) -> &str {
+    syntax.split_once(' ').map_or(syntax, |(name, _)| name)
+}
+
+fn topic(command: &str) -> Option<HelpEntry> {
+    entries().find(|(syntax, _)| name(syntax).strip_prefix('/') == Some(command))
+}
+
+pub(super) fn usage(command: &str) -> Option<&'static str> {
+    topic(command.strip_prefix('/')?).map(|(syntax, _)| syntax)
 }
 
 /// A single status row for a slash command while its name is being typed.
@@ -41,11 +114,10 @@ pub(super) fn hint(draft: &str) -> String {
     if !draft.starts_with('/') {
         return String::new();
     }
-    USAGES
-        .iter()
-        .copied()
+    entries()
+        .map(|(syntax, _)| syntax)
         .filter(|usage| {
-            let name = usage.split_ascii_whitespace().next().unwrap_or_default();
+            let name = name(usage);
             (name.starts_with(draft) && draft != *usage)
                 || (name != *usage && draft.strip_suffix(' ') == Some(name))
         })
@@ -54,10 +126,17 @@ pub(super) fn hint(draft: &str) -> String {
 }
 
 fn help() -> String {
-    format!(
-        "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-R searches input history; Ctrl-C clears the draft; Ctrl-C or Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nDetaching stops nothing: the session keeps running, and ev resume returns to it.\nCommands: {}\nOmit arguments to /provider, /model, or /effort to show the current setting. A leading space sends a / line that runs nothing as text.",
-        USAGES.join(", ")
-    )
+    let mut text = String::from("Commands: try /help close");
+    for (label, group) in COMMANDS {
+        let names = group
+            .iter()
+            .map(|(syntax, _)| name(syntax))
+            .collect::<Vec<_>>()
+            .join(" ");
+        text.push_str(&format!("\n  {label:<8} {names}"));
+    }
+    text.push_str("\nKeys:\n  Enter send/steer    Tab queue\n  Ctrl-J newline      Up/Down recall\n  Ctrl-R search       Esc interrupt\n  Ctrl-C clear        Ctrl-Z suspend\n  Ctrl-C/D on empty draft detaches.\nUse ev resume ID to return.");
+    text
 }
 
 fn invalid_command(name: &str) -> String {
@@ -255,7 +334,8 @@ impl Ui<'_> {
         let local_command = matches!(
             words.as_slice(),
             ["/model" | "/provider" | "/effort" | "/help" | "/quit" | "/exit"]
-        ) || text.starts_with('/') && words.first() == Some(&"/status");
+        ) || text.starts_with('/')
+            && matches!(words.first(), Some(&"/status" | &"/help"));
         let observing = self.controller != self.client.id();
         // an observer answers no prompt. what only reads waits for an approval,
         // which takes every line but /fork. at a question, a leading space says
@@ -573,6 +653,14 @@ impl Ui<'_> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
             ["/help"] => self.print(&help())?,
+            ["/help", command] => {
+                let Some((syntax, description)) =
+                    topic(command.strip_prefix('/').unwrap_or(command))
+                else {
+                    return self.print("ev: unknown help topic; /help lists commands; draft kept");
+                };
+                self.print(&format!("{syntax}\n{description}"))?;
+            }
             ["/status"] => {
                 self.print(&self.session_status())?;
                 if self.reconnect != Reconnect::None {
@@ -701,6 +789,21 @@ impl Ui<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_index_fits_a_split_pane_and_every_topic_has_help() {
+        let index = help();
+        for line in index.lines() {
+            assert!(line.len() + 2 <= 40, "{line}");
+        }
+        for (syntax, description) in entries() {
+            let command = name(syntax);
+            assert!(index.split_whitespace().any(|word| word == command));
+            assert_eq!(usage(command), Some(syntax));
+            assert!(!description.is_empty());
+        }
+        assert_eq!(usage("close"), None);
+    }
 
     #[test]
     fn the_catalog_warning_names_a_few_and_counts_the_rest() {

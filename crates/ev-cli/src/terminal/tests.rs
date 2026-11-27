@@ -274,6 +274,25 @@ fn an_observer_can_look_up_close_without_claiming_or_closing() {
 }
 
 #[test]
+fn malformed_help_stays_in_the_draft_and_a_leading_space_sends_it_literally() {
+    let app = test_app();
+    for text in ["/help clos", "/help close now", "/help //exit"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.controller = "other".into();
+        ui.draft.set(text);
+        ui.send_line(text.into(), "queue").unwrap();
+        assert_eq!(&*ui.draft, text);
+        assert!(ui.history.is_empty());
+        assert!(!ui.done);
+    }
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.send_line(" /help close".into(), "queue").unwrap();
+    assert_eq!(ui.unconfirmed[0].1, " /help close");
+}
+
+#[test]
 fn detaching_names_lines_the_server_has_not_confirmed() {
     let app = test_app();
     let mut ui = test_ui(&app);
@@ -680,6 +699,7 @@ fn local_commands_preserve_replay_transition_and_attention_precedence() {
         "/effort",
         "/status",
         "/help",
+        "/help close",
         "/quit",
         "/exit",
     ] {
@@ -719,6 +739,8 @@ fn a_question_takes_paths_and_spaced_lines_runs_what_reads_and_keeps_other_comma
         ("/status extra", false, "/status extra"),
         (" /status", true, ""),
         ("/help", false, ""),
+        ("/help /exit", false, ""),
+        (" /help close", true, ""),
         ("/quit", false, ""),
         ("/exit", false, ""),
         ("/resume", false, ""),
@@ -758,7 +780,6 @@ fn observing_keeps_prompts_and_mutating_commands_on_the_control_path() {
         "/model new-model",
         "/provider fixture",
         "/effort high",
-        "/help extra",
         "/close",
         "/quit extra",
         "/exit extra",
