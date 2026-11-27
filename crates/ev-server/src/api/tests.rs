@@ -58,6 +58,163 @@ fn journal_events(app: &App, id: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn input_receipt_recovery_uses_durable_input_ids() {
+    use std::{
+        sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
+        time::Duration,
+    };
+
+    #[derive(Clone)]
+    struct HeldModel(Arc<tokio::sync::Notify>, Arc<Mutex<mpsc::Receiver<()>>>);
+    impl ev_session::RuntimeFactory for HeldModel {
+        fn provider(
+            &self,
+            _: &ev_protocol::Settings,
+        ) -> Result<Box<dyn ev_provider::Provider>, ev_provider::Error> {
+            Ok(Box::new(self.clone()))
+        }
+    }
+    impl ev_provider::Provider for HeldModel {
+        fn model(&self) -> &'static str {
+            "held-fixture"
+        }
+
+        fn complete(
+            &self,
+            _: &ev_provider::Request,
+            _: &AtomicBool,
+            _: &mut dyn FnMut(ev_provider::Progress),
+        ) -> Result<ev_provider::Response, ev_provider::Error> {
+            self.0.notify_one();
+            self.1
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            Err(ev_provider::Error::Transport("fixture disconnected".into()))
+        }
+    }
+
+    let (root, mut app) = fixture(true);
+    let (release, gate) = mpsc::channel();
+    let model = Arc::new(HeldModel(
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(Mutex::new(gate)),
+    ));
+    let mut config = ev_session::Config::new(app.config.state_dir.join("sessions"));
+    config.user_home = root.path().into();
+    config.config_directory = root.path().into();
+    config.runtime = Some(model.clone());
+    app.shared_mut().sessions = Arc::new(ev_session::Manager::open(config).unwrap());
+    let id = "a".repeat(32);
+    let session = app
+        .sessions
+        .create(
+            &id,
+            root.path().to_str().unwrap(),
+            vec![],
+            ev_protocol::Settings {
+                provider: "fixture".into(),
+                model: "held-fixture".into(),
+                permissions: "ask".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let commands = format!("/v1/sessions/{id}/commands");
+    let send = async |body: &str| request(app.clone(), "POST", &commands, body).await;
+
+    let blank_id = "b".repeat(32);
+    let blank = json!({"type":"input.submit","id":blank_id,"mode":"queue","text":" \t\n"});
+    let before = session.last_seq();
+    let response = send(&blank.to_string()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(value(response).await["seq"], before);
+    assert_eq!(session.last_seq(), before);
+
+    let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    let upload = Request::post(format!("/v1/sessions/{id}/blobs"))
+        .header("X-Ev-Client", "test")
+        .body(Body::from(gif.as_slice()))
+        .unwrap();
+    let response = crate::router(app.clone()).oneshot(upload).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let blob_ref = value(response).await["ref"].clone();
+    assert!(blob_ref.is_string());
+    let input_id = "c".repeat(32);
+    let mut input = json!({"type":"input.submit","id":input_id,"mode":"queue","text":"inspect","attachments":[{"ref":blob_ref,"name":"pixel.gif"}]});
+    let frozen = input.to_string();
+    assert_eq!(send(&frozen).await.status(), StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(5), model.0.notified())
+        .await
+        .unwrap();
+    let meta = send(r#"{"type":"meta.change","description":"independent record"}"#).await;
+    assert_eq!(meta.status(), StatusCode::OK);
+    let later = value(meta).await["seq"].clone();
+    let retry = send(&frozen).await;
+    assert_eq!(retry.status(), StatusCode::OK);
+    let retry_seq = value(retry).await["seq"].as_u64().unwrap();
+    assert!(retry_seq >= later.as_u64().unwrap());
+    input["text"] = json!("changed");
+    assert_eq!(
+        send(&input.to_string()).await.status(),
+        StatusCode::CONFLICT
+    );
+
+    // The provider is in flight and will fail before it can read this steer.
+    let turn = session.info()["turn"].clone();
+    assert_ne!(turn, "");
+    let steer_id = "d".repeat(32);
+    let steer = json!({"type":"input.submit","id":steer_id,"mode":"steer","turn":turn,"text":"unread steer"}).to_string();
+    assert_eq!(send(&steer).await.status(), StatusCode::OK);
+    let events = session.subscribe(session.last_seq()).unwrap();
+    release.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let event = events
+            .receiver
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .unwrap();
+        if event["type"] == "turn.end" {
+            break;
+        }
+    }
+    assert_eq!(send(&steer).await.status(), StatusCode::OK);
+    app.sessions.shutdown().unwrap();
+    let journal = journal_events(&app, &id);
+    let inputs = |id: &str| {
+        journal
+            .iter()
+            .filter(|event| event["type"] == "input" && event["input"]["id"] == id)
+            .collect::<Vec<_>>()
+    };
+    assert!(inputs(&blank_id).is_empty());
+    let original = inputs(&input_id);
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0]["input"]["attachments"][0]["ref"], blob_ref);
+    assert!(retry_seq > original[0]["seq"].as_u64().unwrap());
+    let admitted = inputs(&steer_id);
+    assert_eq!(admitted.len(), 1);
+    let discard = journal
+        .iter()
+        .find(|e| e["type"] == "discard" && e["discard"]["input"] == steer_id)
+        .unwrap();
+    let end = journal
+        .iter()
+        .find(|e| e["type"] == "turn.end" && e["turn_end"]["id"] == turn)
+        .unwrap();
+    let seq = |event: &Value| event["seq"].as_u64().unwrap();
+    assert!(seq(admitted[0]) < seq(discard) && seq(discard) < seq(end));
+    assert_eq!(end["turn_end"]["status"], "error");
+    assert!(
+        !journal
+            .iter()
+            .any(|e| e["type"] == "message" && e["message"]["input"] == steer_id)
+    );
+}
+
+#[tokio::test]
 async fn fork_first_input_retry_after_a_lost_response() {
     use std::sync::{
         Arc,
@@ -1303,9 +1460,21 @@ async fn project_association_http_cas_and_controller_admission() {
     assert_eq!(first["project"]["current_revision"], 1, "{first}");
     // the association is the session's second record.
     assert_eq!(first["seq"], 2);
-    let repeat = value(request(app.clone(), "POST", &path, &change.to_string()).await).await;
-    assert_eq!(repeat["project"]["revision"], 1);
-    assert_eq!(repeat["seq"], 2);
+    let meta = request(
+        app.clone(),
+        "POST",
+        &path,
+        r#"{"type":"meta.change","title":"Later"}"#,
+    )
+    .await;
+    assert_eq!(meta.status(), StatusCode::OK);
+    let later = value(meta).await;
+    let repeat = request(app.clone(), "POST", &path, &change.to_string()).await;
+    assert_eq!(repeat.status(), StatusCode::OK);
+    let repeat = value(repeat).await;
+    assert_eq!(repeat["project"], first["project"]);
+    assert_eq!(repeat["seq"], later["seq"]);
+    assert_eq!(repeat["seq"], 3);
     let mut stale = change.clone();
     stale["request_id"] = json!("d".repeat(32));
     assert_eq!(
