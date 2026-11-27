@@ -325,10 +325,34 @@ class Handler(BaseHTTPRequestHandler):
                     "issues": {"totalCount": sum(issue["state"] == "open" for issue in ISSUES)},
                     "pullRequests": {"totalCount": sum(pull["state"] == "open" for pull in PULLS)},
                 }}})
+            query, variables = body.get("query", ""), body.get("variables", {})
+            with lock:
+                if query.startswith("mutation"):
+                    field = "unresolveReviewThread" if "unresolveReviewThread(" in query else "resolveReviewThread"
+                    thread_id = variables.get("input", {}).get("threadId")
+                    if thread_id != "fixture-thread-71":
+                        return self.reply(200, {"errors": [{"message": "Thread not writable"}]})
+                    resolved = field == "resolveReviewThread"
+                    state["thread_resolved"] = resolved
+                    if state.pop("drop_thread", False):
+                        self.close_connection = True
+                        return None
+                    return self.reply(200, {"data": {field: {"thread": {"id": thread_id, "isResolved": resolved}}}})
+                nodes = [{
+                    "id": f"fixture-thread-{root}", "__typename": "PullRequestReviewThread",
+                    "pullRequest": {"number": 42}, "repository": {"nameWithOwner": "fixture/app"},
+                    "isResolved": resolved, "isOutdated": root == 73,
+                    "viewerCanResolve": root == 71 and not resolved,
+                    "viewerCanUnresolve": root == 71 and resolved,
+                    "comments": {"nodes": [{"databaseId": root, "fullDatabaseId": str(root)}]},
+                } for root, resolved in ((71, state["thread_resolved"]), (73, False))]
+            if "node(id:" in query:
+                node = next((n for n in nodes if n["id"] == variables.get("id")), None)
+                return self.reply(200, {"data": {"node": node}})
             return self.reply(200, {"data": {"repository": {"pullRequest": {"reviewThreads": {
                 "pageInfo": {"hasNextPage": False, "endCursor": None},
-                "nodes": [{"isResolved": True, "isOutdated": False, "comments": {"nodes": [{"databaseId": 71}]}},
-                          {"isResolved": False, "isOutdated": True, "comments": {"nodes": [{"databaseId": 73}]}}]}}}}})
+                "nodes": nodes if variables.get("number") == 42 else [],
+            }}}}})
         m = re.fullmatch(REPO + r"/issues/(\d+)/comments", path)
         if m and int(m.group(1)) in state["comments"]:
             with lock:
@@ -402,6 +426,7 @@ def main():
     parser.add_argument("--slow", type=float, default=0.0, help="seconds the attempt 1 log waits")
     parser.add_argument("--lag", type=float, default=0.0, help="seconds before a new comment is listed")
     parser.add_argument("--drop", action="store_true", help="lose the reply of the first comment created")
+    parser.add_argument("--drop-thread", action="store_true", help="lose the first thread mutation reply after applying it")
     parser.add_argument("--hold-issue-labels", type=Path, help="hold the issue label write's reply")
     parser.add_argument("--hold-label-page", type=Path, help="hold the second label catalog page")
     parser.add_argument("--label-pages", type=int, default=1, help="serve extra full label catalog pages")
@@ -415,6 +440,7 @@ def main():
     state["dense_review"] = args.dense_review
     state["dense_comments"] = dense_review() if args.dense_review else []
     state["inline_replies"] = []
+    state["thread_resolved"], state["drop_thread"] = True, args.drop_thread
     if args.dense_review:
         PULL["additions"] += DENSE_REVIEW_LINES
     state["hold_issue_labels"] = args.hold_issue_labels

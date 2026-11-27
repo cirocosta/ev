@@ -6,12 +6,13 @@ use axum::{
 };
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 #[tokio::test]
 async fn github_pull_discussion_checks_revision() {
     let moved = Arc::new(AtomicBool::new(false));
+    let resolution_reads = Arc::new(AtomicUsize::new(0));
     let upstream = Router::new()
         .route("/user", get(|| async { Json(json!({"login": "owner"})) }))
         .route("/repos/o/r", get(|| async { Json(json!({"permissions": {"pull": true}})) }))
@@ -37,20 +38,42 @@ async fn github_pull_discussion_checks_revision() {
             }
         }))
         .route("/repos/o/r/pulls/{number}/reviews", get(|| async { Json(json!([])) }))
-        .route("/repos/o/r/pulls/{number}/comments", get(|| async {
-            Json(json!([{"id": 17, "path": "src.rs", "side": "RIGHT", "line": 3}]))
+        .route("/repos/o/r/pulls/{number}/comments", get(|Path(number): Path<u64>| async move {
+            Json(json!([{"id": if number == 3 {17} else {3123456789u64}, "path": "src.rs", "side": "RIGHT", "line": 3}]))
         }))
         .route("/graphql", post({
             let moved = moved.clone();
-            move |Json(query): Json<Value>| async move {
+            let resolution_reads = resolution_reads.clone();
+            move |Json(query): Json<Value>| {
+                let reads = resolution_reads.clone();
+                async move {
+                reads.fetch_add(1, Ordering::Relaxed);
+                let number = query["variables"]["number"].as_u64().unwrap();
+                let document = query["query"].as_str().unwrap();
+                if number == 3 && document.contains("fullDatabaseId") {
+                    return Json(json!({"errors":[{"extensions":{"code":"undefinedField","typeName":"PullRequestReviewComment","fieldName":"fullDatabaseId"}}]}));
+                }
+                if number == 4 {
+                    assert!(document.contains("fullDatabaseId"));
+                    return Json(json!({"errors":[{"message":"temporary error"}]}));
+                }
+                let node = if number == 3 {
+                    assert!(!document.contains("fullDatabaseId"));
+                    assert!(query["variables"]["after"].is_null());
+                    json!({"isResolved":true,"comments":{"nodes":[{"databaseId":17}]}})
+                } else {
+                    assert!(document.contains("first:100"));
+                    json!({"id":"thread-17","viewerCanUnresolve":true,"isResolved":true,"comments":{"nodes":[{"fullDatabaseId":"3123456789"}]}})
+                };
                 // the base moves during the last discussion read, after REST.
                 if query["variables"]["number"] == 2 {
                     moved.store(true, Ordering::Relaxed);
                 }
                 Json(json!({"data": {"repository": {"pullRequest": {"reviewThreads": {
-                    "nodes": [{"isResolved": true, "comments": {"nodes": [{"databaseId": 17}]}}],
-                    "pageInfo": {"hasNextPage": false}
+                    "nodes": [node],
+                    "pageInfo": {"hasNextPage": number == 5, "endCursor": reads.load(Ordering::Relaxed).to_string()}
                 }}}}}))
+                }
             }
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -80,6 +103,30 @@ async fn github_pull_discussion_checks_revision() {
         assert_eq!(detail["base_sha"], detail["item"]["base"]["sha"]);
         assert_eq!(detail["threads"][0]["line"], 3);
         assert_eq!(detail["threads"][0]["resolved"], true);
+        assert_eq!(detail["threads"][0]["id"], 3123456789u64);
+        assert_eq!(
+            detail["threads"][0]["resolution_target"],
+            json!({"thread_id":"thread-17", "viewer_can_resolve":false,"viewer_can_unresolve":true})
+        );
+    }
+    for (number, reads, state) in [
+        (3, 2, json!(true)),
+        (4, 1, Value::Null),
+        (5, 10, Value::Null),
+    ] {
+        resolution_reads.store(0, Ordering::Relaxed);
+        let response = request(
+            app.clone(),
+            "GET",
+            &format!("/v1/github/repos/o/r/pulls/{number}"),
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let detail = value(response).await;
+        assert_eq!(detail["threads"][0]["resolved"], state);
+        assert!(detail["threads"][0].get("resolution_target").is_none());
+        assert_eq!(resolution_reads.load(Ordering::Relaxed), reads);
     }
     upstream.abort();
     app.sessions.shutdown().unwrap();
