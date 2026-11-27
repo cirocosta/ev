@@ -26,7 +26,7 @@ struct GitHubDisclosureRow: View {
                 content
             }
         } label: {
-            title.font(.body.weight(.medium))
+            GitHubDisclosureButton.title(summary)
         }
         .disclosureGroupStyle(GitHubDisclosureStyle())
         .onChange(of: gitHub.page) { _, page in
@@ -54,13 +54,6 @@ struct GitHubDisclosureRow: View {
             prepared = request
         }
     }
-
-    private var title: Text {
-        guard let summary else { return Text("Details") }
-        var title = MarkdownText.styled(summary)
-        title.link = nil
-        return Text(title)
-    }
 }
 
 /// The header alone is a button. A nested disclosure can then handle its
@@ -70,25 +63,49 @@ private struct GitHubDisclosureStyle: DisclosureGroupStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button {
+            GitHubDisclosureButton(expanded: configuration.isExpanded) {
                 withAnimation(Motion.toggle(reduceMotion)) { configuration.isExpanded.toggle() }
             } label: {
-                HStack {
-                    configuration.label
-                    Spacer(minLength: Space.close)
-                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.forward")
-                        .font(.subheadline.weight(.semibold))
-                        .accessibilityHidden(true)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(.rect)
+                configuration.label
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
 
             if configuration.isExpanded {
                 configuration.content
             }
         }
+    }
+}
+
+struct GitHubDisclosureButton<Label: View>: View {
+    let expanded: Bool
+    let toggle: () -> Void
+    @ViewBuilder let label: () -> Label
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack {
+                label()
+                Spacer(minLength: Space.close)
+                Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+                    .font(.subheadline.weight(.semibold))
+                    .contentTransition(.symbolEffect(.replace))
+                    .animation(Motion.toggle(reduceMotion), value: expanded)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+    }
+}
+
+extension GitHubDisclosureButton where Label == Text {
+    static func title(_ summary: String?) -> Text {
+        guard let summary else { return Text("Details").font(.summaryTitle) }
+        var title = MarkdownText.styled(summary)
+        title.link = nil
+        return Text(title).font(.summaryTitle)
     }
 }

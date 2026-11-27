@@ -17,6 +17,7 @@
             case issueSelection = "github-issue-selection", issueReading = "github-issue-reading"
             case pullReading = "github-pull-reading"
             case disclosureRefresh = "github-disclosure-refresh"
+            case disclosureDescriptionRefresh = "github-disclosure-description-refresh"
             case disclosurePerformance = "github-disclosure-performance"
         }
 
@@ -138,6 +139,8 @@
                 }
             case .disclosureRefresh:
                 frame("A disclosure whose comment changes on refresh") { disclosureRefreshPage }
+            case .disclosureDescriptionRefresh:
+                frame("A disclosure whose description changes on refresh") { disclosureRefreshPage }
             case .disclosurePerformance:
                 frame("A disclosure with 201 Markdown blocks") { disclosurePerformancePage }
             case .issueSelection:
@@ -379,30 +382,31 @@
         }
 
         var disclosureRefreshPage: some View {
-            VStack {
+            let description = part == .disclosureDescriptionRefresh
+            return VStack {
                 Button("Refresh Issue") { disclosureRefresh += 1 }
                 ItemPage(
                     client: Self.client, server: Self.server, repository: Self.repository, kind: .issue,
                     number: 24, start: { _, _, _, _ in },
-                    fetch: { Self.disclosureIssue(revision: disclosureRefresh) },
+                    fetch: { Self.disclosureIssue(revision: disclosureRefresh, description: description) },
                     refreshRequest: disclosureRefresh,
-                    shown: Self.seeded(Self.disclosureIssue(revision: 0))
+                    shown: Self.seeded(Self.disclosureIssue(revision: 0, description: description))
                 )
             }
         }
 
-        static func disclosureIssue(revision: Int) -> GitHub.Detail {
+        static func disclosureIssue(revision: Int, description: Bool) -> GitHub.Detail {
             var detail = issue
             detail.item.body = "Refresh the same comment, then replace it."
             detail.comments[0].id = revision < 2 ? 38 : 39
             let line = revision == 0 ? "The release note is pending." : "The release note is ready."
-            detail.comments[0].body = """
+            let body = """
             <details>
             <summary>Release details</summary>
 
             \(line)
 
-            <details>
+            <details\(description ? " open" : "")>
             <summary>Receipt details</summary>
 
             The original receipt is retained.
@@ -411,6 +415,12 @@
 
             </details>
             """
+            if description {
+                detail.comments = []
+                detail.item.body = revision == 2 ? "The release details were removed." : body
+            } else {
+                detail.comments[0].body = body
+            }
             return detail
         }
 
@@ -516,7 +526,7 @@
         static func readingPage(_ section: String) -> AnyView? {
             guard let part = Part(rawValue: section) else { return nil }
             switch part {
-            case .issueReading, .pullReading, .disclosureRefresh, .disclosurePerformance:
+            case .issueReading, .pullReading, .disclosureRefresh, .disclosureDescriptionRefresh, .disclosurePerformance:
                 return AnyView(Self(part: part, framed: false))
             default:
                 return nil

@@ -99,13 +99,13 @@ struct GitHubMarkdown: Sendable {
 /// IDs are local to one Markdown body. A unique summary survives content
 /// edits. Ambiguous sections use their body to avoid opening a different
 /// section after a reorder.
-struct GitHubMarkdownRow: Identifiable {
-    enum RowID: Hashable {
+struct GitHubMarkdownRow: Identifiable, Sendable {
+    enum RowID: Hashable, Sendable {
         case markdown(Int)
         case disclosure(DisclosureID, occurrence: Int)
     }
 
-    struct DisclosureID: Hashable {
+    struct DisclosureID: Hashable, Sendable {
         let summary: String?
         let ambiguousSource: String?
     }

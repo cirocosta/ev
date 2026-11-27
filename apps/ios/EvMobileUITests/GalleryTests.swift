@@ -362,8 +362,16 @@ extension GalleryTests {
         keep("github-disclosure-closed-accessibility", of: app)
         disclosure.tap()
         XCTAssertTrue(body.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.images["Checked"].exists)
         keep("github-disclosure-open-accessibility", of: app)
+        let checked = app.images["Checked"]
+        for _ in 0 ..< 5 where !checked.exists || !checked.isHittable {
+            list.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(checked.exists && checked.isHittable)
+        for _ in 0 ..< 5 where !disclosure.exists || !disclosure.isHittable {
+            list.swipeDown(velocity: .slow)
+        }
+        XCTAssertTrue(disclosure.exists && disclosure.isHittable)
         disclosure.tap()
         XCTAssertTrue(body.waitForNonExistence(timeout: 5))
     }
@@ -420,6 +428,42 @@ extension GalleryTests {
         replacementDisclosure.tap()
         XCTAssertTrue(replacementBody.waitForExistence(timeout: 5))
         XCTAssertFalse(replacement.staticTexts["The original receipt is retained."].exists)
+    }
+
+    func testGitHubDescriptionDisclosureReconcilesNestedRows() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-disclosure-description-refresh")
+        let release = app.buttons["Release details"]
+        let nested = app.buttons["Receipt details"]
+        let pending = app.staticTexts["The release note is pending."]
+        let ready = app.staticTexts["The release note is ready."]
+        let receipt = app.staticTexts["The original receipt is retained."]
+        let refresh = app.buttons["Refresh Issue"]
+
+        XCTAssertTrue(release.waitForExistence(timeout: 5))
+        XCTAssertFalse(pending.exists)
+        release.tap()
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        XCTAssertEqual(nested.value as? String, "Expanded")
+        nested.tap()
+        XCTAssertTrue(receipt.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(pending.exists)
+
+        refresh.tap()
+        XCTAssertTrue(ready.waitForExistence(timeout: 5))
+        XCTAssertEqual(release.value as? String, "Expanded")
+        XCTAssertEqual(nested.value as? String, "Collapsed")
+        XCTAssertFalse(receipt.exists)
+        nested.tap()
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+
+        refresh.tap()
+        XCTAssertTrue(release.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(receipt.exists)
+        refresh.tap()
+        XCTAssertTrue(release.waitForExistence(timeout: 5))
+        XCTAssertEqual(release.value as? String, "Collapsed")
+        XCTAssertFalse(ready.exists)
     }
 
     func testGitHubPullJumpReachesReviewsAndThread() {
