@@ -10,6 +10,7 @@ public enum Command: Encodable, Sendable {
     /// `turn` names the running turn a steering input is for; the server
     /// refuses it with `409` once that turn has ended.
     case submit(id: String, text: String, mode: InputMode, attachments: [Attachment] = [], turn: String? = nil)
+    case submitPlan(id: String, text: String, mode: InputMode, attachments: [Attachment], turn: String?, lineage: String)
     case discard(input: String)
     /// `takeControl` takes control only if `turn` still runs, with the
     /// interrupt, under one lock (`interrupt-take-control-v1`).
@@ -44,7 +45,7 @@ public enum Command: Encodable, Sendable {
     }
 
     private enum Keys: String, CodingKey {
-        case type, id, text, mode, attachments, input, expect, turn
+        case type, id, text, mode, attachments, input, expect, turn, lineage
         case approval, approved, reason, question, answers
         case provider, model, effort, enabled, objective, implementation, version, content, goal
         case title
@@ -74,6 +75,15 @@ public enum Command: Encodable, Sendable {
                 attachments.map { SentAttachment(ref: $0.ref, name: $0.name) },
                 forKey: .attachments
             )
+        case let .submitPlan(id, text, mode, attachments, turn, lineage):
+            try c.encode("input.submit_plan", forKey: .type)
+            try c.encode(lineage, forKey: .lineage)
+            var input = c.nestedContainer(keyedBy: Keys.self, forKey: .input)
+            try input.encode(id, forKey: .id)
+            try input.encode(text, forKey: .text)
+            try input.encode(mode, forKey: .mode)
+            try input.encodeUnlessEmpty(mode == .steer ? turn : nil, forKey: .turn)
+            try input.encodeUnlessEmpty(attachments.map { SentAttachment(ref: $0.ref, name: $0.name) }, forKey: .attachments)
         case let .discard(input):
             try c.encode("input.discard", forKey: .type)
             try c.encode(input, forKey: .input)

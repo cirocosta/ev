@@ -18,7 +18,7 @@ final class Receipts {
     func submit(_ command: Command) async throws {
         let id: String
         switch command {
-        case let .submit(sent, text, _, _, turn):
+        case let .submit(sent, text, _, _, turn), let .submitPlan(sent, text, _, _, turn, _):
             id = sent
             turns.append(turn)
             planRevisions.append(nil)

@@ -429,8 +429,11 @@ final class SessionModel {
             return
         }
         do {
-            if item.planningReceipt != nil {
-                try await submitPlanningInput(item.command)
+            if let receipt = item.planningReceipt {
+                try await submitPlanningInput(.submitPlan(
+                    id: item.id, text: item.text, mode: item.mode, attachments: item.attachments,
+                    turn: item.turn, lineage: receipt.lineage
+                ))
             } else {
                 try await submit(item.command)
             }
