@@ -55,6 +55,8 @@
                 guard chosen?.contains(where: { !$0.isEmpty }) == true else { return }
                 if Self.mode == "elsewhere" {
                     server?.withdrawElsewhere()
+                } else if Self.mode == "revised" {
+                    server?.reviseQuestion()
                 } else if Self.mode == "replay" || Self.mode == "reconnect" {
                     server?.replay(after: Self.mode == "reconnect" ? .seconds(4) : .zero)
                 }
@@ -146,10 +148,7 @@
                 self.model = model
                 model.receive(.named("fixture-life"))
                 record(#""type":"turn.start","turn_start":{"id":"t1"}"#)
-                record(
-                    #""type":"question","question":{"id":"q1","questions":[{"question":"Red or blue?","#
-                        + #""options":[{"title":"Red"},{"title":"Blue"}]}]}"#
-                )
+                record(questionBody("Red or blue?", "Red", "Blue"))
                 receive(#"{"type":"live","live":{"text":"","controller":""}}"#)
                 return model
             }
@@ -168,6 +167,17 @@
                         replayed(into: model)
                     }
                 }
+            }
+
+            func reviseQuestion() {
+                guard replays == nil, log.count == 2 else { return }
+                log[1] = line(2, questionBody("Green or gold?", "Green", "Gold"))
+                replay(after: .zero)
+            }
+
+            private func questionBody(_ title: String, _ first: String, _ second: String) -> String {
+                #""type":"question","question":{"id":"q1","questions":[{"question":"\#(title)","#
+                    + #""options":[{"title":"\#(first)"},{"title":"\#(second)"}]}]}"#
             }
 
             private func replayed(into model: SessionModel) {
@@ -238,9 +248,13 @@
 
             private func record(_ body: String) {
                 seq += 1
-                let line = #"{"seq":\#(seq),"time":"2026-11-26T10:00:00Z",\#(body)}"#
-                log.append(line)
-                receive(line)
+                let record = line(seq, body)
+                log.append(record)
+                receive(record)
+            }
+
+            private func line(_ seq: UInt64, _ body: String) -> String {
+                #"{"seq":\#(seq),"time":"2026-11-26T10:00:00Z",\#(body)}"#
             }
 
             private func receive(_ line: String) {
