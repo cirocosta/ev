@@ -85,11 +85,21 @@ struct VisualPreviewRow: View {
                 .padding(.vertical, -14)
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        .onChange(of: visible || showingPreview) { _, displayingImage in
+            // one long comment retains its block views while scrolling.
+            // offscreen pixels belong to the bounded cache.
+            if case .mermaid = origin, !displayingImage, result?.image != nil {
+                result = nil
+            }
+        }
         .task(id: visible ? Request(identity: feed, attempt: attempt) : nil) {
             guard visible, current == nil else { return }
             do {
                 let image = try await load(feed, client)
                 try Task.checkCancellation()
+                if case .mermaid = origin, !visible {
+                    return
+                }
                 result = VisualPreviewResult(identity: feed, image: image)
             } catch {
                 guard !Task.isCancelled else { return }
