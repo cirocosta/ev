@@ -1,3 +1,5 @@
+mod resume_search;
+
 use super::composer::stream_preview;
 use super::*;
 use ev_protocol::TYPE_SESSION;
@@ -1520,14 +1522,23 @@ fn an_observer_lists_all_sessions_without_switching() {
     ui.live = true;
     ui.controller = "other".into();
     ui.args.set_remote("vm:".into());
-    ui.draft.set("/resume --all");
-    ui.send_line("/resume --all".into(), "queue").unwrap();
-    assert!(
-        !ui.transition,
-        "listing sessions must keep the current session"
-    );
-    assert_eq!(ui.controller, "other");
-    assert_eq!(ui.history, vec!["/resume --all"]);
+    for command in [
+        "/resume --all",
+        "/resume --search blue roads",
+        "/resume --search=blue",
+        "/resume --search=blue roads",
+        "/resume --all --search=blue roads",
+        "/resume --all --search roads",
+    ] {
+        ui.draft.set(command);
+        ui.send_line(command.into(), "queue").unwrap();
+        assert!(
+            !ui.transition,
+            "listing sessions must keep the current session"
+        );
+        assert_eq!(ui.controller, "other");
+        assert_eq!(ui.history.last().map(String::as_str), Some(command));
+    }
 }
 
 #[test]
@@ -1538,11 +1549,19 @@ fn a_malformed_full_listing_keeps_an_observers_draft_and_sends_no_claim() {
     ui.controller = "other".into();
     let (reports, finished) = mpsc::sync_channel(8);
     ui.requests = Requests::new(reports, ui.current_generation.clone());
-    let text = "/resume --all extra";
-    ui.draft.set(text);
-    ui.send_line(text.into(), "queue").unwrap();
-    assert_eq!(&*ui.draft, text);
-    assert!(!ui.transition);
+    for text in [
+        "/resume --all extra",
+        "/resume --search",
+        "/resume --search=",
+        "/resume --unknown",
+        "/resume extra words",
+        "/resume --all --search   ",
+    ] {
+        ui.draft.set(text);
+        ui.send_line(text.into(), "queue").unwrap();
+        assert_eq!(&*ui.draft, text);
+        assert!(!ui.transition);
+    }
     ui.action(Lane::Urgent, |_, _| Ok(None));
     assert!(matches!(
         finished
