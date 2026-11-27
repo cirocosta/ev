@@ -57,12 +57,17 @@ impl Snapshot {
     }
 }
 
+#[derive(Deserialize)]
+struct Unchanged {
+    unchanged: bool,
+}
+
 /// The attempt and attachment stay pinned through release, even if discovery changes.
 pub struct Attempt {
     client: Client,
     transport: Transport,
     base: String,
-    attempt: String,
+    id: String,
 }
 
 impl Attempt {
@@ -71,7 +76,7 @@ impl Attempt {
             transport: client.transport()?,
             client,
             base: format!("/v1/sessions/{}/voice/rooms", escape(session)),
-            attempt: uuid::Uuid::new_v4().to_string(),
+            id: uuid::Uuid::new_v4().to_string(),
         })
     }
 
@@ -98,7 +103,7 @@ impl Attempt {
         let mut req = self
             .transport
             .request(method.clone(), &format!("{}{suffix}", self.base))
-            .header(HEADER, &self.attempt);
+            .header(HEADER, &self.id);
         if let Some(body) = body {
             req = req
                 .header("Content-Type", "application/json")
@@ -113,7 +118,7 @@ impl Attempt {
     fn snapshot(&self, body: &[u8], prior: Option<&Snapshot>) -> Result<Snapshot, Error> {
         let s: Snapshot = serde_json::from_slice(body)
             .map_err(|_| Error::Decode("invalid voice room snapshot".into()))?;
-        if s.attempt != self.attempt
+        if s.attempt != self.id
             || s.generation == 0
             || s.epoch == 0
             || s.room.is_empty()
@@ -126,7 +131,7 @@ impl Attempt {
     }
 
     fn owns(&self, room: &Snapshot) -> Result<(), Error> {
-        if room.attempt == self.attempt {
+        if room.attempt == self.id {
             Ok(())
         } else {
             Err(Error::Invalid(
@@ -140,7 +145,7 @@ impl Attempt {
             .exchange(
                 Method::POST,
                 "",
-                Some(json!({"attempt":self.attempt,"version":wire::VERSION,"format":wire::FORMAT})),
+                Some(json!({"attempt":self.id,"version":wire::VERSION,"format":wire::FORMAT})),
             )
             .await?;
         if r.status != 200 {
@@ -159,10 +164,6 @@ impl Attempt {
         let r = self.exchange(Method::GET, &suffix, None).await?;
         if r.status != 200 {
             return Err(refusal(r.status, &r.body));
-        }
-        #[derive(Deserialize)]
-        struct Unchanged {
-            unchanged: bool,
         }
         if prior.revision.is_some()
             && serde_json::from_slice::<Unchanged>(&r.body).is_ok_and(|u| u.unchanged)
@@ -212,10 +213,8 @@ impl Attempt {
             room.generation
         );
         let mut req = websocket::request(self.client.endpoint(), self.client.id(), &path)?;
-        req.headers_mut().insert(
-            HEADER,
-            self.attempt.parse().expect("UUID is a header value"),
-        );
+        req.headers_mut()
+            .insert(HEADER, self.id.parse().expect("UUID is a header value"));
         let config = WebSocketConfig::default()
             .max_frame_size(Some(wire::PACKET_BYTES))
             .max_message_size(Some(wire::PACKET_BYTES))
@@ -237,6 +236,10 @@ impl Attempt {
 
 pub struct Media(websocket::Socket);
 impl Media {
+    /// Flush a normal close before releasing the room over HTTP.
+    pub async fn close(&mut self) {
+        let _ = tokio::time::timeout(Duration::from_millis(250), self.0.close(None)).await;
+    }
     pub async fn capture(&mut self, packet: Packet<'_>) -> Result<(), String> {
         tokio::time::timeout(
             Duration::from_millis(250),
@@ -257,6 +260,9 @@ impl Media {
                 Ok(None)
             }
             Some(Ok(Message::Pong(_))) => Ok(None),
+            Some(Ok(Message::Close(Some(frame)))) if !frame.reason.is_empty() => {
+                Err(frame.reason.to_string())
+            }
             Some(Ok(Message::Close(_))) | None => Err("Voice media connection closed.".into()),
             Some(Err(e)) => Err(e.to_string()),
             _ => Err("Invalid voice media packet.".into()),
@@ -288,7 +294,7 @@ mod tests {
             assert!(
                 r.head
                     .to_lowercase()
-                    .contains(&format!("x-ev-voice-attempt: {}", a.attempt))
+                    .contains(&format!("x-ev-voice-attempt: {}", a.id))
             );
         }
         task.await.unwrap();
