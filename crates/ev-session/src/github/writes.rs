@@ -74,6 +74,12 @@ pub struct OperationRequest {
     pub line: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -127,6 +133,77 @@ struct Record {
     /// Applied by finding its marker after the reply was lost.
     #[serde(default)]
     reconciled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    label_steps: Vec<LabelStep>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LabelAction {
+    Add,
+    Remove,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LabelPhase {
+    Queued,
+    Claimed,
+    Applied,
+    Rejected,
+    Unknown,
+    Skipped,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct LabelStep {
+    action: LabelAction,
+    names: Vec<String>,
+    phase: LabelPhase,
+    error: Value,
+}
+
+impl OperationRequest {
+    fn explicit_labels(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "issue.labels.update" | "pull.labels.add"
+        )
+    }
+
+    fn labeled_create(&self) -> bool {
+        self.labels.as_ref().is_some_and(|names| !names.is_empty())
+    }
+
+    fn label_steps(&self) -> Vec<LabelStep> {
+        let step = |action, names| LabelStep {
+            action,
+            names,
+            phase: LabelPhase::Queued,
+            error: Value::Null,
+        };
+        self.labels
+            .as_ref()
+            .or(self.add.as_ref())
+            .filter(|names| !names.is_empty())
+            .map(|names| step(LabelAction::Add, names.clone()))
+            .into_iter()
+            .chain(
+                self.remove
+                    .iter()
+                    .flatten()
+                    .map(|name| step(LabelAction::Remove, vec![name.clone()])),
+            )
+            .collect()
+    }
+}
+
+impl Record {
+    fn pending_label_step(&self) -> Option<usize> {
+        self.label_steps
+            .iter()
+            .position(|step| matches!(step.phase, LabelPhase::Queued | LabelPhase::Claimed))
+    }
 }
 
 enum Outcome {
@@ -176,6 +253,7 @@ impl Service {
                 error: Value::Null,
                 current: Value::Null,
                 reconciled: false,
+                label_steps: Vec::new(),
             };
             self.save(&record).await?;
             record
@@ -211,6 +289,12 @@ impl Service {
             Err(error) if error.code == ErrorCode::Forbidden => error,
             Err(error) => return Err(retryable(error)),
         };
+        if !record.label_steps.is_empty() {
+            return Err(SessionError::unavailable(format!(
+                "{}; the operation's status is withheld and it may have applied changes",
+                error.message
+            )));
+        }
         match record.phase {
             // nothing was sent: the refusal is true and stays so.
             Phase::Queued => {
@@ -290,13 +374,19 @@ impl Service {
             let Ok(Some(record)) = self.load(&id) else {
                 continue;
             };
-            if matches!(record.phase, Phase::Applied | Phase::Rejected) {
+            if matches!(record.phase, Phase::Applied | Phase::Rejected)
+                && record.pending_label_step().is_none()
+            {
                 continue;
             }
             unfinished += 1;
             // a write queued long before this start is not sent unasked.
             let stale = chrono::DateTime::parse_from_rfc3339(&record.created)
                 .is_ok_and(|created| chrono::Utc::now() - created.to_utc() > STALE_QUEUE);
+            if record.pending_label_step().is_some() {
+                let _ = self.drive_labels(record, stale).await;
+                continue;
+            }
             if record.phase == Phase::Queued && stale {
                 let error = SessionError::unavailable(
                     "the server restarted long after this write was submitted; nothing was sent",
@@ -304,7 +394,7 @@ impl Service {
                 let _ = self.reject(record, &error).await;
                 continue;
             }
-            let _ = self.drive(record).await;
+            let _ = self.drive_at_startup(record, stale).await;
         }
         unfinished
     }
@@ -317,8 +407,15 @@ impl Service {
     }
 
     /// Moves a record as far as it can go now. The caller holds its lock.
-    async fn drive(&self, mut record: Record) -> Result<Record> {
+    async fn drive(&self, record: Record) -> Result<Record> {
+        self.drive_at_startup(record, false).await
+    }
+
+    async fn drive_at_startup(&self, mut record: Record, stale: bool) -> Result<Record> {
         loop {
+            if record.pending_label_step().is_some() {
+                return self.drive_labels(record, stale).await;
+            }
             match record.phase {
                 Phase::Applied | Phase::Rejected => return Ok(record),
                 Phase::Claimed => record = self.interrupted(record).await?,
@@ -328,9 +425,12 @@ impl Service {
                         record.receipt = receipt;
                         record.reconciled = true;
                         record.error = Value::Null;
-                        record.finished = now();
+                        self.prepare_created_labels(&mut record);
                         self.save(&record).await?;
                         self.invalidate_after_write(&record);
+                        if record.pending_label_step().is_some() {
+                            continue;
+                        }
                     }
                     return Ok(record);
                 }
@@ -349,6 +449,30 @@ impl Service {
                             "the server's GitHub credential or API address changed after this write was submitted; nothing was sent",
                         );
                         return self.reject(record, &error).await;
+                    }
+                    if record.request.explicit_labels() || record.request.labeled_create() {
+                        let check = if record.request.explicit_labels() {
+                            self.label_target(
+                                &access,
+                                &record,
+                                record.request.number.unwrap_or_default(),
+                            )
+                            .await
+                        } else {
+                            self.label_permission(&access).await
+                        };
+                        if let Err(error) = check {
+                            if definitive_error(&error) {
+                                return self.reject(record, &error).await;
+                            }
+                            return Err(retryable(error));
+                        }
+                        if record.request.explicit_labels() {
+                            record.receipt = json!({"number": record.request.number});
+                            record.label_steps = record.request.label_steps();
+                            self.save(&record).await?;
+                            continue;
+                        }
                     }
                     let checked = match self.conflict(&access, &record.request).await {
                         Ok(checked) => checked,
@@ -375,7 +499,7 @@ impl Service {
                         Outcome::Applied(receipt) => {
                             record.phase = Phase::Applied;
                             record.receipt = receipt;
-                            record.finished = now();
+                            self.prepare_created_labels(&mut record);
                         }
                         Outcome::Rejected(error) => {
                             record.phase = Phase::Rejected;
@@ -391,6 +515,9 @@ impl Service {
                     if record.phase != Phase::Unknown {
                         if record.phase == Phase::Applied {
                             self.invalidate_after_write(&record);
+                            if record.pending_label_step().is_some() {
+                                continue;
+                            }
                         }
                         return Ok(record);
                     }
@@ -398,6 +525,201 @@ impl Service {
                     // not list it yet, and a later read looks again.
                 }
             }
+        }
+    }
+
+    fn prepare_created_labels(&self, record: &mut Record) {
+        if record.request.labeled_create() {
+            record.label_steps = record.request.label_steps();
+        } else {
+            record.finished = now();
+        }
+    }
+
+    async fn label_permission(&self, access: &Access) -> Result<()> {
+        let viewer = self.viewer(access).await?;
+        if matches!(
+            text(&viewer, "permission"),
+            "triage" | "write" | "maintain" | "admin"
+        ) {
+            Ok(())
+        } else {
+            Err(SessionError::new(
+                ErrorCode::Forbidden,
+                "repository permission does not allow editing labels",
+            ))
+        }
+    }
+
+    async fn label_target(&self, access: &Access, record: &Record, number: u64) -> Result<()> {
+        self.label_permission(access).await?;
+        let issue = record.request.kind == "issue.labels.update";
+        let path = if issue { "issues" } else { "pulls" };
+        let answer = self
+            .get(
+                access,
+                &format!("/{path}/{number}"),
+                &[],
+                "the label target",
+            )
+            .await?;
+        if issue && answer.body.get("pull_request").is_some() {
+            return Err(SessionError::new(
+                ErrorCode::NotFound,
+                format!("#{number} is a pull request"),
+            ));
+        }
+        if positive_number(&answer.body) != Some(number) {
+            return Err(SessionError::unavailable(
+                "GitHub returned an unreadable label target",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn drive_labels(&self, mut record: Record, stale: bool) -> Result<Record> {
+        let number = positive_number(&record.receipt)
+            .ok_or_else(|| SessionError::unavailable("the saved label target is unreadable"))?;
+        while let Some(index) = record.pending_label_step() {
+            let (phase, error) = if record.label_steps[index].phase == LabelPhase::Claimed {
+                (
+                    LabelPhase::Unknown,
+                    json!({"code":"unknown","message":"the server stopped while sending this label change"}),
+                )
+            } else if stale {
+                (
+                    LabelPhase::Rejected,
+                    failure(&SessionError::unavailable(
+                        "the server restarted long after this label change was submitted; this step was not sent",
+                    )),
+                )
+            } else {
+                match self.label_access(&record, number).await {
+                    Err(error) if definitive_error(&error) => {
+                        (LabelPhase::Rejected, failure(&error))
+                    }
+                    Err(_) if record.request.labeled_create() => return Ok(record),
+                    Err(error) => return Err(retryable(error)),
+                    Ok(access) => {
+                        record.label_steps[index].phase = LabelPhase::Claimed;
+                        if record.request.explicit_labels() {
+                            record.phase = Phase::Claimed;
+                            if record.claimed.is_empty() {
+                                record.claimed = now();
+                            }
+                        }
+                        self.save(&record).await?;
+                        self.dispatch_label(&access, number, &record.label_steps[index])
+                            .await
+                    }
+                }
+            };
+            record.label_steps[index].phase = phase;
+            record.label_steps[index].error = error.clone();
+            if phase != LabelPhase::Applied {
+                for step in &mut record.label_steps[index + 1..] {
+                    step.phase = LabelPhase::Skipped;
+                }
+            }
+            if record.pending_label_step().is_none() {
+                record.finished = now();
+                if record.request.explicit_labels() {
+                    record.phase = match phase {
+                        LabelPhase::Applied => Phase::Applied,
+                        LabelPhase::Rejected => Phase::Rejected,
+                        _ => Phase::Unknown,
+                    };
+                    record.error = error;
+                }
+            } else if record.request.explicit_labels() {
+                record.phase = Phase::Queued;
+            }
+            self.save(&record).await?;
+            if record.request.kind != "issue.labels.update" {
+                self.invalidate_pull_list(&record.repository);
+            }
+        }
+        Ok(record)
+    }
+
+    async fn label_access(&self, record: &Record, number: u64) -> Result<Access> {
+        let (owner, name) = record.repository.split_once('/').unwrap_or_default();
+        let access = self.access(owner, name).await?;
+        if access.credential != record.credential {
+            return Err(SessionError::new(
+                ErrorCode::Forbidden,
+                "the server's GitHub credential or API address changed; this label step was not sent",
+            ));
+        }
+        self.label_target(&access, record, number).await?;
+        Ok(access)
+    }
+
+    async fn dispatch_label(
+        &self,
+        access: &Access,
+        number: u64,
+        step: &LabelStep,
+    ) -> (LabelPhase, Value) {
+        use std::fmt::Write as _;
+        let mut path = format!("/issues/{number}/labels");
+        let (method, body) = match step.action {
+            LabelAction::Add => (Method::POST, Some(json!({"labels":step.names}))),
+            LabelAction::Remove => {
+                let name = &step.names[0];
+                // The URL parser normalizes dot segments even when percent-encoded.
+                if matches!(name.as_str(), "." | "..") {
+                    return (
+                        LabelPhase::Rejected,
+                        failure(&SessionError::invalid(
+                            "cannot safely address a dot-segment label for removal",
+                        )),
+                    );
+                }
+                path.push('/');
+                for b in name.bytes() {
+                    if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                        path.push(char::from(b));
+                    } else {
+                        let _ = write!(path, "%{b:02X}");
+                    }
+                }
+                (Method::DELETE, None)
+            }
+        };
+        match self
+            .request(
+                &access.settings,
+                method.clone(),
+                &access.repo_path(&path),
+                &[],
+                body.as_ref(),
+            )
+            .await
+        {
+            Ok(answer)
+                if (method == Method::DELETE && answer.status.as_u16() == 204)
+                    || (answer.status.as_u16() == 200
+                        && answer.body.as_array().is_some_and(|rows| {
+                            rows.iter().all(|row| row["name"].as_str().is_some())
+                        })) =>
+            {
+                (LabelPhase::Applied, Value::Null)
+            }
+            Ok(answer) if definitive(&answer) => (
+                LabelPhase::Rejected,
+                failure(&refusal(&answer, "the label change")),
+            ),
+            Err(Transport::NotSent) => (
+                LabelPhase::Rejected,
+                failure(&SessionError::unavailable(
+                    "GitHub was not reachable; this label step was not sent",
+                )),
+            ),
+            _ => (
+                LabelPhase::Unknown,
+                json!({"code":"unknown","message":"GitHub did not confirm the label change"}),
+            ),
         }
     }
 
@@ -460,7 +782,13 @@ impl Service {
             Err(Transport::Lost(message)) => Outcome::Unknown(format!(
                 "the reply from GitHub was lost ({message}); the write may have been applied"
             )),
-            Ok(answer) if answer.status.is_success() => Outcome::Applied(receipt(&answer.body)),
+            Ok(answer) if answer.status.is_success() => {
+                if request.labeled_create() && positive_number(&answer.body).is_none() {
+                    Outcome::Unknown("GitHub did not return a usable pull request number".into())
+                } else {
+                    Outcome::Applied(receipt(&answer.body))
+                }
+            }
             Ok(answer) if definitive(&answer) => Outcome::Rejected(refusal(&answer, "the write")),
             Ok(answer) => Outcome::Unknown(format!(
                 "GitHub answered {}; the write may have been applied",
@@ -519,7 +847,8 @@ impl Service {
             .ok()?;
         rows.iter()
             .find(|row| {
-                text(row, "body").contains(&wanted)
+                (!request.labeled_create() || positive_number(row).is_some())
+                    && text(row, "body").contains(&wanted)
                     && text(&row["user"], "login").eq_ignore_ascii_case(&record.login)
             })
             .map(receipt)
@@ -579,7 +908,15 @@ fn retryable(error: SessionError) -> SessionError {
 }
 
 /// What a client sees of an operation.
+fn positive_number(body: &Value) -> Option<u64> {
+    body["number"].as_u64().filter(|number| *number > 0)
+}
+
 fn status(record: &Record) -> Value {
+    let mut receipt = record.receipt.clone();
+    if !record.label_steps.is_empty() {
+        receipt["label_steps"] = json!(record.label_steps);
+    }
     json!({
         "id": record.request.id,
         "kind": record.request.kind,
@@ -589,7 +926,7 @@ fn status(record: &Record) -> Value {
         "created": record.created,
         "claimed": record.claimed,
         "finished": record.finished,
-        "receipt": record.receipt,
+        "receipt": receipt,
         "error": record.error,
         "current": record.current,
         "reconciled": record.reconciled,
@@ -692,6 +1029,24 @@ fn validate(request: &OperationRequest) -> Result<()> {
     }
     validate_fields(request)?;
     let r = request;
+    let mut names = std::collections::HashSet::new();
+    for name in r.labels.iter().chain(&r.add).chain(&r.remove).flatten() {
+        if name.trim().is_empty()
+            || name.len() > 256
+            || name.chars().any(char::is_control)
+            || !names.insert(name.to_lowercase())
+            || names.len() > 20
+        {
+            return Err(SessionError::invalid(
+                "use at most 20 distinct nonblank label names (up to 256 bytes each, no control characters)",
+            ));
+        }
+    }
+    if r.explicit_labels() && names.is_empty() {
+        return Err(SessionError::invalid(
+            "a label operation needs at least one name",
+        ));
+    }
     let updates = r.kind == "issue.update" || r.kind == "pull.update";
     if updates && r.title.is_none() && r.body.is_none() && r.state.is_none() {
         return Err(SessionError::invalid(
@@ -736,9 +1091,11 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
     let (takes, needs): (&[&str], &[&str]) = match r.kind.as_str() {
         "issue.create" => (&["title", "body"], &["title"]),
         "pull.create" => (
-            &["title", "body", "head", "base", "draft"],
+            &["title", "body", "head", "base", "draft", "labels"],
             &["title", "head", "base"],
         ),
+        "issue.labels.update" => (&["number", "add", "remove"], &["number", "add", "remove"]),
+        "pull.labels.add" => (&["number", "add"], &["number", "add"]),
         "issue.update" | "pull.update" => {
             (&["number", "title", "body", "state", "expect"], &["number"])
         }
@@ -772,6 +1129,9 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
         ("head", r.head.is_some(), filled(&r.head)),
         ("base", r.base.is_some(), filled(&r.base)),
         ("draft", r.draft.is_some(), r.draft.is_some()),
+        ("labels", r.labels.is_some(), r.labels.is_some()),
+        ("add", r.add.is_some(), r.add.is_some()),
+        ("remove", r.remove.is_some(), r.remove.is_some()),
         ("expect", r.expect.is_some(), r.expect.is_some()),
         (
             "path",
