@@ -126,9 +126,9 @@ func aResultThatIsNotTheSessionAskedForIsRefused(frame: String) {
     let issue = EvClient.GitHubIssueInput(
         number: 7, address: "https://github.com/o/r/issues/7", repository: repository
     )
-    let typed = EvClient.Repository(url: "https://github.com/o/r", branch: "main")
-    #expect(issue.map { EvClient.Repository(url: $0.repositoryURL.absoluteString, branch: "main") } == typed)
-    #expect(EvClient.Repository(url: "https://git.example/o/r/", branch: "main").url == "https://git.example/o/r/")
+    #expect(issue?.repositoryURL.absoluteString == "https://github.com/o/r")
+    let typed = EvClient.Repository(url: "https://github.com/o/r/", branch: "main")
+    #expect(typed.input["repository"] == "https://github.com/o/r/")
 }
 
 @Test func aVolumeSessionIsPlacedByItsInputs() throws {

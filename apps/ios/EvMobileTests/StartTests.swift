@@ -131,11 +131,13 @@ func aResumedStartKeepsTheModelItWasSentWith() {
         https://github.com/o/r/#next
         https://git.example/o/r/#main
         """)
-    let main = EvClient.Repository(url: "https://github.com/o/r", branch: "main")
-    let next = EvClient.Repository(url: main.url, branch: "next")
+    let remembered = EvClient.Repository(url: "https://github.com/o/r/", branch: "main")
+    let next = EvClient.Repository(url: remembered.url, branch: "next")
     let other = EvClient.Repository(url: "https://git.example/o/r/", branch: "main")
-    #expect(original.entries == [main, next, other])
-    #expect(RecentRepositories(original.recording(main)).entries == [main, next, other])
+    let typed = EvClient.Repository(url: "https://github.com/o/r", branch: "main")
+    #expect(original.entries == [remembered, next, other])
+    #expect(RecentRepositories.distinct(original.entries + [typed]) == [remembered, next, other])
+    #expect(RecentRepositories(original.recording(typed)).entries == [typed, next, other])
 }
 
 /// What goes on the wire names the provider, except the server's usual.
