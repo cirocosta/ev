@@ -1963,10 +1963,12 @@ fn accepted_input_after_failure_clears_only_the_unchanged_recovered_draft() {
     for edited in [false, true] {
         let app = test_app();
         let mut ui = test_ui(&app);
+        ui.submit("sent", "queue").unwrap();
+        let id = ui.unconfirmed[0].0.clone();
         ui.failed(
             &Error::Message("response lost".into()),
             Failure::Input(Box::new(Input {
-                id: "stable".into(),
+                id: id.clone(),
                 text: "sent".into(),
                 ..Input::default()
             })),
@@ -1975,7 +1977,7 @@ fn accepted_input_after_failure_clears_only_the_unchanged_recovered_draft() {
         if edited {
             ui.draft.set("newer draft");
         }
-        accepted_input(&mut ui, "sent");
+        accepted_input_with_id(&mut ui, &id, "sent");
         assert_eq!(&*ui.draft, if edited { "newer draft" } else { "" });
         assert!(ui.retry_input.is_none());
     }
@@ -2029,6 +2031,45 @@ fn a_full_replay_never_restores_a_previous_journals_discard() {
             &*ui.draft, draft,
             "incarnation {incarnation}; discard before live {discard_before_live}"
         );
+    }
+}
+
+#[test]
+fn an_uncertain_input_keeps_its_id_across_a_full_reset() {
+    let app = test_app();
+    for recorded in [false, true] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.submit("notes", "queue").unwrap();
+        let id = ui.unconfirmed[0].0.clone();
+        ui.failed(
+            &Error::Message("response lost".into()),
+            Failure::Input(Box::new(Input {
+                id: id.clone(),
+                text: "notes".into(),
+                mode: "queue".into(),
+                ..Input::default()
+            })),
+        )
+        .unwrap();
+        ui.update(Update::Follow(Signal::Reset)).unwrap();
+        if recorded {
+            accepted_input_with_id(&mut ui, &id, "notes");
+        }
+        ui.go_live(None).unwrap();
+        assert_eq!(&*ui.draft, "notes");
+        assert!(ui.queued_here.is_empty());
+        assert_eq!(ui.retry_input.as_ref().unwrap().id, id);
+        ui.submit("notes", "steer").unwrap();
+        if recorded {
+            assert!(ui.retry_input.is_none());
+            assert!(ui.unconfirmed.is_empty());
+            assert!(ui.queued_here.is_empty());
+        } else {
+            assert_eq!(ui.unconfirmed, vec![(id.clone(), "notes".into())]);
+            assert!(ui.queued_here.contains(&id));
+        }
+        assert_eq!(&*ui.draft, if recorded { "notes" } else { "" });
     }
 }
 
