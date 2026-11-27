@@ -280,9 +280,14 @@ the full status is pending.
 
 ### When another client controls the session
 
-One client at a time controls a session; the others observe. The
-terminal client takes control when it attaches. If another client takes
-control afterwards, yours prints:
+One client at a time controls a session. To watch from another terminal,
+open the session on its running server with `ev resume --observe ID`.
+You can read `/status` and `/edits --file PATH` while the controller works.
+To take control from this watcher, detach with Ctrl-D at an empty prompt,
+then run `ev resume ID`.
+
+An ordinary `ev resume ID` takes control on attachment. If another
+client later takes control, the ordinary terminal prints:
 
 ```text
 ev: another client controls this session; Enter on a draft takes control and keeps the draft
