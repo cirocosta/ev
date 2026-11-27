@@ -147,6 +147,10 @@ final class WarmPullsTests: XCTestCase {
         checkPartialRow(change: "wrap", size: "UICTContentSizeCategoryAccessibilityXXXL")
     }
 
+    func testAReorderedFirstPageRestoresTheVisiblePullRequest() {
+        checkPartialRow(change: "reorder", size: nil)
+    }
+
     private func checkPartialRow(change: String, size: String?) {
         let app = open("github-warm-scroll-metadata", size: size, scrollChange: change)
         let list = app.collectionViews.firstMatch
@@ -180,8 +184,22 @@ final class WarmPullsTests: XCTestCase {
         if change == "count" {
             XCTAssertTrue(row.label.contains("12 comments"), row.label)
         }
-        XCTAssertEqual(row.frame.minY, before.minY, accuracy: 1)
         keep("github-partial-row-\(change)-after", of: app)
+        if change == "reorder" {
+            // The sticky freshness label covers the collection view's raw top edge.
+            let freshness = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'warm-freshness' AND label != ''")).firstMatch
+            XCTAssertTrue(freshness.exists)
+            let top = max(visible.minY, freshness.frame.maxY)
+            let leading = list.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'item-'"))
+                .allElementsBoundByIndex
+                .filter { $0.isHittable && $0.frame.minY >= top && $0.frame.maxY <= visible.maxY }
+                .min { $0.frame.minY < $1.frame.minY }
+            XCTAssertEqual(leading?.identifier, "item-1659")
+            XCTAssertLessThan(row.frame.minY - top, row.frame.height)
+        } else {
+            XCTAssertEqual(row.frame.minY, before.minY, accuracy: 1)
+        }
     }
 
     func testTheUpdatedTimeIsReadableAtLargestTextSize() {
