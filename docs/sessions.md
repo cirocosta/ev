@@ -376,9 +376,10 @@ There are three open TODOs.
 | The answer | The turn's final assistant messages, as `ev ask` printed them. |
 | `turn ...` | How the turn ended, on one line, unless it ended `done`: `turn interrupted`, `turn error: REASON`, or `turn running`. |
 
-A shell run or poll that observed a nonzero process exit shows its code,
-for example `tool shell: failed (exit 7)`. If a run yielded while the
-process was running, the exit appears on the poll that observed it.
+A run or poll that observes a nonzero exit shows it, e.g. `tool shell: failed (exit 7)`.
+If no poll reports it, a yielded run shows the exit recorded in the server's lifecycle.
+A signal after a recorded stop request leaves the run and its polls `done`.
+On a yielded run, `done` means the tool call returned. The process outcome can still be unknown.
 
 Use `--transcript --last N` to print the most recent N turns in the same
 order, in plain text or JSON. N must be a positive integer. Each started
