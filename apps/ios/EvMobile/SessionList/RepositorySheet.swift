@@ -6,9 +6,12 @@ struct RecentRepositories {
     let entries: [EvClient.Repository]
 
     init(_ stored: String) {
+        var seen: Set<EvClient.Repository> = []
         entries = stored.split(separator: "\n").compactMap { line in
             let parts = line.split(separator: "#", maxSplits: 1).map(String.init)
-            return parts.count == 2 ? EvClient.Repository(url: parts[0], branch: parts[1]) : nil
+            guard parts.count == 2 else { return nil }
+            let repository = EvClient.Repository(url: parts[0], branch: parts[1])
+            return seen.insert(repository).inserted ? repository : nil
         }
     }
 

@@ -121,6 +121,16 @@ func aResultThatIsNotTheSessionAskedForIsRefused(frame: String) {
     #expect(EvClient.Repository(url: "git@github.com:cirocosta/ev", branch: "main").name == "ev")
 }
 
+@Test func regularGitHubCheckoutAcceptsTheIssueRepositoryURL() {
+    let repository = GitHub.Repository(owner: "o", name: "r")
+    let issue = EvClient.GitHubIssueInput(
+        number: 7, address: "https://github.com/o/r/issues/7", repository: repository
+    )
+    let typed = EvClient.Repository(url: "https://github.com/o/r", branch: "main")
+    #expect(issue.map { EvClient.Repository(url: $0.repositoryURL.absoluteString, branch: "main") } == typed)
+    #expect(EvClient.Repository(url: "https://git.example/o/r/", branch: "main").url == "https://git.example/o/r/")
+}
+
 @Test func aVolumeSessionIsPlacedByItsInputs() throws {
     let json = #"""
     {"id":"a","cwd":"/state/volumes/live/40a7/data",
