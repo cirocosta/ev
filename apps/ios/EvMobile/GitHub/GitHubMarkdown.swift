@@ -66,10 +66,12 @@ struct GitHubMarkdown {
     }
 
     static func task(_ text: String) -> (checked: Bool, label: String)? {
-        let prefix = text.prefix(3)
-        guard prefix == "[ ]" || prefix == "[x]" || prefix == "[X]",
-              text.dropFirst(3).first?.isWhitespace != false
+        let content = text.drop(while: \.isWhitespace)
+        let marker = content.prefix(3)
+        guard marker.count == 3, marker.first == "[", marker.last == "]",
+              let state = marker.dropFirst().first, state.isWhitespace || state == "x" || state == "X",
+              content.dropFirst(3).first?.isWhitespace != false
         else { return nil }
-        return (prefix != "[ ]", String(text.dropFirst(3).drop(while: \.isWhitespace)))
+        return (!state.isWhitespace, String(content.dropFirst(3).drop(while: \.isWhitespace)))
     }
 }

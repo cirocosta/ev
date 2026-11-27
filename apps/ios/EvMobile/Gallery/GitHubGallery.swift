@@ -22,6 +22,7 @@
         @State private var refreshRequest = 0
         @State private var started: [Int] = []
         @State private var picturedDraft: Drafts?
+        @State private var openedLink: URL?
         static let server = URL(string: "http://gallery.test:7448")!
         private static let client = EvClient(endpoint: Endpoint(baseURL: server, token: ""))
         static let repository = GitHub.Repository(owner: "acme", name: "checkout")
@@ -105,6 +106,15 @@
                         number: 24, start: { _, _, _, _ in },
                         fetch: { Self.issue }, shown: Self.seeded(Self.issue)
                     )
+                    .environment(\.openURL, OpenURLAction { url in
+                        openedLink = url
+                        return .handled
+                    })
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if let openedLink {
+                        Text(openedLink.absoluteString).accessibilityIdentifier("gallery-opened-url")
+                    }
                 }
             case .issueSelection:
                 frame("A selection while the issue list refreshes") {
@@ -230,6 +240,10 @@
                     - [ ] Show the `Retry` action after a timeout.
 
                     > The order stays on screen while the payment service reconnects.
+
+                    | # | Scenario |
+                    |---|---|
+                    | #19 | Interrupted handoff |
                     """,
                 ],
                 "comments": [

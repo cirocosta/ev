@@ -168,6 +168,7 @@ private enum Inline {
     private nonisolated(unsafe) static let discussionCache: NSCache<NSString, Box> = {
         let cache = NSCache<NSString, Box>()
         cache.totalCostLimit = 4 << 20
+        cache.countLimit = 2048
         return cache
     }()
 
@@ -201,7 +202,8 @@ private enum Inline {
             }
         }
         if useCache {
-            store.setObject(Box(attributed), forKey: key, cost: text.utf8.count)
+            let cost = gitHub == nil ? text.utf8.count : key.length * 2 + text.utf8.count
+            store.setObject(Box(attributed), forKey: key, cost: cost)
         }
         return attributed
     }

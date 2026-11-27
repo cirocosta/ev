@@ -44,6 +44,17 @@ struct GitHubMarkdownTests {
         #expect(GitHubMarkdown.task("`[x]` code") == nil)
     }
 
+    @Test func taskMarkersAcceptWhitespaceAfterTheBulletAndInsideTheBrackets() throws {
+        let blocks = MarkdownBlock.parse("-  [x] Done\n- [\t] Later")
+        guard case let .list(items) = try #require(blocks.first) else {
+            Issue.record("Expected list items")
+            return
+        }
+        #expect(items.count == 2)
+        #expect(items.map { GitHubMarkdown.task($0.text)?.checked } == [true, false])
+        #expect(items.map { GitHubMarkdown.task($0.text)?.label } == ["Done", "Later"])
+    }
+
     private func context(number: Int, valid: Bool = true) -> GitHubMarkdown {
         GitHubMarkdown(
             address: "\(host)/acme/\(valid ? "checkout" : "different")/issues/\(number)",
