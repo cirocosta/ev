@@ -143,7 +143,7 @@ the columns before it keep their positions.
 
 | Flag | Effect |
 | --- | --- |
-| `--last N` | Prints up to N matching sessions across the listed machines, newest first. Ties use machine name, then full session ID, in ascending order. N must be a positive integer. |
+| `--last N` | Prints up to N matching sessions across the listed machines, newest first. Ties use machine name, then full session ID, in ascending order. N must be a positive integer. Without text search, counts up to 64 let each machine send just its newest candidates. |
 | `--search TEXT` | Keeps sessions whose displayed title or working directory contains the phrase, using Unicode case folding. For example, `STRASSE` also matches `Straße`. |
 | `--status STATUSES` | Keeps sessions whose status is in the comma-separated list. |
 | `--top-level` | Leaves out subagent sessions. |

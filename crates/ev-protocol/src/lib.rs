@@ -8,6 +8,9 @@
 /// `GET /v1/info`. Peers with another version refuse to talk.
 pub const API: u32 = 9;
 
+/// Largest small recent-session count clients request as an owner-side listing hint.
+pub const MAX_SESSION_LIST_LAST: usize = 64;
+
 /// The server accepts a separate checkout-derived image hint in pod requests.
 pub const POD_IMAGE_HINT: &str = "pod-image-hint-v1";
 

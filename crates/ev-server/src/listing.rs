@@ -7,7 +7,8 @@ use ev_store::routine::RunResult;
 use serde::ser::SerializeMap as _;
 use serde::{Deserialize as _, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::hash::Hasher as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -47,20 +48,16 @@ impl Cache {
 #[derive(Default)]
 struct Kept {
     listed: Option<Listed>,
-    /// By the address of the summary each holds, which names it while
-    /// held: a listing finds a session's entry without reading its
-    /// summary, whose keys are a cache miss each.
+    /// Keyed by the address of each summary the listed generation holds.
+    /// Reuse needs no lookup of fields within the summary.
     entries: HashMap<usize, Entry>,
     /// When the sessions' origins are read again; `None` reads them now.
     origins_due: Option<Instant>,
     #[cfg(test)]
     clock: Option<(Instant, Time)>,
 }
-/// A session's encoded entry and what it was decorated from. It holds
-/// the summary, so an unchanged one keeps its address.
+/// A session's encoded entry and the decoration used to build it.
 struct Entry {
-    #[expect(dead_code, reason = "held for its address, which keys the entry")]
-    summary: Arc<Value>,
     status: u8,
     top_level: bool,
     /// The directory whose origin it shows, and that origin.
@@ -82,6 +79,8 @@ struct Listed {
 }
 
 struct Projection {
+    // the ordered summaries used to form these spans also pin the entry cache's address keys.
+    summaries: Vec<Arc<Value>>,
     rows: Vec<Row>,
     completed: Mutex<Option<(Hint, Bytes, String)>>,
 }
@@ -106,9 +105,14 @@ pub(crate) fn listing(app: &App) -> Result<(Bytes, String, crate::gzip::Memo), S
 pub(crate) struct Hint {
     statuses: u8,
     top_level: bool,
+    last: Option<usize>,
 }
 impl Hint {
-    pub(crate) fn parse(status: Option<&str>, top_level: Option<&str>) -> Option<Self> {
+    pub(crate) fn parse(
+        status: Option<&str>,
+        top_level: Option<&str>,
+        last: Option<&str>,
+    ) -> Option<Self> {
         let top_level = match top_level {
             Some("true") => true,
             None | Some("false") => false,
@@ -124,9 +128,23 @@ impl Hint {
                 statuses |= bit;
             }
         }
-        (top_level || statuses != 0).then_some(Self {
+        let last = match last {
+            None => None,
+            Some(value) => {
+                if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                let count = value.parse().ok()?;
+                if !(1..=ev_protocol::MAX_SESSION_LIST_LAST).contains(&count) {
+                    return None;
+                }
+                Some(count)
+            }
+        };
+        (top_level || statuses != 0 || last.is_some()).then_some(Self {
             statuses,
             top_level,
+            last,
         })
     }
 }
@@ -181,33 +199,9 @@ pub(crate) fn filtered(
         }
     }
 
-    let limit = (64 << 10).min(body.len() / 2);
-    if limit < 3 {
+    let Some(projected) = project(&body, &projection.rows, &projection.summaries, hint) else {
         return Ok((body, tag, Some(gzip)));
-    }
-    let mut projected = vec![b'['];
-    let mut end = 0;
-    for row in &projection.rows {
-        let len = row.len as usize;
-        if len == 0 {
-            return Ok((body, tag, Some(gzip)));
-        }
-        let start = end + 1;
-        end = start + len;
-        if hint.top_level && !row.top_level || hint.statuses != 0 && hint.statuses & row.status == 0
-        {
-            continue;
-        }
-        let comma = projected.len() > 1;
-        if projected.len() + len + usize::from(comma) + 2 > limit {
-            return Ok((body, tag, Some(gzip)));
-        }
-        if comma {
-            projected.push(b',');
-        }
-        projected.extend_from_slice(&body[start..end]);
-    }
-    projected.extend_from_slice(b"]\n");
+    };
     let mut hash = std::hash::DefaultHasher::new();
     hash.write(&projected);
     let body = Bytes::from(projected);
@@ -215,6 +209,67 @@ pub(crate) fn filtered(
     // a late scan can only publish to the snapshot it read.
     *projection.completed.lock().unwrap() = Some((hint, body.clone(), tag.clone()));
     Ok((body, tag, None))
+}
+
+fn project(body: &[u8], rows: &[Row], summaries: &[Arc<Value>], hint: Hint) -> Option<Vec<u8>> {
+    debug_assert_eq!(rows.len(), summaries.len());
+    let limit = (64 << 10).min(body.len() / 2);
+    if limit < 3 {
+        return None;
+    }
+    let mut projected = vec![b'['];
+    let mut append = |bytes: &[u8]| {
+        let comma = projected.len() > 1;
+        if projected.len() + bytes.len() + usize::from(comma) + 2 > limit {
+            return None;
+        }
+        if comma {
+            projected.push(b',');
+        }
+        projected.extend_from_slice(bytes);
+        Some(())
+    };
+    let mut newest = BinaryHeap::new();
+    let mut end = 0;
+    for (index, row) in rows.iter().enumerate() {
+        if row.len == 0 {
+            return None;
+        }
+        let start = end + 1;
+        end = start + row.len as usize;
+        if hint.top_level && !row.top_level || hint.statuses != 0 && hint.statuses & row.status == 0
+        {
+            continue;
+        }
+        let bytes = &body[start..end];
+        if let Some(n) = hint.last {
+            let summary = &summaries[index];
+            let id = summary["id"].as_str()?;
+            let updated = summary["updated"].as_str()?.parse::<Time>().ok()?;
+            if id.is_empty() {
+                return None;
+            }
+            // the worst retained rank is at the top; timestamps on the wire can have different offsets.
+            let candidate = (Reverse(updated), id, start, end);
+            if newest.len() < n {
+                newest.push(candidate);
+            } else if let Some(mut worst) = newest.peek_mut()
+                && candidate < *worst
+            {
+                *worst = candidate;
+            }
+        } else {
+            append(bytes)?;
+        }
+    }
+    // copy the winning decorated rows in their original listing order.
+    let mut winners = newest.into_vec();
+    winners.sort_unstable_by_key(|row| row.2);
+    for (_, _, start, end) in winners {
+        append(&body[start..end])?;
+    }
+    projected.extend_from_slice(b"]\n");
+    Some(projected)
 }
 
 /// Session `id`'s entry as the listing shows it, and a strong tag of its
@@ -362,6 +417,7 @@ fn rebuild(
         tag,
         gzip: crate::gzip::Memo::with_listing_gate(&app.listing.gzip_slot),
         projection: Arc::new(Projection {
+            summaries: infos,
             rows,
             completed: Mutex::new(None),
         }),
@@ -372,7 +428,7 @@ fn rebuild(
 /// The entry of `info` as `sessions` decorates it, encoded.
 fn decorate(
     app: &App,
-    info: &Arc<Value>,
+    info: &Value,
     repo: Option<String>,
     decisions: bool,
     now: Time,
@@ -398,7 +454,6 @@ fn decorate(
     let mut hash = std::hash::DefaultHasher::new();
     hash.write(&bytes);
     Ok(Entry {
-        summary: info.clone(),
         status: status_bit(info["status"].as_str().unwrap_or_default()),
         top_level: info["parent"].is_null(),
         cwd: crate::repositories::directory(info).map(str::to_owned),
@@ -828,21 +883,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recent_listing_selects_by_instant_then_session_id() {
+        let (root, app) = finished(12);
+        for (number, time) in [
+            (12, "2025-01-02T02:00:00+02:00"),
+            (13, "2025-01-02T01:30:00Z"),
+            (14, "2025-01-02T05:30:00+04:00"),
+        ] {
+            let id = finished_id(number);
+            let event =
+                json!({"seq":1,"time":time,"type":"session","session":{"id":id,"cwd":root.path()}});
+            std::fs::write(
+                root.path().join(format!("state/sessions/{id}.jsonl")),
+                format!("{event}\n"),
+            )
+            .unwrap();
+        }
+        let response = get(&app, "/v1/sessions?last=1").await.unwrap();
+        let first_tag = response.headers()["ETag"].clone();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], finished_id(13));
+        let path = "/v1/sessions?last=2";
+        let second = get_with_tag(&app, path, first_tag.to_str().ok())
+            .await
+            .unwrap();
+        assert_eq!(second.status(), axum::http::StatusCode::OK);
+        let second_tag = second.headers()["ETag"].clone();
+        assert_ne!(first_tag, second_tag);
+        let body = axum::body::to_bytes(second.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        let mut ids: Vec<_> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [finished_id(13), finished_id(14)]);
+        assert_eq!(
+            get_with_tag(&app, path, second_tag.to_str().ok())
+                .await
+                .unwrap()
+                .status(),
+            axum::http::StatusCode::NOT_MODIFIED
+        );
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test]
     async fn session_list_hints_are_advisory() {
         use axum::http::{StatusCode, header::ETAG};
+        use std::fmt::Write as _;
         let (root, app) = finished(16);
         let id = finished_id(16);
         let child = finished_id(17);
-        for (id, parent) in [
-            (&id, Value::Null),
-            (&child, json!({"session":id,"call":"child"})),
+        let newest_idle = finished_id(18);
+        for (id, parent, time, close) in [
+            (&id, Value::Null, "2025-01-02T00:00:00Z", true),
+            (
+                &child,
+                json!({"session":id,"call":"child"}),
+                "2025-01-04T00:00:00Z",
+                true,
+            ),
+            (&newest_idle, Value::Null, "2025-01-03T00:00:00Z", false),
         ] {
-            let event = json!({"seq":1,"time":"2025-01-02T00:00:00Z","type":"session",
+            let event = json!({"seq":1,"time":time,"type":"session",
                 "session":{"id":id,"cwd":root.path(),"parent":parent}});
-            let close = json!({"seq":2,"time":"2025-01-02T00:00:00Z","type":"close"});
+            let mut journal = format!("{event}\n");
+            if close {
+                let closed = json!({"seq":2,"time":time,"type":"close"});
+                writeln!(journal, "{closed}").unwrap();
+            }
             std::fs::write(
                 root.path().join(format!("state/sessions/{id}.jsonl")),
-                format!("{event}\n{close}\n"),
+                journal,
             )
             .unwrap();
         }
@@ -856,8 +972,22 @@ mod tests {
             "status=idle,future",
             "status=closed&top_level=future",
             "status=closed,idle",
+            "last=1&status=approval,future_state",
+            "last=1&top_level=unknown",
+            "last=0&status=closed",
+            "last=65&status=closed",
+            "last=invalid",
+            "last=999999999999999999999999",
         ] {
-            let response = get(&app, &format!("/v1/sessions?{hint}")).await.unwrap();
+            let path = format!("/v1/sessions?{hint}");
+            assert_eq!(
+                get_with_tag(&app, &path, tag.to_str().ok())
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::NOT_MODIFIED
+            );
+            let response = get(&app, &path).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(response.headers()[ETAG], tag, "{hint}");
             assert!(response.extensions().get::<crate::gzip::Memo>().is_some());
@@ -887,7 +1017,52 @@ mod tests {
                 .status(),
             StatusCode::NOT_MODIFIED
         );
+        let recent = get_with_tag(
+            &app,
+            "/v1/sessions?status=closed&top_level=true&last=1",
+            tag.to_str().ok(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(recent.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(recent.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(bytes, projected);
         app.sessions.shutdown().unwrap();
+    }
+
+    #[test]
+    fn a_recent_projection_requires_a_rank_for_every_eligible_row() {
+        let hint = Hint::parse(None, None, Some("1")).unwrap();
+        let older = json!({"id":"older","updated":"2025-01-01T00:00:00Z","title":"x".repeat(256)});
+        let good = json!({"id":"newer","updated":"2025-01-02T00:00:00Z","damaged":"diagnostic"});
+        let project_pair = |second: &Value| {
+            let encoded = [older.to_string(), second.to_string()];
+            let rows = encoded.each_ref().map(|text| Row {
+                len: u32::try_from(text.len()).unwrap(),
+                status: status_bit("idle"),
+                top_level: true,
+            });
+            project(
+                format!("[{}]\n", encoded.join(",")).as_bytes(),
+                &rows,
+                &[Arc::new(older.clone()), Arc::new(second.clone())],
+                hint,
+            )
+        };
+        let projected = project_pair(&good).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Vec<Value>>(&projected).unwrap(),
+            [good]
+        );
+        for malformed in [
+            json!({"id":"missing-time"}),
+            json!({"id":"invalid-time","updated":"unknown"}),
+            json!({"updated":"2025-01-02T00:00:00Z"}),
+        ] {
+            assert!(project_pair(&malformed).is_none());
+        }
     }
 
     #[tokio::test]
@@ -909,6 +1084,10 @@ mod tests {
         let held = tokio::spawn(get(&app, "/v1/sessions?status=closed,question"));
         let response = tokio::time::timeout(Duration::from_secs(5), async {
             paused.await.unwrap();
+            let full = get(&app, "/v1/sessions").await.unwrap();
+            let busy = get(&app, "/v1/sessions?last=1").await.unwrap();
+            assert_eq!(busy.headers()[ETAG], full.headers()[ETAG]);
+            assert!(busy.extensions().get::<crate::gzip::Memo>().is_some());
             get_with_tag(
                 &app,
                 "/v1/sessions?status=question,closed,closed&top_level=true",
@@ -923,6 +1102,61 @@ mod tests {
         let response = response.expect("a completed projection does not wait for the scan");
         assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(response.headers()[ETAG], tag);
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_held_recent_scan_uses_its_own_summaries_through_a_rebuild() {
+        let (_root, app) = finished(8);
+        get(&app, "/v1/sessions").await.unwrap();
+        let generation = Arc::downgrade(
+            &app.listing
+                .kept
+                .lock()
+                .unwrap()
+                .listed
+                .as_ref()
+                .unwrap()
+                .projection,
+        );
+        let (entered, paused) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel::<()>();
+        *app.listing.before_scan.lock().unwrap() = Some(Box::new(move || {
+            entered.send(()).unwrap();
+            let _ = resume.recv();
+        }));
+        let path = "/v1/sessions?last=1";
+        let held = tokio::spawn(get(&app, path));
+        let rows = |response: axum::response::Response| async move {
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Vec<Value>>(&body).unwrap()
+        };
+        let rebuilt = tokio::time::timeout(Duration::from_secs(5), async {
+            paused.await.unwrap();
+            for i in 0..8 {
+                app.sessions
+                    .get(&finished_id(i))
+                    .unwrap()
+                    .close("test")
+                    .unwrap();
+            }
+            rows(get(&app, "/v1/sessions").await.unwrap()).await
+        })
+        .await;
+        drop(release);
+        let old = rows(held.await.unwrap().unwrap()).await;
+        let rebuilt = rebuilt.expect("the full listing proceeds while the old scan is held");
+        assert_eq!(rebuilt.len(), 8);
+        assert!(rebuilt.iter().all(|row| row["status"] == "closed"));
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0]["id"], finished_id(0));
+        assert_eq!(old[0]["status"], "idle");
+        assert!(generation.upgrade().is_none());
+        let fresh = rows(get(&app, path).await.unwrap()).await;
+        assert_eq!(fresh.len(), 1);
+        assert!(rebuilt.contains(&fresh[0]));
         app.sessions.shutdown().unwrap();
     }
 

@@ -3759,7 +3759,14 @@ fn serve_catalog(
                     break;
                 }
             }
-            let body = match request.split_whitespace().nth(1).unwrap() {
+            let body = match request
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .split('?')
+                .next()
+                .unwrap()
+            {
                 "/v1/info" => info.clone(),
                 "/v1/machines" => machines.clone(),
                 "/v1/sessions" => {
@@ -3938,17 +3945,44 @@ fn session_list_hints_still_filter_on_a_legacy_server() {
         }
     });
     let header = "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS";
-    for (search, expected) in [
-        (None, vec![id, "matching-directory", "other-work"]),
-        (Some("RÉSUMÉ REVIEW"), vec![id, "matching-directory"]),
-        (Some("ΟΣ"), vec![id]),
-        (Some("ος"), vec![id]),
-        (Some("STRASSE"), vec![id]),
-        (Some("some other title"), Vec::new()),
+    for (search, last, sends_last, expected) in [
+        (
+            None,
+            None,
+            false,
+            vec![id, "matching-directory", "other-work"],
+        ),
+        (
+            Some("RÉSUMÉ REVIEW"),
+            None,
+            false,
+            vec![id, "matching-directory"],
+        ),
+        (Some("ΟΣ"), None, false, vec![id]),
+        (Some("ος"), None, false, vec![id]),
+        (Some("STRASSE"), None, false, vec![id]),
+        (Some("some other title"), None, false, Vec::new()),
+        (None, Some("1"), true, vec![id]),
+        (Some("  "), Some("1"), true, vec![id]),
+        (
+            Some("maintenance"),
+            Some("1"),
+            false,
+            vec!["matching-directory"],
+        ),
+        (
+            None,
+            Some("65"),
+            false,
+            vec![id, "matching-directory", "other-work"],
+        ),
     ] {
         let mut args = vec!["sessions", "--status", "idle,question", "--top-level"];
         if let Some(query) = search {
             args.extend(["--search", query]);
+        }
+        if let Some(n) = last {
+            args.extend(["--last", n]);
         }
         let output = checked(run(root, &args));
         let stdout = String::from_utf8(output.stdout).unwrap();
@@ -3958,7 +3992,11 @@ fn session_list_hints_still_filter_on_a_legacy_server() {
         assert_eq!(visible, expected);
         assert_eq!(
             requests.try_recv().unwrap(),
-            "/v1/sessions?status=idle%2Cquestion&top_level=true"
+            if sends_last {
+                "/v1/sessions?status=idle%2Cquestion&top_level=true&last=1"
+            } else {
+                "/v1/sessions?status=idle%2Cquestion&top_level=true"
+            }
         );
     }
 }

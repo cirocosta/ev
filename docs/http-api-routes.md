@@ -128,7 +128,7 @@ never echoes a credential.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
-| `GET /v1/sessions` | client | All sessions, as one JSON array. Returns an `ETag`; `If-None-Match` answers `304`. |
+| `GET /v1/sessions` | client | One session array with an `ETag`. Optional `status`, `top_level` and `last` (1–64) hints can reduce the response. Reapply filters and the limit on the client. |
 | `POST /v1/sessions` | client | Creates a session, or returns the one that `id` already names. Answers the session entry. See below. |
 | `GET /v1/sessions/{id}` | client | One session's entry of the list, with an `ETag`. Does not load the session. [HTTP API](http-api.md) lists the entry's fields. |
 | `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |

@@ -143,9 +143,9 @@ must arrive within 10 seconds.
 **Compression.** Network listeners gzip `200` JSON or NDJSON responses of at
 least 1400 bytes with `Accept-Encoding: gzip`. The Unix socket never compresses.
 
-**Caching.** `GET /v1/sessions` and `GET /v1/sessions/{id}` return a
-strong `ETag`. Send it in `If-None-Match` to get an empty `304` when nothing
-changed. The session list is one unpaginated JSON array.
+**Caching.** Session lists and individual entries return a strong `ETag`. A matching `If-None-Match` returns an empty `304`.
+The list is one unpaginated array. With `last=1` through `64`, an owner may send only its newest matches after status and parent filtering, in listing order.
+Owners may return the full array. Reapply filters and rank by update instant descending, then raw ID ascending. Omit `last` for additional client-side filters.
 
 **Voice room status.** With `voice-room-revision-v1` in `/v1/info`, a full
 [room snapshot](voice-room-protocol.md#room-state-and-ephemeral-text) includes a

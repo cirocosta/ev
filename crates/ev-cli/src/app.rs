@@ -570,8 +570,10 @@ impl App {
         let mut recent = Vec::new();
         let status_hint = args.get("status").to_owned();
         let top_level = args.flag("top-level");
-        let list =
-            move |client: &ev_client::Client| client.list_with_hints(&status_hint, top_level);
+        let owner_limit = last_count.filter(|_| search.is_empty());
+        let list = move |client: &ev_client::Client| {
+            client.list_with_recent_hint(&status_hint, top_level, owner_limit)
+        };
         crate::selection::visit_lists(&servers, list, |server, sessions| {
             let mut sessions = match sessions {
                 Ok(sessions) => sessions,

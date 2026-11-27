@@ -508,14 +508,33 @@ impl Client {
         status: &str,
         top_level: bool,
     ) -> Result<Vec<SessionInfo>, Error> {
-        match (status.is_empty(), top_level) {
-            (true, false) => self.list(),
-            (true, true) => self.list_at(&format!("{SESSIONS}?top_level=true")),
-            (false, _) => self.list_at(&format!(
-                "{SESSIONS}?status={}&top_level={top_level}",
-                escape(status),
-            )),
+        self.list_with_recent_hint(status, top_level, None)
+    }
+
+    /// Suggests an owner-side limit after status and parent filters. Callers still
+    /// rank and filter the result, and must omit the limit for client-only filters.
+    pub fn list_with_recent_hint(
+        &self,
+        status: &str,
+        top_level: bool,
+        last: Option<usize>,
+    ) -> Result<Vec<SessionInfo>, Error> {
+        let last = last.filter(|n| (1..=ev_protocol::MAX_SESSION_LIST_LAST).contains(n));
+        let mut path = match (status.is_empty(), top_level) {
+            (true, false) => {
+                return match last {
+                    Some(n) => self.list_at(&format!("{SESSIONS}?last={n}")),
+                    None => self.list(),
+                };
+            }
+            (true, true) => format!("{SESSIONS}?top_level=true"),
+            (false, _) => format!("{SESSIONS}?status={}&top_level={top_level}", escape(status)),
+        };
+        if let Some(n) = last {
+            use std::fmt::Write as _;
+            let _ = write!(path, "&last={n}");
         }
+        self.list_at(&path)
     }
 
     fn list_at(&self, path: &str) -> Result<Vec<SessionInfo>, Error> {
