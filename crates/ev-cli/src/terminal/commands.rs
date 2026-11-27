@@ -339,26 +339,25 @@ impl Ui<'_> {
         Ok(())
     }
 
+    fn loading_command(&mut self, text: &str, words: &[&str]) -> Result<()> {
+        let pending = match words {
+            ["/help", ..] | ["/quit" | "/exit"] => return self.command(text),
+            ["/status"] => "full session status",
+            ["/queue"] | ["/queue", "--all"] => "input queue",
+            _ => return self.print("ev: waiting for session replay; draft kept"),
+        };
+        let phase = if self.reconnect == Reconnect::Disconnected {
+            "disconnected"
+        } else {
+            "replaying"
+        };
+        self.print(&format!("ev: {phase}; {pending} pending; draft kept"))
+    }
+
     pub(super) fn send_line(&mut self, text: String, mode: &str) -> Result<()> {
         if self.transition {
             return self
                 .print("ev: changing sessions; your draft is kept until the target is confirmed");
-        }
-        if !self.live {
-            if matches!(text.trim_end(), "/status" | "/queue" | "/queue --all") {
-                let phase = if self.reconnect == Reconnect::Disconnected {
-                    "disconnected"
-                } else {
-                    "replaying"
-                };
-                let what = if text.trim_end() == "/status" {
-                    "full session status"
-                } else {
-                    "input queue"
-                };
-                return self.print(&format!("ev: {phase}; {what} pending; draft kept"));
-            }
-            return self.print("ev: waiting for session replay; draft kept");
         }
         // only a slash in the first column opens a command; preserve literal
         // input even when an observer would otherwise run a local command.
@@ -368,6 +367,9 @@ impl Ui<'_> {
         } else {
             Vec::new()
         };
+        if !self.live {
+            return self.loading_command(&text, &words);
+        }
         let local_command = matches!(
             words.as_slice(),
             ["/model" | "/provider" | "/effort" | "/quit" | "/exit"]
