@@ -8,6 +8,7 @@ mod history;
 mod replay;
 mod replies;
 mod requests;
+mod sessions;
 mod stream;
 mod voice;
 use composer::{Pacer, Paint};
@@ -71,6 +72,7 @@ enum Update {
     Finished(Completion),
     Located(Box<Located>),
     Print(String),
+    Sessions(sessions::Listing),
     SettingsAccepted {
         history: u64,
         notice: SettingsNotice,
@@ -687,6 +689,9 @@ impl<'a> Ui<'a> {
             }
             Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
+            Update::Sessions(listing) => {
+                self.print(&listing.render(usize::from(self.columns())))?
+            }
             Update::SettingsAccepted { history, notice } => {
                 if history != self.settings_history || notice.seq == 0 {
                     self.print(

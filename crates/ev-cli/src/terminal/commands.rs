@@ -21,8 +21,8 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
                 "Starts a session in the same directory with the current settings.",
             ),
             (
-                "/resume [ID]",
-                "Lists sessions, or switches to the session with this ID or unique prefix.",
+                "/resume [ID|--all]",
+                "Lists recent open sessions. Use --all for the full list, or an ID or unique prefix to switch.",
             ),
             (
                 "/fork [PROMPT]",
@@ -360,7 +360,11 @@ impl Ui<'_> {
         // the line is its reply.
         let replying = !observing && self.question.is_some() && !slash;
         let held = replying || !observing && self.approval.is_some();
-        let reads = local_command || matches!(words.as_slice(), ["/resume"] | ["/voice", "status"]);
+        let reads = local_command
+            || matches!(
+                words.as_slice(),
+                ["/resume"] | ["/resume", "--all", ..] | ["/voice", "status"]
+            );
         // these claim only where they go, which leaves the driver in control here.
         let leaves = observing && matches!(words.as_slice(), ["/new"] | ["/resume", _]);
         if words.first() == Some(&"/fork") && !replying || reads && !held || leaves {
@@ -703,6 +707,7 @@ impl Ui<'_> {
                 };
                 self.navigate(move |client, _| Ok(Some(client.create(&request)?)))?;
             }
+            ["/resume"] | ["/resume", "--all"] => self.list_sessions(words.len() == 2),
             ["/resume", prefix] => {
                 let app = self.app.clone();
                 let args = self.args.clone();
@@ -714,26 +719,6 @@ impl Ui<'_> {
                     report(Update::Located(Box::new((client, session, machine))));
                     Ok(None)
                 })?;
-            }
-            ["/resume"] => {
-                let report = self.reporter();
-                self.action(Lane::Normal, move |client, _| {
-                    let lines = client
-                        .list()?
-                        .into_iter()
-                        .map(|session| {
-                            format!(
-                                "{}  {}  {}",
-                                session.id,
-                                session.status,
-                                session.display_title()
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    report(Update::Print(lines));
-                    Ok(None)
-                });
             }
             ["/model" | "/effort" | "/provider", ..] => {
                 if !self.configure(&words)? {
