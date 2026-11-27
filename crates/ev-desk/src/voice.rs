@@ -65,13 +65,18 @@ struct Call {
 struct Gates {
     device: Option<Arc<Device>>,
     capture: Option<u64>,
-    latest_mute: u64,
-    pending_mute: bool,
-    rejoin_muted: bool,
+    mute: MuteGate,
     cut: bool,
     epoch: u64,
     sequence: u64,
     joined: bool,
+}
+
+#[derive(Default)]
+struct MuteGate {
+    ticket: u64,
+    pending: bool,
+    rejoin_muted: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -109,7 +114,7 @@ impl Call {
         }
     }
     fn finish(&self, outcome: Result<(), Failure>) {
-        let muted = self.gates.lock().rejoin_muted;
+        let muted = self.gates.lock().mute.rejoin_muted;
         self.publish(|s| {
             let (phase, msg) = if self.stop.is_cancelled() {
                 (Phase::Off, String::new())
@@ -234,15 +239,18 @@ impl Voice {
             wake: Box::new(wake),
             changed: parking_lot::Condvar::new(),
             gates: Mutex::new(Gates {
-                rejoin_muted: muted,
+                mute: MuteGate {
+                    rejoin_muted: muted,
+                    ..MuteGate::default()
+                },
                 ..Gates::default()
             }),
             stop: CancellationToken::new(),
             retry: Notify::new(),
             overflow: CancellationToken::new(),
             audio_worker: Mutex::default(),
-            mic_level: Default::default(),
-            speaker_level: Default::default(),
+            mic_level: Mutex::default(),
+            speaker_level: Mutex::default(),
             controls: tx,
         });
         self.call = Some(c.clone());
@@ -270,7 +278,7 @@ impl Voice {
         }
     }
 
-    /// AppKit quits as soon as its delegate returns. Give the pinned release
+    /// `AppKit` quits as soon as its delegate returns. Give the pinned release
     /// one bounded opportunity to finish before its runtime disappears.
     pub fn shutdown(&mut self) {
         let Some(c) = &self.call else { return };
@@ -302,16 +310,16 @@ impl Voice {
                 }
             }
             Control::Mute | Control::Unmute => {
-                g.pending_mute = true;
-                g.rejoin_muted = true;
-                g.latest_mute += 1;
+                g.mute.pending = true;
+                g.mute.rejoin_muted = true;
+                g.mute.ticket += 1;
                 g.capture = None;
                 if let Some(d) = &g.device {
                     d.set_muted(true);
                 }
             }
         }
-        if c.controls.try_send((action, g.latest_mute)).is_err() {
+        if c.controls.try_send((action, g.mute.ticket)).is_err() {
             drop(g);
             c.overflow.cancel();
             c.close_audio();
@@ -424,7 +432,7 @@ async fn run(
             match a.release(room.as_ref()).await {
                 Ok(()) => break,
                 Err(e) => c.publish(|s| {
-                    s.message = format!("Microphone off. Release unconfirmed: {e}. Retry End.")
+                    s.message = format!("Microphone off. Release unconfirmed: {e}. Retry End.");
                 }),
             }
             tokio::select! {()=c.retry.notified()=>{},()=shutdown.cancelled()=>return}
