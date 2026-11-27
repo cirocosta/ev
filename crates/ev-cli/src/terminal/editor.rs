@@ -818,6 +818,25 @@ mod tests {
         KeyEvent::new(code, modifiers)
     }
     #[test]
+    fn cursor_and_delete_step_over_a_visible_character() {
+        for cluster in ["👩‍💻", "🇨🇭", "e\u{301}"] {
+            let mut draft = Draft::default();
+            draft.set(&format!("a{cluster}b"));
+            draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
+            draft.edit(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+            draft.insert("X");
+            assert_eq!(draft.text, format!("aX{cluster}b"));
+            draft.edit(key(KeyCode::Right, KeyModifiers::NONE));
+            draft.edit(key(KeyCode::Backspace, KeyModifiers::NONE));
+            assert_eq!(draft.text, "aXb");
+            draft.set(&format!("{cluster}z"));
+            draft.edit(key(KeyCode::Home, KeyModifiers::NONE));
+            draft.edit(key(KeyCode::Delete, KeyModifiers::NONE));
+            assert_eq!(draft.text, "z");
+        }
+    }
+
+    #[test]
     fn middle_editing_and_unicode_boundaries_preserve_the_unsent_text() {
         let mut draft = Draft::default();
         draft.set("aéz");
