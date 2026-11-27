@@ -17,7 +17,7 @@ pub fn linux_preview(input: &[String]) -> bool {
     cfg!(target_os = "linux") && input.first().is_some_and(|word| word == "--linux-preview")
 }
 
-pub fn directory(input: &[String]) -> Result<Option<Directory>> {
+pub fn directory_args(input: &[String]) -> Result<Option<Args>> {
     if input.first().is_none_or(|word| {
         [
             "open", "review", "settings", "sessions", "dump", "perf", "showcase",
@@ -26,7 +26,10 @@ pub fn directory(input: &[String]) -> Result<Option<Directory>> {
     }) {
         return Ok(None);
     }
-    let args = Args::plain(input, &["resume"], &[])?;
+    Args::plain(input, &["resume"], &[]).map(Some)
+}
+
+pub fn directory(args: &Args) -> Result<Directory> {
     if args.words.len() != 1 || args.words[0].is_empty() {
         return Err(Error::Usage(
             "use ev view DIR [--resume SESSION_ID] to open a directory session".into(),
@@ -47,10 +50,10 @@ pub fn directory(input: &[String]) -> Result<Option<Directory>> {
     if !path.is_dir() {
         return Err(Error::Usage("view directory must be a directory".into()));
     }
-    Ok(Some(Directory {
+    Ok(Directory {
         path,
         resume: resume.to_owned(),
-    }))
+    })
 }
 
 pub fn window(input: &[String]) -> bool {
@@ -199,7 +202,7 @@ mod tests {
     fn reserved_viewer_commands_are_not_directory_paths() {
         for command in ["open", "settings", "sessions", "dump", "perf", "showcase"] {
             assert!(
-                directory(&strings(&[command, "--arbitrary-viewer-flag"]))
+                directory_args(&strings(&[command, "--arbitrary-viewer-flag"]))
                     .unwrap()
                     .is_none()
             );
@@ -207,21 +210,17 @@ mod tests {
     }
     #[test]
     fn flags_before_directory_and_literal_reserved_directory_are_supported() {
+        let parse = |input: &[&str]| directory(&directory_args(&strings(input))?.unwrap());
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().to_str().unwrap();
         let expected = temp.path().canonicalize().unwrap();
-        let launch = directory(&strings(&["--resume", "abc", path]))
-            .unwrap()
-            .unwrap();
+        let launch = parse(&["--resume", "abc", path]).unwrap();
         assert_eq!(launch.resume, "abc");
         assert_eq!(launch.path, expected);
-        assert!(directory(&strings(&[path, "extra"])).is_err());
-        assert!(directory(&strings(&[path, "--resume", "last"])).is_err());
-        assert!(directory(&strings(&[path, "--resume="])).is_err());
-        assert_eq!(
-            directory(&strings(&["--", path])).unwrap().unwrap().path,
-            expected
-        );
+        assert!(parse(&[path, "extra"]).is_err());
+        assert!(parse(&[path, "--resume", "last"]).is_err());
+        assert!(parse(&[path, "--resume="]).is_err());
+        assert_eq!(parse(&["--", path]).unwrap().path, expected);
     }
     #[test]
     fn only_valid_live_dump_forms_start_the_server() {

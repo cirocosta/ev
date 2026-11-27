@@ -4,9 +4,10 @@ use std::io::{Read as _, Write as _};
 use crate::{Error, Result, app::App, args::Args};
 
 impl App {
-    pub fn remote(&self, input: &[String]) -> Result<()> {
+    pub fn remote(input: &[String]) -> Result<()> {
         let args = Args::plain(input, &["url"], &["token-stdin", "default"])?;
-        let path = self.paths.state.join("remotes.json");
+        let app = Self::find()?;
+        let path = app.paths.state.join("remotes.json");
         let mut profiles = ev_client::remotes::Profiles::load(&path)?;
         match args
             .words

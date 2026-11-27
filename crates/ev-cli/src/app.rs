@@ -58,19 +58,11 @@ pub fn run(input: &[String]) -> Result<()> {
         }
         _ => {}
     }
-    let paths = Paths::find().map_err(|error| match input.first().map(String::as_str) {
-        Some("decide") => Error::Failed(error.to_string()),
-        _ => error,
-    })?;
-    let app = App {
-        paths,
-        client_id: ev_client::new_client_id("ev-cli"),
-    };
     let (command, rest) = input
         .split_first()
         .map_or(("", input), |(command, rest)| (command.as_str(), rest));
     match command {
-        "serve" => app.serve(rest),
+        "serve" => App::serve(rest),
         "stop" | "restart" => {
             let booleans: &[&str] = if command == "restart" {
                 &["force"]
@@ -78,6 +70,7 @@ pub fn run(input: &[String]) -> Result<()> {
                 &[]
             };
             let args = Args::plain(rest, &[], booleans)?;
+            let app = App::find()?;
             no_words(&args)?;
             let client = app.paths.client(&app.client_id);
             if command == "restart" {
@@ -87,30 +80,30 @@ pub fn run(input: &[String]) -> Result<()> {
             }
             Ok(())
         }
-        "remote" => app.remote(rest),
-        "pair" => crate::pair::run(&app, rest),
-        "view" => app.view(rest),
-        crate::login_path::REFRESH => Ok(crate::login_path::refresh(&app.paths.state)?),
-        "dictate" => crate::dictate::run(rest, &app.paths),
-        "ask" => app.ask(rest),
+        "remote" => App::remote(rest),
+        "pair" => crate::pair::run(rest),
+        "view" => App::view(rest),
+        crate::login_path::REFRESH => Ok(crate::login_path::refresh(&Paths::find()?.state)?),
+        "dictate" => crate::dictate::run(rest),
+        "ask" => App::ask(rest),
         // its exit status 1 means no, so failures take another, and only
         // a yes exits 0, help included.
-        "decide" => app.judge(rest).map_err(|error| match error {
+        "decide" => App::judge(rest).map_err(|error| match error {
             Error::Help => Error::Usage(DECIDE_HELP.into()),
             Error::Usage(_) | Error::Child(_) | Error::Failed(_) => error,
             error => Error::Failed(error.to_string()),
         }),
-        "sessions" => app.sessions(rest),
-        "show" => app.show(rest),
-        "volumes" => app.volumes(rest),
-        "machines" => app.machines(rest),
-        "compute" => app.compute(rest),
-        "top" => app.top(rest),
-        "mcp" => app.mcp(rest),
-        "close" => app.close(rest),
-        "pod" => app.pod(rest),
-        "resume" => app.interactive(command, rest),
-        _ => app.interactive("", input),
+        "sessions" => App::sessions(rest),
+        "show" => App::show(rest),
+        "volumes" => App::volumes(rest),
+        "machines" => App::machines(rest),
+        "compute" => App::compute(rest),
+        "top" => App::top(rest),
+        "mcp" => App::mcp(rest),
+        "close" => App::close(rest),
+        "pod" => App::pod(rest),
+        "resume" => App::interactive(command, rest),
+        _ => App::interactive("", input),
     }
 }
 
@@ -125,16 +118,24 @@ pub struct App {
 pub type Located = (Client, SessionInfo, String);
 
 impl App {
-    fn serve(&self, input: &[String]) -> Result<()> {
+    pub(super) fn find() -> Result<Self> {
+        Ok(Self {
+            paths: Paths::find()?,
+            client_id: ev_client::new_client_id("ev-cli"),
+        })
+    }
+
+    fn serve(input: &[String]) -> Result<()> {
         let args = Args::plain(
             input,
             &["listen"],
             &["tailscale", "tailscale-announce", "mdns"],
         )?;
+        let app = Self::find()?;
         no_words(&args)?;
         let mut config = ev_server::Config::new(
-            self.paths.state.clone(),
-            self.paths.config.clone(),
+            app.paths.state.clone(),
+            app.paths.config.clone(),
             std::env::current_dir().map_err(|error| Error::at("the working directory", error))?,
         );
         BUILD.clone_into(&mut config.build);
@@ -352,8 +353,9 @@ impl App {
         }
     }
 
-    fn ask(&self, input: &[String]) -> Result<()> {
+    fn ask(input: &[String]) -> Result<()> {
         let args = Args::parse(input, &[], &["json", "stdin"])?;
+        let app = Self::find()?;
         if args.continues() {
             keeps_permissions(&args)?;
             if args.has("cwd") {
@@ -367,19 +369,19 @@ impl App {
             return Err(Error::Usage("ask requires a prompt".into()));
         }
         let (client, session) = if args.continues() {
-            let (client, session, _) = self.locate(&args, args.get("id"))?;
+            let (client, session, _) = app.locate(&args, args.get("id"))?;
             (client, session)
         } else {
-            let client = self.connect(args.get("remote"))?;
-            let session = self.create(&client, &args)?;
+            let client = app.connect(args.get("remote"))?;
+            let session = app.create(&client, &args)?;
             (client, session)
         };
         if !args.flag("json") {
-            return self.ask_session(&client, &args, &session, &prompt);
+            return app.ask_session(&client, &args, &session, &prompt);
         }
         // a script is owed the session from here on, whatever fails.
         *owed() = Some(Outcome::new(&session.id));
-        let result = self.ask_session(&client, &args, &session, &prompt);
+        let result = app.ask_session(&client, &args, &session, &prompt);
         let reported = report(&result);
         // a signal since the turn's wait may have printed the object as
         // its own: its watcher owns the exit then too.
@@ -424,8 +426,9 @@ impl App {
     }
 
     /// `ev decide`: an ask whose answer is Jev's, as JSON on stdout.
-    fn judge(&self, input: &[String]) -> Result<()> {
+    fn judge(input: &[String]) -> Result<()> {
         let args = Args::parse(input, &[], &[])?;
+        let app = Self::find()?;
         args.check_retry()?;
         let question = words_or_stdin(&args, prompt_from)?;
         if question.is_empty() {
@@ -433,11 +436,11 @@ impl App {
         }
         let questions = crate::judge::questions(&question)?;
         let prompt = crate::judge::prompt(&question, &questions)?;
-        let client = self.connect(args.get("remote"))?;
-        let session = self.create(&client, &args)?;
+        let client = app.connect(args.get("remote"))?;
+        let session = app.create(&client, &args)?;
         say!("ev: session {}", session.id);
         let mut transcript = crate::judge::Transcript::default();
-        run_turn(self, &client, &args, &session.id, &prompt, |event| {
+        run_turn(&app, &client, &args, &session.id, &prompt, |event| {
             if let Some(text) = transcript.record(event) {
                 say!("{text}");
             }
@@ -452,14 +455,15 @@ impl App {
         }
     }
 
-    fn sessions(&self, input: &[String]) -> Result<()> {
+    fn sessions(input: &[String]) -> Result<()> {
         if let Some(("delete", rest)) = input
             .split_first()
             .map(|(word, rest)| (word.as_str(), rest))
         {
-            return self.delete_session(rest);
+            return Self::delete_session(rest);
         }
         let args = Args::plain(input, &["remote", "status", "search"], &["top-level"])?;
+        let app = Self::find()?;
         no_words(&args)?;
         let matches = crate::selection::search_phrase(args.get("search"));
         let statuses = args.get("status").split(',').collect::<Vec<_>>();
@@ -478,14 +482,14 @@ impl App {
         {
             return Err(Error::Usage("--status must be a comma-separated list of idle,running,approval,question,closed,provisioning".into()));
         }
-        let client = self.connect(args.get("remote"))?;
+        let client = app.connect(args.get("remote"))?;
         let servers = if args.get("remote").is_empty() {
             ev_client::discover(&client)?
         } else {
             vec![ev_client::Server {
                 machine: args.get("remote").into(),
                 client: client.clone(),
-                local: self.local_client(&client),
+                local: app.local_client(&client),
                 host: None,
                 build: String::new(),
             }]
@@ -554,10 +558,11 @@ impl App {
         })
     }
 
-    fn machines(&self, input: &[String]) -> Result<()> {
+    fn machines(input: &[String]) -> Result<()> {
         let args = Args::plain(input, &[], &[])?;
+        let app = Self::find()?;
         no_words(&args)?;
-        let local = self.paths.local(&self.client_id, true)?;
+        let local = app.paths.local(&app.client_id, true)?;
         for machine in local.refresh_machines()? {
             writeln!(
                 std::io::stdout(),
@@ -576,17 +581,19 @@ impl App {
     }
 
     /// A shell in a pod session's pod, through the local kubectl.
-    fn pod(&self, input: &[String]) -> Result<()> {
+    fn pod(input: &[String]) -> Result<()> {
         let args = crate::pod::arguments(input)?;
-        let (_, session, machine) = self.locate(&args, &args.words[0])?;
+        let app = Self::find()?;
+        let (_, session, machine) = app.locate(&args, &args.words[0])?;
         crate::pod::open(&session, !machine.is_empty())
     }
 
     /// Removes a closed session and its volume for good, which `ev close`
     /// keeps. A destructive verb names its session: a full ID or a unique
     /// prefix, never `last`, and says which machine it reached.
-    fn delete_session(&self, input: &[String]) -> Result<()> {
+    fn delete_session(input: &[String]) -> Result<()> {
         let args = Args::plain(input, &["remote"], &["yes"])?;
+        let app = Self::find()?;
         let [reference] = args.words.as_slice() else {
             return Err(Error::Usage(
                 "sessions delete requires one session ID or unique prefix".into(),
@@ -597,7 +604,7 @@ impl App {
                 "sessions delete takes a session ID or unique prefix, not last".into(),
             ));
         }
-        let (client, session, machine) = self.locate(&args, reference)?;
+        let (client, session, machine) = app.locate(&args, reference)?;
         // locate stops at a local match; a prefix that deletes must be
         // unique on every machine it could reach.
         if args.get("remote").is_empty() && *reference != session.id {
@@ -655,20 +662,21 @@ impl App {
         Ok(())
     }
 
-    fn close(&self, input: &[String]) -> Result<()> {
+    fn close(input: &[String]) -> Result<()> {
         // --cwd chooses the directory whose last session `last` names.
         let args = Args::plain(
             input,
             &["remote", "cwd"],
             &["keep-workspace", "discard-workspace"],
         )?;
+        let app = Self::find()?;
         if args.words.len() != 1 || args.flag("keep-workspace") && args.flag("discard-workspace") {
             return Err(Error::Usage(
                 "close requires one session ID and at most one of --keep-workspace or --discard-workspace"
                     .into(),
             ));
         }
-        let (client, session, machine) = self.locate(&args, &args.words[0])?;
+        let (client, session, machine) = app.locate(&args, &args.words[0])?;
         client.claim(&session.id)?;
         client.close(
             &session.id,
@@ -682,7 +690,7 @@ impl App {
         say!("ev: closed {}", session.id);
         if let Some(volume) = &session.volume
             && !machine.is_empty()
-            && !self.local_client(&client)
+            && !app.local_client(&client)
         {
             // a path on another machine means nothing here.
             say!(
@@ -720,12 +728,13 @@ impl App {
         Ok(())
     }
 
-    fn interactive(&self, command: &str, input: &[String]) -> Result<()> {
+    fn interactive(command: &str, input: &[String]) -> Result<()> {
         let mut args = if command == "resume" {
             Args::promptless(input, &[], &["compact"])?
         } else {
             Args::parse(input, &[], &["compact"])?
         };
+        let app = Self::find()?;
         let (client, session, prompt) = if command == "resume" {
             if ["input", "id", "pod", "on", "image"]
                 .iter()
@@ -743,7 +752,7 @@ impl App {
                 return Err(Error::Usage("resume accepts at most one session ID".into()));
             }
             let reference = args.words.first().map_or("last", String::as_str);
-            let (client, session, machine) = self.locate(&args, reference)?;
+            let (client, session, machine) = app.locate(&args, reference)?;
             configure(&client, &session.id, &args)?;
             args.set_remote(machine);
             (client, session, String::new())
@@ -762,42 +771,44 @@ impl App {
                     "the interactive client needs a terminal on stdin and stdout and a TERM other than dumb; pass a prompt, or use ev ask in scripts".into(),
                 ));
             }
-            let client = self.connect(args.get("remote"))?;
-            let session = self.create(&client, &args)?;
+            let client = app.connect(args.get("remote"))?;
+            let session = app.create(&client, &args)?;
             (client, session, prompt)
         };
         if !terminal_available() {
             say!("ev: session {}", session.id);
-            return run_ask(self, &client, &args, &session.id, &prompt);
+            return run_ask(&app, &client, &args, &session.id, &prompt);
         }
-        terminal::run(self, client, session, args, prompt)
+        terminal::run(&app, client, session, args, prompt)
     }
 
-    fn view(mut self, input: &[String]) -> Result<()> {
+    fn view(input: &[String]) -> Result<()> {
         let replace = input.first().is_some_and(|word| word == "--exec");
         let input = if replace { &input[1..] } else { input };
         let preview = crate::view::linux_preview(input);
         let launch = if preview {
             None
         } else {
-            crate::view::directory(input)?
+            crate::view::directory_args(input)?
         };
+        let mut app = Self::find()?;
+        let launch = launch.as_ref().map(crate::view::directory).transpose()?;
         if replace {
             // before the server and the viewer start: both get it.
-            self.paths.path = crate::login_path::launch(&self.paths.state);
+            app.paths.path = crate::login_path::launch(&app.paths.state);
         }
         if preview {
             // The preview owns its socket selection. Keep launch errors on
             // the caller's terminal, including a missing X11 display.
-            return self.start_viewer(input, true);
+            return app.start_viewer(input, true);
         }
         let mut forwarded = input.to_vec();
         if crate::view::needs_server(input) {
-            let client = self
+            let client = app
                 .paths
-                .local(&self.client_id, !replace && !crate::view::window(input))?;
+                .local(&app.client_id, !replace && !crate::view::window(input))?;
             if let Some(directory) = launch {
-                let session = crate::view::session(&client, &directory, self.environment(&client))?;
+                let session = crate::view::session(&client, &directory, app.environment(&client))?;
                 writeln!(
                     std::io::stdout(),
                     "ev session {} on local | {}",
@@ -807,7 +818,7 @@ impl App {
                 forwarded = vec!["open".into(), "--local".into(), session.id];
             }
         }
-        self.start_viewer(&forwarded, replace)
+        app.start_viewer(&forwarded, replace)
     }
 
     fn start_viewer(&self, args: &[String], replace: bool) -> Result<()> {

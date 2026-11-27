@@ -192,12 +192,32 @@ fn option_help_uses_the_command_parser_without_a_home_directory() {
         ("show", &["show", "--transcript", "--help"][..]),
         ("sessions", &["sessions", "--top-level", "-help"]),
         ("ask", &["ask", "--json", "-h"]),
+        ("sessions", &["sessions", "delete", "--yes", "-h"]),
+        ("view", &["view", "./missing", "-h"]),
     ] {
         let expected = checked(run(&["help", topic]));
         let actual = checked(run(args));
         assert_eq!(actual.stdout, expected.stdout, "{args:?}");
         assert_eq!(actual.stderr, b"");
     }
+    let mut ask = command(dir.path());
+    ask.env_clear()
+        .args(["ask", "--stdin", "--help"])
+        .stdin(Stdio::piped());
+    // bounded keeps the writer open until the process exits.
+    let actual = checked(bounded(ask));
+    assert_eq!(actual.stdout, checked(run(&["help", "ask"])).stdout);
+    assert!(actual.stderr.is_empty());
+
+    let decision = run(&["decide", "--model", "small", "--help"]);
+    assert_eq!(decision.status.code(), Some(2));
+    assert!(decision.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&decision.stderr).contains("decide answers a question"));
+
+    let view = run(&["view", "./missing"]);
+    assert_eq!(view.status.code(), Some(1));
+    assert!(view.stdout.is_empty());
+    assert_eq!(view.stderr, b"ev: HOME is required to locate ev files\n");
 }
 
 #[test]

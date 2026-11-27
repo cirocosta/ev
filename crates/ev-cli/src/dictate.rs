@@ -41,13 +41,14 @@ impl TokenSource for Auth {
     }
 }
 
-pub fn run(input: &[String], paths: &Paths) -> Result<()> {
+pub fn run(input: &[String]) -> Result<()> {
     // a usage mistake is reported before provider policy or audio work.
     let args = Args::plain(input, &["input"], &["stdio"])?;
+    let paths = Paths::find()?;
     no_words(&args)?;
     let config = ev_voice::dictate::Config {
         input: args.has("input").then(|| args.get("input").into()),
-        engine: engine(paths)?,
+        engine: engine(&paths)?,
     };
     ev_voice::dictate::run_stdio(config).map_err(|error| Error::Message(error.to_string()))
 }

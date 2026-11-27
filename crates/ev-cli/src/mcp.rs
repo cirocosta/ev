@@ -6,8 +6,9 @@ use crate::{Error, Result, app::App, args::Args};
 const USAGE: &str = "mcp accepts list [--connect], show NAME, remove NAME, enable NAME, disable NAME, auth NAME, logout NAME, add NAME FILE, or trust approve|reject NAME FINGERPRINT";
 
 impl App {
-    pub fn mcp(&self, input: &[String]) -> Result<()> {
+    pub fn mcp(input: &[String]) -> Result<()> {
         let args = Args::plain(input, &["remote", "cwd"], &["connect"])?;
+        let app = Self::find()?;
         let words = args.words.iter().map(String::as_str).collect::<Vec<_>>();
         let action = *words.first().ok_or_else(|| Error::Usage(USAGE.into()))?;
         if !matches!(
@@ -35,11 +36,11 @@ impl App {
             if !args.get("remote").is_empty() {
                 return Err(Error::Usage("MCP auth and logout require a terminal on the execution host; do not use --remote".into()));
             }
-            return self.mcp_auth(action, name, &here()?);
+            return app.mcp_auth(action, name, &here()?);
         }
-        let client = self.connect(args.get("remote"))?;
+        let client = app.connect(args.get("remote"))?;
         // this directory means nothing to another machine, which uses its own.
-        let cwd = if self.local_client(&client) {
+        let cwd = if app.local_client(&client) {
             here()?
         } else {
             args.get("cwd").to_owned()
