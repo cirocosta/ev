@@ -313,3 +313,30 @@ fn ending_a_held_control_keeps_old_audio_and_receipts_out_of_the_replacement() {
         assert_eq!(ev_voice::audio::parse_wav(&wave).unwrap(), vec![0x42; pcm]);
     });
 }
+
+#[test]
+fn normal_server_close_before_status_ends_the_call() {
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+    exercise(async |hub| {
+        let target = Target::new("machine", "s").await;
+        let wake = Arc::new(Notify::new());
+        let mut voice = Voice::default();
+        let (snapshot, mut media) = target.join(hub, &mut voice, &wake, false, None).await;
+        media
+            .close(Some(CloseFrame {
+                code: CloseCode::Normal,
+                reason: "room ended".into(),
+            }))
+            .await
+            .unwrap();
+        let release = Request::next(
+            &target.server,
+            "DELETE",
+            &format!("{}/r?generation=5", target.base),
+        )
+        .await;
+        assert_eq!(release.attempt, snapshot["attempt"].as_str().unwrap());
+        release.reply("204 No Content", "").await;
+        wait_for(&voice, &wake, |s| s.phase == Phase::Off).await;
+    });
+}

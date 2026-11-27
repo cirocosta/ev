@@ -35,7 +35,7 @@ pub(super) async fn conversation(
     let (device, mut frames) = loop {
         tokio::select! {
             ready = &mut opening => break ready.map_err(problem)?.map_err(problem)?,
-            packet = media.receive() => {packet.map_err(lost)?;}
+            packet = media.receive() => { if packet.map_err(lost)?.is_none() { return Ok(()); } }
         }
     };
     c.gates.lock().device = Some(device.clone());
@@ -126,7 +126,7 @@ async fn duplex(
                 }
             }
             result = media.receive() => {
-                let Some(bytes) = result.map_err(lost)? else {continue};
+                let Some(bytes) = result.map_err(lost)? else { return Ok(()); };
                 let p=Packet::decode(&bytes).expect("validated packet");
                 let mut g=c.gates.lock();
                 if p.epoch<g.epoch || p.sequence<=g.sequence {continue;}
