@@ -67,6 +67,7 @@ enum Prompt {
     #[default]
     Message,
     Observing,
+    Loading,
     Search,
     Waiting,
     Approval(String, u64),
@@ -83,6 +84,7 @@ impl Prompt {
         match self {
             Self::Message | Self::Observing => "> ",
             Self::Search => "find> ",
+            Self::Loading => "loading> ",
             Self::Waiting => "waiting> ",
             Self::Approval(_, _) => "approve [y/N]> ",
             Self::Deciding(_) => "deciding> ",
@@ -107,7 +109,9 @@ pub(super) struct PaintedPrompt {
 
 impl PaintedPrompt {
     fn matches(&self, session: u64, controller: &str, prompt: &Prompt) -> bool {
-        self.session == session && self.controller == controller && self.prompt == *prompt
+        self.session == session
+            && self.prompt == *prompt
+            && (*prompt == Prompt::Loading || self.controller == controller)
     }
 }
 
@@ -252,6 +256,9 @@ impl Ui<'_> {
     fn prompt_destination(&self) -> Prompt {
         if self.search.is_some() {
             return Prompt::Search;
+        }
+        if !self.live {
+            return Prompt::Loading;
         }
         if self.controller != self.client.id() {
             return Prompt::Observing;

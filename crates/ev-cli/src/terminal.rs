@@ -382,6 +382,8 @@ impl<'a> Ui<'a> {
         let controller = client.id().to_owned();
         let tty = io::stdout().is_terminal();
         let compact = !args.has("compact") || args.flag("compact");
+        let initial = (!prompt.trim().is_empty()).then_some(prompt);
+        let history: Vec<_> = initial.iter().cloned().collect();
         Self {
             app,
             client,
@@ -390,9 +392,9 @@ impl<'a> Ui<'a> {
             args,
             draft: Draft::default(),
             last_cut: String::new(),
-            history: Vec::new(),
+            recalled: history.len(),
+            history,
             search: None,
-            recalled: 0,
             edits: HashMap::new(),
             approval: None,
             question: None,
@@ -404,7 +406,7 @@ impl<'a> Ui<'a> {
             streamed: ev_protocol::Streamed::default(),
             last_message: 0,
             fork_attempt: None,
-            initial: (!prompt.trim().is_empty()).then_some(prompt),
+            initial,
             live: false,
             done: false,
             closed: false,
@@ -475,7 +477,10 @@ impl<'a> Ui<'a> {
                 "ev: detached; the server is unreachable; try {resume} to return{}",
                 self.unconfirmed_note()
             )
-        } else if !self.turn.is_empty() || self.state.can_stop() || !self.state.queue().is_empty() {
+        } else if self.live
+            && self.reconnect == Reconnect::None
+            && (!self.turn.is_empty() || self.state.can_stop() || !self.state.queue().is_empty())
+        {
             format!(
                 "ev: detached; session {id} keeps running; {resume} returns, then Esc interrupts{}",
                 self.unconfirmed_note()
@@ -488,6 +493,9 @@ impl<'a> Ui<'a> {
     /// Lines sent but not yet recorded by the session. On a slow link one may
     /// still land, so resending it unchecked could send it twice.
     fn unconfirmed_note(&self) -> String {
+        if self.initial.is_some() {
+            return "\nev: the initial prompt was not sent".into();
+        }
         let lines: Vec<&str> = self
             .unconfirmed
             .iter()
@@ -512,8 +520,10 @@ impl<'a> Ui<'a> {
     /// What the composer holds that no send carried: each line's text where
     /// it differs from history, ending with the draft past the newest.
     fn unsent(&self) -> Vec<&str> {
-        (0..=self.history.len())
-            .filter_map(|line| {
+        self.initial
+            .as_deref()
+            .into_iter()
+            .chain((0..=self.history.len()).filter_map(|line| {
                 let text = if line == self.recalled {
                     &*self.draft
                 } else {
@@ -521,7 +531,7 @@ impl<'a> Ui<'a> {
                 };
                 let sent = self.history.get(line).is_some_and(|sent| sent == text);
                 (!sent && !text.trim().is_empty()).then_some(text)
-            })
+            }))
             .collect()
     }
 
@@ -1007,7 +1017,7 @@ impl<'a> Ui<'a> {
             self.print_question()?;
         }
         if let Some(prompt) = self.initial.take() {
-            self.submit(&prompt, "queue")?;
+            self.queue_message(&prompt, "queue")?;
         }
         Ok(())
     }

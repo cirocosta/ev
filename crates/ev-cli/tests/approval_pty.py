@@ -20,6 +20,8 @@ path = "/v1/sessions/" + sid
 stamp = "2026-11-13T00:00:00Z"
 session = dict(id=sid, cwd=root, status="running", updated=stamp)
 decisions = []
+commands = []
+history = threading.Event()
 received = threading.Event()
 receipt = threading.Event()
 advance = threading.Event()
@@ -54,6 +56,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.event("session", 1, session={"id": sid, "cwd": root})
                 self.event("turn.start", 2, turn_start={"id": "turn"})
                 self.event("approval", 3, approval={"id": "a", "tool": "shell", "effect": "first"})
+                if scenario == "loading-help":
+                    history.set()
+                    stop.wait()
+                    return
                 self.event("live", live={})
                 if not advance.wait(15) or scenario != "refused":
                     return
@@ -71,6 +77,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         cmd = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        commands.append(cmd["type"])
         if cmd["type"] == "control.claim":
             self.reply({})
             return
@@ -99,40 +106,58 @@ def wait(text):
     del raw[:raw.index(marker) + len(marker)]
 
 
+def exercise(proc):
+    if scenario == "loading-help":
+        assert history.wait(5)
+        wait("loading> ")
+        os.write(master, b"/help close\r")
+        wait("Closes this session and exits the terminal client.")
+        wait("loading> ")
+        os.write(master, b"/quit\r")
+        wait("ev: detached; ev resume")
+        deadline = time.monotonic() + 5
+        while proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert proc.returncode == 0 and not stop.is_set(), (proc.returncode, commands)
+        assert commands == ["control.claim"], commands  # the initial attachment only
+        return
+    wait("approve [y/N]> ")
+    os.write(master, b"yes\r")
+    wait("deciding> ")
+    assert received.wait(5)
+    received.clear()
+    # A different answer tests the retry payload. An identical new spelling
+    # tests that late acknowledgement leaves independently typed text alone.
+    draft = "n" if scenario == "refused" else "yes"
+    os.write(master, draft.encode() + b"\x01\t\r")
+    wait("deciding> " + draft)
+    receipt.set()
+    wait("decision refused" if scenario == "refused" else "decision unconfirmed")
+    wait("retry yes [Enter]> " + draft)
+    if scenario == "refused":
+        os.write(master, b"\r")
+        assert received.wait(5)
+        wait("deciding> " + draft)
+        advance.set()
+    else:
+        advance.set()
+        wait("disconnected")
+        replay.set()
+    prompt = "approve [y/N]> " if scenario == "lost-next" else "\r\n> "
+    wait(prompt + draft)
+    os.write(master, b"X")
+    wait(prompt + "X" + draft)
+    os.write(master, b"\x03\x04")
+    wait("detached")
+    assert decisions == [("a", True)] * (2 if scenario == "refused" else 1), decisions
+
+
 with socketserver.ThreadingUnixStreamServer(root + "/state/ev.sock", Handler) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     proc = subprocess.Popen([binary, "resume", sid], cwd=root, env=env, stdin=slave,
                             stdout=slave, stderr=slave, start_new_session=True)
     try:
-        wait("approve [y/N]> ")
-        os.write(master, b"yes\r")
-        wait("deciding> ")
-        assert received.wait(5)
-        received.clear()
-        # A different answer tests the retry payload. An identical new spelling
-        # tests that late acknowledgement leaves independently typed text alone.
-        draft = "n" if scenario == "refused" else "yes"
-        os.write(master, draft.encode() + b"\x01\t\r")
-        wait("deciding> " + draft)
-        receipt.set()
-        wait("decision refused" if scenario == "refused" else "decision unconfirmed")
-        wait("retry yes [Enter]> " + draft)
-        if scenario == "refused":
-            os.write(master, b"\r")
-            assert received.wait(5)
-            wait("deciding> " + draft)
-            advance.set()
-        else:
-            advance.set()
-            wait("disconnected")
-            replay.set()
-        prompt = "approve [y/N]> " if scenario == "lost-next" else "\r\n> "
-        wait(prompt + draft)
-        os.write(master, b"X")
-        wait(prompt + "X" + draft)
-        os.write(master, b"\x03\x04")
-        wait("detached")
-        assert decisions == [("a", True)] * (2 if scenario == "refused" else 1), decisions
+        exercise(proc)
     finally:
         for gate in (receipt, advance, replay, stop):
             gate.set()
