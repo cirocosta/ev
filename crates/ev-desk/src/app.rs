@@ -362,6 +362,11 @@ pub struct Desk {
     pub(crate) script: Option<Box<dyn Script>>,
     pub(crate) sink: Option<Sink>,
     pub(crate) quit_requested: bool,
+    pub(crate) system_quit: Option<(u64, std::time::Instant)>,
+    quit_save: Option<(
+        u64,
+        std::sync::mpsc::Receiver<(u64, Result<(), crate::record::FlushError>)>,
+    )>,
     /// A second launch or a reopen asked to bring the window forward and
     /// the host has not been reached yet (see `Desk::reach_host`).
     pub(crate) activate: bool,
@@ -810,6 +815,8 @@ impl Desk {
             script: None,
             sink: None,
             quit_requested: false,
+            system_quit: None,
+            quit_save: None,
             activate: false,
             minimize: false,
             sidebar_held: false,
@@ -1819,7 +1826,95 @@ fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
     machines
 }
 
+impl Desk {
+    pub(crate) fn system_quit_busy(&self) -> bool {
+        self.system_quit.is_some() || self.quit_save.is_some()
+    }
+
+    fn poll_system_quit(&mut self, host: &mut dyn ev_host::Host) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        if self.system_quit.is_some() && !host.input_drained() {
+            host.quit_waker().wake();
+            return false;
+        }
+        let completed = self.quit_save.as_ref().map(|(_, rx)| rx.try_recv());
+        let completed = match completed {
+            Some(Err(TryRecvError::Empty)) | None => None,
+            Some(result) => self.quit_save.take().map(|(token, _)| (token, result)),
+        };
+        let Some((token, deadline)) = self.system_quit else {
+            return false;
+        };
+        if std::time::Instant::now() >= deadline || self.quit_blocked() {
+            self.system_quit = None;
+            host.resolve_quit(token, false);
+            self.notify("Quit cancelled. Your drafts are still open.".to_owned());
+            return true;
+        }
+        self.remember_draft();
+        self.remember_layout();
+        if let Some(persist) = &self.persist {
+            persist.files(&self.open_files());
+            if self.quit_save.is_some() {
+                return false;
+            }
+            match completed {
+                Some((id, Ok((generation, result))))
+                    if id == token && generation == persist.generation() =>
+                {
+                    if let Err(error) = result {
+                        let blocked = persist.blocks_exit(&error);
+                        self.notify(format!("Could not save workspace state: {error}"));
+                        if blocked {
+                            self.system_quit = None;
+                            host.resolve_quit(token, false);
+                            return true;
+                        }
+                    }
+                }
+                Some((id, Err(_))) if id == token => {
+                    self.system_quit = None;
+                    host.resolve_quit(token, false);
+                    self.notify(
+                        "Workspace save worker stopped. Your drafts are still open.".to_owned(),
+                    );
+                    return true;
+                }
+                _ => {
+                    let handle = persist.flush_handle();
+                    let wake = host.quit_waker();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.quit_save = Some((token, rx));
+                    std::thread::spawn(move || {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            handle.flush_generation()
+                        }));
+                        if let Ok(result) = result {
+                            let _ = tx.send(result);
+                        }
+                        drop(tx);
+                        wake.wake();
+                    });
+                    return false;
+                }
+            }
+        }
+        self.system_quit = None;
+        if let Some(persist) = self.persist.take() {
+            persist.retire_saved();
+        }
+        self.finish_shutdown();
+        host.resolve_quit(token, true);
+        true
+    }
+}
+
 impl App for Desk {
+    fn host_wake(&mut self, host: &mut dyn ev_host::Host) -> bool {
+        let frame = self.wake();
+        self.poll_system_quit(host) || frame
+    }
+
     #[cfg(feature = "native-browser")]
     fn place_native_browsers(&mut self, cx: &mut EventCx) {
         self.place_browser_views(cx);
@@ -2205,10 +2300,25 @@ impl App for Desk {
             // logout): the records are written first, then the host is
             // told yes, which ends the process from inside AppKit
             Command::QuitRequested => {
-                self.quit();
-                // not agreeing answers no: unsaved file edits stay
-                if self.quit_requested {
-                    cx.host().quit();
+                if !self.quit_blocked() {
+                    if let Some(token) = cx.host().defer_quit() {
+                        let deadline =
+                            std::time::Instant::now() + std::time::Duration::from_secs(10);
+                        self.system_quit = Some((token, deadline));
+                        let wake = cx.host().quit_waker();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(
+                                deadline.saturating_duration_since(std::time::Instant::now()),
+                            );
+                            wake.wake();
+                        });
+                        self.poll_system_quit(cx.host());
+                    } else {
+                        self.quit();
+                        if self.quit_requested {
+                            cx.host().quit();
+                        }
+                    }
                 }
             }
             Command::Reopen => cx.host().activate(),

@@ -102,6 +102,21 @@ pub trait Host {
     /// up before calling `quit`. A `QuitRequested` callback that returns
     /// without calling `quit` answers no, which cancels the logout.
     fn quit(&mut self);
+    /// Keep the current system quit request pending after this callback.
+    /// Returns no token outside a system quit callback or on unsupported hosts.
+    fn defer_quit(&mut self) -> Option<u64> {
+        None
+    }
+    /// Resolve the deferred request. An expired or already settled token is ignored.
+    fn resolve_quit(&mut self, _token: u64, _accept: bool) {}
+    /// Whether callbacks already queued by the host have been dispatched.
+    fn input_drained(&self) -> bool {
+        true
+    }
+    /// Wake the handler even while the system's termination loop is running.
+    fn quit_waker(&self) -> Waker {
+        self.waker()
+    }
 }
 
 /// One window, as the handler sees it.
