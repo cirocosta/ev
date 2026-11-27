@@ -40,7 +40,6 @@ fn voice(device: &Arc<Device>) -> (Voice, mpsc::Receiver<(Control, u64)>) {
         }),
         wake: Box::new(|| {}),
         state: parking_lot::Mutex::default(),
-        changed: parking_lot::Condvar::new(),
         stop: tokio_util::sync::CancellationToken::new(),
         retry: tokio::sync::Notify::new(),
         overflow: tokio_util::sync::CancellationToken::new(),
