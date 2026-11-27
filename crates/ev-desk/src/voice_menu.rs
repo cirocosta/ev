@@ -1,9 +1,10 @@
 //! The status item remains an input surface while the viewer's window is hidden.
 
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
 
 use ev_dictation::{VoiceMenu, VoiceMenuAction};
-use ev_live::SessionKey;
+use ev_live::{SessionKey, SessionSnap};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSWindow};
@@ -17,6 +18,7 @@ pub(super) struct Menu {
     receiver: Option<Receiver<(u64, VoiceMenuAction)>>,
     window: Option<Retained<NSWindow>>,
     target: Option<SessionKey>,
+    shown: Option<Arc<SessionSnap>>,
     title: String,
     phase: Option<Phase>,
     attempt: u64,
@@ -76,13 +78,17 @@ impl Desk {
             state.key.as_ref()
         }
         .cloned();
-        let title = target
+        let tab = target
             .as_ref()
             .and_then(|key| self.tabs.find(key))
-            .and_then(|at| self.tabs.get(at))
-            .map_or("", |tab| tab.data.facts().display_title());
+            .and_then(|at| self.tabs.get(at));
+        let title = tab.map_or("", |tab| tab.data.facts().display_title());
+        let shown = tab.map(|tab| tab.data.snapshot());
         let menu = &mut self.voice_ui.menu;
-        if menu.phase == Some(state.phase)
+        let same_origin = shown.and_then(|s| s.voice_origin())
+            == menu.shown.as_ref().and_then(|s| s.voice_origin());
+        if same_origin
+            && menu.phase == Some(state.phase)
             && menu.target == target
             && menu.title == title
             && menu.attempt == state.attempt
@@ -91,12 +97,14 @@ impl Desk {
         {
             return;
         }
-        if menu.target != target
+        if !same_origin
+            || menu.target != target
             || menu.attempt != state.attempt
             || (menu.phase == Some(Phase::Off)) != (state.phase == Phase::Off)
         {
             menu.ticket += 1;
         }
+        menu.shown = shown.cloned();
         menu.title.clear();
         menu.title.push_str(title);
         menu.phase = Some(state.phase);
@@ -170,7 +178,9 @@ impl Desk {
                 End => Act::End,
                 Show => unreachable!(),
             };
-            self.voice_action(&key, act, None);
+            if let Some(shown) = self.voice_ui.menu.shown.clone() {
+                self.voice_action_shown(&key, act, None, shown);
+            }
             self.sync_voice_menu();
         }
     }
