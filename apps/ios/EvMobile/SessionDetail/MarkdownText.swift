@@ -121,6 +121,7 @@ extension MarkdownText {
     /// Parses and styles messages ahead of their rows, off the main actor:
     /// newest first, as a person scrolls back from the end. A row that is
     /// built later finds its text ready, so scrolling parses nothing.
+    @concurrent
     nonisolated static func prepare(_ sources: [String], gitHub: GitHubMarkdown? = nil) async {
         for source in sources {
             if Task.isCancelled {

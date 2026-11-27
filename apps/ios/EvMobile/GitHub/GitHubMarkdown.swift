@@ -3,7 +3,7 @@ import Foundation
 
 /// Link destinations in a GitHub discussion. Use the item's own web origin
 /// so repository references work with GitHub Enterprise as well.
-struct GitHubMarkdown {
+struct GitHubMarkdown: Sendable {
     let page: URL?
     private let repository: GitHub.Repository
 
@@ -18,6 +18,21 @@ struct GitHubMarkdown {
             page = url
         } else {
             page = nil
+        }
+    }
+
+    /// Prime the start of each discussion section after the page appears.
+    /// Stop at a fixed count and byte cost even for a large discussion.
+    static func discussionHead(_ detail: GitHub.Detail) -> [String] {
+        let reviews = (detail.reviews ?? []).prefix(4).compactMap(\.body)
+        let threads = (detail.threads ?? []).prefix(4).flatMap { $0.comments.prefix(3).map(\.body) }
+        let comments = detail.comments.prefix(8).map(\.body)
+        var remaining = 128 << 10
+        return (reviews + threads + comments).filter { body in
+            let bytes = body.utf8.count
+            guard bytes > 0, bytes <= remaining else { return false }
+            remaining -= bytes
+            return true
         }
     }
 
