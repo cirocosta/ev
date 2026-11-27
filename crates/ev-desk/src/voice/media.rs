@@ -1,5 +1,9 @@
 //! Duplex PCM and serialized control for an admitted room.
-use super::*;
+use super::{
+    Arc, Attempt, AudioWorker, Call, Control, Device, Duration, Failure, Media, MicrophoneLease,
+    Packet, Phase, Snapshot, Status, device, lost, mpsc, problem, terminal,
+};
+
 pub(super) async fn conversation(
     c: &Call,
     a: &Attempt,
@@ -56,7 +60,7 @@ async fn monitor(
     let mut prior_lines = Vec::new();
     let mut start_muted = c.state.lock().muted;
     if start_muted {
-        c.gates.lock().pending_mute = true;
+        c.gates.lock().mute.pending = true;
     }
     loop {
         if current.transcripts != prior_lines {
@@ -157,12 +161,12 @@ fn adopt(c: &Call, s: &Snapshot, receipt: Option<(Control, u64)>) -> Option<Resu
     if let Some((action, ticket)) = receipt {
         match action {
             Control::Interrupt => g.cut = false,
-            Control::Mute | Control::Unmute if ticket == g.latest_mute => {
+            Control::Mute | Control::Unmute if ticket == g.mute.ticket => {
                 if s.muted != (action == Control::Mute) {
                     return Some(Err(lost("Microphone control was not confirmed.")));
                 }
-                g.pending_mute = false;
-                g.rejoin_muted = s.muted;
+                g.mute.pending = false;
+                g.mute.rejoin_muted = s.muted;
             }
             _ => {}
         }
@@ -172,7 +176,7 @@ fn adopt(c: &Call, s: &Snapshot, receipt: Option<(Control, u64)>) -> Option<Resu
         return Some(Err(lost(e)));
     }
     let joined = phase != Phase::Joining;
-    let capture = (joined && !s.muted && !g.pending_mute).then_some(s.capture_epoch);
+    let capture = (joined && !s.muted && !g.mute.pending).then_some(s.capture_epoch);
     if capture != g.capture {
         d.set_muted(true);
         if capture.is_some() {
