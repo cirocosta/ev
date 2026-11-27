@@ -147,10 +147,10 @@ struct PullChangesPage: View {
         }
     }
 
-    private func reply(to thread: GitHub.Thread) {
+    private func reply(to thread: Int) {
         let target = GitHub.DraftTarget(
             server: server, repository: repository, purpose: "reply", kind: .pull,
-            number: number, commentId: thread.id
+            number: number, commentId: thread
         )
         writing = CommentSheet(target: target, code: nil)
     }
@@ -338,10 +338,10 @@ struct DiffFileBody: View {
     let file: GitHub.PullFile
     let rows: [Diff.Row]?
     /// The file's threads by place, indexed once per discussion read.
-    let threads: [PullChangesModel.Place: [GitHub.Thread]]
+    let threads: [PullChangesModel.Place: [PullChangesModel.ThreadPreview]]
     /// Starts a comment on a line; nil where none can be written.
     var comment: ((Diff.Row) -> Void)?
-    var reply: ((GitHub.Thread) -> Void)?
+    var reply: ((Int) -> Void)?
     /// The id of the row chosen in this file, if one is.
     var chosen: Int?
     /// Chooses a line by tap; nil while lines are not being chosen.
@@ -363,7 +363,7 @@ struct DiffFileBody: View {
                     chosen: chosen == row.id, choose: choose.map { pick in { pick(row) } }
                 )
                 ForEach(threads(at: row)) { thread in
-                    DiffThread(thread: thread, reply: reply.map { start in { start(thread) } })
+                    DiffThread(thread: thread, reply: reply.map { start in { start(thread.id) } })
                 }
             }
         } else {
@@ -373,7 +373,7 @@ struct DiffFileBody: View {
 
     /// The threads about this line: on the new side for an added or
     /// unchanged line, on the old side for a removed one.
-    private func threads(at row: Diff.Row) -> [GitHub.Thread] {
+    private func threads(at row: Diff.Row) -> [PullChangesModel.ThreadPreview] {
         guard !threads.isEmpty else { return [] }
         switch row.kind {
         case .removed: return row.old.flatMap { threads[.init(side: "LEFT", line: $0)] } ?? []
@@ -508,31 +508,26 @@ struct DiffLineRow: View {
 
 /// A review thread under the line it is about: who said what, briefly.
 struct DiffThread: View {
-    let thread: GitHub.Thread
+    let thread: PullChangesModel.ThreadPreview
     var reply: (() -> Void)?
-
-    static func inline(_ body: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: body, options: options)) ?? AttributedString(body)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.tight) {
-            ForEach(thread.comments.prefix(1)) { comment in
-                preview(comment)
+            if let root = thread.root {
+                preview(root)
             }
-            if thread.comments.count > 3 {
-                let count = thread.comments.count - 3
+            if thread.omittedReplies > 0 {
+                let count = thread.omittedReplies
                 Text("\(count) earlier \(count == 1 ? "reply" : "replies")")
                     .font(.caption)
                     .foregroundStyle(Theme.inkDim)
             }
-            ForEach(thread.comments.dropFirst().suffix(2)) { comment in
+            ForEach(thread.replies) { comment in
                 preview(comment)
             }
-            if thread.resolved == true || reply != nil {
+            if thread.resolved || reply != nil {
                 HStack {
-                    if thread.resolved == true {
+                    if thread.resolved {
                         Label("Resolved", systemImage: "checkmark.circle")
                             .font(.caption)
                             .foregroundStyle(Theme.inkDim)
@@ -560,12 +555,12 @@ struct DiffThread: View {
         .padding(.vertical, Space.tight)
     }
 
-    private func preview(_ comment: GitHub.Comment) -> some View {
+    private func preview(_ comment: PullChangesModel.ThreadPreview.Comment) -> some View {
         VStack(alignment: .leading, spacing: Space.hair) {
-            Text(comment.author?.login ?? "someone")
+            Text(comment.author)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.ink)
-            Text(Self.inline(comment.body))
+            Text(comment.text)
                 .font(.footnote)
                 .foregroundStyle(Theme.ink)
                 .lineLimit(4)
