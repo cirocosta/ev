@@ -143,21 +143,21 @@ pub fn lists(servers: &[Server]) -> Vec<(Server, Listing)> {
 /// as it and every listing before it have arrived. An error from `visit`
 /// ends the visits and returns at once; the workers finish the requests
 /// already handed out and request nothing more.
-pub fn visit_lists<E>(
-    servers: &[Server],
+pub fn visit_lists<'s, E>(
+    servers: &'s [Server],
     list: impl Fn(&Client) -> Listing + Clone + Send + 'static,
-    visit: impl FnMut(&Server, Listing) -> std::result::Result<(), E>,
+    visit: impl FnMut(&'s Server, Listing) -> std::result::Result<(), E>,
 ) -> std::result::Result<(), E> {
     ordered(servers, LOOKAHEAD, list, visit)
 }
 
 /// What `visit_lists` does, handing out a request only when it is fewer
 /// than `lookahead` places ahead of the next listing to visit.
-fn ordered<E>(
-    servers: &[Server],
+fn ordered<'s, E>(
+    servers: &'s [Server],
     lookahead: usize,
     list: impl Fn(&Client) -> Listing + Clone + Send + 'static,
-    mut visit: impl FnMut(&Server, Listing) -> std::result::Result<(), E>,
+    mut visit: impl FnMut(&'s Server, Listing) -> std::result::Result<(), E>,
 ) -> std::result::Result<(), E> {
     let (senders, results): (Vec<_>, Vec<_>) =
         servers.iter().map(|_| mpsc::sync_channel(1)).unzip();

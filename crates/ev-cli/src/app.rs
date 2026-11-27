@@ -120,6 +120,51 @@ pub struct App {
 /// and the remote it is on, as `--remote` takes it; empty for local.
 pub type Located = (Client, SessionInfo, String);
 
+struct ListedSession<'a> {
+    machine: &'a str,
+    session: SessionInfo,
+}
+
+impl ListedSession<'_> {
+    fn newest_first(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .session
+            .updated
+            .cmp(&self.session.updated)
+            .then_with(|| self.machine.cmp(other.machine))
+            .then_with(|| self.session.id.cmp(&other.session.id))
+    }
+
+    fn write(&self, out: &mut impl Write) -> std::io::Result<()> {
+        let session = &self.session;
+        // a pod session runs on its machine's cluster context.
+        let machine = session.pod.as_ref().map_or_else(
+            || single_line(self.machine),
+            |pod| single_line(&format!("{}/{}", self.machine, pod.context)),
+        );
+        // older servers omit permissions; keep the preceding columns in their places.
+        let permissions = if session.permissions.is_empty() {
+            "-"
+        } else {
+            &session.permissions
+        };
+        writeln!(
+            out,
+            "{}\t{machine}\t{}\t{}\t{}\t{}\t{}\t{}",
+            session.id,
+            session
+                .parent
+                .as_ref()
+                .map_or("-", |parent| parent.session.as_str()),
+            single_line(&session.status),
+            crate::time::session(&session.updated),
+            single_line(&session.cwd),
+            single_line(session.display_title()),
+            single_line(permissions)
+        )
+    }
+}
+
 impl App {
     pub(super) fn find() -> Result<Self> {
         Ok(Self {
@@ -465,10 +510,16 @@ impl App {
         {
             return Self::delete_session(rest);
         }
-        let args = Args::plain(input, &["remote", "status", "search"], &["top-level"])?;
+        let args = Args::plain(
+            input,
+            &["remote", "status", "search", "last"],
+            &["top-level"],
+        )?;
+        let last_count = args.last_count()?;
         let app = Self::find()?;
         no_words(&args)?;
-        let matches = crate::selection::search_phrase(args.get("search"));
+        let search = args.get("search").trim();
+        let matches = crate::selection::search_phrase(search);
         let statuses = args.get("status").split(',').collect::<Vec<_>>();
         if args.has("status")
             && statuses.iter().any(|status| {
@@ -502,8 +553,7 @@ impl App {
             out,
             "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS"
         )?;
-        // each machine's rows show once they and the machines before them
-        // have arrived, rather than after the slowest machine.
+        let mut recent = Vec::new();
         let status_hint = args.get("status").to_owned();
         let top_level = args.flag("top-level");
         let list =
@@ -517,48 +567,42 @@ impl App {
                 }
                 Err(error) => return Err(error.into()),
             };
-            sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
+            if last_count.is_none() {
+                sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
+            }
             for session in sessions {
                 if args.has("status") && !statuses.contains(&session.status.as_str())
-                    || args.flag("top-level") && session.parent.is_some()
+                    || top_level && session.parent.is_some()
+                    || !search.is_empty()
+                        && !matches(&single_line(session.display_title()))
+                        && !matches(&single_line(&session.cwd))
                 {
                     continue;
                 }
-                let title = single_line(session.display_title());
-                let directory = single_line(&session.cwd);
-                if !matches(&title) && !matches(&directory) {
-                    continue;
-                }
-                // a pod session runs on its machine's cluster context.
-                let machine = session.pod.as_ref().map_or_else(
-                    || server.machine.clone(),
-                    |pod| format!("{}/{}", server.machine, pod.context),
-                );
-                // the last column, so the ones scripts read keep their place;
-                // an older server reports no mode.
-                let permissions = if session.permissions.is_empty() {
-                    "-"
-                } else {
-                    &session.permissions
+                let row = ListedSession {
+                    machine: &server.machine,
+                    session,
                 };
-                writeln!(
-                    out,
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                    session.id,
-                    single_line(&machine),
-                    session
-                        .parent
-                        .as_ref()
-                        .map_or("-", |parent| parent.session.as_str()),
-                    single_line(&session.status),
-                    crate::time::session(&session.updated),
-                    directory,
-                    title,
-                    single_line(permissions)
-                )?;
+                if let Some(limit) = last_count {
+                    recent.push(row);
+                    // discard losing rows in batches, bounding memory and avoiding a full sort.
+                    if recent.len() == limit.saturating_mul(2) {
+                        recent.select_nth_unstable_by(limit, ListedSession::newest_first);
+                        recent.truncate(limit);
+                    }
+                } else {
+                    row.write(&mut out)?;
+                }
             }
-            Ok(())
-        })
+            Ok::<_, Error>(())
+        })?;
+        if let Some(limit) = last_count {
+            recent.sort_unstable_by(ListedSession::newest_first);
+            for row in recent.into_iter().take(limit) {
+                row.write(&mut out)?;
+            }
+        }
+        Ok(())
     }
 
     fn machines(input: &[String]) -> Result<()> {

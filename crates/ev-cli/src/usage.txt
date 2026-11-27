@@ -7,7 +7,7 @@ Usage:
   ev decide [flags] QUESTION  Jev's answer as JSON; exits 0 yes, 1 no or uncertain, 3 failed
   ev resume [flags] [ID|last]
   ev show [--remote NAME] [--answer|--transcript [--last N]] [--json] ID|PREFIX|last  Shows the last ended turn's answer or a transcript without taking control. --last N shows the most recent N turns in order.
-  ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT]
+  ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT] [--last N]  With --last, lists the newest matches across machines
   ev sessions delete [--remote NAME] [--yes] ID|PREFIX  Removes a closed session and its volume
   ev mcp list [--connect] | show|remove|enable|disable|auth|logout NAME | add NAME FILE | trust approve|reject NAME FINGERPRINT
   ev volumes [show H | remove H | export H | pull MACHINE H] [--remote NAME]

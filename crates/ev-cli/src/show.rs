@@ -59,18 +59,10 @@ impl App {
 }
 
 fn last_turns(args: &Args) -> Result<usize> {
-    if !args.has("last") {
-        return Ok(usize::MAX);
-    }
-    if !args.flag("transcript") {
+    if args.has("last") && !args.flag("transcript") {
         return Err(Error::Usage("--last requires --transcript".into()));
     }
-    let digits = args.get("last").trim_start_matches('0');
-    if digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
-        return Err(Error::Usage("--last requires a positive integer".into()));
-    }
-    // a count too large to fit includes every turn.
-    Ok(digits.parse().unwrap_or(usize::MAX))
+    Ok(args.last_count()?.unwrap_or(usize::MAX))
 }
 
 enum View {

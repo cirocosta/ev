@@ -3722,6 +3722,155 @@ fn finished_journal() -> (String, String) {
 /// The frame a server ends the replay of a session's events with.
 const LIVE: &str = r#"{"time":"2026-11-13T00:00:00Z","type":"live","live":{}}"#;
 
+/// answers the catalog routes until the caller has read this machine the requested times.
+fn serve_catalog(
+    listener: std::os::unix::net::UnixListener,
+    info: String,
+    machines: String,
+    mut remaining: usize,
+    mut sessions: impl FnMut() -> String + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            let mut reader = BufReader::new(socket.unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            for line in (&mut reader).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            let body = match request.split_whitespace().nth(1).unwrap() {
+                "/v1/info" => info.clone(),
+                "/v1/machines" => machines.clone(),
+                "/v1/sessions" => {
+                    remaining -= 1;
+                    sessions()
+                }
+                _ => panic!("unexpected request: {request}"),
+            };
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            if remaining == 0 {
+                break;
+            }
+        }
+    })
+}
+
+#[test]
+fn sessions_last_includes_a_newer_row_from_another_machine() {
+    use std::os::unix::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (local, info, older) = fixture_server(root, "older");
+    let path = root.join("peer.sock");
+    let peer = UnixListener::bind(&path).unwrap();
+    let machines = json!([{"name":"ssh:peer","unix":path}]).to_string();
+    let row = |id, updated| json!({"id":id,"cwd":"/","status":"idle","updated":updated});
+    let mut local_rows: Vec<Value> = serde_json::from_str(&older).unwrap();
+    let tie = "2026-11-13T00:00:00.001Z";
+    local_rows.extend([row("z", tie), row("a", tie)]);
+    let older = serde_json::to_string(&local_rows).unwrap();
+    let newer = json!([
+        row("a", "2026-11-12T23:00:00.001-01:00"),
+        row("newer", "2026-11-13T00:00:00.002Z")
+    ])
+    .to_string();
+    let local = serve_catalog(local, info.clone(), machines, 3, move || older.clone());
+    let peer = serve_catalog(peer, info, "[]".into(), 3, move || newer.clone());
+    let wanted = [
+        ("newer", "ssh:peer"),
+        ("a", "local"),
+        ("z", "local"),
+        ("a", "ssh:peer"),
+        ("older", "local"),
+    ];
+    for (limit, count) in [("1", 1), ("0003", 3), ("184467440737095516160", 5)] {
+        let output = checked(run(root, &["sessions", "--last", limit]));
+        let text = String::from_utf8(output.stdout).unwrap();
+        let rows: Vec<_> = text
+            .lines()
+            .skip(1)
+            .map(|line| {
+                let mut fields = line.split('\t');
+                (fields.next().unwrap(), fields.next().unwrap())
+            })
+            .collect();
+        assert_eq!(rows, wanted[..count]);
+    }
+    local.join().unwrap();
+    peer.join().unwrap();
+}
+
+#[test]
+fn a_failed_peer_is_named_while_a_newer_catalog_is_still_held() {
+    use std::os::unix::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (local, info, older) = fixture_server(root, "older");
+    let path = root.join("held.sock");
+    let peer = UnixListener::bind(&path).unwrap();
+    let machines = json!([
+        {"name":"ssh:offline","unix":root.join("absent.sock")},
+        {"name":"ssh:held","unix":path}
+    ])
+    .to_string();
+    let local = serve_catalog(local, info.clone(), machines, 2, move || older.clone());
+    let (requested, waiting) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let peer = serve_catalog(peer, info, "[]".into(), 2, move || {
+        requested.send(()).unwrap();
+        gate.recv_timeout(Duration::from_secs(20)).unwrap();
+        json!([{"id":"newest","cwd":"/other","title":"work","status":"running",
+            "updated":"2026-11-14T00:00:00Z","permissions":"readonly"}])
+        .to_string()
+    });
+    let stdout = root.join("stdout");
+    let stderr = root.join("stderr");
+    let header = "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS\n";
+    let local_row = "older\tlocal\t-\tidle\t11-13 00:00\t/\t\t-\n";
+    let peer_row = "newest\tssh:held\t-\trunning\t11-14 00:00\t/other\twork\treadonly\n";
+    for (args, early, final_rows) in [
+        (
+            vec!["sessions"],
+            local_row,
+            format!("{local_row}{peer_row}"),
+        ),
+        (vec!["sessions", "--last", "1"], "", peer_row.into()),
+    ] {
+        let mut child = command(root)
+            .env("TZ", "UTC")
+            .args(args)
+            .stdout(fs::File::create(&stdout).unwrap())
+            .stderr(fs::File::create(&stderr).unwrap())
+            .spawn()
+            .unwrap();
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        // the ordered visitor has processed the local listing when it warns for the next peer.
+        wait_until("the failed peer warning", || {
+            fs::read_to_string(&stderr)
+                .unwrap()
+                .contains("ev: ssh:offline:")
+        });
+        let before = fs::read_to_string(&stdout).unwrap();
+        release.send(()).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(before, format!("{header}{early}"));
+        assert_eq!(
+            fs::read_to_string(&stdout).unwrap(),
+            format!("{header}{final_rows}")
+        );
+        assert_eq!(fs::read_to_string(&stderr).unwrap().lines().count(), 1);
+    }
+    local.join().unwrap();
+    peer.join().unwrap();
+}
+
 #[test]
 fn session_list_hints_still_filter_on_a_legacy_server() {
     let dir = tempfile::tempdir().unwrap();
