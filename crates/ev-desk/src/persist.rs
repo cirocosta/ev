@@ -335,9 +335,13 @@ impl Persist {
             Arc<measure::Trace>,
         >,
     ) -> std::io::Result<(Self, Restored)> {
-        let (loaded, workbench_lock) = records.open_workbench()?;
+        let crate::record::OpenWorkbench {
+            loaded,
+            layout,
+            mut seen,
+            writer_lock,
+        } = records.open_workbench()?;
         let recorder = Recorder::with_delay(delay)?;
-        let layout = Layout::load(&records.layout()).clamped();
         let (mut file, set_aside) = match loaded {
             Loaded::Empty => (WorkbenchFile::default(), false),
             Loaded::Ready(file) => (*file, false),
@@ -349,7 +353,6 @@ impl Persist {
                 (WorkbenchFile::default(), true)
             }
         };
-        let mut seen = Seen::load(&records.seen());
         seen.prune(chrono::Utc::now().fixed_offset());
         let mut restored = restored(&records, &layout, &file);
         let drafts = Arc::new(Mutex::new(DraftState {
@@ -411,7 +414,7 @@ impl Persist {
                 recorder,
                 records,
                 thread: Some(thread),
-                _workbench_lock: workbench_lock,
+                _workbench_lock: writer_lock,
             },
             restored,
         ))
@@ -1505,6 +1508,68 @@ mod tests {
     }
 
     #[test]
+    fn isolated_rejects_unsafe_layout_and_seen_entries() {
+        for path in [Records::layout, Records::seen] {
+            for fifo in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let records = Records::new(dir.path()).isolated();
+                crate::record::atomic::private_directory(&records.workbench_directory()).unwrap();
+                let entry = path(&records);
+                if fifo {
+                    assert!(
+                        std::process::Command::new("mkfifo")
+                            .arg(&entry)
+                            .status()
+                            .unwrap()
+                            .success()
+                    );
+                } else {
+                    let target = dir.path().join("target.json");
+                    std::fs::write(&target, "{}").unwrap();
+                    std::os::unix::fs::symlink(&target, &entry).unwrap();
+                }
+                let error = Persist::open(records)
+                    .err()
+                    .expect("unsafe entry must fail startup");
+                assert!(
+                    error
+                        .to_string()
+                        .contains(entry.file_name().unwrap().to_str().unwrap())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn coexisting_workbench_writers_restore_distinct_layout_and_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let default = Records::new(dir.path());
+        let isolated = default.clone().isolated();
+        let now = chrono::Utc::now().fixed_offset();
+        let earlier = now - chrono::Duration::minutes(10);
+        let (legacy_writer, _) = Persist::open(default.clone()).unwrap();
+        let (isolated_writer, fresh) = Persist::open(isolated.clone()).unwrap();
+        assert!(fresh.seen.is_empty());
+        legacy_writer.layout(300.0, false);
+        legacy_writer.see(&key(1), earlier);
+        legacy_writer.flush().unwrap();
+        isolated_writer.layout(360.0, true);
+        isolated_writer.see(&key(1), now);
+        isolated_writer.flush().unwrap();
+        drop(legacy_writer);
+        drop(isolated_writer);
+        for (records, width, open, at) in [
+            (default, 300.0, false, earlier),
+            (isolated, 360.0, true, now),
+        ] {
+            let (_, restored) = Persist::open(records).unwrap();
+            assert_eq!(restored.sidebar_width, width);
+            assert_eq!(restored.sidebar_open, open);
+            assert_eq!(restored.seen.last("alpha", "s1"), Some(at));
+        }
+    }
+
+    #[test]
     fn what_the_reader_saw_is_kept_in_view_seen_json_and_comes_back() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
@@ -1756,7 +1821,11 @@ mod tests {
                 .success()
         );
         let error = Persist::open(records).err().expect("FIFO must be refused");
-        assert!(error.to_string().contains("manifest is not a regular file"));
+        assert!(
+            error
+                .to_string()
+                .contains("workbench.json: not a regular file")
+        );
     }
 
     #[test]

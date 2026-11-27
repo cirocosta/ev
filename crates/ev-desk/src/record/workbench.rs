@@ -791,16 +791,9 @@ impl WorkbenchFile {
     }
 
     pub(crate) fn load_isolated(directory: &std::fs::File) -> std::io::Result<Loaded> {
-        use rustix::fs::{Mode, OFlags, openat};
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let file = match openat(directory, "workbench.json", flags, Mode::empty()) {
-            Ok(file) => std::fs::File::from(file),
-            Err(rustix::io::Errno::NOENT) => return Ok(Loaded::Empty),
-            Err(error) => return Err(error.into()),
+        let Some(file) = atomic::open_regular_at(directory, "workbench.json")? else {
+            return Ok(Loaded::Empty);
         };
-        if !file.metadata()?.is_file() {
-            return Err(std::io::Error::other("manifest is not a regular file"));
-        }
         Ok(match atomic::read_bounded(file) {
             Ok(bytes) => Self::decode(&bytes),
             Err(error) => Loaded::Unusable(error.to_string()),
