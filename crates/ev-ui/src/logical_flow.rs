@@ -527,6 +527,17 @@ impl Ui<'_> {
         style: &Style,
         body: impl FnOnce(&mut Ui),
     ) -> Response {
+        self.logical_flow_with_state(id, flow, style, |ui, _| body(ui))
+    }
+
+    /// Declares a logical page with access to its last resolved block geometry.
+    pub fn logical_flow_with_state(
+        &mut self,
+        id: Id,
+        flow: &mut LogicalFlow,
+        style: &Style,
+        body: impl FnOnce(&mut Ui, &mut LogicalFlow),
+    ) -> Response {
         assert!(!self.core.in_flow(), "logical pages cannot nest");
         assert_eq!(
             style.padding,
@@ -593,7 +604,7 @@ impl Ui<'_> {
         if moved {
             flow.navigation = flow.anchor_at(at);
         }
-        body(self);
+        body(self, flow);
         self.core.close();
         response
     }
