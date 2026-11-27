@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use ev_client::room::Control;
-use ev_live::SessionKey;
+use ev_live::{SessionKey, SessionSnap};
 use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
 
 use crate::app::Desk;
@@ -24,11 +24,16 @@ pub(crate) enum Act {
     End,
 }
 
-struct Prompt {
+struct Start {
     key: SessionKey,
+    shown: Arc<SessionSnap>,
+    draft: Option<u64>,
+}
+
+struct Prompt {
+    start: Start,
     attempt: u64,
     text: String,
-    draft: Option<u64>,
 }
 
 struct Receipt {
@@ -43,7 +48,7 @@ pub(crate) struct VoiceUi {
     pub(super) explained: bool,
     prompt: Option<Prompt>,
     // A confirmed move waits for the old attempt's release.
-    next: Option<(SessionKey, Option<u64>)>,
+    next: Option<Start>,
     receipt: Option<Receipt>,
     seen: Option<Arc<State>>,
     #[cfg(target_os = "macos")]
@@ -106,7 +111,7 @@ impl VoiceUi {
         if let Some(prompt) = self
             .prompt
             .as_ref()
-            .filter(|p| p.key == *key && p.attempt == state.attempt)
+            .filter(|p| p.start.key == *key && p.attempt == state.attempt)
         {
             ui.container(
                 Id::new("voice-prompt"),
@@ -283,6 +288,20 @@ impl Desk {
         let Some(at) = self.tabs.find(key) else {
             return;
         };
+        let shown = Arc::clone(self.tabs.get(at).unwrap().data.snapshot());
+        self.voice_action_shown(key, action, draft, shown);
+    }
+
+    pub(super) fn voice_action_shown(
+        &mut self,
+        key: &SessionKey,
+        action: Act,
+        draft: Option<u64>,
+        shown: Arc<SessionSnap>,
+    ) {
+        let Some(at) = self.tabs.find(key) else {
+            return;
+        };
         let state = self.voice.state();
         if !cfg!(target_os = "macos") {
             self.tabs
@@ -315,7 +334,7 @@ impl Desk {
                         .voice_ui
                         .prompt
                         .as_ref()
-                        .is_some_and(|p| p.key == *key && p.attempt == state.attempt);
+                        .is_some_and(|p| p.start.key == *key && p.attempt == state.attempt);
                 if action == Act::Confirm && !confirmed {
                     return;
                 }
@@ -333,28 +352,34 @@ impl Desk {
                         )
                     };
                     self.voice_ui.prompt = Some(Prompt {
-                        key: key.clone(),
+                        start: Start {
+                            key: key.clone(),
+                            shown,
+                            draft,
+                        },
                         attempt: state.attempt,
                         text,
-                        draft,
                     });
                     return;
                 }
-                let draft = self
+                let start = self
                     .voice_ui
                     .prompt
                     .take()
-                    .filter(|p| confirmed && p.key == *key)
-                    .and_then(|p| p.draft)
-                    .or(draft);
+                    .filter(|p| confirmed && p.start.key == *key)
+                    .map(|p| p.start)
+                    .unwrap_or_else(|| Start {
+                        key: key.clone(),
+                        shown,
+                        draft,
+                    });
                 self.voice_ui.explained = true;
                 if moving {
-                    self.voice_ui.next = Some((key.clone(), draft));
+                    self.voice_ui.next = Some(start);
                     self.voice.end();
                 } else {
                     self.start_voice(
-                        key,
-                        draft,
+                        start,
                         here && state.phase == Phase::Interrupted && state.muted,
                     );
                 }
@@ -396,12 +421,15 @@ impl Desk {
         });
     }
 
-    fn start_voice(&mut self, key: &SessionKey, draft: Option<u64>, muted: bool) {
+    fn start_voice(&mut self, start: Start, muted: bool) {
+        let Start { key, shown, draft } = start;
         let wake = self.cx.waker.clone();
         self.voice
-            .start(self.wiring.hub(), key.clone(), muted, move || wake.wake());
+            .start(self.wiring.hub(), key.clone(), &shown, muted, move || {
+                wake.wake()
+            });
         self.voice_ui.receipt = draft.map(|draft| Receipt {
-            key: key.clone(),
+            key,
             draft,
             action: Act::Start,
             attempt: self.voice.state().attempt,
@@ -417,10 +445,20 @@ impl Desk {
     }
 
     pub(crate) fn voice_closed(&mut self, key: &SessionKey) {
-        if self.voice_ui.next.as_ref().is_some_and(|(k, _)| k == key) {
+        if self
+            .voice_ui
+            .next
+            .as_ref()
+            .is_some_and(|start| &start.key == key)
+        {
             self.voice_ui.next = None;
         }
-        if self.voice_ui.prompt.as_ref().is_some_and(|p| p.key == *key) {
+        if self
+            .voice_ui
+            .prompt
+            .as_ref()
+            .is_some_and(|p| p.start.key == *key)
+        {
             self.voice_ui.prompt = None;
         }
         if self.voice.state().key.as_ref() == Some(key) {
@@ -473,14 +511,14 @@ impl Desk {
             }
         }
         if state.phase == Phase::Off
-            && let Some((key, draft)) = self.voice_ui.next.take()
+            && let Some(start) = self.voice_ui.next.take()
             && self
                 .tabs
-                .find(&key)
+                .find(&start.key)
                 .and_then(|at| self.tabs.get(at))
                 .is_some_and(|tab| !tab.data.slot().load().closed)
         {
-            self.start_voice(&key, draft, false);
+            self.start_voice(start, false);
         }
         true
     }
