@@ -116,15 +116,36 @@
                 // an older server: no has_more, so Load More is asked for.
                 return .success(ticket.refresh ? page(rows(4), "live", ago: 0, next: 2) : page(rows(4), "warm"))
             case .scroll, .scrollMetadata:
-                guard ticket.refresh else { return .success(page(rows(30), "warm", ago: 480, stale: true)) }
-                try? await Task.sleep(for: .seconds(15))
-                var reply = page(rows(30), "live", ago: 0)
-                if part == .scrollMetadata, let index = reply.items.firstIndex(where: { $0.number == 1650 }) {
-                    reply.items[index].updatedAt = Date(timeIntervalSinceNow: -180).formatted(.iso8601)
-                    reply.revision = "r2"
-                }
-                return .success(reply)
+                return await scrollPage(ticket, part)
             }
+        }
+
+        private static func scrollPage(_ ticket: GitHub.ListTicket, _ part: Part) async
+            -> Result<GitHub.Page, Error>?
+        {
+            let change = ProcessInfo.processInfo.environment["EV_GALLERY_WARM_SCROLL_CHANGE"]
+            var items = rows(30)
+            if let change {
+                items[0].title = "Review"
+                items[1].title = "Keep my place"
+                items[2].title = "Draft"
+            }
+            guard ticket.refresh else { return .success(page(items, "warm", ago: 480, stale: true)) }
+            try? await Task.sleep(for: .seconds(change == nil ? 15 : 22))
+            guard !Task.isCancelled else { return nil }
+            if change == "wrap" {
+                items[0].title = "Review this much longer pull request title that takes several extra lines to read"
+            }
+            if change == "count" {
+                items[1].comments = 12
+            }
+            var reply = page(items, "live", ago: 0)
+            if part == .scrollMetadata {
+                let index = change == nil ? 10 : 1
+                reply.items[index].updatedAt = Date(timeIntervalSinceNow: -180).formatted(.iso8601)
+                reply.revision = "r2"
+            }
+            return .success(reply)
         }
     }
 #endif
