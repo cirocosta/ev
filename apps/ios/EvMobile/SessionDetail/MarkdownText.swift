@@ -23,11 +23,25 @@ struct MarkdownText: View {
     }
 
     var body: some View {
+        if let gitHub {
+            let blocks = GitHubMarkdownBlock.cached(source)
+            VStack(alignment: .leading, spacing: Space.block) {
+                ForEach(blocks.indices, id: \.self) { index in
+                    Self.row(blocks[index], gitHub: gitHub)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            markdown
+        }
+    }
+
+    private var markdown: some View {
         // blocks before `settled` no longer change: their styled text is
         // cached like a finished message's, and only the rest is restyled.
         let (blocks, settled) = streaming
             ? growing.parser.blocks(of: source, stream: stream) : (MarkdownBlock.cached(source), Int.max)
-        VStack(alignment: .leading, spacing: Space.block) {
+        return VStack(alignment: .leading, spacing: Space.block) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
                 view(block, settled: i < settled)
             }
@@ -45,6 +59,17 @@ struct MarkdownText: View {
         comment: ((String) -> Void)? = nil
     ) -> some View {
         MarkdownText(source: "", selectable: selectable, gitHub: gitHub, comment: comment).view(block, settled: true)
+    }
+
+    @ViewBuilder
+    static func row(_ block: GitHubMarkdownBlock, gitHub: GitHubMarkdown) -> some View {
+        switch block {
+        case let .markdown(block):
+            row(block, gitHub: gitHub)
+        case let .disclosure(summary, source, initiallyExpanded):
+            GitHubDisclosureRow(summary: summary, source: source, initiallyExpanded: initiallyExpanded, gitHub: gitHub)
+                .id(GitHubDisclosureRow.Identity(summary: summary, source: source))
+        }
     }
 
     @ViewBuilder
@@ -133,7 +158,13 @@ extension MarkdownText {
             if Task.isCancelled {
                 return
             }
-            for block in MarkdownBlock.cached(source) {
+            let blocks = gitHub == nil ? MarkdownBlock.cached(source) : GitHubMarkdownBlock.cached(source).compactMap {
+                if case let .markdown(block) = $0 {
+                    return block
+                }
+                return nil
+            }
+            for block in blocks {
                 switch block {
                 case let .heading(_, text), let .paragraph(text), let .quote(text):
                     _ = styled(text, gitHub: gitHub)

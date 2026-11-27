@@ -348,6 +348,35 @@ extension GalleryTests {
         XCTAssertTrue(comment.isHittable)
     }
 
+    func testGitHubDisclosureOpensAndClosesAtLargestTextSize() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-issue-reading", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        let disclosure = app.buttons["Verification details"]
+        let list = app.collectionViews.firstMatch
+        for _ in 0 ..< 8 where !disclosure.exists || !disclosure.isHittable {
+            list.swipeUp()
+        }
+        XCTAssertTrue(disclosure.exists && disclosure.isHittable)
+        let body = app.staticTexts["The retry preserves the receipt number."]
+        XCTAssertFalse(body.exists)
+        disclosure.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.images["Checked"].exists)
+        disclosure.tap()
+        XCTAssertTrue(body.waitForNonExistence(timeout: 5))
+    }
+
+    func testGitHubOpenDisclosureInCommentShowsItsMarkdown() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-issue-reading")
+        app.buttons["item-actions"].tap()
+        app.buttons["jump-to-discussion"].tap()
+        let comment = app.otherElements["comment-38"]
+        XCTAssertTrue(comment.waitForExistence(timeout: 5))
+        XCTAssertTrue(comment.buttons["Staging notes"].exists)
+        XCTAssertTrue(comment.staticTexts["The staging run reached the retry screen."].exists)
+    }
+
     func testGitHubPullJumpReachesReviewsAndThread() {
         XCUIDevice.shared.orientation = .portrait
         let app = open("github-pull-reading")

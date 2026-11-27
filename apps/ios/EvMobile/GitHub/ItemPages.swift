@@ -349,7 +349,15 @@ private extension ItemPage {
 
     @ViewBuilder func description(_ detail: GitHub.Detail, gitHub: GitHubMarkdown) -> some View {
         if let body = detail.item.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let rows = MarkdownBlock.cached(body).flatMap(FeedLine.markdownRows(of:))
+            let rows = GitHubMarkdownBlock.cached(body).flatMap { block -> [(
+                block: GitHubMarkdownBlock,
+                gap: CGFloat?
+            )] in
+                if case let .markdown(markdown) = block {
+                    return FeedLine.markdownRows(of: markdown).map { (.markdown($0.block), $0.gap) }
+                }
+                return [(block, nil)]
+            }
             ForEach(rows.indices, id: \.self) { index in
                 let row = rows[index]
                 MarkdownText.row(row.block, gitHub: gitHub)
@@ -358,7 +366,7 @@ private extension ItemPage {
                     .accessibilityIdentifier("github-description-block-\(index)")
                     .readingWidth()
                     .workItemInsets(
-                        top: descriptionGap(row, first: index == 0),
+                        top: descriptionGap(row.block, gap: row.gap, first: index == 0),
                         bottom: index == rows.count - 1 ? Space.block : 0
                     )
                     .listRowSeparator(.hidden)
@@ -376,14 +384,14 @@ private extension ItemPage {
             .accessibilityAddTraits(.isHeader)
     }
 
-    func descriptionGap(_ row: FeedLine.MarkdownRow, first: Bool) -> CGFloat {
+    func descriptionGap(_ block: GitHubMarkdownBlock, gap: CGFloat?, first: Bool) -> CGFloat {
         if first {
             return 0
         }
-        if case .heading = row.block {
+        if case .markdown(.heading) = block {
             return Space.card
         }
-        return row.gap ?? Space.block
+        return gap ?? Space.block
     }
 }
 

@@ -227,41 +227,6 @@
             ])
         }
 
-        private static var issue: GitHub.Detail {
-            decode([
-                "repository": "acme/checkout",
-                "viewer": ["login": "ana", "permission": "write"],
-                "item": [
-                    "id": 24, "number": 24, "kind": "issue", "state": "open",
-                    "title": "Keep the checkout responsive during a retry",
-                    "author": ["login": "ana"],
-                    "html_url": "https://github.com/acme/checkout/issues/24",
-                    "body": """
-                    Follow up on #17. See the [checkout guide](../blob/main/checkout.md) for the original flow.
-
-                    ## Before sending
-
-                    - [x] Keep the order ID visible.
-                    - [ ] Show the `Retry` action after a timeout.
-
-                    > The order stays on screen while the payment service reconnects.
-
-                    | # | Scenario |
-                    |---|---|
-                    | #19 | Interrupted handoff |
-                    """,
-                ],
-                "comments": [
-                    [
-                        "id": 38, "author": ["login": "lee"], "editable": true,
-                        "created_at": "2026-11-23T15:10:00Z",
-                        "body": "Verified on staging. The test for **acme/payments#9** is ready for review.",
-                    ],
-                ],
-                "complete": true,
-            ])
-        }
-
         static let target = GitHub.DraftTarget(
             server: server, repository: repository, purpose: "comment", kind: .pull, number: 42
         )
@@ -352,6 +317,61 @@
     }
 
     private extension GitHubGallery {
+        static var issue: GitHub.Detail {
+            decode([
+                "repository": "acme/checkout",
+                "viewer": ["login": "ana", "permission": "write"],
+                "item": [
+                    "id": 24, "number": 24, "kind": "issue", "state": "open",
+                    "title": "Keep the checkout responsive during a retry",
+                    "author": ["login": "ana"],
+                    "html_url": "https://github.com/acme/checkout/issues/24",
+                    "body": """
+                    Follow up on #17. See the [checkout guide](../blob/main/checkout.md) for the original flow.
+
+                    ## Before sending
+
+                    - [x] Keep the order ID visible.
+                    - [ ] Show the `Retry` action after a timeout.
+
+                    > The order stays on screen while the payment service reconnects.
+
+                    | # | Scenario |
+                    |---|---|
+                    | #19 | Interrupted handoff |
+
+                    <details>
+                    <summary>Verification details</summary>
+
+                    The retry preserves the receipt number.
+
+                    - [x] Confirmed the receipt in #17.
+
+                    </details>
+
+                    The rollout can proceed.
+                    """,
+                ],
+                "comments": [
+                    [
+                        "id": 38, "author": ["login": "lee"], "editable": true,
+                        "created_at": "2026-11-23T15:10:00Z",
+                        "body": """
+                        Verified on staging. The test for **acme/payments#9** is ready for review.
+
+                        <details open>
+                        <summary>Staging notes</summary>
+
+                        The staging run reached the retry screen.
+
+                        </details>
+                        """,
+                    ],
+                ],
+                "complete": true,
+            ])
+        }
+
         static let pullDiscussion = makePullDiscussion(changed: false)
         static let refreshedPullDiscussion = makePullDiscussion(changed: true)
 
