@@ -15,6 +15,7 @@
             case saving = "github-draft-saving", typing = "github-draft-typing"
             case photos = "github-draft-photos"
             case issueSelection = "github-issue-selection", issueReading = "github-issue-reading"
+            case pullReading = "github-pull-reading"
         }
 
         let part: Part
@@ -23,6 +24,7 @@
         @State private var started: [Int] = []
         @State private var picturedDraft: Drafts?
         @State private var openedLink: URL?
+        @State private var pullReads = 0
         static let server = URL(string: "http://gallery.test:7448")!
         private static let client = EvClient(endpoint: Endpoint(baseURL: server, token: ""))
         static let repository = GitHub.Repository(owner: "acme", name: "checkout")
@@ -115,6 +117,17 @@
                     if let openedLink {
                         Text(openedLink.absoluteString).accessibilityIdentifier("gallery-opened-url")
                     }
+                }
+            case .pullReading:
+                frame("A pull request with a longer review thread") {
+                    ItemPage(
+                        client: Self.client, server: Self.server, repository: Self.repository, kind: .pull,
+                        number: 42, start: { _, _, _, _ in },
+                        fetch: {
+                            pullReads += 1
+                            return pullReads > 1 ? Self.refreshedPullDiscussion : Self.pullDiscussion
+                        }
+                    )
                 }
             case .issueSelection:
                 frame("A selection while the issue list refreshes") {
@@ -343,6 +356,34 @@
                 try? FileManager.default.removeItem(at: url)
             }
             return Drafts(shelf: GitHub.DraftShelf(url: url), rest: .seconds(3600))
+        }
+    }
+
+    private extension GitHubGallery {
+        static let pullDiscussion = makePullDiscussion(changed: false)
+        static let refreshedPullDiscussion = makePullDiscussion(changed: true)
+
+        static func makePullDiscussion(changed: Bool) -> GitHub.Detail {
+            var item = pull
+            item.item.htmlUrl = "https://github.com/acme/checkout/pull/42"
+            item.item.body = "Keeps the order visible during retries. Fixes #24."
+            item.reviews = [decode([
+                "id": 42, "author": ["login": "lee"], "state": "commented",
+                "submitted_at": "2026-11-23T15:10:00Z",
+                "body": "- [x] Staging checks passed.\n- [ ] Review the fallback in #19.",
+            ])]
+            item.threads = [decode([
+                "id": 42, "path": "checkout/Payment.swift", "line": 87, "outdated": false,
+                "comments": [[
+                    "id": 9, "author": ["login": "lee"], "created_at": "2026-11-23T15:15:00Z",
+                    "body": (1 ... 16).map { step in
+                        let title = step == 1 && changed ? "Retry check revised" : "Retry check \(step)"
+                        return "### \(title)\n\nCompare #19 and [the checkout guide](../blob/main/checkout.md). "
+                            + "The `Retry` button should stay available after the upstream request times out."
+                    }.joined(separator: "\n\n"),
+                ]],
+            ])]
+            return item
         }
     }
 #endif

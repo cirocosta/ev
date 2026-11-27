@@ -18,7 +18,7 @@ final class GalleryTests: XCTestCase {
         "archive-legacy", "question", "question-short", "recovered", "missed-steer", "sessions", "sessions-empty",
         "sessions-unreachable", "sessions-stale", "new-session", "composer", "composer-arriving", "github-warm",
         "github-warm-failed", "github-warm-loading", "github-warm-empty", "github-warm-spent", "github-warm-scroll",
-        "github-warm-more", "github-issue-selection", "github-issue-reading",
+        "github-warm-more", "github-issue-selection", "github-issue-reading", "github-pull-reading",
         "errors", "github-draft-saving", "github-draft-typing", "github-draft-photos",
     ]
 
@@ -342,6 +342,27 @@ extension GalleryTests {
         app.buttons["jump-to-discussion"].tap()
         XCTAssertTrue(comment.waitForExistence(timeout: 5))
         XCTAssertTrue(comment.isHittable)
+    }
+
+    func testGitHubPullJumpReachesReviewsAndThread() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-pull-reading")
+        app.buttons["item-actions"].tap()
+        app.buttons["jump-to-discussion"].tap()
+        XCTAssertTrue(app.staticTexts["Staging checks passed."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Retry check 1"].waitForExistence(timeout: 5))
+        keep("github-pull-reading-thread", of: app)
+    }
+
+    func testGitHubPullThreadRefreshShowsTheChangedComment() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-pull-reading")
+        XCTAssertTrue(app.staticTexts["Keeps the order visible during retries. Fixes #24."]
+            .waitForExistence(timeout: 5))
+        app.collectionViews.firstMatch.swipeDown()
+        app.buttons["item-actions"].tap()
+        app.buttons["jump-to-discussion"].tap()
+        XCTAssertTrue(app.staticTexts["Retry check revised"].waitForExistence(timeout: 5))
     }
 
     func testGitHubTaskStatesRemainReadableAtLargestTextSize() {

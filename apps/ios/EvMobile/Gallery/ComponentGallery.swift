@@ -2,10 +2,9 @@
     import EvKit
     import SwiftUI
 
-    /// Every row of the feed's trace in each state it has, and the design
-    /// tokens they are made of, from fixtures: to see at a glance that the
-    /// parts agree, in light, dark and large type. `EV_GALLERY` opens it in
-    /// place of the app; `EV_GALLERY=<section>` opens one section.
+    /// Component fixtures in light, dark, and large type.
+    /// `EV_GALLERY` opens the gallery in place of the app.
+    /// `EV_GALLERY=<section>` opens one section.
     struct ComponentGallery: View {
         /// For the approval card, which holds the session's model.
         private let model = SessionModel(
@@ -38,6 +37,7 @@
             case githubDraftCleanup = "github-draft-cleanup", githubDraftSaving = "github-draft-saving"
             case githubDraftTyping = "github-draft-typing", githubDraftPhotos = "github-draft-photos"
             case githubIssueSelection = "github-issue-selection", githubIssueReading = "github-issue-reading"
+            case githubPullReading = "github-pull-reading"
             case question, questionShort = "question-short"
             case recovered, missedSteer = "missed-steer"
             case sessions, sessionsEmpty = "sessions-empty", sessionsUnreachable = "sessions-unreachable"
@@ -81,6 +81,7 @@
                 case .githubDraftPhotos: "GitHub Draft, Photos"
                 case .githubIssueSelection: "GitHub Issue Selection"
                 case .githubIssueReading: "GitHub Issue Reading"
+                case .githubPullReading: "GitHub Pull Request Reading"
                 case .question: "Question, Two Parts"
                 case .questionShort: "Question, Short"
                 case .recovered: "Recovered Message"
@@ -193,7 +194,8 @@
             case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied, .jiraTree:
                 JiraGallery.Part(rawValue: section.rawValue).map { JiraGallery(part: $0) }
             case .githubStaleChecks, .githubStaleItem, .githubGone, .githubDraftUnsaved, .githubDraftCleanup,
-                 .githubDraftSaving, .githubDraftTyping, .githubDraftPhotos, .githubIssueSelection, .githubIssueReading:
+                 .githubDraftSaving, .githubDraftTyping, .githubDraftPhotos, .githubIssueSelection, .githubIssueReading,
+                 .githubPullReading:
                 GitHubGallery.Part(rawValue: section.rawValue).map(GitHubGallery.init)
             case .question, .questionShort:
                 QuestionGallery.Part(rawValue: section.rawValue).map(QuestionGallery.init)
