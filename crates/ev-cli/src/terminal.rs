@@ -238,6 +238,7 @@ struct Ui<'a> {
     unconfirmed: Vec<(String, String)>,
     /// Recorded input from this terminal, until delivery or discard.
     queued_here: HashSet<String>,
+    recover_after_replay: Option<String>,
     implementation_pending: bool,
     transition: bool,
     deciding: Option<String>,
@@ -423,6 +424,7 @@ impl<'a> Ui<'a> {
             retry_input: None,
             unconfirmed: Vec::new(),
             queued_here: HashSet::new(),
+            recover_after_replay: None,
             implementation_pending: false,
             transition: false,
             deciding: None,
@@ -851,6 +853,7 @@ impl<'a> Ui<'a> {
 
     /// Drops what was folded from the event stream, which replays from the start.
     fn forget_history(&mut self) {
+        self.recover_after_replay = None;
         self.live = false;
         self.last_message = 0;
         self.tools.clear();
@@ -906,9 +909,11 @@ impl<'a> Ui<'a> {
 
     fn apply_history(&mut self, event: &Event) -> Result<()> {
         // the fold forgets a discarded input, and the feed never showed it.
-        let discarded = event
+        let discard = event
             .discard
-            .as_ref()
+            .as_deref()
+            .filter(|_| event.persisted() && event.kind == ev_protocol::TYPE_DISCARD);
+        let discarded = discard
             .and_then(|discard| {
                 let mut queue = self.state.queue().iter();
                 queue.find(|input| input.id == discard.input)
@@ -922,24 +927,27 @@ impl<'a> Ui<'a> {
         self.planning = self.state.planning.as_ref().is_some_and(|p| p.enabled);
         // an acknowledged retry is done; its text leaves an unchanged draft.
         let acknowledged = match event.kind.as_str() {
-            "input" => event.input.as_ref().and_then(|input| {
-                if let Some(index) = self.unconfirmed.iter().position(|(id, _)| id == &input.id) {
-                    self.queued_here.insert(self.unconfirmed.remove(index).0);
-                }
-                if input.implementation.is_some() {
-                    self.implementation_pending = false;
-                }
-                let retry = self.retry_input.take_if(|retry| retry.id == input.id)?;
-                Some(if retry.implementation.is_some() {
-                    if matches!(&*self.draft, "/plan implement" | "/plan implement goal") {
-                        self.draft.to_string()
-                    } else {
-                        "/plan implement".into()
+            ev_protocol::TYPE_INPUT if event.persisted() => {
+                event.input.as_ref().and_then(|input| {
+                    if let Some(index) = self.unconfirmed.iter().position(|(id, _)| id == &input.id)
+                    {
+                        self.queued_here.insert(self.unconfirmed.remove(index).0);
                     }
-                } else {
-                    retry.text
+                    if input.implementation.is_some() {
+                        self.implementation_pending = false;
+                    }
+                    let retry = self.retry_input.take_if(|retry| retry.id == input.id)?;
+                    Some(if retry.implementation.is_some() {
+                        if matches!(&*self.draft, "/plan implement" | "/plan implement goal") {
+                            self.draft.to_string()
+                        } else {
+                            "/plan implement".into()
+                        }
+                    } else {
+                        retry.text
+                    })
                 })
-            }),
+            }
             "decision" => {
                 if let Some(decision) = &event.decision {
                     self.deciding.take_if(|id| *id == decision.approval);
@@ -966,14 +974,14 @@ impl<'a> Ui<'a> {
             self.recover_draft("");
         }
         self.streamed.apply(event);
-        if let Some(message) = &event.message {
+        if event.persisted()
+            && event.kind == TYPE_MESSAGE
+            && let Some(message) = &event.message
+        {
             self.queued_here.remove(&message.input);
         }
-        let sent_here = event
-            .discard
-            .as_ref()
-            .is_some_and(|discard| self.queued_here.remove(&discard.input));
-        match (&event.discard, discarded) {
+        let sent_here = discard.is_some_and(|d| self.queued_here.remove(&d.input));
+        match (discard, discarded) {
             // its turn retires a compaction request as it starts compacting;
             // any other reason means it never ran.
             (Some(discard), Some((_, true)))
@@ -992,7 +1000,7 @@ impl<'a> Ui<'a> {
                 ))?;
             }
             (Some(discard), Some((text, false))) => {
-                self.input_discarded(&text, &discard.reason, sent_here)?;
+                self.input_discarded(text, &discard.reason, sent_here)?;
             }
             _ => {}
         }
@@ -1032,6 +1040,12 @@ impl<'a> Ui<'a> {
                 self.print(&approval_line(approval))?;
             }
             self.print_question()?;
+        }
+        if let Some(text) = self.recover_after_replay.take()
+            && self.controller == self.client.id()
+            && self.draft.is_empty()
+        {
+            self.recover_draft(&text);
         }
         if let Some(prompt) = self.initial.take() {
             self.queue_message(&prompt, "queue")?;
@@ -1123,14 +1137,19 @@ impl<'a> Ui<'a> {
 
     /// Says what will not run. Replay finds discards from long ago, and only
     /// the controller's own line is its to send again.
-    fn input_discarded(&mut self, text: &str, reason: &str, sent_here: bool) -> Result<()> {
-        if self.live && self.draft.is_empty() && self.controller == self.client.id() && sent_here {
-            self.recover_draft(text);
+    fn input_discarded(&mut self, text: String, reason: &str, sent_here: bool) -> Result<()> {
+        let preview = replay::clip(&text, 16 << 10);
+        if sent_here && self.live && self.draft.is_empty() {
+            if self.reconnect != Reconnect::None {
+                // the live frame identifies who controls the session after a gap.
+                self.recover_after_replay.get_or_insert(text);
+            } else if self.controller == self.client.id() {
+                self.recover_draft(&text);
+            }
         }
-        let text = replay::clip(text, 16 << 10);
         self.emit(feed::block(
             " ",
-            &format!("ev: discarded {text:?}: {reason}"),
+            &format!("ev: discarded {preview:?}: {reason}"),
         ))
     }
 
