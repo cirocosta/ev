@@ -3723,6 +3723,59 @@ fn finished_journal() -> (String, String) {
 const LIVE: &str = r#"{"time":"2026-11-13T00:00:00Z","type":"live","live":{}}"#;
 
 #[test]
+fn sessions_last_includes_a_newer_row_from_another_machine() {
+    use std::os::unix::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (local, info, older) = fixture_server(root, "older");
+    let path = root.join("peer.sock");
+    let peer = UnixListener::bind(&path).unwrap();
+    let machines = json!([{"name":"ssh:peer","unix":path}]).to_string();
+    let newer =
+        json!([{"id":"newer","cwd":"/","status":"idle","updated":"2026-11-13T00:00:00.001Z"}])
+            .to_string();
+    let serve = |listener: UnixListener, info: String, machines: String, sessions: String| {
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let mut reader = BufReader::new(socket.unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let target = request.split_whitespace().nth(1).unwrap();
+                let body = match target {
+                    "/v1/info" => &info,
+                    "/v1/machines" => &machines,
+                    "/v1/sessions" => &sessions,
+                    _ => panic!("unexpected request: {request}"),
+                };
+                for line in (&mut reader).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                if target == "/v1/sessions" {
+                    break;
+                }
+            }
+        })
+    };
+    let local = serve(local, info.clone(), machines, older);
+    let peer = serve(peer, info, "[]".into(), newer);
+    let output = checked(run(root, &["sessions", "--last", "1"]));
+    let text = String::from_utf8(output.stdout).unwrap();
+    let rows: Vec<_> = text.lines().skip(1).collect();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].starts_with("newer\tssh:peer\t"), "{text}");
+    local.join().unwrap();
+    peer.join().unwrap();
+}
+
+#[test]
 fn session_list_hints_still_filter_on_a_legacy_server() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
