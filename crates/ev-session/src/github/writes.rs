@@ -383,18 +383,15 @@ impl Service {
             // a write queued long before this start is not sent unasked.
             let stale = chrono::DateTime::parse_from_rfc3339(&record.created)
                 .is_ok_and(|created| chrono::Utc::now() - created.to_utc() > STALE_QUEUE);
-            if record.pending_label_step().is_some() {
-                let _ = self.drive_labels(record, stale).await;
-                continue;
-            }
-            if record.phase == Phase::Queued && stale {
+            let label_write = record.request.explicit_labels() || record.request.labeled_create();
+            if !label_write && record.phase == Phase::Queued && stale {
                 let error = SessionError::unavailable(
                     "the server restarted long after this write was submitted; nothing was sent",
                 );
                 let _ = self.reject(record, &error).await;
                 continue;
             }
-            let _ = self.drive_at_startup(record, stale).await;
+            let _ = self.drive(record).await;
         }
         unfinished
     }
@@ -407,11 +404,11 @@ impl Service {
     }
 
     /// Moves a record as far as it can go now. The caller holds its lock.
-    async fn drive(&self, record: Record) -> Result<Record> {
-        self.drive_at_startup(record, false).await
-    }
-
-    async fn drive_at_startup(&self, mut record: Record, stale: bool) -> Result<Record> {
+    async fn drive(&self, mut record: Record) -> Result<Record> {
+        // Freeze label age at service startup, independent of which caller
+        // gets the lock first or when a create's marker becomes visible.
+        let stale = chrono::DateTime::parse_from_rfc3339(&record.created)
+            .is_ok_and(|created| self.started - created.to_utc() > STALE_QUEUE);
         loop {
             if record.pending_label_step().is_some() {
                 return self.drive_labels(record, stale).await;
@@ -435,6 +432,13 @@ impl Service {
                     return Ok(record);
                 }
                 Phase::Queued => {
+                    if stale
+                        && (record.request.explicit_labels() || record.request.labeled_create())
+                    {
+                        return self.reject(record, &SessionError::unavailable(
+                            "the server restarted long after this write was submitted; nothing was sent",
+                        )).await;
+                    }
                     let (owner, name) = record.repository.split_once('/').unwrap_or_default();
                     let access = match self.access(owner, name).await {
                         Ok(access) => access,
@@ -700,9 +704,7 @@ impl Service {
             Ok(answer)
                 if (method == Method::DELETE && answer.status.as_u16() == 204)
                     || (answer.status.as_u16() == 200
-                        && answer.body.as_array().is_some_and(|rows| {
-                            rows.iter().all(|row| row["name"].as_str().is_some())
-                        })) =>
+                        && label_membership_confirmed(step, &answer.body)) =>
             {
                 (LabelPhase::Applied, Value::Null)
             }
@@ -908,6 +910,25 @@ fn retryable(error: SessionError) -> SessionError {
 }
 
 /// What a client sees of an operation.
+fn label_membership_confirmed(step: &LabelStep, body: &Value) -> bool {
+    let Some(rows) = body.as_array() else {
+        return false;
+    };
+    let names: Option<std::collections::HashSet<_>> = rows
+        .iter()
+        .map(|row| row["name"].as_str().map(str::to_lowercase))
+        .collect();
+    names.is_some_and(|names| {
+        step.names.iter().all(|name| {
+            let present = names.contains(&name.to_lowercase());
+            match step.action {
+                LabelAction::Add => present,
+                LabelAction::Remove => !present,
+            }
+        })
+    })
+}
+
 fn positive_number(body: &Value) -> Option<u64> {
     body["number"].as_u64().filter(|number| *number > 0)
 }

@@ -154,6 +154,7 @@ pub struct Service {
     settings_path: PathBuf,
     /// Where write operations are recorded.
     state: PathBuf,
+    started: chrono::DateTime<chrono::Utc>,
     client: reqwest::Client,
     /// Downloads from the addresses GitHub redirects to: no credential, and
     /// no redirects of its own.
@@ -193,6 +194,7 @@ impl Service {
         Self {
             settings_path,
             state,
+            started: chrono::Utc::now(),
             // writes go out on fresh connections too: a pooled connection
             // that the peer closed is the one case a client resends on.
             client: build(false),
