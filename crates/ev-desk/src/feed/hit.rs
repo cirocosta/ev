@@ -47,6 +47,8 @@ pub enum Hit {
     /// The turn header's "Prompt": opens the turn's whole prompt in the
     /// right panel.
     Prompt,
+    /// Jumps to the turn that received a delegated voice input.
+    VoiceTurn,
 }
 
 // ready Mermaid canvas press; it carries no source or row index.
@@ -73,6 +75,7 @@ impl Hit {
             Self::Pan(right) => (11, u64::from(right)),
             Self::Decide(approved) => (12, u64::from(approved)),
             Self::Prompt => (13, 0),
+            Self::VoiceTurn => (18, 0),
             Self::Fit => (15, 0),
             Self::ExpandSvg => (17, 0),
         };
@@ -99,6 +102,7 @@ impl Hit {
             11 => Self::Pan(payload != 0),
             12 => Self::Decide(payload != 0),
             13 => Self::Prompt,
+            18 if payload == 0 => Self::VoiceTurn,
             15 => Self::Fit,
             17 if payload == 0 => Self::ExpandSvg,
             _ => return None,
@@ -130,6 +134,7 @@ mod tests {
             Hit::Decide(false),
             Hit::Decide(true),
             Hit::Prompt,
+            Hit::VoiceTurn,
             Hit::Fit,
             Hit::ExpandSvg,
         ] {

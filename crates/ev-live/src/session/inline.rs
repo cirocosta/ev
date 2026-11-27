@@ -111,6 +111,15 @@ impl Inline {
                 depth: row.depth.saturating_add(self.base),
                 fold: row.fold,
                 body: match &*row.body {
+                    RowBody::Note(note)
+                        if matches!(note.kind, crate::row::NoteKind::VoiceDelegation(_)) =>
+                    {
+                        let mut inline = note.clone();
+                        if let crate::row::NoteKind::VoiceDelegation(target) = &mut inline.kind {
+                            *target = remap(self.salt, *target);
+                        }
+                        Arc::new(RowBody::Note(inline))
+                    }
                     RowBody::Attachments(attachments) if attachments.source.is_none() => {
                         Arc::new(RowBody::Attachments(AttachmentsRow {
                             source: Some(self.key.clone()),

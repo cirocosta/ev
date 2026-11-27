@@ -826,10 +826,11 @@ pub enum NoteKind {
     Compact,
     Close,
     Voice,
+    VoiceDelegation(RowId),
     Error,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteRow {
     pub kind: NoteKind,
     pub text: Arc<str>,
