@@ -113,6 +113,9 @@ fn voice_auth_respects_captured_connection_logout_before_reading_credentials() {
         codex_home.clone(),
         std::collections::BTreeMap::default(),
     ));
+    let (mut config, revision) = store.config().unwrap();
+    config.defaults.realtime.enabled = true;
+    store.save_defaults(&revision, config.defaults).unwrap();
     let (connection, _) = store.resolve("realtime").unwrap();
     let (_, revision) = store.config().unwrap();
     store
