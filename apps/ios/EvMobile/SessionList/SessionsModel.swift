@@ -411,6 +411,14 @@ extension SessionsModel {
         // each write to a machine redraws every view that lists machines,
         // so a poll writes only what changed.
         if let info = fetched.info {
+            if let previous = machines[i].info,
+               previous.build != info.build || previous.api != info.api
+                   || Set(previous.capabilities) != Set(info.capabilities) {
+                let owner = machines[i].client.cacheScope
+                for (key, discussion) in pullDiscussions where key.owner == owner {
+                    discussion.ownerEvidenceChanged()
+                }
+            }
             machines[i].info = info
         }
         let id = machines[i].id
