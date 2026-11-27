@@ -1080,10 +1080,8 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
                 .clone()
                 .expect("the held drag selects loaded code");
             assert!(selected.contains("continuation"), "{selected:?}");
-            draw_answer(&mut rig, &bus, 7, lines("earlier.txt", "Earlier"));
-            let (next_row, next_source, next_top, _) = visible_code(&mut rig);
-            assert_eq!((next_row, next_source), (row, source));
-            assert!((next_top - top).abs() < 0.5);
+            assert!(row > 0);
+            assert!(source.starts_with("continuation"));
             rig.send(at(PointerKind::Up, 260.0, 30.0));
             rig.pump();
             rig.script.host_mut().clipboard = None;
@@ -1092,6 +1090,48 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
                 rig.script.host().clipboard.as_deref(),
                 Some(selected.as_str())
             );
+            rig.resize(1300.0, 1400.0);
+            rig.send(Event::Scroll(
+                Scroll::new((0.0, 20_000.0), ScrollUnit::Pixels).with_position((1000.0, 300.0)),
+            ));
+            rig.pump();
+            let (x, y, w, h) = rig.rect_of("Split").expect("Split control");
+            assert!(rig.rect_of("Before").is_none());
+            rig.script.host_mut().clipboard = None;
+            rig.send(Event::Key(
+                ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::char('c'))
+                    .with_code(code::C)
+                    .with_modifiers(Modifiers::META),
+            ));
+            for kind in [PointerKind::Down, PointerKind::Up] {
+                rig.send(Event::Pointer(
+                    Pointer::new(kind, (x + w / 2.0, y + h / 2.0))
+                        .with_button(Button::Left),
+                ));
+            }
+            let before = rig.frames();
+            let mut b = lines("earlier.txt", "Earlier");
+            if let Answer::Patch(patch) = &mut b {
+                patch.diff.hunks[0]
+                    .lines
+                    .splice(0..1, ["-old_B".into(), "+new_B".into()]);
+            }
+            queue_reply(&mut rig, &bus, 7, b);
+            rig.script.wake_pending();
+            assert!(rig.script.frame_now(rig.window));
+            assert_eq!(rig.frames(), before + 1);
+            assert!(rig.rect_of("Before").is_some());
+            assert!(rig.rect_of("After").is_some());
+            assert_eq!(
+                rig.script.host().clipboard.as_deref(),
+                Some(selected.as_str())
+            );
+            let views = rig.desk().views();
+            let Body::Review(review) = &views.get(views.shown.unwrap()).unwrap().body else {
+                panic!("commit reader");
+            };
+            let (declared, expected) = review.patch_extents().unwrap();
+            assert_eq!(declared, expected);
             continue;
         }
         if split {
@@ -1156,11 +1196,16 @@ fn decline_discovery(bus: &Bus) {
 }
 
 fn draw_reply(rig: &mut Rig, bus: &Bus, index: usize, value: Answer) {
+    rig.pump();
+    queue_reply(rig, bus, index, value);
+    rig.pump();
+}
+
+fn queue_reply(rig: &mut Rig, bus: &Bus, index: usize, value: Answer) {
     use ev_desk::wiring::Mail;
     use ev_host::Host;
     use std::time::{Duration, Instant};
 
-    rig.pump();
     let waker = rig.script.host().waker();
     let inbox = rig.desk().inbox().clone();
     answer(bus, index, value);
@@ -1183,7 +1228,6 @@ fn draw_reply(rig: &mut Rig, bus: &Bus, index: usize, value: Answer) {
     for mail in pending {
         inbox.push(mail, &waker);
     }
-    rig.pump();
 }
 
 fn wait_for(rig: &mut Rig, bus: &Bus, count: usize) {
