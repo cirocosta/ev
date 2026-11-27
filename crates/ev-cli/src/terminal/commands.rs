@@ -1,4 +1,5 @@
 //! Submitted lines: approvals, answers, input, and slash commands.
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use ev_client::{Client, Create, SessionInfo};
@@ -9,6 +10,15 @@ use super::requests::{Failure, Lane, PendingReply, no_session};
 use super::{Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replies};
 use crate::selection::single_line;
 use crate::{Error, Result};
+
+/// The editable spelling of a literal message in the ordinary composer.
+pub(super) fn message_spelling(text: &str) -> Cow<'_, str> {
+    if text.starts_with('/') {
+        Cow::Owned(format!("/{text}"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
 
 type HelpEntry = (&'static str, &'static str);
 
@@ -156,7 +166,7 @@ fn help_index() -> String {
             .join(" ");
         let _ = write!(text, "\n  {label:<8} {names}");
     }
-    text.push_str("\nKeys:\n  Enter send/steer    Tab queue\n  Ctrl-J newline      Up/Down recall\n  Ctrl-R search       Ctrl-Z suspend\n  Ctrl-W cut word     Ctrl-Y paste cut\n  Esc interrupts a running turn.\n  At approval, Esc denies the request.\n  In history search, Esc cancels.\n  Ctrl-C clears the draft.\n  Ctrl-C/D on empty draft detaches.\nWork keeps running. Use ev resume ID.\nA leading space sends /quit as text.");
+    text.push_str("\nKeys:\n  Enter send/steer    Tab queue\n  Ctrl-J newline      Up/Down recall\n  Ctrl-R search       Ctrl-Z suspend\n  Ctrl-W cut word     Ctrl-Y paste cut\n  Esc interrupts a running turn.\n  At approval, Esc denies the request.\n  In history search, Esc cancels.\n  Ctrl-C clears the draft.\n  Ctrl-C/D on empty draft detaches.\nWork keeps running. Use ev resume ID.\nType //quit to send /quit as text.\nA leading space is sent as typed.");
     text
 }
 
@@ -173,7 +183,7 @@ fn help(topics: &[&str]) -> std::result::Result<String, String> {
 fn invalid_command(name: &str) -> String {
     match usage(name) {
         Some(usage) => format!("ev: usage: {usage}; draft kept"),
-        None => "ev: unknown command; /help lists commands; a leading space sends it as text; draft kept".into(),
+        None => "ev: unknown command; /help lists commands; double the first slash to send it literally; draft kept".into(),
     }
 }
 
@@ -235,10 +245,15 @@ fn settled(change: &command::Configure, models: &ev_client::Models, provider: &s
 }
 
 impl Ui<'_> {
-    pub(super) fn submit(&mut self, text: &str, mode: &str) -> Result<()> {
+    pub(super) fn submit(&mut self, spelling: &str, mode: &str) -> Result<()> {
+        let text = if spelling.starts_with("//") {
+            &spelling[1..]
+        } else {
+            spelling
+        };
         if self.queue_message(text, mode)? {
             self.draft.clear();
-            self.remember(text);
+            self.remember(spelling);
         }
         Ok(())
     }
@@ -247,7 +262,7 @@ impl Ui<'_> {
         // far enough over this, the server's answer is lost to a transport error.
         if text.len() > ev_protocol::MAX_INPUT_TEXT {
             if self.draft.is_empty() {
-                self.draft.set(text);
+                self.recover_draft(&message_spelling(text));
             }
             self.print("ev: a message must fit within 1 MB; draft kept")?;
             return Ok(false);
@@ -309,7 +324,9 @@ impl Ui<'_> {
         if retry.is_none() {
             if let Some(earlier) = self.retry_input.take() {
                 // a full queue keeps the text in the draft, out of history.
-                let place = if !earlier.text.is_empty() && *self.draft == *earlier.text {
+                let place = if !earlier.text.is_empty()
+                    && *self.draft == *message_spelling(&earlier.text)
+                {
                     "it is in the draft"
                 } else {
                     "Up recalls it"
@@ -454,7 +471,7 @@ impl Ui<'_> {
         if let Some(question) = self.question.clone() {
             return self.answer_line(&question, text);
         }
-        if slash {
+        if slash && !text.starts_with("//") {
             self.command(&text)
         } else {
             self.submit(&text, if self.turn.is_empty() { "queue" } else { mode })

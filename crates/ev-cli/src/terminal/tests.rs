@@ -276,6 +276,66 @@ fn a_leading_space_sends_slash_commands_as_ordinary_text() {
 }
 
 #[test]
+fn literal_slash_drafts_round_trip_through_recall_and_the_wire_limit() {
+    let app = test_app();
+    let mut ui = test_ui_with_prompt(&app, "/quit");
+    let (reports, _finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    assert_eq!(ui.history, ["//quit"]);
+    ui.go_live(None).unwrap();
+    assert_eq!(ui.unconfirmed[0].1, "/quit");
+    for (spelling, raw) in [
+        ("//", "/"),
+        ("///Host/Share", "//Host/Share"),
+        (" //quit", " //quit"),
+    ] {
+        ui.draft.set(spelling);
+        ui.send_line(spelling.into(), "queue").unwrap();
+        assert_eq!(ui.history.last().unwrap(), spelling);
+        assert_eq!(ui.unconfirmed.last().unwrap().1, raw);
+    }
+    let limit = ev_protocol::MAX_INPUT_TEXT;
+    let mut spelling = format!("//{}", "x".repeat(limit - 1));
+    ui.draft.set(&spelling);
+    ui.send_line(spelling.clone(), "queue").unwrap();
+    let raw = &ui.unconfirmed.last().unwrap().1;
+    assert_eq!(raw.len(), limit);
+    assert!(raw == &spelling[1..]);
+    spelling.push('x');
+    ui.draft.set(&spelling);
+    ui.send_line(spelling.clone(), "queue").unwrap();
+    assert_eq!(&*ui.draft, spelling);
+    assert_eq!(ui.unconfirmed.last().unwrap().1.len(), limit);
+}
+
+#[test]
+fn a_literal_retry_echo_leaves_a_new_slash_command_alone() {
+    let app = test_app();
+    for spelling in ["//quit", "/quit"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.send_line("//quit".into(), "queue").unwrap();
+        let id = ui.unconfirmed[0].0.clone();
+        ui.failed(
+            &Error::Message("response lost".into()),
+            Failure::Input(Box::new(Input {
+                id: id.clone(),
+                text: "/quit".into(),
+                mode: "queue".into(),
+                ..Input::default()
+            })),
+        )
+        .unwrap();
+        assert_eq!(&*ui.draft, "//quit");
+        if spelling == "/quit" {
+            ui.draft.set(spelling);
+        }
+        accepted_input_with_id(&mut ui, &id, "/quit");
+        assert_eq!(&*ui.draft, if spelling == "/quit" { "/quit" } else { "" });
+    }
+}
+
+#[test]
 fn an_observer_reads_locally_whatever_is_pending() {
     let app = test_app();
     for text in [

@@ -386,7 +386,10 @@ impl<'a> Ui<'a> {
         let tty = io::stdout().is_terminal();
         let compact = !args.has("compact") || args.flag("compact");
         let initial = (!prompt.trim().is_empty()).then_some(prompt);
-        let history: Vec<_> = initial.iter().cloned().collect();
+        let history: Vec<_> = initial
+            .iter()
+            .map(|text| commands::message_spelling(text).into_owned())
+            .collect();
         Self {
             app,
             client,
@@ -675,9 +678,10 @@ impl<'a> Ui<'a> {
                     self.unconfirmed.retain(|(id, _)| *id != input.id);
                     self.queued_here.remove(&input.id);
                 }
+                let spelling = commands::message_spelling(&input.text);
                 if self.draft.is_empty() {
-                    self.recover_draft(&input.text);
-                } else if *self.draft != *input.text {
+                    self.recover_draft(&spelling);
+                } else if *self.draft != *spelling {
                     // a full queue leaves the text in the draft and out of history.
                     // no clip: its notice would say the session holds this text.
                     let end = input.text.floor_char_boundary(240);
@@ -937,24 +941,23 @@ impl<'a> Ui<'a> {
         // an acknowledged retry is done; its text leaves an unchanged draft.
         let acknowledged = match event.kind.as_str() {
             ev_protocol::TYPE_INPUT if event.persisted() => {
-                event.input.as_ref().and_then(|input| {
+                event.input.as_ref().is_some_and(|input| {
                     self.unconfirmed.retain(|(id, _)| id != &input.id);
                     if input.implementation.is_some() {
                         self.implementation_pending = false;
                     } else if !self.queued_here.contains(&input.id) {
                         // keep the draft and the stable id for an explicit retry.
-                        return None;
+                        return false;
                     }
-                    let retry = self.retry_input.take_if(|retry| retry.id == input.id)?;
-                    Some(if retry.implementation.is_some() {
-                        if matches!(&*self.draft, "/plan implement" | "/plan implement goal") {
-                            self.draft.to_string()
-                        } else {
-                            "/plan implement".into()
-                        }
-                    } else {
-                        retry.text
-                    })
+                    self.retry_input
+                        .take_if(|retry| retry.id == input.id)
+                        .is_some_and(|retry| {
+                            if retry.implementation.is_some() {
+                                matches!(&*self.draft, "/plan implement" | "/plan implement goal")
+                            } else {
+                                *self.draft == *commands::message_spelling(&retry.text)
+                            }
+                        })
                 })
             }
             "decision" => {
@@ -963,11 +966,11 @@ impl<'a> Ui<'a> {
                     self.retry_decision
                         .take_if(|retry| retry.approval == decision.approval);
                 }
-                None
+                false
             }
-            _ => None,
+            _ => false,
         };
-        if acknowledged.is_some_and(|text| text == *self.draft) {
+        if acknowledged {
             self.recover_draft("");
         }
         self.streamed.apply(event);
@@ -1043,7 +1046,7 @@ impl<'a> Ui<'a> {
             && self.controller == self.client.id()
             && self.draft.is_empty()
         {
-            self.recover_draft(&text);
+            self.recover_draft(&commands::message_spelling(&text));
         }
         if let Some(prompt) = self.initial.take() {
             self.queue_message(&prompt, "queue")?;
@@ -1145,7 +1148,7 @@ impl<'a> Ui<'a> {
                 // the live frame identifies who controls the session after a gap.
                 self.recover_after_replay.get_or_insert(text);
             } else if self.controller == self.client.id() {
-                self.recover_draft(&text);
+                self.recover_draft(&commands::message_spelling(&text));
             }
         }
         self.emit(feed::block(
