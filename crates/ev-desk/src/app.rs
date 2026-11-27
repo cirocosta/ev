@@ -1864,6 +1864,12 @@ impl Desk {
         }
     }
 
+    fn cancel_quit(&mut self, host: &mut dyn ev_host::Host) -> bool {
+        self.refuse_quit(host);
+        self.notify("Quit cancelled. Your drafts are still open.".to_owned());
+        true
+    }
+
     pub(crate) fn remember_for_quit(&mut self) -> bool {
         if !self.remember() {
             return false;
@@ -1884,9 +1890,7 @@ impl Desk {
         }
         if let Some((_, deadline)) = self.system_quit {
             if std::time::Instant::now() >= deadline || self.quit_blocked() {
-                self.refuse_quit(host);
-                self.notify("Quit cancelled. Your drafts are still open.".to_owned());
-                return true;
+                return self.cancel_quit(host);
             }
             if !self.remember_for_quit() {
                 let wake = host.quit_waker();
@@ -1902,7 +1906,7 @@ impl Desk {
             Some(Err(TryRecvError::Empty)) | None => None,
             Some(result) => self.quit_save.take().map(|(token, _)| (token, result)),
         };
-        let Some((token, _)) = self.system_quit else {
+        let Some((token, deadline)) = self.system_quit else {
             return false;
         };
         if let Some(persist) = &self.persist {
@@ -1947,6 +1951,10 @@ impl Desk {
                     return false;
                 }
             }
+        }
+        // Snapshotting and receiving the receipt can cross the deadline.
+        if std::time::Instant::now() >= deadline {
+            return self.cancel_quit(host);
         }
         self.system_quit = None;
         if let Some(persist) = self.persist.take() {
