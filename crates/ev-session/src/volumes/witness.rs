@@ -2,7 +2,7 @@
 use std::{
     fs,
     io::{self, Read},
-    os::unix::fs::MetadataExt as _,
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::Path,
 };
 
@@ -12,6 +12,9 @@ use ev_store::volume::Volumes;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio_util::sync::CancellationToken;
+
+const MAX_BYTES: u64 = 2 << 20;
+const MAX_ENTRIES: usize = 4096;
 
 pub(super) fn capture(
     root: &Path,
@@ -27,11 +30,15 @@ pub(super) fn capture(
         || !input.directory.is_empty()
         || !input.volume.is_empty()
         || !input.pull_request.is_empty()
-        || !input.repository.starts_with("https://")
     {
         return None;
     }
+    let source = ev_protocol::volume_witness::canonical_source(&input.repository)?;
     let checkout = root.join(&input.name);
+    if !matches!(fs::symlink_metadata(checkout.join(".gitmodules")), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    {
+        return None;
+    }
     let git = checkout.join(".git");
     if !fs::symlink_metadata(&git).ok()?.is_dir() {
         return None;
@@ -49,12 +56,12 @@ pub(super) fn capture(
             _ => return None,
         }
     }
-    let mut baseline = Sha256::new();
-    hash_tree(
+    // Validate every staged entry before letting Git interpret any of them.
+    walk_tree(
         root,
-        &mut baseline,
-        &mut (64 << 20),
-        &mut 16_384,
+        None,
+        &mut { MAX_BYTES },
+        &mut { MAX_ENTRIES },
         0,
         cancelled,
     )
@@ -78,7 +85,7 @@ pub(super) fn capture(
                 .to_owned(),
         )
     };
-    if object("HEAD")? != input.commit || checkout.join(".gitmodules").exists() {
+    if object("HEAD")? != input.commit {
         return None;
     }
     let tree = object("HEAD^{tree}")?;
@@ -90,13 +97,23 @@ pub(super) fn capture(
     {
         return None;
     }
+    let mut baseline = Sha256::new();
+    walk_tree(
+        root,
+        Some(&mut baseline),
+        &mut { MAX_BYTES },
+        &mut { MAX_ENTRIES },
+        0,
+        cancelled,
+    )
+    .ok()?;
     let witness = VolumeWitness {
         version: 1,
         incarnation: description["incarnation"].as_str()?.to_owned(),
         handle: volume.handle.clone(),
         generation: Volumes::new_handle().ok()?,
         input: input.name.clone(),
-        source: ev_protocol::volume_witness::canonical_source(&input.repository)?,
+        source,
         commit: input.commit.clone(),
         tree,
         baseline: format!("{:x}", baseline.finalize()),
@@ -106,9 +123,9 @@ pub(super) fn capture(
         .then_some(witness)
 }
 
-fn hash_tree(
+fn walk_tree(
     path: &Path,
-    hash: &mut Sha256,
+    mut hash: Option<&mut Sha256>,
     bytes: &mut u64,
     entries: &mut usize,
     depth: usize,
@@ -120,7 +137,9 @@ fn hash_tree(
     let unsupported = || io::Error::other("unsupported staged tree");
     *entries = entries.checked_sub(1).ok_or_else(unsupported)?;
     let meta = fs::symlink_metadata(path)?;
-    hash.update(meta.mode().to_le_bytes());
+    if let Some(hash) = hash.as_deref_mut() {
+        hash.update(meta.mode().to_le_bytes());
+    }
     if meta.is_dir() && depth < 64 {
         let mut children = Vec::new();
         for entry in fs::read_dir(path)? {
@@ -133,14 +152,18 @@ fn hash_tree(
             children.push(entry?.file_name());
         }
         children.sort_unstable();
-        hash.update((children.len() as u64).to_le_bytes());
+        if let Some(hash) = hash.as_deref_mut() {
+            hash.update((children.len() as u64).to_le_bytes());
+        }
         for child in children {
             let name = child.as_encoded_bytes();
-            hash.update((name.len() as u64).to_le_bytes());
-            hash.update(name);
-            hash_tree(
+            if let Some(hash) = hash.as_deref_mut() {
+                hash.update((name.len() as u64).to_le_bytes());
+                hash.update(name);
+            }
+            walk_tree(
                 &path.join(child),
-                hash,
+                hash.as_deref_mut(),
                 bytes,
                 entries,
                 depth + 1,
@@ -149,8 +172,23 @@ fn hash_tree(
         }
     } else if meta.is_file() && meta.nlink() == 1 {
         *bytes = bytes.checked_sub(meta.len()).ok_or_else(unsupported)?;
+        let Some(hash) = hash else { return Ok(()) };
         hash.update(meta.len().to_le_bytes());
-        let mut file = fs::File::open(path)?.take(meta.len() + 1);
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let opened = file.metadata()?;
+        if !opened.is_file()
+            || opened.nlink() != 1
+            || opened.len() != meta.len()
+            || opened.mode() != meta.mode()
+            || opened.ino() != meta.ino()
+            || opened.dev() != meta.dev()
+        {
+            return Err(unsupported());
+        }
+        let mut file = file.take(meta.len() + 1);
         let mut buffer = [0; 8192];
         let mut total = 0;
         loop {
@@ -171,4 +209,25 @@ fn hash_tree(
         return Err(unsupported());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_pass_counts_hidden_bytes_and_rejects_a_late_overflow() {
+        let fixture = crate::volumes::tests::Fixture::new();
+        let root = fixture.root.join("cap-check");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/HEAD"), b"abc").unwrap();
+        fs::write(root.join("a"), b"defg").unwrap();
+        fs::write(root.join("z"), b"hi").unwrap();
+        let mut bytes = 9;
+        walk_tree(&root, None, &mut bytes, &mut 5, 0, &|| false).unwrap();
+        assert_eq!(bytes, 0);
+        let mut bytes = 8;
+        assert!(walk_tree(&root, None, &mut bytes, &mut 5, 0, &|| false).is_err());
+        assert_eq!(bytes, 1, "the last file is the one exceeding the budget");
+    }
 }

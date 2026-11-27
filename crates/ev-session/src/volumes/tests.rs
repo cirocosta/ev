@@ -4,14 +4,14 @@ use crate::{Config, fs, new_id};
 mod github_issues;
 mod jira;
 
-struct Fixture {
-    root: PathBuf,
+pub(super) struct Fixture {
+    pub(super) root: PathBuf,
     manager: Manager,
     source: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = std::env::temp_dir().join(format!("ev-volumes-{}", new_id()));
         fs::create_dir(&root).unwrap();
         let mut config = Config::new(root.join("sessions"));

@@ -187,8 +187,10 @@ fresh Git creation record matches its local volume metadata, `unwitnessed`
 when no creation record was committed, and `mismatch` when it cannot confirm
 an expected record. Older servers report `unknown` through this CLI view.
 V1 accepts only supported standalone HTTPS Git checkouts. Trees with
-symlinks, hard-linked files, or more than 64 MiB of files, 16,384 entries,
-or 64 directory levels may remain unwitnessed.
+symlinks, hard-linked files, or more than 2 MiB of files, 4,096 entries,
+or 64 directory levels may remain unwitnessed. The limits include `.git`;
+they keep optional provenance capture from delaying workspace readiness
+for larger checkouts.
 The witness records locally composed bytes and the requested source and
 commit. The acquisition cache can be imported, so a witness does not
 establish source trust or prove that those bytes came from that remote.
