@@ -1,13 +1,14 @@
 //! `ev show`: a session's last answer or its turns, read from its events
 //! without attaching: it claims no control and sends the session nothing.
 
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::ops::ControlFlow;
 
 use ev_client::{Client, Signal};
 use ev_protocol::{
-    COMPACT_LABEL, Entry, Event, Item, Note, State, TYPE_LIVE, TYPE_TURN_START, ToolCallItem,
-    Transcript, Turn,
+    COMPACT_LABEL, Entry, Event, Item, Note, TYPE_LIVE, TYPE_TURN_START, ToolCallItem, Transcript,
+    Turn,
 };
 use serde::Serialize;
 
@@ -114,10 +115,12 @@ struct ShownTurn<'a> {
 struct Tool<'a> {
     name: &'a str,
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i64>,
 }
 
 impl<'a> ShownTurn<'a> {
-    fn new(turn: &'a Turn, outcome: &'a Outcome, state: &State) -> Self {
+    fn new(turn: &'a Turn, outcome: &'a Outcome, transcript: &Transcript) -> Self {
         let mut input = String::new();
         // the request is retired, never delivered as a message.
         if turn.compact_requested() {
@@ -135,10 +138,7 @@ impl<'a> ShownTurn<'a> {
                     }
                     input.push_str(text);
                 }
-                Item::Tool(tool) => tools.push(Tool {
-                    name: &tool.call.name,
-                    status: tool_status(tool, turn.end.is_some(), state),
-                }),
+                Item::Tool(tool) => tools.push(Tool::new(tool, turn.end.is_some(), transcript)),
                 _ => {}
             }
         }
@@ -167,6 +167,9 @@ impl<'a> ShownTurn<'a> {
             text.push_str(&single_line(tool.name));
             text.push_str(": ");
             text.push_str(tool.status);
+            if let Some(exit) = tool.exit_code {
+                let _ = write!(text, " (exit {exit})");
+            }
             text.push('\n');
         }
         if let Some(answer) = self.outcome.printed() {
@@ -186,26 +189,100 @@ impl<'a> ShownTurn<'a> {
     }
 }
 
-/// How a tool call came out, in a word.
-fn tool_status(tool: &ToolCallItem, ended: bool, state: &State) -> &'static str {
-    // a subagent's call returns once its child starts; what came of it is
-    // what came of the child, as the transcript's result for it says.
-    let child_runs = tool.child.is_some()
-        && state
-            .delegations()
-            .iter()
-            .any(|delegation| delegation.call == tool.call.id && !delegation.terminal());
-    if child_runs {
-        return "running";
+fn shell_failure(tool: &ToolCallItem, seq: u64, transcript: &Transcript) -> Option<i64> {
+    if tool.call.name != "shell"
+        || !matches!(
+            tool.call.arguments["action"].as_str(),
+            None | Some("" | "run" | "poll")
+        )
+    {
+        return None;
     }
-    match &tool.result {
-        Some(result) if result.skipped => "skipped",
-        Some(result) if result.interrupted => "interrupted",
-        Some(result) if result.failed => "failed",
-        Some(_) => "done",
-        // the turn ended before the call's result was recorded.
-        None if ended => "interrupted",
-        None => "running",
+    let at = transcript.source(seq)?;
+    let process = transcript.shells.process(at)?;
+    // a run can yield before a later poll observes the exit.
+    let index = process
+        .observations
+        .binary_search_by_key(&seq, |o| o.seq)
+        .ok()?;
+    let observation = &process.observations[index];
+    let measured_exit = || {
+        let lifetime = transcript.state.shell_processes.get(&process.id)?;
+        let origin = transcript.tool(process.origin.0, process.origin.1)?;
+        if lifetime.call_id != origin.call.id {
+            return None;
+        }
+        let ev_protocol::ShellEnd::Exited {
+            exit_code, time, ..
+        } = lifetime.end.as_ref()?
+        else {
+            return None;
+        };
+        let stopped =
+            *exit_code < 0 && lifetime.stop_requests.iter().any(|stop| stop.time <= *time);
+        Some((*exit_code, stopped))
+    };
+    if observation.running != Some(true) {
+        let exit = observation.exit_code.filter(|&exit| exit != 0)?;
+        if exit < 0 && measured_exit() == Some((exit, true)) {
+            return None;
+        }
+        return Some(exit);
+    }
+    if process.origin != at {
+        return None;
+    }
+    let (exit_code, stopped) = measured_exit()?;
+    if stopped || exit_code == 0 {
+        return None;
+    }
+    // only the originating row looks ahead. a poll that reported the exit owns it.
+    let reported = process.observations[index + 1..].iter().any(|later| {
+        later.running != Some(true)
+            && later.exit_code == Some(exit_code)
+            && transcript.tool(later.at.0, later.at.1).is_some_and(|call| {
+                call.call.arguments["action"] == "poll"
+                    && call.result.as_ref().is_some_and(|result| {
+                        result.seq == later.seq && !result.interrupted && !result.skipped
+                    })
+            })
+    });
+    (!reported).then_some(exit_code)
+}
+
+impl<'a> Tool<'a> {
+    fn new(tool: &'a ToolCallItem, ended: bool, transcript: &Transcript) -> Self {
+        // a subagent call returns once its child starts, but the child's work continues.
+        let child_runs = tool.child.is_some()
+            && transcript
+                .state
+                .delegations()
+                .iter()
+                .any(|delegation| delegation.call == tool.call.id && !delegation.terminal());
+        let (status, exit_code) = match &tool.result {
+            _ if child_runs => ("running", None),
+            Some(result) if result.skipped => ("skipped", None),
+            Some(result) if result.interrupted => ("interrupted", None),
+            Some(result) => {
+                let exit = shell_failure(tool, result.seq, transcript);
+                (
+                    if result.failed || exit.is_some() {
+                        "failed"
+                    } else {
+                        "done"
+                    },
+                    exit,
+                )
+            }
+            // the turn ended before the call's result was recorded.
+            None if ended => ("interrupted", None),
+            None => ("running", None),
+        };
+        Self {
+            name: &tool.call.name,
+            status,
+            exit_code,
+        }
     }
 }
 
@@ -368,7 +445,7 @@ impl History {
             .turns()
             .zip(&self.outcomes)
             .skip(self.outcomes.len().saturating_sub(last))
-            .map(|(turn, outcome)| ShownTurn::new(turn, outcome, &self.transcript.state));
+            .map(|(turn, outcome)| ShownTurn::new(turn, outcome, &self.transcript));
         if json {
             use serde::Serializer as _;
             serde_json::Serializer::new(&mut *out).collect_seq(turns)?;
@@ -727,6 +804,237 @@ mod tests {
         assert_eq!(history.text(), "> first\nfirst answer\n\n> /compact\n");
         let answer = history.last_answer().unwrap();
         assert_eq!(answer.printed(), Some("first answer"));
+    }
+
+    #[test]
+    fn a_completed_shell_call_reports_its_nonzero_process_exit() {
+        let history = history(&[
+            start("t1"),
+            message(&json!({"role":"assistant","tool_calls":[
+                {"id":"c1","name":"shell","arguments":{"action":"run","command":"exit 7"}}
+            ]})),
+            message(&json!({"role":"tool","tool_call_id":"c1","failed":false,
+                "text":r#"{"id":"sh1","running":false,"exit_code":7,"output":"fixture-error"}"#,
+                "facts":{"shell":{"id":"sh1","exit_code":7}}
+            })),
+            end("t1", "done", ""),
+        ]);
+        assert_eq!(history.text(), "tool shell: failed (exit 7)\n");
+        let transcript = turns(&history);
+        assert_eq!(transcript[0]["status"], "done");
+        assert_eq!(
+            transcript[0]["tools"],
+            json!([{"name":"shell","status":"failed","exit_code":7}])
+        );
+    }
+
+    fn lifecycle(id: &str, mut phase: Value, time: &str) -> Value {
+        phase["id"] = json!(id);
+        phase["time"] = json!(time);
+        json!({"type":"shell.lifecycle","shell_lifecycle":phase})
+    }
+
+    fn yielded(id: &str, origin: &str) -> Vec<Value> {
+        vec![
+            start("t1"),
+            message(&json!({"role":"assistant","tool_calls":[
+                {"id":"c1","name":"shell","arguments":{"command":"sleep 1; exit 7"}}
+            ]})),
+            lifecycle(
+                id,
+                json!({"phase":"started","call_id":origin,"command":"sleep 1; exit 7",
+                "cwd":"/","pid":100}),
+                "2026-11-13T00:00:00Z",
+            ),
+            message(&json!({"role":"tool","tool_call_id":"c1",
+                "text":r#"{"id":"sh1","running":true,"output":""}"#})),
+            end("t1", "done", ""),
+        ]
+    }
+
+    #[test]
+    fn a_yielded_shell_can_exit_without_a_final_poll() {
+        let end_time = "2026-11-13T00:00:02Z";
+        for (id, origin, exit, stop_time, expected) in [
+            ("sh1", "c1", 7, None, Some(7)),
+            ("sh1", "c1", -15, None, Some(-15)),
+            ("sh1", "c1", 0, None, None),
+            ("sh1", "c1", -15, Some("2026-11-13T00:00:01Z"), None),
+            ("sh1", "c1", -15, Some("2026-11-13T00:00:03Z"), Some(-15)),
+            ("sh2", "c1", 7, None, None),
+            ("sh1", "another-call", 7, None, None),
+        ] {
+            let mut events = yielded(id, origin);
+            let exited = lifecycle(
+                id,
+                json!({"phase":"exited","duration_ms":1000,"exit_code":exit}),
+                end_time,
+            );
+            events.push(exited);
+            if let Some(time) = stop_time {
+                let stop = lifecycle(id, json!({"phase":"stop_requested","force":false}), time);
+                let index = if time > end_time {
+                    events.len()
+                } else {
+                    events.len() - 1
+                };
+                events.insert(index, stop);
+            }
+            let history = history(&events);
+            let (row, text) = match expected {
+                Some(code) => (
+                    json!({"name":"shell","status":"failed","exit_code":code}),
+                    format!("tool shell: failed (exit {code})\n"),
+                ),
+                None => (
+                    json!({"name":"shell","status":"done"}),
+                    "tool shell: done\n".into(),
+                ),
+            };
+            assert_eq!(history.text(), text);
+            let transcript = turns(&history);
+            assert_eq!(transcript[0]["status"], "done");
+            assert_eq!(transcript[0]["tools"], json!([row]));
+        }
+    }
+
+    #[test]
+    fn a_yielded_shell_needs_a_confirmed_exit_and_reports_it_only_once() {
+        let mut events = yielded("sh1", "c1");
+        assert_eq!(history(&events).text(), "tool shell: done\n");
+        let time = "2026-11-13T00:00:01Z";
+        events.push(lifecycle(
+            "sh1",
+            json!({"phase":"tracking_lost","reason":"restart"}),
+            time,
+        ));
+        assert_eq!(history(&events).text(), "tool shell: done\n");
+        events.pop();
+        events.push(start("t2"));
+        for (call, running, exit) in [
+            ("p1", true, None),
+            ("p2", false, Some(7)),
+            ("p3", false, Some(7)),
+        ] {
+            events.push(message(&json!({"role":"assistant","tool_calls":[
+                {"id":call,"name":"shell","arguments":{"action":"poll","id":"sh1"}}
+            ]})));
+            events.push(message(&json!({"role":"tool","tool_call_id":call,
+                "text":json!({"id":"sh1","running":running,"exit_code":exit,"output":""}).to_string()})));
+            if running {
+                events.push(lifecycle(
+                    "sh1",
+                    json!({"phase":"exited","duration_ms":1000,"exit_code":7}),
+                    time,
+                ));
+                assert_eq!(
+                    history(&events).text(),
+                    "tool shell: failed (exit 7)\n\ntool shell: done\nturn running\n"
+                );
+            }
+        }
+        events.push(end("t2", "done", ""));
+        assert_eq!(
+            history(&events).text(),
+            "tool shell: done\n\ntool shell: done\ntool shell: failed (exit 7)\ntool shell: failed (exit 7)\n"
+        );
+    }
+
+    #[test]
+    fn a_poll_that_observes_a_requested_signal_does_not_report_failure() {
+        let mut events = yielded("sh1", "c1");
+        events.extend([
+            start("t2"),
+            lifecycle(
+                "sh1",
+                json!({"phase":"stop_requested","force":false}),
+                "2026-11-13T00:00:01Z",
+            ),
+            lifecycle(
+                "sh1",
+                json!({"phase":"exited","duration_ms":1000,"exit_code":-15}),
+                "2026-11-13T00:00:02Z",
+            ),
+            message(&json!({"role":"assistant","tool_calls":[{
+                "id":"p","name":"shell","arguments":{"action":"poll","id":"sh1"}
+            }]})),
+            message(&json!({"role":"tool","tool_call_id":"p","text":"",
+                "facts":{"shell":{"id":"sh1","exit_code":-15}}})),
+            end("t2", "done", ""),
+        ]);
+        assert_eq!(
+            history(&events).text(),
+            "tool shell: done\n\ntool shell: done\n"
+        );
+    }
+
+    #[test]
+    fn a_legacy_shell_exit_belongs_to_its_observation_and_a_requested_stop_is_done() {
+        for (action, status, row) in [
+            (
+                "poll",
+                "failed (exit -9)",
+                json!({"name":"shell","status":"failed","exit_code":-9}),
+            ),
+            ("stop", "done", json!({"name":"shell","status":"done"})),
+        ] {
+            let history = history(&[
+                start("t1"),
+                message(&json!({"role":"assistant","tool_calls":[
+                    {"id":"c1","name":"shell","arguments":{"command":"sleep 1"}}
+                ]})),
+                message(&json!({"role":"tool","tool_call_id":"c1",
+                    "text":r#"{"id":"sh1","running":true,"output":"starting"}"#})),
+                message(&json!({"role":"assistant","tool_calls":[
+                    {"id":"c2","name":"shell","arguments":{"action":action,"id":"sh1"}}
+                ]})),
+                message(&json!({"role":"tool","tool_call_id":"c2",
+                    "text":r#"{"id":"sh1","running":false,"exit_code":-9,"output":"finished"}"#})),
+                end("t1", "done", ""),
+            ]);
+            assert_eq!(
+                history.text(),
+                format!("tool shell: done\ntool shell: {status}\n")
+            );
+            assert_eq!(
+                turns(&history)[0]["tools"],
+                json!([{"name":"shell","status":"done"}, row])
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_recorded_process_failure_changes_the_tool_row() {
+        let exited = r#"{"id":"sh1","running":false,"exit_code":7,"output":"diagnostic"}"#;
+        let success = json!({"id":"sh1","exit_code":0});
+        let background = json!({"id":"sh1","background":true});
+        for (name, text, facts, flag, expected) in [
+            ("shell", exited, success, "", "done"),
+            ("shell", exited, background, "", "done"),
+            ("shell", exited, Value::Null, "skipped", "skipped"),
+            ("shell", exited, Value::Null, "interrupted", "interrupted"),
+            ("shell", "could not start", Value::Null, "failed", "failed"),
+            ("shell", r#"{"exit_code":7}"#, Value::Null, "", "done"),
+            ("read", exited, Value::Null, "", "done"),
+        ] {
+            let mut body =
+                json!({"role":"tool","tool_call_id":"c1","text":text,"facts":{"shell":facts}});
+            if !flag.is_empty() {
+                body[flag] = true.into();
+            }
+            let history = history(&[
+                start("t1"),
+                message(&json!({"role":"assistant","tool_calls":[
+                    {"id":"c1","name":name,"arguments":{"action":"run","command":"example"}}
+                ]})),
+                message(&body),
+                end("t1", "done", ""),
+            ]);
+            assert_eq!(
+                turns(&history)[0]["tools"],
+                json!([{"name":name,"status":expected}])
+            );
+        }
     }
 
     #[test]
