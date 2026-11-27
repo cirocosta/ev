@@ -156,6 +156,7 @@ pub struct Service {
     state: PathBuf,
     started: chrono::DateTime<chrono::Utc>,
     client: reqwest::Client,
+    mutations: reqwest::Client,
     /// Downloads from the addresses GitHub redirects to: no credential, and
     /// no redirects of its own.
     downloads: reqwest::Client,
@@ -181,15 +182,19 @@ impl Service {
     /// `settings_path` is the operator's file; `state` is a private
     /// directory for the write ledger.
     pub fn new(settings_path: PathBuf, state: PathBuf) -> Self {
-        let build = |pool: bool| {
+        let build = |no_retry: bool| {
             let mut builder = reqwest::Client::builder()
                 .timeout(REQUEST_TIMEOUT)
                 .connect_timeout(Duration::from_secs(10))
                 // a redirect is followed by hand, without the credential.
                 .redirect(reqwest::redirect::Policy::none())
                 .user_agent(concat!("ev/", env!("CARGO_PKG_VERSION")));
-            if !pool {
-                builder = builder.pool_max_idle_per_host(0);
+            builder = builder.pool_max_idle_per_host(0);
+            if no_retry {
+                return builder
+                    .retry(reqwest::retry::never())
+                    .build()
+                    .expect("build non-retrying GitHub mutation client");
             }
             builder.build().expect("build no-redirect GitHub client")
         };
@@ -197,9 +202,8 @@ impl Service {
             settings_path,
             state,
             started: chrono::Utc::now(),
-            // writes go out on fresh connections too: a pooled connection
-            // that the peer closed is the one case a client resends on.
             client: build(false),
+            mutations: build(true),
             downloads: build(false),
             preview_cache: attachments::previews::PreviewCache::default(),
             preview_key: ring::hmac::Key::generate(
@@ -499,7 +503,33 @@ impl Service {
         query: &[(&str, String)],
         body: Option<&Value>,
     ) -> std::result::Result<(StatusCode, HeaderMap, Vec<u8>), Transport> {
-        let mut request = self.github_request(settings, method, path, query);
+        Self::send_github(self.github_request(settings, method, path, query), body).await
+    }
+
+    async fn graphql_mutation(
+        &self,
+        settings: &Settings,
+        body: &Value,
+    ) -> std::result::Result<Answer, Transport> {
+        let request = Self::build_github_request(
+            &self.mutations,
+            settings,
+            Method::POST,
+            &graphql_path(settings),
+            &[],
+        );
+        let (status, headers, bytes) = Self::send_github(request, Some(body)).await?;
+        Ok(Answer {
+            status,
+            headers,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        })
+    }
+
+    async fn send_github(
+        mut request: reqwest::RequestBuilder,
+        body: Option<&Value>,
+    ) -> std::result::Result<(StatusCode, HeaderMap, Vec<u8>), Transport> {
         if let Some(body) = body {
             request = request
                 .header("content-type", "application/json")
@@ -527,8 +557,18 @@ impl Service {
         path: &str,
         query: &[(&str, String)],
     ) -> reqwest::RequestBuilder {
+        Self::build_github_request(&self.client, settings, method, path, query)
+    }
+
+    fn build_github_request(
+        client: &reqwest::Client,
+        settings: &Settings,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> reqwest::RequestBuilder {
         let url = format!("{}{path}", settings.api_url.trim_end_matches('/'));
-        self.client
+        client
             .request(method, &url)
             .query(query)
             .bearer_auth(settings.token.trim())
@@ -913,7 +953,24 @@ impl Service {
         item["mergeable_state"] = pull.body["mergeable_state"].clone();
         let merged = item["state"] == "merged";
         item["actions"] = actions(&viewer, &item, merged);
+        let ready = if pull.body["state"] == "open"
+            && pull.body["draft"] == true
+            && let Some(node) = pull.body["node_id"].as_str()
+            && let Ok(observation) = self.ready_observation(&access, number).await
+        {
+            let target = &observation["repository"]["pullRequest"];
+            (target["id"].as_str() == Some(node)
+                && target["state"] == "OPEN"
+                && target["isDraft"] == true
+                && target["viewerCanUpdate"] == true)
+                .then(
+                    || json!({"pull_node_id": node, "viewer_node_id": observation["viewer"]["id"]}),
+                )
+        } else {
+            None
+        };
         Ok(json!({
+            "ready": ready,
             "repository": access.repository(),
             "viewer": viewer,
             "item": item,

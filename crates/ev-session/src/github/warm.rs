@@ -148,6 +148,14 @@ impl Rate {
 }
 
 impl Service {
+    pub(super) fn fence_ready_pull_list(&self, repository: &str) {
+        // Dropping the slot also detaches old work. A later refresh must
+        // neither seed from its snapshot nor join its flight.
+        crate::lock(&self.warm)
+            .slots
+            .remove(&repository.to_ascii_lowercase());
+    }
+
     pub(super) fn invalidate_pull_list(&self, repository: &str) {
         let mut warm = crate::lock(&self.warm);
         if let Some(slot) = warm.slots.get_mut(&repository.to_ascii_lowercase()) {

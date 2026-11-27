@@ -312,6 +312,7 @@ fn table() -> Vec<Route> {
         // github, with the server's credential
         route(M::GET, "/v1/github", CLIENT, Empty, Async(github::connection)),
         route(M::GET, "/v1/github/operations/{}", CLIENT, Empty, Async(github::operation)),
+        route(M::GET, "/v1/github/operations/{}/ready-status", CLIENT, Empty, Async(github::ready_status)),
         route(M::GET, "/v1/github/repos/{}/{}", CLIENT, Empty, Async(github::repository)),
         route(M::GET, "/v1/github/repos/{}/{}/labels", CLIENT, Empty, Async(github::labels)),
         route(M::GET, "/v1/github/repos/{}/{}/issues", CLIENT, Empty, Async(github::issues)),
