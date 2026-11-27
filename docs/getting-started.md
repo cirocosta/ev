@@ -226,6 +226,7 @@ of a uniquely matching command name completes it. Enter runs the command.
 | Command | Effect |
 | --- | --- |
 | `/help [COMMAND]` | Lists keys and commands. Use `/help close` or `/help /close` to read what one command does. |
+| `/queue [--all]` | Shows recorded inputs that are still waiting, oldest first. Use `--all` to see more than eight. |
 | `/status` | Shows the session ID, server, workspace, model settings, permissions, and token counts reported by ended turns. Observers can read it while another client works. |
 | `/quit`, `/exit` | Detaches. |
 | `/close` | Closes the session and exits. |

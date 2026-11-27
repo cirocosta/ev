@@ -5,6 +5,7 @@ mod composer;
 mod editor;
 mod feed;
 mod history;
+mod queue;
 mod replay;
 mod replies;
 mod requests;

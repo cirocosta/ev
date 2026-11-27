@@ -84,6 +84,15 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
                 "/compact",
                 "Compacts earlier messages to free context. A running turn finishes first.",
             ),
+        ],
+    ),
+    (
+        "Input",
+        &[
+            (
+                "/queue [--all]",
+                "Shows recorded inputs still waiting, oldest first. Use --all to show more than eight.",
+            ),
             (
                 "/voice [status|mute|unmute|off]",
                 "Starts voice input, shows its status, mutes or unmutes it, or stops it with off or stop.",
@@ -336,15 +345,18 @@ impl Ui<'_> {
                 .print("ev: changing sessions; your draft is kept until the target is confirmed");
         }
         if !self.live {
-            if text.trim_end() == "/status" {
+            if matches!(text.trim_end(), "/status" | "/queue" | "/queue --all") {
                 let phase = if self.reconnect == Reconnect::Disconnected {
                     "disconnected"
                 } else {
                     "replaying"
                 };
-                return self.print(&format!(
-                    "ev: {phase}; full session status pending; draft kept"
-                ));
+                let what = if text.trim_end() == "/status" {
+                    "full session status"
+                } else {
+                    "input queue"
+                };
+                return self.print(&format!("ev: {phase}; {what} pending; draft kept"));
             }
             return self.print("ev: waiting for session replay; draft kept");
         }
@@ -358,7 +370,8 @@ impl Ui<'_> {
         };
         let local_command = matches!(
             words.as_slice(),
-            ["/model" | "/provider" | "/effort" | "/quit" | "/exit"] | ["/status" | "/help", ..]
+            ["/model" | "/provider" | "/effort" | "/quit" | "/exit"]
+                | ["/status" | "/help" | "/queue", ..]
         );
         let observing = self.controller != self.client.id();
         // At a retry prompt the saved choice owns Enter, even when the
@@ -720,6 +733,19 @@ impl Ui<'_> {
                 Ok(text) => self.print(&text)?,
                 Err(reason) => return self.print(&reason),
             },
+            ["/queue"] | ["/queue", "--all"] => {
+                let list =
+                    super::queue::snapshot(self.state.queue(), words.len() == 2, self.columns());
+                let stale = match self.reconnect {
+                    Reconnect::Disconnected => "ev: last known queue (disconnected); draft kept\n",
+                    Reconnect::Replaying => "ev: last known queue (replaying); draft kept\n",
+                    Reconnect::None => "",
+                };
+                self.print(&format!("{stale}{list}"))?;
+                if self.reconnect != Reconnect::None {
+                    return Ok(());
+                }
+            }
             ["/status"] => {
                 self.print(&self.session_status())?;
                 if self.reconnect != Reconnect::None {
