@@ -84,11 +84,11 @@ func json(_ c: Command) throws -> [String: JSONValue] {
 
 @Test func preparationFramesReportStepsThenTheSession() throws {
     let progress = #"{"type":"progress","message":"Copying the checkout from a"}"#
-    #expect(try EvClient.preparation(progress, id: "abc") == .progress("Copying the checkout from a"))
-    #expect(try EvClient.preparation(#"{"type":"ping"}"#, id: "abc") == nil)
+    #expect(try EvClient.preparation(Data(progress.utf8), id: "abc") == .progress("Copying the checkout from a"))
+    #expect(try EvClient.preparation(Data(#"{"type":"ping"}"#.utf8), id: "abc") == nil)
     let ready = #"{"type":"result","result":{"id":"abc","status":"idle","#
         + #""volume":{"handle":"h","inputs":[{"name":"ev"}]},"provisioning":{"ready":true}}}"#
-    guard case let .created(session)? = try EvClient.preparation(ready, id: "abc") else {
+    guard case let .created(session)? = try EvClient.preparation(Data(ready.utf8), id: "abc") else {
         Issue.record("no session in the result frame")
         return
     }
@@ -96,7 +96,7 @@ func json(_ c: Command) throws -> [String: JSONValue] {
     // a failure after the stream opened is its last frame, with the status
     // a plain response would have carried.
     #expect(throws: EvError.self) {
-        try EvClient.preparation(#"{"type":"error","message":"no","code":"invalid","status":400}"#, id: "abc")
+        try EvClient.preparation(Data(#"{"type":"error","message":"no","code":"invalid","status":400}"#.utf8), id: "abc")
     }
 }
 
@@ -112,7 +112,7 @@ func json(_ c: Command) throws -> [String: JSONValue] {
 func aResultThatIsNotTheSessionAskedForIsRefused(frame: String) {
     // the caller would open it and send the first message there.
     #expect(throws: EvError.self) {
-        try EvClient.preparation(frame, id: "abc")
+        try EvClient.preparation(Data(frame.utf8), id: "abc")
     }
 }
 

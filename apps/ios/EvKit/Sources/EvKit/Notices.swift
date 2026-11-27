@@ -108,10 +108,10 @@ public extension EvClient {
                             }
                             try Self.check(response, data)
                         }
-                        for try await line in bytes.lines where !line.isEmpty {
+                        for try await line in bytes.ndjsonRecords {
                             // a line this app cannot read is passed over: a
                             // reconnect brings a snapshot that holds it.
-                            guard let frame = try? NoticeFrame(line: Data(line.utf8)) else { continue }
+                            guard let frame = try? NoticeFrame(line: line) else { continue }
                             if case .snapshot = frame {
                                 backoff = Backoff()
                             }
