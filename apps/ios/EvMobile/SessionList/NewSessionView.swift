@@ -36,6 +36,9 @@ struct NewSessionView: View {
     @State private var waiting: WaitingStart?
     /// The first message's photos, prepared and not yet uploaded (#1568).
     @State private var photos = DraftPhotos()
+    /// Which message a resumed start sends, once the person chose: the
+    /// saved one, or the draft (`ResumePayload`).
+    @State private var resumeChoice: (id: String, useDraft: Bool)?
     @Environment(\.scenePhase) private var phase
     /// A session made whose photos did not reach it: Start tries the
     /// upload there again rather than making another.
@@ -147,6 +150,12 @@ struct NewSessionView: View {
         .onAppear {
             showing.appear()
             adoptShares()
+            Task { await findPendingStart() }
+            #if DEBUG
+                if StartPhotoFixture.isOn, photos.isEmpty, started == 0 {
+                    photos.add([{ StartPhotoFixture.png }]) { error = $0 }
+                }
+            #endif
         }
         // a share made while this page was already in view.
         .onChange(of: phase) { _, now in
@@ -255,7 +264,8 @@ struct NewSessionView: View {
     }
 
     private var canStart: Bool {
-        canBegin && target != nil && photos.preparing == 0 && (resumes || !field.draft.message.isEmpty || sendsPhotos)
+        canBegin && target != nil && photos.preparing == 0 && !asksPayload
+            && (resumes || !field.draft.message.isEmpty || sendsPhotos)
     }
 
     /// Photos alone start a session; Goal mode has no first message to
@@ -316,8 +326,19 @@ struct NewSessionView: View {
         // a new start needs words, unless it speaks; a resume has its own.
         guard let target, canBegin, live ? catalog != nil || retries(live: true) : canStart else { return }
         // typing goes on while the session is made: only this draft is its.
-        let draft = live ? nil : field.draft
+        // a resume of the saved message checks the mode it was sent in.
+        let saved = resumeChoice?.useDraft == false ? resumable?.prompt : nil
+        let draft = live ? nil : saved ?? field.draft
         let images = live || field.mode == .goal ? [] : photos.items
+        if !live, let choice = resumeChoice, choice.useDraft, let draft {
+            // the person chose the draft: it replaces the saved message.
+            if attempt?.id == choice.id {
+                ResumePayload.useDraft(&attempt!, draft: draft, photos: images)
+            }
+            if created?.attempt.id == choice.id {
+                ResumePayload.useDraft(&created!.attempt, draft: draft, photos: images)
+            }
+        }
         let asked = showing.current
         starting = true
         error = nil
@@ -429,7 +450,7 @@ private extension NewSessionView {
         )
         let (now, projectID): (StartSettings, String?)
         if let sent = attempt.settings {
-            now = catalog == nil ? sent : StartSettings(selection, usual: usualName)
+            now = catalog == nil || attempt.restored ? sent : StartSettings(selection, usual: usualName)
             projectID = attempt.projectID
         } else {
             now = try checked(on: target, live: live)
@@ -454,10 +475,13 @@ private extension NewSessionView {
         self.attempt = attempt
         let session: SessionInfo
         do {
-            session = try await send(attempt, on: client, recovered: recovered)
+            session = try await send(attempt, on: client, live: live, recovered: recovered)
         } catch {
             let finished = await attempt.settle(after: error, usesIssueInputs: !issues.isEmpty) {
                 _ = try await client.session($0)
+            }
+            if finished {
+                await PendingStarts.shared.remove(server: attempt.machine, session: attempt.id)
             }
             self.attempt = finished ? nil : attempt
             throw error
@@ -659,17 +683,25 @@ private extension NewSessionView {
         open(landed)
     }
 
-    /// The start's message is kept: its shared files go, and its photos
-    /// go up to the session, through the pairing it was sent on. A
-    /// failed upload leaves the made session to resume.
+    /// The start's message is kept: its shared files and pending start
+    /// go, and its photos go up to the session, through the pairing it
+    /// was sent on. A failed upload leaves the made session to resume.
     func upload(
         _ staged: [StartPhoto], kept written: (id: String, kept: Bool), to session: SessionInfo, after done: Attempt
     ) async throws -> [Attachment] {
         let ref = SessionRef(server: done.machine, id: session.id)
         if written.kept {
-            // kept with the start now: shared files can go.
+            // kept with the start now: shared files and the pending
+            // start can go.
             photos.kept(staged)
+            await PendingStarts.shared.remove(server: done.machine, session: session.id)
+            resumeChoice = nil
         }
+        #if DEBUG
+            if PendingStarts.hold == "upload", !staged.isEmpty {
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        #endif
         let attachments: [Attachment]
         do {
             attachments = try await StartPhoto.upload(staged, to: session.id, after: done, in: model) { progress = $0 }
@@ -685,17 +717,51 @@ private extension NewSessionView {
         return attachments
     }
 
-    /// One try of the request, unless the session was found already.
+    /// One try of the request, unless the session was found already; a
+    /// photo start is on disk before it goes.
     func send(
-        _ attempt: Attempt, on client: EvClient, recovered: SessionInfo?
+        _ attempt: Attempt, on client: EvClient, live: Bool, recovered: SessionInfo?
     ) async throws -> SessionInfo {
         if let recovered {
             return recovered
         }
+        try await keepPending(attempt, live: live)
         return try await attempt.send(on: client, issues: issues) { progress = $0 }
     }
 
-    /// Shared pictures that wait for room.
+    /// Keeps a photo start on disk before its request goes, so a relaunch
+    /// while it is out can resume it rather than lose the photos.
+    func keepPending(_ attempt: Attempt, live: Bool) async throws {
+        guard !live, let pending = PendingStart(attempt) else { return }
+        do {
+            try await PendingStarts.shared.save(pending)
+        } catch {
+            throw StartRefusal("The photos could not be kept for this start. Nothing was sent.")
+        }
+        #if DEBUG
+            if PendingStarts.hold == "create" {
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        #endif
+    }
+
+    /// The start Start would resume, with its saved words and photos.
+    var resumable: Attempt? {
+        if uploadsAgain {
+            return created?.attempt
+        }
+        return attempt?.prompt != nil && retries(live: false) ? attempt : nil
+    }
+
+    /// Its saved message is not the draft, and the person has not said
+    /// which goes: Start waits for that choice.
+    var asksPayload: Bool {
+        guard let resumable, resumeChoice?.id != resumable.id else { return false }
+        return ResumePayload.differs(resumable, draft: field.draft, photos: photos.items)
+    }
+
+    /// Shared pictures that wait for room, and a start whose saved
+    /// message differs from the draft.
     @ViewBuilder var photoNotes: some View {
         if photos.sharesWaiting > 0 {
             let waiting = photos.sharesWaiting
@@ -704,6 +770,46 @@ private extension NewSessionView {
                 .foregroundStyle(Theme.inkDim)
                 .accessibilityIdentifier("shares-waiting")
         }
+        if asksPayload, let resumable {
+            SavedStartCard(attempt: resumable, machine: name(of: resumable.machine), busy: !canBegin) {
+                resumeChoice = (resumable.id, false)
+                Task { await start() }
+            } useDraft: {
+                useDraft(instead: resumable)
+            }
+            .padding(.top, Space.close)
+        }
+    }
+
+    /// A photo start an earlier launch left with its request out comes
+    /// back as this page's attempt, with its place, machine and settings:
+    /// its card shows what it saved, and Start waits for a choice.
+    func findPendingStart() async {
+        guard attempt == nil, created == nil else { return }
+        let all = await PendingStarts.shared.all()
+        guard attempt == nil, !starting, let start = all.first, let client = model.client(for: start.server) else {
+            return
+        }
+        let previews = await Task.detached { start.photos.map { Composer.thumbnail($0.bytes) } }.value
+        guard attempt == nil, !starting else { return }
+        let restored = start.attempt(pairing: client.endpoint, previews: previews)
+        attempt = restored
+        place = restored.place
+        project.name = restored.project
+        machine = start.server
+        permissions = start.permissions ?? permissions
+    }
+
+    /// The person would rather send the draft under the same id. An
+    /// empty draft takes the saved words and photos first, to edit.
+    func useDraft(instead saved: Attempt) {
+        resumeChoice = (saved.id, true)
+        guard field.text.isEmpty, photos.isEmpty else { return }
+        if let prompt = saved.prompt {
+            field.edit((prompt.mode.map { $0.rawValue + " " } ?? "") + prompt.text)
+            editorText = field.text
+        }
+        photos.add(saved.photos.map { item in { item.photo.bytes } }) { error = $0 }
     }
 
     /// Takes pictures shared from another app while this page is on screen.
