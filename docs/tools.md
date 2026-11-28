@@ -208,8 +208,8 @@ and end, with `[N bytes omitted]` in the middle.
 
 ### Tool-run labels
 
-Start the server with `EV_TOOL_PREAMBLES=1` to try a short preamble on
-Codex turn requests that offer tools. Unset it and restart to stop asking.
+When a turn request offers tools, the server asks providers that support a
+commentary phase, such as Codex, for a short preamble.
 A preamble alongside tool calls needs no extra request. A commentary-only
 response can trigger a separate provider request before any tool runs; an
 unphased text-only response can end the turn without running a tool.

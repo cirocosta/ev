@@ -796,7 +796,7 @@ impl Session {
         // each call sends the whole conversation; decode a record once.
         let mut decoded = DecodedMessages::default();
         let effective_model = provider.model();
-        let tool_preambles = self.config.tool_preambles && provider.supports_commentary_phase();
+        let tool_preambles = provider.supports_commentary_phase();
         loop {
             if cancel.load(Ordering::Acquire) {
                 return (usage, None);

@@ -239,18 +239,10 @@ fn fixture_as(
     runtime: Arc<dyn RuntimeFactory>,
     settings: Settings,
 ) -> (PathBuf, Manager, Arc<Session>) {
-    fixture_with_preambles(runtime, settings, false)
-}
-fn fixture_with_preambles(
-    runtime: Arc<dyn RuntimeFactory>,
-    settings: Settings,
-    enabled: bool,
-) -> (PathBuf, Manager, Arc<Session>) {
     let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
     fs::create_dir(&root).unwrap();
     let mut config = private_config(root.join("sessions"));
     config.runtime = Some(runtime);
-    config.tool_preambles = enabled;
     config.user_home = root.clone();
     config.config_directory = root.join("home");
     let manager = Manager::open(config).unwrap();
@@ -3524,22 +3516,13 @@ fn goal_blocks_after_three_empty_continuations() {
 }
 
 #[test]
-fn tool_preambles_are_opt_in_for_codex_only() {
-    for (provider, enabled, commentary_phase, expected) in [
-        ("codex", false, true, false),
-        ("codex", true, true, true),
-        ("openrouter", true, false, false),
-        ("codex", true, false, false),
-    ] {
+fn tool_preambles_require_commentary_support() {
+    for commentary_phase in [true, false] {
         let script = Arc::new(Script {
             commentary_phase,
             ..Script::default()
         });
-        let settings = Settings {
-            provider: provider.into(),
-            ..settings_for_test()
-        };
-        let (root, manager, session) = fixture_with_preambles(script.clone(), settings, enabled);
+        let (root, manager, session) = fixture(&script);
         session.submit("client", input("Test the prompt.")).unwrap();
         done(&session);
         let requests = script.requests();
@@ -3548,8 +3531,7 @@ fn tool_preambles_are_opt_in_for_codex_only() {
             requests[0]
                 .instructions
                 .contains("write a short commentary preamble"),
-            expected,
-            "{provider}, enabled={enabled}"
+            commentary_phase
         );
         manager.shutdown().unwrap();
         fs::remove_dir_all(root).unwrap();
@@ -3571,7 +3553,7 @@ fn goal_token_budget_skips_effects_and_requests_a_wrap_up() {
         provider: "codex".into(),
         ..settings_for_test()
     };
-    let (root, manager, session) = fixture_with_preambles(Arc::new(script.clone()), settings, true);
+    let (root, manager, session) = fixture_as(Arc::new(script.clone()), settings);
     session
         .goal(
             "client",
