@@ -94,44 +94,12 @@ tab ends the call. If the call is interrupted, use **Rejoin** to try again.
 
 ## Your saved state
 
-The new viewer reads and writes the old viewer's files, in the same
-directory. `scripts/desk-state-roundtrip.sh` checks this on scratch
-state: it runs the old viewer, then the new one, then the old one
-again, and compares every file at each step. At the commit that
-switched the install target it passed: tabs and a draft survived in
-both directions with no parse error.
+The viewer stores its tabs, columns, folds, anchors, and drafts under
+`$EV_STATE/view-workbench/`. It stores pane layout in `view-layout.json`
+and user settings under `$EV_HOME`. See the [state restart smoke test](smoke.md#state-round-trip-scriptsdesk-state-roundtripsh).
 
-| File | New viewer | Shared safely |
-| --- | --- | --- |
-| `view-workbench/workbench.json` | Reads and writes the old envelope, keeps unknown fields, adds a `sessions` key | Yes |
-| `view-layout.json` | Reads and writes the old fields | Yes |
-| `view-seen.json` | Reads and writes | Yes |
-| `settings.json` (`EV_HOME`) | Reads and writes the form by the old rules, keeps unknown fields and number digits, renames a temporary file over it, keeps the file's mode, refuses a symlink | Yes |
-| `view-shortcuts.json` | Reads and writes the overrides as read plus the changes, in the old format; refuses to write through a symlink and keeps the file's mode | Yes |
-| `view-placement.json`, `view-reviews/`, `view-fork-intents/`, `recovery/` | Does not touch them | Yes, by not touching |
-| `logs/view.log` | Appends panics | Yes |
-
-The last four were judged from the code, since the new viewer has no
-path that touches them. They were not driven live.
-
-## Going back
-
-Code: install from the commit in [reference](reference), or any commit
-of `main` before this change.
-
-```sh
-git checkout "$(cut -c1-40 docs/ev-desk/reference)"
-make install
-```
-
-State: nothing has to be converted. Two things to know:
-
-- The old viewer drops the new viewer's `sessions` key when it rewrites
-  the workbench file, so the new viewer's folds and scroll anchors
-  reset. Tabs and drafts survive.
-- The two viewers use different instance locks. Do not run both on one
-  state directory: the last one to write the workbench file wins. Quit
-  one first. Running both at once was not tested.
+Old viewer records are unsupported. Keep separate state directories when
+running a historical viewer and the current one.
 
 ## Performance: what is known
 

@@ -160,10 +160,8 @@ Three checks from the earlier plan are still wanted and not done:
    and display settings. The perf cases in
    [the architecture](README.md#measuring-ev-gauge) say what each case
    measures; this is the end-to-end check on real hardware.
-3. Persisted state over a whole session of use. A scripted round trip
-   (old viewer, new viewer, old viewer again on one state directory)
-   passed for tabs and drafts; reviews, fork intents and the recovery
-   directory were judged from the code only.
+3. Persisted state over a whole session of use. The [restart smoke test](smoke.md#state-round-trip-scriptsdesk-state-roundtripsh)
+   checks tabs and drafts across two launches of the current viewer.
 
 ## Area pages
 
