@@ -1124,7 +1124,22 @@ pub(crate) fn check(answer: Answer, what: &str) -> Result<Answer> {
 }
 
 pub(crate) fn refusal(answer: &Answer, what: &str) -> SessionError {
-    let said = text(&answer.body, "message");
+    // a 422's message is often only "Unprocessable Entity"; the reason,
+    // such as refusing a review of one's own pull request, is in `errors`.
+    let details: Vec<String> = answer.body["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|error| error.as_str().or_else(|| error["message"].as_str()))
+        .filter(|detail| !detail.trim().is_empty())
+        .take(3)
+        .map(|detail| detail.chars().take(300).collect())
+        .collect();
+    let said = if details.is_empty() {
+        text(&answer.body, "message").to_owned()
+    } else {
+        details.join("; ")
+    };
     let limited = answer
         .headers
         .get("x-ratelimit-remaining")
