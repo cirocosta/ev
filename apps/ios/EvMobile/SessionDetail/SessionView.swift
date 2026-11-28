@@ -342,16 +342,11 @@ struct SessionView: View {
             position.scrollTo(edge: .bottom)
         }
         .onScrollGeometryChange(for: EndReach.self) { g in
-            // within a short reach of the end counts as following along.
             EndReach(
-                near: g.visibleRect.maxY >= g.contentSize.height - 60,
-                content: g.contentSize.height, visible: g.visibleRect.height
+                visible: g.visibleRect, content: g.contentSize.height, under: g.contentInsets.bottom
             )
         } action: { old, reach in
-            HangWatch
-                .note(
-                    "reach \(old.near),\(old.content),\(old.visible) -> \(reach.near),\(reach.content),\(reach.visible)"
-                )
+            HangWatch.note("reach \(old) -> \(reach)")
             atBottom = reach.near
         }
         .onScrollPhaseChange { old, new in
@@ -414,10 +409,34 @@ struct SessionView: View {
 /// within them: the false was delivered and the true after it was not, so
 /// the way to the end stayed on screen over a feed that was at its end.
 /// A value that also changes with each step is delivered at the last one.
-private struct EndReach: Equatable {
+struct EndReach: Equatable {
+    /// How far short of the end the reader may stop and still follow
+    /// along: about two lines, so the way back shows once the newest text
+    /// is out of sight.
+    static let slack: CGFloat = 60
+
     var near: Bool
     var content: CGFloat
     var visible: CGFloat
+    var under: CGFloat
+
+    /// `visible` is the scroll view's visible rect, and `under` its bottom
+    /// content inset: the composer and, when it is up, the keyboard. the
+    /// visible rect runs on under both, so without taking it off, rows
+    /// hidden behind the keyboard counted as seen and the way to the end
+    /// never showed (#1774 qa).
+    nonisolated init(visible: CGRect, content: CGFloat, under: CGFloat) {
+        near = Self.near(shownTo: visible.maxY - under, content: content)
+        self.content = content
+        self.visible = visible.height
+        self.under = under
+    }
+
+    /// Whether what shows, down to `shownTo` in the content, reaches
+    /// within `slack` of the content's end.
+    nonisolated static func near(shownTo: CGFloat, content: CGFloat) -> Bool {
+        shownTo >= content - slack
+    }
 }
 
 /// Haptics and VoiceOver for what a sighted person would glance at.
