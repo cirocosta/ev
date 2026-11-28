@@ -46,6 +46,18 @@ enum GitHubCapability: String {
 
 extension EnvironmentValues {
     @Entry var githubCapabilities: Set<GitHubCapability> = []
+    /// Opens a GitHub page over the one on screen; nil where none can be.
+    @Entry var openGitHub: (@MainActor (GitHubRoute) -> Void)?
+}
+
+extension GitHubRoute {
+    /// The item page for a github.com issue or pull request address, on
+    /// the server of the session it was tapped in, if that server shows
+    /// GitHub repositories. Any other address keeps its ordinary way out.
+    static func item(for url: URL, on server: URL, capabilities: Set<GitHubCapability>) -> Self? {
+        guard capabilities.contains(.repositoryViews), let link = GitHub.ItemLink(url) else { return nil }
+        return .item(server, link.repository, link.kind, link.number)
+    }
 }
 
 /// The pages behind each route.
