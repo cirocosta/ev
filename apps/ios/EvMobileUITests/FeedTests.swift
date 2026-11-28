@@ -101,10 +101,6 @@ final class FeedTests: XCTestCase {
         }
         let app = XCUIApplication()
         app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_OPEN": session]
-        // the kept projection, when a run asks to study it.
-        if let kept = env["EV_KEPT_LINES"] {
-            app.launchEnvironment["EV_KEPT_LINES"] = kept
-        }
         app.launch()
         XCTAssertTrue(app.scrollViews.firstMatch.waitForExistence(timeout: 60), "the session did not open")
 

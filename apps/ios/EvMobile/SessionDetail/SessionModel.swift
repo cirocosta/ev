@@ -247,15 +247,9 @@ final class SessionModel {
             unpublished = unpublished || change.contains(.rows)
         } else {
             // only what the event changed: a setting, a ping or a record
-            // already held projects no row and decodes no text.
-            // all lines anew, not from `transcript.touched`: with the lines
-            // kept, a sent message was seen to move once in 18 runs of
-            // `testASentMessageHoldsStill`, and never in 18 without. the
-            // kept projection is used only when asked for, to study that.
-            publish(
-                rows: change.contains(.rows), text: change.contains(.text),
-                touched: FeedProjection.isUsed ? transcript.touched : nil
-            )
+            // already held projects no row and decodes no text, and the
+            // lines before the first item it touched are kept.
+            publish(rows: change.contains(.rows), text: change.contains(.text), touched: transcript.touched)
         }
         switch e.payload {
         case .live:
