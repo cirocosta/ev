@@ -160,6 +160,15 @@ final class Alerts {
         advance()
     }
 
+    /// Takes the banner `id` for a tap: its link when it is still the one
+    /// shown, else nil. A tap captured from a banner since replaced, or
+    /// answered elsewhere, opens nothing and leaves the banner on screen.
+    func activate(_ id: Alert.ID) -> SessionLink? {
+        guard let alert = shown, alert.id == id else { return nil }
+        dismiss(id)
+        return alert.link
+    }
+
     /// A session's page came to the front; a banner for it goes.
     func appeared(_ ref: SessionRef) {
         onScreen = ref

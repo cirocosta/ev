@@ -125,8 +125,11 @@ private struct AlertOverlay: ViewModifier {
                         alert: alert,
                         machine: machines.count > 1 ? machines.first { $0.id == alert.server }?.name : nil,
                         open: {
-                            alerts.dismiss(alert.id)
-                            open(alert.link)
+                            // only the banner still shown navigates: a late
+                            // tap on a replaced one must not pull the person away.
+                            if let link = alerts.activate(alert.id) {
+                                open(link)
+                            }
                         },
                         dismiss: { alerts.dismiss(alert.id) }
                     )

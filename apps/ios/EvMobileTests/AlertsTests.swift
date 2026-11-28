@@ -183,6 +183,29 @@ func aLateDismissalLeavesTheNextBanner() throws {
     #expect(alerts.shown?.notice == next, "a late dismissal took the next banner")
 }
 
+/// A tap captured from banner A after A was answered elsewhere opens
+/// nothing and leaves B, which took its place; a tap on B opens it once.
+@MainActor
+@Test
+func aStaleTapOpensNothing() throws {
+    let alerts = Alerts()
+    let stream = alerts.begin(Endpoint(baseURL: server, token: ""))
+    alerts.apply(.snapshot([]), from: server, stream: stream)
+    let (qA, qB) = try (question("s1", id: "q1"), question("s2", id: "q2"))
+    alerts.apply(.upsert(qA), from: server, stream: stream)
+    let first = try #require(alerts.shown)
+    alerts.apply(.upsert(qB), from: server, stream: stream)
+    alerts.apply(.remove(qA.id), from: server, stream: stream)
+    let second = try #require(alerts.shown)
+    #expect(second.notice == qB)
+
+    #expect(alerts.activate(first.id) == nil, "a stale tap navigated")
+    #expect(alerts.shown == second, "a stale tap took the banner on screen")
+    #expect(alerts.activate(second.id) == second.link)
+    #expect(alerts.activate(second.id) == nil, "the same tap opened twice")
+    #expect(alerts.shown == nil)
+}
+
 /// Opening a session puts away its banner and its waiting one, and shows
 /// what still waits for another.
 @MainActor
