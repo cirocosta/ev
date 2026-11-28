@@ -586,12 +586,11 @@ impl State {
                 "Plan mode requires an idle, open session; stop or finish pending work first",
             );
         }
-        if self.goal.as_ref().is_some_and(|g| {
-            matches!(
-                g.status.as_str(),
-                crate::GOAL_WORKING | crate::GOAL_AUDITING
-            )
-        }) {
+        if self
+            .goal
+            .as_ref()
+            .is_some_and(|g| g.status == crate::GOAL_WORKING)
+        {
             return Some("Pause or clear the goal before changing Plan mode");
         }
         None

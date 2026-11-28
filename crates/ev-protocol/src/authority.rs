@@ -2258,8 +2258,6 @@ fn check_volume(s: &Value) -> Result<()> {
                 "path",
                 "commit",
                 "branch",
-                "resource",
-                "endpoint",
                 "pull_request",
             ]
             .iter()
@@ -2270,13 +2268,7 @@ fn check_volume(s: &Value) -> Result<()> {
             }
             continue;
         }
-        // inputs recorded before Git inputs named their repository kept a
-        // catalog `resource` and the repository as its `endpoint`.
-        let repository = match (text(input, "repository"), text(input, "endpoint")) {
-            (repository, "") => repository,
-            ("", endpoint) => endpoint,
-            _ => return Err("an input names one repository".into()),
-        };
+        let repository = text(input, "repository");
         let pull_request = text(input, "pull_request");
         // a pull request: its head as a Git commit of the base repository,
         // and its captured discussion as a volume.
@@ -2298,7 +2290,6 @@ fn check_volume(s: &Value) -> Result<()> {
             && text(input, "volume").is_empty()
             && path.is_empty();
         let volume = repository.is_empty()
-            && text(input, "resource").is_empty()
             && text(input, "branch").is_empty()
             && text(input, "commit").is_empty()
             && (hex(text(input, "volume"), 32) || hex(text(input, "volume"), 64))
@@ -2316,8 +2307,6 @@ fn check_jira_capture(input: &Value, name: &str, jira: &str) -> Result<()> {
         || [
             "directory",
             "repository",
-            "resource",
-            "endpoint",
             "pull_request",
             "commit",
             "branch",

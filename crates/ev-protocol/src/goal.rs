@@ -24,7 +24,6 @@ pub const GOAL_LIMIT: &str = "limit";
 /// A part of the objective is finished: the goal keeps working.
 pub const GOAL_MILESTONE: &str = "milestone";
 
-// `auditing` was a listing-only status on older servers.
 pub const GOAL_WORKING: &str = "working";
 pub const GOAL_VERIFIED: &str = "verified";
 pub const GOAL_COMPLETED: &str = "complete";
@@ -32,7 +31,6 @@ pub const GOAL_BLOCKED: &str = "blocked";
 pub const GOAL_BUDGET_LIMITED: &str = "budget_limited";
 pub const GOAL_PAUSED: &str = "paused";
 pub const GOAL_CLEARED: &str = "cleared";
-pub const GOAL_AUDITING: &str = "auditing";
 
 // verdicts; a listing also says checking while one is due, or
 // unavailable when Jev could not audit the turn.

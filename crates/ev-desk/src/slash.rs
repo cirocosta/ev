@@ -8,7 +8,7 @@
 //! ([`Pick`]); `slash_ops` carries a pick out.
 
 use ev_client::{Models, Provider};
-use ev_protocol::{GOAL_AUDITING, GOAL_PAUSED, GOAL_VERIFIED, GOAL_WORKING, Goal};
+use ev_protocol::{GOAL_PAUSED, GOAL_VERIFIED, GOAL_WORKING, Goal};
 
 /// A command the message box runs instead of sending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +175,7 @@ impl Stand {
     /// The stand of `goal` while a turn does or does not run.
     pub fn of(goal: &Goal, _running: bool) -> Self {
         match goal.status.as_str() {
-            GOAL_WORKING | GOAL_AUDITING => Stand::Working,
+            GOAL_WORKING => Stand::Working,
             GOAL_VERIFIED | ev_protocol::GOAL_COMPLETED => Stand::Complete,
             ev_protocol::GOAL_BLOCKED => Stand::Blocked,
             ev_protocol::GOAL_BUDGET_LIMITED => Stand::BudgetLimited,

@@ -418,9 +418,7 @@ fn percent(part: i64, total: i64) -> u32 {
 pub fn stand(status: &str, _running: bool) -> (&'static str, u8, bool, bool) {
     // (word, ink, active, paused)
     match status {
-        ev_protocol::GOAL_WORKING | ev_protocol::GOAL_AUDITING => {
-            ("Working", slot::TEXT_DIM, true, false)
-        }
+        ev_protocol::GOAL_WORKING => ("Working", slot::TEXT_DIM, true, false),
         ev_protocol::GOAL_COMPLETED => ("Complete", slots::RUNNING, false, false),
         ev_protocol::GOAL_BLOCKED => ("Blocked", slots::WAITING, false, true),
         ev_protocol::GOAL_BUDGET_LIMITED => ("Budget reached", slots::WAITING, false, true),
@@ -1759,12 +1757,10 @@ mod tests {
     #[test]
     fn a_goal_stands_by_its_status_and_the_turn() {
         assert_eq!(stand("working", true).0, "Working");
-        for status in [ev_protocol::GOAL_WORKING, ev_protocol::GOAL_AUDITING] {
-            assert_eq!(
-                stand(status, false),
-                ("Working", slot::TEXT_DIM, true, false)
-            );
-        }
+        assert_eq!(
+            stand(ev_protocol::GOAL_WORKING, false),
+            ("Working", slot::TEXT_DIM, true, false)
+        );
         assert_eq!(
             stand(ev_protocol::GOAL_CLEARED, false),
             ("Cleared", slot::TEXT_DIM, false, false)
