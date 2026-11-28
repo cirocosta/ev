@@ -276,3 +276,46 @@ func aFirstLaunchRestoresNothing() throws {
     #expect(defaults.stringArray(forKey: "servers") == ["http://a.test:7448"])
     store.release()
 }
+
+/// The pairing ids of a machine paired, then paired again at the same
+/// address with the same token (empty for a tailnet machine).
+@MainActor
+func repairedPairings(token: String) async throws -> (first: String, second: String) {
+    let defaults = try #require(UserDefaults(suiteName: "repair-\(UUID())"))
+    let model = AppModel(store: Credentials(), defaults: defaults, environment: [:])
+    let url = try #require(URL(string: "http://a.test:7448"))
+    try await model.keep(Endpoint(baseURL: url, token: token))
+    let first = try #require(model.endpoints.first?.pairing)
+    try await model.keep(Endpoint(baseURL: url, token: token))
+    let second = try #require(model.endpoints.first?.pairing)
+    return (first, second)
+}
+
+/// Pairing a machine again at the same address, with the same token or
+/// none, is a new pairing; a relaunch keeps the pairing it had. What one
+/// pairing kept is not the next's: a first message, a saved photo start
+/// (`PendingStartTests`) or a Goal extension (`GoalExtensionTests`).
+@MainActor
+@Test(arguments: ["", "token-a"])
+func pairingAgainAtTheSameAddressIsANewPairing(token: String) async throws {
+    let (first, second) = try await repairedPairings(token: token)
+    #expect(!first.isEmpty && first != second)
+
+    let defaults = try #require(UserDefaults(suiteName: "relaunch-\(UUID())"))
+    let store = Credentials()
+    let url = try #require(URL(string: "http://b.test:7448"))
+    let model = AppModel(store: store, defaults: defaults, environment: [:])
+    try await model.keep(Endpoint(baseURL: url, token: token))
+    let paired = try #require(model.endpoints.first?.pairing)
+    let relaunched = AppModel(store: store, defaults: defaults, environment: [:])
+    for _ in 0 ..< 500 where relaunched.restoring {
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    #expect(relaunched.endpoints.map(\.pairing) == [paired], "the same pairing after a relaunch")
+
+    let firsts = FirstInputs(directory: FileManager.default.temporaryDirectory.appending(path: "f-\(UUID())"))
+    let ref = SessionRef(server: url, id: "s")
+    _ = await firsts.start("look", pairing: first, for: ref)
+    #expect(await firsts.pending(ref, pairing: second) == nil, "not offered to the new pairing")
+    #expect(await firsts.pending(ref, pairing: first) != nil)
+}

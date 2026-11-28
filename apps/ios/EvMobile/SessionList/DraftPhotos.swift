@@ -93,8 +93,13 @@ final class DraftPhotos {
     }
 
     /// A start kept these photos on disk: shared files can go.
-    func kept(_ photos: [StartPhoto]) {
-        shares.acknowledge(photos.compactMap(\.source))
+    func kept(_ photos: [StartPhoto]) async {
+        await shares.acknowledge(photos.compactMap(\.source)).value
+    }
+
+    /// Shared files a restored start holds the bytes of.
+    func hold(_ photos: [StartPhoto]) {
+        shares.hold(photos.compactMap(\.source))
     }
 
     /// A start took these photos: any added since stay.

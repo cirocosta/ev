@@ -12,23 +12,39 @@ import UIKit
 /// lost to a relaunch.
 struct PendingStart: Codable, Equatable {
     let server: URL
+    /// The pairing it was sent on (`Endpoint.pairing`): the same
+    /// address paired again is another owner, and is never offered it.
+    let pairing: String
     /// The attempt's id, which is the session's.
     let session: String
+    /// The id its first message goes under, whichever way it is handed
+    /// off: the server admits it once.
+    let firstInput: String
     let text: String
     let mode: String?
     let photos: [StagedPhoto]
+    /// Each photo's shared file in the inbox (`ShareInbox.name(of:)`),
+    /// so a start kept after a relaunch can still acknowledge it.
+    let sources: [String?]
     /// Empty for a folder of its own.
     let repositories: [EvClient.Repository]
+    let issues: [EvClient.GitHubIssueInput]
     let project: String?
     let projectID: String?
     let settings: StartSettings
     let permissions: String?
     let at: Date
 
-    init?(_ attempt: Attempt, now: Date = .now) {
-        guard let settings = attempt.settings, !attempt.photos.isEmpty else { return nil }
+    init?(_ attempt: Attempt, inbox: ShareInbox? = nil, now: Date = .now) {
+        guard let settings = attempt.settings, let pairing = attempt.pairing, !attempt.photos.isEmpty else {
+            return nil
+        }
         server = attempt.machine
+        self.pairing = pairing.pairing
         session = attempt.id
+        firstInput = attempt.firstInput
+        sources = attempt.photos.map { $0.source.flatMap { inbox?.name(of: $0) } }
+        issues = attempt.issues
         text = attempt.prompt?.text ?? ""
         mode = attempt.prompt?.mode?.rawValue
         photos = attempt.photos.map(\.staged)
@@ -41,10 +57,14 @@ struct PendingStart: Codable, Equatable {
     }
 
     /// The same attempt again, uncertain: a try sends the same id and
-    /// request, so the server makes the session at most once.
-    func attempt(pairing: Endpoint, previews: [UIImage?] = []) -> Attempt {
+    /// request, so the server makes the session at most once. Nil on
+    /// another pairing than the one it was sent on.
+    func attempt(pairing endpoint: Endpoint, previews: [UIImage?] = [], inbox: ShareInbox? = nil) -> Attempt? {
+        guard endpoint.pairing == pairing else { return nil }
         let place: Workplace = repositories.isEmpty ? .ownFolder : .repositories(repositories)
         var attempt = Attempt(machine: server, id: session, place: place, project: project)
+        attempt.firstInput = firstInput
+        attempt.issues = issues
         attempt.settings = settings
         attempt.projectID = projectID
         attempt.permissions = permissions
@@ -52,11 +72,13 @@ struct PendingStart: Codable, Equatable {
         attempt.prompt = Draft(text: text, revision: -1, mode: mode.flatMap(Draft.Mode.init(rawValue:)))
         attempt.photos = photos.enumerated().map { i, photo in
             let preview = previews.indices.contains(i) ? previews[i] : nil
-            return StartPhoto(photo: Composer.Photo(bytes: photo.bytes, mime: photo.mime, preview: preview))
+            let source = sources.indices.contains(i) ? sources[i].flatMap { inbox?.file(named: $0) } : nil
+            let prepared = Composer.Photo(bytes: photo.bytes, mime: photo.mime, preview: preview)
+            return StartPhoto(photo: prepared, source: source)
         }
         attempt.uncertain = true
         attempt.restored = true
-        attempt.pairing = pairing
+        attempt.pairing = endpoint
         return attempt
     }
 }
@@ -112,6 +134,16 @@ actor PendingStarts {
         .sorted { $0.at < $1.at }
     }
 
+    /// The first message `input` of the session reached the server, or
+    /// the person discarded it: the start that handed it off is done.
+    func settle(server: URL, session: String, input: String) {
+        let url = file(server, session)
+        guard let data = try? Data(contentsOf: url),
+              let start = try? JSONDecoder().decode(PendingStart.self, from: data), start.firstInput == input
+        else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
     /// The start's message is kept elsewhere now, or it never reached
     /// the server, or the person put it back in the draft.
     func remove(server: URL, session: String) {
@@ -121,5 +153,32 @@ actor PendingStarts {
     private func file(_ server: URL, _ session: String) -> URL {
         let digest = SHA256.hash(data: Data("\(server.absoluteString)\n\(session)".utf8))
         return directory.appending(path: digest.withUnsafeBytes(Hex.encode) + ".json")
+    }
+}
+
+@MainActor
+extension PendingStarts {
+    /// The oldest pending start this app may offer: on a machine paired
+    /// here now, under the pairing it was sent on, and not handed off
+    /// yet. One whose first message `FirstInputs` already keeps was
+    /// handed off before the app ended: its record and shared files go,
+    /// and the session's own recovery offers that message, once.
+    func offered(in model: SessionsModel, firsts: FirstInputs = .shared) async -> (PendingStart, EvClient)? {
+        for start in await all() {
+            guard let client = model.client(for: start.server), client.endpoint.pairing == start.pairing else {
+                continue
+            }
+            let ref = SessionRef(server: start.server, id: start.session)
+            if let kept = await firsts.pending(ref, pairing: start.pairing), kept.input.id == start.firstInput {
+                await remove(server: start.server, session: start.session)
+                if let inbox = ShareInbox() {
+                    let files = start.sources.compactMap(\.self).map(inbox.file(named:))
+                    await Task.detached { inbox.acknowledge(files) }.value
+                }
+                continue
+            }
+            return (start, client)
+        }
+        return nil
     }
 }

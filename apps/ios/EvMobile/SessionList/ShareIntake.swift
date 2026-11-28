@@ -10,9 +10,11 @@ import Foundation
 /// next page. Taking a share sends nothing.
 @MainActor
 final class ShareIntake {
-    /// Removes acknowledged files; a worker's job, as it lists and
-    /// unlinks. A test holds it to see what happens meanwhile.
-    typealias Cleanup = @Sendable ([URL]) async -> Void
+    /// Removes acknowledged files, or records them where they cannot be
+    /// removed; a worker's job, as it lists and unlinks. Returns the files
+    /// it could do neither for. A test holds it to see what happens
+    /// meanwhile.
+    typealias Cleanup = @Sendable ([URL]) async -> [URL]
 
     /// Files some live page holds, so two pages never take the same one.
     private static var claimed: Set<URL> = []
@@ -29,7 +31,7 @@ final class ShareIntake {
     init(inbox: ShareInbox? = ShareInbox(), cleanup: Cleanup? = nil) {
         self.inbox = inbox
         self.cleanup = cleanup ?? { files in
-            await Task.detached { inbox?.acknowledge(files) }.value
+            await Task.detached { inbox?.acknowledge(files) ?? [] }.value
         }
     }
 
@@ -77,15 +79,26 @@ final class ShareIntake {
     /// The pictures are safe elsewhere, or the person removed them. The
     /// files go on a worker; they stay claimed until they are gone, so
     /// no page takes them back meanwhile.
-    func acknowledge(_ files: [URL]) {
-        guard !files.isEmpty else { return }
+    @discardableResult
+    func acknowledge(_ files: [URL]) -> Task<Void, Never> {
+        guard !files.isEmpty else { return Task {} }
         release(files)
         Self.removing.formUnion(files)
         let cleanup = cleanup
-        Task { @MainActor in
-            await cleanup(files)
-            Self.removing.subtract(files)
+        return Task { @MainActor in
+            let stuck = await cleanup(files)
+            // one neither removed nor recorded stays taken while the app
+            // runs: offered again, it could be sent twice.
+            Self.removing.subtract(Set(files).subtracting(stuck))
         }
+    }
+
+    /// Files a restored start already holds the bytes of: no page takes
+    /// them, until the start keeps or drops them.
+    func hold(_ files: [URL]) {
+        let fresh = files.filter { !Self.isClaimed($0) }
+        Self.claimed.formUnion(fresh)
+        held.formUnion(fresh)
     }
 
     private func release(_ files: [URL]) {

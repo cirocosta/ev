@@ -149,8 +149,11 @@ struct NewSessionView: View {
         .animation(.smooth, value: progress)
         .onAppear {
             showing.appear()
-            adoptShares()
-            Task { await findPendingStart() }
+            // a restored start holds its shared files before adoption looks.
+            Task {
+                await findPendingStart()
+                adoptShares()
+            }
             #if DEBUG
                 if StartPhotoFixture.isOn, photos.isEmpty, started == 0 {
                     photos.add([{ StartPhotoFixture.png }]) { error = $0 }
@@ -457,8 +460,9 @@ private extension NewSessionView {
             projectID = try project.id(in: model, on: attempt.machine, machineName: name(of: attempt.machine))
         }
         // a resume sends the photos of its first try, as its words.
-        guard attempt.confirms(now, projectID: projectID, permissions: permissions, prompt: draft, photos: photos)
-        else {
+        guard attempt.confirms(
+            now, projectID: projectID, permissions: permissions, prompt: draft, photos: photos, issues: issues
+        ) else {
             self.attempt = attempt // the menu moved on since it was sent: said once.
             throw StartRefusal(
                 "A start here may already be under way, on \(attempt.sentAs). "
@@ -471,13 +475,13 @@ private extension NewSessionView {
             guard model.client(for: attempt.machine) != nil else { throw URLError(.cannotFindHost) }
             throw StartRefusal(StartPairing.replaced)
         }
-        let recovered = try await attempt.prepare(on: client, in: model, requiresIssueSupport: !issues.isEmpty)
+        let recovered = try await attempt.prepare(on: client, in: model, requiresIssueSupport: !attempt.issues.isEmpty)
         self.attempt = attempt
         let session: SessionInfo
         do {
             session = try await send(attempt, on: client, live: live, recovered: recovered)
         } catch {
-            let finished = await attempt.settle(after: error, usesIssueInputs: !issues.isEmpty) {
+            let finished = await attempt.settle(after: error, usesIssueInputs: !attempt.issues.isEmpty) {
                 _ = try await client.session($0)
             }
             if finished {
@@ -693,7 +697,12 @@ private extension NewSessionView {
         if written.kept {
             // kept with the start now: shared files and the pending
             // start can go.
-            photos.kept(staged)
+            await photos.kept(staged)
+            #if DEBUG
+                if PendingStarts.hold == "handoff", !staged.isEmpty {
+                    try? await Task.sleep(for: .seconds(3600))
+                }
+            #endif
             await PendingStarts.shared.remove(server: done.machine, session: session.id)
             resumeChoice = nil
         }
@@ -726,13 +735,13 @@ private extension NewSessionView {
             return recovered
         }
         try await keepPending(attempt, live: live)
-        return try await attempt.send(on: client, issues: issues) { progress = $0 }
+        return try await attempt.send(on: client, issues: attempt.issues) { progress = $0 }
     }
 
     /// Keeps a photo start on disk before its request goes, so a relaunch
     /// while it is out can resume it rather than lose the photos.
     func keepPending(_ attempt: Attempt, live: Bool) async throws {
-        guard !live, let pending = PendingStart(attempt) else { return }
+        guard !live, let pending = PendingStart(attempt, inbox: ShareInbox()) else { return }
         do {
             try await PendingStarts.shared.save(pending)
         } catch {
@@ -786,13 +795,14 @@ private extension NewSessionView {
     /// its card shows what it saved, and Start waits for a choice.
     func findPendingStart() async {
         guard attempt == nil, created == nil else { return }
-        let all = await PendingStarts.shared.all()
-        guard attempt == nil, !starting, let start = all.first, let client = model.client(for: start.server) else {
-            return
-        }
+        guard let (start, client) = await PendingStarts.shared.offered(in: model) else { return }
+        let inbox = ShareInbox()
         let previews = await Task.detached { start.photos.map { Composer.thumbnail($0.bytes) } }.value
-        guard attempt == nil, !starting else { return }
-        let restored = start.attempt(pairing: client.endpoint, previews: previews)
+        guard attempt == nil, !starting,
+              let restored = start.attempt(pairing: client.endpoint, previews: previews, inbox: inbox)
+        else { return }
+        // its shared files are its own: no adoption takes them again.
+        photos.hold(restored.photos)
         attempt = restored
         place = restored.place
         project.name = restored.project

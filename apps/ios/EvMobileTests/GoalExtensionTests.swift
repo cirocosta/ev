@@ -531,14 +531,12 @@ extension GoalExtensionTests {
     }
 
     /// A request kept under one pairing is not offered or sent under a
-    /// pairing made again at the same address with a new token.
-    @Test func aRequestKeptUnderAnotherPairingIsNotOffered() async throws {
+    /// pairing made again at the same address, with the same token or none.
+    @Test(arguments: ["", "token"])
+    func aRequestKeptUnderAnotherPairingIsNotOffered(token: String) async throws {
         let store = GoalExtensions(directory: directory)
-        let url = try #require(URL(string: "http://a.test:7448"))
-        let before = GoalExtensions.pairing(of: Endpoint(baseURL: url, token: "old"))
-        let after = GoalExtensions.pairing(of: Endpoint(baseURL: url, token: "new"))
+        let (before, after) = try await repairedPairings(token: token)
         #expect(before != after)
-        #expect(!before.contains("old"), "the mark is a digest, not the token")
         let first = Owner()
         first.replies = [.failure(URLError(.networkConnectionLost))]
         let old = GoalExtension(

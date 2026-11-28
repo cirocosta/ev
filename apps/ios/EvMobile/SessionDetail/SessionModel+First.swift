@@ -12,7 +12,9 @@ extension SessionModel {
     /// never sent on its own: the session may be a new one under the same
     /// id by now, and only the server could tell for certain.
     func recoverFirst() async {
-        guard tracked == nil, recovered == nil, let kept = await firsts.pending(ref) else { return }
+        guard tracked == nil, recovered == nil,
+              let kept = await firsts.pending(ref, pairing: client.endpoint.pairing)
+        else { return }
         let id = kept.input.id
         let recorded = transcript.items.contains {
             if case let .user(user) = $0.kind { user.input.id == id } else { false }
