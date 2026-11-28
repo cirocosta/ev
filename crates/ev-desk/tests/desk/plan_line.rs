@@ -39,16 +39,18 @@ fn a_session_without_plan_state_shows_no_line_and_reads_nothing() {
 }
 
 #[test]
-fn plan_mode_with_no_file_says_it_is_not_created_yet() {
+fn plan_mode_with_no_file_shows_no_line_and_still_reads_the_draft() {
     let (mut rig, bus) = Rig::with_bus(&planning(None));
-    rig.until_shown("Plan mode");
     read_arrived(&mut rig, &bus, 1);
     let path = path_of(&mut rig);
     assert_eq!(bus.file_calls()[0], (path, None));
-    rig.until_shown("Checking Plan draft\u{2026}");
     bus.answer_read(0, Err(FileReadError::Missing("no such file".into())));
-    rig.until_shown("Plan draft not created yet");
-    assert!(rig.rect_of("Implement until complete").is_none());
+    rig.nudge();
+    rig.pump();
+    // the box's color says Plan mode; there is nothing to act on yet
+    assert!(rig.rect_of("Plan mode").is_none());
+    assert!(rig.rect_of("Plan draft not created yet").is_none());
+    assert!(rig.rect_of("Recheck plan").is_none());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! The box says which mode the session is in
 //! (`docs/ev-view/planning.md`, "While the goal runs"): the footer names
-//! a goal that works or is paused, and Plan mode takes the footer
-//! before a goal does.
+//! a goal that works or is paused; Plan mode wins over a goal and is
+//! named by the box's color alone.
 
 use crate::common;
 
@@ -37,17 +37,20 @@ fn a_goal_that_works_and_then_pauses_is_named_in_the_footer() {
 }
 
 #[test]
-fn plan_mode_is_named_before_a_goal_that_works() {
+fn plan_mode_wins_over_a_goal_that_works_and_names_neither() {
     let (mut rig, _bus) = Rig::with_bus(&format!("{}\n{GOAL}\n{PLAN}", calm()));
-    // the Plan line's label and the footer's words are two nodes: the
-    // footer's is the lower one, below the box
-    rig.settle_frame("the line and the footer name the mode", |rig| {
-        nodes_labelled(rig, "Plan mode").len() == 2
+    rig.settle("plan mode", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.snapshot()
+                .facts
+                .planning
+                .as_ref()
+                .is_some_and(|plan| plan.enabled)
+        })
     });
-    let at = nodes_labelled(&rig, "Plan mode");
-    assert!(
-        at[1] > at[0],
-        "the input mode follows the Plan line: {at:?}"
-    );
+    rig.nudge();
+    rig.pump();
+    // the box takes Plan mode's color: no words, and not the goal's
+    assert_eq!(nodes_labelled(&rig, "Plan mode"), Vec::<f32>::new());
     assert!(rig.rect_of("Goal mode").is_none());
 }

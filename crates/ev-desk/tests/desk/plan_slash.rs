@@ -1,79 +1,101 @@
-//! `/plan`, `/plan on` and `/plan off` through the window
-//! (`docs/ev-view/planning.md`, "Draft and review"): what each sends,
-//! what the box keeps until the server answers, and the words of the
-//! old viewer for the refusals.
+//! `/plan` and `/goal` turn the message box into their mode, as on iOS
+//! (`docs/ev-view/planning.md`, "Draft and review"): the command leaves
+//! the text, the words after it stay with the caret, and the box says
+//! nothing more than its color and its placeholder.
 
 use crate::common;
 
 use common::Rig;
-use ev_desk::chrome::composer::Composer;
-use ev_live::{Command, RequestError};
-
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
-
-fn head(n: usize) -> String {
-    let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
-    text.lines().take(n).collect::<Vec<_>>().join("\n")
-}
+use common::plan::{calm, planning};
+use ev_desk::chrome::composer::{Aim, Composer};
+use ev_live::{Command, GoalCommand, RequestError};
 
 fn composer(rig: &mut Rig) -> &mut Composer {
     &mut rig.desk().feed().expect("feed").composer
 }
 
-fn typed_and_entered(rig: &mut Rig, typed: &str) {
+fn backspace(rig: &mut Rig) {
+    rig.key(
+        ev_host::Key::Backspace,
+        ev_host::Modifiers::NONE,
+        ev_host::code::BACKSPACE,
+    );
+}
+
+#[test]
+fn typing_plan_turns_the_box_into_plan_mode_and_keeps_the_words_after_it() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
     rig.cmd('l', ev_host::code::L);
-    rig.type_text(typed);
-    rig.enter(false);
-}
-
-#[test]
-fn plan_on_keeps_its_text_until_the_server_accepts_then_says_what_the_mode_does() {
-    let (mut rig, bus) = Rig::with_bus(&head(10));
-    bus.hold(true);
-    typed_and_entered(&mut rig, "/plan");
-    bus.await_entered(1);
-    assert_eq!(composer(&mut rig).field.text(), "/plan");
-    bus.hold(false);
-    rig.settle("accepted", |desk| {
-        desk.feed().is_some_and(|f| f.composer.field.is_empty())
-    });
+    rig.type_text("/plan propose a change");
+    assert_eq!(composer(&mut rig).field.text(), "propose a change");
+    assert_eq!(composer(&mut rig).field.selection(), (16, 16), "the caret");
+    assert_eq!(composer(&mut rig).aim(), Some(Aim::Plan));
+    assert!(composer(&mut rig).slash_items().is_none(), "no chips");
+    rig.settle("asked", |_| !bus.sent().is_empty());
     assert_eq!(bus.sent(), [Command::Planning { enabled: true }]);
-    assert_eq!(
-        composer(&mut rig).notice(),
-        Some(
-            "Plan mode is on. Send a prompt to create or revise the draft; \
-             entering mode does not create a file."
-        )
-    );
-    typed_and_entered(&mut rig, "/plan off");
-    rig.settle("off", |desk| {
-        desk.feed()
-            .is_some_and(|f| f.composer.notice() == Some("Plan mode is off."))
-    });
-    assert_eq!(bus.sent()[1], Command::Planning { enabled: false });
+    rig.answers_consumed();
+    // the words after the command are the next message, not the command's
+    assert_eq!(composer(&mut rig).field.text(), "propose a change");
+    assert_eq!(composer(&mut rig).notice(), None);
+    assert_eq!(composer(&mut rig).error(), None);
+    // no hint, no echo of the text, no "Plan mode" words
+    rig.until_gone("Plan mode");
+    rig.until_gone("Use /plan, /plan on, /plan off, or /plan implement");
 }
 
 #[test]
-fn a_running_turn_refuses_the_switch_in_the_servers_words_and_sends_nothing() {
-    let (mut rig, bus) = Rig::with_bus(&head(4));
-    typed_and_entered(&mut rig, "/plan on");
-    assert_eq!(
-        composer(&mut rig).notice(),
-        Some("Plan mode requires an idle, open session; stop or finish pending work first")
-    );
-    assert_eq!(
-        composer(&mut rig).field.text(),
-        "/plan on",
-        "the text stays"
-    );
+fn the_space_after_a_bare_command_is_its_separator_and_nothing_is_dropped() {
+    let (mut rig, _bus) = Rig::with_bus(&calm());
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("/");
+    rig.type_text("p");
+    rig.type_text("l");
+    rig.type_text("a");
+    rig.type_text("n");
+    assert_eq!(composer(&mut rig).field.text(), "");
+    assert_eq!(composer(&mut rig).aim(), Some(Aim::Plan));
+    for c in [" ", "f", "i", "x", " ", "i", "t"] {
+        rig.type_text(c);
+    }
+    assert_eq!(composer(&mut rig).field.text(), "fix it");
+}
+
+#[test]
+fn a_path_that_starts_like_the_command_stays_text() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("/planner notes");
+    assert_eq!(composer(&mut rig).field.text(), "/planner notes");
+    assert_eq!(composer(&mut rig).aim(), None);
     assert_eq!(bus.sent(), []);
 }
 
 #[test]
-fn a_refusal_keeps_the_text_and_says_what_failed() {
-    let (mut rig, bus) = Rig::with_bus(&head(10));
+fn a_running_turn_refuses_plan_mode_in_the_servers_words_and_sends_nothing() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ev-protocol/tests/fixtures/idle.jsonl"
+    ))
+    .expect("fixture");
+    let running: String = text.lines().take(4).collect::<Vec<_>>().join("\n");
+    let (mut rig, bus) = Rig::with_bus(&running);
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("/plan draft it");
+    assert_eq!(
+        composer(&mut rig).notice(),
+        Some("Plan mode requires an idle, open session; stop or finish pending work first")
+    );
+    assert_eq!(composer(&mut rig).field.text(), "draft it", "the words stay");
+    assert_eq!(composer(&mut rig).aim(), None, "no mode color");
+    assert_eq!(bus.sent(), []);
+}
+
+#[test]
+fn a_refused_plan_mode_drops_the_color_and_keeps_the_words() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
     bus.refuse("Pause or clear the goal before changing Plan mode");
-    typed_and_entered(&mut rig, "/plan on");
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("/plan draft it");
     rig.settle("the refusal", |desk| {
         desk.feed().is_some_and(|f| f.composer.error().is_some())
     });
@@ -81,14 +103,16 @@ fn a_refusal_keeps_the_text_and_says_what_failed() {
         composer(&mut rig).error(),
         Some("Could not change Plan mode: Pause or clear the goal before changing Plan mode")
     );
-    assert_eq!(composer(&mut rig).field.text(), "/plan on");
+    assert_eq!(composer(&mut rig).field.text(), "draft it");
+    assert_eq!(composer(&mut rig).aim(), None);
 }
 
 #[test]
-fn a_failure_after_the_request_left_is_not_told_as_a_refusal() {
-    let (mut rig, bus) = Rig::with_bus(&head(10));
+fn an_uncertain_plan_mode_is_not_told_as_a_refusal() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
     bus.fail(RequestError::Uncertain("connection reset".into()));
-    typed_and_entered(&mut rig, "/plan off");
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("/plan");
     rig.settle("the failure", |desk| {
         desk.feed().is_some_and(|f| f.composer.error().is_some())
     });
@@ -97,6 +121,45 @@ fn a_failure_after_the_request_left_is_not_told_as_a_refusal() {
         error.starts_with("Could not confirm the request to change Plan mode"),
         "{error}"
     );
-    assert!(!error.contains("Could not change"), "{error}");
-    assert_eq!(composer(&mut rig).field.text(), "/plan off");
+}
+
+#[test]
+fn backspace_in_the_empty_box_leaves_plan_mode_but_a_held_one_does_not() {
+    let (mut rig, bus) = Rig::with_bus(&planning(None));
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("x");
+    let mut held = ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::Backspace)
+        .with_code(ev_host::code::BACKSPACE);
+    held.repeat = true;
+    rig.send(ev_host::Event::Key(held.clone()));
+    rig.pump();
+    rig.send(ev_host::Event::Key(held));
+    rig.pump();
+    assert_eq!(composer(&mut rig).field.text(), "");
+    assert_eq!(bus.sent(), [], "a held key does not leave the mode");
+    backspace(&mut rig);
+    rig.settle("left", |_| !bus.sent().is_empty());
+    assert_eq!(bus.sent(), [Command::Planning { enabled: false }]);
+}
+
+#[test]
+fn goal_mode_sets_the_text_as_the_objective_and_backspace_leaves_it() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("/goal");
+    assert_eq!(composer(&mut rig).aim(), Some(Aim::Goal));
+    backspace(&mut rig);
+    assert_eq!(composer(&mut rig).aim(), None);
+    rig.type_text("/goal ship it");
+    assert_eq!(composer(&mut rig).field.text(), "ship it");
+    rig.enter(false);
+    rig.settle("set", |_| !bus.sent().is_empty());
+    let Command::Goal(GoalCommand::Set { objective, .. }) = bus.sent()[0].clone() else {
+        panic!("a goal, not a message: {:?}", bus.sent());
+    };
+    assert_eq!(objective, "ship it");
+    rig.settle("accepted", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.field.is_empty() && f.composer.aim().is_none())
+    });
 }

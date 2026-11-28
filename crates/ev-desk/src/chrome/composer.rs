@@ -259,9 +259,9 @@ struct Sent {
 pub struct Slash {
     items: Option<Vec<Suggestion>>,
     at: usize,
-    /// The field's revision, the models' identity and the goal's stand
-    /// the items were made for.
-    seen: Option<(u64, usize, Option<Stand>)>,
+    /// The field's revision and the models' identity the items were
+    /// made for.
+    seen: Option<(u64, usize)>,
     /// What the items depend on besides those changed.
     dirty: bool,
 }
@@ -276,9 +276,13 @@ struct SlashSent {
     what: &'static str,
     /// What the box says once the server accepts it.
     done: Option<&'static str>,
+    /// The mode of the box the request carries out: its answer ends it.
+    aim: Option<Aim>,
 }
 
 /// One session's composer.
+// independent facts of one box, not a state machine
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 pub struct Composer {
     /// The text field's state: the draft.
@@ -352,6 +356,36 @@ pub struct Composer {
     armed: Option<(Slashed, Option<String>)>,
     /// The draft editor, while it is open (Ctrl-G).
     pub draft: Option<crate::draft_editor::Draft>,
+    /// The mode `/plan` or `/goal` turned the box into.
+    aim: Option<Aim>,
+    /// A bare `/plan` or `/goal` was just typed: the space after it is
+    /// the separator, not text.
+    swallow: bool,
+}
+
+/// What typing `/plan` or `/goal` turns the box into, as on iOS: the
+/// command leaves the text and the box takes the mode's color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aim {
+    /// Plan mode was asked for; the session's own state takes over once
+    /// the server has it.
+    Plan,
+    /// The next Enter sets the box's text as the session's goal.
+    Goal,
+}
+
+impl Aim {
+    /// The aim a draft starts, with the text after the command: the
+    /// command alone or followed by whitespace, never `/planner`.
+    fn parse(text: &str) -> Option<(Self, &str)> {
+        [("/plan", Self::Plan), ("/goal", Self::Goal)]
+            .into_iter()
+            .find_map(|(name, aim)| {
+                let rest = text.strip_prefix(name)?;
+                (rest.is_empty() || rest.starts_with(char::is_whitespace))
+                    .then(|| (aim, rest.trim_start()))
+            })
+    }
 }
 
 /// What the reader chose, for the window to carry out.
@@ -388,37 +422,41 @@ impl Mode {
     }
 
     /// A leading `!` always identifies a shell draft. Otherwise a session
-    /// in no mode previews the one its box starts (`/goal`, `/plan`).
-    fn typed(self, text: &str) -> Self {
+    /// in no mode takes the one `/plan` or `/goal` turned the box into.
+    fn typed(self, text: &str, aim: Option<Aim>) -> Self {
         if shell_source(text).is_some() {
             return Self::Shell;
         }
         if slash::fork_prompt(text).is_some() {
             return Self::Fork;
         }
-        if self != Self::Compose {
-            return self;
-        }
-        match text.split_whitespace().next() {
-            Some("/goal") if text.starts_with("/goal") => Self::Goal,
-            Some("/plan")
-                if (text == "/plan" || text.starts_with("/plan ")) && !text.contains('\n') =>
-            {
-                Self::Plan
-            }
-            _ => Self::Compose,
+        match aim {
+            _ if self != Self::Compose => self,
+            Some(Aim::Plan) => Self::Plan,
+            Some(Aim::Goal) => Self::Goal,
+            None => Self::Compose,
         }
     }
 
-    /// The status words and the palette slot of the mode's color.
-    fn look(self) -> Option<(&'static str, u8)> {
+    /// The palette slot of the mode's color, and the words above the box
+    /// for a mode whose color alone does not say enough.
+    fn look(self) -> Option<(Option<&'static str>, u8)> {
         match self {
             Self::Compose => None,
-            Self::Plan => Some(("Plan mode", role::MODE_PLAN)),
-            Self::Fork => Some(("Fork · Files stay shared", role::MODE_FORK)),
-            Self::Goal => Some(("Goal mode", role::MODE_GOAL)),
-            Self::GoalPaused => Some(("Goal paused", role::MODE_GOAL)),
-            Self::Shell => Some(("Shell mode", role::MODE_SHELL)),
+            Self::Plan => Some((None, role::MODE_PLAN)),
+            Self::Fork => Some((Some("Fork · Files stay shared"), role::MODE_FORK)),
+            Self::Goal => Some((Some("Goal mode"), role::MODE_GOAL)),
+            Self::GoalPaused => Some((Some("Goal paused"), role::MODE_GOAL)),
+            Self::Shell => Some((Some("Shell mode"), role::MODE_SHELL)),
+        }
+    }
+
+    /// What the empty box asks for in a mode that says no words.
+    fn placeholder(self) -> Option<&'static str> {
+        match self {
+            Self::Plan => Some("Describe what to plan; Backspace leaves Plan mode"),
+            Self::Goal => Some("Describe the goal; Enter sets it, Backspace leaves"),
+            _ => None,
         }
     }
 }
@@ -429,6 +467,8 @@ fn shell_source(text: &str) -> Option<&str> {
 }
 
 /// What the composer shows besides its field.
+// independent facts of one frame, not a state machine
+#[allow(clippy::struct_excessive_bools)]
 pub struct View<'a> {
     /// The session mode before considering the first character of a draft.
     pub mode: Mode,
@@ -448,8 +488,6 @@ pub struct View<'a> {
     pub waiting: &'a [PendingInput],
     /// The keys of the box's commands, with the reader's changes.
     pub keys: &'a Keys,
-    /// Where the session's goal stands, for `/goal`.
-    pub stand: Option<Stand>,
     /// The Plan line, when the session has Plan state.
     pub plan: Option<crate::chrome::plan::View<'a>>,
 }
@@ -578,6 +616,48 @@ impl Composer {
         self.field.set_text("");
         self.notice = None;
         self.armed = None;
+    }
+
+    /// The mode `/plan` or `/goal` turned the box into.
+    pub fn aim(&self) -> Option<Aim> {
+        self.aim
+    }
+
+    /// A request that changes the box's mode waits for the server.
+    pub fn awaits_mode(&self) -> bool {
+        self.slash_sent.as_ref().is_some_and(|s| s.aim.is_some())
+    }
+
+    /// Leaves or enters a mode of the box's own.
+    pub fn set_aim(&mut self, aim: Option<Aim>) {
+        self.aim = aim;
+        self.swallow = false;
+    }
+
+    /// Takes `/plan` or `/goal` out of the box's text and into its mode,
+    /// keeping the words after it and the caret on them. A bare command
+    /// waits for its separator, which is not kept.
+    fn take_aim(&mut self) -> Option<Aim> {
+        if self.field.composition().is_some() {
+            return None;
+        }
+        let text = self.field.text();
+        if std::mem::take(&mut self.swallow) && text == " " {
+            self.field.set_text("");
+            return None;
+        }
+        let (aim, rest) = Aim::parse(text)?;
+        self.swallow = rest.is_empty() && !text.ends_with(char::is_whitespace);
+        let removed = text.len() - rest.len();
+        let (anchor, head) = self.field.selection();
+        let rest = rest.to_owned();
+        self.field.set_text(&rest);
+        self.field
+            .select(anchor.saturating_sub(removed), head.saturating_sub(removed));
+        self.aim = Some(aim);
+        self.notice = None;
+        self.armed = None;
+        Some(aim)
     }
 
     /// What the last failure says, if there was one.
@@ -920,11 +1000,11 @@ impl Composer {
         }
     }
 
-    /// Makes the chips for the box's text, when the text, the lists or the
-    /// goal changed since they were made.
-    fn refresh_slash(&mut self, stand: Option<Stand>) {
+    /// Makes the chips for the box's text, when the text or the lists
+    /// changed since they were made.
+    fn refresh_slash(&mut self) {
         let models = self.models.as_ref().map_or(0, |m| Arc::as_ptr(m) as usize);
-        let seen = (self.field.revision(), models, stand);
+        let seen = (self.field.revision(), models);
         if self.slash.seen == Some(seen) && !self.slash.dirty {
             return;
         }
@@ -947,7 +1027,6 @@ impl Composer {
             efforts: lists.map_or(&[][..], |m| m.efforts_for(&provider, &model)),
             model: &model,
             effort: &effort,
-            goal: stand,
             voice: self.voice_choices,
         };
         self.slash.items = slash::suggest(self.field.text(), &choices);
@@ -1002,6 +1081,17 @@ impl Composer {
             return None;
         };
         match pick {
+            // the chips of `/plan` and `/goal` do what typing them does
+            Pick::Run(Slashed::Plan) => {
+                self.clear_box();
+                self.set_aim(Some(Aim::Plan));
+                Some((Slashed::Plan, None))
+            }
+            Pick::Run(Slashed::Goal) => {
+                self.clear_box();
+                self.set_aim(Some(Aim::Goal));
+                None
+            }
             Pick::Choose(command) => {
                 self.set_box(&format!("{} ", command.name()));
                 None
@@ -1073,7 +1163,22 @@ impl Composer {
             text: self.field.text().trim_end().to_owned(),
             what,
             done: None,
+            aim: None,
         });
+    }
+
+    /// Records the request that carries out the box's mode. Plan mode
+    /// took its command out of the box already: the words after it are
+    /// the reader's next message and stay. A goal's objective is the
+    /// box's text, which goes once the server accepts it.
+    pub fn aim_request(&mut self, request: RequestId, what: &'static str, aim: Aim) {
+        self.slash_request(request, what);
+        if let Some(sent) = &mut self.slash_sent {
+            if aim == Aim::Plan {
+                sent.text.clear();
+            }
+            sent.aim = Some(aim);
+        }
     }
 
     /// As [`Composer::slash_request`], and `done` is said when the
@@ -1400,8 +1505,19 @@ impl Composer {
         let Some(asked) = self.slash_sent.as_ref().map(|s| s.request) else {
             return;
         };
+        let fate = requests.fate(session, asked);
+        // Plan mode that was not had shows no more once its ask failed
+        if !matches!(fate, Fate::Waiting | Fate::Accepted)
+            && self
+                .slash_sent
+                .as_ref()
+                .is_some_and(|s| s.aim == Some(Aim::Plan))
+            && self.aim == Some(Aim::Plan)
+        {
+            self.aim = None;
+        }
         // taken, not copied, and only when its fate is in
-        match requests.fate(session, asked) {
+        match fate {
             Fate::Waiting => {}
             Fate::Accepted => {
                 let Some(sent) = self.slash_sent.take() else {
@@ -1410,6 +1526,9 @@ impl Composer {
                 let left = remainder(self.field.text(), &sent.text);
                 if left != self.field.text() {
                     self.field.set_text(&left);
+                }
+                if sent.aim == Some(Aim::Goal) && self.aim == sent.aim {
+                    self.aim = None;
                 }
                 hub.acknowledge(session, sent.request);
                 if let Some(done) = sent.done {
@@ -1593,6 +1712,10 @@ pub struct Outcome {
     pub pasted: Option<ev_host::ClipboardImage>,
     /// What the reader did to the Plan line.
     pub plan: Option<crate::chrome::plan::Act>,
+    /// `/plan` or `/goal` turned the box into its mode in this frame.
+    pub aim: Option<Aim>,
+    /// Backspace in the empty box of a session in Plan mode.
+    pub leave_plan: bool,
     /// What the reader did to the chips.
     pub chips: crate::chrome::chips::Out,
 }
@@ -1637,7 +1760,11 @@ pub(crate) fn show(
     // in, so the edge never moves it: less that, the text is one reading
     // bleed inside the box, on the feed's column
     field_style.padding = Edges::all(bleed::READING - controls::EDGE);
-    let mode = view.mode.typed(composer.field.text());
+    // the session's own Plan mode takes over from the one asked for
+    if composer.aim == Some(Aim::Plan) && view.mode == Mode::Plan {
+        composer.aim = None;
+    }
+    let mode = view.mode.typed(composer.field.text(), composer.aim);
     if mode == Mode::Shell {
         field_style.text.font = styles.mono.font;
     }
@@ -1768,7 +1895,8 @@ pub(crate) fn show(
                 if let Some(plan) = &view.plan {
                     out.plan = crate::chrome::plan::show(ui, plan, marks);
                 }
-                if let Some((text, slot)) = mode.look() {
+                // the box's own mode is told by its color and placeholder
+                if let Some((Some(text), slot)) = mode.look().filter(|_| composer.aim.is_none()) {
                     ui.container(Id::new("mode-box"), &line.gap(space::S8), |ui| {
                         ui.label(
                             Id::new("mode"),
@@ -1870,6 +1998,8 @@ pub(crate) fn show(
                 "Optional first prompt for the fork"
             } else if view.shell_running {
                 "Shell command running; queue a message"
+            } else if let Some(asks) = mode.placeholder().filter(|_| !view.running) {
+                asks
             } else if view.running {
                 "Steer the running turn, or / for commands"
             } else {
@@ -1877,12 +2007,32 @@ pub(crate) fn show(
             };
             let field_id = ui.scoped(Id::new("field"));
             composer.field_id = Some(field_id);
+            // Backspace in an empty box leaves its mode, as deleting the
+            // command would; a held key that emptied the box does not
+            if matches!(mode, Mode::Plan | Mode::Goal)
+                && composer.field.is_empty()
+                && ui.events().any(|e| {
+                    e.target == Some(field_id)
+                        && !e.consumed()
+                        && matches!(&e.event, Event::Key(k)
+                            if k.key == ev_host::Key::Backspace
+                                && k.state == ev_host::KeyState::Down
+                                && !k.repeat)
+                })
+            {
+                if composer.aim == Some(Aim::Goal) {
+                    composer.set_aim(None);
+                } else if view.mode == Mode::Plan && !composer.awaits_mode() {
+                    out.leave_plan = true;
+                }
+                out.redraw = true;
+            }
             // the clipboard's image is read at a paste only while this
             // field has the keyboard
             ui.accept_pasted_image(field_id);
             // the chips follow the text; their keys come before the
             // field's, which would take Enter for a send and Tab for focus
-            composer.refresh_slash(view.stand);
+            composer.refresh_slash();
             // what the frame began with decides what the field's own keys
             // may do: Enter and Esc went to the chips, not to a send
             // When Ctrl-G shared a frame with text input, the compact field
@@ -1934,7 +2084,7 @@ pub(crate) fn show(
                     composer.move_slash(taken.moved);
                 }
                 out.redraw |= taken.moved != 0 || taken.clear;
-                composer.refresh_slash(view.stand);
+                composer.refresh_slash();
                 if let Some(detail) = composer
                     .slash
                     .items
@@ -1962,7 +2112,7 @@ pub(crate) fn show(
                         out.command = composer.pick_slash(at, clear);
                     }
                     out.redraw = true;
-                    composer.refresh_slash(view.stand);
+                    composer.refresh_slash();
                 }
             }
             // a picked chip disappears in this frame, so restore its field now.
@@ -2036,7 +2186,7 @@ pub(crate) fn show(
                             composer.confirm = None;
                             composer.dismiss();
                         }
-                        composer.refresh_slash(view.stand);
+                        composer.refresh_slash();
                         composer.move_slash(taken.moved);
                         out.command = composer.pick_slash(composer.slash.at, clear_hint(view.keys));
                         revision = composer.field.revision();
@@ -2049,6 +2199,14 @@ pub(crate) fn show(
             } else {
                 ui.text_field(id, &mut composer.field, placeholder, &style)
             };
+            if field.changed
+                && !picked
+                && let Some(aim) = composer.take_aim()
+            {
+                out.aim = Some(aim);
+                out.redraw = true;
+                composer.refresh_slash();
+            }
             // images alone are a message too
             let has_text = !composer.field.text().trim().is_empty() || !composer.attach.is_empty();
             let asked = asked_of(ui, field_id, view.keys);
@@ -2072,7 +2230,7 @@ pub(crate) fn show(
                 out.redraw = true;
             }
             if field.changed {
-                composer.refresh_slash(view.stand);
+                composer.refresh_slash();
             }
             if field.escaped && !composer.eaten {
                 if matches!(out.command, Some((Slashed::Draw, _))) {
@@ -2333,12 +2491,12 @@ mod tests {
         };
         for text in ["/goal s", "/goal ship", "/effort l", "/effort low"] {
             c.set_box(text);
-            c.refresh_slash(None);
+            c.refresh_slash();
         }
         assert_eq!(slash::MODEL_CHOICE_BUILDS.with(|n| n.replace(0)), 0);
 
         c.set_box("/model");
-        c.refresh_slash(None);
+        c.refresh_slash();
         assert_eq!(slash::MODEL_CHOICE_BUILDS.with(|n| n.replace(0)), 0);
         assert!(
             c.slash_items().unwrap()[0]
@@ -2347,7 +2505,7 @@ mod tests {
         );
 
         c.set_box("/model model-999");
-        c.refresh_slash(None);
+        c.refresh_slash();
         assert_eq!(slash::MODEL_CHOICE_BUILDS.with(|n| n.replace(0)), 1);
         assert_eq!(c.slash_items().unwrap()[0].label, "codex / model-999");
     }
@@ -2369,22 +2527,22 @@ mod tests {
             ..Composer::default()
         };
         c.set_box("/model ");
-        c.refresh_slash(None);
+        c.refresh_slash();
         c.move_slash(2);
         assert_eq!(c.slash_at(), 2);
 
         c.models = catalog(&["model-d", "model-e", "model-f"]);
-        c.refresh_slash(None);
+        c.refresh_slash();
         assert_eq!(c.slash_at(), 2, "a catalog refresh retains the index");
         assert_eq!(c.slash_items().unwrap()[2].label, "codex / model-f");
 
         c.models = catalog(&["model-d", "model-e"]);
-        c.refresh_slash(None);
+        c.refresh_slash();
         assert_eq!(c.slash_items().unwrap().len(), 2);
         assert_eq!(c.slash_at(), 1, "a shorter catalog clamps the index");
 
         c.set_box("/model model-");
-        c.refresh_slash(None);
+        c.refresh_slash();
         assert_eq!(c.slash_items().unwrap().len(), 2);
         assert_eq!(c.slash_at(), 0, "a draft edit resets the index");
     }
@@ -2471,15 +2629,52 @@ mod tests {
     #[test]
     fn shell_mode_requires_the_literal_first_character() {
         for text in ["!", "!printf hi", "!  printf 'hi'\n", "!!true"] {
-            assert_eq!(Mode::Compose.typed(text), Mode::Shell);
-            assert_eq!(Mode::Plan.typed(text), Mode::Shell);
+            assert_eq!(Mode::Compose.typed(text, None), Mode::Shell);
+            assert_eq!(Mode::Plan.typed(text, None), Mode::Shell);
+            assert_eq!(Mode::Compose.typed(text, Some(Aim::Goal)), Mode::Shell);
         }
         for text in [" !printf hi", "！printf hi", "hi!", "\n!ls"] {
-            assert_eq!(Mode::Compose.typed(text), Mode::Compose);
+            assert_eq!(Mode::Compose.typed(text, None), Mode::Compose);
         }
         assert_eq!(shell_source("!  printf 'hi'\n"), Some("  printf 'hi'\n"));
-        assert_eq!(Mode::Plan.typed("ordinary text"), Mode::Plan);
-        assert_eq!(Mode::Goal.typed("ordinary text"), Mode::Goal);
+        assert_eq!(Mode::Plan.typed("ordinary text", None), Mode::Plan);
+        assert_eq!(Mode::Goal.typed("ordinary text", None), Mode::Goal);
+    }
+
+    #[test]
+    fn plan_and_goal_take_the_command_and_leave_its_words() {
+        assert_eq!(Aim::parse("/plan"), Some((Aim::Plan, "")));
+        assert_eq!(Aim::parse("/plan  fix it"), Some((Aim::Plan, "fix it")));
+        assert_eq!(Aim::parse("/plan\nfix it"), Some((Aim::Plan, "fix it")));
+        assert_eq!(Aim::parse("/goal ship"), Some((Aim::Goal, "ship")));
+        for text in ["/planner", "/plan/notes", "plan", " /plan", "/pla"] {
+            assert_eq!(Aim::parse(text), None, "{text}");
+        }
+        // the session's own mode wins over the box's
+        assert_eq!(
+            Mode::GoalPaused.typed("x", Some(Aim::Plan)),
+            Mode::GoalPaused
+        );
+        assert_eq!(Mode::Compose.typed("x", Some(Aim::Plan)), Mode::Plan);
+    }
+
+    #[test]
+    fn a_bare_command_swallows_one_separator_and_keeps_the_caret() {
+        let mut c = Composer::new("");
+        c.field.set_text("/plan");
+        assert_eq!(c.take_aim(), Some(Aim::Plan));
+        assert_eq!(c.field.text(), "");
+        c.field.set_text(" ");
+        assert_eq!(c.take_aim(), None);
+        assert_eq!(c.field.text(), "", "the separator");
+        c.field.set_text(" ");
+        assert_eq!(c.take_aim(), None);
+        assert_eq!(c.field.text(), " ", "a second space is text");
+        c.field.set_text("/goal ab");
+        c.field.select(7, 7);
+        assert_eq!(c.take_aim(), Some(Aim::Goal));
+        assert_eq!(c.field.text(), "ab");
+        assert_eq!(c.field.selection(), (1, 1));
     }
 
     #[test]

@@ -7,7 +7,6 @@ use crate::chrome::picker::{self, Staged};
 use crate::chrome::plan;
 use crate::icons::Mark;
 use crate::keys::Keys;
-use crate::slash::Stand;
 use crate::theme::{Styles, role, space};
 use ev_draw::color::Paint;
 use ev_live::{Models, PendingInput, Provider, RequestId, SubmitMode};
@@ -313,11 +312,6 @@ impl Atlas {
                                     pending: 0,
                                     waiting: if at == 7 { &self.waiting } else { &[] },
                                     keys,
-                                    stand: match at {
-                                        5 => Some(Stand::Working),
-                                        6 => Some(Stand::Paused),
-                                        _ => None,
-                                    },
                                     plan: (at == 4).then_some(plan::View {
                                         label: "Plan ready",
                                         lit: true,

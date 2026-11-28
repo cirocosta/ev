@@ -12,9 +12,12 @@ any code changes. The smallest example, typed in the viewer's
 [Composer](composer.md):
 
 ```text
-/plan on
-Add a --dry-run flag to the export command.
+/plan Add a --dry-run flag to the export command.
 ```
+
+Typing `/plan` turns the message box into Plan mode: the command leaves
+the box, the box takes Plan mode's color, and the words after it stay as
+your next message.
 
 The model drafts the plan and presents it. When the line above the
 message field reads **Plan ready**, click **Implement until complete**.
@@ -29,7 +32,7 @@ draft is a file the model writes.
 ```mermaid
 stateDiagram-v2
     [*] --> Off
-    Off --> Drafting: /plan on
+    Off --> Drafting: /plan
     Drafting --> Presented: model calls present_plan
     Presented --> Drafting: new message or draft save
     Presented --> Implementing: Implement until complete
@@ -38,8 +41,8 @@ stateDiagram-v2
     Implementing --> Blocked: repeated stalls
     Implementing --> BudgetLimited: limit reached
     Paused --> Implementing: Resume
-    Drafting --> Off: /plan off
-    Presented --> Off: /plan off
+    Drafting --> Off: Backspace in the empty box
+    Presented --> Off: Backspace in the empty box
 ```
 
 The plan draft is an ordinary file in the session's working directory:
@@ -81,9 +84,9 @@ material risks or assumptions.
 
 ## Draft and review
 
-1. Type `/plan on`, or `/plan`, and press Enter. The viewer confirms with
-   `Plan mode is on. Send a prompt to create or revise the draft;
-   entering mode does not create a file.`
+1. Type `/plan`. The box takes Plan mode's color and asks you to
+   describe what to plan; entering the mode does not create a file. A
+   request that the server refuses says why and leaves your words.
 2. Send your request. Answer the model's questions; it revises the draft
    as you go.
 3. Read the draft. The Plan line above the message field shows the
@@ -93,15 +96,15 @@ material risks or assumptions.
    it revises it.
 4. Wait for **Plan ready**.
 
-The Plan line starts with a state label, followed by the draft's path
-or a note about the file:
+The Plan line appears once there is something to act on: a draft
+file, a failed check, or a ready plan. It starts with a state label,
+followed by the draft's path or a note about the file:
 
 | Plan line | Meaning |
 | --- | --- |
-| **Plan mode** | The mode is on, and no presented plan is ready. |
+| **Plan mode** | The mode is on, a draft exists, and no presented plan is ready. |
 | **Plan ready** | The model presented the plan, the saved file still matches what it presented, and the session is idle. |
 | **Plan changed; review and present it again** | Shown after the path: the file changed after the model presented it. |
-| **Plan draft not created yet** | The file does not exist. |
 | **Plan draft check failed** | The viewer could not read the file. |
 | **Plan** | The mode is off, no goal is in progress, and the draft from earlier is still available. |
 
@@ -113,12 +116,13 @@ The viewer does not watch the file. After you change it with another
 program, click the refresh icon on the Plan line (tooltip **Recheck
 plan**).
 
-To leave without implementing, type `/plan off`. The draft file stays.
+To leave without implementing, press Backspace in the empty message
+box. The draft file stays.
 
 ## Implement the plan
 
 When the Plan line reads **Plan ready**, click **Implement until
-complete**, or type `/plan implement`. First clear your own unsent work:
+complete**. First clear your own unsent work:
 the viewer refuses while the message field holds text, or while
 attachments, review comments, a fork draft, an unsaved file, or a
 pending send exist.
@@ -178,8 +182,9 @@ The viewer has no control for the turn budget. To raise it, send a
 `goal.edit` command with a `budget`; see
 [Session commands](../http-api-commands.md).
 
-A goal does not need Plan mode. `/goal <objective>` in the composer
-starts one directly, with the same tools, budget, and Goal section.
+A goal does not need Plan mode. Typing `/goal` turns the composer into
+Goal mode; Enter sets its text as the objective and starts the goal
+directly, with the same tools, budget, and Goal section.
 [Goals](../goals.md) covers the model tools, budgets, and stop conditions.
 
 ## Mode changes in the feed

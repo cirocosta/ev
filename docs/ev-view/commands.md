@@ -237,8 +237,8 @@ the box. A click on a suggestion takes it too.
 | `/model NAME` | Switch the model from the next message. |
 | `/effort LEVEL` | Switch the reasoning effort. |
 | `/stop` | Stop the running turn. Without one, the viewer reports `No turn is running`. |
-| `/goal TEXT` | Keep working toward an objective until Jev verifies it. Also `/goal pause`, `/goal resume`, `/goal clear`, and `/goal edit TEXT`. |
-| `/plan`, `/plan on`, `/plan off`, `/plan implement` | Enter or leave Plan mode, or implement the saved plan. `/plan` alone is `/plan on`. See [Planning](planning.md). |
+| `/goal` | Turn the box into Goal mode: Enter sets its text as the objective, and the session works toward it until Jev verifies it. Backspace in the empty box leaves Goal mode. Pause, resume, edit, and clear a goal in Details. |
+| `/plan` | Turn the box into Plan mode at once; the words after it stay as your next message. Backspace in the empty box leaves Plan mode; the Plan line implements a ready plan. See [Planning](planning.md). |
 | `/compact` | Compact earlier messages to free the model's context, once and without a model answer. It waits for a running turn. See [Context](../context.md#compact-on-demand). |
 | `/voice`, `/voice on`, `/voice off`, `/voice mute`, `/voice unmute` | Talk to this session. `/voice` alone is `/voice on`. See [Composer](composer.md). |
 | `/fold`, `/unfold` | Fold or unfold every turn. |
@@ -252,8 +252,7 @@ the box. A click on a suggestion takes it too.
 | `/help` | List the commands: it writes `/` into the message box. |
 
 `/model` and `/effort` suggest the values the session's provider offers
-and mark the one in use. `/goal` and `/voice` offer only what applies
-now; for example `/goal resume` appears only while a goal is paused. The
+and mark the one in use. `/voice` offers only what applies now. The
 row shows at most 12 suggestions.
 
 A command runs only from a suggestion. If nothing matches, Enter shows
@@ -262,14 +261,14 @@ command that takes none, such as `/new later`, is not a command, and Enter
 sends it as an ordinary message.
 
 `/stop`, `/goal`, `/plan`, and starting voice need control of the session.
-When another client has control, the first Enter only arms the command and
+Typing `/plan` takes control at once. For the others, when another client
+has control, the first Enter only arms the command and
 the viewer shows a notice that ends with, for example, `Press Enter again
 to take control and stop the turn.` A second Enter takes control and runs
 the command.
 
 Starting or resuming a goal needs a server that supports goals. Otherwise
-the suggestion reads `/goal · unavailable` with the reason. `/goal pause`
-and `/goal clear` still work on an existing goal. See
+the server refuses the objective and says why. See
 [Decide](../decide.md) for Jev.
 
 ## Source
