@@ -6,9 +6,8 @@ fn key(id: &str) -> SessionKey {
     SessionKey("mac".into(), id.into())
 }
 
-/// What the old viewer writes: tabs of every kind, an index-keyed
-/// `surfaces` entry, a draft.
-fn old_file() -> Value {
+/// A saved workbench with session and terminal tabs and both draft shapes.
+fn saved_file() -> Value {
     json!({
         "version": 1,
         "content": {
@@ -17,8 +16,8 @@ fn old_file() -> Value {
                     "columns": [
                         {"id": 1, "tabs": [["mac","a"], {"owner":["mac","a"],"id":"sh1"}],
                          "active": ["mac","a"], "width": 640.0},
-                        {"id": 2, "tabs": [{"owner":["mac","a"]}, {"changes":["mac","a"]}],
-                         "active": {"changes":["mac","a"]}, "width": 420.5}
+                        {"id": 2, "tabs": [["mac","b"]],
+                         "active": ["mac","b"], "width": 420.5}
                     ],
                     "focused": ["mac","a"],
                     "next_id": 3,
@@ -28,7 +27,7 @@ fn old_file() -> Value {
                     "folds": {"activities": [], "compact": false, "setup": [1]}}]]
             },
             "drafts": {"mac/a": {"Inline": "half a thought"},
-                       "mac/b": {"Recovery": "/s/view-workbench/recovery/x.json"}}
+                       "mac/b": {"Payload": "abcdef"}}
         }
     })
 }
@@ -38,8 +37,8 @@ fn parse(value: &Value) -> WorkbenchFile {
 }
 
 #[test]
-fn the_old_viewers_file_reads() {
-    let file = parse(&old_file());
+fn current_workbench_reads_tabs_and_drafts() {
+    let file = parse(&saved_file());
     let columns = &file.content.state.workbench.columns;
     assert_eq!(columns.len(), 2);
     assert_eq!(columns[0].tabs[0], Tab::Session(key("a")));
@@ -50,8 +49,8 @@ fn the_old_viewers_file_reads() {
             id: "sh1".into()
         }
     );
-    assert_eq!(columns[1].tabs[0], Tab::File { owner: key("a") });
-    assert_eq!(columns[1].active, Some(Tab::Changes { changes: key("a") }));
+    assert_eq!(columns[1].tabs[0], Tab::Session(key("b")));
+    assert_eq!(columns[1].active, Some(Tab::Session(key("b"))));
     assert_eq!(columns[1].width, 420.5);
     assert_eq!(file.content.state.workbench.next_id, 3);
     assert_eq!(file.content.state.workbench.groups[0].dock, Some(key("b")));
@@ -61,7 +60,7 @@ fn the_old_viewers_file_reads() {
     );
     assert_eq!(
         file.content.drafts["mac/b"],
-        Draft::Recovery("/s/view-workbench/recovery/x.json".into())
+        Draft::Payload("abcdef".into())
     );
 }
 
@@ -93,13 +92,13 @@ fn canonical_references_do_not_parse_as_legacy_files_and_keep_unknown_fields() {
 
 #[test]
 fn old_index_keyed_state_is_ignored_but_kept() {
-    let file = parse(&old_file());
+    let file = parse(&saved_file());
     // nothing of the old shape became this viewer's state.
     assert!(file.content.state.sessions.is_empty());
     let written = serde_json::to_value(&file).unwrap();
     assert_eq!(
         written["content"]["state"]["surfaces"],
-        old_file()["content"]["state"]["surfaces"]
+        saved_file()["content"]["state"]["surfaces"]
     );
 }
 
@@ -192,11 +191,14 @@ fn switching_a_checkout_keeps_the_workspace_tab_identity() {
 }
 
 #[test]
-fn a_rewrite_round_trips_the_old_file_exactly() {
-    let mut expected = old_file();
+fn a_rewrite_round_trips_the_workbench_envelope() {
+    let mut expected = saved_file();
     // the only addition is this viewer's own (empty) versioned part.
     expected["content"]["state"]["sessions"] = json!({"v": 2, "items": {}});
-    assert_eq!(serde_json::to_value(parse(&old_file())).unwrap(), expected);
+    assert_eq!(
+        serde_json::to_value(parse(&saved_file())).unwrap(),
+        expected
+    );
 }
 
 #[test]
@@ -237,7 +239,7 @@ fn folds_and_anchors_are_keyed_by_row_id_under_v2() {
 
 #[test]
 fn another_sessions_version_reads_as_empty_and_is_preserved() {
-    let mut value = old_file();
+    let mut value = saved_file();
     value["content"]["state"]["sessions"] = json!({"v": 3, "rows": {"x": 1}});
     let mut file = parse(&value);
     assert!(file.content.state.sessions.is_empty());
@@ -253,7 +255,7 @@ fn another_sessions_version_reads_as_empty_and_is_preserved() {
 
 #[test]
 fn unknown_tabs_and_fields_survive() {
-    let mut value = old_file();
+    let mut value = saved_file();
     value["future"] = json!(1);
     value["content"]["more"] = json!({"a": 1});
     value["content"]["state"]["panels"] = json!([1, 2]);
@@ -311,7 +313,7 @@ fn encode_refuses_a_file_over_the_limit() {
 fn a_file_through_the_recorder_reads_back() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("view-workbench/workbench.json");
-    let mut file = parse(&old_file());
+    let mut file = parse(&saved_file());
     file.content
         .state
         .sessions
@@ -327,7 +329,7 @@ fn a_file_through_the_recorder_reads_back() {
 
 #[test]
 fn open_file_tabs_round_trip_with_no_text_and_unknown_fields_survive() {
-    let mut value = old_file();
+    let mut value = saved_file();
     value["content"]["state"]["files"] = json!([
         {"session": ["mac","a"], "root": "/work", "path": "src/a.rs", "line": 12,
          "shown": true, "pinned": 1},
@@ -359,6 +361,6 @@ fn open_file_tabs_round_trip_with_no_text_and_unknown_fields_survive() {
 
 #[test]
 fn a_file_without_open_files_writes_none() {
-    let written = serde_json::to_value(parse(&old_file())).unwrap();
+    let written = serde_json::to_value(parse(&saved_file())).unwrap();
     assert!(written["content"]["state"].get("files").is_none());
 }

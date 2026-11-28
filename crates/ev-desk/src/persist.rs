@@ -99,7 +99,7 @@ impl Restored {
             terminals: Vec::new(),
             terminal_active: None,
             workbench: workbench::Workbench::default(),
-            compact: Compact::legacy(layout.compact),
+            compact: Compact::default(),
             seen: Seen::new(chrono::Utc::now().fixed_offset()),
             sessions: FxHashMap::default(),
             saved_sessions: workbench::Sessions::default(),
@@ -1264,7 +1264,6 @@ fn merge_placement(
             .tabs
             .iter()
             .enumerate()
-            .filter(|(_, tab)| !matches!(tab, Tab::Changes { .. }))
             .filter(|(_, tab)| {
                 destination(tab).is_none() && !claimed.iter().any(|one| same_placement(one, tab))
             })
@@ -1365,7 +1364,7 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
             let name = record_key.name();
             let draft = file.content.drafts.get(&name).map_or_else(
                 || Ok(String::new()),
-                |draft| draft_payload::load(records, &name, draft),
+                |draft| draft_payload::load(records, draft),
             );
             let restore = Restore {
                 draft_unavailable: draft.is_err(),
@@ -1390,9 +1389,7 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
         terminals,
         terminal_active,
         workbench: state.workbench.clone(),
-        compact: state
-            .activity_groups
-            .unwrap_or_else(|| Compact::legacy(layout.compact)),
+        compact: state.activity_groups.unwrap_or_default(),
         seen: Seen::new(chrono::Utc::now().fixed_offset()),
         sessions,
         saved_sessions: state.sessions.clone(),
@@ -2105,7 +2102,7 @@ mod tests {
                     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
                 let name = record_key(&recovery).name();
                 assert_eq!(
-                    draft_payload::load(records, &name, &file.content.drafts[&name]).unwrap(),
+                    draft_payload::load(records, &file.content.drafts[&name]).unwrap(),
                     RECOVERY
                 );
             } else {
@@ -2204,7 +2201,7 @@ mod tests {
                 let file = published(&records);
                 let name = record_key(&session).name();
                 assert_eq!(
-                    draft_payload::load(&records, &name, &file.content.drafts[&name]).unwrap(),
+                    draft_payload::load(&records, &file.content.drafts[&name]).unwrap(),
                     A
                 );
                 let payloads = records.workbench_directory().join("draft-payloads");
@@ -2306,10 +2303,7 @@ mod tests {
                 let reference = &file.content.drafts[&name];
                 assert!(matches!(reference, Draft::Payload(_)));
                 root.push(start.elapsed());
-                assert_eq!(
-                    draft_payload::load(&records, &name, reference).unwrap(),
-                    expected
-                );
+                assert_eq!(draft_payload::load(&records, reference).unwrap(), expected);
             }
             let max_pass = *transaction.iter().max().unwrap();
             println!(
@@ -2413,7 +2407,7 @@ mod tests {
             let reference = &drafts[&name];
             assert!(matches!(reference, Draft::Payload(_)));
             assert_eq!(
-                draft_payload::load(&records, &name, reference).expect("payload"),
+                draft_payload::load(&records, reference).expect("payload"),
                 text
             );
             measure(&format!("revision {revision}"));
@@ -2482,7 +2476,7 @@ mod tests {
         assert_eq!(bytes, unsupported);
         let backup: WorkbenchFile = serde_json::from_slice(&bytes).expect("decode recovery refs");
         assert_eq!(
-            draft_payload::load(&records, &name, &backup.content.drafts[&name])
+            draft_payload::load(&records, &backup.content.drafts[&name])
                 .expect("recover set-aside payload"),
             original
         );
@@ -2608,7 +2602,7 @@ mod tests {
                 panic!("manifest rename must be visible before sync");
             };
             assert_eq!(
-                draft_payload::load(&records, name, &file.content.drafts[name]).unwrap(),
+                draft_payload::load(&records, &file.content.drafts[name]).unwrap(),
                 "visible"
             );
             Err(io::Error::other("sync failed"))
@@ -2624,7 +2618,7 @@ mod tests {
             panic!("manifest")
         };
         assert_eq!(
-            draft_payload::load(&records, name, &file.content.drafts[name]).unwrap(),
+            draft_payload::load(&records, &file.content.drafts[name]).unwrap(),
             "visible"
         );
     }
@@ -2676,7 +2670,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_payload_can_be_saved_alongside_inline_and_legacy_drafts() {
+    fn a_new_payload_can_be_saved_alongside_inline_drafts() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
@@ -2686,27 +2680,17 @@ mod tests {
         let Loaded::Ready(mut file) = WorkbenchFile::load(&records.workbench()) else {
             panic!("seed workbench");
         };
-        let recovery = records.workbench_directory().join("recovery/old.json");
-        atomic::write(
-            &recovery,
-            br#"{"session":"alpha/s2","text":"legacy draft"}"#,
-        )
-        .expect("legacy payload");
         file.content
             .drafts
             .insert("alpha/s1".into(), Draft::Inline("inline draft".into()));
-        file.content
-            .drafts
-            .insert("alpha/s2".into(), Draft::Recovery(recovery));
         atomic::write(&records.workbench(), &file.encode().expect("encode"))
-            .expect("legacy manifest");
+            .expect("write manifest");
 
-        let (persist, _) = Persist::open(records.clone()).expect("open legacy");
+        let (persist, _) = Persist::open(records.clone()).expect("open current workbench");
         persist.draft(&key(3), "new payload");
         persist.flush().expect("save new draft");
         let (_, restored) = Persist::open(records).expect("reopen mixed drafts");
         assert_eq!(restored.session(&key(1)).draft, "inline draft");
-        assert_eq!(restored.session(&key(2)).draft, "legacy draft");
         assert_eq!(restored.session(&key(3)).draft, "new payload");
     }
 

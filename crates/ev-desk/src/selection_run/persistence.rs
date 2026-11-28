@@ -126,7 +126,7 @@ impl Trial {
         };
         let name = record_key(&self.key).name();
         if !file.content.drafts.get(&name).is_some_and(|draft| {
-            draft_payload::load(&self.records, &name, draft).is_ok_and(|text| text == wanted)
+            draft_payload::load(&self.records, draft).is_ok_and(|text| text == wanted)
         }) {
             fail("expected workbench draft was not on disk at report time before flush");
         }
