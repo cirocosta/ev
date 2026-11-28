@@ -90,8 +90,17 @@ public extension GitHub {
             self.url = url
         }
 
-        fileprivate var markdown: String {
-            "![Photo](<\(url.absoluteString)>)"
+        fileprivate func markdown(alt: String) -> String {
+            "![\(alt)](<\(url.absoluteString)>)"
+        }
+
+        /// The photos as the body ends with them. Several are told apart
+        /// by number, for a screen reader and anyone without the image;
+        /// `numbered: false` is how clients before that wrote them.
+        fileprivate static func markdown(_ photos: [DraftPhoto], numbered: Bool = true) -> [String] {
+            photos.enumerated().map { i, photo in
+                photo.markdown(alt: numbered && photos.count > 1 ? "Photo \(i + 1)" : "Photo")
+            }
         }
     }
 
@@ -139,17 +148,21 @@ public extension GitHub {
         /// The editor can hide only the suffix that these rows still own.
         public var photoContent: (text: String, photos: [DraftPhoto]) {
             guard let attachedPhotos, !attachedPhotos.isEmpty else { return (body, []) }
-            let markdown = attachedPhotos.map(\.markdown).joined(separator: "\n\n")
-            if body.utf8.elementsEqual(markdown.utf8) {
-                return ("", attachedPhotos)
+            for numbered in [true, false] {
+                let markdown = DraftPhoto.markdown(attachedPhotos, numbered: numbered).joined(separator: "\n\n")
+                if body.utf8.elementsEqual(markdown.utf8) {
+                    return ("", attachedPhotos)
+                }
+                let suffix = "\n\n" + markdown
+                let bytes = body.utf8
+                let count = suffix.utf8.count
+                if bytes.suffix(count).elementsEqual(suffix.utf8),
+                   let text = String(bytes: bytes.dropLast(count), encoding: .utf8)
+                {
+                    return (text, attachedPhotos)
+                }
             }
-            let suffix = "\n\n" + markdown
-            let bytes = body.utf8
-            let count = suffix.utf8.count
-            guard bytes.suffix(count).elementsEqual(suffix.utf8),
-                  let text = String(bytes: bytes.dropLast(count), encoding: .utf8)
-            else { return (body, []) }
-            return (text, attachedPhotos)
+            return (body, [])
         }
 
         public mutating func editText(_ text: String) {
@@ -171,7 +184,7 @@ public extension GitHub {
         }
 
         private mutating func replacePhotoContent(_ text: String, _ photos: [DraftPhoto]) {
-            let parts = photos.map(\.markdown)
+            let parts = DraftPhoto.markdown(photos)
             edit(body: ((text.isEmpty ? [] : [text]) + parts).joined(separator: "\n\n"))
             attachedPhotos = photos.isEmpty ? nil : photos
         }
