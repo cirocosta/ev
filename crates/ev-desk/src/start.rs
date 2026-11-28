@@ -1617,6 +1617,8 @@ impl Desk {
             self.prefetch_home_directory(ui, start);
             if Self::apply_picks(start, &out.pick, model, effort) {
                 start.retry = false;
+                // the menu is done: the next words go to the message
+                start.focus = true;
                 self.again = true;
             }
         }
