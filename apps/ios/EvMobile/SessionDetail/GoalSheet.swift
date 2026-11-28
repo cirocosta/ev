@@ -290,3 +290,62 @@ struct GoalSheet: View {
         }
     }
 }
+
+/// Goal Details as the page shows it. The page owns it, not the Goal
+/// bar: the bar hides while the feed catches up after a reconnect, and
+/// a sheet hung off it closed mid-read.
+struct GoalDetails: Equatable {
+    struct Shown: Identifiable, Equatable {
+        let id: UUID
+        /// The goal it was opened for, shown while the feed has none.
+        let goal: Goal
+    }
+
+    private(set) var shown: Shown?
+
+    mutating func open(_ goal: Goal) {
+        shown = Shown(id: UUID(), goal: goal)
+    }
+
+    mutating func close() {
+        shown = nil
+    }
+
+    /// Closes once a caught-up feed has no goal: it was cleared. A feed
+    /// still catching up says nothing about the goal yet.
+    mutating func settle(caughtUp: Bool, goal: Goal?) {
+        if caughtUp, goal == nil {
+            shown = nil
+        }
+    }
+}
+
+/// Presents Goal Details for the page, and hands the bar a way to open it.
+struct GoalDetailsSheet: ViewModifier {
+    let model: SessionModel
+    @State private var details = GoalDetails()
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.openGoal) { details.open($0) }
+            .sheet(item: shown) { GoalSheet(goal: $0.goal, model: model) }
+            .onChange(of: model.caughtUp && model.state.goal == nil) {
+                details.settle(caughtUp: model.caughtUp, goal: model.state.goal)
+            }
+    }
+
+    private var shown: Binding<GoalDetails.Shown?> {
+        Binding {
+            details.shown
+        } set: { now in
+            if now == nil {
+                details.close()
+            }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// Opens Goal Details for the page; nil where there is none.
+    @Entry var openGoal: (@MainActor (Goal) -> Void)?
+}
