@@ -25,6 +25,11 @@ import XCTest
 ///     wait STATES    wait until session-state starts with one of the
 ///                    `|`-separated STATES (up to 10 minutes)
 ///     texts          the visible static texts, one per line
+///     frames TEXT    the composer's and keyboard's tops, the feed's last
+///                    text bottom and its gap to the composer, and the top
+///                    of the first text containing TEXT
+///     drag Y1 Y2     drag a finger down the middle from Y1 to Y2, as
+///                    fractions of the screen's height
 ///     state          the session-state value
 ///     shot NAME      save a screenshot as NAME.png
 ///     app BUNDLE     turn to another app by bundle id; `app` comes back
@@ -131,6 +136,8 @@ final class DriverTests: XCTestCase {
         case "pinch": pinch(app, Double(arg) ?? 2)
         case "wait": wait(app, for: arg)
         case "texts": texts(app)
+        case "frames": frames(app, arg)
+        case "drag": drag(app, arg)
         case "state": state(app) + "\n"
         case "shot": shot(arg, in: root)
         case "quit": "bye\n"
@@ -289,6 +296,62 @@ final class DriverTests: XCTestCase {
             stack.append(contentsOf: node.children.reversed())
         }
         return labels.joined(separator: "\n") + "\n"
+    }
+
+    /// Where the feed ends against the composer, in points, from one
+    /// snapshot: the composer's top, the keyboard's top, the lowest feed
+    /// text's bottom and the gap between them, and the top of the first
+    /// text containing TEXT, the row being read.
+    private func frames(_ app: XCUIApplication, _ text: String) -> String {
+        guard let root = try? app.snapshot() else { return "error: no snapshot\n" }
+        var composer: CGRect?
+        var keyboard: CGRect?
+        var feed: XCUIElementSnapshot?
+        var stack = [root]
+        while let node = stack.popLast() {
+            if node.identifier == "composer" {
+                composer = node.frame
+            }
+            if node.elementType == .keyboard {
+                keyboard = node.frame
+            }
+            if node.elementType == .scrollView, feed == nil {
+                feed = node
+            }
+            stack.append(contentsOf: node.children.reversed())
+        }
+        guard let composer, let feed else { return "error: no composer or feed\n" }
+        var last: CGFloat = -.infinity
+        var reading: CGFloat?
+        var rows = [feed]
+        while let node = rows.popLast() {
+            // on screen only: a lazy feed keeps some rows laid out past its ends.
+            if node.elementType == .staticText, !node.frame.isEmpty, node.frame.minY < root.frame.maxY,
+               node.frame.maxY > 0
+            {
+                last = max(last, node.frame.maxY)
+                if reading == nil, !text.isEmpty, node.label.contains(text) {
+                    reading = node.frame.minY
+                }
+            }
+            rows.append(contentsOf: node.children)
+        }
+        func points(_ value: CGFloat?) -> String {
+            value.map { String(format: "%.1f", $0) } ?? "-"
+        }
+        return "composer=\(points(composer.minY)) keyboard=\(points(keyboard?.minY)) last=\(points(last)) "
+            + "gap=\(points(composer.minY - last)) reading=\(points(reading))\n"
+    }
+
+    /// `drag Y1 Y2`: a finger down at the middle of the screen at height
+    /// Y1, dragged to Y2, as fractions of it, and lifted.
+    private func drag(_ app: XCUIApplication, _ arg: String) -> String {
+        let parts = arg.split(separator: " ").compactMap { Double($0) }
+        guard parts.count == 2 else { return "error: drag Y1 Y2\n" }
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: parts[0]))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: parts[1]))
+        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+        return "dragged\n"
     }
 
     private func shot(_ name: String, in root: URL) -> String {
