@@ -1000,24 +1000,42 @@ impl Desk {
     }
 
     /// Answers a launch that names a pull request. Only the monitoring window
-    /// that reads exactly that target brings itself forward; any other window
-    /// ignores the request, because the instance key alone is a hash and not
-    /// the identity.
+    /// that reads exactly that target answers; any other window ignores the
+    /// request, because the instance key alone is a hash and not the identity.
     fn monitor_request(&mut self, machine: &str, root: &str, owner: &str, name: &str, number: u64) {
         let repository = format!("{owner}/{name}");
-        match &self.monitor {
-            Some(target) if target.names(machine, root, &repository, number) => {
-                self.bring_forward();
-            }
-            Some(target) => eprintln!(
+        let Some(target) = self.monitor.clone() else {
+            eprintln!(
+                "ev-view: a request for {repository}#{number} reached a window that reads no pull request; it was ignored"
+            );
+            return;
+        };
+        if !target.names(machine, root, &repository, number) {
+            eprintln!(
                 "ev-view: this window reads {}#{}, not {repository}#{number} on {machine:?} at {root}; the request was ignored",
                 target.repository(),
                 target.number()
-            ),
-            None => eprintln!(
-                "ev-view: a request for {repository}#{number} reached a window that reads no pull request; it was ignored"
-            ),
+            );
+            return;
         }
+        self.reveal_monitor(&target);
+    }
+
+    /// Raises the window, opening its reader again when the tab was closed.
+    /// An open reader keeps its pane, scroll and content: the handoff raises
+    /// the window, and the reader's own Refresh is how it reads again.
+    fn reveal_monitor(&mut self, target: &crate::monitor::Monitor) {
+        let pull = crate::review::PullTarget {
+            number: target.number(),
+            repository: Some(target.expected()),
+        };
+        if self
+            .pull_view(target.machine(), target.root(), &pull)
+            .is_none()
+        {
+            self.open_pull_review(target);
+        }
+        self.bring_forward();
     }
 
     /// Asks to bring the window to the front. `Host::activate` needs a

@@ -46,9 +46,15 @@ keeps the key it always had.
 
 A repeat launch for the same target finds the lock taken and sends the full
 target to the running window, then exits 0. The window compares machine, root,
-repository and number before it brings itself forward; a request for any other
-target is ignored, with a line on the viewer's stderr. The key alone is a
+repository and number before it treats the request as its own; a request for any
+other target is ignored, with a line on the viewer's stderr. The key alone is a
 hash, so it does not decide this.
+
+A matching request brings the window forward. If its reader tab was closed, the
+request opens that target's reader again, from the target the window was started
+with. An open reader keeps its pane, scroll and conversation: the handoff raises
+the window and does not read the pull request again; the reader's own Refresh is
+how it reads again.
 
 ## What the window keeps, and what it does not
 
@@ -75,7 +81,9 @@ for the same target after it quits opens a new window. Closing one instance
 never closes the workbench's window or its instance.
 
 Closing the pull request's tab does not close the window: it stays open with
-no tab, and a repeat launch raises it there without reopening the tab.
+no tab. A repeat launch for the same target opens the reader again, using the
+target the window was started for; nothing the closed tab held, such as its
+reading position, is restored.
 
 ## Limits and the next increment
 
@@ -106,7 +114,8 @@ no tab, and a repeat launch raises it there without reopening the tab.
 | Starts on the pull request's reader only | `crates/ev-desk/tests/desk/monitor.rs` `a_monitoring_window_opens_only_its_pull_request` |
 | A checkout that resolves to another repository is refused | `crates/ev-desk/tests/desk/monitor.rs` `a_monitoring_window_refuses_another_repository` |
 | A named machine reads the checkout there, not here | `crates/ev-desk/tests/desk/monitor.rs` `a_monitoring_window_reads_the_machine_it_names` |
-| Handoff compares the whole target | `crates/ev-desk/tests/desk/monitor.rs` `a_monitoring_window_answers_only_its_own_pull_request` |
+| Handoff compares the whole target; a matching one reopens a closed reader and focuses before its read returns | `crates/ev-desk/tests/desk/monitor.rs` `a_monitoring_window_answers_only_its_own_pull_request` |
+| A handoff on an open reader keeps its pane, reading position and content | `crates/ev-desk/tests/desk/monitor.rs` `a_matching_handoff_keeps_the_open_reader_and_its_reading_position` |
 | Launch Services arguments for the bundle layout | unit: `crates/ev-cli/src/app.rs` (macOS) `a_monitor_goes_to_launch_services_with_the_viewers_place` |
 | Both package wrappers forward a monitor without installing | `sh packaging/macos/test.sh` |
 

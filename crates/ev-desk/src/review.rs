@@ -1209,6 +1209,22 @@ impl Desk {
         (facts.pod_workspace.is_none() && facts.cwd.starts_with('/')).then(|| facts.cwd.to_string())
     }
 
+    /// The tab that reads exactly `pull`, on `machine` at `root`, when one is
+    /// open. Opening a review reuses this identity instead of a second tab.
+    pub(crate) fn pull_view(&self, machine: &str, root: &str, pull: &PullTarget) -> Option<u64> {
+        self.views.iter().find_map(|view| {
+            let Body::Review(review) = &view.body else {
+                return None;
+            };
+            (review
+                .pull_target()
+                .is_some_and(|existing| existing.same_pull(pull))
+                && review.machine.as_ref() == machine
+                && review.root.as_str() == root)
+                .then_some(view.serial)
+        })
+    }
+
     fn open_review(
         &mut self,
         origin: PaneId,
@@ -1228,38 +1244,34 @@ impl Desk {
             Some(OpenReview::Pull(open)) => Some(open.target()),
             _ => None,
         };
-        let existing = self
-            .views
-            .iter()
-            .find(|view| {
-                let Body::Review(review) = &view.body else {
-                    return false;
-                };
-                if let Some(target) = &pull {
-                    // a pull request tab is its machine, root and number;
-                    // a known repository that differs is another tab, so a
-                    // refused pull tab is not focused for a changed origin
-                    review
-                        .pull_target()
-                        .is_some_and(|existing| existing.same_pull(target))
-                        && review.machine == machine
-                        && review.root == root
-                } else if commit.is_some() || worktree.is_some() {
-                    review.pull.is_none()
-                        && review.commit == commit
-                        && review.worktree == worktree
-                        && review.machine == machine
-                        && review.root == root
-                } else {
-                    // the repository tab is not a pull request tab
-                    review.pull.is_none()
-                        && review.commit.is_none()
-                        && review.worktree.is_none()
-                        && review.picker.workspace == root
-                        && (review.machine == machine || review.requested_machine == machine)
-                }
-            })
-            .map(|view| view.serial);
+        let existing = if let Some(target) = &pull {
+            // a known repository that differs is another tab, so a refused
+            // pull tab is not focused for a changed origin
+            self.pull_view(&machine, &root, target)
+        } else {
+            self.views
+                .iter()
+                .find(|view| {
+                    let Body::Review(review) = &view.body else {
+                        return false;
+                    };
+                    if commit.is_some() || worktree.is_some() {
+                        review.pull.is_none()
+                            && review.commit == commit
+                            && review.worktree == worktree
+                            && review.machine == machine
+                            && review.root == root
+                    } else {
+                        // the repository tab is not a pull request tab
+                        review.pull.is_none()
+                            && review.commit.is_none()
+                            && review.worktree.is_none()
+                            && review.picker.workspace == root
+                            && (review.machine == machine || review.requested_machine == machine)
+                    }
+                })
+                .map(|view| view.serial)
+        };
         let serial = existing.unwrap_or_else(|| {
             let owner = SessionKey::new(&machine, "");
             let mut review = Review::new(&self.cx, machine, root, commit);
