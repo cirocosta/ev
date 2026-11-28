@@ -89,6 +89,17 @@ struct ShareIntakeTests {
         #expect(await ShareIntake(inbox: inbox).available().map(\.lastPathComponent) == ["00"])
     }
 
+    /// A file cleanup could neither remove nor record stays taken: no
+    /// page adopts it again while the app runs.
+    @Test func aFileCleanupCouldNotAcknowledgeStaysTaken() async throws {
+        let inbox = try inbox(sharing: 2)
+        let intake = ShareIntake(inbox: inbox) { files in files }
+        let claimed = await intake.claim(room: 1)
+        await intake.acknowledge(claimed).value
+        #expect(ShareIntake.isClaimed(claimed[0]))
+        #expect(await ShareIntake(inbox: inbox).available().map(\.lastPathComponent) == ["01"])
+    }
+
     /// Removing a shared photo takes its thumbnail out at once; the file
     /// goes on a worker, and while that is held no adoption, on this page
     /// or another, takes it back.
@@ -97,7 +108,7 @@ struct ShareIntakeTests {
         let gate = CleanupGate()
         let intake = ShareIntake(inbox: inbox) { files in
             await gate.wait()
-            inbox.acknowledge(files)
+            return inbox.acknowledge(files)
         }
         let photos = DraftPhotos(shares: intake)
         photos.adoptShares { _ in }

@@ -100,6 +100,13 @@ struct Attempt: Equatable {
     var prompt: Draft?
     /// The photos the words were sent with, frozen with them (#1568).
     var photos: [StartPhoto] = []
+    /// The id the first message goes under, fixed with the attempt and
+    /// kept with it before its create request: a start handed off twice,
+    /// across a relaunch, is still one input.
+    var firstInput = EvID.make()
+    /// The GitHub issues the request carries, frozen with it: a retry or
+    /// a resume after a relaunch sends the same request.
+    var issues: [EvClient.GitHubIssueInput] = []
     /// Restored from disk after a relaunch: a try sends what was sent
     /// first, whatever the menu shows now.
     var restored = false
@@ -153,11 +160,12 @@ struct Attempt: Equatable {
     /// once, and the next try goes. A new one also keeps the rest of its
     /// request: retries never take what the page shows by then.
     mutating func confirms(
-        _ now: StartSettings, projectID: String?, permissions: String?, prompt: Draft?, photos: [StartPhoto] = []
+        _ now: StartSettings, projectID: String?, permissions: String?, prompt: Draft?, photos: [StartPhoto] = [],
+        issues: [EvClient.GitHubIssueInput] = []
     ) -> Bool {
         guard let settings else {
             (settings, self.projectID, self.permissions, self.prompt) = (now, projectID, permissions, prompt)
-            self.photos = photos
+            (self.photos, self.issues) = (photos, issues)
             return true
         }
         // other permissions are a change like another model: a retry never
@@ -179,7 +187,7 @@ struct Attempt: Equatable {
     }
 
     mutating func confirms(_ now: StartSettings) -> Bool {
-        confirms(now, projectID: projectID, permissions: permissions, prompt: prompt)
+        confirms(now, projectID: projectID, permissions: permissions, prompt: prompt, photos: photos, issues: issues)
     }
 
     /// The first request as the person can check it, for the warning that

@@ -65,6 +65,25 @@ struct ShareInboxTests {
         #expect(inbox.waiting().count == 3)
     }
 
+    /// A file that cannot be removed is recorded instead, and stays out
+    /// of the inbox for this process and the next.
+    @Test func anAcknowledgedFileThatCannotBeRemovedIsNotOfferedAgain() throws {
+        let inbox = ShareInbox(root: root)
+        var share = try inbox.stage()
+        try share.add(fileAt: source("a"))
+        try share.add(fileAt: source("b"))
+        let folder = try #require(try share.publish())
+        let files = inbox.waiting()
+        // a folder that refuses removal of its files.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path())
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path()) }
+        #expect(inbox.acknowledge([files[0]]).isEmpty, "recorded, so durably acknowledged")
+        #expect(FileManager.default.fileExists(atPath: files[0].path(percentEncoded: false)), "unlink failed")
+        #expect(inbox.waiting() == [files[1]])
+        #expect(ShareInbox(root: root).waiting() == [files[1]], "and after a relaunch")
+        #expect(inbox.name(of: files[1]).map(inbox.file(named:)) == files[1])
+    }
+
     @Test func anEmptyShareIsNotPublished() throws {
         let inbox = ShareInbox(root: root)
         let share = try inbox.stage()

@@ -28,19 +28,11 @@ actor GoalExtensions {
     private struct Kept: Codable {
         let server: URL
         let session: String
-        /// The pairing it was kept under (see `pairing(of:)`); a record
-        /// from an earlier pairing at the same address is never offered.
+        /// The pairing it was kept under (`Endpoint.pairing`); a record
+        /// from an earlier pairing at the same address, or one kept before
+        /// pairings were named, is never offered or sent.
         var pairing = ""
         let request: GoalExtensionRequest
-    }
-
-    /// A pairing's mark, not its secret: a digest of the address and
-    /// token, so pairing again with a new token at the same address does
-    /// not find the old pairing's request. A tailnet pairing has no token,
-    /// so pairing it again at the same address is not told apart.
-    nonisolated static func pairing(of endpoint: Endpoint) -> String {
-        let digest = SHA256.hash(data: Data("\(endpoint.baseURL.absoluteString)\n\(endpoint.token)".utf8))
-        return digest.withUnsafeBytes(Hex.encode)
     }
 
     private let directory: URL
@@ -169,7 +161,7 @@ final class GoalExtension {
     convenience init(client: EvClient, session: String, store: GoalExtensions = .shared) {
         self.init(
             ref: SessionRef(server: client.endpoint.baseURL, id: session),
-            pairing: GoalExtensions.pairing(of: client.endpoint), store: store,
+            pairing: client.endpoint.pairing, store: store,
             capabilities: { try await client.info().capabilities },
             preview: { try await client.goalExtensionPreview(session) },
             extend: { r in

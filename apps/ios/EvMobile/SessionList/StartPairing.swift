@@ -22,7 +22,9 @@ enum StartPairing {
         in store: FirstInputs = .shared, current: () -> Endpoint?
     ) async -> (id: String, kept: Bool)? {
         guard let pairing = done.pairing, pairing == current() else { return nil }
-        let written = await store.start(message, photos: photos, for: ref)
+        let written = await store.start(
+            message, photos: photos, id: done.firstInput, pairing: pairing.pairing, for: ref
+        )
         // paired again during the hop to the store: only this input goes.
         guard pairing == current() else {
             await store.settle(written.id, at: ref)

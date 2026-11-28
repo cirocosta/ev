@@ -69,7 +69,7 @@ public extension EvClient {
     }
 
     /// An issue captured by the server into its own input directory.
-    struct GitHubIssueInput: Hashable, Sendable {
+    struct GitHubIssueInput: Hashable, Codable, Sendable {
         public let number: Int
         public let url: URL
 
