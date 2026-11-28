@@ -348,6 +348,11 @@ struct SessionView: View {
                 )
             atBottom = reach.near
         }
+        .onScrollPhaseChange { old, new in
+            guard anchor != nil, HeldPlace.releases(from: old, to: new) else { return }
+            HangWatch.note("hold released by a drag")
+            anchor = nil
+        }
         .scrollDismissesKeyboard(.interactively)
         // a reply's link to an issue or pull request opens ev's own page
         // over the chat, which keeps its place under it (#1776).

@@ -1,6 +1,7 @@
 @testable import ev
 import EvKit
 import Foundation
+import SwiftUI
 import Testing
 
 /// Each machine shows its own newest answer: A updates while B is
@@ -288,6 +289,17 @@ func aPlaceMeasuredForOneMessageNeverServesAnother() {
     #expect(HeldPlace.floor(target: nil, measured: stale, visible: 670, peek: 40) == 0)
     #expect(HeldPlace.floor(target: "a", measured: nil, visible: 670, peek: 40) == 0)
     #expect(HeldPlace.floor(target: "a", measured: stale, visible: 0, peek: 40) == 0)
+}
+
+/// Only the end of the reader's own drag releases the hold (#1774): not
+/// the scroll to the end after a send, and not a drag still under way.
+@Test
+func onlyTheEndOfADragReleasesTheHold() {
+    #expect(HeldPlace.releases(from: .interacting, to: .idle))
+    #expect(HeldPlace.releases(from: .decelerating, to: .idle))
+    #expect(!HeldPlace.releases(from: .animating, to: .idle))
+    #expect(!HeldPlace.releases(from: .idle, to: .interacting))
+    #expect(!HeldPlace.releases(from: .interacting, to: .decelerating))
 }
 
 /// An engine that answers when told, and records what it was asked.
