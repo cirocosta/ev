@@ -462,12 +462,13 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
         let fixture = std::thread::spawn(move || {
-            // an older server: info and shutdown are the routes every
-            // version keeps, so stop works across versions.
-            accept(&listener, "GET /v1/info")
-                .get_mut()
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{\"api\":7}")
-                .unwrap();
+            let info = serde_json::json!({"api": ev_protocol::API}).to_string();
+            write!(
+                accept(&listener, "GET /v1/info").get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{info}",
+                info.len()
+            )
+            .unwrap();
             // the server is gone before its answer is written.
             let request = accept(&listener, "POST /v1/shutdown");
             drop(listener);
