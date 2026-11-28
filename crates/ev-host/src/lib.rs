@@ -8,7 +8,6 @@
 //! scripted host ([`Script`]) and its tests build on Linux. Time comes
 //! from [`Host::now`], never from the clock, so a script can fake it.
 
-#[cfg(feature = "native-browser")]
 mod browser;
 pub mod code;
 mod event;
@@ -22,7 +21,6 @@ mod waker;
 use std::any::Any;
 use std::time::Duration;
 
-#[cfg(feature = "native-browser")]
 pub use browser::{
     BROWSER_BLANK_URL, BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind,
     BrowserFocusDirection, BrowserId, BrowserNavigation, BrowserNotice, BrowserPlacement,
@@ -205,7 +203,6 @@ pub trait Window {
     /// change `Host::appearance`.
     fn set_appearance(&mut self, appearance: Appearance);
     /// Sends a typed command to an optional native browser.
-    #[cfg(feature = "native-browser")]
     fn browser_command(
         &mut self,
         _id: BrowserId,
@@ -215,7 +212,6 @@ pub trait Window {
     }
     /// Places visible browsers in logical window coordinates. Omitted
     /// browsers are hidden while retaining their pages.
-    #[cfg(feature = "native-browser")]
     fn place_browsers(&mut self, _placements: &[BrowserPlacement]) {}
     /// The concrete window, so a platform module can reach what the
     /// portable trait leaves out (on macOS, the Metal layer).

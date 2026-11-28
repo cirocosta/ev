@@ -277,7 +277,6 @@ pub(crate) fn draw(window: WindowId, mut draw: Draw) {
     });
 }
 
-#[cfg(feature = "native-browser")]
 pub(crate) fn frame_finished(window: WindowId, time: Time, placement: u64, driver: u64) {
     with_probe(window, |probe| {
         if let Some(draw) = probe

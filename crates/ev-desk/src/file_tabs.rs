@@ -212,7 +212,7 @@ enum InitialLoad {
 impl Desk {
     /// Opens `path` of the workspace of `session` in a file tab, or shows
     /// the tab it is already in.
-    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    #[cfg(all(target_os = "macos", feature = "perf"))]
     pub(crate) fn open_workspace_file(&mut self, session: &SessionKey, path: &str, line: u32) {
         let cwd = self.session_root(session);
         self.open_workspace_file_in(session, &cwd, path, line);

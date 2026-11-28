@@ -43,7 +43,6 @@ use crate::{Command, Event, Handler, WindowId};
 pub(super) enum Queued {
     Start,
     Event(WindowId, Event),
-    #[cfg(feature = "native-browser")]
     BrowserHidden(WindowId),
     FallbackFrame(WindowId, crate::FrameTime, Fallback),
     Command(Command),
@@ -168,7 +167,6 @@ impl Core {
                             handler.event(host, window, event);
                         }
                     }
-                    #[cfg(feature = "native-browser")]
                     Queued::BrowserHidden(window) => {
                         if let Some(window) = host.windows.get(&window) {
                             window.suspend_browsers();

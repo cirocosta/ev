@@ -20,7 +20,7 @@ use ev_draw::metal::{
     Device, MetalBlocks, MetalError, MetalRenderer, OffscreenTarget, Present, Target,
 };
 use ev_draw::render::RenderStats;
-#[cfg(feature = "native-measure")]
+#[cfg(feature = "perf")]
 use ev_draw::render::RenderTiming;
 use ev_draw::text::{CoreTextShaper, DEFAULT_CACHE_BYTES, ShapeCache, Shaper};
 use ev_host::mac::metal_layer;
@@ -108,7 +108,7 @@ impl MetalPresenter {
         palette: &Palette,
         window: &mut dyn Window,
         time: &FrameTime,
-        #[cfg(feature = "native-measure")] timing: Option<&mut RenderTiming>,
+        #[cfg(feature = "perf")] timing: Option<&mut RenderTiming>,
     ) -> RenderStats {
         let present = if time.kind == FrameKind::Resize {
             Present::InTransaction
@@ -130,7 +130,7 @@ impl MetalPresenter {
             }
             (Target::Layer(&layer), present)
         };
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         let stats = if let Some(timing) = timing {
             let (stats, report) = self
                 .renderer
@@ -140,7 +140,7 @@ impl MetalPresenter {
         } else {
             self.renderer.render_to(frame, palette, target, present)
         };
-        #[cfg(not(feature = "native-measure"))]
+        #[cfg(not(feature = "perf"))]
         let stats = self.renderer.render_to(frame, palette, target, present);
         if let Some(error) = self.renderer.take_error() {
             // nothing above the presenter can act on it, and a frame is lost
@@ -163,12 +163,12 @@ impl Presenter for MetalPresenter {
             palette,
             window,
             time,
-            #[cfg(feature = "native-measure")]
+            #[cfg(feature = "perf")]
             None,
         )
     }
 
-    #[cfg(feature = "native-measure")]
+    #[cfg(feature = "perf")]
     fn present_measured(
         &mut self,
         frame: &Frame,

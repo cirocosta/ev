@@ -211,7 +211,6 @@ impl Ui<'_> {
     /// Reserves the bounds of a native browser page. When it can take
     /// input, Tab visits it in declaration order without claiming pointer
     /// events or drawing a second focus ring over the native control.
-    #[cfg(feature = "native-browser")]
     pub fn native_browser_viewport(&mut self, id: Id, style: &Style, takes_focus: bool) {
         let flags = if takes_focus {
             flag::FOCUS | flag::NO_RING

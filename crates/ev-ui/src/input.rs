@@ -49,7 +49,6 @@ pub struct UiEvent {
     pub(crate) pointer_dragging: bool,
     // apply cancellation between pointer events, not before their older history.
     pub(crate) pointer_epoch: u64,
-    #[cfg(feature = "async-pointer-scene")]
     pub(crate) selection_scene: Option<std::num::NonZeroU64>,
     // an earlier key or text commit for a field that can have lost focus by frame time
     pub(crate) forwarded: bool,
@@ -58,14 +57,7 @@ pub struct UiEvent {
 
 impl UiEvent {
     pub(crate) fn is_public(&self) -> bool {
-        match self {
-            #[cfg(feature = "async-pointer-scene")]
-            Self {
-                selection_scene: Some(_),
-                ..
-            } => false,
-            _ => true,
-        }
+        self.selection_scene.is_none()
     }
 
     /// The primary press owner when this pointer event was routed, including
@@ -88,7 +80,6 @@ impl UiEvent {
             pointer_press: None,
             pointer_dragging: false,
             pointer_epoch: 0,
-            #[cfg(feature = "async-pointer-scene")]
             selection_scene: None,
             forwarded: false,
             consumed: Cell::new(consumed),

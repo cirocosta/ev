@@ -120,7 +120,7 @@ fn a_layer_target_gets_its_drawable_late_and_skips_when_it_has_none() {
     wait_for(&env, "the frame after a skip");
 }
 
-#[cfg(feature = "native-measure")]
+#[cfg(feature = "perf")]
 #[test]
 fn measured_stages_belong_to_one_render_attempt() {
     let Some(mut env) = env(1 << 10, 64) else {

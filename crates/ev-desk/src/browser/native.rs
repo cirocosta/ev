@@ -104,7 +104,7 @@ impl Desk {
             || self.tab_drag.is_some()
             || self.canvas.is_some()
             || self.expansion.blocked();
-        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        #[cfg(all(target_os = "macos", feature = "perf"))]
         let covered = covered || crate::browser_run::hidden();
         covered
     }
@@ -214,7 +214,7 @@ impl Desk {
             let Body::Browser(tab) = &mut view.body else {
                 return false;
             };
-            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            #[cfg(all(target_os = "macos", feature = "perf"))]
             if crate::browser_run::placeholder() {
                 tab.command = None;
                 tab.status = "";

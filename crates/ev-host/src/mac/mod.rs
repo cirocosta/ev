@@ -60,7 +60,6 @@
 #![allow(unsafe_code)]
 
 mod app;
-#[cfg(feature = "native-browser")]
 mod browser;
 mod clipboard;
 mod clock;
@@ -75,7 +74,7 @@ mod pointer;
 mod present;
 mod probe;
 mod secure;
-#[cfg(feature = "native-measure")]
+#[cfg(feature = "perf")]
 mod selection_input;
 mod synth;
 mod timers;
@@ -85,14 +84,13 @@ mod wake;
 mod window;
 
 pub use app::run;
-#[cfg(feature = "native-browser")]
 pub(super) use browser::available as native_browser_available;
-#[cfg(feature = "native-measure")]
+#[cfg(feature = "perf")]
 pub use host::measurement_now;
 pub use present::on_presented;
 #[doc(hidden)]
 pub use probe::{accessibility, input_client, remove_frame_clock, set_marked_text};
-#[cfg(feature = "native-measure")]
+#[cfg(feature = "perf")]
 pub use selection_input::{DragEvent, PointerInjector, PointerReceipt};
 pub use synth::ScrollInjector;
 pub use usage::{ProcessUsage, process_usage};

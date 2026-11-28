@@ -9,10 +9,6 @@ description = "ev-desk's toolkit: frames, layout, widgets, surfaces"
 doctest = false
 
 [features]
-native-browser = ["ev-host/native-browser"]
-input-trace = []
-async-pointer-scene = []
-native-measure = ["ev-draw/native-measure", "ev-host/native-measure"]
 perf = ["dep:ev-gauge", "ev-draw/perf", "ev-host/perf"]
 # the surface counts the tree nodes its queries visit, for the tests that
 # bound them; the crate's own tests enable it through the dev-dependency.

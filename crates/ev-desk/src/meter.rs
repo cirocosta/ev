@@ -38,10 +38,10 @@ pub trait Script {
     /// `sample` describes the frame before, once there is one.
     fn frame(&mut self, desk: &mut Desk, ui: &mut Ui, sample: Option<&FrameSample>);
 
-    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    #[cfg(all(target_os = "macos", feature = "perf"))]
     fn after_build(&mut self, _cx: &mut ev_ui::EventCx) {}
 
-    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    #[cfg(all(target_os = "macos", feature = "perf"))]
     fn drain(&mut self, _desk: &mut Desk, _cx: &mut ev_ui::EventCx) {}
 }
 

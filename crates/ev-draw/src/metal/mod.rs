@@ -69,7 +69,7 @@ use objc2_metal::{
     MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassColorAttachmentDescriptor,
     MTLRenderPassDescriptor, MTLStoreAction, MTLTexture,
 };
-#[cfg(feature = "native-measure")]
+#[cfg(feature = "perf")]
 use objc2_quartz_core::CACurrentMediaTime;
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
@@ -90,17 +90,17 @@ use crate::frame::Frame;
 use crate::image::{FrameImages, ImageStore};
 use crate::instance::Instance;
 use crate::render::RenderStats;
-#[cfg(feature = "native-measure")]
+#[cfg(feature = "perf")]
 use crate::render::{RenderInterval, RenderTiming};
 
-#[cfg(feature = "native-measure")]
+#[cfg(feature = "perf")]
 fn mark(timing: &Option<&mut RenderTiming>) -> Option<Duration> {
     timing
         .as_ref()
         .map(|_| Duration::from_secs_f64(CACurrentMediaTime()))
 }
 
-#[cfg(feature = "native-measure")]
+#[cfg(feature = "perf")]
 fn record(
     timing: &mut Option<&mut RenderTiming>,
     field: impl FnOnce(&mut RenderTiming) -> &mut Option<RenderInterval>,
@@ -119,12 +119,12 @@ type CommandBuffer = Retained<ProtocolObject<dyn MTLCommandBuffer>>;
 
 fn commit(
     command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
-    #[cfg(feature = "native-measure")] timing: &mut Option<&mut RenderTiming>,
+    #[cfg(feature = "perf")] timing: &mut Option<&mut RenderTiming>,
 ) {
-    #[cfg(feature = "native-measure")]
+    #[cfg(feature = "perf")]
     let begin = mark(timing);
     command_buffer.commit();
-    #[cfg(feature = "native-measure")]
+    #[cfg(feature = "perf")]
     record(timing, |t| &mut t.commit, begin);
 }
 
@@ -538,13 +538,13 @@ impl MetalRenderer {
             palette,
             target,
             present,
-            #[cfg(feature = "native-measure")]
+            #[cfg(feature = "perf")]
             None,
         )
     }
 
     /// Draws through the normal renderer and returns timing for this attempt.
-    #[cfg(feature = "native-measure")]
+    #[cfg(feature = "perf")]
     pub fn render_measured(
         &mut self,
         frame: &Frame,
@@ -563,7 +563,7 @@ impl MetalRenderer {
         palette: &Palette,
         mut target: Target<'_>,
         present: Present,
-        #[cfg(feature = "native-measure")] timing: Option<&mut RenderTiming>,
+        #[cfg(feature = "perf")] timing: Option<&mut RenderTiming>,
     ) -> RenderStats {
         autoreleasepool(|_| {
             match self.encode(
@@ -571,7 +571,7 @@ impl MetalRenderer {
                 palette,
                 &mut target,
                 present,
-                #[cfg(feature = "native-measure")]
+                #[cfg(feature = "perf")]
                 timing,
             ) {
                 Ok((stats, fence)) => {
@@ -680,7 +680,7 @@ impl MetalRenderer {
         palette: &Palette,
         target: &mut Target<'_>,
         present: Present,
-        #[cfg(feature = "native-measure")] mut timing: Option<&mut RenderTiming>,
+        #[cfg(feature = "perf")] mut timing: Option<&mut RenderTiming>,
     ) -> Result<(RenderStats, Option<CommandBuffer>), MetalError> {
         let completed = self.completion.serial.load(Ordering::Acquire);
         // the completion handlers recorded this serial after the GPU
@@ -689,10 +689,10 @@ impl MetalRenderer {
         self.sync_blocks();
 
         self.images.collect(completed);
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         let atlas = mark(&timing);
         let uploaded = self.upload_atlas(frame);
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         {
             record(&mut timing, |t| &mut t.atlas, atlas);
             if let Some(timing) = timing.as_deref_mut() {
@@ -716,10 +716,10 @@ impl MetalRenderer {
 
         // as late as possible: the drawable is held only from here on
         let acquired = if let Target::Layer(layer) = &*target {
-            #[cfg(feature = "native-measure")]
+            #[cfg(feature = "perf")]
             let acquire = mark(&timing);
             let drawable = layer.nextDrawable();
-            #[cfg(feature = "native-measure")]
+            #[cfg(feature = "perf")]
             record(&mut timing, |t| &mut t.drawable, acquire);
             let Some(drawable) = drawable else {
                 let skipped = RenderStats {
@@ -748,10 +748,10 @@ impl MetalRenderer {
 
         self.attachment.setTexture(Some(&texture));
         self.attachment.setClearColor(clear_color(frame.clear()));
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         let buffer_start = mark(&timing);
         let command_buffer = self.queue.commandBuffer();
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         record(&mut timing, |t| &mut t.command_buffer, buffer_start);
         let command_buffer =
             command_buffer.ok_or_else(|| MetalError::new("creating a command buffer"))?;
@@ -759,11 +759,11 @@ impl MetalRenderer {
             .renderCommandEncoderWithDescriptor(&self.pass)
             .ok_or_else(|| MetalError::new("creating a render encoder"))?;
 
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         let encode = mark(&timing);
         let (draw_calls, instances, images_drawn) =
             self.encode_commands(&encoder, frame, (&frame_buffer, &layout), &texture);
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         record(&mut timing, |t| &mut t.encode, encode);
 
         // the frame is certain now: only a submitted frame gets a serial,
@@ -778,7 +778,7 @@ impl MetalRenderer {
             &command_buffer,
             drawable,
             present,
-            #[cfg(feature = "native-measure")]
+            #[cfg(feature = "perf")]
             timing,
         );
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
@@ -911,7 +911,7 @@ impl MetalRenderer {
         command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
         drawable: Option<&ProtocolObject<dyn CAMetalDrawable>>,
         present: Present,
-        #[cfg(feature = "native-measure")] mut timing: Option<&mut RenderTiming>,
+        #[cfg(feature = "perf")] mut timing: Option<&mut RenderTiming>,
     ) {
         let completion = Arc::clone(&self.completion);
         let serial = self.serial;
@@ -952,26 +952,26 @@ impl MetalRenderer {
                 command_buffer.presentDrawable(ProtocolObject::from_ref(drawable));
                 commit(
                     command_buffer,
-                    #[cfg(feature = "native-measure")]
+                    #[cfg(feature = "perf")]
                     &mut timing,
                 );
             }
             (Some(drawable), Present::InTransaction) => {
                 commit(
                     command_buffer,
-                    #[cfg(feature = "native-measure")]
+                    #[cfg(feature = "perf")]
                     &mut timing,
                 );
-                #[cfg(feature = "native-measure")]
+                #[cfg(feature = "perf")]
                 let wait = mark(&timing);
                 command_buffer.waitUntilScheduled();
-                #[cfg(feature = "native-measure")]
+                #[cfg(feature = "perf")]
                 record(&mut timing, |t| &mut t.resize_wait, wait);
                 drawable.present();
             }
             (None, _) => commit(
                 command_buffer,
-                #[cfg(feature = "native-measure")]
+                #[cfg(feature = "perf")]
                 &mut timing,
             ),
         }

@@ -101,7 +101,7 @@ pub struct Setup {
     /// window keeps no settings unless its owner names the files.
     pub files: crate::settings::Files,
     /// Open an ordinary Browser alongside the first showcase session.
-    #[cfg(all(target_os = "macos", feature = "native-browser"))]
+    #[cfg(target_os = "macos")]
     pub browser_url: Option<String>,
     /// The synthetic component page, when requested by showcase.
     pub gallery: Option<crate::chrome::gallery::Section>,
@@ -128,7 +128,7 @@ impl Setup {
             images: None,
             terminals: None,
             files: crate::settings::Files::default(),
-            #[cfg(all(target_os = "macos", feature = "native-browser"))]
+            #[cfg(target_os = "macos")]
             browser_url: None,
             gallery: None,
             dictation: None,
@@ -190,7 +190,6 @@ pub struct Desk {
     pub(crate) tabs: Tabs<FeedTab>,
     pub(crate) panes: crate::panes::Arrangement,
     pub(crate) restoring: bool,
-    #[cfg(feature = "native-browser")]
     pub(crate) native_browsers: crate::browser::native::NativeBrowsers,
     pub(crate) tab_drag: Option<crate::pane_drag::TabDrag>,
     pub(crate) workbench: crate::workbench::Workbench,
@@ -695,7 +694,7 @@ impl Desk {
             files,
             dictation,
             gallery,
-            #[cfg(all(target_os = "macos", feature = "native-browser"))]
+            #[cfg(target_os = "macos")]
             browser_url,
         } = setup;
         let styles = Styles::new(&*cx.shaper);
@@ -719,7 +718,6 @@ impl Desk {
             tabs: Tabs::default(),
             panes: crate::panes::Arrangement::default(),
             restoring: true,
-            #[cfg(feature = "native-browser")]
             native_browsers: crate::browser::native::NativeBrowsers::default(),
             tab_drag: None,
             workbench: crate::workbench::Workbench::default(),
@@ -867,7 +865,7 @@ impl Desk {
         desk.load_forks();
         desk.apply_seen();
         desk.restore(launch, &open);
-        #[cfg(all(target_os = "macos", feature = "native-browser"))]
+        #[cfg(target_os = "macos")]
         if let (Some(url), Some(owner)) = (browser_url, open.first()) {
             desk.open_browser_in(desk.panes.command(), owner, &url);
         }
@@ -2007,14 +2005,13 @@ impl App for Desk {
         self.poll_system_quit(host) || frame
     }
 
-    #[cfg(feature = "native-browser")]
     fn place_native_browsers(&mut self, cx: &mut EventCx) {
         self.place_browser_views(cx);
     }
 
     fn after_build(&mut self, cx: &mut EventCx) {
         self.reach_host(cx);
-        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        #[cfg(all(target_os = "macos", feature = "perf"))]
         if let Some(script) = &mut self.script {
             script.after_build(cx);
         }
@@ -2249,7 +2246,6 @@ impl App for Desk {
         {
             return;
         }
-        #[cfg(feature = "native-browser")]
         if self.browser_address_shortcut(cx, target, event) || self.browser_tab_input(cx, event) {
             return;
         }
@@ -2285,7 +2281,6 @@ impl App for Desk {
         }
         self.reach_host(cx);
         match event {
-            #[cfg(feature = "native-browser")]
             Event::Browser(event) => self.browser_event(cx, event),
             Event::Appearance(appearance) => {
                 let dark = *appearance == ev_host::Appearance::Dark;
@@ -2390,7 +2385,7 @@ impl App for Desk {
             self.drive_quit(cx.host());
             return;
         }
-        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        #[cfg(all(target_os = "macos", feature = "perf"))]
         if matches!(
             command,
             Command::Timer(ev_ui::selection_measure::DRAIN_TIMER)

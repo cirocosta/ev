@@ -20,11 +20,7 @@ pub use attach_ops::checked_on;
 #[cfg(target_os = "macos")]
 pub mod auto;
 pub mod browser;
-#[cfg(all(
-    target_os = "macos",
-    feature = "native-browser",
-    feature = "native-measure"
-))]
+#[cfg(all(target_os = "macos", feature = "perf"))]
 mod browser_run;
 mod canvas;
 mod canvas_ops;
@@ -77,11 +73,11 @@ pub mod preview;
 mod project_ops;
 pub mod record;
 pub mod ref_card;
-#[cfg(all(target_os = "macos", feature = "native-measure"))]
+#[cfg(all(target_os = "macos", feature = "perf"))]
 mod resize_run;
 mod review;
 mod row_ops;
-#[cfg(all(target_os = "macos", feature = "native-measure"))]
+#[cfg(all(target_os = "macos", feature = "perf"))]
 mod selection_run;
 pub mod sessions;
 pub mod settings;

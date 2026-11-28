@@ -9,7 +9,7 @@ On macOS, run the same drag in the Desk showcase with the trace off and on.
 Use the same visible display and window size for both runs.
 
 ```sh
-cargo build --release -p ev-desk --features native-measure
+cargo build --release -p ev-desk --features perf
 EV_DESK_SELECTION_MEASURE=off target/release/ev-view showcase
 EV_DESK_SELECTION_MEASURE=on target/release/ev-view showcase
 ```
@@ -52,7 +52,7 @@ with the file reply options to exercise both workloads in one window.
 
 ## Native live-resize timing
 
-Use the same macOS release build with `native-measure` enabled. Start a
+Use the same macOS release build with `perf` enabled. Start a
 window with a streaming feed, then drag its native window edge after
 the command prints `ready`.
 
@@ -81,7 +81,7 @@ exercise the real Desk with a scripted host. They do not measure Metal
 presentation or provide native screenshots. Use a visible Mac for those:
 
 ```sh
-cargo build --locked --release -p ev-desk --features native-measure
+cargo build --locked --release -p ev-desk --features perf
 EV_DESK_WINDOW=1500x780 target/release/ev-view showcase \
   --sessions 40 --follows 2 --replay 300 --events 50 --summary-changes 0
 ```
@@ -97,7 +97,7 @@ hit target, as well as the wrap.
 
 For the cold run, start fresh and first release at a pair of widths never
 presented before. For the warm control, move out and back to the initial,
-already prepared widths before releasing. Use the `native-measure` draw
+already prepared widths before releasing. Use the `perf` draw
 collector in `ev-ui::selection_measure` and join the recorded pane paint
 metadata by draw serial. Time from mouse-up in the host clock to the first
 Metal-reported presentation with both panes at the final width and no

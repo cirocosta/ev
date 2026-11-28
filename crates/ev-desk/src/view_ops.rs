@@ -437,7 +437,7 @@ impl Desk {
                 enabled,
             },
         ]);
-        #[cfg(all(target_os = "macos", feature = "native-browser"))]
+        #[cfg(target_os = "macos")]
         if ev_host::native_browser_available()
             && let Some(items) = &mut self.view_menu
         {
@@ -494,7 +494,7 @@ impl Desk {
         self.open_view(origin, owner, 1, false);
     }
 
-    #[cfg(all(target_os = "macos", feature = "native-browser"))]
+    #[cfg(target_os = "macos")]
     pub(crate) fn open_browser_in(
         &mut self,
         origin: crate::panes::PaneId,
@@ -538,7 +538,7 @@ impl Desk {
             self.open_repository_review(origin, owner);
             return;
         }
-        #[cfg(all(target_os = "macos", feature = "native-browser"))]
+        #[cfg(target_os = "macos")]
         if choice == 5 && ev_host::native_browser_available() {
             self.open_browser_in(origin, owner, ev_host::BROWSER_BLANK_URL);
             return;

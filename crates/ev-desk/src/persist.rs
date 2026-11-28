@@ -34,10 +34,10 @@ use crate::record::workbench::{
 };
 use crate::record::{Layout, Recorder, Records, atomic, draft_payload};
 
-#[cfg(all(target_os = "macos", feature = "native-measure"))]
+#[cfg(all(target_os = "macos", feature = "perf"))]
 pub(crate) mod measure;
 
-#[cfg(all(target_os = "macos", feature = "native-measure"))]
+#[cfg(all(target_os = "macos", feature = "perf"))]
 use ev_host::mac::measurement_now;
 
 /// How long the model waits for a burst of changes to end before it hands
@@ -215,7 +215,7 @@ struct Shared {
     // The generation belongs to the snapshot, not the time its receipt resolves.
     workbench_write: Mutex<Option<(u64, Result<Receipt, io::Error>)>>,
     drafts: Arc<Mutex<DraftState>>,
-    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    #[cfg(all(target_os = "macos", feature = "perf"))]
     trace: Option<Arc<measure::Trace>>,
     #[cfg(test)]
     gate: Gate,
@@ -325,12 +325,12 @@ impl Persist {
         Self::open_inner(
             records,
             crate::record::DELAY,
-            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            #[cfg(all(target_os = "macos", feature = "perf"))]
             None,
         )
     }
 
-    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    #[cfg(all(target_os = "macos", feature = "perf"))]
     pub(crate) fn open_measured(
         records: Records,
         trace: Arc<measure::Trace>,
@@ -341,9 +341,7 @@ impl Persist {
     fn open_inner(
         records: Records,
         delay: std::time::Duration,
-        #[cfg(all(target_os = "macos", feature = "native-measure"))] trace: Option<
-            Arc<measure::Trace>,
-        >,
+        #[cfg(all(target_os = "macos", feature = "perf"))] trace: Option<Arc<measure::Trace>>,
     ) -> std::io::Result<(Self, Restored)> {
         let crate::record::OpenWorkbench {
             loaded,
@@ -410,7 +408,7 @@ impl Persist {
             wake: Condvar::new(),
             workbench_write: Mutex::new(None),
             drafts,
-            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            #[cfg(all(target_os = "macos", feature = "perf"))]
             trace,
             #[cfg(test)]
             gate: Gate::default(),
@@ -702,7 +700,7 @@ impl FlushHandle {
             &self.recorder,
             workbench_failure(&self.shared).is_some(),
             &self.records,
-            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            #[cfg(all(target_os = "macos", feature = "perf"))]
             None,
         );
         #[cfg(test)]
@@ -807,7 +805,7 @@ fn writer(shared: &Shared, recorder: &Recorder, records: &Records) {
             recorder,
             false,
             records,
-            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            #[cfg(all(target_os = "macos", feature = "perf"))]
             shared.trace.as_deref(),
         );
     }
@@ -821,16 +819,16 @@ fn write_now(
     recorder: &Recorder,
     retry: bool,
     records: &Records,
-    #[cfg(all(target_os = "macos", feature = "native-measure"))] trace: Option<&measure::Trace>,
+    #[cfg(all(target_os = "macos", feature = "perf"))] trace: Option<&measure::Trace>,
 ) {
-    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    #[cfg(all(target_os = "macos", feature = "perf"))]
     let mut timing = trace.map(|_| measure::WritePass {
         requested: measurement_now(),
         ..measure::WritePass::default()
     });
     let (generation, layout, mut file, updates, seen, folds) = {
         let mut model = lock(&shared.model);
-        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        #[cfg(all(target_os = "macos", feature = "perf"))]
         if let Some(timing) = &mut timing {
             timing.locked = measurement_now();
         }
@@ -858,7 +856,7 @@ fn write_now(
         let seen = std::mem::take(&mut model.seen_dirty)
             .then(|| serde_json::to_vec(&model.seen).ok())
             .flatten();
-        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        #[cfg(all(target_os = "macos", feature = "perf"))]
         if let Some(timing) = &mut timing {
             timing.before_unlock = measurement_now();
         }
@@ -907,7 +905,7 @@ fn write_now(
         }
         lock(&drafts).save(&destination, file, updates, atomic::sync_directory)
     });
-    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    #[cfg(all(target_os = "macos", feature = "perf"))]
     if let (Some(trace), Some(mut timing), true) = (trace, timing, outcome.is_ok()) {
         timing.enqueued = measurement_now();
         trace.record(timing);
@@ -2252,7 +2250,7 @@ mod tests {
             let (persist, _) = Persist::open_inner(
                 records.clone(),
                 Duration::ZERO,
-                #[cfg(all(target_os = "macos", feature = "native-measure"))]
+                #[cfg(all(target_os = "macos", feature = "perf"))]
                 None,
             )
             .unwrap();
@@ -2519,7 +2517,7 @@ mod tests {
         let (persist, _) = Persist::open_inner(
             records.clone(),
             Duration::from_secs(60),
-            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            #[cfg(all(target_os = "macos", feature = "perf"))]
             None,
         )
         .expect("open");
@@ -2543,7 +2541,7 @@ mod tests {
                 &persist.recorder,
                 false,
                 &records,
-                #[cfg(all(target_os = "macos", feature = "native-measure"))]
+                #[cfg(all(target_os = "macos", feature = "perf"))]
                 None,
             );
         }

@@ -262,11 +262,11 @@ fn workbench_startup_failure(error: &std::io::Error) -> u8 {
 /// `showcase`: the window on the firehose, or its scripted run.
 #[cfg(target_os = "macos")]
 fn showcase_command(args: &cli::Showcase, theme: Option<crate::paths::Theme>) -> u8 {
-    #[cfg(all(feature = "native-browser", feature = "native-measure"))]
+    #[cfg(feature = "perf")]
     if let Ok(mode) = std::env::var("EV_DESK_BROWSER_MEASURE") {
         return crate::browser_run::run(args, &mode);
     }
-    #[cfg(feature = "native-measure")]
+    #[cfg(feature = "perf")]
     if let Ok(capture) = std::env::var("EV_DESK_RESIZE_MEASURE") {
         return match capture.as_str() {
             "on" => crate::resize_run::run(args, true),
@@ -277,7 +277,7 @@ fn showcase_command(args: &cli::Showcase, theme: Option<crate::paths::Theme>) ->
             }
         };
     }
-    #[cfg(feature = "native-measure")]
+    #[cfg(feature = "perf")]
     if let Ok(capture) = std::env::var("EV_DESK_SELECTION_MEASURE") {
         return match capture.as_str() {
             "on" => crate::selection_run::run(args, true),
@@ -300,7 +300,6 @@ fn showcase_command(args: &cli::Showcase, theme: Option<crate::paths::Theme>) ->
     let (mut setup, _firehose) = crate::showcase::setup(params, args.follows);
     setup.forced_dark = theme.map(|theme| theme == crate::paths::Theme::Dark);
     setup.gallery = args.gallery;
-    #[cfg(feature = "native-browser")]
     {
         setup.browser_url = args.browser.then(|| ev_host::BROWSER_BLANK_URL.to_owned());
     }

@@ -54,7 +54,7 @@ pub struct RenderStats {
 }
 
 /// Marks around one call on the render thread, in the native display timebase.
-#[cfg(feature = "native-measure")]
+#[cfg(feature = "perf")]
 #[derive(Copy, Clone, Debug)]
 pub struct RenderInterval {
     pub begin: std::time::Duration,
@@ -62,7 +62,7 @@ pub struct RenderInterval {
 }
 
 /// Render-thread stages from one diagnostic attempt. Absent stages did not run.
-#[cfg(feature = "native-measure")]
+#[cfg(feature = "perf")]
 #[derive(Copy, Clone, Debug, Default)]
 pub struct RenderTiming {
     pub atlas: Option<RenderInterval>,

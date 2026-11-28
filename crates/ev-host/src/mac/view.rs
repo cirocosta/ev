@@ -53,7 +53,6 @@ define_class!(
             guard(|| true)
         }
 
-        #[cfg(feature = "native-browser")]
         #[unsafe(method(becomeFirstResponder))]
         fn become_first_responder(&self) -> bool {
             guard(|| {
@@ -300,7 +299,6 @@ define_class!(
         #[unsafe(method(performKeyEquivalent:))]
         fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
             guard(|| {
-                #[cfg(feature = "native-browser")]
                 if super::browser::focused_from_canvas(self) {
                     return false;
                 }
@@ -550,7 +548,6 @@ impl EvView {
     }
 
     fn button(&self, event: &NSEvent, kind: PointerKind, button: Option<Button>) {
-        #[cfg(feature = "native-browser")]
         if kind == PointerKind::Down {
             super::browser::restore_canvas(self);
         }

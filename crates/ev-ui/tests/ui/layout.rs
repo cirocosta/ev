@@ -457,7 +457,6 @@ fn a_float_anchored_to_a_node() {
     assert_rect(&rig, BOX, [0.0, 0.0, 80.0, 40.0]);
 }
 
-#[cfg(feature = "native-browser")]
 #[test]
 fn a_resize_handle_trims_a_fractional_browser_viewport() {
     use ev_draw::geom::Rect;

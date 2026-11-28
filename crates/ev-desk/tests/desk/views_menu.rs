@@ -427,7 +427,7 @@ fn a_queued_tab_menu_close_keeps_its_resource_after_an_earlier_tab_vanishes() {
     assert!(rig.desk().tabs().find(&keys[2]).is_some());
 }
 
-#[cfg(all(target_os = "macos", feature = "native-browser"))]
+#[cfg(target_os = "macos")]
 #[test]
 fn browser_opens_beside_its_session_and_closes_with_it() {
     let mut rig = rig();

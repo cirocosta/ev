@@ -16,16 +16,13 @@ name = "ev-view"
 path = "src/main.rs"
 
 [features]
-default = ["native-browser"]
-linux-preview = ["ev-draw/linux-preview", "ev-ui/async-pointer-scene"]
+linux-preview = ["ev-draw/linux-preview"]
 # the other crates' cases join this list; `ev-desk perf` runs them all.
 perf = ["probe", "ev-draw/perf", "ev-host/perf", "ev-live/perf", "ev-ui/perf"]
 # counters that tests and the perf cases read, on paths that run per
 # frame or per item: row fetches, items built, rows the search touched.
 # The crate's own tests enable it through the dev-dependency below.
 probe = ["ev-live/probe", "ev-ui/probe"]
-native-browser = ["ev-ui/native-browser", "dep:url"]
-native-measure = ["ev-host/native-measure", "ev-ui/native-measure"]
 
 [dependencies]
 chrono.workspace = true
@@ -58,7 +55,7 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std", "pn
 tokio = { version = "1", features = ["sync", "time"] }
 tokio-util = "0.7"
 unicode-segmentation.workspace = true
-url = { version = "2", optional = true }
+url = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3"
@@ -70,7 +67,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [dev-dependencies]
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = "0.28"
-ev-desk = { path = ".", default-features = false, features = ["probe"] }
+ev-desk = { path = ".", features = ["probe"] }
 # the real server, started in process on a socket of a temp directory, so
 # the follow path is run against its own router and not a fake one.
 ev-server = { path = "../ev-server" }

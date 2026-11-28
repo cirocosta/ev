@@ -55,7 +55,6 @@ mod folds;
 pub mod index;
 mod layout;
 mod pool;
-#[cfg(feature = "async-pointer-scene")]
 pub(crate) mod scene;
 mod schedule;
 pub(crate) mod selection;
@@ -85,10 +84,10 @@ pub struct ShownRow<'a> {
     /// `None` for a row that was a placeholder.
     pub chunk: Option<&'a Chunk>,
     /// The prepared revision that the layout showed.
-    #[cfg(feature = "native-measure")]
+    #[cfg(feature = "perf")]
     pub prepared_revision: Option<u32>,
     /// The shaping width of the chunk that actually painted.
-    #[cfg(any(feature = "probe", feature = "native-measure"))]
+    #[cfg(any(feature = "probe", feature = "perf"))]
     pub prepared_width: Option<f32>,
 }
 
