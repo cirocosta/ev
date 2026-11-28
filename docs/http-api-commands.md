@@ -115,7 +115,7 @@ been copied back can be claimed so that a client can close it again.
 | `resume` | No | The id of a turn paused for compaction. Answers `409` unless that turn is still the paused one. |
 | `review` | No | Structured comments on parts of the session. The server writes the input's `text` from them. |
 | `implementation` | No | A saved plan to implement, from Plan mode. Requires `mode` `steer`, the text `Implement the saved plan.`, and no other optional field. The plan may be at most 256 KiB. |
-| `plan_revision` | No | The saved proposal a Plan comment addresses. Requires nonblank queued text and no other optional field. Use only when the session owner's `GET /v1/info` advertises `plan-feedback-v1`. |
+| `plan_revision` | No | The saved proposal a Plan comment addresses. Requires nonblank queued text and no other optional field. |
 | `voice` | No | Marks input that a voice conversation delegated. |
 | `compact` | No | `true` asks for one compaction of the conversation instead of a message. Requires `mode` `queue`, no `text`, and no other optional field. |
 | `turn` | No | The id of the running turn this input steers. Requires `mode` `steer`, and no `compact`, `resume`, or `implementation`. Answers `409` unless that turn is running. See below. |
@@ -197,9 +197,8 @@ answers `409` with
 cannot cancel a newer turn. An empty `expect.turn` answers `400` without
 `stop_children`.
 
-Send `take_control: true` only when `GET /v1/info` advertises
-`interrupt-take-control-v1`. It requires a nonempty `expect.turn` and
-cannot be combined with `stop_children`; either violation answers `400`.
+`take_control: true` requires a nonempty `expect.turn` and cannot be
+combined with `stop_children`; either violation answers `400`.
 If the named turn has ended or been replaced, the server answers `409`
 without changing the controller, publishing a `control` frame, or
 cancelling the replacement turn. A fresh request takes control and requests
@@ -270,8 +269,7 @@ match acknowledges the recorded outcome; it does not validate a new withdrawal.
 
 ### Take control with a decision
 
-Send `take_control: true` only when `/v1/info` advertises
-`decision-take-control-v1`. For a new answer, withdrawal, or local approval
+With `take_control: true`, for a new answer, withdrawal, or local approval
 decision, the server validates the target and payload, records the decision,
 and transfers control to the caller if needed, all under the session lock.
 An invalid, stale, or otherwise refused decision does not transfer control.

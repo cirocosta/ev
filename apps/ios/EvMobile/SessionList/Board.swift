@@ -123,8 +123,7 @@ struct Board: View {
                         SessionView(
                             client: client, id: started.ref.id, initial: model.session(started.ref),
                             first: once.message, firstID: once.input, firstAttachments: once.attachments,
-                            planning: once.planning, live: once.live,
-                            cachedPlanFeedback: { model.planFeedback(on: client.endpoint) }
+                            planning: once.planning, live: once.live
                         )
                         .onAppear { opened(started.ref) }
                         .onDisappear { closed(started.ref) }
@@ -142,8 +141,7 @@ struct Board: View {
                     on(ref.server) { client in
                         // a start the app ended before it sent: sent now (#1566).
                         SessionView(
-                            client: client, id: ref.id, initial: model.session(ref), recovers: true,
-                            cachedPlanFeedback: { model.planFeedback(on: client.endpoint) }
+                            client: client, id: ref.id, initial: model.session(ref), recovers: true
                         )
                         .onAppear { opened(ref) }
                         .onDisappear { closed(ref) }

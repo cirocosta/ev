@@ -2,8 +2,6 @@ import EvKit
 import SwiftUI
 
 struct SessionView: View {
-    let cachedPlanFeedback: () -> Bool?
-    @State private var ownerPlanFeedback: Bool?
     @State private var model: SessionModel
     @State private var draft = ""
     @State private var attachments: [Attachment] = []
@@ -50,10 +48,8 @@ struct SessionView: View {
     /// has no first message, and its room starts with the page.
     init(
         client: EvClient, id: String, initial: SessionInfo?, first: String? = nil, firstID: String? = nil,
-        firstAttachments: [Attachment] = [], planning: Bool = false, live: Bool = false, recovers: Bool = false,
-        cachedPlanFeedback: @escaping () -> Bool?
+        firstAttachments: [Attachment] = [], planning: Bool = false, live: Bool = false, recovers: Bool = false
     ) {
-        self.cachedPlanFeedback = cachedPlanFeedback
         let model = SessionModel(
             client: client, id: id, info: initial, first: first, firstID: firstID,
             firstAttachments: firstAttachments, planning: planning, fresh: live, recovers: recovers
@@ -98,7 +94,7 @@ struct SessionView: View {
                 }
                 SessionBar(
                     model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
-                    supportsPlanFeedback: { cachedPlanFeedback() ?? ownerPlanFeedback ?? false }, startLive: startLive
+                    startLive: startLive
                 )
             }
             // the composer under the column it writes into.
@@ -136,13 +132,6 @@ struct SessionView: View {
         .task(id: model.planningReconnect) { await model.follow() }
         // for the title's menu, which is built before it is opened.
         .task { await model.loadCatalog() }
-        .task {
-            // A cold link or a new pairing can open before the list has
-            // metadata. This page is keyed to its exact endpoint.
-            guard cachedPlanFeedback() == nil, ownerPlanFeedback == nil,
-                  let info = try? await model.client.info(), !Task.isCancelled else { return }
-            ownerPlanFeedback = info.capabilities.contains(Command.planFeedbackCapability)
-        }
         .onAppear {
             forks.shown = true
             // only the first arrival: a page come back to, after its room

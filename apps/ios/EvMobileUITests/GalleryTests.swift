@@ -24,16 +24,12 @@ final class GalleryTests: XCTestCase {
 
     /// Opens `section` and fails unless that section, and only it, shows.
     private func open(
-        _ section: String, size: String? = nil, appearance: String? = nil, legacyPlan: Bool = false,
-        githubRefresh: Bool = false
+        _ section: String, size: String? = nil, appearance: String? = nil, githubRefresh: Bool = false
     ) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment = ["EV_GALLERY": section]
         if githubRefresh {
             app.launchEnvironment["EV_GALLERY_GITHUB_REFRESH"] = "1"
-        }
-        if legacyPlan {
-            app.launchEnvironment["EV_GALLERY_LEGACY_PLAN"] = "1"
         }
         if let appearance {
             app.launchEnvironment["EV_GALLERY_APPEARANCE"] = appearance
@@ -228,26 +224,6 @@ final class GalleryTests: XCTestCase {
         send.tap()
         XCTAssertTrue(app.navigationBars["Plan"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Review Plan"].isHittable)
-    }
-
-    func testLegacyPlanCanBeReadAndSelectedWithoutCommenting() {
-        XCUIDevice.shared.orientation = .portrait
-        let app = open("plan-review", legacyPlan: true)
-        app.buttons["Review Plan"].tap()
-        let paragraph = app.textViews.matching(NSPredicate(format: "value == %@", "Café")).firstMatch
-        XCTAssertTrue(paragraph.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["Implement"].isEnabled)
-        XCTAssertFalse(app.staticTexts["Tap to comment"].exists)
-
-        let passage = paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5))
-        passage.tap()
-        XCTAssertFalse(app.descendants(matching: .any)["plan-comment-note"].firstMatch.exists)
-        passage.doubleTap()
-        let menu = app.descendants(matching: .any)
-        XCTAssertTrue(menu.matching(NSPredicate(format: "label == %@", "Look Up")).firstMatch
-            .waitForExistence(timeout: 5))
-        XCTAssertFalse(menu.matching(NSPredicate(format: "label == %@", "Comment")).firstMatch.exists)
-        keep("legacy-plan-selection")
     }
 
     func testIssueSelectionSurvivesAPageRebuild() {

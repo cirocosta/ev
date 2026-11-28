@@ -2890,10 +2890,6 @@ async fn info_advertises_route_capabilities() {
     let capabilities = info["capabilities"].as_array().unwrap();
     assert!(capabilities.iter().any(|c| c == "voice-room-v1"), "{info}");
     assert!(
-        capabilities.iter().any(|c| c == ev_protocol::PLAN_FEEDBACK),
-        "{info}"
-    );
-    assert!(
         capabilities.iter().any(|c| c == "github-issue-input-v1"),
         "{info}"
     );
@@ -2914,25 +2910,7 @@ async fn info_advertises_route_capabilities() {
         "{info}"
     );
     assert!(
-        capabilities
-            .iter()
-            .any(|c| c == "archive-turn-precondition-v1"),
-        "{info}"
-    );
-    assert!(
-        capabilities
-            .iter()
-            .any(|c| c == "archive-incarnation-precondition-v1"),
-        "{info}"
-    );
-    assert!(
         capabilities.iter().any(|c| c == "pod-image-hint-v1"),
-        "{info}"
-    );
-    assert!(
-        capabilities
-            .iter()
-            .any(|c| c == "interrupt-take-control-v1"),
         "{info}"
     );
     assert!(capabilities.iter().any(|c| c == "journal-lineage-v1"));
@@ -2948,12 +2926,8 @@ async fn info_advertises_route_capabilities() {
                     | "voice-room-release-by-attempt-v1"
                     | "voice-room-revision-v1"
                     | "pod-image-hint-v1"
-                    | "archive-turn-precondition-v1"
-                    | "archive-incarnation-precondition-v1"
-                    | "interrupt-take-control-v1"
                     | "file-head-defer-v1"
                     | "journal-lineage-v1"
-                    | "decision-take-control-v1"
                     | "github-warm-pulls-v1"
                     | "github-image-uploads-v1"
                     | "github-image-previews-v1"
@@ -2963,7 +2937,6 @@ async fn info_advertises_route_capabilities() {
                     | "github-formal-review-v1"
                     | "github-pull-ready-v1"
                     | "github-issue-input-v1"
-                    | ev_protocol::PLAN_FEEDBACK
             )
         )),
         "{info}"
@@ -4866,12 +4839,8 @@ async fn info_keeps_the_provider_row_schema() {
             "voice-room-release-by-attempt-v1",
             "voice-room-revision-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1",
-            "archive-incarnation-precondition-v1",
-            "interrupt-take-control-v1",
             "file-head-defer-v1",
             "journal-lineage-v1",
-            "decision-take-control-v1",
             "github-warm-pulls-v1",
             "github-image-uploads-v1",
             "github-image-previews-v1",
@@ -4881,7 +4850,6 @@ async fn info_keeps_the_provider_row_schema() {
             "github-formal-review-v1",
             "github-pull-ready-v1",
             "github-issue-input-v1",
-            ev_protocol::PLAN_FEEDBACK
         ])
     );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
@@ -4938,12 +4906,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-release-by-attempt-v1",
             "voice-room-revision-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1",
-            "archive-incarnation-precondition-v1",
-            "interrupt-take-control-v1",
             "file-head-defer-v1",
             "journal-lineage-v1",
-            "decision-take-control-v1",
             "github-warm-pulls-v1",
             "github-image-uploads-v1",
             "github-image-previews-v1",
@@ -4953,7 +4917,6 @@ async fn info_reads_credentials_on_every_request() {
             "github-formal-review-v1",
             "github-pull-ready-v1",
             "github-issue-input-v1",
-            ev_protocol::PLAN_FEEDBACK
         ])
     );
     let audit = provider_row(&signed_in, "audit");
@@ -5014,12 +4977,8 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "voice-room-release-by-attempt-v1",
             "voice-room-revision-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1",
-            "archive-incarnation-precondition-v1",
-            "interrupt-take-control-v1",
             "file-head-defer-v1",
             "journal-lineage-v1",
-            "decision-take-control-v1",
             "github-warm-pulls-v1",
             "github-image-uploads-v1",
             "github-image-previews-v1",
@@ -5029,7 +4988,6 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "github-formal-review-v1",
             "github-pull-ready-v1",
             "github-issue-input-v1",
-            ev_protocol::PLAN_FEEDBACK
         ])
     );
     assert_eq!(info["defaults"]["effort"], "high");

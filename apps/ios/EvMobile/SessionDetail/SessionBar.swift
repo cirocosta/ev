@@ -8,7 +8,6 @@ struct SessionBar: View {
     @Binding var draft: String
     @Binding var attachments: [Attachment]
     @Binding var answering: Question?
-    var supportsPlanFeedback: () -> Bool = { false }
     /// Starts a conversation by voice with this session.
     let startLive: () -> Void
     /// Approvals the server took: the success haptic plays here, since
@@ -134,7 +133,7 @@ struct SessionBar: View {
         .animation(Motion.arrive(reduceMotion), value: model.state.goal == nil)
         .animation(Motion.arrive(reduceMotion), value: model.state.proposal)
         .sheet(item: $reviewing) {
-            PlanSheet(model: model, presented: $0.revision, supportsFeedback: supportsPlanFeedback)
+            PlanSheet(model: model, presented: $0.revision)
         }
         .animation(Motion.arrive(reduceMotion), value: model.state.pendingApproval?.id)
     }

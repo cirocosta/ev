@@ -51,3 +51,18 @@ extension SessionsModel {
         machines.contains { $0.id == server } ? server : nil
     }
 }
+
+extension Machine {
+    /// Counts what of `rows`, its sessions, is at work or waits on the
+    /// person, writing only what changed: each write redraws every view
+    /// that lists machines.
+    mutating func tally(_ rows: [SessionInfo]) {
+        let (atWork, needing) = (rows.count(where: \.isAtWork), rows.count(where: \.needsAttention))
+        if running != atWork {
+            running = atWork
+        }
+        if waiting != needing {
+            waiting = needing
+        }
+    }
+}

@@ -101,11 +101,6 @@ final class SessionsModel {
         machines.first { $0.id == server }?.client
     }
 
-    func planFeedback(on endpoint: Endpoint) -> Bool? {
-        guard let owner = machines.first(where: { $0.client.endpoint == endpoint }) else { return false }
-        return owner.info?.capabilities.contains(Command.planFeedbackCapability)
-    }
-
     func session(_ ref: SessionRef) -> SessionInfo? {
         sessions.first { $0.ref == ref }
     }
@@ -351,19 +346,17 @@ final class SessionsModel {
     }
 
     /// Archives a session from its row, through the same rules as its
-    /// page: a turn under way is asked about first, and on a machine that
-    /// checks it only the turn agreed to is stopped. The row goes once the
+    /// page: a turn under way is asked about first, and only the turn
+    /// agreed to is stopped. The row goes once the
     /// session is archived; nil when it was not, with `failure` saying why.
     func archive(
-        _ s: SessionInfo, stoppingTurn: Bool, turn: String?, stopping children: StopChildren? = nil,
-        guarded: Bool = false // both guards just checked: both are sent (#1484).
+        _ s: SessionInfo, stoppingTurn: Bool, turn: String?, stopping children: StopChildren? = nil
     ) async -> Archived? {
         guard let client = client(for: s.server), let ref = s.ref else { return nil }
-        let (turnGuard, lifeGuard) = guarded ? (true, true) : archiveGuards(s.server)
         do {
             let outcome = try await client.archive(
-                s.id, stoppingTurn: stoppingTurn, turn: turn, guards: turnGuard, stopping: children,
-                incarnation: children?.incarnation ?? s.incarnation, guardsIncarnation: lifeGuard
+                s.id, stoppingTurn: stoppingTurn, turn: turn, stopping: children,
+                incarnation: children?.incarnation ?? s.incarnation
             )
             switch outcome {
             case .done:

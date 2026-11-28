@@ -10,9 +10,8 @@ Before #1500, a refusal with `not_controller` made the phone send an
 unconditional claim before retrying the decision. Desk could answer Q1
 between the refusal and the claim. The server then refused the stale answer
 while the phone kept control. The `split` configuration models that path.
-The phone now never follows a decision with a claim: on a server with
-`decision-take-control-v1` it resends the decision with `take_control`, and
-elsewhere the refusal is the answer and Take Control is the person's own act.
+The phone now never follows a decision with a claim: it resends the
+decision with `take_control`.
 Sources: [detail commands](../../apps/ios/EvMobile/SessionDetail/SessionCommands.swift),
 [list commands](../../apps/ios/EvMobile/SessionList/SessionsModel.swift),
 [EvKit transport](../../apps/ios/EvKit/Sources/EvKit/Client.swift) and

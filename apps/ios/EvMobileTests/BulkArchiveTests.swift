@@ -9,13 +9,10 @@ private final class Sent {
 }
 
 /// Archiving several sessions at once (#1484): each as the life picked,
-/// only while idle, only on machines that guard an archive by both its
-/// turn and its life, said once for all.
+/// only while idle, said once for all.
 @MainActor
 struct BulkArchiveTests {
     let guarded = URL(string: "http://guarded.test:7448")!
-    let legacy = URL(string: "http://legacy.test:7448")!
-    static let both = [EvClient.archiveTurnGuard, EvClient.archiveIncarnationGuard]
 
     func row(_ id: String, _ status: String, life: String = "A") throws -> SessionInfo {
         let json = #"{"id":"\#(id)","status":"\#(status)","project_id":"p","incarnation":"\#(life)","#
@@ -30,25 +27,22 @@ struct BulkArchiveTests {
         return r
     }
 
-    func info(_ capabilities: [String]) throws -> ServerInfo {
-        let listed = capabilities.map { "\"\($0)\"" }.joined(separator: ",")
-        let json = #"{"api":\#(evAPIVersion),"build":"b","name":"m","capabilities":[\#(listed)]}"#
+    func info() throws -> ServerInfo {
+        let json = #"{"api":\#(evAPIVersion),"build":"b","name":"m","capabilities":[]}"#
         return try JSONDecoder().decode(ServerInfo.self, from: Data(json.utf8))
     }
 
-    /// A server, its rows, and what its machine says it can do.
+    /// A server and its rows.
     struct Machine {
         let url: URL
         let rows: [SessionInfo]
-        let capabilities: [String]
 
-        init(_ url: URL, _ rows: [SessionInfo], _ capabilities: [String]) {
-            (self.url, self.rows, self.capabilities) = (url, rows, capabilities)
+        init(_ url: URL, _ rows: [SessionInfo]) {
+            (self.url, self.rows) = (url, rows)
         }
     }
 
-    /// A list with the rows of each server, as that server's machine
-    /// tells its capabilities.
+    /// A list with the rows of each server.
     func model(_ servers: [Machine], lists: Lists = Lists()) async throws -> SessionsModel {
         let clients = servers.map { EvClient(endpoint: Endpoint(baseURL: $0.url, token: "")) }
         let model = SessionsModel(clients: clients, fetch: lists.fetch)
@@ -64,7 +58,7 @@ struct BulkArchiveTests {
         for machine in servers {
             let n = try #require(lists.requests.indices.last { lists.requests[$0] == machine.url })
             let fetched = try SessionsModel.Fetched(
-                sessions: machine.rows, info: info(machine.capabilities), projects: ["p": "App"], tag: "t"
+                sessions: machine.rows, info: info(), projects: ["p": "App"], tag: "t"
             )
             lists.answer(n, with: fetched)
         }
@@ -87,7 +81,7 @@ struct BulkArchiveTests {
     /// life since replaced, and one that became active, are not sent.
     @Test func eachPickedLifeIsArchivedOnlyWhileIdle() async throws {
         let rows = try [row("1", "idle"), row("2", "idle"), row("3", "running"), row("4", "idle", life: "B")]
-        let model = try await model([Machine(guarded, rows, Self.both)])
+        let model = try await model([Machine(guarded, rows)])
         let sent = Sent()
         let outcome = await model.archive(picked: [pick("1"), pick("2"), pick("3"), pick("4")]) { s in
             sent.ids.append(s.id)
@@ -98,70 +92,32 @@ struct BulkArchiveTests {
         #expect(model.failure == "2 archived · 1 became active · 1 replaced")
     }
 
-    /// Only a machine that guards both the turn and the life gets writes:
-    /// a legacy machine's picks are never sent, nor a pick with no life,
-    /// in a selection that mixes them.
-    @Test func onlyGuardedMachinesAreWrittenTo() async throws {
-        let model = try await model([
-            Machine(guarded, [row("1", "idle"), row("2", "idle", life: "")], Self.both),
-            Machine(legacy, [row("3", "idle"), row("4", "idle")], [EvClient.archiveTurnGuard]),
-        ])
+    /// A pick with no life to guard the archive by is never sent.
+    @Test func aPickWithNoLifeIsNotSent() async throws {
+        let model = try await model([Machine(guarded, [row("1", "idle"), row("2", "idle", life: "")])])
         let sent = Sent()
-        let outcome = await model.archive(
-            picked: [pick("1"), pick("2", ""), pick("3", on: legacy), pick("4", on: legacy)]
-        ) { s in
+        let outcome = await model.archive(picked: [pick("1"), pick("2", "")]) { s in
             sent.ids.append(s.id)
             return .done
         }
-        #expect(sent.ids == ["1"], "no write for the legacy machine or a pick with no life")
-        #expect(outcome == BulkOutcome(archived: 1, unsupported: 3))
+        #expect(sent.ids == ["1"], "no write for a pick with no life")
+        #expect(outcome == BulkOutcome(archived: 1, unsupported: 1))
     }
 
     /// A turn that started between the read and the archive is refused by
     /// the guarded server, under its lock: counted as changed, not closed.
     @Test func aTurnStartedAfterTheReadIsNotClosed() async throws {
-        let model = try await model([Machine(guarded, [row("1", "idle"), row("2", "idle")], Self.both)])
+        let model = try await model([Machine(guarded, [row("1", "idle"), row("2", "idle")])])
         let outcome = await model.archive(picked: [pick("1"), pick("2")]) { s in
             s.id == "1" ? .turnMoved : .done
         }
         #expect(outcome == BulkOutcome(archived: 1, changed: 1))
     }
 
-    /// A poll during the batch learns that a machine lost a guard: its
-    /// rows not yet sent are not sent at all, rather than archived by the
-    /// single-row fallback that leaves the missing guard out.
-    @Test func aMachineThatLosesAGuardMidBatchGetsNoMoreWrites() async throws {
-        let rows = try [row("1", "idle"), row("2", "idle")]
-        let lists = Lists()
-        let model = try await model([Machine(guarded, rows, Self.both)], lists: lists)
-        let gate = AsyncStream<Void>.makeStream()
-        let sent = Sent()
-        let batch = Task {
-            await model.archive(picked: [pick("1"), pick("2")], together: 1) { s in
-                sent.ids.append(s.id)
-                var it = gate.stream.makeAsyncIterator()
-                _ = await it.next()
-                return .done
-            }
-        }
-        for _ in 0 ..< 1000 where sent.ids.isEmpty {
-            await Task.yield()
-        }
-        try #require(sent.ids.count == 1, "the first chunk is out")
-        try await poll(model, lists, [Machine(guarded, rows, [EvClient.archiveTurnGuard])])
-        #expect(!model.guardsBoth(guarded), "the machine now lacks the life guard")
-        // two, so a later row sent by mistake cannot hang the test.
-        gate.continuation.yield()
-        gate.continuation.yield()
-        let outcome = await batch.value
-        #expect(sent.ids.count == 1, "no write for the later row")
-        #expect(outcome.archived == 1 && outcome.unsupported == 1)
-    }
-
     /// A row closed with a cleanup problem counts as archived, is not to
     /// be archived again, and its warning is still said for the batch.
     @Test func aCleanupWarningIsSaidNotRetried() async throws {
-        let model = try await model([Machine(guarded, (1 ... 4).map { try row(String($0), "idle") }, Self.both)])
+        let model = try await model([Machine(guarded, (1 ... 4).map { try row(String($0), "idle") })])
         let outcome = await model.archive(picked: [pick("1"), pick("2"), pick("3"), pick("4")]) {
             $0.id == "4" ? .doneWith(problem: "worktree left behind") : .done
         }
@@ -172,7 +128,7 @@ struct BulkArchiveTests {
 
     /// Every answer of the single-row archive is counted once.
     @Test func everyAnswerIsCounted() async throws {
-        let model = try await model([Machine(guarded, (1 ... 4).map { try row(String($0), "idle") }, Self.both)])
+        let model = try await model([Machine(guarded, (1 ... 4).map { try row(String($0), "idle") })])
         let answers: [String: Archived?] = ["1": .done, "2": .turnMoved, "3": .replaced, "4": nil]
         let outcome = await model.archive(picked: [pick("1"), pick("2"), pick("3"), pick("4")], together: 2) {
             answers[$0.id].flatMap(\.self)

@@ -18,12 +18,8 @@ can start a turn, return to idle and start another turn. Two list reads can
 overlap and publish out of order. Deletion and recreation are one step
 following durable close. The missing session between them cannot authorize
 an archive. The check covers clients and servers using the incarnation
-precondition. Against a server without `archive-incarnation-precondition-v1`
-the iOS action still pins the selected life: it reads the session before a
-confirmed archive and sends nothing when the read fails or finds another
-life, which leaves a window between that read and the server's close. The
-detail page archives the life its feed shows and refuses while the replay
-has not named one. A journal too old to carry an incarnation archives as
+precondition. The detail page archives the life its feed shows and refuses
+while the replay has not named one. A journal too old to carry an incarnation archives as
 before. An idle parent holding a child's delegated approval reports
 `approval` with an empty turn; the person is asked about that empty turn,
 and confirming it sends the empty turn precondition. The server can still

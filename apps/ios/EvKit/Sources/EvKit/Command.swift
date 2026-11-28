@@ -4,7 +4,6 @@ import Foundation
 /// crates/ev-protocol/src/command.rs. The server refuses unknown fields,
 /// so each case encodes exactly the fields it sets.
 public enum Command: Encodable, Sendable {
-    public static let planFeedbackCapability = "plan-feedback-v1"
 
     case claimControl
     /// `turn` names the running turn a steering input is for; the server
@@ -13,10 +12,10 @@ public enum Command: Encodable, Sendable {
     case submitPlan(id: String, text: String, mode: InputMode, attachments: [Attachment], turn: String?, lineage: String)
     case discard(input: String)
     /// `takeControl` takes control only if `turn` still runs, with the
-    /// interrupt, under one lock (`interrupt-take-control-v1`).
+    /// interrupt, under one lock.
     case interrupt(turn: String?, takeControl: Bool = false)
-    /// `takeControl`, on a server with `decision-take-control-v1`, takes
-    /// control only if the server accepts this decision, under one lock.
+    /// `takeControl` takes control only if the server accepts this
+    /// decision, under one lock.
     case decide(approval: String, approved: Bool, reason: String? = nil, takeControl: Bool = false)
     case answer(question: String, answers: [Reply], reason: String? = nil, takeControl: Bool = false)
     case changeSettings(provider: String? = nil, model: String? = nil, effort: String? = nil)
@@ -197,32 +196,17 @@ extension KeyedEncodingContainer {
 
 extension Command {
     /// This command sent so it takes control only if the server accepts
-    /// it, and the capability that says the server can: a stop of a named
-    /// turn, an approval decision, an answer. Nil for any other command,
-    /// and for one already sent that way.
-    var takingControl: (command: Command, capability: String)? {
+    /// it: a stop of a named turn, an approval decision, an answer. Nil for
+    /// any other command, and for one already sent that way.
+    var takingControl: Command? {
         switch self {
         case let .interrupt(turn?, false) where !turn.isEmpty:
-            (.interrupt(turn: turn, takeControl: true), EvClient.interruptTakesControl)
+            .interrupt(turn: turn, takeControl: true)
         case let .decide(approval, approved, reason, false):
-            (
-                .decide(approval: approval, approved: approved, reason: reason, takeControl: true),
-                EvClient.decisionTakesControl
-            )
+            .decide(approval: approval, approved: approved, reason: reason, takeControl: true)
         case let .answer(question, answers, reason, false):
-            (
-                .answer(question: question, answers: answers, reason: reason, takeControl: true),
-                EvClient.decisionTakesControl
-            )
+            .answer(question: question, answers: answers, reason: reason, takeControl: true)
         default: nil
-        }
-    }
-
-    /// An approval decision or an answer: never followed by a claim.
-    var isDecision: Bool {
-        switch self {
-        case .decide, .answer: true
-        default: false
         }
     }
 

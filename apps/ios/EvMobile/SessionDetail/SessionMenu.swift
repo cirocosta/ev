@@ -141,8 +141,7 @@ struct SessionMenu: View {
     private func archive(stoppingTurn: Bool, turn: String?, children: StopChildren? = nil) {
         guard !archiving else { return }
         archiving = true
-        let (client, id, guards) = (model.client, model.id, guards)
-        let life = sessions?.guardsLife(for: client.endpoint.baseURL)
+        let (client, id) = (model.client, model.id)
         let ref = SessionRef(server: client.endpoint.baseURL, id: id)
         // the session chosen when Archive was tapped: by now the page may
         // show a replacement made under the same id (#1564, #1565).
@@ -152,8 +151,7 @@ struct SessionMenu: View {
             do {
                 let outcome = try await Self.archive(meaning: meant, at: ref, in: sessions) {
                     try await client.archive(
-                        id, stoppingTurn: stoppingTurn, turn: turn, guards: guards, stopping: children,
-                        incarnation: meant, guardsIncarnation: life
+                        id, stoppingTurn: stoppingTurn, turn: turn, stopping: children, incarnation: meant
                     )
                 }
                 switch outcome {
@@ -196,12 +194,6 @@ struct SessionMenu: View {
                 await model.refreshInfo()
             }
         }
-    }
-
-    /// The session's machine checks an archive's turn under its lock; nil
-    /// while that is not known, so the archive asks the machine first.
-    private var guards: Bool? {
-        sessions?.guards(for: model.client.endpoint.baseURL)
     }
 
     /// The incarnation an archive is meant for: the one whose subagents

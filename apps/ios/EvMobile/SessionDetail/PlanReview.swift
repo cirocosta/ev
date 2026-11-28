@@ -42,7 +42,6 @@ struct PlanSheet: View {
     let model: SessionModel
     /// The revision the model presented.
     let presented: String
-    let supportsFeedback: () -> Bool
     var loadDraft: (() async throws -> FileContent)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -66,7 +65,6 @@ struct PlanSheet: View {
     }
 
     var body: some View {
-        let comment = supportsFeedback() ? selectPassage : nil
         NavigationStack {
             Group {
                 switch draft {
@@ -81,15 +79,13 @@ struct PlanSheet: View {
                 case let .loaded(_, rows):
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            if comment != nil {
-                                Label("Tap to comment", systemImage: "text.bubble")
-                                    .font(.footnote)
-                                    .foregroundStyle(Theme.inkDim)
-                                    .padding(.bottom, Space.block)
-                            }
+                            Label("Tap to comment", systemImage: "text.bubble")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.inkDim)
+                                .padding(.bottom, Space.block)
                             ForEach(rows.indices, id: \.self) { index in
                                 let row = rows[index]
-                                MarkdownText.row(row.block, selectable: true, comment: comment)
+                                MarkdownText.row(row.block, selectable: true, comment: selectPassage)
                                     .padding(.top, index == rows.startIndex ? 0 : row.gap ?? Space.block)
                             }
                         }
@@ -153,7 +149,7 @@ struct PlanSheet: View {
     }
 
     private func selectPassage(_ text: String) {
-        guard supportsFeedback(), passage == nil else { return }
+        guard passage == nil else { return }
         withAnimation(Motion.toggle(reduceMotion)) {
             passage = Passage(text: text)
         }
@@ -167,7 +163,7 @@ struct PlanSheet: View {
     }
 
     private func sendComment(_ note: String, on selected: Passage) -> Bool {
-        guard supportsFeedback(), model.caughtUp, model.state.planning, !model.state.isRunning,
+        guard model.caughtUp, model.state.planning, !model.state.isRunning,
               model.state.proposal == presented, case let .loaded(file, _) = draft, file.version == presented,
               model.handoff?.phase != .sending, model.handoff?.phase != .unconfirmed
         else { return false }

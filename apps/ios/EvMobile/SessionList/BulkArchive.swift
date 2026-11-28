@@ -30,6 +30,20 @@ extension SessionInfo {
     }
 }
 
+extension SessionInfo {
+    /// This row is the session `id` an archive of `incarnation` closed: a
+    /// row of another incarnation is a replacement made since (#1565). An
+    /// archive that does not say which incarnation, as from a page whose
+    /// details had not arrived, takes out only rows that do not say either;
+    /// the refresh after it settles the rest. A row that does not say
+    /// matches any archive.
+    func isArchived(_ id: String, _ incarnation: String?) -> Bool {
+        guard self.id == id else { return false }
+        guard let incarnation, !incarnation.isEmpty else { return self.incarnation.isEmpty }
+        return self.incarnation.isEmpty || self.incarnation == incarnation
+    }
+}
+
 /// How an archive of several went, said once for all of them.
 struct BulkOutcome: Equatable {
     var archived = 0
@@ -39,8 +53,8 @@ struct BulkOutcome: Equatable {
     var replaced = 0
     /// Refused or not answered: its own reason was said for the last one.
     var failed = 0
-    /// On a machine that cannot guard an archive by both its turn and its
-    /// life: never sent, as one archived alone can be.
+    /// Picked with no life to guard the archive by: never sent, as one
+    /// archived alone can be.
     var unsupported = 0
     /// Archived, of them, with a problem cleaning up after: closed, not to
     /// be archived again, but said.
@@ -62,50 +76,33 @@ struct BulkOutcome: Equatable {
         ].compactMap(\.self).joined(separator: " · ")
     }
 
-    /// What became of one row of a batch: its archive's answer, or not
-    /// sent, its machine no longer guarding both.
-    enum Sent: Sendable {
-        case answered(Archived?)
-        case unsupported
-    }
-
-    mutating func count(_ sent: Sent) {
-        switch sent {
-        case .answered(.done?): archived += 1
-        case .answered(.doneWith?): (archived, warned) = (archived + 1, warned + 1)
-        case .answered(.wouldStopTurn?), .answered(.turnMoved?), .answered(.childrenRunning?): changed += 1
-        case .answered(.replaced?): replaced += 1
-        case .answered(nil): failed += 1
-        case .unsupported: unsupported += 1
+    /// Counts one row's archive answer.
+    mutating func count(_ answer: Archived?) {
+        switch answer {
+        case .done?: archived += 1
+        case .doneWith?: (archived, warned) = (archived + 1, warned + 1)
+        case .wouldStopTurn?, .turnMoved?, .childrenRunning?: changed += 1
+        case .replaced?: replaced += 1
+        case nil: failed += 1
         }
     }
 }
 
 extension SessionsModel {
-    /// Whether the machine at `server` guards an archive by both the turn
-    /// and the life of the session, under its closing lock: only then are
-    /// several sent at once, as nothing a read missed can be closed.
-    func guardsBoth(_ server: URL) -> Bool {
-        guards(for: server) == true && guardsLife(for: server) == true
-    }
-
     /// Archives the sessions picked, each as the life picked and only if
     /// it is still idle, a few at a time, through the same rules as one
-    /// row's archive. Only on machines that guard both the turn and the
-    /// life: elsewhere nothing is sent, and the rows are said to need
-    /// archiving one at a time. `failure` says how all of it went.
+    /// row's archive. The server guards each by both the turn and the
+    /// life under its closing lock, so nothing a read missed is closed.
+    /// A pick with no life is not sent, and is said to need archiving
+    /// one at a time. `failure` says how all of it went.
     ///
-    /// Both guards are checked again as each row is sent, as a poll may
-    /// learn meanwhile that its machine lost one: such a row is not sent,
-    /// and one sent carries both guards, never the single-row fallback.
-    ///
-    /// `one` archives a single row, both guards known; the row's own
-    /// archive unless a test stands in for the server.
+    /// `one` archives a single row; the row's own archive unless a test
+    /// stands in for the server.
     func archive(
         picked: Set<Picked>, together: Int = 4, one: (@MainActor @Sendable (SessionInfo) async -> Archived?)? = nil
     ) async -> BulkOutcome {
         let one: @MainActor @Sendable (SessionInfo) async -> Archived? = one ?? { [weak self] row in
-            await self?.archive(row, stoppingTurn: false, turn: nil, guarded: true)
+            await self?.archive(row, stoppingTurn: false, turn: nil)
         }
         var outcome = BulkOutcome()
         // one pass over the rows: each pick found by its key, not searched.
@@ -119,7 +116,7 @@ extension SessionsModel {
         var rows: [SessionInfo] = []
         for pick in picked {
             if let row = byPick[pick], row.pickable {
-                if pick.incarnation.isEmpty || !guardsBoth(pick.ref.server) {
+                if pick.incarnation.isEmpty {
                     outcome.unsupported += 1
                 } else {
                     rows.append(row)
@@ -130,17 +127,13 @@ extension SessionsModel {
                 outcome.changed += 1
             }
         }
-        let send: @MainActor @Sendable (SessionInfo) async -> BulkOutcome.Sent = { [weak self] row in
-            guard let self, let server = row.server, guardsBoth(server) else { return .unsupported }
-            return await .answered(one(row))
-        }
         for start in stride(from: 0, to: rows.count, by: max(1, together)) {
             let batch = rows[start ..< min(start + together, rows.count)]
-            let answers = await withTaskGroup(of: BulkOutcome.Sent.self) { group in
+            let answers = await withTaskGroup(of: Archived?.self) { group in
                 for row in batch {
-                    group.addTask { await send(row) }
+                    group.addTask { await one(row) }
                 }
-                var all: [BulkOutcome.Sent] = []
+                var all: [Archived?] = []
                 for await answer in group {
                     all.append(answer)
                 }
