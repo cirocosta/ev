@@ -69,12 +69,8 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
             titleRevision = c.lenient(.titleRevision, 0)
         }
 
-        /// a person's title is an object with `text`; older servers sent a
-        /// bare string.
+        /// a person's title is an object with `text`.
         private static func text(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> String? {
-            if let s = try? c.decodeIfPresent(String.self, forKey: key) {
-                return s
-            }
             struct Edit: Decodable { var text: String? }
             return (try? c.decodeIfPresent(Edit.self, forKey: key))?.text
         }

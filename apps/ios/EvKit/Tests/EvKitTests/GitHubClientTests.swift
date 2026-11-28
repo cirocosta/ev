@@ -23,21 +23,20 @@ private func logJSON(attempt: Int, job: Int, text: String) -> Data {
     @Test func conversationKeepsTheReviewedCommitAcrossAHeadChange() async throws {
         let reviewed = String(repeating: "1", count: 40)
         let current = String(repeating: "2", count: 40)
-        let marker = "<!-- ev-operation:\(String(repeating: "a", count: 32)) -->"
         StubProtocol.answer = { _ in
             (200, Data("""
             {"repository":"o/r","viewer":{"login":"r","permission":"write"},
              "item":{"id":3,"number":3,"kind":"pull","state":"open","title":"Sample"},
              "comments":[],"complete":true,"head_sha":"\(current)",
-             "reviews":[{"id":1,"state":"APPROVED","commit_id":"\(reviewed)","body":"\(marker)\\r\\n\\r\\nReview text"},
-                        {"id":2,"state":"COMMENTED","body":"<!-- ev-operation:keep -->\\n\\nPlain text"},
-                        {"id":3,"state":"COMMENTED","commit_id":null,"body":"\(marker)"}]}
+             "reviews":[{"id":1,"state":"APPROVED","commit_id":"\(reviewed)","body":"Review text"},
+                        {"id":2,"state":"COMMENTED","body":"Plain text"},
+                        {"id":3,"state":"COMMENTED","commit_id":null,"body":""}]}
             """.utf8))
         }
         let detail = try await stubClient().githubDetail(repo, kind: .pull, number: 3)
         #expect(detail.headSha == current)
         #expect(detail.reviews?.map(\.commitId) == [reviewed, nil, nil])
-        #expect(detail.reviews?.map(\.visibleBody) == ["Review text", "<!-- ev-operation:keep -->\n\nPlain text", ""])
+        #expect(detail.reviews?.map(\.body) == ["Review text", "Plain text", ""])
     }
 
     @Test func formalReviewOwnerReportsThreeDispositionsAndRecoversUnknown() async throws {

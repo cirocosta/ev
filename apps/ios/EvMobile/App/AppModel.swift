@@ -145,19 +145,11 @@ final class AppModel {
     private static let listKey = "servers"
     /// Each saved address's pairing id (`Endpoint.pairing`), not secret.
     private static let pairingsKey = "server.pairings"
-    /// The single server of versions before several were supported.
-    private static let legacyKey = "server.url"
 
     /// The saved machines' addresses, which say at once whether there are
     /// any; their tokens are the keychain's to give.
     private func savedAddresses() -> [String] {
-        var raws = defaults.stringArray(forKey: Self.listKey) ?? []
-        if raws.isEmpty, let legacy = defaults.string(forKey: Self.legacyKey) {
-            raws = [legacy]
-            defaults.set(raws, forKey: Self.listKey)
-            defaults.removeObject(forKey: Self.legacyKey)
-        }
-        return raws
+        defaults.stringArray(forKey: Self.listKey) ?? []
     }
 
     /// The saved address's pairing id. A machine saved before pairings
