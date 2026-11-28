@@ -76,7 +76,7 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
                     }
                     Reply::Paged(json!(rows), None)
                 }
-                _ =>Reply::Paged(json!([]), None),
+                _ => Reply::Paged(json!([]), None),
             }
         }
         _ => github(world, request, url),
