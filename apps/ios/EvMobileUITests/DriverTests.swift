@@ -50,8 +50,11 @@ final class DriverTests: XCTestCase {
         var app = XCUIApplication()
         app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? ""]
         // passed through when set: a session to open, and a spoken file
-        // for dictation to hear in place of the microphone.
-        for name in ["EV_OPEN", "EV_DICTATE_FILE", "EV_DICTATE_NETWORK", "EV_FRAMES", "EV_PHRASES", "EV_ROOM_DEMO"] {
+        // for dictation to hear in place of the microphone, and EV_HANG
+        // for the layout notes `make hang-report` reads.
+        for name in [
+            "EV_OPEN", "EV_DICTATE_FILE", "EV_DICTATE_NETWORK", "EV_FRAMES", "EV_PHRASES", "EV_ROOM_DEMO", "EV_HANG",
+        ] {
             if let value = env[name] {
                 app.launchEnvironment[name] = value
             }
