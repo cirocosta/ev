@@ -32,30 +32,17 @@ struct JobRoute: Hashable {
     let run: GitHub.ActionsRun
 }
 
-enum GitHubCapability: String {
-    case repositoryViews = "github-repository-views-v1"
-    case warmPulls = "github-warm-pulls-v1"
-    case imageUploads = "github-image-uploads-v1"
-    case imagePreviews = "github-image-previews-v1"
-    case issueInputs = "github-issue-input-v1"
-    case mermaidPreviews = "github-mermaid-previews-v1"
-    case labelSelection = "github-label-selection-v1"
-    case formalReview = "github-formal-review-v1"
-    case pullReady = "github-pull-ready-v1"
-}
-
 extension EnvironmentValues {
-    @Entry var githubCapabilities: Set<GitHubCapability> = []
     /// Opens a GitHub page over the one on screen; nil where none can be.
     @Entry var openGitHub: (@MainActor (GitHubRoute) -> Void)?
 }
 
 extension GitHubRoute {
     /// The item page for a github.com issue or pull request address, on
-    /// the server of the session it was tapped in, if that server shows
-    /// GitHub repositories. Any other address keeps its ordinary way out.
-    static func item(for url: URL, on server: URL, capabilities: Set<GitHubCapability>) -> Self? {
-        guard capabilities.contains(.repositoryViews), let link = GitHub.ItemLink(url) else { return nil }
+    /// the server of the session it was tapped in. Any other address keeps
+    /// its ordinary way out.
+    static func item(for url: URL, on server: URL) -> Self? {
+        guard let link = GitHub.ItemLink(url) else { return nil }
         return .item(server, link.repository, link.kind, link.number)
     }
 }
@@ -71,9 +58,6 @@ struct GitHubDestination: View {
     var body: some View {
         if let owner = model.machines.first(where: { $0.id == route.server }) {
             page(on: owner.client)
-                .environment(\.githubCapabilities, Set(
-                    (owner.info?.capabilities ?? []).compactMap(GitHubCapability.init(rawValue:))
-                ))
         }
     }
 
@@ -108,7 +92,7 @@ struct GitHubDestination: View {
 }
 
 /// The repositories each server is configured for. A server without
-/// GitHub, or older than the GitHub routes, has none.
+/// GitHub has none.
 @MainActor @Observable
 final class GitHubCatalog {
     private var found: [Endpoint: [GitHub.Repository]] = [:]
@@ -238,14 +222,8 @@ struct RepositoryPage: View {
     @State private var created: GitHubRoute?
     @State private var details = GitHub.Retained<GitHub.RepositoryInfo>()
     @State private var metadata = GitHub.Retained<GitHub.RepositoryInfo>()
-    @Environment(\.githubCapabilities) private var capabilities
-
-    private var splitRepositoryRead: Bool {
-        capabilities.contains(.repositoryViews)
-    }
-
     private var defaultBranch: String? {
-        (splitRepositoryRead ? metadata : details).value?.viewer?.defaultBranch
+        metadata.value?.viewer?.defaultBranch
     }
 
     private enum NewItem: String, Identifiable {
@@ -296,7 +274,7 @@ struct RepositoryPage: View {
         .background { Theme.background.ignoresSafeArea() }
         .navigationTitle(repository.fullName)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: splitRepositoryRead) { await reloadRepository() }
+        .task { await reloadRepository() }
         .task(id: issues) { await client.prefetchGitHubOpen(issues) }
         .task(id: pulls) { await client.prefetchGitHubOpen(pulls) }
         .refreshable { await reloadRepository() }
@@ -308,7 +286,7 @@ struct RepositoryPage: View {
                     kind: item == .issue ? nil : .pull
                 ),
                 defaultBranch: defaultBranch,
-                mayEditLabels: (splitRepositoryRead ? metadata : details).value?.viewer?.canEditLabels == true,
+                mayEditLabels: metadata.value?.viewer?.canEditLabels == true,
                 completed: { status in
                     if let number = status.receipt?.number {
                         created = .item(server, repository, item.kind, number)
@@ -330,7 +308,7 @@ struct RepositoryPage: View {
 
     private var pulls: GitHub.ListQuery {
         GitHub.ListQuery(
-            server: server, repository: repository, kind: .pull, state: "open", warm: capabilities.contains(.warmPulls)
+            server: server, repository: repository, kind: .pull, state: "open", warm: true
         )
     }
 
@@ -356,13 +334,12 @@ struct RepositoryPage: View {
 
     private func loadCounts() async {
         let generation = details.begin()
-        let result = await read(splitRepositoryRead ? .counts : nil)
+        let result = await read(.counts)
         guard !Task.isCancelled else { return }
         details.apply(generation, result)
     }
 
     private func reloadRepository() async {
-        guard splitRepositoryRead else { return await loadCounts() }
         async let counts: Void = loadCounts()
         let generation = metadata.begin()
         let result = await read(.viewer)
@@ -372,7 +349,7 @@ struct RepositoryPage: View {
         await counts
     }
 
-    private func read(_ view: GitHub.RepositoryView?) async -> Result<GitHub.RepositoryInfo, Error> {
+    private func read(_ view: GitHub.RepositoryView) async -> Result<GitHub.RepositoryInfo, Error> {
         do {
             return try await .success(client.githubRepository(repository, view: view))
         } catch {

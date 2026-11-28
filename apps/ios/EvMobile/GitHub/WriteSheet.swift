@@ -31,7 +31,6 @@ struct WriteSheet: View {
     @FocusState var typing: Field?
     @Environment(\.dismiss) var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.githubCapabilities) var capabilities
 
     var draft: GitHub.Draft? {
         drafts.all[target]
@@ -181,9 +180,7 @@ struct WriteSheet: View {
                 }
             }
             .listRowBackground(Theme.raised)
-            if capabilities.contains(.imageUploads) {
-                imageFields
-            }
+            imageFields
         }
     }
 
@@ -213,11 +210,7 @@ struct WriteSheet: View {
 
     private func send() async {
         guard !busy, let snapshot = draft else { return }
-        if let submission = snapshot.submission, submission.outcome == .pending {
-            if submission.operation.requiresLabelSelection, !capabilities.contains(.labelSelection) {
-                return
-            }
-        } else {
+        if snapshot.submission?.outcome != .pending {
             guard canSend else { return }
         }
         // the outcome shows below the text; the keyboard would cover it.
@@ -236,9 +229,7 @@ struct WriteSheet: View {
     private func resume() async {
         guard !busy, let submission = draft?.submission else { return }
         notSent = nil
-        if submission.outcome == .pending,
-           !submission.operation.requiresLabelSelection || capabilities.contains(.labelSelection)
-        {
+        if submission.outcome == .pending {
             // Persist the retry before its receipt (or a late first receipt) can arrive.
             await send()
             return

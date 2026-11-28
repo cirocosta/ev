@@ -33,7 +33,7 @@ extension WriteSheet {
     }
 
     var supportsLabels: Bool {
-        capabilities.contains(.labelSelection) && mayEditLabels
+        mayEditLabels
     }
 
     func createdPull(_ pull: GitHub.Receipt, draft: GitHub.Draft) -> some View {

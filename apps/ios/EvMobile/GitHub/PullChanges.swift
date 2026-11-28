@@ -12,7 +12,6 @@ struct PullChangesPage: View {
     let repository: GitHub.Repository
     let number: Int
     @State private var model: PullChangesModel
-    @Environment(\.githubCapabilities) private var capabilities
     @State private var folded: Set<String> = []
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .footnote) private var codeLineHeight: CGFloat = 18
@@ -82,7 +81,7 @@ struct PullChangesPage: View {
                                     comment: model.stale ? nil : { row in comment(on: row, in: file) },
                                     reply: reply(to:), resolution: resolution(for:),
                                     gitHub: GitHubMarkdown(address: nil, repository: repository, kind: .pull,
-                                                           number: number, imagePreviews: capabilities.contains(.imagePreviews) ? client : nil,
+                                                           number: number, imagePreviews: client,
                                                            imageViewer: model.imageViewer,
                                                            liveInlineRevisions: model.previewRevisions),
                                     chosen: chosen?.file == file.id ? chosen?.row.id : nil,

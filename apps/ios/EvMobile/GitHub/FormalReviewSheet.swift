@@ -10,7 +10,6 @@ struct FormalReviewSheet: View {
     let isOwner: () -> Bool
     let refreshHead: () async -> String?
     let refreshDiscussion: () async -> String?
-    @Environment(\.githubCapabilities) private var capabilities
     @Environment(\.dismiss) private var dismiss
     @State private var target: GitHub.DraftTarget?
     @State private var busy = false
@@ -63,7 +62,7 @@ struct FormalReviewSheet: View {
                     .disabled(frozen || busy)
                     if frozen, let id = draft.submission?.operation.id {
                         Button("Check Status") { Task { await check(target, id: id) } }.disabled(busy)
-                    } else if capabilities.contains(.formalReview) {
+                    } else {
                         if !needsFreshChanges, draft.reviewHead != head {
                             Button("Use Commit in Changes") { edit(target) { $0.reviewHead = head } }.disabled(busy)
                         }
@@ -86,8 +85,6 @@ struct FormalReviewSheet: View {
                                 }
                             }
                         }.disabled(busy)
-                    } else {
-                        Text("Upgrade the owner to submit reviews. Your draft is kept.")
                     }
                 }
                 ForEach(otherUnresolved, id: \.target) { previous in
@@ -110,7 +107,7 @@ struct FormalReviewSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                 }
-                if let target, postedHead == nil, !frozen, capabilities.contains(.formalReview) {
+                if let target, postedHead == nil, !frozen {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Submit Review") { Task { await submit(target) } }
                             .disabled(!canSubmit)
@@ -178,7 +175,7 @@ struct FormalReviewSheet: View {
     }
 
     private func submit(_ target: GitHub.DraftTarget) async {
-        guard target == self.target, canSubmit, !frozen, isOwner(), capabilities.contains(.formalReview),
+        guard target == self.target, canSubmit, !frozen, isOwner(),
               let draft = drafts.all[target], let pinned = draft.reviewHead else { return }
         // The owner's wire limit counts Unicode scalars, including combining marks.
         summaryTooLong = draft.body.unicodeScalars.prefix(60_001).count > 60_000

@@ -284,7 +284,6 @@ sideways, and switching a block between the drawing and its source.
 Mermaid text of at most 16,384 bytes. Send `X-Ev-Client` and use standard
 server authentication. `Content-Type: text/plain; charset=utf-8` is recommended
 but not required. No session, GitHub credentials, or repository is needed.
-Servers advertise `github-mermaid-previews-v1` in `/v1/info`.
 
 Use `size=feed` (512 px longest side) or `size=detail` (1024 px), and
 `theme=dark` or `theme=light`. Omitted or empty options default to `feed`

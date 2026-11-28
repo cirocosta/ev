@@ -192,17 +192,15 @@ transport error or a `408`, `429`, `502`, `503`, or `504`, on the
 assumption that a proxy produced those during a cut.
 
 ## Warm GitHub pull requests
-See also `github-label-selection-v1`: [catalog and durable label writes](github.md#selecting-labels).
+See also [catalog and durable label writes](github.md#selecting-labels).
 
-`github-warm-pulls-v1` in `/v1/info` advertises this wire contract, not local
-GitHub configuration or access. On the selected EV server, add `warm=1` to
+On the selected EV server, add `warm=1` to
 `GET /v1/github/repos/{owner}/{name}/pulls` with `state=open` (the default).
 Unflagged lists and other filters are unchanged. Opt-in list replies are
 `Cache-Control: no-store`.
 
-If the capability is absent, use the unflagged list. A server with
-`warm_pull_requests_per_hour: 0` still advertises the contract but returns
-HTTP `503` with `code: "unavailable"` and `reason: "github_warm_pulls_disabled"`.
+A server with `warm_pull_requests_per_hour: 0` returns HTTP `503` with
+`code: "unavailable"` and `reason: "github_warm_pulls_disabled"`.
 Use the unflagged list on that reason, not on other `503` responses.
 
 | Field | Meaning |

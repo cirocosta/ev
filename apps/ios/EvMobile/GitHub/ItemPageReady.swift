@@ -13,7 +13,7 @@ extension ItemPage {
 
     @ViewBuilder
     func readyAction(_ detail: GitHub.Detail, current: Bool) -> some View {
-        if kind == .pull, capabilities.contains(.pullReady) {
+        if kind == .pull {
             let key = target("pull-ready")
             if let pending = Drafts.shared.all[key]?.submission {
                 // a status check never sends; only Resume of a request the
@@ -44,7 +44,7 @@ extension ItemPage {
     /// The draft on screen as this viewer read it: eligibility is asked
     /// for after the detail renders, never as part of reading it.
     var readyKey: GitHub.ReadyKey? {
-        guard kind == .pull, fetch == nil, capabilities.contains(.pullReady), displayed.isCurrent,
+        guard kind == .pull, fetch == nil, displayed.isCurrent,
               let detail, detail.item.state == "draft", Drafts.shared.all[target("pull-ready")]?.submission == nil
         else { return nil }
         return GitHub.ReadyKey(repository: repository, number: number, viewer: detail.viewer.login)
@@ -78,7 +78,7 @@ extension ItemPage {
     private func sendReady(_ key: GitHub.DraftTarget, eligibility: GitHub.ReadyEligibility?) async {
         let drafts = Drafts.shared
         let pending = drafts.all[key]?.submission
-        guard !readyBusy, capabilities.contains(.pullReady) else { return }
+        guard !readyBusy else { return }
         if let eligibility {
             guard pending == nil, displayed.isCurrent,
                   readyGate.eligibility(for: readyKey) == eligibility else { return }

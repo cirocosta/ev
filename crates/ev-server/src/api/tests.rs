@@ -641,14 +641,6 @@ async fn mermaid_preview_auth_and_capability() {
         .await
         .unwrap();
     preview_bytes(response).await;
-    let info = remote_request(app.clone(), "GET", "/v1/info").await;
-    assert_eq!(info.status(), StatusCode::OK);
-    assert!(
-        value(info).await["capabilities"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("github-mermaid-previews-v1"))
-    );
     app.sessions.shutdown().unwrap();
 }
 
@@ -2571,14 +2563,6 @@ async fn github_label_catalog_route() {
         StatusCode::UNAUTHORIZED
     );
     app.trusted = true;
-    let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
-    assert!(
-        info["capabilities"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c == "github-label-selection-v1")
-    );
     for bad in ["", "0", "bad", "4294967296"] {
         assert_eq!(
             request(app.clone(), "GET", &format!("{path}?page={bad}"), "")
@@ -2890,14 +2874,6 @@ async fn info_advertises_route_capabilities() {
     let capabilities = info["capabilities"].as_array().unwrap();
     assert!(capabilities.iter().any(|c| c == "voice-room-v1"), "{info}");
     assert!(
-        capabilities.iter().any(|c| c == "github-issue-input-v1"),
-        "{info}"
-    );
-    assert!(
-        capabilities.iter().any(|c| c == "github-warm-pulls-v1"),
-        "{info}"
-    );
-    assert!(
         capabilities
             .iter()
             .any(|c| c == "voice-room-journal-identity-v1"),
@@ -2928,15 +2904,6 @@ async fn info_advertises_route_capabilities() {
                     | "pod-image-hint-v1"
                     | "file-head-defer-v1"
                     | "journal-lineage-v1"
-                    | "github-warm-pulls-v1"
-                    | "github-image-uploads-v1"
-                    | "github-image-previews-v1"
-                    | "github-mermaid-previews-v1"
-                    | "github-repository-views-v1"
-                    | "github-label-selection-v1"
-                    | "github-formal-review-v1"
-                    | "github-pull-ready-v1"
-                    | "github-issue-input-v1"
             )
         )),
         "{info}"
@@ -4841,15 +4808,6 @@ async fn info_keeps_the_provider_row_schema() {
             "pod-image-hint-v1",
             "file-head-defer-v1",
             "journal-lineage-v1",
-            "github-warm-pulls-v1",
-            "github-image-uploads-v1",
-            "github-image-previews-v1",
-            "github-mermaid-previews-v1",
-            "github-repository-views-v1",
-            "github-label-selection-v1",
-            "github-formal-review-v1",
-            "github-pull-ready-v1",
-            "github-issue-input-v1",
         ])
     );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
@@ -4908,15 +4866,6 @@ async fn info_reads_credentials_on_every_request() {
             "pod-image-hint-v1",
             "file-head-defer-v1",
             "journal-lineage-v1",
-            "github-warm-pulls-v1",
-            "github-image-uploads-v1",
-            "github-image-previews-v1",
-            "github-mermaid-previews-v1",
-            "github-repository-views-v1",
-            "github-label-selection-v1",
-            "github-formal-review-v1",
-            "github-pull-ready-v1",
-            "github-issue-input-v1",
         ])
     );
     let audit = provider_row(&signed_in, "audit");
@@ -4979,15 +4928,6 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "pod-image-hint-v1",
             "file-head-defer-v1",
             "journal-lineage-v1",
-            "github-warm-pulls-v1",
-            "github-image-uploads-v1",
-            "github-image-previews-v1",
-            "github-mermaid-previews-v1",
-            "github-repository-views-v1",
-            "github-label-selection-v1",
-            "github-formal-review-v1",
-            "github-pull-ready-v1",
-            "github-issue-input-v1",
         ])
     );
     assert_eq!(info["defaults"]["effort"], "high");

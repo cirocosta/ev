@@ -185,15 +185,6 @@ pub(crate) fn info(call: &Call) -> Reply {
         ev_protocol::POD_IMAGE_HINT,
         "file-head-defer-v1",
         "journal-lineage-v1",
-        ev_session::github::WARM_PULLS_CAPABILITY,
-        "github-image-uploads-v1",
-        "github-image-previews-v1",
-        "github-mermaid-previews-v1",
-        "github-repository-views-v1",
-        "github-label-selection-v1",
-        "github-formal-review-v1",
-        "github-pull-ready-v1",
-        ev_protocol::GITHUB_ISSUE_INPUT,
     ];
     let jira = app
         .sessions

@@ -344,35 +344,10 @@ extension Attempt {
         try await client.command(session, openingCommand)
     }
 
-    /// Pins a fresh request or recovers an admitted start when the owner
-    /// can no longer accept typed issue inputs.
-    @MainActor
-    mutating func prepare(
-        on client: EvClient, in model: SessionsModel, requiresIssueSupport: Bool
-    ) async throws -> SessionInfo? {
-        let canRecover = uncertain && pairing == client.endpoint
+    /// Pins the request to the pairing it is sent on.
+    mutating func prepare(on client: EvClient) throws {
         pairing = client.endpoint
         try validateOpeningCommand()
-        guard requiresIssueSupport else { return nil }
-        guard let owner = model.machines.firstIndex(where: { $0.client.cacheScope == client.cacheScope }) else {
-            throw StartRefusal(StartPairing.replaced)
-        }
-        let info = model.machines[owner].info
-        if info?.capabilities.contains(GitHubCapability.issueInputs.rawValue) == true {
-            return nil
-        }
-        if canRecover {
-            let session = try? await client.session(id)
-            try Task.checkCancellation()
-            if let session, session.id == id, session.hasVolume, session.isProvisioned {
-                return session
-            }
-            throw StartRefusal("The start’s outcome is unknown. Your draft is still here. Try Resume again to check.")
-        }
-        if info == nil {
-            throw StartRefusal("Wait for \(model.label(owner)) to finish connecting, then try again.")
-        }
-        throw StartRefusal("Update ev on \(model.label(owner)) to start with GitHub issue inputs.")
     }
 
     /// One try of the start's request; from repositories, step by step.

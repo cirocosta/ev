@@ -30,7 +30,6 @@ mod warm;
 mod writes;
 pub use attachments::{MAX_IMAGE_BYTES, PreviewRequest};
 
-pub use warm::CAPABILITY as WARM_PULLS_CAPABILITY;
 pub use writes::{OperationRequest, Phase};
 
 /// The settings file, `$EV_HOME/github.json`.

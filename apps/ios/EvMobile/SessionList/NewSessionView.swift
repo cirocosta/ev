@@ -475,11 +475,11 @@ private extension NewSessionView {
             guard model.client(for: attempt.machine) != nil else { throw URLError(.cannotFindHost) }
             throw StartRefusal(StartPairing.replaced)
         }
-        let recovered = try await attempt.prepare(on: client, in: model, requiresIssueSupport: !attempt.issues.isEmpty)
+        try attempt.prepare(on: client)
         self.attempt = attempt
         let session: SessionInfo
         do {
-            session = try await send(attempt, on: client, live: live, recovered: recovered)
+            session = try await send(attempt, on: client, live: live)
         } catch {
             let finished = await attempt.settle(after: error, usesIssueInputs: !attempt.issues.isEmpty) {
                 _ = try await client.session($0)
@@ -726,14 +726,8 @@ private extension NewSessionView {
         return attachments
     }
 
-    /// One try of the request, unless the session was found already; a
-    /// photo start is on disk before it goes.
-    func send(
-        _ attempt: Attempt, on client: EvClient, live: Bool, recovered: SessionInfo?
-    ) async throws -> SessionInfo {
-        if let recovered {
-            return recovered
-        }
+    /// One try of the request; a photo start is on disk before it goes.
+    func send(_ attempt: Attempt, on client: EvClient, live: Bool) async throws -> SessionInfo {
         try await keepPending(attempt, live: live)
         return try await attempt.send(on: client, issues: attempt.issues) { progress = $0 }
     }

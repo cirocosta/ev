@@ -245,7 +245,6 @@ These UI checks belong to the Mac follow-on.
 
 ## Marking a pull request ready
 
-`github-pull-ready-v1` in `/v1/info` advertises this protocol.
 `GET .../pulls/{n}/ready` answers `{number, ready}`. `ready` holds
 `pull_node_id` and `viewer_node_id` only while GitHub reports an open draft
 the account may update; otherwise it is null. The detail does not include
@@ -272,9 +271,8 @@ answers `404`; it does not prove that nothing was sent.
 Read-only viewers can browse; mutations require `triage`, `write`,
 `maintain`, or `admin`. GitHub can still refuse a write.
 
-`github-label-selection-v1` in `/v1/info` advertises this protocol, not
-repository access. `GET /v1/github/repos/{owner}/{name}/labels?page=N`
-reads one catalog page (up to 100 labels). `page` defaults to 1 and must
+`GET /v1/github/repos/{owner}/{name}/labels?page=N` reads one
+catalog page (up to 100 labels). `page` defaults to 1 and must
 be a positive `u32`. The response is `{labels, next_page}`: each label
 has `name`, six hex digits `color` without `#`, and `description` (string
 or null). Pass the numeric `next_page` back as `page`; null ends the list.

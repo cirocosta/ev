@@ -395,7 +395,6 @@
                     refreshRequest: disclosureRefresh,
                     shown: Self.seeded(Self.disclosureIssue(revision: 0, description: description))
                 )
-                .environment(\.githubCapabilities, [.imagePreviews])
             }
         }
 
@@ -441,7 +440,6 @@
                 repository: Self.repository, kind: .issue, number: 24, start: { _, _, _, _ in },
                 fetch: { detail }, shown: Self.seeded(detail)
             )
-            .environment(\.githubCapabilities, [.mermaidPreviews])
         }
 
         /// A scrolled-to diagram can exercise the preview lifecycle without a remote service.
