@@ -88,6 +88,11 @@ pub(super) fn show(
     review.sha_copy.expire(ui);
     review.graph.marks.clear();
     review.graph.clip = None;
+    if review.pull.is_some() {
+        let pull = review.pull.as_mut().expect("checked above");
+        super::pull::show(ui, styles, pull);
+        return None;
+    }
     let keys = ui.scoped(super::pinned::KEYS);
     if let Some(reader) = &mut review.reader {
         reader.begin_frame();
@@ -120,8 +125,13 @@ pub(super) fn show(
         Mode::Pulls => {
             if repository_intro(ui, keys, styles, marks, review, width)
                 && review.picker.requested.is_none()
+                && let Some((number, title)) = review.pulls.show(ui, styles)
             {
-                review.pulls.show(ui, styles, width);
+                open = Some(super::OpenReview::Pull(super::OpenPull {
+                    number,
+                    scope: review.pulls.scope().cloned(),
+                    title: Some(title),
+                }));
             }
         }
     });

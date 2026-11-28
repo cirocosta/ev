@@ -210,7 +210,7 @@ impl PullsAnswer {
         let prose = match &reply {
             Ok(reply) => match &**reply {
                 ev_live::github_pulls::Reply::Conversation(conversation) => {
-                    crate::review::pulls::prepare_prose(conversation)
+                    crate::review::pull::prepare_prose(conversation)
                 }
                 _ => Vec::new(),
             },

@@ -152,7 +152,7 @@ impl Gallery {
                 self.repo.root.clone(),
                 match &open {
                     super::OpenReview::Commit(open) => Some(open.id.clone()),
-                    super::OpenReview::Worktree(_) => None,
+                    super::OpenReview::Worktree(_) | super::OpenReview::Pull(_) => None,
                 },
             );
             match open {
@@ -161,6 +161,9 @@ impl Gallery {
                     view.patch.split = open.split;
                 }
                 super::OpenReview::Worktree(side) => view.set_worktree(side),
+                super::OpenReview::Pull(open) => {
+                    view.set_pull(open.target(), open.scope, open.title);
+                }
             }
             self.pinned = Some(view);
             self.current = 1;
@@ -448,7 +451,21 @@ fn answer(query: Query, empty: bool) -> Answer {
 #[cfg(feature = "probe")]
 fn answer_pulls(ui: &mut Ui, view: &mut Review, state: usize) {
     let ticket = view.ticket + 1;
-    if view.mode == super::Mode::Pulls
+    if view.pull.is_some() {
+        let root = view.root.clone();
+        let request = view
+            .pull
+            .as_mut()
+            .and_then(|pull| pull.request(&root, ticket));
+        if let Some(request) = request {
+            view.ticket = ticket;
+            let answer = crate::wiring::PullsAnswer::prepare(pull_answer(&request, state));
+            if let Some(pull) = view.pull.as_mut() {
+                pull.answer(ticket, answer);
+            }
+            ui.request_frame();
+        }
+    } else if view.mode == super::Mode::Pulls
         && view.repo.is_some()
         && let Some(request) = view.pulls.request(ui, &view.root, ticket)
     {

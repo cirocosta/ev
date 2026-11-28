@@ -36,11 +36,23 @@ narrow for both sides.
 
 **Pull Requests** lists open and draft GitHub pull requests for the selected
 worktree. The server that owns the worktree resolves its GitHub `origin` and
-uses its configured repository access. Select a row to read the conversation
-and inline review threads. **Start session** stages the selected pull request
-in the composer on that server. Submitting the composer prepares the session;
-opening the list or reading the conversation does not create a checkout or
-volume. Checks and logs are not part of this view.
+uses its configured repository access. The list is an inbox: selecting a row
+opens that pull request in
+its own movable view tab, and selecting the same row again focuses the tab
+it already has. Tabs are identified by the checkout, repository and pull
+number, so the same number on another machine or checkout is a different tab.
+A restored tab keeps the repository it was saved with: if the checkout now
+resolves elsewhere, the tab refuses the read instead of showing another
+repository's pull request.
+The
+tab shows the conversation and inline review threads. **Refresh** rechecks
+the checkout's repository and reads the conversation again without hiding
+the text or losing the reading position. If the checkout now points to a
+different repository, the tab refuses that read and keeps its content.
+**Start session** stages the pull request in the composer on that server.
+Submitting the composer prepares the session; opening the list or reading
+the conversation does not create a checkout or volume. Checks and logs are
+not part of this view.
 
 Open the [component gallery](component-gallery.md) with
 `ev-view showcase --gallery changes` to try the same controls against a

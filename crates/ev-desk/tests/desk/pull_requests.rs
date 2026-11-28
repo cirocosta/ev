@@ -1,13 +1,16 @@
-use ev_host::{Key, Modifiers, code};
+use ev_host::{Event, Key, Modifiers, Pointer, PointerKind, Scroll, ScrollUnit, code};
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use ev_client::Endpoint;
 use ev_desk::app::Setup;
+use ev_desk::keys::{Action, PaneAction};
+use ev_desk::panes::Resource;
 use ev_live::{ClientConfig, ClientSource, Firehose, SessionKey, Source, Status};
 use serde_json::json;
 
+use crate::common::views::tree_node;
 use crate::common::{Rig, calm, journal};
 use crate::fake_server::{FakeServer, machine, session};
 
@@ -64,6 +67,32 @@ fn wait_label(rig: &mut Rig, label: &str) {
     panic!("missing {label}");
 }
 
+/// Clicks a row below the tab strip, never the pull tab that may carry the
+/// same words.
+fn click_row(rig: &mut Rig, label: &str) {
+    let rect = tree_node(rig, label).unwrap_or_else(|| panic!("no row labelled {label:?}"));
+    rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+}
+
+fn shown(rig: &mut Rig) -> u64 {
+    rig.desk().views().shown.expect("a view is on screen")
+}
+
+fn show_view(rig: &mut Rig, serial: u64) {
+    rig.desk().show_view(serial);
+    rig.nudge();
+}
+
+fn pull_serials(rig: &mut Rig) -> Vec<(u64, String)> {
+    rig.desk()
+        .views()
+        .iter()
+        .filter(|view| view.label().starts_with('#'))
+        .map(|view| (view.serial, view.label().to_owned()))
+        .collect()
+}
+
+#[allow(clippy::too_many_lines)] // the cross-worktree case keeps its reply ordering visible
 #[test]
 fn late_same_number_detail_does_not_cross_worktrees() {
     let a = FakeServer::start("alpha");
@@ -100,7 +129,7 @@ fn late_same_number_detail_does_not_cross_worktrees() {
         rig.click_label("Pull Requests");
         wait_label(&mut rig, title);
         assert!(server.seen_where("GET", detail).is_empty());
-        rig.click_label(title);
+        click_row(&mut rig, title);
         if key == &local {
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
             while a.seen_where("GET", &detail_a).is_empty() {
@@ -220,7 +249,7 @@ fn staged_start_cannot_cross_a_replaced_endpoint() {
         old.seen_where("GET", &pulls)[0].path,
         format!("{pulls}?page=1&warm=1")
     );
-    rig.click_label("#42 Fix old-endpoint");
+    click_row(&mut rig, "#42 Fix old-endpoint");
     wait_label(&mut rig, "Start session");
     rig.click_label("Start session");
     let route = source.directory_route("ssh:beta").unwrap();
@@ -306,7 +335,7 @@ fn open_pulls(server: &FakeServer) -> Rig {
 }
 
 #[test]
-fn a_narrow_reader_keeps_navigation_and_session_action_on_one_row() {
+fn a_narrow_pull_tab_keeps_refresh_and_session_action_on_one_row() {
     let server = FakeServer::start("alpha");
     let path = repo(&server, "narrow");
     let detail = format!("{path}/42");
@@ -318,26 +347,37 @@ fn a_narrow_reader_keeps_navigation_and_session_action_on_one_row() {
     let mut rig = open_pulls(&server);
     rig.resize(640.0, 720.0);
     wait_label(&mut rig, "#42 Fix narrow");
-    rig.click_label("#42 Fix narrow");
+    let inbox = shown(&mut rig);
+    click_row(&mut rig, "#42 Fix narrow");
     wait_label(&mut rig, "Discussion on narrow");
     wait_label(&mut rig, "A readable list item.");
     wait_label(&mut rig, "Test | 1");
     wait_label(&mut rig, "Image: https://example.com/capture.png");
     wait_label(&mut rig, "Follow-up comment");
-    let (bx, by, bw, bh) = rig.rect_of("Back to pull requests").expect("back");
+    let pull = shown(&mut rig);
+    assert_ne!(pull, inbox);
+    let (rx, ry, rw, rh) = rig.rect_of("Refresh").expect("refresh");
     let (sx, sy, sw, sh) = rig.rect_of("Start session").expect("start");
-    assert!(bx >= 0.0 && bx + bw <= sx && sx + sw <= 640.0);
-    assert!(by < sy + sh && sy < by + bh, "actions share a row");
-    rig.click_label("Back to pull requests");
-    wait_label(&mut rig, "#42 Fix narrow");
-    assert!(rig.rect_of("Start session").is_none());
-    rig.click_label("#42 Fix narrow");
+    assert!(rx >= 0.0 && rx + rw <= 640.0);
+    assert!(sx + sw <= 640.0);
+    assert!(ry < sy + sh && sy < ry + rh, "actions share a row");
+    assert!(rx + rw <= sx, "refresh stays left of start");
+    assert!(rig.rect_of("Back to pull requests").is_none());
+    assert_eq!(server.seen_where("GET", &detail).len(), 1);
+    show_view(&mut rig, inbox);
+    click_row(&mut rig, "#42 Fix narrow");
     wait_label(&mut rig, "Follow-up comment");
+    assert_eq!(
+        shown(&mut rig),
+        pull,
+        "the existing tab focuses instead of a second one"
+    );
     assert_eq!(
         server.seen_where("GET", &detail).len(),
         1,
-        "revisiting uses the scoped cache"
+        "refocusing a pull tab reads nothing again"
     );
+    assert_eq!(pull_serials(&mut rig).len(), 1);
 }
 
 #[test]
@@ -360,7 +400,48 @@ fn a_cold_page_checks_again_without_a_click() {
 }
 
 #[test]
-fn selection_does_not_retire_the_inflight_tail() {
+fn retrying_a_failed_refresh_reads_page_one_again() {
+    let server = FakeServer::start("alpha");
+    let pulls = repo(&server, "retry-first");
+    server.set_route("GET", &pulls, 200, json!({"repository":"example/retry-first","page":1,"source":"live","paging":"run","next":2,"items":[{"number":42,"title":"Fix retry-first","state":"open","author":{"login":"maya"}}]}));
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix retry-first");
+    server.set_route(
+        "GET",
+        &pulls,
+        502,
+        json!({"code":"unavailable","error":"First page read failed"}),
+    );
+    rig.click_label("Refresh repository");
+    wait_label(&mut rig, "First page read failed");
+    assert!(
+        rig.center_of("#42 Fix retry-first").is_some(),
+        "the old rows stay readable while the refresh is refused"
+    );
+    repo(&server, "retry-first");
+    rig.click_label("Retry list");
+    rig.settle("retry reached the server", |_| {
+        server.seen_where("GET", &pulls).len() == 3
+    });
+    let calls = server.seen_where("GET", &pulls);
+    assert_eq!(
+        calls[1].path,
+        format!("{pulls}?page=1&warm=1&refresh=1"),
+        "the explicit refresh read its first page"
+    );
+    assert_eq!(
+        calls[2].path,
+        format!("{pulls}?page=1&warm=1&refresh=1"),
+        "the retry reads that first page, not the old list's next page"
+    );
+    assert!(
+        calls.iter().all(|seen| !seen.path.contains("page=2")),
+        "no page of the retired list is read"
+    );
+}
+
+#[test]
+fn opening_a_pull_does_not_retire_the_inflight_tail() {
     check_parallel_replies(false, false);
 }
 
@@ -378,6 +459,7 @@ fn check_parallel_replies(page_fails: bool, detail_fails: bool) {
         server.set_route("GET", &pulls, 200, json!({"repository":"example/paging","page":1,"source":"live","paging":"run","next":2,"items":[{"number":42,"title":"Fix paging","state":"open","author":{"login":"maya"}}]}));
         let mut rig = open_pulls(&server);
         wait_label(&mut rig, "#42 Fix paging");
+        let inbox = shown(&mut rig);
         server.set_route("GET", &pulls, 200, json!({"repository":"example/paging","page":2,"source":"live","items":[{"number":41,"title":"From the tail","state":"open","author":{"login":"eli"}}]}));
         let page_label = if page_fails {
             server.set_route(
@@ -405,23 +487,30 @@ fn check_parallel_replies(page_fails: bool, detail_fails: bool) {
         let mut conversation = server.hold_next_route(&detail);
         rig.click_label("Load More");
         rig.settle("tail held", |_| tail.entered.try_recv().is_ok());
-        rig.click_label("#42 Fix paging");
+        click_row(&mut rig, "#42 Fix paging");
         rig.settle("conversation held", |_| {
             conversation.entered.try_recv().is_ok()
         });
+        let pull = shown(&mut rig);
+        assert_ne!(pull, inbox);
         if page_first {
             tail.release.send(()).unwrap();
+            show_view(&mut rig, inbox);
             wait_label(&mut rig, page_label);
             conversation.release.send(()).unwrap();
+            show_view(&mut rig, pull);
+            wait_label(&mut rig, detail_label);
         } else {
             conversation.release.send(()).unwrap();
             wait_label(&mut rig, detail_label);
             tail.release.send(()).unwrap();
+            show_view(&mut rig, inbox);
+            wait_label(&mut rig, page_label);
         }
-        wait_label(&mut rig, page_label);
-        wait_label(&mut rig, detail_label);
+        show_view(&mut rig, inbox);
         assert!(rig.center_of("#42 Fix paging").is_some());
         assert!(rig.center_of(page_label).is_some());
+        show_view(&mut rig, pull);
         assert!(rig.center_of(detail_label).is_some());
     }
 }
@@ -456,8 +545,12 @@ fn retry_revalidates_after_a_paging_conflict() {
     server.set_route("GET", &pulls, 200, json!({"repository":"example/paging","page":1,"source":"live","paging":"old-run","next":2,"items":[{"number":42,"title":"Fix paging","state":"open","author":{"login":"maya"}}]}));
     let mut rig = open_pulls(&server);
     wait_label(&mut rig, "#42 Fix paging");
-    rig.click_label("#42 Fix paging");
+    let inbox = shown(&mut rig);
+    click_row(&mut rig, "#42 Fix paging");
     wait_label(&mut rig, "Discussion on paging");
+    let pull = shown(&mut rig);
+    assert_ne!(pull, inbox);
+    show_view(&mut rig, inbox);
     server.set_route(
         "GET",
         &pulls,
@@ -466,7 +559,9 @@ fn retry_revalidates_after_a_paging_conflict() {
     );
     rig.click_label("Load More");
     wait_label(&mut rig, "Retry list");
+    show_view(&mut rig, pull);
     assert!(rig.center_of("Discussion on paging").is_some());
+    show_view(&mut rig, inbox);
     repo(&server, "paging");
     rig.click_label("Retry list");
     rig.settle("retry reached server", |_| {
@@ -482,7 +577,13 @@ fn retry_revalidates_after_a_paging_conflict() {
         calls.last().unwrap().path,
         format!("{pulls}?page=1&warm=1&refresh=1")
     );
+    show_view(&mut rig, pull);
     assert!(rig.center_of("Discussion on paging").is_some());
+    assert_eq!(
+        server.seen_where("GET", &format!("{pulls}/42")).len(),
+        1,
+        "showing the pull tab again does not read it"
+    );
 }
 
 /// A page of two pulls: a revisit needs no narrow layout's Back row.
@@ -533,7 +634,7 @@ fn conversation(
 }
 
 #[test]
-fn a_cached_conversation_revalidates_only_after_it_ages() {
+fn reopening_a_pull_focuses_its_tab_without_reading_again() {
     let server = FakeServer::start("alpha");
     repo(&server, "revisit");
     let (detail, other) = two_pulls(&server, "revisit");
@@ -563,70 +664,145 @@ fn a_cached_conversation_revalidates_only_after_it_ages() {
     );
     let mut rig = open_pulls(&server);
     wait_label(&mut rig, "#42 Fix revisit");
-    rig.click_label("#42 Fix revisit");
+    let inbox = shown(&mut rig);
+    click_row(&mut rig, "#42 Fix revisit");
     wait_label(&mut rig, "First note");
-    rig.click_label("#41 Other revisit");
+    let first = shown(&mut rig);
+    show_view(&mut rig, inbox);
+    click_row(&mut rig, "#41 Other revisit");
     wait_label(&mut rig, "Discussion on the other pull");
-    // a revisit inside the freshness window is answered by the cache
-    rig.click_label("#42 Fix revisit");
+    let second = shown(&mut rig);
+    assert_ne!(first, second);
+    assert_eq!(pull_serials(&mut rig).len(), 2);
+    assert_eq!(server.seen_where("GET", &detail).len(), 1);
+    assert_eq!(server.seen_where("GET", &other).len(), 1);
+    show_view(&mut rig, inbox);
+    let count = rig.desk().views().len();
+    click_row(&mut rig, "#42 Fix revisit");
     wait_label(&mut rig, "First note");
-    rig.pump();
+    assert_eq!(
+        shown(&mut rig),
+        first,
+        "the existing tab receives the focus"
+    );
+    assert_eq!(rig.desk().views().len(), count, "no duplicate tab");
     assert_eq!(
         server.seen_where("GET", &detail).len(),
         1,
-        "a fresh revisit uses the scoped cache"
+        "focusing an open pull tab reads nothing"
     );
-    // the same conversation, now with the comment that arrived on GitHub
+    show_view(&mut rig, second);
+    wait_label(&mut rig, "Discussion on the other pull");
+    show_view(&mut rig, first);
+    wait_label(&mut rig, "First note");
+    rig.pump();
+    assert_eq!(server.seen_where("GET", &detail).len(), 1);
+    assert_eq!(server.seen_where("GET", &other).len(), 1);
+}
+
+#[test]
+fn explicit_refresh_keeps_the_conversation_and_its_scroll() {
+    let server = FakeServer::start("alpha");
+    repo(&server, "refresh");
+    let (detail, other) = two_pulls(&server, "refresh");
+    let comments: Vec<String> = (0..40).map(|index| format!("Note {index}")).collect();
+    let comments: Vec<&str> = comments.iter().map(String::as_str).collect();
     server.set_route(
         "GET",
         &detail,
         200,
         conversation(
-            "revisit",
+            "refresh",
             42,
-            "Fix revisit",
-            "Discussion on revisit",
-            &["First note", "Second note"],
+            "Fix refresh",
+            "Discussion on refresh",
+            &comments,
         ),
     );
-    rig.click_label("#41 Other revisit");
-    wait_label(&mut rig, "Discussion on the other pull");
-    // any freshness window worth having is shorter than five minutes
-    rig.script.advance(Duration::from_secs(300));
-    rig.pump();
-    assert_eq!(
-        server.seen_where("GET", &other).len(),
-        1,
-        "a conversation on screen is not polled"
+    server.set_route(
+        "GET",
+        &other,
+        200,
+        conversation("refresh", 41, "Other refresh", "Other conversation", &[]),
     );
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix refresh");
+    click_row(&mut rig, "#42 Fix refresh");
+    wait_label(&mut rig, "Note 0");
+    let pull = shown(&mut rig);
+    let before = rig
+        .rect_of("Note 30")
+        .map(|(_, y, _, _)| y)
+        .expect("later note is laid out");
+    let anchor = rig
+        .rect_of("Discussion on refresh")
+        .map(|(x, y, w, h)| (x + w / 2.0, y + h / 2.0))
+        .expect("body text is laid out");
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Moved,
+        (anchor.0, anchor.1),
+    )));
+    rig.pump();
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -4000.0), ScrollUnit::Pixels).with_position(anchor),
+    ));
+    rig.pump();
+    let scrolled = rig
+        .rect_of("Note 30")
+        .map(|(_, y, _, _)| y)
+        .expect("later note is still laid out");
+    assert!(scrolled < before, "the conversation scrolled");
+    let comments = comments
+        .iter()
+        .map(|body| json!({"author":{"login":"maya"},"body":body}))
+        .chain(std::iter::once(
+            json!({"author":{"login":"maya"},"body":"Second note"}),
+        ))
+        .collect::<Vec<_>>();
+    let mut refreshed = conversation("refresh", 42, "Fix refresh", "Discussion on refresh", &[]);
+    refreshed["comments"] = json!(comments);
+    server.set_route("GET", &detail, 200, refreshed);
     let mut aged = server.hold_next_route(&detail);
-    rig.click_label("#42 Fix revisit");
-    rig.settle("aged conversation asked for again", |_| {
-        aged.entered.try_recv().is_ok()
-    });
+    rig.click_label("Refresh");
+    rig.settle("refresh entered", |_| aged.entered.try_recv().is_ok());
     assert!(
-        rig.center_of("First note").is_some(),
-        "the cached conversation stays readable while it revalidates"
+        rig.center_of("Note 30").is_some(),
+        "the conversation stays readable while it refreshes"
     );
     assert!(
         rig.center_of("Loading conversation…").is_none(),
-        "the reader is not reset to a loading row"
+        "a refresh does not replace the content with a loading row"
+    );
+    let held = rig
+        .rect_of("Note 30")
+        .map(|(_, y, _, _)| y)
+        .expect("the note keeps its place while held");
+    assert!(
+        (held - scrolled).abs() < 1.0,
+        "the reading position stays while the refresh is held"
     );
     aged.release.send(()).unwrap();
     wait_label(&mut rig, "Second note");
+    let after = rig
+        .rect_of("Note 30")
+        .map(|(_, y, _, _)| y)
+        .expect("the note keeps its place after the refresh");
     assert!(
-        rig.center_of("#42 Fix revisit").is_some(),
-        "the list was never reset"
+        (after - scrolled).abs() < 1.0,
+        "refresh keeps the reading position"
     );
     assert_eq!(
         server.seen_where("GET", &detail).len(),
         2,
-        "an aged conversation is asked for once, and only then"
+        "only the explicit refresh read the conversation again"
     );
+    show_view(&mut rig, pull);
+    rig.pump();
+    assert_eq!(server.seen_where("GET", &detail).len(), 2);
 }
 
 #[test]
-fn a_held_conversation_never_adopts_over_a_newer_selection() {
+fn independent_pull_tabs_keep_their_own_replies() {
     let server = FakeServer::start("alpha");
     repo(&server, "held");
     let (held_detail, newer_detail) = two_pulls(&server, "held");
@@ -644,67 +820,266 @@ fn a_held_conversation_never_adopts_over_a_newer_selection() {
     );
     let mut rig = open_pulls(&server);
     wait_label(&mut rig, "#42 Fix held");
+    let inbox = shown(&mut rig);
     let mut held = server.hold_next_route(&held_detail);
-    rig.click_label("#42 Fix held");
+    click_row(&mut rig, "#42 Fix held");
     rig.settle("held conversation entered", |_| {
         held.entered.try_recv().is_ok()
     });
-    rig.click_label("#41 Other held");
+    let first = shown(&mut rig);
+    show_view(&mut rig, inbox);
+    click_row(&mut rig, "#41 Other held");
     wait_label(&mut rig, "Body of the newer pull");
-    // the held reply reaches the mailbox only after the worker decoded it and
-    // derived its bodies: the mailbox is the worker boundary
-    let inbox = Arc::clone(rig.desk().inbox());
-    let waker = ev_host::Waker::new(
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(|| {}),
-    );
+    let second = shown(&mut rig);
     held.release.send(()).unwrap();
-    let (earlier, held_mail) = server.block_on(async {
-        tokio::time::timeout(Duration::from_secs(3), async {
-            let mut earlier = Vec::new();
-            loop {
-                inbox.wait_for_mail().await;
-                while let Some(reply) = inbox.pop() {
-                    let held = matches!(
-                        &reply,
-                        ev_desk::wiring::Mail::Pulls(_, _, answer)
-                            if matches!(
-                                &answer.reply,
-                                Ok(shared) if matches!(
-                                    &**shared,
-                                    ev_live::github_pulls::Reply::Conversation(detail)
-                                        if detail.repository == "example/held"
-                                            && detail.item.summary.number == 42
-                                )
-                            )
-                    );
-                    if held {
-                        return (earlier, reply);
-                    }
-                    earlier.push(reply);
-                }
-            }
-        })
-        .await
-        .expect("the held conversation arrived")
-    });
-    let ev_desk::wiring::Mail::Pulls(_, _, held_answer) = &held_mail else {
-        unreachable!("the mailbox reply was matched as a conversation")
-    };
-    assert!(
-        held_answer.prose.len() == 1 && held_answer.prose[0].is_some(),
-        "the held conversation's body was derived in the frame, after delivery"
-    );
-    for reply in earlier {
-        inbox.push(reply, &waker);
-    }
-    inbox.push(held_mail, &waker);
-    rig.pump();
-    assert!(
-        rig.center_of("Body of the held pull").is_none(),
-        "the held answer adopted over the newer selection"
-    );
-    assert!(rig.center_of("Body of the newer pull").is_some());
+    show_view(&mut rig, first);
+    wait_label(&mut rig, "Body of the held pull");
+    show_view(&mut rig, second);
+    wait_label(&mut rig, "Body of the newer pull");
     assert_eq!(server.seen_where("GET", &held_detail).len(), 1);
     assert_eq!(server.seen_where("GET", &newer_detail).len(), 1);
+}
+
+#[test]
+fn a_reply_for_a_closed_pull_is_dropped() {
+    let server = FakeServer::start("alpha");
+    repo(&server, "closed");
+    let (detail, _other) = two_pulls(&server, "closed");
+    server.set_route(
+        "GET",
+        &detail,
+        200,
+        conversation("closed", 42, "Fix closed", "Body of the closed pull", &[]),
+    );
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix closed");
+    let mut held = server.hold_next_route(&detail);
+    click_row(&mut rig, "#42 Fix closed");
+    rig.settle("held conversation entered", |_| {
+        held.entered.try_recv().is_ok()
+    });
+    let pull = shown(&mut rig);
+    rig.desk().close_view(pull);
+    rig.nudge();
+    held.release.send(()).unwrap();
+    for _ in 0..20 {
+        rig.nudge();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        rig.center_of("Body of the closed pull").is_none(),
+        "a reply for a closed tab is not adopted"
+    );
+    assert_eq!(pull_serials(&mut rig).len(), 0);
+    assert_eq!(server.seen_where("GET", &detail).len(), 1);
+}
+
+#[test]
+fn a_refresh_refuses_a_checkout_that_now_points_elsewhere() {
+    let server = FakeServer::start("alpha");
+    let pulls = repo(&server, "old-scope");
+    let detail = format!("{pulls}/42");
+    let other = "/v1/github/repos/example/new-scope/pulls/42";
+    server.set_route(
+        "GET",
+        other,
+        200,
+        conversation("new-scope", 42, "Another pull", "Body of another pull", &[]),
+    );
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix old-scope");
+    let inbox = shown(&mut rig);
+    click_row(&mut rig, "#42 Fix old-scope");
+    wait_label(&mut rig, "Discussion on old-scope");
+    // the checkout now resolves its origin to another repository
+    server.set_git_hub_repository(json!({
+        "kind":"git_hub_repository",
+        "value":{"web_url":"https://github.com","owner":"example","name":"new-scope"}
+    }));
+    rig.click_label("Refresh");
+    wait_label(
+        &mut rig,
+        "This checkout now resolves to a different GitHub repository. Open the pull request again in Changes.",
+    );
+    assert!(
+        rig.center_of("Discussion on old-scope").is_some(),
+        "the readable conversation is kept"
+    );
+    assert!(
+        server.seen_where("GET", other).is_empty(),
+        "another repository's pull request is never read"
+    );
+    assert_eq!(
+        server.seen_where("GET", &detail).len(),
+        1,
+        "the old repository is not read again either"
+    );
+
+    // the inbox follows the changed origin: the same number in the new
+    // repository opens its own tab instead of focusing the refused one
+    let pull = shown(&mut rig);
+    let new_pulls = "/v1/github/repos/example/new-scope/pulls";
+    server.set_route(
+        "GET",
+        new_pulls,
+        200,
+        json!({
+            "repository":"example/new-scope","items":[
+                {"number":42,"title":"Another pull","state":"open","author":{"login":"maya"}}
+            ],"next":null
+        }),
+    );
+    show_view(&mut rig, inbox);
+    rig.click_label("Refresh repository");
+    wait_label(&mut rig, "#42 Another pull");
+    click_row(&mut rig, "#42 Another pull");
+    wait_label(&mut rig, "Body of another pull");
+    assert_ne!(shown(&mut rig), pull, "the changed origin opens a new tab");
+    assert_eq!(pull_serials(&mut rig).len(), 2);
+    assert_eq!(server.seen_where("GET", other).len(), 1);
+    show_view(&mut rig, pull);
+    wait_label(
+        &mut rig,
+        "This checkout now resolves to a different GitHub repository. Open the pull request again in Changes.",
+    );
+    assert!(rig.center_of("Body of another pull").is_none());
+}
+
+#[test]
+fn a_restored_pull_tab_keeps_the_repository_it_was_saved_with() {
+    let server = FakeServer::start("alpha");
+    repo(&server, "saved-scope");
+    let dir = tempfile::tempdir().unwrap();
+    let key = SessionKey::new("alpha", ID);
+    let open = |server: &FakeServer, dir: &std::path::Path| {
+        let mut config = ClientConfig::new("pull-restore-origin").socket(server.path());
+        config.discover_interval = Duration::from_millis(50);
+        let mut setup = Setup::new(Arc::new(ClientSource::new(config)));
+        let (persist, restored) =
+            ev_desk::persist::Persist::open(ev_desk::record::Records::new(dir)).expect("records");
+        setup.persist = Some(persist);
+        setup.restored = restored;
+        setup.open = vec![key.clone()];
+        Rig::with_setup(setup, Arc::new(Firehose::new(calm())))
+    };
+
+    let mut rig = open(&server, dir.path());
+    rig.resize(1280.0, 720.0);
+    rig.settle("fixture is live", |desk| {
+        desk.active_key() == Some(&key)
+            && desk.feed().is_some_and(|feed| {
+                feed.snapshot().status == Status::Live && feed.snapshot().events >= 6
+            })
+    });
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    rig.click_label("Pull Requests");
+    wait_label(&mut rig, "#42 Fix saved-scope");
+    click_row(&mut rig, "#42 Fix saved-scope");
+    wait_label(&mut rig, "Discussion on saved-scope");
+    rig.desk().shutdown();
+    drop(rig);
+
+    // the record carries the repository the row came from
+    let path = dir.path().join("view-workbench/workbench.json");
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let saved = value["content"]["state"]["workbench"]["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|column| column["tabs"].as_array().unwrap())
+        .find_map(|tab| tab.get("view").and_then(|view| view.get("pull")))
+        .expect("a pull tab record");
+    assert_eq!(
+        saved,
+        &json!({
+            "number": 42,
+            "repository": {"web_url":"https://github.com","owner":"example","name":"saved-scope"}
+        })
+    );
+
+    // the checkout now resolves elsewhere: the restored tab refuses instead
+    // of reading another repository's pull request
+    server.set_git_hub_repository(json!({
+        "kind":"git_hub_repository",
+        "value":{"web_url":"https://github.com","owner":"example","name":"elsewhere"}
+    }));
+    let mut rig = open(&server, dir.path());
+    rig.resize(1280.0, 720.0);
+    rig.desk().open_session(&key);
+    rig.settle("fixture is live again", |desk| {
+        desk.active_key() == Some(&key)
+            && desk.feed().is_some_and(|feed| {
+                feed.snapshot().status == Status::Live && feed.snapshot().events >= 6
+            })
+    });
+    let restored = rig
+        .desk()
+        .views()
+        .iter()
+        .find(|view| view.label().starts_with('#'))
+        .map(|view| view.serial)
+        .expect("the restored pull tab");
+    rig.desk().show_view(restored);
+    rig.nudge();
+    let refusal = "This checkout now resolves to a different GitHub repository. \
+                   Open the pull request again in Changes.";
+    if rig.center_of(refusal).is_none() {
+        // the first read can beat the machine's route; the retry is the
+        // same tab asking again once the checkout can answer
+        rig.click_label("Retry");
+    }
+    wait_label(&mut rig, refusal);
+    assert!(
+        server
+            .seen_where("GET", "/v1/github/repos/example/elsewhere/pulls/42")
+            .is_empty(),
+        "another repository's pull request is never read"
+    );
+    assert_eq!(
+        server
+            .seen_where("GET", "/v1/github/repos/example/saved-scope/pulls/42")
+            .len(),
+        1,
+        "the saved repository is not read again"
+    );
+    rig.desk().shutdown();
+}
+
+#[test]
+fn a_pull_tab_moves_beside_the_inbox() {
+    let server = FakeServer::start("alpha");
+    let pulls = repo(&server, "beside");
+    let detail = format!("{pulls}/42");
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix beside");
+    let inbox = shown(&mut rig);
+    click_row(&mut rig, "#42 Fix beside");
+    wait_label(&mut rig, "Discussion on beside");
+    let pull = shown(&mut rig);
+    assert_ne!(pull, inbox);
+    let views = rig.desk().views();
+    assert_eq!(
+        views.get(inbox).map(|view| view.owner.clone()),
+        views.get(pull).map(|view| view.owner.clone()),
+        "the pull tab belongs to the same machine workspace as the inbox"
+    );
+    assert_eq!(
+        rig.desk().panes().placement(Resource::View(inbox)),
+        rig.desk().panes().placement(Resource::View(pull))
+    );
+    rig.desk().run(Action::Pane(PaneAction::Beside));
+    rig.nudge();
+    let left = rig.desk().panes().placement(Resource::View(inbox));
+    let right = rig.desk().panes().placement(Resource::View(pull));
+    assert!(left.is_some() && right.is_some());
+    assert_ne!(left, right, "the pull tab moves to its own pane");
+    show_view(&mut rig, pull);
+    wait_label(&mut rig, "Discussion on beside");
+    show_view(&mut rig, inbox);
+    assert!(rig.center_of("#42 Fix beside").is_some());
+    assert_eq!(
+        server.seen_where("GET", &detail).len(),
+        1,
+        "moving and refocusing the tab reads nothing"
+    );
 }

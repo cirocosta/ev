@@ -22,6 +22,48 @@ fn first_run(dir: &std::path::Path) {
 }
 
 #[test]
+fn pull_request_tabs_restore_by_number_and_survive_together() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, _bus): (Rig, Bus) = Rig::with_records(&journal(), dir.path());
+    rig.desk().open_details_view();
+    rig.nudge();
+    rig.desk().shutdown();
+    drop(rig);
+
+    let path = dir.path().join("view-workbench/workbench.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let first = json!({"view":{"kind":"review","machine":"alpha","root":"/w","pull":42}});
+    let second = json!({"view":{"kind":"review","machine":"alpha","root":"/w","pull":41}});
+    value["content"]["state"]["views"] = json!([]);
+    let workbench = &mut value["content"]["state"]["workbench"];
+    workbench["columns"] = json!([{
+        "id": 1,
+        "tabs": [first.clone(), second.clone()],
+        "active": first.clone(),
+        "width": 800.0
+    }]);
+    workbench["focused"] = first;
+    std::fs::write(&path, value.to_string()).unwrap();
+
+    let (mut rig, _bus): (Rig, Bus) = Rig::with_records(&journal(), dir.path());
+    let labels: Vec<_> = rig
+        .desk()
+        .views()
+        .iter()
+        .map(|view| view.label().to_owned())
+        .collect();
+    assert_eq!(labels.len(), 2, "two pull tabs survive restore: {labels:?}");
+    assert!(labels.iter().any(|label| label == "#42"), "{labels:?}");
+    assert!(labels.iter().any(|label| label == "#41"), "{labels:?}");
+    let shown = rig.desk().views().shown.expect("one pull tab shows");
+    assert_eq!(rig.desk().views().get(shown).unwrap().label(), "#42");
+    rig.desk().shutdown();
+}
+
+#[test]
 fn open_views_and_the_shown_one_come_back() {
     let dir = tempfile::tempdir().expect("dir");
     first_run(dir.path());

@@ -3,9 +3,10 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use ev_host::Time;
-use ev_live::{RequestError, SessionKey};
+use ev_live::{RequestError, SessionKey, github_pulls::Scope};
 use ev_protocol::git_review::{
-    Answer, ChangeGroup, File, HistoryScope, Operation, Query, Repository, Trees, WorktreeFile,
+    Answer, ChangeGroup, File, GitHubRepository, HistoryScope, Operation, Query, Repository, Trees,
+    WorktreeFile,
 };
 use ev_ui::{Context, Id, PaintCx, TextFieldState, Ui};
 
@@ -23,6 +24,7 @@ pub(crate) mod gallery;
 mod graph;
 mod page;
 mod pinned;
+pub(crate) mod pull;
 pub(crate) mod pulls;
 mod repository_picker;
 #[cfg(feature = "perf")]
@@ -151,12 +153,92 @@ impl WorktreeSide {
 enum OpenReview {
     Commit(OpenCommit),
     Worktree(WorktreeSide),
+    Pull(OpenPull),
 }
 
 struct OpenCommit {
     id: String,
     file: Option<String>,
     split: bool,
+}
+
+struct OpenPull {
+    number: u64,
+    scope: Option<Scope>,
+    title: Option<String>,
+}
+
+impl OpenPull {
+    fn target(&self) -> PullTarget {
+        PullTarget {
+            number: self.number,
+            repository: self.scope.as_ref().map(|scope| scope.repository.clone()),
+        }
+    }
+}
+
+/// The restorable identity of a pull request tab: its number and the GitHub
+/// repository the checkout resolved for it. The repository is additive; a
+/// record written before it existed still names its pull request, and the
+/// next resolution fills it in.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PullTarget {
+    pub number: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<GitHubRepository>,
+}
+
+impl PullTarget {
+    /// Whether both names are the same pull request. A known repository must
+    /// agree; an unknown one does not contradict.
+    pub(crate) fn same_pull(&self, other: &Self) -> bool {
+        self.number == other.number
+            && match (&self.repository, &other.repository) {
+                (Some(one), Some(two)) => same_repository(one, two),
+                _ => true,
+            }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PullTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Number(u64),
+            Named {
+                number: u64,
+                #[serde(default)]
+                repository: Option<GitHubRepository>,
+            },
+        }
+        Ok(match Raw::deserialize(input)? {
+            Raw::Number(number) => Self {
+                number,
+                repository: None,
+            },
+            Raw::Named { number, repository } => Self { number, repository },
+        })
+    }
+}
+
+/// Two names are the same GitHub repository when their owner and name agree
+/// and neither host contradicts the other. The host is the one identity the
+/// origin's web URL adds; its scheme, path and credentials may differ between
+/// the ways an origin is written.
+pub(crate) fn same_repository(one: &GitHubRepository, two: &GitHubRepository) -> bool {
+    one.owner.eq_ignore_ascii_case(&two.owner)
+        && one.name.eq_ignore_ascii_case(&two.name)
+        && (repository_host(one).is_empty()
+            || repository_host(two).is_empty()
+            || repository_host(one).eq_ignore_ascii_case(repository_host(two)))
+}
+
+fn repository_host(repository: &GitHubRepository) -> &str {
+    let url = repository.web_url.trim();
+    let url = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let url = url.rsplit_once('@').map_or(url, |(_, rest)| rest);
+    url.split(['/', ':']).next().unwrap_or_default()
 }
 
 #[allow(clippy::struct_excessive_bools)] // independent control, fetch and presentation state
@@ -188,6 +270,7 @@ pub struct Review {
     inspector_width: f32,
     inspector_drag: Option<f32>,
     pulls: pulls::Pulls,
+    pull: Option<pull::Pull>,
     search: TextFieldState,
     search_after: Option<ev_host::Time>,
     history_reset_scroll: bool,
@@ -281,6 +364,7 @@ impl Review {
             inspector_width: page::INSPECTOR_WIDTH,
             inspector_drag: None,
             pulls: pulls::Pulls::default(),
+            pull: None,
             search: TextFieldState::new(),
             search_after: None,
             history_reset_scroll: false,
@@ -299,8 +383,30 @@ impl Review {
     }
 
     pub(crate) fn workspace(&self) -> Option<&str> {
-        (self.commit.is_none() && self.picker.workspace != self.root)
+        (self.pull.is_none() && self.commit.is_none() && self.picker.workspace != self.root)
             .then_some(self.picker.workspace.as_str())
+    }
+
+    /// The pull request this tab reads, when it is one.
+    pub(crate) fn pull_target(&self) -> Option<PullTarget> {
+        self.pull.as_ref().map(pull::Pull::target)
+    }
+
+    /// Makes this Review the tab of one pull request. The route is resolved
+    /// when the tab opens from the inbox; a restored tab resolves it again.
+    fn set_pull(&mut self, target: PullTarget, scope: Option<Scope>, title: Option<String>) {
+        let number = target.number;
+        self.pull = Some(pull::Pull::new(target, scope, title));
+        self.commit = None;
+        self.worktree = None;
+        self.label = self
+            .pull
+            .as_ref()
+            .map_or_else(|| format!("#{number}"), pull::Pull::label);
+    }
+
+    pub(crate) fn restore_pull(&mut self, target: PullTarget) {
+        self.set_pull(target, None, None);
     }
 
     pub(crate) fn set_worktree(&mut self, side: WorktreeSide) {
@@ -313,7 +419,9 @@ impl Review {
     }
 
     fn target(&self) -> Option<Trees> {
-        if self.commit.is_some() {
+        if self.pull.is_some() {
+            None
+        } else if self.commit.is_some() {
             self.pinned.as_ref().map(|commit| commit.meta.trees())
         } else if self.worktree.is_none() && self.mode == Mode::History {
             self.history
@@ -342,6 +450,9 @@ impl Review {
     }
 
     fn next(&mut self, ui: &mut Ui) -> Option<(u64, Query)> {
+        if self.pull.is_some() {
+            return None;
+        }
         if let Some(query) = self.picker.next() {
             self.ticket += 1;
             self.picker.pending = Some(self.ticket);
@@ -491,7 +602,8 @@ impl Review {
 
     fn live_queries(&mut self, ui: &mut Ui) -> impl Iterator<Item = (u64, Query)> + use<> {
         let mut queries = [None, None];
-        if self.commit.is_none()
+        if self.pull.is_none()
+            && self.commit.is_none()
             && self.mode == Mode::History
             && self.picker.requested.is_none()
             && (self.repo.is_some() || self.worktree.is_some() && self.patch.files.is_some())
@@ -869,6 +981,9 @@ impl Review {
         self.worktree_rows = [0; 2];
         self.search.set_text("");
         self.search_after = None;
+        // a new checkout has a different repository: its pull request
+        // scope and pages do not carry over
+        self.pulls = pulls::Pulls::default();
         self.refresh();
     }
 
@@ -945,21 +1060,44 @@ impl Desk {
             Some(OpenReview::Commit(open)) => Some(open.id.clone()),
             _ => None,
         };
-        let worktree = match open {
-            Some(OpenReview::Worktree(side)) => Some(side),
+        let worktree = match &open {
+            Some(OpenReview::Worktree(side)) => Some(*side),
+            _ => None,
+        };
+        let pull = match &open {
+            Some(OpenReview::Pull(open)) => Some(open.target()),
             _ => None,
         };
         let existing = self
             .views
             .iter()
             .find(|view| {
-                matches!(&view.body, Body::Review(review) if review.commit == commit && review.worktree == worktree
-                && if commit.is_some() || worktree.is_some() {
-                    review.machine == machine && review.root == root
+                let Body::Review(review) = &view.body else {
+                    return false;
+                };
+                if let Some(target) = &pull {
+                    // a pull request tab is its machine, root and number;
+                    // a known repository that differs is another tab, so a
+                    // refused pull tab is not focused for a changed origin
+                    review
+                        .pull_target()
+                        .is_some_and(|existing| existing.same_pull(target))
+                        && review.machine == machine
+                        && review.root == root
+                } else if commit.is_some() || worktree.is_some() {
+                    review.pull.is_none()
+                        && review.commit == commit
+                        && review.worktree == worktree
+                        && review.machine == machine
+                        && review.root == root
                 } else {
-                    review.picker.workspace == root
+                    // the repository tab is not a pull request tab
+                    review.pull.is_none()
+                        && review.commit.is_none()
+                        && review.worktree.is_none()
+                        && review.picker.workspace == root
                         && (review.machine == machine || review.requested_machine == machine)
-                })
+                }
             })
             .map(|view| view.serial);
         let serial = existing.unwrap_or_else(|| {
@@ -971,6 +1109,9 @@ impl Desk {
                     review.patch.split = open.split;
                 }
                 Some(OpenReview::Worktree(side)) => review.set_worktree(side),
+                Some(OpenReview::Pull(open)) => {
+                    review.set_pull(open.target(), open.scope, open.title);
+                }
                 None => {}
             }
             self.push_view_in(origin, &owner, Body::Review(Box::new(review)))
@@ -978,6 +1119,7 @@ impl Desk {
         self.show_view(serial);
     }
 
+    #[allow(clippy::too_many_lines)] // one frame declares the inbox or one pull tab
     pub(crate) fn review_page(
         &mut self,
         ui: &mut Ui,
@@ -1027,45 +1169,68 @@ impl Desk {
             );
         });
         if ui.presentation_visible() {
-            let live = review.live_queries(ui);
-            let machine = Arc::clone(&review.machine);
-            for (ticket, query) in std::iter::from_fn(|| review.next(ui)).chain(live) {
-                let inbox = Arc::clone(&self.inbox);
-                let waker = self.cx.waker.clone();
-                self.wiring
-                    .hub()
-                    .git_review(Arc::clone(&machine), query, move |answer| {
-                        inbox.push(
-                            Mail::Review(serial, ticket, answer.map(Received::from_shared)),
-                            &waker,
+            if review.pull.is_some() {
+                let ticket = review.ticket + 1;
+                let root = review.root.clone();
+                let request = review
+                    .pull
+                    .as_mut()
+                    .and_then(|pull| pull.request(&root, ticket));
+                if let Some(request) = request {
+                    review.ticket = ticket;
+                    let inbox = Arc::clone(&self.inbox);
+                    let waker = self.cx.waker.clone();
+                    self.wiring.hub().github_pulls(
+                        Arc::clone(&review.machine),
+                        request,
+                        move |answer| {
+                            // the bodies are derived here, beside the decode:
+                            // the frame that adopts them only draws
+                            let answer = PullsAnswer::prepare(answer);
+                            inbox.push(Mail::Pulls(serial, ticket, Box::new(answer)), &waker);
+                        },
+                    );
+                }
+            } else {
+                let live = review.live_queries(ui);
+                let machine = Arc::clone(&review.machine);
+                for (ticket, query) in std::iter::from_fn(|| review.next(ui)).chain(live) {
+                    let inbox = Arc::clone(&self.inbox);
+                    let waker = self.cx.waker.clone();
+                    self.wiring
+                        .hub()
+                        .git_review(Arc::clone(&machine), query, move |answer| {
+                            inbox.push(
+                                Mail::Review(serial, ticket, answer.map(Received::from_shared)),
+                                &waker,
+                            );
+                        });
+                }
+                if review.mode == Mode::Pulls
+                    && !review.stacked()
+                    && review.repo.is_some()
+                    && review.picker.requested.is_none()
+                {
+                    let ticket = review.ticket + 1;
+                    if let Some(request) = review.pulls.request(ui, &review.root, ticket) {
+                        review.ticket = ticket;
+                        let inbox = Arc::clone(&self.inbox);
+                        let waker = self.cx.waker.clone();
+                        self.wiring.hub().github_pulls(
+                            Arc::clone(&review.machine),
+                            request,
+                            move |answer| {
+                                // the bodies are derived here, beside the
+                                // decode: the frame that adopts them only draws
+                                let answer = PullsAnswer::prepare(answer);
+                                inbox.push(Mail::Pulls(serial, ticket, Box::new(answer)), &waker);
+                            },
                         );
-                    });
+                    }
+                }
             }
         }
-        if review.mode == Mode::Pulls
-            && ui.presentation_visible()
-            && !review.stacked()
-            && review.repo.is_some()
-            && review.picker.requested.is_none()
-        {
-            let ticket = review.ticket + 1;
-            if let Some(request) = review.pulls.request(ui, &review.root, ticket) {
-                review.ticket = ticket;
-                let inbox = Arc::clone(&self.inbox);
-                let waker = self.cx.waker.clone();
-                self.wiring.hub().github_pulls(
-                    Arc::clone(&review.machine),
-                    request,
-                    move |answer| {
-                        // the bodies are derived here, beside the decode: the
-                        // frame that adopts them only draws
-                        let answer = PullsAnswer::prepare(answer);
-                        inbox.push(Mail::Pulls(serial, ticket, Box::new(answer)), &waker);
-                    },
-                );
-            }
-        }
-        if let Some((scope, number)) = review.pulls.start.take() {
+        if let Some((scope, number)) = review.pull.as_mut().and_then(pull::Pull::take_start) {
             self.stage_pull_session(scope, number);
             return;
         }
@@ -1085,6 +1250,8 @@ impl Desk {
         ticket: u64,
         answer: PullsAnswer,
     ) {
+        let mut accepted = false;
+        let mut relabelled = false;
         if let Some(view) = self
             .views
             .list
@@ -1092,8 +1259,23 @@ impl Desk {
             .find(|view| view.serial == serial)
             && let Body::Review(review) = &mut view.body
         {
-            review.pulls.answer(ui.now(), ticket, answer);
+            if let Some(pull) = review.pull.as_mut() {
+                accepted = pull.answer(ticket, answer);
+                let label = pull.label();
+                if review.label != label {
+                    review.label = label;
+                    relabelled = true;
+                }
+            } else {
+                review.pulls.answer(ui.now(), ticket, answer);
+                accepted = true;
+            }
+        }
+        if accepted {
             ui.request_frame();
+        }
+        if relabelled {
+            self.tabs_dirty = true;
         }
     }
 
@@ -1115,6 +1297,9 @@ impl Desk {
         let Body::Review(review) = &mut view.body else {
             return;
         };
+        if review.pull.is_some() {
+            return;
+        }
         let discovering = matches!(answer, Ok(Received::Answer(Answer::Repository(_))))
             && (review.pending == Some((ticket, Operation::Discover))
                 || (review.picker.pending == Some(ticket) && review.picker.requested.is_some()));
@@ -1132,7 +1317,8 @@ impl Desk {
                     view.serial != serial
                         && matches!(
                             &view.body,
-                            Body::Review(review) if !review.stacked()
+                            Body::Review(review) if review.pull.is_none()
+                                && !review.stacked()
                                 && review.machine == machine && review.picker.workspace == workspace
                         )
                 })

@@ -179,6 +179,7 @@ impl Tab {
                             workspace: aw,
                             commit: ac,
                             worktree: as_,
+                            pull: ap,
                             ..
                         },
                         ViewReference::Review {
@@ -187,17 +188,27 @@ impl Tab {
                             workspace: bw,
                             commit: bc,
                             worktree: bs,
+                            pull: bp,
                             ..
                         },
                     ) => {
-                        a == b
-                            && ac == bc
-                            && as_ == bs
-                            && if ac.is_some() || as_.is_some() {
-                                ar == br
-                            } else {
-                                aw.as_ref().unwrap_or(ar) == bw.as_ref().unwrap_or(br)
-                            }
+                        if let (Some(left), Some(right)) = (ap, bp) {
+                            // a pull request tab is its machine, root and
+                            // number; a known repository that differs is
+                            // another pull request, so both remain restorable
+                            a == b && ar == br && left.same_pull(right)
+                        } else if ap.is_some() || bp.is_some() {
+                            false
+                        } else {
+                            a == b
+                                && ac == bc
+                                && as_ == bs
+                                && if ac.is_some() || as_.is_some() {
+                                    ar == br
+                                } else {
+                                    aw.as_ref().unwrap_or(ar) == bw.as_ref().unwrap_or(br)
+                                }
+                        }
                     }
                     _ => false,
                 }
@@ -306,6 +317,10 @@ pub enum ViewReference {
         commit: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worktree: Option<crate::review::WorktreeSide>,
+        /// The pull request this tab reads, when it is one. Added after the
+        /// other fields; an older record without it stays a repository tab.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pull: Option<crate::review::PullTarget>,
         #[serde(flatten)]
         extra: BTreeMap<String, Value>,
     },
