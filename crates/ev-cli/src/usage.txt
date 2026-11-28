@@ -8,6 +8,11 @@ Usage:
   ev resume [--observe] [flags] [ID|PREFIX|last]  Follow a session. --observe leaves its controller in place.
   ev show [--remote NAME] [--answer|--transcript [--last N]] [--json] ID|PREFIX|last  Shows the last ended turn's answer or a transcript without taking control. --last N shows the most recent N turns in order.
   ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT] [--last N]  With --last, lists the newest matches across machines
+  ev questions list [--remote NAME] SESSION  Lists outstanding async questions as JSON
+  ev questions show [--remote NAME] SESSION QUESTION  Reads a card and its saved target as JSON
+  ev questions reply [--remote NAME] --target FILE --operation-id ID --answers FILE [--take-control]  Admits a typed reply once
+  ev questions resume [--remote NAME] --target FILE --operation-id ID --interrupted-input ID [--take-control]  Requeues a saved answer after interrupted delivery
+  ev questions close [--remote NAME] --target FILE --operation-id ID [--take-control]  Closes an open or interrupted card
   ev sessions delete [--remote NAME] [--yes] ID|PREFIX  Removes a closed session and its volume
   ev mcp list [--connect] | show|remove|enable|disable|auth|logout NAME | add NAME FILE | trust approve|reject NAME FINGERPRINT
   ev volumes [show H | remove H | export H | pull MACHINE H] [--remote NAME]

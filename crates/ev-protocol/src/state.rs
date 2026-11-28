@@ -884,6 +884,7 @@ impl State {
     fn apply_turn_end(&mut self, e: &Event) -> Result<(), String> {
         self.check_turn_end_event(e)?;
         let end = e.turn_end.as_ref().expect("validated turn end");
+        self.end_async_turn(end.status == "done");
         if end.status != "done" {
             self.clear_proposal();
         }

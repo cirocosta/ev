@@ -139,6 +139,37 @@ pub(crate) fn show(call: Call) -> Pending {
     })
 }
 
+pub(crate) fn questions(call: &Call) -> Reply {
+    Ok(json_response(
+        session(call)?.questions(&call.app.owner_domain, None)?,
+    ))
+}
+
+pub(crate) fn question(call: &Call) -> Reply {
+    let mut cards = session(call)?.questions(&call.app.owner_domain, Some(call.param(1)))?;
+    Ok(json_response(cards.pop().expect("one question requested")))
+}
+
+pub(crate) fn question_operation(call: &Call) -> Reply {
+    let request: ev_protocol::async_question::Request = call.json()?;
+    if request.target.owner != call.app.owner_domain
+        || request.target.session != call.param(0)
+        || request.target.question != call.param(1)
+    {
+        return Err(ServerError::conflict(
+            "async question belongs to another owner, session or path",
+        ));
+    }
+    if request.action.name() != call.param(2) {
+        return Err(ServerError::invalid(
+            "the async question action does not match the route",
+        ));
+    }
+    Ok(json_response(
+        session(call)?.question_operation(&call.client, &request)?,
+    ))
+}
+
 pub(crate) fn goal_extension(call: &Call) -> Reply {
     let mut response = json_response(session(call)?.goal_extension_preview()?);
     response.headers_mut().insert(

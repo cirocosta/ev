@@ -111,7 +111,10 @@ impl Session {
                 target: Target {
                     owner: domain.clone(),
                     session: state.session.id.clone(),
-                    lineage: owner.journal.lineage.clone(),
+                    lineage: state
+                        .async_lineage()
+                        .expect("posted card has a durable lineage")
+                        .into(),
                     question: card.post.id.clone(),
                 },
                 card: card.clone(),
@@ -135,7 +138,7 @@ impl Session {
                 return Err(SessionError::closed());
             }
             if owner.state.view.session.id != request.target.session
-                || owner.journal.lineage != request.target.lineage
+                || owner.state.view.async_lineage() != Some(request.target.lineage.as_str())
             {
                 return Err(SessionError::conflict(
                     "async question belongs to another session or journal",

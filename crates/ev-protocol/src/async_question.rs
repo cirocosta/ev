@@ -114,6 +114,10 @@ pub struct Card {
     pub answer: Option<Receipt>,
     pub answers: Option<Vec<Reply>>,
     pub attempt: Option<String>,
+    /// The input was taken, but the turn ended without a successful outcome.
+    /// Unlike an untaken attempt, it cannot be safely resumed.
+    #[serde(default)]
+    pub delivery_uncertain: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +247,42 @@ mod tests {
                 }]
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn serialized_budgets_include_utf8_and_json_escaping() {
+        let mut qs = [query(), query(), query(), query()];
+        for q in &mut qs {
+            q.hint = "😀".repeat(1900);
+        }
+        qs[0].hint.push_str("\"".repeat(500).as_str());
+        let remaining = MAX_QUESTIONS_BYTES - serde_json::to_vec(&qs).unwrap().len();
+        qs[1].hint.push_str(&"a".repeat(remaining));
+        assert_eq!(serde_json::to_vec(&qs).unwrap().len(), MAX_QUESTIONS_BYTES);
+        assert_eq!(validate_questions(&qs), Ok(()));
+        qs[1].hint.push('a');
+        assert_eq!(
+            validate_questions(&qs),
+            Err("ask_async questions exceed 32 KiB")
+        );
+
+        let mut answers = std::array::from_fn::<_, 4, _>(|_| Reply {
+            text: "😀".repeat(950),
+            ..Reply::default()
+        });
+        answers[0].text.push_str(&"\"".repeat(200));
+        let remaining = MAX_ANSWERS_BYTES - serde_json::to_vec(&answers).unwrap().len();
+        answers[1].text.push_str(&"a".repeat(remaining));
+        assert_eq!(
+            serde_json::to_vec(&answers).unwrap().len(),
+            MAX_ANSWERS_BYTES
+        );
+        assert_eq!(validate_answers(&qs, &answers), Ok(()));
+        answers[1].text.push('a');
+        assert_eq!(
+            validate_answers(&qs, &answers),
+            Err("ask_async answers exceed 16 KiB")
         );
     }
 

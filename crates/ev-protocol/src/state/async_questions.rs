@@ -12,9 +12,19 @@ pub(super) struct Questions {
     outstanding: HashSet<String>,
     attempts: HashMap<String, Correlation>,
     open_calls: HashSet<String>,
+    legacy_lineage: Option<String>,
+    taken_in_turn: Option<String>,
 }
 
 impl State {
+    /// Durable branch identity, not the event stream's replay cursor epoch.
+    pub fn async_lineage(&self) -> Option<&str> {
+        self.session
+            .incarnation
+            .as_deref()
+            .or(self.async_questions.legacy_lineage.as_deref())
+    }
+
     pub fn async_card(&self, id: &str) -> Option<&Card> {
         self.async_questions.cards.get(id)
     }
@@ -114,6 +124,9 @@ impl State {
         match record {
             Record::Posted(post) => {
                 let q = &mut self.async_questions;
+                if self.session.incarnation.is_none() {
+                    q.legacy_lineage.get_or_insert_with(|| post.id.clone());
+                }
                 q.posts
                     .entry(post.turn.clone())
                     .or_default()
@@ -128,6 +141,7 @@ impl State {
                         answer: None,
                         answers: None,
                         attempt: None,
+                        delivery_uncertain: false,
                     },
                 );
             }
@@ -183,7 +197,27 @@ impl State {
         if let Some(correlation) = self.async_attempt(input) {
             let question = correlation.question.clone();
             self.set_async_status(&question, status);
+            if status == Status::Answered {
+                self.async_questions.taken_in_turn = Some(question);
+            }
         }
+    }
+
+    pub(crate) fn async_taken_in_turn(&self) -> Option<&str> {
+        self.async_questions.taken_in_turn.as_deref()
+    }
+
+    pub(super) fn end_async_turn(&mut self, done: bool) {
+        if let Some(id) = self.async_questions.taken_in_turn.take()
+            && !done
+        {
+            self.async_questions
+                .cards
+                .get_mut(&id)
+                .expect("taken question")
+                .delivery_uncertain = true;
+        }
+        self.clear_async_calls();
     }
 
     fn set_async_status(&mut self, id: &str, status: Status) {

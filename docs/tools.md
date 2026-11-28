@@ -38,6 +38,7 @@ accept absolute paths and `..`, and can reach any file that account can.
 | `session_update` | Save a title or working summary for this session. Replacing a human-set title requires controller confirmation. Saving a summary does not archive or review the session. | Native model turns only |
 | `skill` | Reads an installed skill; see [Skills](#skills) | When the session found at least one skill |
 | `ask` | Asks you one to four questions and waits | Sessions that are not subagents |
+| `ask_async` | Posts a durable question card and continues | Wherever `ask` is offered |
 | `memory` | Keeps short durable facts; see [Memory](memory.md) | Unless memory is turned off |
 | `subagent` | Delegates a task to a child session; see [Subagents](subagents.md) | Not in a pod |
 | `present_plan` | Presents the saved plan draft for your review; see [Plan mode](ev-view/planning.md) | Not in a pod |
@@ -302,6 +303,7 @@ the journal records what the model expected before it saw the output. Its
 | --- | --- |
 | `plan` | A title, an optional goal, and 1 to 30 steps, each at most 500 characters. A step is `pending`, `in_progress`, or `done`, and at most one is `in_progress`. Each call replaces the whole plan. |
 | `ask` | 1 to 4 questions, each with 2 to 5 suggested options. You can always type your own answer. The turn waits for it. `ev ask` leaves the question blank and prints `ev: left a question blank: no one attends this session to answer it`. |
+| `ask_async` | 1 to 4 questions, each with no options or 2 to 5 suggestions. At most 32 KiB per question bundle and 8 outstanding cards. The receipt means posted, not answered. See [Nonblocking session questions](http-api-questions.md). |
 | `view_artifact` | A PNG, JPEG, or GIF of at most 16 MiB, recognized by content. Supply exactly one workspace `path` or own-session attachment `ref` (a lowercase SHA-256 hash). A ref cannot read another session's attachments. Paths must stay inside the working directory after symbolic links are followed. The model receives a re-encoded PNG, optionally cropped and downsampled. |
 
 The `plan` tool is a progress checklist. It is not the plan document of
@@ -381,7 +383,7 @@ a program. A failed or declined call stops the program. Effects that
 already happened are not rolled back, and the error lists the calls that
 completed.
 
-A program cannot call `codemode`, `plan`, `present_plan`, `ask`,
+A program cannot call `codemode`, `plan`, `present_plan`, `ask`, `ask_async`,
 `subagent`, `memory`, `report_bug`, or the `session_*` tools.
 
 | Limit | Value |
