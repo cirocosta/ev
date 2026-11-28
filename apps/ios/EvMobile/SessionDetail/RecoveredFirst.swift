@@ -1,3 +1,4 @@
+import EvKit
 import SwiftUI
 
 /// A session's first message that an earlier launch kept and may never
@@ -7,6 +8,8 @@ import SwiftUI
 /// until the journal shows it arrived after all.
 struct RecoveredFirst: View {
     let input: FirstInput
+    /// Where its uploaded images are read from, for their previews.
+    var source: (client: EvClient, session: String)?
     let send: () -> Void
     let discard: () -> Void
     @State private var reviewing = false
@@ -34,7 +37,7 @@ struct RecoveredFirst: View {
         .padding(.horizontal, Space.block)
         .accessibilityIdentifier("recovered-review")
         .sheet(isPresented: $reviewing) {
-            RecoveredReview(input: input) {
+            RecoveredReview(input: input, source: source) {
                 reviewing = false
                 send()
             } discard: {
@@ -48,6 +51,7 @@ struct RecoveredFirst: View {
 /// All of a recovered message, to read before it is sent.
 private struct RecoveredReview: View {
     let input: FirstInput
+    let source: (client: EvClient, session: String)?
     let send: () -> Void
     let discard: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -60,6 +64,9 @@ private struct RecoveredReview: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Space.block + 4)
                     .accessibilityIdentifier("recovered-text")
+                // the photos Send will upload or send, each to see first.
+                RecoveredPhotos(input: input, source: source)
+                    .padding(.horizontal, Space.block + 4)
             }
             .safeAreaInset(edge: .bottom) {
                 HStack(spacing: Space.block) {
@@ -92,5 +99,60 @@ extension FirstInput {
         let images = max(attachments.count, photos.count)
         let count = images == 0 ? "" : "\(images) image\(images == 1 ? "" : "s")"
         return [text, count].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+/// The images of a recovered message: kept bytes not yet uploaded are
+/// previewed from the bytes, uploaded ones from the session. Each is
+/// numbered for VoiceOver, and one without a preview says so.
+private struct RecoveredPhotos: View {
+    let input: FirstInput
+    let source: (client: EvClient, session: String)?
+    @State private var previews: [UIImage?] = []
+
+    var body: some View {
+        if !input.photos.isEmpty {
+            let count = input.photos.count
+            Flow(spacing: Space.tight, lineSpacing: Space.tight) {
+                ForEach(Array(input.photos.indices), id: \.self) { i in
+                    let label = count == 1 ? "Saved photo" : "Saved photo \(i + 1) of \(count)"
+                    tile(previews.indices.contains(i) ? previews[i] : nil, label: label)
+                        .accessibilityIdentifier("recovered-photo-\(i + 1)")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .task(id: input.id) {
+                let photos = input.photos
+                // decoded small, off the main actor.
+                previews = await Task.detached { photos.map { Composer.thumbnail($0.bytes) } }.value
+            }
+        } else if !input.attachments.isEmpty {
+            if let source {
+                SentPhotos(
+                    client: source.client, session: source.session, attachments: input.attachments, name: "Saved photo"
+                )
+            } else {
+                let count = input.attachments.count
+                Label("\(count) saved photo\(count == 1 ? "" : "s")", systemImage: "photo")
+                    .foregroundStyle(Theme.inkDim)
+            }
+        }
+    }
+
+    /// One kept photo, or its place, said to have no preview.
+    private func tile(_ preview: UIImage?, label: String) -> some View {
+        Group {
+            if let preview {
+                Image(uiImage: preview).resizable().scaledToFill()
+                    .accessibilityLabel(label)
+            } else {
+                Image(systemName: "photo")
+                    .foregroundStyle(Theme.inkDim)
+                    .accessibilityLabel(previews.isEmpty ? "\(label), loading" : "\(label), preview unavailable")
+            }
+        }
+        .frame(width: 96, height: 96)
+        .background(Theme.fill)
+        .clipShape(.rect(cornerRadius: Radius.card))
     }
 }
