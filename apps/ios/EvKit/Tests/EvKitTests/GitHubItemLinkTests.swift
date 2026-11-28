@@ -12,14 +12,29 @@ private func link(_ address: String) -> GitHub.ItemLink? {
     #expect(issue.kind == .issue)
     #expect(issue.number == 1773)
 
-    let pull = try #require(link("https://www.github.com/apple/swift-format/pull/12/files?w=1#diff-1"))
+    let pull = try #require(link("https://www.github.com/apple/swift-format/pull/12/"))
     #expect(pull.repository.fullName == "apple/swift-format")
     #expect(pull.kind == .pull)
     #expect(pull.number == 12)
 
-    let comment = try #require(link("https://github.com/o/r.git-x/issues/3#issuecomment-9"))
-    #expect(comment.repository.name == "r.git-x")
-    #expect(comment.number == 3)
+    let dotted = try #require(link("https://github.com/o/r.git-x/issues/3"))
+    #expect(dotted.repository.name == "r.git-x")
+    #expect(dotted.number == 3)
+}
+
+/// A link to a place inside an item, a tab, a comment or a query, is the
+/// browser's: ev's item page would open the overview instead.
+@Test func itemLinkLeavesPlacesInsideAnItemToTheBrowser() {
+    for address in [
+        "https://github.com/apple/swift-format/pull/12/files",
+        "https://github.com/apple/swift-format/pull/12/files#diff-1",
+        "https://github.com/o/r/pull/12/commits/abc",
+        "https://github.com/o/r/issues/3#issuecomment-9",
+        "https://github.com/o/r/pull/3#discussion_r1",
+        "https://github.com/o/r/issues/3?w=1",
+    ] {
+        #expect(link(address) == nil, "\(address)")
+    }
 }
 
 @Test func itemLinkLeavesOtherAddressesAlone() {
