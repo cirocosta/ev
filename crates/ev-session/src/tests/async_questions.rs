@@ -81,8 +81,10 @@ fn replay_touches_one_card_and_fork_never_inherits_reply_authority() {
     let seq = session.last_seq();
     let fork = manager.fork(&card.target.session, &new_id(), seq).unwrap();
     let op = answer(&card);
-    assert!(fork.questions(&domain, None).unwrap().is_empty());
+    assert_eq!(fork.questions(&domain, None).unwrap(), []);
     assert!(fork.question_operation("fork", &op).is_err());
+    // The source journals its own fork receipt before the answer.
+    let boundary = usize::try_from(session.last_seq()).unwrap();
     // A capture through the post and an incremental suffix use the same fold.
     let receipt = session.question_operation("source", &op).unwrap();
     session.recover(&mut lock(&session.inner)).unwrap();
@@ -101,9 +103,9 @@ fn replay_touches_one_card_and_fork_never_inherits_reply_authority() {
         .iter()
         .map(|e| serde_json::from_value(e.clone()).unwrap())
         .collect();
-    let mut resumed = ev_protocol::Transcript::from_events(&events[..seq as usize]);
+    let mut resumed = ev_protocol::Transcript::from_events(&events[..boundary]);
     resumed.track_changes(true);
-    resumed.push(&events[seq as usize]);
+    resumed.push(&events[boundary]);
     let mut touched = Vec::new();
     resumed.take_touched(&mut touched);
     assert_eq!(touched.len(), 1);
@@ -115,7 +117,7 @@ fn replay_touches_one_card_and_fork_never_inherits_reply_authority() {
             .status,
         Status::ReplyQueued
     );
-    for e in &events[seq as usize + 1..] {
+    for e in &events[boundary + 1..] {
         resumed.push(e);
     }
     assert_eq!(
@@ -273,6 +275,10 @@ fn repair_and_repeated_interruptions_preserve_answer_and_receipts() {
 // Re-exec the test binary so the parent can kill a real journal owner
 // without running any of its shutdown or turn-finalization code.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "compare both crash seams in one fixture"
+)]
 fn kill_on_both_sides_of_dequeue() {
     const CHILD: &str = "EV_TEST_ASYNC_QUESTION_CRASH";
     if let Some(mode) = std::env::var_os(CHILD) {

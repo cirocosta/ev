@@ -202,10 +202,10 @@ mod tests {
     #[test]
     fn validates_free_text_and_suggested_answers() {
         let q = query();
-        assert!(validate_questions(&[q.clone()]).is_ok());
+        assert!(validate_questions(std::slice::from_ref(&q)).is_ok());
         assert!(
             validate_answers(
-                &[q.clone()],
+                std::slice::from_ref(&q),
                 &[Reply {
                     text: "readers".into(),
                     ..Reply::default()
@@ -226,11 +226,11 @@ mod tests {
             ],
             ..q
         };
-        assert!(validate_questions(&[q.clone()]).is_ok());
+        assert!(validate_questions(std::slice::from_ref(&q)).is_ok());
         for options in [vec![0, 1], vec![0, 0], vec![2], vec![]] {
             assert!(
                 validate_answers(
-                    &[q.clone()],
+                    std::slice::from_ref(&q),
                     &[Reply {
                         options,
                         ..Default::default()

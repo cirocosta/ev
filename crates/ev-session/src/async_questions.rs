@@ -33,6 +33,11 @@ pub(super) fn spec() -> ToolSpec {
 
 impl Session {
     pub(super) fn ask_async(&self, call: &ToolCall, cancel: &AtomicBool) -> Result<ToolResult> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Args {
+            questions: Vec<ev_protocol::Query>,
+        }
         // The provider adapter already parsed tool JSON. Bound it before
         // allocating the typed question bundle, including ignored fields.
         if serde_json::to_writer(
@@ -44,11 +49,6 @@ impl Session {
             return Ok(ToolResult::failure(
                 "ask_async arguments exceed the wire budget",
             ));
-        }
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Args {
-            questions: Vec<ev_protocol::Query>,
         }
         let Args { questions } = match Args::deserialize(&call.arguments) {
             Ok(typed) => typed,

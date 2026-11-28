@@ -542,6 +542,7 @@ fn effects() -> Vec<(&'static str, Option<Value>)> {
         ("rank_evidence", None),
         ("codemode", Some(json!({"source":write}))),
         ("ask", None),
+        ("ask_async", None),
         ("present_plan", None),
         // a child inherits the mode, so starting one changes nothing more.
         ("subagent", None),
