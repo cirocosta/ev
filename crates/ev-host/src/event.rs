@@ -41,7 +41,6 @@ pub enum Event {
     /// The window gained or lost key focus.
     Focus(bool),
     /// A native browser changed or completed a request.
-    #[cfg(feature = "native-browser")]
     Browser(crate::BrowserEvent),
     /// The system appearance changed.
     Appearance(Appearance),

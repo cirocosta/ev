@@ -63,7 +63,6 @@ use crate::layout::{self, Env};
 use crate::node::flag;
 use crate::paint::{PaintCx, PaintEnv, Painter, Scope};
 use crate::present::{Capture, Presenter};
-#[cfg(feature = "async-pointer-scene")]
 use crate::scene_guard::SelectionHit;
 use crate::theme::Theme;
 use crate::ui::Ui;
@@ -93,7 +92,6 @@ pub trait App {
 
     /// Synchronizes native browser placement with the committed geometry.
     /// Include every visible browser and omit any covered by app chrome.
-    #[cfg(feature = "native-browser")]
     fn place_native_browsers(&mut self, _cx: &mut EventCx) {}
 
     /// observes pointer, scroll, magnify, key and text input before routing,
@@ -115,7 +113,6 @@ pub trait App {
     /// A previously admitted primary gesture ended without an actionable
     /// release in the app. Clear app-owned captures; do not activate a
     /// target. The toolkit may still complete a private text selection.
-    #[cfg(feature = "async-pointer-scene")]
     fn pointer_gesture_canceled(&mut self, _cx: &mut EventCx) {}
 
     /// Resolves one opt-in logical page after measurement and before paint.
@@ -202,13 +199,11 @@ pub struct EventCx<'a> {
     focus: Option<FocusRequest>,
     geometry: Geometry<'a>,
     primary_click: Option<Id>,
-    #[cfg(feature = "native-browser")]
     tab_destination: Option<Id>,
 }
 
 enum FocusRequest {
     NextFrame(Id),
-    #[cfg(feature = "native-browser")]
     Presented(Id),
 }
 
@@ -238,7 +233,6 @@ impl EventCx<'_> {
     }
 
     /// Sends a command to the window's native browser.
-    #[cfg(feature = "native-browser")]
     pub fn browser_command(
         &mut self,
         id: ev_host::BrowserId,
@@ -250,7 +244,6 @@ impl EventCx<'_> {
     }
 
     /// Applies the browser rectangles from the just-committed layout.
-    #[cfg(feature = "native-browser")]
     pub fn place_browsers(&mut self, placements: &[ev_host::BrowserPlacement]) {
         if let Some(window) = self.native_window() {
             window.place_browsers(placements);
@@ -284,14 +277,12 @@ impl EventCx<'_> {
     }
 
     /// The destination of the current Tab key in the committed focus order.
-    #[cfg(feature = "native-browser")]
     pub fn tab_destination(&self) -> Option<Id> {
         self.tab_destination
     }
 
     /// Transfers focus at a native keyboard boundary without waiting for a
     /// frame. The following key must already see the new focus owner.
-    #[cfg(feature = "native-browser")]
     pub fn focus_presented(&mut self, id: Id) {
         if self.geometry.get(id).is_some_and(|node| node.focusable()) {
             self.focus = Some(FocusRequest::Presented(id));
@@ -457,9 +448,6 @@ pub struct Driver<A: App, P: Presenter> {
     cause: Option<Cause>,
     input_nanos: u64,
     oldest_input: Option<ev_host::Time>,
-    #[cfg(feature = "input-trace")]
-    input_demand: u64,
-    #[cfg(feature = "async-pointer-scene")]
     scene_guard: Option<Box<crate::scene_guard::SceneGuard>>,
 }
 
@@ -479,7 +467,6 @@ impl<A: App, P: Presenter> Driver<A, P> {
         options: WindowOptions,
         theme: Theme,
     ) -> Self {
-        #[cfg(feature = "async-pointer-scene")]
         let scene_guard = presenter.has_pointer_scene().then(Box::default);
         Self {
             app,
@@ -506,9 +493,6 @@ impl<A: App, P: Presenter> Driver<A, P> {
             cause: None,
             input_nanos: 0,
             oldest_input: None,
-            #[cfg(feature = "input-trace")]
-            input_demand: 0,
-            #[cfg(feature = "async-pointer-scene")]
             scene_guard,
         }
     }
@@ -675,7 +659,6 @@ impl<A: App, P: Presenter> Driver<A, P> {
             focus: None,
             geometry: Geometry::new(&self.core.prev),
             primary_click: None,
-            #[cfg(feature = "native-browser")]
             tab_destination: None,
         };
         call(&mut self.app, &mut cx);
@@ -694,7 +677,6 @@ impl<A: App, P: Presenter> Driver<A, P> {
             Some(FocusRequest::NextFrame(id)) => {
                 self.core.inter.pending_focus = Some((id, 1));
             }
-            #[cfg(feature = "native-browser")]
             Some(FocusRequest::Presented(id)) => {
                 self.core.inter.focus = Some(id);
                 self.core.inter.focus_visible = true;
@@ -814,19 +796,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
         }
     }
 
-    /// Diagnostic count of input events for which the Driver noted demand.
-    /// It does not establish which input changed pixels.
-    #[cfg(feature = "input-trace")]
-    pub fn input_demand(&self) -> u64 {
-        self.input_demand
-    }
-
     /// Keeps the time of the oldest input a frame will show.
     fn note_input(&mut self, event: &Event) {
-        #[cfg(feature = "input-trace")]
-        {
-            self.input_demand = self.input_demand.wrapping_add(1);
-        }
         if let Some(t) = event.time() {
             self.oldest_input = Some(self.oldest_input.map_or(t, |oldest| oldest.min(t)));
         }
@@ -843,12 +814,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         clippy::too_many_lines,
         reason = "keep routing and frame requests together for each input kind"
     )]
-    fn input(
-        &mut self,
-        host: &mut dyn Host,
-        event: &Event,
-        #[cfg(feature = "async-pointer-scene")] selection_scene: Option<SelectionHit>,
-    ) {
+    fn input(&mut self, host: &mut dyn Host, event: &Event, selection_scene: Option<SelectionHit>) {
         let started = Instant::now();
         let core = &mut self.core;
         let order = next_event_order(&core.events);
@@ -860,10 +826,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 let hover = core.inter.hover;
                 let pressed_before = core.inter.pressed;
                 let threshold = core.theme.drag_threshold;
-                #[cfg(feature = "async-pointer-scene")]
                 let checked_hit = selection_scene.map(|selection| selection.node);
-                #[cfg(not(feature = "async-pointer-scene"))]
-                let checked_hit = None;
                 let (changed, hit) = core.inter.pointer(
                     &core.prev,
                     &mut core.input,
@@ -898,7 +861,6 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 // a modal float swallows what lands outside it
                 let blocked = at.is_some() && hit.is_none() && core.prev.modal_root().is_some();
                 let used = edge && (blocked || primary && press_owner.is_some());
-                #[cfg(feature = "async-pointer-scene")]
                 let used = used || selection_scene.is_some();
                 // a primary press or release on nothing is queued for the
                 // next frame without asking for one (an idle window stays
@@ -914,7 +876,6 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     queued.pointer_press = press_owner;
                     queued.pointer_dragging = dragging;
                     queued.pointer_epoch = epoch;
-                    #[cfg(feature = "async-pointer-scene")]
                     {
                         queued.selection_scene = selection_scene.map(|selection| selection.token);
                     }
@@ -1012,14 +973,12 @@ impl<A: App, P: Presenter> Driver<A, P> {
             }
             _ => None,
         };
-        #[cfg(feature = "native-browser")]
         let tab_destination = match event {
             Event::Key(key) => self.core.inter.tab_destination(&self.core.prev, key),
             _ => None,
         };
         let handled = self.with_cx(host, (window, "pre_input"), false, |app, cx| {
             cx.primary_click = primary_click;
-            #[cfg(feature = "native-browser")]
             {
                 cx.tab_destination = tab_destination;
             }
@@ -1081,7 +1040,6 @@ impl<A: App, P: Presenter> Driver<A, P> {
         handled
     }
 
-    #[cfg(feature = "async-pointer-scene")]
     fn cancel_async_pointer(&mut self, host: &mut dyn Host, window: WindowId, had_press: bool) {
         if self.core.cancel_press() {
             self.want(host, Cause::of("input-scene-canceled"));
@@ -1091,7 +1049,6 @@ impl<A: App, P: Presenter> Driver<A, P> {
         }
     }
 
-    #[cfg(feature = "async-pointer-scene")]
     fn end_app_pointer_capture(&mut self, host: &mut dyn Host, window: WindowId) {
         self.with_cx(
             host,
@@ -1114,7 +1071,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let Some(window) = self.window else {
             return;
         };
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         crate::selection_measure::frame_start(window);
         let now = time.now;
         let mut phases = PhaseTimes {
@@ -1217,7 +1174,6 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let mut paint_request = None;
         let mut paint_at = None;
         core.trace.surfaces.clear();
-        #[cfg(feature = "async-pointer-scene")]
         if let Some(guard) = &mut self.scene_guard {
             guard.begin_paint();
         }
@@ -1229,7 +1185,6 @@ impl<A: App, P: Presenter> Driver<A, P> {
             request_at: &mut paint_at,
             capture: &mut core.capture,
             trace: core.trace.on.then_some(&mut core.trace),
-            #[cfg(feature = "async-pointer-scene")]
             scene: self.scene_guard.as_deref_mut(),
             window,
             now,
@@ -1253,7 +1208,6 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     capture: &mut core.capture,
                     trace: None,
                     // Proof is limited to main-tree SurfaceViews.
-                    #[cfg(feature = "async-pointer-scene")]
                     scene: None,
                     window,
                     now,
@@ -1293,20 +1247,19 @@ impl<A: App, P: Presenter> Driver<A, P> {
             host,
             window,
             time,
-            #[cfg(feature = "native-measure")]
+            #[cfg(feature = "perf")]
             phases,
         );
         phases.render = nanos(t);
-        #[cfg(all(feature = "native-browser", feature = "native-measure"))]
+        #[cfg(feature = "perf")]
         let placement = crate::selection_measure::observing(window, None).then(Instant::now);
-        #[cfg(feature = "native-browser")]
         self.with_cx(
             host,
             (window, "native browser placement"),
             false,
             A::place_native_browsers,
         );
-        #[cfg(all(feature = "native-browser", feature = "native-measure"))]
+        #[cfg(feature = "perf")]
         let placement = placement.map(nanos);
         self.stats.frames += 1;
         self.stats.phases = phases;
@@ -1326,7 +1279,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         };
         self.capture_requested();
         self.after_frame(host, again, paint_at);
-        #[cfg(all(feature = "native-browser", feature = "native-measure"))]
+        #[cfg(feature = "perf")]
         if let Some(placement) = placement {
             crate::selection_measure::frame_finished(window, now, placement, nanos(frame_start));
         }
@@ -1339,19 +1292,19 @@ impl<A: App, P: Presenter> Driver<A, P> {
         host: &mut dyn Host,
         window: WindowId,
         time: &FrameTime,
-        #[cfg(feature = "native-measure")] phases: PhaseTimes,
+        #[cfg(feature = "perf")] phases: PhaseTimes,
     ) -> Option<Time> {
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         let measure_begin = crate::selection_measure::observing(window, None).then(|| {
             crate::selection_measure::poll(window, &self.presenter);
             host.now()
         });
         let palette = &self.core.theme.palette;
         let previous = self.presenter.serial();
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         let mut render_timing = None;
         self.stats.render = match host.window(window) {
-            #[cfg(feature = "native-measure")]
+            #[cfg(feature = "perf")]
             Some(w) if measure_begin.is_some() => {
                 let (stats, timing) =
                     self.presenter
@@ -1363,13 +1316,12 @@ impl<A: App, P: Presenter> Driver<A, P> {
             None => RenderStats::default(),
         };
         let serial = self.presenter.serial();
-        #[cfg(feature = "async-pointer-scene")]
         if let Some(guard) = &mut self.scene_guard {
             let submitted =
                 (serial != 0 && serial != previous && !self.stats.render.skipped).then_some(serial);
             guard.commit(submitted, &self.core.prev);
         }
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         if let Some(begin) = measure_begin {
             crate::selection_measure::draw(
                 window,
@@ -1546,15 +1498,13 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
         if self.window != Some(window) {
             return;
         }
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         if let Event::Pointer(pointer) = &event {
             crate::selection_measure::received(window, *pointer, || host.now());
         }
         // an adopted window never passed through `start`
         self.ensure_started(host);
-        #[cfg(feature = "async-pointer-scene")]
         let mut selection_scene = None;
-        #[cfg(feature = "async-pointer-scene")]
         if let Some(guard) = &mut self.scene_guard {
             let had_press = guard.has_press();
             if matches!(
@@ -1581,10 +1531,7 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
                 }
             }
         }
-        #[cfg(feature = "async-pointer-scene")]
         let ordinary_input = selection_scene.is_none();
-        #[cfg(not(feature = "async-pointer-scene"))]
-        let ordinary_input = true;
         if ordinary_input
             && matches!(
                 event,
@@ -1610,13 +1557,7 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
                 self.want(host, Cause::of("resize"));
             }
             Event::Pointer(_) | Event::Scroll(_) | Event::Magnify(_) | Event::Key(_) => {
-                self.input(
-                    host,
-                    &event,
-                    #[cfg(feature = "async-pointer-scene")]
-                    selection_scene,
-                );
-                #[cfg(feature = "async-pointer-scene")]
+                self.input(host, &event, selection_scene);
                 if selection_scene.is_some()
                     && matches!(&event, Event::Pointer(p) if p.kind == ev_host::PointerKind::Up)
                 {
@@ -1637,7 +1578,6 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
             }
             Event::Visibility(true) => self.want(host, Cause::of("visible")),
             Event::Visibility(false) => {}
-            #[cfg(feature = "native-browser")]
             Event::Browser(_) => {
                 self.with_cx(host, (window, "native browser"), false, |app, cx| {
                     app.event(cx, None, &event);
@@ -1681,7 +1621,7 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
 
     fn command(&mut self, host: &mut dyn Host, command: Command) {
         self.ensure_started(host);
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         if command == Command::Timer(crate::selection_measure::DRAIN_TIMER)
             && let Some(window) = self.window
         {

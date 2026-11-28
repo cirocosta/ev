@@ -10,8 +10,7 @@ doctest = false
 
 [features]
 linux-preview = ["dep:glow", "dep:ev-fonts", "dep:rustybuzz", "dep:tiny-skia"]
-native-measure = ["objc2-quartz-core/CABase"]
-perf = ["dep:ev-gauge"]
+perf = ["dep:ev-gauge", "objc2-quartz-core/CABase"]
 
 [dependencies]
 ev-gauge = { workspace = true, optional = true }

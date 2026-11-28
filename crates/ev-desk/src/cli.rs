@@ -225,10 +225,7 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
             Some((flag, value)) => (flag, Some(value)),
             None => (word, None),
         };
-        if flag == "--browser"
-            && inline.is_none()
-            && cfg!(all(target_os = "macos", feature = "native-browser"))
-        {
+        if flag == "--browser" && inline.is_none() && cfg!(target_os = "macos") {
             out.browser = true;
             continue;
         }

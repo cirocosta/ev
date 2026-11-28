@@ -42,7 +42,6 @@ impl External {
         self.work = self.work.checked_add(1).expect("surface work exhausted");
         self.placed = None;
     }
-    #[cfg(feature = "async-pointer-scene")]
     pub fn index_revision(&self) -> u64 {
         self.index
     }

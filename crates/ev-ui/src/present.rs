@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use ev_draw::color::Palette;
 use ev_draw::frame::Frame;
-#[cfg(feature = "native-measure")]
+#[cfg(feature = "perf")]
 use ev_draw::render::RenderTiming;
 use ev_draw::render::{NullRenderer, RenderStats, Renderer};
 use ev_host::{FrameTime, Time, Window};
@@ -42,7 +42,7 @@ pub trait Presenter {
     ) -> RenderStats;
 
     /// Draws one frame and reports render stages when the backend can time them.
-    #[cfg(feature = "native-measure")]
+    #[cfg(feature = "perf")]
     fn present_measured(
         &mut self,
         frame: &Frame,
@@ -67,13 +67,11 @@ pub trait Presenter {
 
     /// Opt in only if pointer events and display feedback use one clock
     /// and the event-time scene can be identified. No default path change.
-    #[cfg(feature = "async-pointer-scene")]
     fn has_pointer_scene(&self) -> bool {
         false
     }
 
     /// The serial actually displayed at this event time, or unknown.
-    #[cfg(feature = "async-pointer-scene")]
     fn pointer_scene_at(&self, _time: Time) -> Option<u64> {
         None
     }

@@ -183,7 +183,7 @@ pub(super) fn now() -> Time {
 }
 
 /// The same monotonic clock used by native input and presentation.
-#[cfg(feature = "native-measure")]
+#[cfg(feature = "perf")]
 pub fn measurement_now() -> Time {
     now()
 }

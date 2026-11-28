@@ -119,7 +119,6 @@ impl<'a> Geometry<'a> {
 
     /// Finds the adjacent keyboard stop after a native browser hands
     /// focus back to its chrome.
-    #[cfg(feature = "native-browser")]
     pub fn focus_step(&self, from: Id, forward: bool) -> Option<Id> {
         self.table.focus_step(Some(from), forward)
     }
@@ -127,7 +126,6 @@ impl<'a> Geometry<'a> {
     /// Visible rectangle for a native sibling under the canvas's floating UI.
     /// Vertical edge strips reserve space for pane resize handles. A menu
     /// intersecting the page or a window modal takes precedence over it.
-    #[cfg(feature = "native-browser")]
     pub fn native_browser_clip(&self, mut area: Rect) -> Option<Rect> {
         for float in &self.table.floats {
             if float.modal {

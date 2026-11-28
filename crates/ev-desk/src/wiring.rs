@@ -100,7 +100,6 @@ pub enum Mail {
     /// Fork outbox progress, independent of which pane is visible.
     Fork(crate::fork_ops::Event),
     /// A bounded per-tab control channel has an event for the window.
-    #[cfg(feature = "native-browser")]
     BrowserWake,
     /// A second launch asked for something.
     Request(Request),

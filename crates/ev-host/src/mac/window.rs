@@ -243,7 +243,6 @@ impl WindowDelegate {
             return;
         };
         self.with(|shared| {
-            #[cfg(feature = "native-browser")]
             if !window.isVisible() || window.isMiniaturized() {
                 // minimization may follow an occlusion event that already
                 // set the portable visibility flag to false.
@@ -298,7 +297,6 @@ pub struct MacWindow {
     shared: Rc<WindowShared>,
     window: Retained<NSWindow>,
     view: Retained<EvView>,
-    #[cfg(feature = "native-browser")]
     browsers: Option<super::browser::Tabs>,
     // the window holds its delegate weakly.
     _delegate: Retained<WindowDelegate>,
@@ -367,7 +365,6 @@ impl MacWindow {
             shared,
             window,
             view,
-            #[cfg(feature = "native-browser")]
             browsers: None,
             _delegate: delegate,
         }
@@ -375,7 +372,6 @@ impl MacWindow {
 
     /// Closes the window and stops its frame clock.
     pub(super) fn close(&mut self) {
-        #[cfg(feature = "native-browser")]
         drop(self.browsers.take());
         self.shared.teardown();
         self.window.setDelegate(None);
@@ -394,7 +390,6 @@ impl MacWindow {
         &self.shared
     }
 
-    #[cfg(feature = "native-browser")]
     pub(super) fn suspend_browsers(&self) {
         if let Some(tabs) = &self.browsers {
             tabs.suspend();
@@ -408,7 +403,7 @@ impl MacWindow {
     }
 
     /// `AppKit` live-resize state and the layer's transaction flag.
-    #[cfg(feature = "native-measure")]
+    #[cfg(feature = "perf")]
     pub fn measured_resize_state(&self) -> (bool, bool) {
         (
             self.window.inLiveResize(),
@@ -416,7 +411,7 @@ impl MacWindow {
         )
     }
 
-    #[cfg(feature = "native-measure")]
+    #[cfg(feature = "perf")]
     pub(super) fn window_number(&self) -> isize {
         self.window.windowNumber()
     }
@@ -426,13 +421,10 @@ impl MacWindow {
 pub(super) fn view_for_window(window: &NSWindow) -> Option<Retained<EvView>> {
     match window.contentView()?.downcast::<EvView>() {
         Ok(canvas) => Some(canvas),
-        #[cfg(feature = "native-browser")]
         Err(content) => content
             .downcast::<super::browser::BrowserRoot>()
             .ok()
             .map(|root| root.canvas()),
-        #[cfg(not(feature = "native-browser"))]
-        Err(_) => None,
     }
 }
 
@@ -521,7 +513,6 @@ impl Window for MacWindow {
 
     fn hide(&mut self) {
         self.window.orderOut(None);
-        #[cfg(feature = "native-browser")]
         self.suspend_browsers();
         self.shared.set_visible(false);
     }
@@ -570,7 +561,6 @@ impl Window for MacWindow {
             .setAppearance(NSAppearance::appearanceNamed(name).as_deref());
     }
 
-    #[cfg(feature = "native-browser")]
     fn browser_command(
         &mut self,
         id: crate::BrowserId,
@@ -610,7 +600,6 @@ impl Window for MacWindow {
         }
     }
 
-    #[cfg(feature = "native-browser")]
     fn place_browsers(&mut self, placements: &[crate::BrowserPlacement]) {
         if let Some(tabs) = &mut self.browsers {
             tabs.place(placements, &self.window);

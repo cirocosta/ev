@@ -28,7 +28,6 @@ fn button(ui: &mut Ui, id: Id) -> Response {
     )
 }
 
-#[cfg(feature = "native-browser")]
 #[test]
 fn browser_stop_can_handoff_before_the_next_key() {
     use common::events::key_down_with;

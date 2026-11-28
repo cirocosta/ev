@@ -148,12 +148,11 @@ impl<L: RowList> TextSelection<L> {
         self.anchor.zip(self.focus).is_some_and(|(a, b)| a != b)
     }
 
-    #[cfg(feature = "async-pointer-scene")]
     pub(crate) fn anchor_row(&self) -> Option<u64> {
         self.anchor.map(|point| point.row)
     }
 
-    #[cfg(feature = "native-measure")]
+    #[cfg(feature = "perf")]
     pub(crate) fn extent(&self) -> Option<crate::selection_measure::Extent> {
         let key = |point: TextPoint| (point.row, point.rev, point.byte);
         let (a, b) = (key(self.anchor?), key(self.focus?));
@@ -191,12 +190,12 @@ impl<L: RowList> TextSelection<L> {
         event: &UiEvent,
         pointer: &Pointer,
         owner: crate::id::Id,
-        #[cfg(feature = "native-measure")] measure: Option<ev_host::WindowId>,
+        #[cfg(feature = "perf")] measure: Option<ev_host::WindowId>,
     ) -> bool {
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         let measure =
             measure.filter(|_| event.target == Some(owner) || event.press_owner() == Some(owner));
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         let before_extent = measure.and_then(|_| self.extent());
         if self.press_epoch != event.press_epoch() || event.press_owner() != Some(owner) {
             self.stop_drag();
@@ -227,7 +226,7 @@ impl<L: RowList> TextSelection<L> {
                 self.note_presented(surface, selected.clone());
             }
         }
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         if let Some(window) = measure {
             crate::selection_measure::applied(window, *pointer, before_extent, self.extent());
         }
@@ -489,7 +488,7 @@ impl<L: RowList> TextSelection<L> {
         &mut self,
         surface: &Surface<L, P>,
         frame: &mut Frame,
-        #[cfg(feature = "native-measure")] mut visible: Option<&mut bool>,
+        #[cfg(feature = "perf")] mut visible: Option<&mut bool>,
     ) {
         if !self.can_extend(surface) {
             return;
@@ -551,7 +550,7 @@ impl<L: RowList> TextSelection<L> {
                     let slot = *slot.get_or_insert_with(|| {
                         frame.slot(Slot::new(Point::new(row.rect.x, row.rect.y), clip, 1.0))
                     });
-                    #[cfg(feature = "native-measure")]
+                    #[cfg(feature = "perf")]
                     if let Some(visible) = visible.as_deref_mut()
                         && !*visible
                     {

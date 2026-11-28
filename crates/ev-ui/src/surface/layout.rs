@@ -560,9 +560,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             index: s.index,
             rect: s.rect,
             chunk: s.held.as_ref().map(|h| &h.chunk),
-            #[cfg(feature = "native-measure")]
+            #[cfg(feature = "perf")]
             prepared_revision: s.held.as_ref().map(|h| h.rev),
-            #[cfg(any(feature = "probe", feature = "native-measure"))]
+            #[cfg(any(feature = "probe", feature = "perf"))]
             prepared_width: s.held.as_ref().map(|h| f32::from_bits(h.width)),
         })
     }

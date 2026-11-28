@@ -146,7 +146,6 @@ pub struct SurfaceView<L: RowList, P: Prepare<Row = L::Row>> {
     presented_clip: Rect,
     flow_edge: Option<Point>,
     flow_placed: bool,
-    #[cfg(feature = "async-pointer-scene")]
     selection_scene: Option<Box<crate::surface::scene::SelectionScene>>,
 }
 
@@ -177,7 +176,6 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             presented_clip: Rect::default(),
             flow_edge: None,
             flow_placed: false,
-            #[cfg(feature = "async-pointer-scene")]
             selection_scene: None,
         }
     }
@@ -193,7 +191,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
     }
 
     /// Reads the same selection text that the copy command would offer.
-    #[cfg(feature = "native-measure")]
+    #[cfg(feature = "perf")]
     pub fn measured_selection(&mut self) -> Option<String> {
         self.selection.as_mut()?.copy(&self.surface)
     }
@@ -307,12 +305,11 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         let mut click_at = None;
         let click_order = ui.last_click_order(self.full);
         let mut selection_copy = None;
-        #[cfg(feature = "native-measure")]
+        #[cfg(feature = "perf")]
         let measure = crate::selection_measure::observing(ui.window(), Some(self.full))
             .then_some(ui.window());
         // Input here can change the scroll anchor and selection, but cannot
         // replace the presented rows or mutate the model inside this declaration.
-        #[cfg(feature = "async-pointer-scene")]
         let mut checked_scene = None;
         // Unlike the public event stream, this includes proved asynchronous
         // selection continuations. Only their owning surface may read them.
@@ -320,7 +317,6 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             if let Some(selection) = &mut self.selection {
                 match &e.event {
                     Event::Pointer(p) => {
-                        #[cfg(feature = "async-pointer-scene")]
                         if let Some(token) = e.selection_scene {
                             if e.press_owner() != Some(self.full) {
                                 continue;
@@ -349,7 +345,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
                             e,
                             p,
                             self.full,
-                            #[cfg(feature = "native-measure")]
+                            #[cfg(feature = "perf")]
                             measure,
                         );
                         if suppress && click_order == Some(e.order) {
@@ -568,7 +564,6 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
     #[track_caller]
     pub fn paint(&mut self, cx: &mut PaintCx) {
         self.paint_with(cx, |_, _, chunk, frame, slot| frame.draw(chunk, slot));
-        #[cfg(feature = "async-pointer-scene")]
         self.note_selection_scene(cx);
     }
 
@@ -706,7 +701,6 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         }
     }
 
-    #[cfg(feature = "async-pointer-scene")]
     fn note_selection_scene(&mut self, cx: &mut PaintCx) {
         use crate::surface::scene::SelectionScene;
 
@@ -749,28 +743,28 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
     ) {
         draw(&self.surface, cx.frame());
         if let Some(selection) = &mut self.selection {
-            #[cfg(feature = "native-measure")]
+            #[cfg(feature = "perf")]
             let measure = crate::selection_measure::observing(cx.window(), Some(self.full));
             if let Some(point) = edge {
-                #[cfg(feature = "native-measure")]
+                #[cfg(feature = "perf")]
                 let before = measure.then(|| selection.extent()).flatten();
                 if selection.update_edge(&mut self.surface, point) && owns_edge {
                     cx.request_frame();
                 }
-                #[cfg(feature = "native-measure")]
+                #[cfg(feature = "perf")]
                 if measure {
                     crate::selection_measure::edge(cx.window(), before, selection.extent());
                 }
             }
-            #[cfg(feature = "native-measure")]
+            #[cfg(feature = "perf")]
             let mut visible = false;
             selection.paint(
                 &self.surface,
                 cx.frame(),
-                #[cfg(feature = "native-measure")]
+                #[cfg(feature = "perf")]
                 measure.then_some(&mut visible),
             );
-            #[cfg(feature = "native-measure")]
+            #[cfg(feature = "perf")]
             if measure {
                 match selection.extent() {
                     Some(extent) if visible => {

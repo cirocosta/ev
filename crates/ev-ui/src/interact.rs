@@ -315,7 +315,6 @@ impl Interaction {
         }
     }
 
-    #[cfg(feature = "async-pointer-scene")]
     pub fn selection_drag_only(&self, at: Point, threshold: f32, kind: PointerKind) -> bool {
         self.drag.is_some_and(|drag| {
             drag.payload.is_none() && (kind == PointerKind::Moved || drag.started_at(at, threshold))
@@ -480,7 +479,6 @@ impl Interaction {
         table.focus_step(self.focus, forward)
     }
 
-    #[cfg(feature = "native-browser")]
     pub fn tab_destination(&self, table: &Table, key: &KeyEvent) -> Option<Id> {
         if key.state != KeyState::Down
             || key.key != Key::Tab

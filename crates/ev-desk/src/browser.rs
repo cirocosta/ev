@@ -1,5 +1,4 @@
 //! A browser tab belongs to the viewing Mac and its opening session.
-#[cfg(feature = "native-browser")]
 pub(crate) mod native;
 
 use ev_ui::{Align, Edges, Id, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
@@ -9,7 +8,6 @@ use crate::chrome::controls;
 use crate::theme::{Styles, height, space};
 use crate::views::Body;
 
-#[cfg(feature = "native-browser")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Load {
     Loading,
@@ -22,31 +20,21 @@ pub struct BrowserTab {
     address: TextFieldState,
     viewport: Option<Id>,
     focus_address: bool,
-    #[cfg(feature = "native-browser")]
     command: Option<ev_host::BrowserCommand>,
-    #[cfg(feature = "native-browser")]
     history: (bool, bool),
-    #[cfg(feature = "native-browser")]
     editing_address: bool,
-    #[cfg(feature = "native-browser")]
     address_hint: &'static str,
     pub(crate) title: String,
     status: &'static str,
-    #[cfg(feature = "native-browser")]
     load: Load,
 }
 
 impl BrowserTab {
-    #[cfg(all(
-        target_os = "macos",
-        feature = "native-browser",
-        feature = "native-measure"
-    ))]
+    #[cfg(all(target_os = "macos", feature = "perf"))]
     pub(crate) fn measurement_viewport(&self) -> Option<Id> {
         self.viewport.filter(|_| self.status.is_empty())
     }
 
-    #[cfg(feature = "native-browser")]
     // used by the macOS viewer only
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn at(url: &str) -> Self {
@@ -70,7 +58,6 @@ impl BrowserTab {
         }
     }
 
-    #[cfg(feature = "native-browser")]
     fn history_buttons(&mut self, ui: &mut Ui, marks: &mut Vec<crate::icons::Mark>) {
         use crate::icons::Icon;
         use ev_host::BrowserCommand;
@@ -126,7 +113,6 @@ impl BrowserTab {
             }
             let input = ui.text_field(id, &mut self.address, "Web address", &field);
             submitted = input.submitted;
-            #[cfg(feature = "native-browser")]
             {
                 self.editing_address = input.focused && (input.changed || self.editing_address);
                 if input.changed || !input.focused {
@@ -134,15 +120,11 @@ impl BrowserTab {
                 }
             }
         });
-        #[cfg(feature = "native-browser")]
         if submitted {
             self.submit_address();
         }
-        #[cfg(not(feature = "native-browser"))]
-        let _ = submitted;
     }
 
-    #[cfg(feature = "native-browser")]
     fn submit_address(&mut self) {
         let input = self.address.text().trim();
         if input.is_empty() {
@@ -159,7 +141,6 @@ impl BrowserTab {
     }
 }
 
-#[cfg(feature = "native-browser")]
 fn typed_web_address(input: &str) -> Option<String> {
     if input.contains('\\') || input.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
@@ -206,7 +187,6 @@ fn typed_web_address(input: &str) -> Option<String> {
 
 impl Desk {
     pub(crate) fn browser_page(&mut self, ui: &mut Ui, serial: u64) {
-        #[cfg(feature = "native-browser")]
         let covered = self.browser_covered();
         let Some(view) = self
             .views
@@ -225,30 +205,19 @@ impl Desk {
             .gap(space::S8)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("navigation"), &row, |ui| {
-            #[cfg(feature = "native-browser")]
             tab.history_buttons(ui, &mut self.marks);
             tab.address_bar(ui, &self.styles);
         });
-        #[cfg(feature = "native-browser")]
         if !tab.address_hint.is_empty() {
             status_line(ui, &self.styles, Id::new("address-hint"), tab.address_hint);
         }
         status_line(ui, &self.styles, Id::new("status"), tab.status);
         let id = Id::new("web-content");
         tab.viewport = Some(ui.scoped(id));
-        #[cfg(feature = "native-browser")]
         ui.native_browser_viewport(
             id,
             &Style::column().grow(),
             !covered && tab.load == Load::Ready,
-        );
-        #[cfg(not(feature = "native-browser"))]
-        ui.group(
-            id,
-            ev_ui::Role::Group,
-            "Browser page",
-            &Style::column().grow(),
-            |_| {},
         );
     }
 }
@@ -265,7 +234,7 @@ fn status_line(ui: &mut Ui, styles: &Styles, id: Id, text: &str) {
     });
 }
 
-#[cfg(all(test, feature = "native-browser"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use ev_host::{BROWSER_BLANK_URL, BrowserCommand, BrowserEventKind};

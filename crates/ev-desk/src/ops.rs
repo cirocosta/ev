@@ -767,7 +767,6 @@ impl Desk {
                     self.set_settings_open(true);
                     self.bring_forward();
                 }
-                #[cfg(feature = "native-browser")]
                 Mail::BrowserWake => (),
                 Mail::Request(Request::Open { session }) => {
                     self.want(&session, false);

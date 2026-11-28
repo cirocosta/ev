@@ -6,10 +6,8 @@
 //! row's current revision and the current width and scale; otherwise the
 //! chunk (if any) is still drawn until a ready one replaces it.
 
-#[cfg(feature = "async-pointer-scene")]
 use std::num::NonZeroU64;
 use std::sync::Arc;
-#[cfg(feature = "async-pointer-scene")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -35,7 +33,6 @@ pub(super) struct Held {
     pub rev: u32,
     pub width: u32,
     pub scale: u32,
-    #[cfg(feature = "async-pointer-scene")]
     preparation: AtomicU64,
 }
 
@@ -46,19 +43,16 @@ impl Held {
             rev,
             width,
             scale,
-            #[cfg(feature = "async-pointer-scene")]
             preparation: AtomicU64::new(0),
         })
     }
 
-    #[cfg(feature = "async-pointer-scene")]
     pub fn preparation(&self) -> Option<NonZeroU64> {
         NonZeroU64::new(self.preparation.load(Ordering::Relaxed))
     }
 
     /// Assign an identity only when a presenter observes this preparation.
     /// A proof keeps the number without keeping an Arc allocation alive.
-    #[cfg(feature = "async-pointer-scene")]
     pub fn stamp_preparation(&self) -> Option<NonZeroU64> {
         static NEXT_PREPARATION: AtomicU64 = AtomicU64::new(1);
         if let Some(id) = self.preparation() {
