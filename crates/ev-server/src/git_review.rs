@@ -271,7 +271,7 @@ fn invalid_output() -> ServerError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ev_protocol::git_review::{FileStatus, HistoryScope, Trees};
+    use ev_protocol::git_review::{FileStatus, HistoryScope, PatchUnavailable, Trees};
     use std::process::Command;
 
     #[test]
@@ -469,9 +469,23 @@ mod tests {
         let untracked = git.worktree_patch(Untracked, "[new]").unwrap();
         assert_eq!(untracked.diff.hunks[0].lines, ["+new without newline"]);
         assert!(untracked.no_newline_after);
-        for path in ["link", "../file", "/dev/null", "ignored", ".git/config"] {
+        for path in ["../file", "/dev/null", ".git/config"] {
             assert!(git.worktree_patch(Untracked, path).is_err(), "{path}");
         }
+        // a listed link is refused on its own row: the anchored walk
+        // stops at the link and its exact errno keeps that distinct
+        // from a file that is gone.
+        assert_eq!(
+            git.worktree_patch(Untracked, "link").unwrap().unavailable,
+            Some(PatchUnavailable::Unsupported)
+        );
+        assert_eq!(
+            git.worktree_patch(Untracked, "ignored")
+                .unwrap()
+                .unavailable,
+            Some(PatchUnavailable::Gone),
+            "a path outside the untracked listing is gone, not a request error"
+        );
         assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         let tip = git.history_tip().unwrap();
         assert_eq!(tip.branch.as_deref(), Some("refs/heads/main"));
@@ -487,6 +501,81 @@ mod tests {
         let deleted = git.worktree_patch(Staged, "file").unwrap();
         assert_eq!(deleted.diff.hunks.len(), 1);
         assert_eq!(deleted.diff.hunks[0].lines, ["-original"]);
+    }
+
+    #[test]
+    fn worktree_preview_refusals_stay_on_their_file() {
+        use ev_protocol::git_review::ChangeGroup::{Staged, Unstaged, Untracked};
+        use std::fs;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        run(&root, &["init", "-q", "-b", "main"]);
+        fs::write(root.join("tracked"), "original\n").unwrap();
+        run(&root, &["add", "--all"]);
+        run(&root, &["commit", "-qm", "base"]);
+        let head = repository(root.to_str().unwrap()).unwrap().head.unwrap();
+        fs::write(root.join("tracked"), "changed\n").unwrap();
+        fs::write(root.join("small"), "small\n").unwrap();
+        fs::write(root.join("with\\backslash"), "unsupported name\n").unwrap();
+        fs::write(root.join("big"), vec![b'a'; super::diff::PATCH_BYTES + 1]).unwrap();
+        fs::write(root.join("secret"), "never shown\n").unwrap();
+        std::os::unix::fs::symlink("secret", root.join("aliased")).unwrap();
+
+        let git = Git::new(root.to_str().unwrap()).unwrap();
+        let unavailable = |group, path| git.worktree_patch(group, path).unwrap().unavailable;
+        assert_eq!(
+            unavailable(Untracked, "big"),
+            Some(PatchUnavailable::Oversized)
+        );
+        assert_eq!(
+            unavailable(Untracked, "aliased"),
+            Some(PatchUnavailable::Unsupported)
+        );
+        assert_eq!(
+            unavailable(Untracked, "with\\backslash"),
+            Some(PatchUnavailable::Unsupported)
+        );
+        let alias = git.worktree_patch(Untracked, "aliased").unwrap();
+        assert!(alias.diff.hunks.is_empty(), "the link target was not read");
+        let small = git.worktree_patch(Untracked, "small").unwrap();
+        assert_eq!(small.unavailable, None);
+        assert_eq!(small.diff.hunks[0].lines, ["+small"]);
+
+        // a tracked change reverted before the preview is read is gone;
+        // the pinned comparison keeps its existing 404.
+        fs::write(root.join("tracked"), "original\n").unwrap();
+        assert_eq!(
+            unavailable(Unstaged, "tracked"),
+            Some(PatchUnavailable::Gone)
+        );
+        assert_eq!(unavailable(Staged, "tracked"), Some(PatchUnavailable::Gone));
+        let pinned = Trees {
+            base: Some(head.clone()),
+            head,
+        };
+        let error = git.patch(&pinned, "tracked").unwrap_err();
+        assert_eq!(error.status, axum::http::StatusCode::NOT_FOUND);
+
+        // the cap kept: exactly at it still parses, one byte over is
+        // an oversized row.
+        fs::write(root.join("edge"), vec![b'a'; super::diff::PATCH_BYTES]).unwrap();
+        let edge = git.worktree_patch(Untracked, "edge").unwrap();
+        assert_eq!(edge.unavailable, None);
+        assert_eq!(edge.diff.more, 1);
+
+        // removing a listed untracked file before its preview is read
+        // is gone as well.
+        fs::remove_file(root.join("small")).unwrap();
+        assert_eq!(
+            unavailable(Untracked, "small"),
+            Some(PatchUnavailable::Gone)
+        );
     }
 
     pub(super) fn run(root: &Path, args: &[&str]) {

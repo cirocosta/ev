@@ -158,8 +158,8 @@ fn visible_history_reloads_when_head_moves() {
 }
 
 #[test]
-fn unchanged_worktree_polls_recover_a_refused_patch_and_reach_the_ninth_file() {
-    use ev_protocol::git_review::{ChangeGroup, Patch, WorktreeFile};
+fn unchanged_worktree_polls_recover_an_oversized_patch_and_reach_the_ninth_file() {
+    use ev_protocol::git_review::{ChangeGroup, Patch, PatchUnavailable, WorktreeFile};
     use std::time::Duration;
 
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
@@ -237,7 +237,7 @@ fn unchanged_worktree_polls_recover_a_refused_patch_and_reach_the_ninth_file() {
         Operation::Worktree
     );
     draw_reply(&mut rig, &bus, next + 1, files.clone());
-    const REFUSAL: &str = "this untracked file is too large to preview";
+    const REFUSAL: &str = "This file is too large to preview.";
     {
         let mut calls = bus.git.lock().unwrap();
         assert_eq!(
@@ -251,22 +251,18 @@ fn unchanged_worktree_polls_recover_a_refused_patch_and_reach_the_ninth_file() {
             .reply
             .take()
             .unwrap()
-            .send(Err(ev_live::RequestError::new(REFUSAL)))
+            .send(Ok(Answer::Patch(Patch {
+                diff: ev_protocol::DiffFacts {
+                    path: "file-0.txt".into(),
+                    ..Default::default()
+                },
+                unavailable: Some(PatchUnavailable::Oversized),
+                ..Patch::default()
+            })))
             .unwrap();
     }
     next += 2;
-    let shows_refusal = |desk: &ev_desk::app::Desk| {
-        let views = desk.views();
-        let Body::Review(review) = &views.get(views.shown.unwrap()).unwrap().body else {
-            panic!("expected the worktree reader");
-        };
-        review.patch_rows().any(|row| {
-            row.chunk
-                .into_iter()
-                .flat_map(ev_draw::chunk::Chunk::texts)
-                .any(|text| text.shaped.source() == Some(REFUSAL))
-        })
-    };
+    let shows_refusal = |desk: &ev_desk::app::Desk| shows_patch(desk, REFUSAL);
     rig.settle("file-local refusal is shown", |desk| shows_refusal(desk));
     for i in 1..9 {
         assert_eq!(patch(&mut rig, &mut next), format!("file-{i}.txt"));
@@ -285,6 +281,104 @@ fn unchanged_worktree_polls_recover_a_refused_patch_and_reach_the_ninth_file() {
     assert!(
         !shows_refusal(rig.desk()),
         "the unchanged list did not prevent recovery"
+    );
+}
+
+#[test]
+fn a_file_local_worktree_refusal_keeps_its_neighbour_loading() {
+    use ev_protocol::git_review::{ChangeGroup, Patch, PatchUnavailable};
+
+    enum Refusal {
+        Typed(PatchUnavailable),
+        Older(&'static str),
+    }
+    for refusal in [
+        Refusal::Typed(PatchUnavailable::Unsupported),
+        Refusal::Older("only regular untracked files can be previewed"),
+    ] {
+        let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+        let (refused, next) = open_unstaged_files(
+            &mut rig,
+            &bus,
+            vec![untracked("link"), untracked("small.txt")],
+        );
+        assert_eq!(next, 6);
+        assert_eq!(
+            bus.git.lock().unwrap()[refused].query.operation,
+            Operation::WorktreePatch {
+                group: ChangeGroup::Untracked,
+                path: "link".into(),
+            }
+        );
+        let note: &'static str = match &refusal {
+            Refusal::Typed(_) => "This file cannot be previewed.",
+            Refusal::Older(message) => message,
+        };
+        {
+            let mut calls = bus.git.lock().unwrap();
+            let reply = calls[refused].reply.take().unwrap();
+            match refusal {
+                Refusal::Typed(reason) => reply
+                    .send(Ok(Answer::Patch(Patch {
+                        diff: ev_protocol::DiffFacts {
+                            path: "link".into(),
+                            ..Default::default()
+                        },
+                        unavailable: Some(reason),
+                        ..Patch::default()
+                    })))
+                    .unwrap(),
+                Refusal::Older(message) => reply
+                    .send(Err(ev_live::RequestError::new(message)))
+                    .unwrap(),
+            }
+        }
+        rig.settle("the refusal stays on its own row", |desk| {
+            shows_patch(desk, note)
+        });
+        wait_for(&mut rig, &bus, 7);
+        assert_eq!(
+            bus.git.lock().unwrap()[6].query.operation,
+            Operation::WorktreePatch {
+                group: ChangeGroup::Untracked,
+                path: "small.txt".into(),
+            },
+            "the refused row does not stop the next file"
+        );
+        draw_reply(&mut rig, &bus, 6, small_patch());
+        rig.settle("the neighbouring patch still renders", |desk| {
+            shows_patch(desk, "@@ −0,0 +1,1 @@")
+        });
+        assert!(shows_patch(rig.desk(), note));
+    }
+}
+
+#[test]
+fn a_repository_failure_still_stops_the_whole_reader() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let (refused, next) = open_unstaged_files(
+        &mut rig,
+        &bus,
+        vec![untracked("link"), untracked("small.txt")],
+    );
+    const FAILURE: &str = "the Git worktree at this location changed; reopen the repository";
+    bus.git.lock().unwrap()[refused]
+        .reply
+        .take()
+        .unwrap()
+        .send(Err(ev_live::RequestError::new(FAILURE)))
+        .unwrap();
+    let started = std::time::Instant::now();
+    while rig.center_of(FAILURE).is_none() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rig.pump();
+    }
+    assert!(
+        bus.git.lock().unwrap()[next..]
+            .iter()
+            .all(|call| !matches!(call.query.operation, Operation::WorktreePatch { .. })),
+        "a repository failure must not keep requesting files"
     );
 }
 
@@ -770,6 +864,102 @@ fn answer(bus: &Bus, index: usize, value: Answer) {
         .unwrap()
         .send(Ok(value))
         .unwrap();
+}
+
+/// Opens Unstaged Changes with `rows` and answers the first live poll.
+/// Returns the first patch request and the next free call index.
+fn open_unstaged_files(
+    rig: &mut Rig,
+    bus: &Bus,
+    rows: Vec<ev_protocol::git_review::WorktreeFile>,
+) -> (usize, usize) {
+    let list = Answer::Worktree(rows.clone());
+    rig.resize(1440.0, 950.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(rig, bus, 1);
+    draw_reply(
+        rig,
+        bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".into(),
+            head: Some("b".repeat(40)),
+            ..Repository::default()
+        }),
+    );
+    wait_for(rig, bus, 3);
+    draw_reply(rig, bus, 1, Answer::History(History::default()));
+    draw_reply(
+        rig,
+        bus,
+        2,
+        Answer::WorktreeSummary(WorktreeSummary {
+            staged: 0,
+            unstaged: rows.len(),
+        }),
+    );
+    rig.click_label("Unstaged changes");
+    draw_reply(rig, bus, 3, list.clone());
+    wait_for(rig, bus, 6);
+    assert_eq!(
+        bus.git.lock().unwrap()[5].query.operation,
+        Operation::Worktree,
+        "the first live poll follows the first patch request"
+    );
+    draw_reply(rig, bus, 5, list);
+    assert!(matches!(
+        bus.git.lock().unwrap()[4].query.operation,
+        Operation::WorktreePatch { .. }
+    ));
+    (4, 6)
+}
+
+fn small_patch() -> Answer {
+    Answer::Patch(ev_protocol::git_review::Patch {
+        diff: ev_protocol::DiffFacts {
+            path: "small.txt".into(),
+            hunks: vec![ev_protocol::Hunk {
+                old_start: 0,
+                old_lines: 0,
+                new_start: 1,
+                new_lines: 1,
+                section: String::new(),
+                lines: vec!["+small".into()],
+            }],
+            more: 0,
+        },
+        ..ev_protocol::git_review::Patch::default()
+    })
+}
+
+/// One untracked row of a worktree catalogue.
+fn untracked(path: &str) -> ev_protocol::git_review::WorktreeFile {
+    ev_protocol::git_review::WorktreeFile {
+        group: ev_protocol::git_review::ChangeGroup::Untracked,
+        file: File {
+            path: path.into(),
+            status: FileStatus::Added,
+            added: 0,
+            removed: 0,
+            binary: false,
+            unreadable_path: false,
+            mode: None,
+        },
+    }
+}
+
+/// Whether the open worktree reader paints `needle` in its patch rows.
+fn shows_patch(desk: &ev_desk::app::Desk, needle: &str) -> bool {
+    let views = desk.views();
+    let Body::Review(review) = &views.get(views.shown.unwrap()).unwrap().body else {
+        panic!("expected the worktree reader");
+    };
+    review.patch_rows().any(|row| {
+        row.chunk
+            .into_iter()
+            .flat_map(ev_draw::chunk::Chunk::texts)
+            .any(|text| text.shaped.source() == Some(needle))
+    })
 }
 
 #[test]

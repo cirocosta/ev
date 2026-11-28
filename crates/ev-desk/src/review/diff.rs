@@ -12,7 +12,7 @@ use ev_draw::{
 };
 use ev_edit::highlight::{Language, highlight_language};
 use ev_live::Tree;
-use ev_protocol::git_review::{File, FileStatus, Patch};
+use ev_protocol::git_review::{File, FileStatus, Patch, PatchUnavailable};
 #[cfg(feature = "perf")]
 use ev_ui::surface::Anchor;
 use ev_ui::{
@@ -470,6 +470,9 @@ pub struct PreparedPatch {
 
 impl PreparedPatch {
     pub(super) fn new(patch: &Patch) -> Self {
+        if let Some(reason) = patch.unavailable {
+            return Self::refused(reason);
+        }
         let mut unified = Vec::new();
         let mut split = Vec::new();
         append(&mut unified, patch, false);
@@ -483,6 +486,18 @@ impl PreparedPatch {
         }
     }
 
+    /// A host refused this one file's preview; its row keeps its place
+    /// and the rest of the reader keeps working.
+    pub(super) fn refused(reason: PatchUnavailable) -> Self {
+        Self::unavailable(match reason {
+            PatchUnavailable::Oversized => "This file is too large to preview.",
+            PatchUnavailable::Unsupported => "This file cannot be previewed.",
+            PatchUnavailable::Gone => "This file changed before its preview was read.",
+            PatchUnavailable::Unknown => "Preview unavailable.",
+        })
+    }
+
+    /// The exact words of an older server's file-local refusal.
     pub(super) fn unavailable(message: &str) -> Self {
         Self {
             unified: Vec::new(),

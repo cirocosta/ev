@@ -3,14 +3,16 @@ use std::io::Read;
 use std::path::{Component, Path};
 
 use ev_protocol::git_review::{
-    ChangeGroup, File, FileStatus, ModeChange, Patch, Trees, WorktreeFile,
+    ChangeGroup, File, FileStatus, ModeChange, Patch, PatchUnavailable, Trees, WorktreeFile,
 };
 use ev_protocol::{DiffFacts, Hunk};
+
+use crate::files::OpenError;
 
 use super::{Git, ServerError, invalid_output, require_commit};
 
 const PATCH_LINES: usize = 8_192;
-const PATCH_BYTES: usize = 384 * 1024;
+pub(super) const PATCH_BYTES: usize = 384 * 1024;
 const LINE_BYTES: usize = 8 * 1024;
 
 impl Git<'_> {
@@ -70,14 +72,18 @@ impl Git<'_> {
     }
 
     pub(super) fn patch(&self, trees: &Trees, path: &str) -> Result<Patch, ServerError> {
-        read_patch(path, |flags| self.diff(trees, flags, Some(path)))
+        read_patch(path, |flags| self.diff(trees, flags, Some(path)))?
+            .ok_or_else(|| ServerError::not_found("the file did not change in this comparison"))
     }
 }
 
+/// The exact change for `path`, or `None` when this comparison does not
+/// list it. A worktree caller answers that on the row; a pinned
+/// comparison keeps its 404.
 fn read_patch(
     path: &str,
     diff: impl Fn(&[&str]) -> Result<Vec<u8>, ServerError>,
-) -> Result<Patch, ServerError> {
+) -> Result<Option<Patch>, ServerError> {
     // Literal pathspecs still include descendants when a file becomes a
     // directory. Pick the exact raw entry and keep only its status.
     let raw = diff(&["--raw", "-z"])?;
@@ -96,11 +102,7 @@ fn read_patch(
         Some("D") => "--diff-filter=D",
         Some("M") => "--diff-filter=M",
         Some("T") => "--diff-filter=T",
-        _ => {
-            return Err(ServerError::not_found(
-                "the file did not change in this comparison",
-            ));
-        }
+        _ => return Ok(None),
     };
     let diff = diff(&[
         "--patch",
@@ -112,15 +114,15 @@ fn read_patch(
         "--output-indicator-context= ",
     ])?;
     match std::str::from_utf8(&diff) {
-        Ok(text) => parse(text, path),
-        Err(_) => Ok(Patch {
+        Ok(text) => parse(text, path).map(Some),
+        Err(_) => Ok(Some(Patch {
             diff: DiffFacts {
                 path: path.to_owned(),
                 ..DiffFacts::default()
             },
             unreadable_text: true,
             ..Patch::default()
-        }),
+        })),
     }
 }
 
@@ -251,25 +253,36 @@ impl Git<'_> {
         }
         if group != ChangeGroup::Untracked {
             let config = self.worktree_config()?;
-            return read_patch(path, |flags| {
+            return match read_patch(path, |flags| {
                 self.tracked_diff(&config, group, flags, Some(path))
-            });
+            })? {
+                Some(changed) => Ok(changed),
+                // the comparison no longer lists this change: the row is
+                // stale, not the review request.
+                None => Ok(refused(path, PatchUnavailable::Gone)),
+            };
         }
         if !nul_fields(&self.untracked(Some(path))?).any(|entry| entry == path.as_bytes()) {
-            return Err(ServerError::not_found("the file is no longer untracked"));
+            return Ok(refused(path, PatchUnavailable::Gone));
         }
-        let file = crate::files::open(self.root, path, false)?;
+        let file = match crate::files::open_entry(self.root, path, false) {
+            Ok(file) => file,
+            Err(OpenError::Refused(errno)) => match refusal(errno) {
+                Some(reason) => return Ok(refused(path, reason)),
+                None => return Err(ServerError::path(errno)),
+            },
+            Err(OpenError::Root(error)) => return Err(error.into()),
+            // Git listed this exact entry, but the file opener may still
+            // reject its spelling (for example, a literal backslash).
+            Err(OpenError::Path(_)) => return Ok(refused(path, PatchUnavailable::Unsupported)),
+        };
         if !file.metadata()?.is_file() {
-            return Err(ServerError::invalid(
-                "only regular untracked files can be previewed",
-            ));
+            return Ok(refused(path, PatchUnavailable::Unsupported));
         }
         let mut bytes = Vec::new();
         file.take(PATCH_BYTES as u64 + 1).read_to_end(&mut bytes)?;
         if bytes.len() > PATCH_BYTES {
-            return Err(ServerError::invalid(
-                "this untracked file is too large to preview",
-            ));
+            return Ok(refused(path, PatchUnavailable::Oversized));
         }
         let Some(text) = std::str::from_utf8(&bytes)
             .ok()
@@ -297,6 +310,32 @@ impl Git<'_> {
             diff.push_str("\\ No newline at end of file\n");
         }
         parse(&diff, path)
+    }
+}
+
+/// One file the host will not preview, without failing the request.
+fn refused(path: &str, reason: PatchUnavailable) -> Patch {
+    Patch {
+        diff: DiffFacts {
+            path: path.to_owned(),
+            ..DiffFacts::default()
+        },
+        unavailable: Some(reason),
+        ..Patch::default()
+    }
+}
+
+/// The entry-local errno the fd-anchored nofollow walk produced. Only
+/// evidence-backed entry-local conditions become a row outcome; other
+/// failures (I/O, resource limits) stay failures of the whole request.
+fn refusal(errno: rustix::io::Errno) -> Option<PatchUnavailable> {
+    use rustix::io::Errno;
+    match errno {
+        Errno::LOOP | Errno::ACCESS | Errno::PERM | Errno::ISDIR => {
+            Some(PatchUnavailable::Unsupported)
+        }
+        Errno::NOENT | Errno::NOTDIR => Some(PatchUnavailable::Gone),
+        _ => None,
     }
 }
 
@@ -422,6 +461,7 @@ fn parse(text: &str, path: &str) -> Result<Patch, ServerError> {
         no_newline_before,
         no_newline_after,
         unreadable_text: false,
+        unavailable: None,
     })
 }
 

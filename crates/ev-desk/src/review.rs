@@ -613,17 +613,13 @@ impl Review {
                     self.more = true;
                 }
                 let message = error.to_string();
-                if let Operation::WorktreePatch {
-                    group: ChangeGroup::Untracked,
-                    path,
-                } = &operation
-                    && matches!(error, RequestError::Failed(_))
-                    && message.contains("this untracked file is too large to preview")
+                if let Operation::WorktreePatch { group, path } = &operation
+                    && let Some(refusal) = legacy_preview_refusal(*group, &error)
                 {
                     self.accept_patch(
                         path,
-                        Some(ChangeGroup::Untracked),
-                        diff::PreparedPatch::unavailable(&message),
+                        Some(*group),
+                        diff::PreparedPatch::unavailable(refusal),
                     );
                     return true;
                 }
@@ -823,6 +819,28 @@ impl Review {
 
 fn previewable(file: &File) -> bool {
     !file.binary && !file.unreadable_path
+}
+
+/// Whole-message refusals from a server older than `Patch.unavailable`.
+/// Only a worktree patch's own row becomes unavailable: routing,
+/// repository, and version failures keep stopping the whole reader.
+fn legacy_preview_refusal(group: ChangeGroup, error: &RequestError) -> Option<&str> {
+    let RequestError::Failed(message) = error else {
+        return None;
+    };
+    let file_local = matches!(
+        (&**message, group),
+        (
+            "this untracked file is too large to preview"
+                | "only regular untracked files can be previewed"
+                | "the file is no longer untracked",
+            ChangeGroup::Untracked,
+        ) | (
+            "the file did not change in this comparison",
+            ChangeGroup::Staged | ChangeGroup::Unstaged,
+        )
+    );
+    file_local.then_some(&**message)
 }
 
 fn short_id(id: &str) -> &str {

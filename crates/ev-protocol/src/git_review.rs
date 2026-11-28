@@ -182,6 +182,23 @@ pub struct ModeChange {
     pub after: String,
 }
 
+/// Why a host will not produce one file's preview. This is an answer
+/// about that `(group, path)`, not a failed request: the other files
+/// keep loading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatchUnavailable {
+    /// The file is larger than the host's preview cap.
+    Oversized,
+    /// The host does not open paths of this kind, such as links.
+    Unsupported,
+    /// The listed change was gone by the time the preview was read.
+    Gone,
+    /// A reason added after this viewer was built.
+    #[serde(other)]
+    Unknown,
+}
+
 /// Git-specific metadata stays separate from the hunk's numbered lines.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Patch {
@@ -192,4 +209,59 @@ pub struct Patch {
     pub no_newline_before: bool,
     #[serde(default)]
     pub no_newline_after: bool,
+    /// Absent for an ordinary patch and for hosts that predate this
+    /// field. A set reason means `diff` carries no rows on purpose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<PatchUnavailable>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn encoded(patch: &Patch) -> Value {
+        serde_json::to_value(patch).expect("a patch encodes")
+    }
+
+    #[test]
+    fn an_available_patch_keeps_the_older_wire_shape() {
+        let patch = Patch::default();
+        let value = encoded(&patch);
+        assert!(value.get("unavailable").is_none(), "{value}");
+        assert_eq!(serde_json::from_value::<Patch>(value).unwrap(), patch);
+    }
+
+    #[test]
+    fn a_typed_reason_round_trips_and_an_unknown_one_stays_readable() {
+        for reason in [
+            PatchUnavailable::Oversized,
+            PatchUnavailable::Unsupported,
+            PatchUnavailable::Gone,
+        ] {
+            let patch = Patch {
+                unavailable: Some(reason),
+                ..Patch::default()
+            };
+            let value = encoded(&patch);
+            assert_eq!(serde_json::from_value::<Patch>(value).unwrap(), patch);
+        }
+        let newer = json!({
+            "diff": {"path": "link", "hunks": [], "more": 0},
+            "unavailable": "a_reason_from_a_newer_host",
+        });
+        assert_eq!(
+            serde_json::from_value::<Patch>(newer).unwrap().unavailable,
+            Some(PatchUnavailable::Unknown)
+        );
+        // a reader that does not know a member still decodes the rest.
+        let additive = json!({
+            "diff": {"path": "link", "hunks": [], "more": 0},
+            "unavailable": "unsupported",
+            "added_later": true,
+        });
+        let patch = serde_json::from_value::<Patch>(additive).unwrap();
+        assert_eq!(patch.unavailable, Some(PatchUnavailable::Unsupported));
+        assert_eq!(patch.diff.path, "link");
+    }
 }
