@@ -86,8 +86,8 @@ actor GoalExtensions {
 }
 
 /// Adding turns to a Goal its turn limit stopped: offered only when the
-/// owner says `goal-extend-v1` and its eligibility snapshot says yes,
-/// never from `.spent` alone, which a spent token ceiling shares.
+/// owner's eligibility snapshot says yes, never from `.spent` alone,
+/// which a spent token ceiling shares.
 @MainActor @Observable
 final class GoalExtension {
     struct Offer: Equatable {
@@ -110,9 +110,6 @@ final class GoalExtension {
         /// Nothing to offer or say: no Goal, not turn-limited, or the
         /// owner could not be asked.
         case hidden
-        /// The owner predates the command; editing then resuming is not
-        /// the same thing, so nothing stands in for it.
-        case upgrade
         case offer(Offer)
         case unavailable(GoalExtendReason?)
         /// The owner's Goal is not the one this page shows: the feed is
@@ -140,20 +137,17 @@ final class GoalExtension {
     private let ref: SessionRef
     private let pairing: String
     private let store: GoalExtensions
-    private let capabilities: () async throws -> [String]
     private let preview: () async throws -> GoalExtensionPreview
     private let extend: (GoalExtensionRequest) async throws -> EvClient.CommandReceipt
 
     init(
         ref: SessionRef, pairing: String = "", store: GoalExtensions,
-        capabilities: @escaping () async throws -> [String],
         preview: @escaping () async throws -> GoalExtensionPreview,
         extend: @escaping (GoalExtensionRequest) async throws -> EvClient.CommandReceipt
     ) {
         self.ref = ref
         self.pairing = pairing
         self.store = store
-        self.capabilities = capabilities
         self.preview = preview
         self.extend = extend
     }
@@ -162,7 +156,6 @@ final class GoalExtension {
         self.init(
             ref: SessionRef(server: client.endpoint.baseURL, id: session),
             pairing: client.endpoint.pairing, store: store,
-            capabilities: { try await client.info().capabilities },
             preview: { try await client.goalExtensionPreview(session) },
             extend: { r in
                 try await client.extendGoal(
@@ -195,12 +188,6 @@ final class GoalExtension {
         }
         if let kept = await store.pending(ref, pairing: pairing) {
             return publish(.uncertain(kept))
-        }
-        guard let capabilities = try? await capabilities() else {
-            return publish(.hidden)
-        }
-        guard capabilities.contains(Command.goalExtendCapability) else {
-            return publish(.upgrade)
         }
         guard let snapshot = try? await preview() else {
             return publish(.hidden)

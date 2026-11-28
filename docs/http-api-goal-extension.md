@@ -1,9 +1,7 @@
 # Extending a Goal over HTTP
 
-Check the executing owner's `GET /v1/info` for `goal-extend-v1` before
-using these operations. The capability describes route support, even if
-the default provider cannot run Goals. If it is absent, keep the user's
-draft and offer an upgrade. Do not fall back to edit followed by resume.
+Every owner serves these operations, even if the default provider cannot
+run Goals. Do not substitute an edit followed by resume.
 
 ## Read eligibility
 

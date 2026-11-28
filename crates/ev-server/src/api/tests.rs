@@ -2936,7 +2936,6 @@ async fn info_advertises_route_capabilities() {
         "{info}"
     );
     assert!(capabilities.iter().any(|c| c == "journal-lineage-v1"));
-    assert!(capabilities.iter().any(|c| c == ev_protocol::GOAL_EXTEND));
     assert!(
         capabilities.iter().all(|c| matches!(
             c.as_str(),
@@ -2965,7 +2964,6 @@ async fn info_advertises_route_capabilities() {
                     | "github-pull-ready-v1"
                     | "github-issue-input-v1"
                     | ev_protocol::PLAN_FEEDBACK
-                    | ev_protocol::GOAL_EXTEND
             )
         )),
         "{info}"
@@ -4883,8 +4881,7 @@ async fn info_keeps_the_provider_row_schema() {
             "github-formal-review-v1",
             "github-pull-ready-v1",
             "github-issue-input-v1",
-            ev_protocol::PLAN_FEEDBACK,
-            ev_protocol::GOAL_EXTEND
+            ev_protocol::PLAN_FEEDBACK
         ])
     );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
@@ -4956,8 +4953,7 @@ async fn info_reads_credentials_on_every_request() {
             "github-formal-review-v1",
             "github-pull-ready-v1",
             "github-issue-input-v1",
-            ev_protocol::PLAN_FEEDBACK,
-            ev_protocol::GOAL_EXTEND
+            ev_protocol::PLAN_FEEDBACK
         ])
     );
     let audit = provider_row(&signed_in, "audit");
@@ -5033,8 +5029,7 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "github-formal-review-v1",
             "github-pull-ready-v1",
             "github-issue-input-v1",
-            ev_protocol::PLAN_FEEDBACK,
-            ev_protocol::GOAL_EXTEND
+            ev_protocol::PLAN_FEEDBACK
         ])
     );
     assert_eq!(info["defaults"]["effort"], "high");

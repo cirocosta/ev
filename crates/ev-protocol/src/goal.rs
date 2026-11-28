@@ -45,8 +45,6 @@ pub const VERDICT_UNAVAILABLE: &str = "unavailable";
 /// How many turns a goal takes when its setter names none.
 pub const DEFAULT_GOAL_BUDGET: u32 = 8;
 pub const MAX_GOAL_BUDGET: u32 = 100;
-/// The owner supports atomic, pinned turn extensions and eligibility reads.
-pub const GOAL_EXTEND: &str = "goal-extend-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

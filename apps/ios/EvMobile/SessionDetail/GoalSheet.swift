@@ -252,8 +252,6 @@ struct GoalSheet: View {
     @ViewBuilder
     private var extensionNote: some View {
         switch adding.phase {
-        case .upgrade where now.status == .spent:
-            note("Adding turns needs a newer ev on this machine.")
         case let .unavailable(reason) where now.status == .spent:
             note(GoalExtension.words(reason))
         case .changed where now.status == .spent:
