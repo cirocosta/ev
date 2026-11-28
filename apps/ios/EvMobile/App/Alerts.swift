@@ -5,7 +5,9 @@ import SwiftUI
 
 /// Tells the person when a session other than the one on screen waits on
 /// them: follows each machine's notifications while the app is active
-/// and shows the newest question or approval as a banner. The streams
+/// and shows a question or approval as a banner. A banner stays put
+/// while others arrive, which wait behind it, so a banner VoiceOver
+/// focuses is not taken from under it (#1407). The streams
 /// read and decode off the main actor; each frame costs it a fold into a
 /// dictionary, and only a banner shown or taken away is published, so a
 /// frame redraws nothing beneath.
@@ -31,6 +33,10 @@ final class Alerts {
 
     /// The banner on screen.
     private(set) var shown: Alert?
+    /// Banners that still wait behind the one shown, oldest first; the
+    /// newest is shown next. Bounded: Needs you lists every one.
+    @ObservationIgnored private var queued: [Alert] = []
+    private static let queueLimit = 8
     /// A question or approval a link asked to open, until the session's
     /// page has taken it.
     private(set) var asked: SessionLink?
@@ -97,12 +103,14 @@ final class Alerts {
     private func retire(_ server: URL) {
         folds[server] = nil
         streams[server] = nil
+        queued.removeAll { $0.server == server }
         if shown?.server == server {
             shown = nil
         }
         if asked?.server == server {
             asked = nil
         }
+        advance()
     }
 
     /// Folds a frame of `stream`, unless that stream is no longer the one
@@ -112,27 +120,53 @@ final class Alerts {
         // folded in place: a copy taken out and put back would copy every
         // slot, and the growing record of what was raised, on each frame.
         let raised = folds[server, default: NoticeFold()].apply(frame)
-        // the server lists notices newest first, and the fold keeps that
-        // order: the first not on screen is the newest.
-        if let newest = raised.first(where: { SessionRef(server: server, id: $0.session) != onScreen }) {
-            shown = Alert(server: server, notice: newest)
-        } else if let shown, shown.server == server,
-                  folds[server]?.waits(shown.notice.id, state: shown.notice.state) != true
-        {
-            // answered elsewhere, or withdrawn: nothing to tell.
+        // answered elsewhere, or withdrawn: nothing to tell.
+        queued.removeAll { $0.server == server && !waits($0) }
+        if let shown, shown.server == server, !waits(shown) {
             self.shown = nil
+        }
+        // the server lists notices newest first, and the fold keeps that
+        // order: queued oldest first, the newest is shown next.
+        for notice in raised.reversed() where SessionRef(server: server, id: notice.session) != onScreen {
+            enqueue(Alert(server: server, notice: notice))
+        }
+        advance()
+    }
+
+    private func waits(_ alert: Alert) -> Bool {
+        folds[alert.server]?.waits(alert.notice.id, state: alert.notice.state) == true
+    }
+
+    private func enqueue(_ alert: Alert) {
+        // a slot's newer state replaces its older one.
+        queued.removeAll { $0.server == alert.server && $0.notice.id == alert.notice.id }
+        queued.append(alert)
+        if queued.count > Self.queueLimit {
+            queued.removeFirst(queued.count - Self.queueLimit)
         }
     }
 
-    func dismiss() {
+    /// Shows the newest waiting banner when none is on screen.
+    private func advance() {
+        guard shown == nil, let next = queued.popLast() else { return }
+        shown = next
+    }
+
+    /// Puts away the banner `id`, and shows the next one waiting. A late
+    /// timer or tap of a banner already replaced leaves the new one.
+    func dismiss(_ id: Alert.ID) {
+        guard shown?.id == id else { return }
         shown = nil
+        advance()
     }
 
     /// A session's page came to the front; a banner for it goes.
     func appeared(_ ref: SessionRef) {
         onScreen = ref
+        queued.removeAll { $0.ref == ref }
         if shown?.ref == ref {
             shown = nil
+            advance()
         }
     }
 
