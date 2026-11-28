@@ -5,6 +5,7 @@ use ev_draw::color::Paint;
 use ev_live::{
     RequestError,
     github_pulls::{PageRequest, Reply, Request, Scope},
+    row::{RowBody, document, model::BlockKind},
 };
 use ev_protocol::github_pulls::{Comment, PullConversation};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
@@ -20,6 +21,8 @@ pub(super) struct Pulls {
     scope: Option<Scope>,
     pages: Vec<Arc<Reply>>,
     detail: Option<Arc<Reply>>,
+    prose: Vec<Option<document::Document>>,
+    recent: Vec<ReadConversation>,
     selected: Option<u64>,
     pending_page: Option<u64>,
     pending_detail: Option<u64>,
@@ -30,6 +33,12 @@ pub(super) struct Pulls {
     detail_error: Option<String>,
     loading_page: Option<PageRequest>,
     pub(super) start: Option<(Scope, u64)>,
+}
+
+struct ReadConversation {
+    number: u64,
+    reply: Arc<Reply>,
+    prose: Vec<Option<document::Document>>,
 }
 
 impl Pulls {
@@ -125,6 +134,7 @@ impl Pulls {
                     self.retries = 0;
                     if page.page.unwrap_or(1) == 1 {
                         self.pages.clear();
+                        self.recent.clear();
                     }
                     self.pages.push(answer);
                 }
@@ -132,6 +142,7 @@ impl Pulls {
                     if valid(&conversation.repository)
                         && self.selected == Some(conversation.item.summary.number) =>
                 {
+                    self.prose = prepare_prose(conversation);
                     self.detail = Some(answer);
                 }
                 _ => {
@@ -341,7 +352,15 @@ impl Pulls {
                                 ui.scroll(
                                     Id::new("discussion").with(detail.item.summary.number),
                                     &scroll,
-                                    |ui| discussion(ui, styles, detail, self.scope.as_ref()),
+                                    |ui| {
+                                        discussion(
+                                            ui,
+                                            styles,
+                                            detail,
+                                            self.scope.as_ref(),
+                                            &self.prose,
+                                        )
+                                    },
                                 );
                             }
                             _ if self.selected.is_some() => {
@@ -358,8 +377,31 @@ impl Pulls {
             },
         );
         if picked != self.selected {
+            let cached = self
+                .recent
+                .iter()
+                .position(|entry| Some(entry.number) == picked)
+                .map(|at| self.recent.remove(at));
+            if let (Some(number), Some(reply)) = (self.selected, self.detail.take())
+                && matches!(reply.as_ref(), Reply::Conversation(detail) if detail.complete)
+            {
+                // Keep revisits instant without retaining a repository's whole inbox.
+                if self.recent.len() == 3 {
+                    self.recent.remove(0);
+                }
+                self.recent.push(ReadConversation {
+                    number,
+                    reply,
+                    prose: std::mem::take(&mut self.prose),
+                });
+            }
             self.selected = picked;
-            self.detail = None;
+            if let Some(entry) = cached {
+                self.detail = Some(entry.reply);
+                self.prose = entry.prose;
+            } else {
+                self.prose.clear();
+            }
             self.pending_detail = None;
             self.detail_error = None;
             ui.request_frame();
@@ -392,7 +434,151 @@ fn retry(ui: &mut Ui, styles: &Styles, message: &str, label: &str) -> bool {
     clicked
 }
 
-fn discussion(ui: &mut Ui, styles: &Styles, detail: &PullConversation, scope: Option<&Scope>) {
+fn prepare_prose(detail: &PullConversation) -> Vec<Option<document::Document>> {
+    let mut remaining = 128 * 1024;
+    std::iter::once(detail.item.body.as_str())
+        .chain(
+            detail
+                .comments
+                .iter()
+                .chain(&detail.reviews)
+                .chain(detail.threads.iter().flat_map(|thread| &thread.comments))
+                .map(|entry| entry.body.as_str()),
+        )
+        .map(|body| {
+            if body.is_empty() || body.len() > remaining {
+                return None;
+            }
+            remaining -= body.len();
+            document::derive_with_limits(body, document::Limits::default()).ok()
+        })
+        .collect()
+}
+
+fn prose(ui: &mut Ui, styles: &Styles, body: &str, doc: Option<&document::Document>) {
+    let Some(doc) = doc.filter(|doc| !doc.pieces.is_empty()) else {
+        text(ui, styles, "body", body, Type::UI, role::TEXT, true);
+        return;
+    };
+    for (index, piece) in doc.pieces.iter().enumerate() {
+        ui.scope(Id::new("block").with(index as u64), |ui| match piece {
+            document::Piece::Row(at) => {
+                let Some(row) = doc.rows.get(*at as usize) else {
+                    return;
+                };
+                let RowBody::Text(block) = &*row.body else {
+                    return;
+                };
+                match block.kind {
+                    BlockKind::Rule => rule(ui, "separator", false),
+                    BlockKind::ListItem {
+                        ordered,
+                        task,
+                        level,
+                    } => {
+                        let marker = if let Some(checked) = task {
+                            if checked { "✓".into() } else { "□".into() }
+                        } else if let Some(n) = ordered {
+                            format!("{n}.")
+                        } else {
+                            "•".into()
+                        };
+                        let row = Style::row()
+                            .size(Sizing::GROW, Sizing::FIT)
+                            .padding(Edges::xy(f32::from(level) * space::S8, 0.0))
+                            .gap(space::S8);
+                        ui.container(Id::new("item"), &row, |ui| {
+                            text(
+                                ui,
+                                styles,
+                                "marker",
+                                &marker,
+                                Type::LABEL,
+                                role::TEXT_2,
+                                false,
+                            );
+                            text(ui, styles, "body", &block.text, Type::UI, role::TEXT, true);
+                        });
+                    }
+                    BlockKind::TableRow {
+                        ref cells, header, ..
+                    } => {
+                        let row = cells
+                            .iter()
+                            .filter_map(|cell| {
+                                block.text.get(cell.start as usize..cell.end as usize)
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" | ");
+                        text(
+                            ui,
+                            styles,
+                            "table",
+                            &row,
+                            if header { Type::LABEL } else { Type::UI },
+                            role::TEXT,
+                            true,
+                        );
+                    }
+                    BlockKind::Image { ref url } => {
+                        let label = if block.text.is_empty() {
+                            "Image"
+                        } else {
+                            &block.text
+                        };
+                        text(
+                            ui,
+                            styles,
+                            "image",
+                            &format!("{label}: {url}"),
+                            Type::UI,
+                            role::TEXT_2,
+                            true,
+                        );
+                    }
+                    _ => {
+                        let (kind, ink) = match block.kind {
+                            BlockKind::Heading(_) => (Type::TITLE, role::TEXT),
+                            BlockKind::Code { .. } | BlockKind::Diagram { .. } => {
+                                (Type::MONO, role::TEXT)
+                            }
+                            BlockKind::Quote { .. } => (Type::UI, role::TEXT_2),
+                            _ => (Type::UI, role::TEXT),
+                        };
+                        text(ui, styles, "body", &block.text, kind, ink, true);
+                    }
+                }
+            }
+            document::Piece::Field(field) => text(
+                ui,
+                styles,
+                "field",
+                &format!("{}: {}", field.key, field.value),
+                Type::LABEL,
+                role::TEXT_2,
+                true,
+            ),
+            document::Piece::Notice(_) => text(
+                ui,
+                styles,
+                "note",
+                "Source excerpt. Open the pull request on GitHub for the full text.",
+                Type::LABEL,
+                role::TEXT_2,
+                true,
+            ),
+        });
+    }
+}
+
+fn discussion(
+    ui: &mut Ui,
+    styles: &Styles,
+    detail: &PullConversation,
+    scope: Option<&Scope>,
+    docs: &[Option<document::Document>],
+) {
+    let mut docs = docs.iter();
     let expected = scope.map(|scope| {
         let repo = &scope.repository;
         format!(
@@ -414,18 +600,15 @@ fn discussion(ui: &mut Ui, styles: &Styles, detail: &PullConversation, scope: Op
         );
         text(ui, styles, "meta", &meta, Type::LABEL, role::TEXT_2, false);
         let body = &detail.item.body;
-        text(
+        prose(
             ui,
             styles,
-            "body",
             if body.is_empty() {
                 "No description."
             } else {
                 body
             },
-            Type::UI,
-            role::TEXT,
-            true,
+            docs.next().and_then(Option::as_ref),
         );
     });
     if !detail.complete {
@@ -437,7 +620,7 @@ fn discussion(ui: &mut Ui, styles: &Styles, detail: &PullConversation, scope: Op
     }
     for (index, entry) in detail.comments.iter().chain(&detail.reviews).enumerate() {
         ui.container(Id::new("entry").with(index as u64), &column(), |ui| {
-            comment(ui, styles, entry);
+            comment(ui, styles, entry, docs.next().and_then(Option::as_ref));
         });
     }
     for (index, thread) in detail.threads.iter().enumerate() {
@@ -472,7 +655,7 @@ fn discussion(ui: &mut Ui, styles: &Styles, detail: &PullConversation, scope: Op
             }
             for (index, entry) in thread.comments.iter().enumerate() {
                 ui.scope(Id::new("reply").with(index as u64), |ui| {
-                    comment(ui, styles, entry);
+                    comment(ui, styles, entry, docs.next().and_then(Option::as_ref));
                 });
             }
         });
@@ -490,7 +673,7 @@ fn source_matches(raw: &str, expected: &str) -> bool {
         && url.as_str().eq_ignore_ascii_case(expected)
 }
 
-fn comment(ui: &mut Ui, styles: &Styles, entry: &Comment) {
+fn comment(ui: &mut Ui, styles: &Styles, entry: &Comment, doc: Option<&document::Document>) {
     let header = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .align(Align::Start, Align::Center)
@@ -524,6 +707,6 @@ fn comment(ui: &mut Ui, styles: &Styles, entry: &Comment) {
         }
     });
     if !entry.body.is_empty() {
-        text(ui, styles, "body", &entry.body, Type::UI, role::TEXT, true);
+        prose(ui, styles, &entry.body, doc);
     }
 }

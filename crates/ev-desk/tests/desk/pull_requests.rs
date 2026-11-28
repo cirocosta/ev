@@ -297,12 +297,22 @@ fn open_pulls(server: &FakeServer) -> Rig {
 #[test]
 fn a_narrow_reader_keeps_navigation_and_session_action_on_one_row() {
     let server = FakeServer::start("alpha");
-    repo(&server, "narrow");
+    let path = repo(&server, "narrow");
+    let detail = format!("{path}/42");
+    server.set_route("GET", &detail, 200, json!({
+        "repository": "example/narrow", "item": {"number": 42, "title": "Fix narrow", "state": "open", "author": {"login": "maya"}, "body": "## Discussion on narrow\n\n- A readable list item.\n\n| Name | Count |\n| --- | --- |\n| Test | 1 |\n\n![](https://example.com/capture.png)"},
+        "comments": [{"author": {"login": "maya"}, "body": "## Follow-up comment"}],
+        "reviews": [], "threads": [], "complete": true,
+    }));
     let mut rig = open_pulls(&server);
     rig.resize(640.0, 720.0);
     wait_label(&mut rig, "#42 Fix narrow");
     rig.click_label("#42 Fix narrow");
     wait_label(&mut rig, "Discussion on narrow");
+    wait_label(&mut rig, "A readable list item.");
+    wait_label(&mut rig, "Test | 1");
+    wait_label(&mut rig, "Image: https://example.com/capture.png");
+    wait_label(&mut rig, "Follow-up comment");
     let (bx, by, bw, bh) = rig.rect_of("Back to pull requests").expect("back");
     let (sx, sy, sw, sh) = rig.rect_of("Start session").expect("start");
     assert!(bx >= 0.0 && bx + bw <= sx && sx + sw <= 640.0);
@@ -310,6 +320,13 @@ fn a_narrow_reader_keeps_navigation_and_session_action_on_one_row() {
     rig.click_label("Back to pull requests");
     wait_label(&mut rig, "#42 Fix narrow");
     assert!(rig.rect_of("Start session").is_none());
+    rig.click_label("#42 Fix narrow");
+    wait_label(&mut rig, "Follow-up comment");
+    assert_eq!(
+        server.seen_where("GET", &detail).len(),
+        1,
+        "revisiting uses the scoped cache"
+    );
 }
 
 #[test]
