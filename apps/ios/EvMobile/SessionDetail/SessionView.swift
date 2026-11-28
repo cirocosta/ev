@@ -316,16 +316,15 @@ struct SessionView: View {
         // composer showed through the field, one line over the other.
         .scrollEdgeEffectStyle(.soft, for: .all)
         // the container's height is already what shows between the bars.
+        // something that comes to stand above the composer, a goal's line or
+        // a plan's, keeps the end in view through the bottom anchor for size
+        // changes alone. a second, explicit scroll to the end on the same
+        // shrink competed with it while the floor, made from this height,
+        // moved too, a possible layout loop when a plan arrives as Back
+        // begins (#1839).
         .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { old, height in
             HangWatch.note("visible \(old) -> \(height)")
             visible = height
-            // something came to stand above the composer, a goal's line or
-            // a plan's: the end of the feed stays in view, not under it.
-            // only when the page was at its end, and only for less room:
-            // more room uncovers by itself.
-            if height < old - 1, old > 0, atBottom {
-                position.scrollTo(edge: .bottom)
-            }
         }
         .onChange(of: model.sent) { _, sent in
             // a message sent, or sent again, from here: hold it near the
