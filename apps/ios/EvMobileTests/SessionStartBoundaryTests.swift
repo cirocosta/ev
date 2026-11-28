@@ -3,6 +3,127 @@
 import Foundation
 import Testing
 
+/// The first typed-issue create commits on the server, but its terminal
+/// frame is lost. The resume sends the same id and the same issue inputs,
+/// gets back the one provisioned session, and sends its opening command
+/// once.
+@MainActor @Test func aLostTerminalFrameResumesTheSameTypedStart() async throws {
+    let client = LostFrameStub.makeClient()
+    let info = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"name":"Owner"}"#.utf8))
+    let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: info) }
+    await model.refresh()
+    let issues = try [#require(EvClient.GitHubIssueInput(
+        number: 7, address: "https://github.com/fixture/app/issues/7",
+        repository: GitHub.Repository(owner: "fixture", name: "app")
+    ))]
+    var attempt = Attempt(
+        machine: client.endpoint.baseURL, id: "s1", place: .ownFolder,
+        settings: StartSettings(provider: "", model: "fixture", effort: "low"),
+        prompt: Draft(text: "Plan this issue", revision: 0, mode: .plan)
+    )
+    try attempt.prepare(on: client)
+    do {
+        _ = try await attempt.send(on: client, issues: issues) { _ in }
+        Issue.record("the terminal frame should be lost")
+    } catch {
+        let finished = await attempt.settle(after: error, usesIssueInputs: true) { _ in
+            Issue.record("the lost terminal frame is ambiguous")
+        }
+        #expect(!finished && attempt.uncertain)
+    }
+
+    let owner = try #require(attempt.client(in: model))
+    try attempt.prepare(on: owner)
+    let session = try await attempt.send(on: owner, issues: issues) { _ in }
+    #expect(session.id == attempt.id)
+    try await attempt.beginMode(on: owner, in: model, session: session.id)
+    #expect(LostFrameStub.requests(for: client) == [
+        "POST /v1/volume-sessions", "POST /v1/volume-sessions", "POST /v1/sessions/s1/commands",
+    ])
+    let creates = LostFrameStub.creates(for: client)
+    #expect(creates.count == 2 && creates[0] == creates[1], "the resume repeats the same id and inputs")
+}
+
+/// A server whose first volume create commits without its terminal frame.
+private final class LostFrameStub: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var seen: [String: [String]] = [:]
+    private nonisolated(unsafe) static var bodies: [String: [NSDictionary]] = [:]
+
+    static func makeClient() -> EvClient {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [LostFrameStub.self]
+        return EvClient(
+            endpoint: Endpoint(baseURL: URL(string: "http://lost-frame.test")!, token: ""),
+            clientName: UUID().uuidString,
+            configuration: configuration
+        )
+    }
+
+    static func requests(for client: EvClient) -> [String] {
+        lock.withLock { seen[client.clientName, default: []] }
+    }
+
+    static func creates(for client: EvClient) -> [NSDictionary] {
+        lock.withLock { bodies[client.clientName, default: []] }
+    }
+
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let url = request.url, let method = request.httpMethod,
+              let name = request.value(forHTTPHeaderField: "X-Ev-Client") else { return }
+        let body = Self.body(of: request)
+        let (status, reply) = Self.lock.withLock { () -> (Int, String) in
+            Self.seen[name, default: []].append("\(method) \(url.path)")
+            switch (method, url.path) {
+            case ("POST", "/v1/volume-sessions"):
+                if let object = try? JSONSerialization.jsonObject(with: body) as? NSDictionary {
+                    Self.bodies[name, default: []].append(object)
+                }
+                // the first create commits, and its terminal frame is lost.
+                guard Self.bodies[name, default: []].count > 1 else { return (200, "") }
+                return (
+                    200,
+                    #"{"type":"result","result":{"id":"s1","volume":{"inputs":[{"name":"issue-7"}]},"#
+                        + #""provisioning":{"ready":true}}}"# + "\n"
+                )
+            case ("POST", "/v1/sessions/s1/commands"): return (200, #"{"seq":7}"#)
+            default: return (404, #"{"code":"not_found","message":"missing"}"#)
+            }
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(reply.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+
+    private static func body(of request: URLRequest) -> Data {
+        if let data = request.httpBody {
+            return data
+        }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        while stream.hasBytesAvailable {
+            let n = stream.read(&buffer, maxLength: buffer.count)
+            guard n > 0 else { break }
+            data.append(buffer, count: n)
+        }
+        return data
+    }
+}
+
 /// The first create was admitted but its HTTP reply was replaced by a
 /// gateway error. Automatic routing would send the retry elsewhere.
 @MainActor @Test(arguments: ["", "upstream_timeout"])
