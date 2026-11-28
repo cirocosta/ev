@@ -1175,7 +1175,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_held_recent_scan_uses_its_own_summaries_through_a_rebuild() {
+    async fn a_held_recent_scan_cannot_seed_the_next_listing() {
+        use axum::http::{StatusCode, header::ETAG};
+
         let (_root, app) = finished(8);
         get(&app, "/v1/sessions").await.unwrap();
         let generation = Arc::downgrade(
@@ -1215,7 +1217,10 @@ mod tests {
         })
         .await;
         drop(release);
-        let old = rows(held.await.unwrap().unwrap()).await;
+        let old = held.await.unwrap().unwrap();
+        let old_tag = old.headers()[ETAG].to_str().unwrap().to_owned();
+        assert!(old_tag.starts_with("\"filter-"));
+        let old = rows(old).await;
         let rebuilt = rebuilt.expect("the full listing proceeds while the old scan is held");
         assert_eq!(rebuilt.len(), 8);
         assert!(rebuilt.iter().all(|row| row["status"] == "closed"));
@@ -1223,9 +1228,33 @@ mod tests {
         assert_eq!(old[0]["id"], finished_id(0));
         assert_eq!(old[0]["status"], "idle");
         assert!(generation.upgrade().is_none());
-        let fresh = rows(get(&app, path).await.unwrap()).await;
+        assert!(
+            app.listing
+                .kept
+                .lock()
+                .unwrap()
+                .listed
+                .as_ref()
+                .unwrap()
+                .projection
+                .completed
+                .lock()
+                .unwrap()
+                .get(Hint::parse(None, None, Some("1")).unwrap())
+                .is_none(),
+            "the held scan must not populate the new generation"
+        );
+        let fresh = get_with_tag(&app, path, Some(&old_tag)).await.unwrap();
+        assert_eq!(fresh.status(), StatusCode::OK);
+        let tag = fresh.headers()[ETAG].to_str().unwrap().to_owned();
+        assert_ne!(tag, old_tag);
+        assert!(tag.starts_with("\"filter-"));
+        let fresh = rows(fresh).await;
         assert_eq!(fresh.len(), 1);
         assert!(rebuilt.contains(&fresh[0]));
+        let unchanged = get_with_tag(&app, path, Some(&tag)).await.unwrap();
+        assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(unchanged.headers()[ETAG], tag);
         app.sessions.shutdown().unwrap();
     }
 
