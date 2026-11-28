@@ -100,6 +100,16 @@ struct SessionView: View {
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(SessionHeader(model: model))
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                WaitingCards(model: model) { id in
+                    withAnimation(reduceMotion ? nil : .smooth) { position.scrollTo(id: id, anchor: .top) }
+                }
+            }
+        }
+        .sheet(item: Bindable(model.asks).replying) { post in
+            AsyncReplySheet(post: post, model: model)
+        }
         .sheet(item: $answering) { q in
             QuestionSheet(question: q, model: model)
         }

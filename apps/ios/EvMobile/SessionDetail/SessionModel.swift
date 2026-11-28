@@ -148,6 +148,9 @@ final class SessionModel {
     /// The draft's journal life, while a replay decides whether it stays (#1681).
     @ObservationIgnored private(set) var draftLineage: String?
     var claiming = false // a Take Control on its way: one at a time (#1500).
+    /// What this device does about the session's nonblocking question
+    /// cards; where each card stands is the journal's (#1890).
+    let asks: AsyncQuestions
 
     enum Connection: Equatable {
         case connecting
@@ -183,10 +186,11 @@ final class SessionModel {
     init(
         client: EvClient, id: String, info: SessionInfo?, first: String? = nil, firstID: String? = nil,
         firstAttachments: [Attachment] = [], planning: Bool = false, fresh: Bool = false, recovers: Bool = false,
-        firsts: FirstInputs = .shared, submit: Submit? = nil
+        firsts: FirstInputs = .shared, submit: Submit? = nil, asks: AsyncQuestions? = nil
     ) {
         self.client = client
         self.id = id
+        self.asks = asks ?? AsyncQuestions(client: client, session: id)
         self.info = info
         self.fresh = fresh
         self.recovers = recovers
@@ -261,6 +265,10 @@ final class SessionModel {
             }
             replayed = true
             caughtUp = true
+            // caught up after a launch or a reconnect: an operation on a
+            // card whose receipt was lost goes again, as itself.
+            let asks = asks
+            Task { await asks.recover() }
             planningFeedGeneration += 1
             connection = .live
             // the rows of the replay were just published: the sends it
@@ -326,6 +334,7 @@ final class SessionModel {
             endedTurns: transcript.endedTurns,
             itemCount: transcript.items.count, failedLast: transcript.failedLast
         )
+        next.waitingCards = transcript.cards.waiting
         // the newest tool call, even when a queued message came after it.
         next.runningTool = runningTool
         next.goal = transcript.goal

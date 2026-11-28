@@ -15,6 +15,8 @@ public struct FeedItem: Identifiable, Sendable {
         case assistant(String)
         case tool(ToolItem)
         case question(QuestionItem)
+        /// A nonblocking question's card: the turn did not wait for it.
+        case asyncQuestion(AsyncQuestionItem)
         case turnEnd(TurnSummary)
         case notice(String)
         /// A part of the session's goal was finished: what, in the
@@ -148,6 +150,8 @@ public struct Transcript: Sendable {
     private var preamble: (text: String, item: Int)?
     private var inputIndex: [String: Int] = [:]
     private var questionIndex: [String: Int] = [:]
+    /// Nonblocking question cards (#1890), folded beside the rest.
+    public private(set) var cards = AsyncCards()
     /// Where each line of the open room is, by the name its server gave it.
     private var utterances: [String: Int] = [:]
     private var roomUtterances: [LiveRoom.LineKey: Int] = [:]
@@ -215,6 +219,8 @@ public struct Transcript: Sendable {
         }
         var change: Change = streamed.apply(e) ? .text : []
         fold(e)
+        let moved = cards.fold(e, into: &items)
+        (touched, waiting) = ([touched, moved.touched].compactMap(\.self).min(), waiting + moved.queued)
         // every change of an item goes through `touch`: a record that made
         // none, as a child's relayed message, leaves the rows as they are.
         if touched != nil {
@@ -275,7 +281,7 @@ public struct Transcript: Sendable {
             if edit.path.hasSuffix(PlanState.draft(of: session)) {
                 plan.proposal = nil
             }
-        case .settings, .text, .ping, .other: break
+        case .settings, .text, .ping, .other, .asyncQuestion: break
         }
     }
 
@@ -551,7 +557,7 @@ extension Transcript {
         guard isPreamble || preamble != nil else { return nil }
         let earlier = preamble
         preamble = nil
-        let calls = m.toolCalls.contains { $0.name != "ask" }
+        let calls = m.toolCalls.contains { $0.name != "ask" && $0.name != AsyncQuestionRecord.tool }
         if isPreamble { // one with only a question is about that question.
             if calls {
                 items[items.count - 1].isPreamble = true
@@ -569,8 +575,8 @@ extension Transcript {
     /// Adds a message's calls, the first of them showing their label.
     private mutating func record(_ e: Event, calls: [ToolCall], label: String?) {
         var lead = label
-        // a question record shows an `ask` call better than its arguments.
-        for call in calls where call.name != "ask" {
+        // a question record shows an `ask` or `ask_async` call better.
+        for call in calls where call.name != "ask" && call.name != AsyncQuestionRecord.tool {
             toolIndex[call.id] = items.count
             append(e, id: "call-\(call.id)", .tool(ToolItem(call: call, preamble: label, leads: lead.take() != nil)))
         }
