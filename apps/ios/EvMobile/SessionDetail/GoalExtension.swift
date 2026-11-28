@@ -114,7 +114,13 @@ final class GoalExtension {
         case raised(UInt32)
     }
 
-    private(set) var phase: Phase = .checking
+    private(set) var phase: Phase = .checking {
+        didSet { changes &+= 1 }
+    }
+
+    /// Counts changes of `phase`: a read that began before one never
+    /// publishes over it.
+    @ObservationIgnored private var changes = 0
     /// What the last attempt said, shown above what is offered now.
     private(set) var notice: String?
 
@@ -155,25 +161,27 @@ final class GoalExtension {
     /// since it may already be admitted.
     func load() async {
         guard !inFlight else { return }
-        if let kept = await store.pending(ref) {
-            if !inFlight {
-                phase = .uncertain(kept)
+        let seen = changes
+        // each answer is published only if nothing moved the phase while
+        // it was awaited: a save, a send or a receipt outranks a read.
+        func publish(_ next: Phase) {
+            if changes == seen {
+                phase = next
             }
-            return
+        }
+        if let kept = await store.pending(ref) {
+            return publish(.uncertain(kept))
         }
         guard let capabilities = try? await capabilities() else {
-            phase = .hidden
-            return
+            return publish(.hidden)
         }
         guard capabilities.contains(Command.goalExtendCapability) else {
-            phase = .upgrade
-            return
+            return publish(.upgrade)
         }
         guard let snapshot = try? await preview() else {
-            phase = .hidden
-            return
+            return publish(.hidden)
         }
-        phase = Self.phase(of: snapshot)
+        publish(Self.phase(of: snapshot))
     }
 
     nonisolated static func phase(of snapshot: GoalExtensionPreview) -> Phase {
@@ -209,7 +217,13 @@ final class GoalExtension {
             notice = "The request could not be saved. Nothing was sent."
             return
         }
-        // another page of this session kept one first: that one is sent.
+        guard kept.operationID == request.operationID else {
+            // another page of this session kept its own first, maybe for
+            // other limits: shown to be checked, never sent from this tap.
+            phase = .uncertain(kept)
+            notice = Self.savedElsewhere
+            return
+        }
         await deliver(kept)
     }
 
@@ -217,7 +231,9 @@ final class GoalExtension {
     /// admitted before a lost reply has already moved the Goal on, and
     /// only its own receipt says whether it went through.
     func recover() async {
-        guard !inFlight, let kept = await store.pending(ref), !inFlight else { return }
+        guard !inFlight else { return }
+        let seen = changes
+        guard let kept = await store.pending(ref), changes == seen else { return }
         phase = .uncertain(kept)
     }
 
@@ -268,6 +284,9 @@ final class GoalExtension {
             notice = Self.unconfirmed
         }
     }
+
+    static let savedElsewhere = "Another request to add turns was saved first. "
+        + "Check it before asking for more."
 
     static let unconfirmed = "The reply was lost, so the change may have gone through. "
         + "Try Again checks without adding turns twice."

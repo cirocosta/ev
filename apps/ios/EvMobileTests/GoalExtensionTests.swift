@@ -334,27 +334,117 @@ extension GoalExtensionTests {
         #expect(owner.sent.isEmpty)
     }
 
-    /// Two pages of one session confirming at once claim one id between
-    /// them: the second sends the first's operation, not one of its own.
-    @Test func twoPagesOfOneSessionShareOneID() async throws {
+    /// Two pages of one session confirming different counts at once: one
+    /// saves and sends its own; the other shows that one to be checked,
+    /// with its limits, and sends nothing.
+    @Test func twoPagesOfOneSessionSendOnlyTheFirstSaved() async throws {
         let gate = Gate()
         let store = GoalExtensions(directory: directory) { await gate.pass() }
         let owner = Owner()
-        owner.replies = [.failure(URLError(.timedOut)), .failure(URLError(.timedOut))]
+        owner.replies = [.failure(URLError(.timedOut))]
         let a = model(owner, store: store)
         let b = model(owner, store: store)
         await a.load()
         await b.load()
         let (shownA, shownB) = try (offer(a), offer(b))
         let first = Task { await a.raise(by: 4, of: shownA) }
-        let second = Task { await b.raise(by: 6, of: shownB) }
+        let second = Task { await b.raise(by: 8, of: shownB) }
         await arrivals(gate, reach: 2)
         await gate.release()
         await first.value
         await second.value
-        let ids = Set(owner.sent.map(\.operationID))
-        #expect(ids.count == 1)
-        #expect(await store.pending(ref)?.operationID == ids.first)
+        let sent = try #require(owner.sent.first)
+        #expect(owner.sent.count == 1)
+        #expect(await store.pending(ref) == sent)
+        let (winner, loser) = sent.additionalTurns == 4 ? (a, b) : (b, a)
+        #expect(winner.phase == .uncertain(sent))
+        #expect(loser.phase == .uncertain(sent), "the other page shows the saved limits")
+        #expect(loser.notice == GoalExtension.savedElsewhere)
+    }
+
+    /// Page A saved 8 to 12 and its send is held; page B confirms 8 to 16.
+    /// B never posts A's request: it shows it to be checked.
+    @Test func aConfirmFindingAnotherSavedRequestSendsNothing() async throws {
+        let store = GoalExtensions(directory: directory)
+        let held = Gate()
+        var posts: [GoalExtensionRequest] = []
+        func page(holding: Bool) -> GoalExtension {
+            GoalExtension(
+                ref: ref, store: store, capabilities: { [Command.goalExtendCapability] },
+                preview: { try JSONDecoder().decode(GoalExtensionPreview.self, from: Data(eligible.utf8)) },
+                extend: { request in
+                    posts.append(request)
+                    if holding {
+                        await held.pass()
+                    }
+                    throw URLError(.networkConnectionLost)
+                }
+            )
+        }
+        let a = page(holding: true)
+        let b = page(holding: false)
+        await a.load()
+        await b.load()
+        let shownA = try offer(a)
+        let sending = Task { await a.raise(by: 4, of: shownA) }
+        await arrivals(held, reach: 1)
+        try await b.raise(by: 8, of: offer(b))
+        let saved = try #require(posts.first)
+        #expect(saved.toLimit == 12)
+        #expect(posts.count == 1, "B posted nothing")
+        #expect(b.phase == .uncertain(saved))
+        #expect(b.notice == GoalExtension.savedElsewhere)
+        await held.release()
+        await sending.value
+        #expect(posts.count == 1)
+        #expect(await store.pending(ref) == saved)
+    }
+
+    /// A read of the owner that began while idle and answers after the
+    /// confirmation never brings the offer back, during the save or
+    /// after the receipt.
+    @Test(arguments: [true, false])
+    func aLateReadNeverRepublishesTheOffer(duringSave: Bool) async throws {
+        let reads = Gate()
+        let saves = Gate()
+        let store = GoalExtensions(directory: directory) { await saves.pass() }
+        var previews = 0
+        let m = GoalExtension(
+            ref: ref, store: store, capabilities: { [Command.goalExtendCapability] },
+            preview: {
+                previews += 1
+                if previews == 2 {
+                    await reads.pass()
+                }
+                return try JSONDecoder().decode(GoalExtensionPreview.self, from: Data(eligible.utf8))
+            },
+            extend: { request in
+                let receipt = Self.receipt(request.operationID, 12)
+                return try JSONDecoder().decode(EvClient.CommandReceipt.self, from: Data(receipt.utf8))
+            }
+        )
+        await m.load()
+        let shown = try offer(m)
+        let late = Task { await m.load() }
+        await arrivals(reads, reach: 1)
+        let raising = Task { await m.raise(by: 4, of: shown) }
+        await arrivals(saves, reach: 1)
+        if duringSave {
+            await reads.release()
+            await late.value
+            guard case .saving = m.phase else {
+                Issue.record("a late read replaced the save with \(m.phase)")
+                return
+            }
+            await saves.release()
+            await raising.value
+        } else {
+            await saves.release()
+            await raising.value
+            await reads.release()
+            await late.value
+        }
+        #expect(m.phase == .raised(12))
     }
 
     /// The owner admitted the extension and the reply was lost; by the
