@@ -256,7 +256,7 @@ operate on that skill's directory instead.
 | `GET /v1/sessions/{id}/skill/files/status` | client | As `files/status`, inside a skill. |
 | `GET /v1/sessions/{id}/skill/image` | client | As `image`, inside a skill. |
 
-If `GET /v1/info` advertises `file-head-defer-v1`, request
+To defer reading the Git baseline, request
 `GET /v1/sessions/{id}/file?path=note.txt&git_head=defer`, then
 `GET /v1/sessions/{id}/file/head?path=note.txt&version={head_version}`.
 Use the returned `head_version`, not the save `version`. It binds the working
@@ -394,7 +394,7 @@ hexadecimal characters. See [Volumes](volumes.md).
 | `DELETE /v1/volumes/{handle}` | client | Removes the volume. |
 | `GET /v1/volumes/{handle}/archive` | client | The volume as a tar stream (`application/x-tar`). A failure after the first byte aborts the response. |
 | `POST /v1/volumes/pull` | local | Copies a volume from another machine's server. Body: `machine`, `volume`. Streams progress; the limit is one hour. |
-| `POST /v1/volume-sessions` | client | Creates a session whose directory is composed from inputs. Body: `id`, `project_id`, `inputs`, `settings`, `env`, `pod`; at most 64 KiB. Streams progress; the limit is 20 minutes. |
+| `POST /v1/volume-sessions` | client | Creates a session whose directory is composed from inputs. Body: `id`, `project_id`, `inputs`, `settings`, `env`, `pod`; at most 64 KiB. An explicit `pod.image` takes precedence over the best-effort checkout image in `pod.image_hint`. Streams progress; the limit is 20 minutes. |
 
 Omit `branch` to use the remote default. Preparation records the resolved
 branch and commit. An input that supplies `commit` must name a branch.

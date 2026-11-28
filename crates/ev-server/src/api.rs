@@ -172,22 +172,13 @@ pub(crate) fn info(call: &Call) -> Reply {
     }
     let app = &call.app;
     let providers = app.providers.info()?;
-    let goals: &[&str] = if providers.goals {
-        &["goals", "goals-v2", "goal-milestones-v1"]
-    } else {
-        &[]
-    };
-    let common = [
-        ev_protocol::POD_IMAGE_HINT,
-        "file-head-defer-v1",
-        "journal-lineage-v1",
-    ];
+    let goals: &[&str] = if providers.goals { &["goals-v2"] } else { &[] };
     let jira = app
         .sessions
         .jira()
         .configured()
         .then_some(ev_session::jira::CAPABILITY);
-    let capabilities = [goals, &common, jira.as_slice()].concat();
+    let capabilities = [goals, jira.as_slice()].concat();
     Ok(json_response(Info {
         api: ev_protocol::API,
         build: &app.config.build,

@@ -2391,7 +2391,7 @@ pub struct PodRequest {
     pub context: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub image: String,
-    /// Best-effort devcontainer image, supported only with `POD_IMAGE_HINT`.
+    /// Best-effort devcontainer image; an explicit image takes precedence.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub image_hint: String,
     /// Labels the chosen pool must have, as `--on key=value`. Servers

@@ -555,16 +555,9 @@ fn read_auth(path: &std::path::Path) -> Result<AuthRecord, Error> {
 }
 pub fn capabilities(adapter: &str) -> Vec<&'static str> {
     match adapter {
-        "codex" => vec![
-            "session",
-            "text",
-            "realtime",
-            "transcription",
-            "goals",
-            "goals-v2",
-        ],
+        "codex" => vec!["session", "text", "realtime", "transcription", "goals-v2"],
         "claude" => vec!["session"],
-        "router" | "openrouter" | "chat" => vec!["session", "text", "goals", "goals-v2"],
+        "router" | "openrouter" | "chat" => vec!["session", "text", "goals-v2"],
         "typesafe" => vec!["completion-audit"],
         _ => vec![],
     }
