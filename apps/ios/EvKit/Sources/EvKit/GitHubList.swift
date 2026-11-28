@@ -43,6 +43,9 @@ public extension GitHub {
         /// Tells apart two asks for the same page of the same run.
         var serial = 0
         var keepsTail = true
+        /// Replaces the rows even when page 1 is unchanged: a write made
+        /// them stale.
+        var reread = false
     }
 
     enum ListPhase: Equatable, Sendable {
@@ -120,6 +123,8 @@ public extension GitHub {
         /// Servers whose warm list is switched off.
         private var unwarmed: Set<URL> = []
         private var serial = 0
+        /// After a write: read pages again until this many rows show.
+        private var refill: Int?
         /// Page 1 retries while the server is still loading it.
         static let patience = 3
 
@@ -162,6 +167,7 @@ public extension GitHub {
 
         private mutating func restart(refresh: Bool) -> ListTicket {
             generation += 1
+            refill = nil
             rows = []
             next = nil
             pageError = nil
@@ -235,6 +241,9 @@ public extension GitHub {
             }
             demand = false
             pageError = nil
+            if refill != nil {
+                again = false
+            }
             return ticket(next, paging: paging)
         }
 
@@ -294,7 +303,7 @@ public extension GitHub {
                     append(page.items)
                     next = page.next
                 } else if ticket.cursor == 1 {
-                    applyFirst(page, refresh: ticket.refresh, visible: visible)
+                    applyFirst(page, refresh: ticket.refresh, reread: ticket.reread, visible: visible)
                 } else if page.revision == revision {
                     append(page.items)
                     next = page.next
@@ -306,8 +315,10 @@ public extension GitHub {
                 }
                 if page.source != "loading" {
                     phase = rows.isEmpty && next == nil ? .empty : .ready
+                    continueRefill(ticket)
                 }
             case let .failure(error):
+                refill = nil
                 fail(ticket, error)
             }
             return true
@@ -338,7 +349,7 @@ public extension GitHub {
             }
         }
 
-        private mutating func applyFirst(_ page: Page, refresh: Bool, visible: Set<Int>) {
+        private mutating func applyFirst(_ page: Page, refresh: Bool, reread: Bool, visible: Set<Int>) {
             if page.source == "loading" {
                 // the server has no rows yet; ask again, keeping any shown.
                 live = false
@@ -366,7 +377,7 @@ public extension GitHub {
             let stale = page.stale ?? false
             let checking = page.checking ?? false
             freshness = Freshness(fetchedAt: page.fetchedAt.flatMap(EvTime.parse), stale: stale, checking: checking)
-            if page.revision != revision || rows.isEmpty {
+            if page.revision != revision || rows.isEmpty || reread {
                 let old = rows
                 rows = []
                 append(page.items)
@@ -479,6 +490,41 @@ public extension GitHub {
             item.state = "merged"
             item.actions?.reopen = false
             return item
+        }
+    }
+}
+
+public extension GitHub.ListModel {
+    /// After a write this device confirmed: page 1 again from GitHub,
+    /// and the pages shown after it read again rather than kept. An
+    /// unchanged page 1 says nothing of a row further down, and an
+    /// appended page never updates a row already shown. The new ticket
+    /// supersedes any read in flight.
+    @discardableResult
+    mutating func invalidate() -> GitHub.ListTicket? {
+        guard let query else { return nil }
+        let shown = rows.count
+        if query.warm || query.keepsFirstPage, !rows.isEmpty {
+            var ticket = revalidate(keepingTail: false)
+            ticket.reread = true
+            inFlight = ticket
+            refill = shown
+            return ticket
+        }
+        let ticket = restart(refresh: query.warm || query.keepsFirstPage)
+        refill = shown > 0 ? shown : nil
+        return ticket
+    }
+
+    /// Asks for the next page while a refill is short of the rows it
+    /// replaces, and only along a run that may page.
+    private mutating func continueRefill(_ ticket: GitHub.ListTicket) {
+        guard let target = refill else { return }
+        let pages = ticket.query.warm ? live : true
+        if rows.count < target, next != nil, pages, pageError == nil {
+            again = true
+        } else {
+            refill = nil
         }
     }
 }

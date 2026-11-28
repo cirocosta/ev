@@ -1,7 +1,7 @@
 import Foundation
 
-extension KeyedDecodingContainer {
-    fileprivate func decode(
+private extension KeyedDecodingContainer {
+    func decode(
         _ type: GitHub.OptionalResolutionTarget.Type, forKey key: Key
     ) throws -> GitHub.OptionalResolutionTarget {
         try decodeIfPresent(type, forKey: key) ?? .init()
@@ -194,13 +194,25 @@ public enum GitHub {
         }
     }
 
-    public struct ReadyEligibility: Decodable, Sendable {
+    /// The viewer and pull request a mark-ready write pins.
+    public struct ReadyEligibility: Decodable, Sendable, Equatable {
         public var pullNodeId: String
         public var viewerNodeId: String
+
+        public init(pullNodeId: String, viewerNodeId: String) {
+            self.pullNodeId = pullNodeId
+            self.viewerNodeId = viewerNodeId
+        }
+    }
+
+    /// `GET .../pulls/{n}/ready`: nil `ready` when the account may not
+    /// mark the pull request ready now.
+    public struct ReadyCheck: Decodable, Sendable {
+        public var number: Int
+        public var ready: ReadyEligibility?
     }
 
     public struct Detail: Decodable, Sendable {
-        public var ready: ReadyEligibility?
         public var repository: String
         public var viewer: Viewer
         public var previewGeneration: String?
@@ -422,6 +434,11 @@ public enum GitHub {
         public var error: Failure?
         public var current: Expect?
         public var reconciled: Bool?
+        /// A settled mark-ready receipt read again later: the pull request
+        /// may have changed since.
+        public var historical: Bool?
+        /// What a mark-ready status check saw of the pull request now.
+        public var readyObservation: String?
 
         public init(id: String, phase: String, receipt: Receipt? = nil, error: Failure? = nil, current: Expect? = nil) {
             self.id = id
@@ -678,6 +695,12 @@ public extension EvClient {
         return try await github(
             Self.repo(repository) + "/operations", method: "POST", body: body, as: GitHub.OperationStatus.self
         )
+    }
+
+    /// Whether the account may mark the pull request ready, read apart
+    /// from the detail so reading a draft never waits on it.
+    func githubPullReady(_ repository: GitHub.Repository, number: Int) async throws -> GitHub.ReadyCheck {
+        try await github(Self.repo(repository) + "/pulls/\(number)/ready", as: GitHub.ReadyCheck.self)
     }
 
     /// Inspect a Ready operation without dispatching a queued write.

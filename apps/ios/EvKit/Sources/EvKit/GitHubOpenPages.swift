@@ -70,6 +70,7 @@ extension GitHub {
             saved[query] = nil
             reads.removeValue(forKey: query)?.task.cancel()
         }
+
         func forgetPulls(_ repository: Repository) {
             let queries = Set(saved.keys).union(reads.keys)
             for query in queries where query.repository == repository && query.kind == .pull {

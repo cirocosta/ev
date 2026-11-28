@@ -111,7 +111,7 @@ struct ListModelTests {
         #expect(await client.savedGitHubOpen(query) == nil)
     }
 
-    @Test func pullCacheFenceDiscardsSavedPageWithoutEvictingIssues() async throws {
+    @Test func pullCacheFenceDiscardsSavedPageWithoutEvictingIssues() async {
         let pull = GitHub.ListQuery(server: server, repository: repo, kind: .pull, state: "open")
         let issue = GitHub.ListQuery(server: server, repository: repo, kind: .issue, state: "open")
         let client = ServerStub.client { index, _ in

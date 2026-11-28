@@ -15,7 +15,7 @@ struct ItemPage: View {
     /// A gallery read through the same reconciliation as a pull gesture.
     var refreshRequest: Int?
     var discussion: PullDiscussion?
-    private var displayed: GitHub.Retained<GitHub.Detail> { discussion?.shown ?? shown }
+    var displayed: GitHub.Retained<GitHub.Detail> { discussion?.shown ?? shown }
     /// The last good read and how current it is; a late answer of an
     /// earlier read is fenced off. Given only by a fixture.
     @State var shown = GitHub.Retained<GitHub.Detail>()
@@ -23,8 +23,9 @@ struct ItemPage: View {
     @State var editingLabels: IssueLabels?
     @State var loadingLabels = false
     @State var labelNotice: ErrorText?
-    @State private var readyBusy = false
-    @State private var readyNotice: String?
+    @State var readyBusy = false
+    @State var readyNotice: GitHub.ReadyNotice?
+    @State var readyGate = GitHub.ReadyGate()
     @State private var merges = GitHub.MergeEvidence()
     @State private var description = GitHubDescription()
     @State private var conversation = GitHubDiscussion()
@@ -181,6 +182,7 @@ struct ItemPage: View {
             else { return }
             description.install(rows, for: request)
         }
+        .task(id: readyKey) { await checkReady() }
         .task(id: displayed.phase) {
             guard displayed.isCurrent, let detail else { return }
             await MarkdownText.prepare(GitHubMarkdown.discussionHead(detail), gitHub: markdown(for: detail.item))
@@ -266,8 +268,7 @@ struct ItemPage: View {
                         }
                         .accessibilityIdentifier("plan-issue-fix")
                     }
-                    issueLabelAction(detail.viewer)
-                    readyAction(detail, current: current)
+                    labelAndReadyActions(detail, current: current)
                     if current, detail.item.actions?.edit == true {
                         Button("Edit", systemImage: "pencil") { writing = target("edit-item") }
                     }
@@ -288,77 +289,10 @@ struct ItemPage: View {
         }
     }
 
-    @ViewBuilder
-    private func readyAction(_ detail: GitHub.Detail, current: Bool) -> some View {
-        if kind == .pull, capabilities.contains(.pullReady) {
-            let key = target("pull-ready")
-            if let pending = Drafts.shared.all[key]?.submission {
-                Button("Check Status", systemImage: "arrow.clockwise") {
-                    Task { await updateReady(key, pending: pending.operation, eligibility: nil) }
-                }.disabled(readyBusy)
-            } else if current, detail.item.state == "draft", let eligibility = detail.ready {
-                Button("Ready for Review", systemImage: "checkmark.circle") {
-                    Task { await updateReady(key, pending: nil, eligibility: eligibility) }
-                }.disabled(readyBusy)
-            }
-        }
-    }
-
-    private func updateReady(
-        _ key: GitHub.DraftTarget, pending: GitHub.Operation?, eligibility: GitHub.ReadyEligibility?
-    ) async {
-        guard !readyBusy, capabilities.contains(.pullReady) else { return }
-        readyBusy = true
-        defer { readyBusy = false }
-        let drafts = Drafts.shared
-        func receive(_ status: GitHub.OperationStatus, for operation: GitHub.Operation) async {
-            guard status.id == operation.id, drafts.all[key]?.submission?.operation.id == operation.id else {
-                readyNotice = "Outcome unconfirmed. Check Status to verify."
-                return
-            }
-            _ = drafts.settle(key, status)
-            switch status.phase {
-            case "applied":
-                readyNotice = status.receipt?.readyOutcome == "already_ready" ? "Already ready" : "Ready on GitHub"
-                // Never project a historical receipt as current PR state.
-                await client.forgetGitHubOpenPulls(repository)
-                await load(afterWrite: true)
-            case "rejected":
-                readyNotice = status.error?.message ?? "GitHub declined the action."
-                drafts.remove(key)
-            default:
-                readyNotice = "Outcome unconfirmed. Check Status to verify."
-            }
-        }
-        do {
-            if let pending {
-                let status = try await client.githubReadyStatus(pending.id)
-                await receive(status, for: pending)
-            } else if let eligibility, displayed.isCurrent, drafts.all[key]?.submission == nil,
-                      detail?.ready?.pullNodeId == eligibility.pullNodeId,
-                      detail?.ready?.viewerNodeId == eligibility.viewerNodeId {
-                try await drafts.submit(key, base: nil, make: { id in
-                    var operation = GitHub.Operation.markReady(number: number, eligibility: eligibility)
-                    operation.id = id
-                    return operation
-                }, deliver: { operation in
-                    do {
-                        let status = try await client.githubSubmit(repository, operation)
-                        await receive(status, for: operation)
-                    } catch {
-                        readyNotice = "Outcome unconfirmed. Check Status to verify."
-                    }
-                })
-            }
-        } catch {
-            readyNotice = "Could not verify the operation. No retry was sent."
-        }
-    }
-
     private func pullSection(_ detail: GitHub.Detail) -> some View {
         Section {
-            if let readyNotice {
-                Text(readyNotice).font(.caption).workItemInsets()
+            if let notice = readyNotice?.text(state: detail.item.state) {
+                Text(notice).font(.caption).workItemInsets().accessibilityIdentifier("ready-notice")
             }
             if let head = detail.item.head, let base = detail.item.base {
                 Label("\(head.label ?? head.ref ?? "?") into \(base.ref ?? "?")", systemImage: "arrow.triangle.merge")
