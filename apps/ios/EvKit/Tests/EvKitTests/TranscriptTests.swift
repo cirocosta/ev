@@ -350,38 +350,6 @@ private func ends(_ turn: String, _ status: String = "done") -> String {
     #""type":"turn.end","turn_end":{"id":"\#(turn)","status":"\#(status)"}"#
 }
 
-@Test func aReplyIsTheProseOfTheTurnThatTookTheInput() throws {
-    // b is recorded while turn one still answers a, and waits for turn two.
-    let lines = [
-        input("a"), starts("1"), taken("a"), says("first answer"), input("b"), ends("1"),
-        starts("2"), taken("b"), says("thinking aloud"), says("second answer"), ends("2"),
-    ]
-    #expect(try folded(lines).reply(toInput: "a") == .text("first answer"))
-    #expect(try folded(lines).reply(toInput: "b") == .text("second answer"))
-    // while its turn runs, and before it is taken, there is no reply yet.
-    #expect(try folded(Array(lines.prefix(6))).reply(toInput: "b") == .pending)
-    #expect(try folded(Array(lines.prefix(9))).reply(toInput: "b") == .pending)
-    #expect(try folded(lines).reply(toInput: "never sent") == .pending)
-}
-
-@Test func anEarlierAnswerIsNeverTheReply() throws {
-    // turn two takes b and ends interrupted, or with no prose: the answer
-    // to a, the last prose in the feed, is not the reply to b.
-    let before = [
-        input("a"),
-        starts("1"),
-        taken("a"),
-        says("first answer"),
-        ends("1"),
-        input("b"),
-        starts("2"),
-        taken("b"),
-    ]
-    #expect(try folded(before + [ends("2", "interrupted")]).reply(toInput: "b") == InputReply.none)
-    #expect(try folded(before + [says("half an ans"), ends("2", "error")]).reply(toInput: "b") == InputReply.none)
-    #expect(try folded(before + [ends("2")]).reply(toInput: "b") == InputReply.none)
-}
-
 @Test func aTurnsAnswerIsItsLastProse() throws {
     let lines = [
         input("a"), starts("1"), taken("a"), says("thinking aloud"), says("first answer"), ends("1"),

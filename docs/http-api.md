@@ -147,7 +147,7 @@ least 1400 bytes with `Accept-Encoding: gzip`. The Unix socket never compresses.
 The list is one unpaginated array. With `last=1` through `64`, an owner may send only its newest matches after status and parent filtering, in listing order.
 Owners may return the full array. Reapply filters and rank by update instant descending, then raw ID ascending. Omit `last` for additional client-side filters.
 
-**Voice room status.** With `voice-room-revision-v1` in `/v1/info`, a full
+**Voice room status.** A full
 [room snapshot](voice-room-protocol.md#room-state-and-ephemeral-text) includes a
 room-local integer `revision` covering control state and the transcript window.
 On GET status, send it as `?since=<revision>` for the same room. A match returns

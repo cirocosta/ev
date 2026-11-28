@@ -214,9 +214,8 @@ import Testing
     #expect(link.releasedAttempts.count == 1)
 }
 
-/// A refused admission held nothing, and a server that cannot release by
-/// attempt lets an unattached room go by itself: neither is asked.
-@MainActor @Test func aRefusedOrLegacyAdmissionIsNotReleasedByAttempt() async {
+/// A refused admission held nothing: it is not asked.
+@MainActor @Test func aRefusedAdmissionIsNotReleasedByAttempt() async {
     let refused = FakeLink()
     // the server's own refusal: a code a gateway could also send is not one.
     refused.openFailure.withLock { $0 = EvError(status: 409, code: "conflict", message: "already on") }
@@ -225,13 +224,6 @@ import Testing
     await first.start()
     #expect(await first.release())
     #expect(refused.releasedAttempts.isEmpty)
-
-    let legacy = FakeLink()
-    legacy.openFailure.withLock { $0 = URLError(.timedOut) }
-    let old = CodexRoom(link: legacy, session: "s", sound: FakeSound(), every: .milliseconds(20)) { true }
-    await old.start()
-    #expect(await old.release())
-    #expect(legacy.opened == 1)
 }
 
 @MainActor
@@ -239,16 +231,14 @@ private final class LastState {
     var state: LiveRoom.State?
     var speaking = false
     /// The revision and mute of each snapshot shown, in order.
-    var shown: [(revision: UInt64?, muted: Bool)] = []
+    var shown: [(revision: UInt64, muted: Bool)] = []
 }
 
-/// A server that names its snapshot's revision is asked with the one last
-/// read, answers a quiet room briefly, and the room stays as it was; a
-/// change, such as its end, is still read in full. A server that does not
-/// is asked as before (#1417).
-@MainActor @Test(arguments: [false, true]) func aQuietRoomIsAskedWithItsRevision(revises: Bool) async {
+/// The server is asked with the revision last read, answers a quiet room
+/// briefly, and the room stays as it was; a change, such as its end, is
+/// still read in full (#1417).
+@MainActor @Test func aQuietRoomIsAskedWithItsRevision() async {
     let (link, sound) = (FakeLink(), FakeSound())
-    link.revises = revises
     let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20)) { true }
     let seen = LastState()
     room.changed = { snapshot, _ in seen.state = snapshot.state }
@@ -257,8 +247,8 @@ private final class LastState {
     let polled = link.polled
     await until("a few quiet polls") { link.polled >= polled + 3 }
     #expect(link.askedSince.first == .some(nil), "the first status is read in full")
-    #expect(link.askedSince.dropFirst().allSatisfy { $0 == (revises ? 1 : nil) })
-    #expect(revises ? link.briefs >= 3 : link.briefs == 0)
+    #expect(link.askedSince.dropFirst().allSatisfy { $0 == 1 })
+    #expect(link.briefs >= 3)
     #expect(sound.captureEpoch != nil && seen.state == .ready, "a brief answer keeps the room as it was")
     link.endsRoom()
     await until("the end is read") { seen.state == .ended }
@@ -270,7 +260,6 @@ private final class LastState {
 /// older snapshot is not shown again, and the poll is no miss (#1417).
 @MainActor @Test func aLateBriefAnswerDoesNotShowAnOlderRoom() async {
     let (link, sound) = (FakeLink(), FakeSound())
-    link.revises = true
     let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20)) { true }
     let seen = LastState()
     room.changed = { snapshot, _ in seen.shown.append((snapshot.revision, snapshot.muted)) }
@@ -295,7 +284,6 @@ private final class LastState {
 /// shows at once, and a brief answer ends a streak of misses (#1417).
 @MainActor @Test func aBriefAnswerKeepsLocalPlayoutAndEndsMisses() async {
     let (link, sound) = (FakeLink(), FakeSound())
-    link.revises = true
     let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(10)) { true }
     let seen = LastState()
     room.changed = { _, speaking in seen.speaking = speaking }

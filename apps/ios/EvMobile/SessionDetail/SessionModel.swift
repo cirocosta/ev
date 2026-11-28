@@ -324,7 +324,6 @@ final class SessionModel {
             pendingQuestion: transcript.pendingQuestion,
             activity: transcript.activity,
             endedTurns: transcript.endedTurns,
-            discards: transcript.discardedInputs,
             itemCount: transcript.items.count, failedLast: transcript.failedLast
         )
         // the newest tool call, even when a queued message came after it.
@@ -608,12 +607,6 @@ extension SessionModel {
 
     func showsSpokenRow(_ key: LiveRoom.LineKey) -> Bool {
         transcript.records(key, through: spoken.shownThrough)
-    }
-
-    /// What the session answered to the input `id`, or to the input that
-    /// took its place.
-    func reply(to id: String) -> InputReply {
-        transcript.reply(toInput: id)
     }
 
     /// Asks the server what it can run sessions on, once.

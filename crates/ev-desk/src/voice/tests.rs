@@ -11,7 +11,6 @@ use tokio::{
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 const BASE: &str = "/v1/sessions/s/voice/rooms";
-const INFO: &str = r#"{"api":5,"capabilities":["voice-room-v1","voice-room-journal-identity-v1","voice-room-release-by-attempt-v1"]}"#;
 
 struct Request {
     socket: TcpStream,
@@ -73,10 +72,6 @@ impl Request {
 }
 
 async fn admission(listener: &TcpListener, base: &str) -> Request {
-    Request::next(listener, "GET", "/v1/info")
-        .await
-        .reply("200 OK", INFO)
-        .await;
     Request::next(listener, "POST", base).await
 }
 

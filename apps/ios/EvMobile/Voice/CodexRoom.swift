@@ -28,7 +28,7 @@ final class CodexRoom {
     private var uncertain = false
     /// The release by attempt that is out: a later caller joins it, as a
     /// second request could fail after the first was confirmed (#1612).
-    private var releasing: Task<Bool?, Never>?
+    private var releasing: Task<Bool, Never>?
     /// Its admission was asked for: set before the request goes, so a room
     /// stopped before it asked is known to hold nothing (#1495).
     private(set) var asked = false
@@ -326,10 +326,9 @@ final class CodexRoom {
 
     /// The newer of `arrived` and the newest snapshot read, by poll or
     /// control, as their revisions say: a poll answered before a control's
-    /// newer answer was adopted is not shown over it. Without revisions,
-    /// the one that arrived, as before.
+    /// newer answer was adopted is not shown over it.
     private func latest(_ arrived: LiveRoom.Snapshot) -> LiveRoom.Snapshot {
-        if let newest, let had = newest.revision, let got = arrived.revision, got < had {
+        if let newest, arrived.revision < newest.revision {
             return newest
         }
         newest = arrived
@@ -470,19 +469,17 @@ extension CodexRoom {
     /// session's room on the server, unattached. It is released by its
     /// attempt, which the server never admits after, and counts as let go
     /// only once the server says no room is held for it: no clock on the
-    /// phone can say so. A server that cannot release by attempt lets an
-    /// unattached room go by itself, as before (#1495).
+    /// phone can say so (#1495).
     private func reconcile() async -> Bool {
         guard uncertain else { return true }
         let out = releasing ?? Task { [link, session, attempt] in
             await link.release(session: session, attempt: attempt)
         }
         releasing = out
-        let answer = await out.value
+        let released = await out.value
         if releasing == out {
             releasing = nil
         }
-        guard let released = answer else { return true }
         if released {
             uncertain = false
         }

@@ -143,9 +143,6 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         revision: UInt64(1),
         transcripts: [LiveRoom.Line]()
     ))
-    /// A server that names its snapshot's revision and answers a status
-    /// asked with the current one briefly (`voice-room-revision-v1`).
-    var revises = false
     private let sinces = OSAllocatedUnfairLock(initialState: [UInt64?]())
 
     /// The revision each status was asked with, in order.
@@ -221,7 +218,7 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         let json = #"{"room":"r","generation":1,"state":"\#(now.status)","muted":\#(now.muted),"#
             + #""epoch":\#(now.epoch),"capture_epoch":\#(now.capture),"#
             + (now.cause.map { #""cause":"\#($0)","# } ?? "")
-            + (revises ? #""revision":\#(now.revision),"# : "") + #""transcripts":[]}"#
+            + #""revision":\#(now.revision),"transcripts":[]}"#
         var snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
         snapshot.transcripts = now.transcripts
         return snapshot
@@ -255,7 +252,7 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         }
         // the answer is the server's as it stood when asked: a held one
         // arrives as it was.
-        let brief = revises && kept != nil && kept?.revision == state.withLock { $0.revision }
+        let brief = kept != nil && kept?.revision == state.withLock { $0.revision }
         let answer = try brief ? kept : snapshot()
         if holdsStatus {
             var go = heldStatus.stream.makeAsyncIterator()
@@ -284,8 +281,8 @@ final class FakeLink: RoomLink, @unchecked Sendable {
     }
 
     /// What a release by attempt answers: true, released; false, not
-    /// confirmed; nil, a server that cannot.
-    let releaseAnswer = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+    /// confirmed.
+    let releaseAnswer = OSAllocatedUnfairLock(initialState: true)
     private let releases = OSAllocatedUnfairLock(initialState: [String]())
 
     var releasedAttempts: [String] {
@@ -296,17 +293,13 @@ final class FakeLink: RoomLink, @unchecked Sendable {
     let heldRelease = AsyncStream<Bool>.makeStream()
     var holdsReleases = false
 
-    func release(session _: String, attempt: String) async -> Bool? {
+    func release(session _: String, attempt: String) async -> Bool {
+        releases.withLock { $0.append(attempt) }
         if holdsReleases {
-            releases.withLock { $0.append(attempt) }
             var answers = heldRelease.stream.makeAsyncIterator()
             return await answers.next() ?? false
         }
-        let answer = releaseAnswer.withLock { $0 }
-        if answer != nil {
-            releases.withLock { $0.append(attempt) }
-        }
-        return answer
+        return releaseAnswer.withLock { $0 }
     }
 
     func socket(_: RoomKey) -> any RoomSocket {

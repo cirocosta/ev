@@ -10,7 +10,6 @@ use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 use crate::{Client, Error, Transport, VoiceLine, escape, refusal, websocket};
 
 const HEADER: &str = "X-Ev-Voice-Attempt";
-const RELEASE: &str = "voice-room-release-by-attempt-v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -80,23 +79,8 @@ impl Attempt {
         })
     }
 
-    pub async fn check(&self) -> Result<(), Error> {
-        let info = self.transport.info().await?;
-        if [wire::CAPABILITY, wire::JOURNAL_IDENTITY, RELEASE]
-            .iter()
-            .all(|cap| info.capabilities.iter().any(|c| c == cap))
-        {
-            Ok(())
-        } else {
-            Err(Error::Invalid(
-                "Update ev on this session's machine to use Live Voice.".into(),
-            ))
-        }
-    }
-
     /// Check configuration on the pinned destination without opening a room.
     pub async fn availability(&self) -> Result<wire::Availability, Error> {
-        self.check().await?;
         let r = self.exchange(Method::GET, "", None).await?;
         match r.status {
             200 => serde_json::from_slice(&r.body)

@@ -4,14 +4,8 @@ import Foundation
 /// the phone has the microphone and the speaker, the server has the
 /// provider. See docs/voice-room-protocol.md.
 public enum LiveRoom {
-    /// What `GET /v1/info` lists when the server speaks this protocol.
-    public static let capability = "voice-room-v1"
-    public static let journalIdentityCapability = "voice-room-journal-identity-v1"
     public static let version = 1
     public static let format = "pcm_s16le_24000_mono_20ms"
-    /// The capability of a server that releases a room by its attempt id
-    /// and never admits that attempt after (`DELETE` on the rooms).
-    public static let releaseByAttempt = "voice-room-release-by-attempt-v1"
     public static let sampleRate = 24000.0
     /// The samples of one packet: 20 ms.
     public static let samples = 480
@@ -52,9 +46,9 @@ public enum LiveRoom {
         /// for a media socket that dropped, as a network change does.
         public var cause: String?
         public var transcripts: [Line]
-        /// The server's name for all of the above, on one that can answer
-        /// a status asked with it briefly (`voice-room-revision-v1`).
-        public var revision: UInt64?
+        /// The server's name for all of the above: a status asked with it
+        /// is answered briefly when nothing changed.
+        public var revision: UInt64
 
         /// Over because its sound was cut off, not ended: a room to offer
         /// to join again.
@@ -81,7 +75,7 @@ public enum LiveRoom {
             error = c.lenient(.error, nil)
             cause = c.lenient(.cause, nil)
             transcripts = c.lenient(.transcripts, [])
-            revision = c.lenient(.revision, nil)
+            revision = c.lenient(.revision, 0)
         }
 
         enum CodingKeys: String, CodingKey {
@@ -281,44 +275,36 @@ public extension LiveRoom {
         case ready
     }
 
-    /// Native rooms must identify their lines in both the live snapshot
-    /// and the session journal.
-    static func supportsNativeRoom(_ capabilities: [String]) -> Bool {
-        capabilities.contains(capability) && capabilities.contains(journalIdentityCapability)
-    }
-
-    /// The offer for a machine that lists `capabilities`; nil is one that
-    /// has not answered yet. Only a server that holds rooms is offered
-    /// one: a session made for a conversation that cannot start would be
-    /// an empty session. A conversation starts from an empty field, as in
-    /// a session: once words are typed the way in steps aside, and the
-    /// card is about them. `busy` is another microphone listening, or a
-    /// session already on its way.
-    static func offer(capabilities: [String]?, draft: String, busy: Bool) -> Offer {
-        guard let capabilities, supportsNativeRoom(capabilities), draft.isEmpty else { return .absent }
+    /// The offer for a machine; one that has not `answered` yet is not
+    /// offered a room: a session made for a conversation that cannot
+    /// start would be an empty session. A conversation starts from an
+    /// empty field, as in a session: once words are typed the way in steps
+    /// aside, and the card is about them. `busy` is another microphone
+    /// listening, or a session already on its way.
+    static func offer(answered: Bool, draft: String, busy: Bool) -> Offer {
+        guard answered, draft.isEmpty else { return .absent }
         return busy ? .held : .ready
     }
 
     /// What becomes of a request for a room made away from the page, by
     /// a link.
     enum Request: Equatable, Sendable {
-        /// The machine has not said what it can do: its answer decides.
+        /// The machine has not answered: its answer decides.
         case waits
         case starts
-        /// No room can be had: said, and the request is over.
+        /// Nobody answers: said, and the request is over.
         case refused
     }
 
-    /// `capabilities` as in `offer`. `unreachable` is a machine that
+    /// `answered` as in `offer`. `unreachable` is a machine that
     /// failed to answer, or none to ask: a request that waited on it, or
     /// tried it on what it said before, could open a microphone long
     /// after the tap, when it answers.
-    static func request(capabilities: [String]?, unreachable: Bool) -> Request {
+    static func request(answered: Bool, unreachable: Bool) -> Request {
         if unreachable {
             return .refused
         }
-        guard let capabilities else { return .waits }
-        return supportsNativeRoom(capabilities) ? .starts : .refused
+        return answered ? .starts : .waits
     }
 }
 
@@ -368,13 +354,13 @@ public extension EvClient {
         return (key, snapshot)
     }
 
-    /// The room's status. Given the snapshot last read, a server that
-    /// names its revision answers briefly when nothing changed, and that
-    /// snapshot is kept.
+    /// The room's status. Given the snapshot last read, the server answers
+    /// briefly when nothing changed since its revision, and that snapshot
+    /// is kept.
     func room(_ key: RoomKey, kept: LiveRoom.Snapshot? = nil) async throws -> LiveRoom.Snapshot {
-        let since = kept?.revision.map { [URLQueryItem(name: "since", value: String($0))] } ?? []
+        let since = kept.map { [URLQueryItem(name: "since", value: String($0.revision))] } ?? []
         let data = try await roomData(roomRequest(key.session, "/\(key.room)", attempt: key.attempt, query: since))
-        if var kept, kept.revision != nil, LiveRoom.isUnchanged(data) {
+        if var kept, LiveRoom.isUnchanged(data) {
             kept.bytes = data.count
             return kept
         }

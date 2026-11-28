@@ -54,44 +54,34 @@ struct VoiceRoom: View {
     }
 
     private var status: String {
-        Self.status(
-            live.phase, muted: live.muted, room: live.isRoom,
-            quiet: live.isRoom ? live.said.isEmpty : live.exchange.isEmpty && live.heard.isEmpty,
-            repeats: live.repeats && live.heard.isEmpty
-        )
+        Self.status(live.phase, muted: live.muted, quiet: live.said.isEmpty)
     }
 
     /// What the room is doing, in a word. The room's own state only: what
     /// the session does meanwhile is told in the feed, so a turn that
     /// starts or ends changes nothing here. `quiet`: nothing was said yet.
-    nonisolated static func status(
-        _ phase: LiveVoice.Phase, muted: Bool, room: Bool, quiet: Bool, repeats: Bool = false
-    ) -> String {
+    nonisolated static func status(_ phase: LiveVoice.Phase, muted: Bool, quiet: Bool) -> String {
         if muted, phase != .interrupted {
             return "Muted"
         }
         switch phase {
         case .off: return ""
         case .connecting: return "Connecting"
-        case .listening where !room && repeats: return "Say that again"
         case .listening: return quiet ? "Say something" : "Listening"
-        case .working: return "Working"
         case .speaking: return "Speaking"
         case .interrupted: return "Interrupted"
         }
     }
 
-    /// How alive the ring is: gone when muted or while the session works,
-    /// slow while the room listens, quicker when it hears or speaks.
+    /// How alive the ring is: gone when muted or while the room is not
+    /// joined, moving while it listens or speaks.
     private var liveliness: Breath.Liveliness {
         if live.muted {
             return .still
         }
         switch live.phase {
-        case .off, .working, .connecting, .interrupted: return .still
-        case .listening where live.isRoom: return .lively
-        case .listening: return live.heard.isEmpty ? .calm : .lively
-        case .speaking: return .lively
+        case .off, .connecting, .interrupted: return .still
+        case .listening, .speaking: return .lively
         }
     }
 }
@@ -104,7 +94,7 @@ struct VoiceRoom: View {
 /// else. A steady faint ring for someone who asked for less motion.
 struct Breath: View {
     enum Liveliness {
-        case still, calm, lively
+        case still, lively
     }
 
     let liveliness: Liveliness

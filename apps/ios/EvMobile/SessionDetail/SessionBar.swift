@@ -58,14 +58,6 @@ struct SessionBar: View {
                 }
                 .transition(.rise(reduced: reduceMotion))
             }
-            if !yields, live.needsNativeUpdate {
-                Label("Using voice on this device. Update ev for native Live Voice.", systemImage: "info.circle")
-                    .font(.meta)
-                    .foregroundStyle(Theme.inkDim)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Space.block)
-                    .accessibilityIdentifier("voice-native-update")
-            }
             if !yields, let error = model.error {
                 SessionErrorLine(text: error) { model.error = nil }
                 if error.summary == SessionModel.controlRefusal {

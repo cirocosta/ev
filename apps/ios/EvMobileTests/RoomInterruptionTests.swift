@@ -113,8 +113,8 @@ import Testing
 }
 
 @Test func anInterruptedRoomSaysSoEvenMuted() {
-    #expect(VoiceRoom.status(.interrupted, muted: true, room: true, quiet: true) == "Interrupted")
-    #expect(VoiceRoom.status(.listening, muted: true, room: true, quiet: true) == "Muted")
+    #expect(VoiceRoom.status(.interrupted, muted: true, quiet: true) == "Interrupted")
+    #expect(VoiceRoom.status(.listening, muted: true, quiet: true) == "Muted")
 }
 
 /// A packet already waiting its turn to be sent is not handed to the
@@ -149,7 +149,7 @@ import Testing
     let links = [FakeLink(), FakeLink()]
     let sounds = [FakeSound(), FakeSound()]
     var made = 0
-    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, muted in
+    let live = LiveVoice { _, session, muted in
         defer { made += 1 }
         return CodexRoom(
             link: links[made], session: session, sound: sounds[made], every: .milliseconds(20), muted: muted
@@ -235,7 +235,7 @@ import Testing
 @MainActor @Test func aNewRoomWaitsForTheEndedOneToBeLetGo() async throws {
     let links = [FakeLink(), FakeLink()]
     var made = 0
-    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, muted in
+    let live = LiveVoice { _, session, muted in
         defer { made += 1 }
         return CodexRoom(
             link: links[made], session: session, sound: FakeSound(), every: .milliseconds(20), muted: muted
@@ -265,7 +265,7 @@ import Testing
 @MainActor @Test func aRoomEndedWhileItWaitedKeepsTheWaitItOwed() async throws {
     let links = [FakeLink(), FakeLink(), FakeLink()]
     var made = 0
-    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, muted in
+    let live = LiveVoice { _, session, muted in
         defer { made += 1 }
         return CodexRoom(
             link: links[made], session: session, sound: FakeSound(), every: .milliseconds(20), muted: muted
@@ -297,7 +297,7 @@ import Testing
 @MainActor @Test func aRoomOpenedAfterItEndedIsLetGoBeforeTheNext() async throws {
     let links = [FakeLink(), FakeLink()]
     var made = 0
-    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, muted in
+    let live = LiveVoice { _, session, muted in
         defer { made += 1 }
         return CodexRoom(
             link: links[made], session: session, sound: FakeSound(), every: .milliseconds(20), muted: muted
@@ -447,7 +447,7 @@ func aReachableMediaLossInterruptsTheRoom(pollFirst: Bool) async {
     links[0].releaseAnswer.withLock { $0 = false }
     var made = 0
     var reports: [String] = []
-    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, muted in
+    let live = LiveVoice { _, session, muted in
         defer { made += 1 }
         return CodexRoom(
             link: links[made], session: session, sound: FakeSound(), every: .milliseconds(20), muted: muted
@@ -484,7 +484,7 @@ func aReachableMediaLossInterruptsTheRoom(pollFirst: Bool) async {
     links[0].openFailure.withLock { $0 = URLError(.networkConnectionLost) }
     links[0].holdsReleases = true
     var made = 0
-    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, muted in
+    let live = LiveVoice { _, session, muted in
         defer { made += 1 }
         return CodexRoom(
             link: links[made], session: session, sound: FakeSound(), every: .milliseconds(20), muted: muted
@@ -523,7 +523,7 @@ func aReachableMediaLossInterruptsTheRoom(pollFirst: Bool) async {
     links[0].openFailure.withLock { $0 = URLError(.networkConnectionLost) }
     links[0].holdsReleases = true
     var made = 0
-    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, muted in
+    let live = LiveVoice { _, session, muted in
         defer { made += 1 }
         return CodexRoom(
             link: links[made], session: session, sound: FakeSound(), every: .milliseconds(20), muted: muted

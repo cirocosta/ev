@@ -261,8 +261,7 @@ public struct ServerInfo: Decodable, Sendable {
     public var name: String
     public var defaults: Defaults
     public var host: Host?
-    /// What the server speaks beyond the API version, such as
-    /// `voice-room-v1`.
+    /// What the server speaks beyond the API version.
     public var capabilities: [String]
 
     public struct Defaults: Decodable, Sendable {
