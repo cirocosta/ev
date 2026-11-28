@@ -707,6 +707,68 @@ mod tests {
     }
 
     #[test]
+    fn delegation_status_uses_the_call_not_merely_a_child_link() {
+        let delegation = |action, call, status| {
+            let child = ev_protocol::child_id("abc", call);
+            json!({"type":"delegation","delegation":{
+                "action":action,"call":call,"child":child,"task":"test",
+                "permissions":"ask","status":status
+            }})
+        };
+        let history = history(&[
+            start("first"),
+            calls("active", "subagent"),
+            delegation("start", "active", "starting"),
+            delegation("update", "active", "running"),
+            result("active", ""),
+            says("first answer"),
+            end("first", "done", ""),
+            start("second"),
+            calls("finished", "subagent"),
+            delegation("start", "finished", "starting"),
+            delegation("update", "finished", "done"),
+            message(&json!({"role":"assistant","tool_calls":[{
+                "id":"unmatched","name":"subagent","arguments":{"session":"other-child"}
+            }]})),
+            result("unmatched", "failed"),
+            says("latest answer"),
+            end("second", "done", ""),
+        ]);
+        let last = "tool subagent: done\ntool subagent: failed\nlatest answer\n";
+        assert_eq!(
+            history.text(),
+            format!("tool subagent: running\nfirst answer\n\n{last}")
+        );
+        let turns = turns(&history);
+        assert_eq!(turns[0]["turn"], "first");
+        assert_eq!(
+            turns[0]["tools"],
+            json!([{"name":"subagent","status":"running"}])
+        );
+        assert_eq!(turns[1]["turn"], "second");
+        assert_eq!(
+            turns[1]["tools"],
+            json!([
+                {"name":"subagent","status":"done"}, {"name":"subagent","status":"failed"}
+            ])
+        );
+        let mut text = Vec::new();
+        history.write_turns(1, false, &mut text).unwrap();
+        assert_eq!(text, last.as_bytes());
+        let mut json = Vec::new();
+        history.write_turns(1, true, &mut json).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&json).unwrap(),
+            json!([turns[1]])
+        );
+        assert_eq!(
+            history.last_answer().unwrap().printed(),
+            Some("latest answer")
+        );
+        assert!(history.running());
+    }
+
+    #[test]
     fn reading_an_answer_releases_tool_output() {
         let output = "x".repeat(16 << 10);
         let shell = json!({"id":"proc","running":false,"exit_code":0,"output":output}).to_string();
