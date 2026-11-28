@@ -200,13 +200,12 @@ struct SessionView: View {
         ), needsNativeUpdate: needsNativeUpdate)
     }
 
-    /// The item page a link opens on this session's own server, when the
-    /// server shows GitHub repositories; nil for any other link.
+    /// The item page a link opens on this session's own server; nil for
+    /// any other link.
     private func gitHubRoute(for url: URL) -> GitHubRoute? {
         guard let owner = sessions?.machines.first(where: { $0.client.endpoint == model.client.endpoint })
         else { return nil }
-        let capabilities = Set((owner.info?.capabilities ?? []).compactMap(GitHubCapability.init(rawValue:)))
-        return GitHubRoute.item(for: url, on: owner.id, capabilities: capabilities)
+        return GitHubRoute.item(for: url, on: owner.id)
     }
 
     /// How the feed moves when something arrives at its end.

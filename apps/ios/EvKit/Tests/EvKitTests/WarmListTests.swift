@@ -407,7 +407,7 @@ struct WarmListTests {
         #expect(model.phase.failure == "No access.")
     }
 
-    @Test func aLegacyServerKeepsItsFirstPageWhileItRefreshes() throws {
+    @Test func aColdListKeepsItsFirstPageWhileItRefreshes() throws {
         var model = GitHub.ListModel()
         let first = model.open(pulls(warm: false))
         #expect(!first.query.warm && !first.refresh && first.paging == nil)
@@ -493,10 +493,6 @@ extension GitHubClientTests {
             ["state=open", "page=1", "warm=1", "refresh=1"],
             ["state=open", "page=2", "warm=1", "paging=p2"],
         ])
-
-        try await load(model.open(pulls(warm: false)))
-        let legacy = await queries.seen.last
-        #expect(legacy == "state=open&page=1", "no warm parameters for a server without the capability")
     }
 
     /// Leaving the list cancels its paced retry before it is sent.

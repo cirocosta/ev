@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
-pub const CAPABILITY: &str = "github-warm-pulls-v1";
 const REPOSITORIES: usize = 64;
 const FRESH: Duration = Duration::from_mins(6);
 const LAST_GOOD: Duration = Duration::from_mins(30);

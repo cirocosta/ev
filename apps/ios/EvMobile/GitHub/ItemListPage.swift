@@ -22,7 +22,6 @@ struct ItemListPage: View {
     @State private var picked: Set<EvClient.GitHubIssueInput> = []
     /// The count of this device's writes to the list's items it has read.
     @State private var writesRead: Int?
-    @Environment(\.githubCapabilities) private var capabilities
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -264,7 +263,7 @@ struct ItemListPage: View {
 
     private var query: GitHub.ListQuery {
         GitHub.ListQuery(
-            server: server, repository: repository, kind: kind, state: state, warm: capabilities.contains(.warmPulls)
+            server: server, repository: repository, kind: kind, state: state, warm: true
         )
     }
 }

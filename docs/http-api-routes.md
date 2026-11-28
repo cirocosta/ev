@@ -400,7 +400,7 @@ Omit `branch` to use the remote default. Preparation records the resolved
 branch and commit. An input that supplies `commit` must name a branch.
 
 An input `{"name":"issue-42","github_issue":"https://github.com/OWNER/REPO/issues/42"}` writes `issue-42/issue.json`.
-Use one named input per issue and a separate Git input for a checkout. See `github-issue-input-v1` in `GET /v1/info`.
+Use one named input per issue and a separate Git input for a checkout.
 
 Over the network, `POST /v1/volume-sessions` ignores `env` and returns `403`
 for local file inputs (`directory`, absolute `repository`, or `file://`).
@@ -416,7 +416,7 @@ Without that file they answer `503`; for an unlisted repository, `403`.
 | Route | Access | Does |
 | --- | --- | --- |
 | `GET /v1/github` | client | The account and the configured repositories. |
-| `GET /v1/github/repos/{owner}/{name}` | client | The account's permission in the repository and separate `open_issues` and `open_pulls` totals when GitHub provides them. A draft pull request counts as open. An unknown total is null. With capability `github-repository-views-v1`, use `view=viewer` for account and branch metadata or `view=counts` for totals alone. |
+| `GET /v1/github/repos/{owner}/{name}` | client | The account's permission in the repository and separate `open_issues` and `open_pulls` totals when GitHub provides them. A draft pull request counts as open. An unknown total is null. Use `view=viewer` for account and branch metadata or `view=counts` for totals alone. |
 | `GET /v1/github/repos/{owner}/{name}/issues` | client | A page of issues. Query: `state` (`open`, `closed`, `all`), `page`. |
 | `GET /v1/github/repos/{owner}/{name}/issues/{n}` | client | An issue with its comments and the actions the account may take. |
 | `GET /v1/github/repos/{owner}/{name}/pulls` | client | A page of pull requests; the same query. Open pulls also support the opt-in [warm list](http-api.md#warm-github-pull-requests). |

@@ -64,20 +64,6 @@ extension GitHubTests {
         keep("reconciled-held-issue-label")
     }
 
-    func testOlderOwnerHidesLabelActions() throws {
-        continueAfterFailure = false
-        let app = try launch("EV_GITHUB_LEGACY", name: "older owner")
-        open(app, repository: "app")
-        app.buttons["github-new-pull"].tap()
-        XCTAssertTrue(app.textFields["composer-head"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["choose-pull-labels"].exists)
-        keep("older-owner-without-label-selection")
-        app.buttons["Close"].firstMatch.tap()
-        openLabelIssue(app)
-        XCTAssertFalse(app.buttons["edit-issue-labels"].exists)
-        keep("older-issue-without-label-action")
-    }
-
     private func openLabelIssue(_ app: XCUIApplication) {
         if !app.buttons["github-issues"].exists {
             open(app, repository: "app")

@@ -29,7 +29,6 @@ struct ItemPage: View {
     @State private var merges = GitHub.MergeEvidence()
     @State private var description = GitHubDescription()
     @State private var conversation = GitHubDiscussion()
-    @Environment(\.githubCapabilities) var capabilities
 
     var detail: GitHub.Detail? {
         displayed.value
@@ -271,7 +270,7 @@ struct ItemPage: View {
                             start(
                                 server, issue.repository,
                                 "/plan\nPlan how to address \(issue.input.url.absoluteString).",
-                                capabilities.contains(.issueInputs) ? [issue.input] : []
+                                [issue.input]
                             )
                         }
                         .accessibilityIdentifier("plan-issue-fix")
@@ -389,8 +388,8 @@ private extension ItemPage {
     func markdown(for item: GitHub.Item) -> GitHubMarkdown {
         GitHubMarkdown(
             address: item.htmlUrl, repository: repository, kind: kind, number: number,
-            previews: capabilities.contains(.mermaidPreviews) ? client : nil,
-            imagePreviews: capabilities.contains(.imagePreviews) ? client : nil,
+            previews: client,
+            imagePreviews: client,
             imageViewer: detail?.previewGeneration
         )
     }

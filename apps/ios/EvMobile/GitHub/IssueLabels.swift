@@ -8,7 +8,7 @@ extension ItemPage {
 
     @ViewBuilder
     func issueLabelAction(_ viewer: GitHub.Viewer) -> some View {
-        if shown.isCurrent, kind == .issue, viewer.canEditLabels, capabilities.contains(.labelSelection) {
+        if shown.isCurrent, kind == .issue, viewer.canEditLabels {
             Button("Labels", systemImage: "tag") { Task { await editLabels() } }
                 .disabled(loadingLabels)
                 .accessibilityIdentifier("edit-issue-labels")
@@ -57,8 +57,7 @@ extension ItemPage {
             if case .rejected = submission.outcome {
                 return
             }
-            guard capabilities.contains(.labelSelection),
-                  drafts.all[target]?.submission?.operation.id == operation.id
+            guard drafts.all[target]?.submission?.operation.id == operation.id
             else { throw GitHubLabelError("The previous changes could not be checked.") }
             // A saved request may have stopped before POST. Resume only this exact operation.
             status = try await client.githubSubmit(repository, operation)
@@ -75,7 +74,7 @@ extension ItemPage {
         guard count > 0 else { return }
         guard count <= 20 else { throw GitHubLabelError("Change up to 20 labels at a time.") }
         let labelTarget = target("issue-labels")
-        guard capabilities.contains(.labelSelection), drafts.all[labelTarget]?.submission == nil else {
+        guard drafts.all[labelTarget]?.submission == nil else {
             throw GitHubLabelError("Reopen Labels to check the current issue.")
         }
         var notice: ErrorText?
