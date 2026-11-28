@@ -247,10 +247,8 @@ impl<'a> Tool<'a> {
         // a subagent call returns once its child starts, but the child's work continues.
         let child_runs = tool.child.is_some()
             && transcript
-                .state
-                .delegations()
-                .iter()
-                .any(|delegation| delegation.call == tool.call.id && !delegation.terminal());
+                .delegation_by_call(&tool.call.id)
+                .is_some_and(|delegation| !delegation.terminal());
         let (status, exit_code) = match &tool.result {
             _ if child_runs => ("running", None),
             Some(result) if result.skipped => ("skipped", None),

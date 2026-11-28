@@ -549,6 +549,14 @@ impl Transcript {
         (!model.is_empty()).then_some(model)
     }
 
+    /// Looks up a recorded delegation by its exact call ID in this replay.
+    /// This identifies the delegation, not a particular tool row.
+    pub fn delegation_by_call(&self, call: &str) -> Option<&crate::DelegationState> {
+        self.state
+            .delegations()
+            .get(*self.delegation_calls.get(call)?)
+    }
+
     /// The item at `item` of the turn at `entry`.
     pub fn item(&self, entry: usize, item: usize) -> Option<&Item> {
         turn_of(self.entries.get(entry)?)?.items.get(item)
@@ -2579,6 +2587,31 @@ mod tests {
             panic!("the first item is the late spawn");
         };
         assert_eq!(late.result.as_ref().unwrap().text, "starting\n\n");
+    }
+
+    #[test]
+    fn delegation_lookup_reads_replayed_state_by_call() {
+        let events = delegations_log();
+        let mut borrowed = Transcript::from_events(&events);
+        let mut owned = Transcript::default();
+        for event in events {
+            owned.push_owned(Box::new(event));
+        }
+        for transcript in [&mut borrowed, &mut owned] {
+            // spawn0's row arrives before its start; late's row arrives after.
+            for (call, status) in [
+                ("spawn0", crate::TURN_DONE),
+                ("late", crate::DELEGATION_STARTING),
+            ] {
+                let delegation = transcript.delegation_by_call(call).unwrap();
+                assert_eq!(delegation.call, call);
+                assert_eq!(delegation.child, child_id("parent", call));
+                assert_eq!(delegation.status, status);
+            }
+            assert!(transcript.delegation_by_call("again0").is_none());
+            transcript.clear();
+            assert!(transcript.delegation_by_call("spawn0").is_none());
+        }
     }
 
     #[test]
