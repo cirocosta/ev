@@ -72,9 +72,9 @@ fn same_machine_edits_survive_selection_and_cross_machine_or_invalid_budget_refu
     assert_eq!(p.guard_recovery("alpha", "b"), Ok(()));
     assert_eq!(p.select_recovery("b"), Ok(()));
     assert_eq!(p.draft.connections[0].name, "edited A");
-    p.roles[0][2].set_text("invalid-budget");
+    p.roles[1][2].set_text("invalid-budget");
     assert!(p.guard_recovery("alpha", "a").is_err());
-    assert_eq!(p.roles[0][2].text(), "invalid-budget");
+    assert_eq!(p.roles[1][2].text(), "invalid-budget");
     assert_eq!(p.connection, Some(1));
 }
 

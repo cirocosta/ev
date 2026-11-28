@@ -569,8 +569,7 @@ impl Providers {
     /// Works out whether the screen differs from the server's
     /// configuration, and whether a budget is not a number.
     pub fn recompute(&mut self) {
-        self.invalid_budget = self
-            .roles
+        self.invalid_budget = self.roles[1..]
             .iter()
             .any(|f| f[2].text().trim().parse::<i64>().is_err());
         self.dirty = self.invalid_budget
