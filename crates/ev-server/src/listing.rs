@@ -90,6 +90,8 @@ const MAX_PROJECTED_BYTES: usize = 64 << 10;
 #[derive(Default)]
 struct Completed {
     replies: VecDeque<(Hint, Bytes, String)>,
+    // one completed size rejection, separate from the small-body budget.
+    too_large: Option<Hint>,
 }
 
 impl Completed {
@@ -207,10 +209,17 @@ pub(crate) fn filtered(
 ) -> Result<(Bytes, String, Option<crate::gzip::Memo>), ServerError> {
     let kept = current(app)?;
     let listed = kept.listed.as_ref().expect("a current listing");
-    if let Some((body, tag)) = listed.projection.completed.lock().unwrap().get(hint) {
-        return Ok((body, tag, None));
-    }
+    let too_large = {
+        let completed = listed.projection.completed.lock().unwrap();
+        if let Some((body, tag)) = completed.get(hint) {
+            return Ok((body, tag, None));
+        }
+        completed.too_large == Some(hint)
+    };
     let (body, tag, gzip) = (listed.body.clone(), listed.tag.clone(), listed.gzip.clone());
+    if too_large {
+        return Ok((body, tag, Some(gzip)));
+    }
     // a burst of scans must not take the workers that full requests need.
     let Ok(_scan) = app.listing.projection.try_lock() else {
         return Ok((body, tag, Some(gzip)));
@@ -228,8 +237,13 @@ pub(crate) fn filtered(
         }
     }
 
-    let Some(projected) = project(&body, &projection.rows, &projection.summaries, hint) else {
-        return Ok((body, tag, Some(gzip)));
+    let projected = match project(&body, &projection.rows, &projection.summaries, hint) {
+        Ok(projected) => projected,
+        Err(Rejected::TooLarge) => {
+            projection.completed.lock().unwrap().too_large = Some(hint);
+            return Ok((body, tag, Some(gzip)));
+        }
+        Err(Rejected::Unrepresentable) => return Ok((body, tag, Some(gzip))),
     };
     let mut hash = std::hash::DefaultHasher::new();
     hash.write(&projected);
@@ -244,29 +258,40 @@ pub(crate) fn filtered(
     Ok((body, tag, None))
 }
 
-fn project(body: &[u8], rows: &[Row], summaries: &[Arc<Value>], hint: Hint) -> Option<Vec<u8>> {
+#[derive(Debug, PartialEq, Eq)]
+enum Rejected {
+    TooLarge,
+    Unrepresentable,
+}
+
+fn project(
+    body: &[u8],
+    rows: &[Row],
+    summaries: &[Arc<Value>],
+    hint: Hint,
+) -> Result<Vec<u8>, Rejected> {
     debug_assert_eq!(rows.len(), summaries.len());
     let limit = MAX_PROJECTED_BYTES.min(body.len() / 2);
     if limit < 3 {
-        return None;
+        return Err(Rejected::TooLarge);
     }
     let mut projected = vec![b'['];
     let mut append = |bytes: &[u8]| {
         let comma = projected.len() > 1;
         if projected.len() + bytes.len() + usize::from(comma) + 2 > limit {
-            return None;
+            return Err(Rejected::TooLarge);
         }
         if comma {
             projected.push(b',');
         }
         projected.extend_from_slice(bytes);
-        Some(())
+        Ok(())
     };
     let mut newest = BinaryHeap::new();
     let mut end = 0;
     for (index, row) in rows.iter().enumerate() {
         if row.len == 0 {
-            return None;
+            return Err(Rejected::Unrepresentable);
         }
         let start = end + 1;
         end = start + row.len as usize;
@@ -277,11 +302,14 @@ fn project(body: &[u8], rows: &[Row], summaries: &[Arc<Value>], hint: Hint) -> O
         let bytes = &body[start..end];
         if let Some(n) = hint.last {
             let summary = &summaries[index];
-            let id = summary["id"].as_str()?;
-            let updated = summary["updated"].as_str()?.parse::<Time>().ok()?;
-            if id.is_empty() {
-                return None;
-            }
+            let id = summary["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or(Rejected::Unrepresentable)?;
+            let updated = summary["updated"]
+                .as_str()
+                .and_then(|time| time.parse::<Time>().ok())
+                .ok_or(Rejected::Unrepresentable)?;
             // the worst retained rank is at the top; timestamps on the wire can have different offsets.
             let candidate = (Reverse(updated), id, start, end);
             if newest.len() < n {
@@ -302,7 +330,7 @@ fn project(body: &[u8], rows: &[Row], summaries: &[Arc<Value>], hint: Hint) -> O
         append(&body[start..end])?;
     }
     projected.extend_from_slice(b"]\n");
-    Some(projected)
+    Ok(projected)
 }
 
 /// Session `id`'s entry as the listing shows it, and a strong tag of its
@@ -1094,7 +1122,7 @@ mod tests {
             json!({"id":"invalid-time","updated":"unknown"}),
             json!({"updated":"2025-01-02T00:00:00Z"}),
         ] {
-            assert!(project_pair(&malformed).is_none());
+            assert_eq!(project_pair(&malformed), Err(Rejected::Unrepresentable));
         }
     }
 
@@ -1124,6 +1152,69 @@ mod tests {
         for n in [4, 5, 6] {
             assert_eq!(completed.get(hint(n)).unwrap().1, n.to_string());
         }
+    }
+
+    #[tokio::test]
+    async fn dense_poll_reuses_only_its_generations_size_fallback() {
+        use axum::http::{StatusCode, header::ETAG};
+
+        let (_root, app) = finished(32);
+        let path = "/v1/sessions?status=idle";
+        let full = get(&app, "/v1/sessions").await.unwrap();
+        let tag = full.headers()[ETAG].to_str().unwrap().to_owned();
+        let body = axum::body::to_bytes(full.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        for (attempt, path, validator) in [
+            (0, path, None),
+            (1, "/v1/sessions?status=idle,idle", None),
+            (2, path, Some(tag.as_str())),
+        ] {
+            let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mark = ran.clone();
+            *app.listing.before_scan.lock().unwrap() = Some(Box::new(move || {
+                mark.store(true, std::sync::atomic::Ordering::Relaxed);
+            }));
+            let reply = get_with_tag(&app, path, validator).await.unwrap();
+            assert_eq!(reply.headers()[ETAG], tag);
+            assert_eq!(
+                reply.status(),
+                if validator.is_some() {
+                    StatusCode::NOT_MODIFIED
+                } else {
+                    StatusCode::OK
+                }
+            );
+            let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(
+                &bytes[..],
+                if validator.is_some() { &[] } else { &body[..] }
+            );
+            assert_eq!(ran.load(std::sync::atomic::Ordering::Relaxed), attempt == 0);
+        }
+        app.listing.before_scan.lock().unwrap().take();
+
+        for i in 1..32 {
+            app.sessions
+                .get(&finished_id(i))
+                .unwrap()
+                .close("test")
+                .unwrap();
+        }
+        let full = get(&app, "/v1/sessions").await.unwrap();
+        let tag = full.headers()[ETAG].to_str().unwrap();
+        let sparse = get_with_tag(&app, path, Some(tag)).await.unwrap();
+        assert_eq!(sparse.status(), StatusCode::OK);
+        assert_ne!(sparse.headers()[ETAG], tag);
+        let bytes = axum::body::to_bytes(sparse.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let rows: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], finished_id(0));
+        app.sessions.shutdown().unwrap();
     }
 
     #[tokio::test]
