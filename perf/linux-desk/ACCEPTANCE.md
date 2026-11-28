@@ -62,3 +62,19 @@ live provider or validate PTY behavior.
 Test that a relative path and an absolute path to a regular file both
 exit with status 2 and report that an existing absolute Unix socket is
 required. The demo should not need either the server or a socket.
+
+## Compare on a physical display
+
+For hardware comparisons, run each revision's release `ev-view` with the
+same demo fixture, input sequence, and window size. Record both commit
+SHAs, the GPU and driver, compositor, display mode, and VRR setting. For
+fixed-refresh tests, turn VRR off and test 60 Hz and 120 Hz separately
+where the display supports both. Alternate base and head runs.
+
+Use a documented presentation-feedback source or an external camera with
+a visible input trigger. For each mode, report input-to-present latency
+and missed refreshes during the changing workload. Do not count idle
+periods with no frame requested as missed refreshes. Keep these results
+separate from worker retirement and SDL swap return: neither proves when
+a frame reached the display. If no usable presentation signal is
+available, mark those measurements unverified.

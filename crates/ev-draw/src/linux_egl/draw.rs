@@ -598,7 +598,9 @@ impl RetainedGl {
                 .resolve(self.image_store.as_ref(), frame)
         };
         self.sync_blocks()?;
-        let _atlas_bytes = self.atlas(frame.atlas_slot_limit(), serial.is_some())?;
+        let atlas_bytes = self.atlas(frame.atlas_slot_limit(), serial.is_some())?;
+        #[cfg(not(test))]
+        let _ = atlas_bytes;
         let gl = &self.context.gl;
         // SAFETY: arrays, Instance and Slot are repr(C) initialized records;
         // Slot.offset + clip + opacity + explicit pad total 32 bytes.
@@ -704,7 +706,7 @@ impl RetainedGl {
             #[cfg(test)]
             image_upload_bytes: images.bytes,
             #[cfg(test)]
-            atlas_bytes: _atlas_bytes,
+            atlas_bytes,
             #[cfg(test)]
             stats: RenderStats {
                 draw_calls: calls,
@@ -713,7 +715,7 @@ impl RetainedGl {
                 instances: as32(self.refs.len()),
                 index_bytes: as32(refs.len()),
                 slot_bytes: as32(scopes.len()),
-                atlas_bytes: as32(_atlas_bytes),
+                atlas_bytes: as32(atlas_bytes),
                 ..RenderStats::default()
             },
         }))
