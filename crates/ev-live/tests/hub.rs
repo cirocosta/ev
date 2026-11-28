@@ -29,6 +29,85 @@ fn wait_for(what: impl std::fmt::Display, limit: Duration, mut check: impl FnMut
     }
 }
 
+const REPLAY_IDLE: Duration = Duration::from_secs(8);
+// bound the fixture even if replay keeps making tiny advances.
+const REPLAY_LIMIT: Duration = Duration::from_secs(60);
+
+fn replay_ready(
+    elapsed: Duration,
+    progress: &mut [(u64, Duration)],
+    follows: impl Iterator<Item = (bool, u64)>,
+) -> Result<bool, usize> {
+    let mut all_live = true;
+    for (index, (live, folded)) in follows.enumerate() {
+        if live {
+            continue;
+        }
+        all_live = false;
+        let (high_water, last_advance) = &mut progress[index];
+        // only new folded events on this follow show replay progress.
+        if folded > *high_water {
+            *high_water = folded;
+            *last_advance = elapsed;
+        } else if elapsed.saturating_sub(*last_advance) >= REPLAY_IDLE {
+            return Err(index);
+        }
+    }
+    Ok(all_live)
+}
+
+#[test]
+fn replay_wait_allows_slow_progress_but_names_a_stalled_follow() {
+    let mut progress = [(0, Duration::ZERO); 2];
+    let mut check = |secs, follows: [(bool, u64); 2]| {
+        replay_ready(
+            Duration::from_secs(secs),
+            &mut progress,
+            follows.into_iter(),
+        )
+    };
+
+    assert_eq!(check(0, [(false, 0), (false, 0)]), Ok(false));
+    assert_eq!(check(5, [(false, 10), (false, 10)]), Ok(false));
+    assert_eq!(check(8, [(false, 20), (false, 10)]), Ok(false));
+    assert_eq!(check(12, [(true, 30), (false, 9)]), Ok(false));
+    assert_eq!(check(13, [(true, 40), (false, 10)]), Err(1));
+    assert_eq!(check(14, [(true, 50), (true, 20)]), Ok(true));
+}
+
+fn wait_for_replay(firehose: &Firehose, keys: &[SessionKey], slots: &[Slot<SessionSnap>]) {
+    let every_follow_live = std::fmt::from_fn(|f| {
+        write!(f, "every follow live")?;
+        for (key, slot) in keys.iter().zip(slots) {
+            let (snap, generation) = slot.load_with_generation();
+            if snap.status != Status::Live {
+                write!(
+                    f,
+                    "\n{key:?}: {:?}, generation {generation}, folded {}, delivered {}",
+                    snap.status,
+                    snap.seq,
+                    firehose.delivered(key)
+                )?;
+            }
+        }
+        Ok(())
+    });
+    let started = Instant::now();
+    let mut progress = vec![(0, Duration::ZERO); slots.len()];
+    wait_for(&every_follow_live, REPLAY_LIMIT, || {
+        let follows = slots.iter().map(|slot| {
+            let snap = slot.load();
+            (snap.status == Status::Live, snap.seq)
+        });
+        replay_ready(started.elapsed(), &mut progress, follows).unwrap_or_else(|index| {
+            panic!(
+                "no folded replay progress for {REPLAY_IDLE:?} on {:?}: {every_follow_live}",
+                keys[index]
+            )
+        })
+    });
+}
+
 /// Reads slots the way a UI does for `span`: on a wake, generation
 /// first, then a load only of what changed. Returns the longest `lag`
 /// seen and the number of loads.
@@ -92,25 +171,7 @@ fn a_firehose_load_stays_live_and_wakes_the_ui_rarely() {
     for slot in &slots {
         slot.watch(true);
     }
-    let every_follow_live = std::fmt::from_fn(|f| {
-        write!(f, "every follow live")?;
-        for (key, slot) in keys.iter().zip(&slots) {
-            let (snap, generation) = slot.load_with_generation();
-            if snap.status != Status::Live {
-                write!(
-                    f,
-                    "\n{key:?}: {:?}, generation {generation}, folded {}, delivered {}",
-                    snap.status,
-                    snap.seq,
-                    firehose.delivered(key)
-                )?;
-            }
-        }
-        Ok(())
-    });
-    wait_for(every_follow_live, Duration::from_secs(8), || {
-        slots.iter().all(|s| s.load().status == Status::Live)
-    });
+    wait_for_replay(&firehose, &keys, &slots);
     let after_replay: Vec<u64> = slots.iter().map(|s| s.load().seq).collect();
     assert!(after_replay.iter().all(|seq| *seq >= 20_000));
 
