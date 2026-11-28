@@ -25,6 +25,7 @@ targets:
     dependencies:
       - package: EvKit
       - target: EvWidget
+      - target: EvShare
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.cirocosta.ev.mobile
@@ -43,6 +44,11 @@ targets:
       testTargets:
         - EvMobileTests
         - EvMobileUITests
+    # the share extension hands pictures over in the group's container.
+    entitlements:
+      path: EvMobile/EvMobile.entitlements
+      properties:
+        com.apple.security.application-groups: [group.dev.cirocosta.ev.mobile]
     info:
       path: EvMobile/Info.plist
       properties:
@@ -90,6 +96,33 @@ targets:
       properties:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  # ev in the share sheet: pictures go to a new session draft, unsent.
+  EvShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: EvShare
+    dependencies:
+      - package: EvKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.cirocosta.ev.mobile.share
+        PRODUCT_NAME: EvShare
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: ev
+    entitlements:
+      path: EvShare/EvShare.entitlements
+      properties:
+        com.apple.security.application-groups: [group.dev.cirocosta.ev.mobile]
+    info:
+      path: EvShare/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsImageWithMaxCount: 8
   # model tests that run in the app without a server.
   EvMobileTests:
     type: bundle.unit-test

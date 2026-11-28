@@ -5,3 +5,6 @@ EvMobile/Info.plist
 build/
 DerivedData/
 EvWidget/Info.plist
+EvMobile/EvMobile.entitlements
+EvShare/Info.plist
+EvShare/EvShare.entitlements

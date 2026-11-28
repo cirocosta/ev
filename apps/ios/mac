@@ -16,8 +16,12 @@ s = s.replace(
     "        DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: NO\n",
     1,
 )
-# the app alone: the widget and the test targets are for the phone.
+# the app alone: the widget, the share extension and the test targets
+# are for the phone, and so is the app group they share.
 s = s.replace("      - target: EvWidget\n", "", 1)
+s = s.replace("      - target: EvShare\n", "", 1)
+e = s.index("    # the share extension hands pictures over")
+s = s[:e] + s[s.index("    info:\n", e):]
 j = s.index("  # the home screen widget")
 k = s.index("  # model tests that run in the app without a server.")
 s = s[:j] + s[k:]
