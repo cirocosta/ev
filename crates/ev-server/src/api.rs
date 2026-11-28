@@ -199,7 +199,6 @@ pub(crate) fn info(call: &Call) -> Reply {
         "github-pull-ready-v1",
         ev_protocol::GITHUB_ISSUE_INPUT,
         ev_protocol::PLAN_FEEDBACK,
-        ev_protocol::GOAL_EXTEND,
     ];
     let jira = app
         .sessions

@@ -5,7 +5,6 @@ import Foundation
 /// so each case encodes exactly the fields it sets.
 public enum Command: Encodable, Sendable {
     public static let planFeedbackCapability = "plan-feedback-v1"
-    public static let goalExtendCapability = "goal-extend-v1"
 
     case claimControl
     /// `turn` names the running turn a steering input is for; the server

@@ -15,7 +15,6 @@ struct GoalExtensionTests {
     private let directory = FileManager.default.temporaryDirectory.appending(path: "goal-ext-\(UUID().uuidString)")
 
     private final class Owner {
-        var capabilities = [Command.goalExtendCapability]
         var snapshots: [String] = [eligible]
         var replies: [Result<String, Error>] = []
         var sent: [GoalExtensionRequest] = []
@@ -25,7 +24,6 @@ struct GoalExtensionTests {
     private func model(_ owner: Owner, store: GoalExtensions? = nil) -> GoalExtension {
         GoalExtension(
             ref: ref, store: store ?? GoalExtensions(directory: directory),
-            capabilities: { owner.capabilities },
             preview: {
                 owner.previews += 1
                 let body = owner.snapshots.count > 1 ? owner.snapshots.removeFirst() : owner.snapshots[0]
@@ -58,16 +56,6 @@ struct GoalExtensionTests {
     }
 
     // MARK: eligibility
-
-    @Test func anOlderOwnerOffersNoActionAndNoFallback() async {
-        let owner = Owner()
-        owner.capabilities = []
-        let m = model(owner)
-        await m.load()
-        #expect(m.phase == .upgrade)
-        #expect(owner.previews == 0, "an owner without goal-extend-v1 has no route to ask")
-        #expect(owner.sent.isEmpty)
-    }
 
     @Test func anEligibleSnapshotOffersItsRange() async throws {
         let m = model(Owner())
@@ -129,7 +117,7 @@ struct GoalExtensionTests {
         let store = GoalExtensions(directory: directory)
         var keptWhenSent: GoalExtensionRequest?
         let m = GoalExtension(
-            ref: ref, store: store, capabilities: { owner.capabilities },
+            ref: ref, store: store,
             preview: { try JSONDecoder().decode(GoalExtensionPreview.self, from: Data(eligible.utf8)) },
             extend: { [ref] _ in
                 keptWhenSent = await store.pending(ref)
@@ -370,7 +358,7 @@ extension GoalExtensionTests {
         var posts: [GoalExtensionRequest] = []
         func page(holding: Bool) -> GoalExtension {
             GoalExtension(
-                ref: ref, store: store, capabilities: { [Command.goalExtendCapability] },
+                ref: ref, store: store,
                 preview: { try JSONDecoder().decode(GoalExtensionPreview.self, from: Data(eligible.utf8)) },
                 extend: { request in
                     posts.append(request)
@@ -410,7 +398,7 @@ extension GoalExtensionTests {
         let store = GoalExtensions(directory: directory) { await saves.pass() }
         var previews = 0
         let m = GoalExtension(
-            ref: ref, store: store, capabilities: { [Command.goalExtendCapability] },
+            ref: ref, store: store,
             preview: {
                 previews += 1
                 if previews == 2 {
@@ -460,11 +448,10 @@ extension GoalExtensionTests {
         func page() -> GoalExtension {
             GoalExtension(
                 ref: ref, store: store,
-                capabilities: {
+                preview: {
                     asked += 1
-                    return [Command.goalExtendCapability]
+                    return try JSONDecoder().decode(GoalExtensionPreview.self, from: Data(eligible.utf8))
                 },
-                preview: { try JSONDecoder().decode(GoalExtensionPreview.self, from: Data(eligible.utf8)) },
                 extend: { request in
                     posts += 1
                     // admitted once by its operation id; a repeat gets the
@@ -540,7 +527,7 @@ extension GoalExtensionTests {
         let first = Owner()
         first.replies = [.failure(URLError(.networkConnectionLost))]
         let old = GoalExtension(
-            ref: ref, pairing: before, store: store, capabilities: { first.capabilities },
+            ref: ref, pairing: before, store: store,
             preview: { try JSONDecoder().decode(GoalExtensionPreview.self, from: Data(eligible.utf8)) },
             extend: { request in
                 first.sent.append(request)
@@ -553,7 +540,7 @@ extension GoalExtensionTests {
 
         let second = Owner()
         let paired = GoalExtension(
-            ref: ref, pairing: after, store: store, capabilities: { second.capabilities },
+            ref: ref, pairing: after, store: store,
             preview: { try JSONDecoder().decode(GoalExtensionPreview.self, from: Data(eligible.utf8)) },
             extend: { request in
                 second.sent.append(request)
