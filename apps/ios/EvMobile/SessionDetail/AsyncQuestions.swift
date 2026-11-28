@@ -29,55 +29,69 @@ actor AsyncOperations {
     /// the one kept: one card never holds two operation ids at once. On
     /// disk when it returns, or it throws and nothing may be sent.
     func claim(_ request: AsyncRequest, for ref: SessionRef, pairing: String) throws -> AsyncRequest {
-        if let kept = pending(ref, pairing: pairing).first(where: { $0.target.question == request.target.question }) {
+        if let kept = kept(request.target.question, ref, pairing) {
             return kept
         }
         try write(request, for: ref, pairing: pairing)
         return request
     }
 
-    /// The same operation, now taking control with itself: only for one
-    /// the owner refused because another client held control, which
-    /// admitted nothing.
-    func replace(_ request: AsyncRequest, for ref: SessionRef, pairing: String) throws {
-        try write(request, for: ref, pairing: pairing)
+    /// The same operation, now taking control with itself, written only
+    /// while the card's file still holds that operation as it was sent: a
+    /// late refusal never brings back a settled record or replaces a newer
+    /// operation. Returns whether it was written; only then is it resent.
+    func replace(_ sent: AsyncRequest, with taking: AsyncRequest, for ref: SessionRef, pairing: String) throws -> Bool {
+        guard sent.operationID == taking.operationID, kept(sent.target.question, ref, pairing) == sent else {
+            return false
+        }
+        try write(taking, for: ref, pairing: pairing)
+        return true
     }
 
     /// Every operation kept for the session under this pairing.
     func pending(_ ref: SessionRef, pairing: String) -> [AsyncRequest] {
-        let folder = folder(for: ref)
+        let folder = folder(for: ref, pairing: pairing)
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        return files.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { file in
-            guard let data = try? Data(contentsOf: file), let kept = try? JSONDecoder().decode(Kept.self, from: data),
-                  kept.server == ref.server, kept.session == ref.id, kept.pairing == pairing
-            else { return nil }
-            return kept.request
-        }
+        return files.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { read($0, ref, pairing) }
     }
 
     /// Only while the file still holds that operation, not a newer one.
     func settle(_ request: AsyncRequest, at ref: SessionRef, pairing: String) {
-        let file = file(for: ref, question: request.target.question)
+        guard kept(request.target.question, ref, pairing)?.operationID == request.operationID else { return }
+        try? FileManager.default.removeItem(at: file(for: ref, pairing: pairing, question: request.target.question))
+    }
+
+    private func kept(_ question: String, _ ref: SessionRef, _ pairing: String) -> AsyncRequest? {
+        read(file(for: ref, pairing: pairing, question: question), ref, pairing)
+    }
+
+    private func read(_ file: URL, _ ref: SessionRef, _ pairing: String) -> AsyncRequest? {
         guard let data = try? Data(contentsOf: file), let kept = try? JSONDecoder().decode(Kept.self, from: data),
-              kept.request.operationID == request.operationID, kept.pairing == pairing
-        else { return }
-        try? FileManager.default.removeItem(at: file)
+              kept.server == ref.server, kept.session == ref.id, kept.pairing == pairing
+        else { return nil }
+        return kept.request
     }
 
     private func write(_ request: AsyncRequest, for ref: SessionRef, pairing: String) throws {
         let kept = Kept(server: ref.server, session: ref.id, pairing: pairing, request: request)
-        try FileManager.default.createDirectory(at: folder(for: ref), withIntermediateDirectories: true)
-        try JSONEncoder().encode(kept).write(to: file(for: ref, question: request.target.question), options: .atomic)
+        try FileManager.default.createDirectory(
+            at: folder(for: ref, pairing: pairing),
+            withIntermediateDirectories: true
+        )
+        let file = file(for: ref, pairing: pairing, question: request.target.question)
+        try JSONEncoder().encode(kept).write(to: file, options: .atomic)
     }
 
-    private func folder(for ref: SessionRef) -> URL {
-        let digest = SHA256.hash(data: Data("\(ref.server.absoluteString)\n\(ref.id)".utf8))
+    /// One folder per pairing and session: a card kept under one pairing
+    /// is never the file another pairing writes.
+    private func folder(for ref: SessionRef, pairing: String) -> URL {
+        let digest = SHA256.hash(data: Data("\(ref.server.absoluteString)\n\(ref.id)\n\(pairing)".utf8))
         return directory.appending(path: digest.withUnsafeBytes(Hex.encode))
     }
 
-    private func file(for ref: SessionRef, question: String) -> URL {
+    private func file(for ref: SessionRef, pairing: String, question: String) -> URL {
         // a question id is 32 hex: never another path.
-        folder(for: ref).appending(path: question.filter(\.isHexDigit) + ".json")
+        folder(for: ref, pairing: pairing).appending(path: question.filter(\.isHexDigit) + ".json")
     }
 }
 
@@ -266,11 +280,20 @@ final class AsyncQuestions {
             // control with itself alone (#1500), kept that way first.
             var taking = request
             taking.takeControl = true
+            let won: Bool
             do {
-                try await store.replace(taking, for: ref, pairing: pairing)
+                won = try await store.replace(request, with: taking, for: ref, pairing: pairing)
             } catch {
                 phases[question] = .uncertain(request)
                 notices[question] = Self.unconfirmed
+                return
+            }
+            // another path settled this operation, or a newer one holds
+            // the card: that one speaks for it, and nothing is resent.
+            guard won else {
+                if phases[question] == .sending(request) {
+                    phases[question] = nil
+                }
                 return
             }
             await deliver(taking, from: status)
