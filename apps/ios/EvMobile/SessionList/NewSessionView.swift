@@ -14,7 +14,6 @@ struct NewSessionView: View {
     let scope: Scope
     let open: (Started) -> Void
     let showSessions: () -> Void
-    private let preset: EvClient.Repository?
     private let issues: [EvClient.GitHubIssueInput]
     @State private var field = DraftField() // text and revision, edited as one.
     @State private var editorText: String
@@ -53,7 +52,6 @@ struct NewSessionView: View {
         self.scope = scope
         self.open = open
         self.showSessions = showSessions
-        self.preset = preset
         self.issues = issues
         _place = State(initialValue: preset.map { .repositories([$0]) } ?? .ownFolder)
         let draft = DraftField(text: prefill ?? "")
@@ -124,10 +122,13 @@ struct NewSessionView: View {
         }
         .background { Theme.background.ignoresSafeArea() }
         .sheet(isPresented: $addingRepository) {
-            let selected = Set(chosen.map(RecentRepositories.identity))
-            RepositorySheet(recent: repositories.filter { !selected.contains(RecentRepositories.identity($0)) }) { repository in
-                remember(repository)
-                place = .repositories(RecentRepositories.selecting(repository, in: chosen))
+            RepositorySheet(selected: chosen, recent: repositories) { all in
+                // an address added by hand is remembered; recents keep their order.
+                let known = Set(repositories.map(RecentRepositories.identity))
+                for repository in all where !known.contains(RecentRepositories.identity(repository)) {
+                    remember(repository)
+                }
+                withAnimation(.snappy) { place = all.isEmpty ? .ownFolder : .repositories(all) }
             }
         }
         .animation(.smooth, value: progress)
@@ -192,16 +193,11 @@ struct NewSessionView: View {
             fleet: model, target: target?.id, project: $project, machine: $machine,
             repositoryTitle: place.repositoryTitle, computerName: computerName
         ) {
-            Menu {
-                let inputs = RecentRepositories.distinct(repositories + chosen + [preset].compactMap(\.self))
-                ForEach(inputs, id: \.self) { r in
-                    Toggle(r.label, isOn: picked(r))
-                }
-                Button("Add Repository…", systemImage: "plus") { addingRepository = true }
-            } label: {
+            Button { addingRepository = true } label: {
                 Chip(place.repositoryTitle, symbol: "arrow.triangle.branch")
             }
-            .menuActionDismissBehavior(.disabled)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("repository-chip")
         } model: { modelPicker } computer: { computerPicker }
     }
 
@@ -586,17 +582,5 @@ private extension NewSessionView {
 private extension NewSessionView {
     var chosen: [EvClient.Repository] {
         place.chosen
-    }
-
-    /// Whether `repository` is one of them: a session can start from several.
-    func picked(_ repository: EvClient.Repository) -> Binding<Bool> {
-        let identity = RecentRepositories.identity(repository)
-        return Binding {
-            chosen.contains { RecentRepositories.identity($0) == identity }
-        } set: { on in
-            let all = on ? RecentRepositories.selecting(repository, in: chosen)
-                : chosen.filter { RecentRepositories.identity($0) != identity }
-            withAnimation(.snappy) { place = all.isEmpty ? .ownFolder : .repositories(all) }
-        }
     }
 }

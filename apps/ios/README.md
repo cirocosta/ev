@@ -185,9 +185,9 @@ send "quit"
 ```
 
 `id model-picker` opens the model menu on the new-session page. To start in a
-repository, add `tap Repository`, then `tap` with the repository's label
-as the menu shows it, then `at 0.5 0.3` to close the menu, which stays
-open for more choices. `quit` ends the test; without it the driver waits
+repository, add `id repository-chip` to open the repository sheet, `tap`
+a recent by its label (or `field repository-url` and `id repository-add`),
+then `id repository-done`. `quit` ends the test; without it the driver waits
 for commands for hours. The walkthrough sends a real prompt and spends
 model tokens.
 
