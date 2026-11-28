@@ -50,16 +50,16 @@ fn a_stop_cut_off_is_not_told_as_a_refusal() {
 }
 
 #[test]
-fn a_goal_chip_cut_off_keeps_its_text_and_says_it_may_have_been_applied() {
+fn a_goal_cut_off_keeps_its_text_and_says_it_may_have_been_applied() {
     let (mut rig, bus) = Rig::with_bus(&head(10));
     bus.fail(cut());
     rig.cmd('l', ev_host::code::L);
-    rig.type_text("/goal pause");
+    rig.type_text("/goal ship it");
     rig.enter(false);
     let error = error_shown(&mut rig);
     assert!(error.starts_with("Could not confirm the request to change the goal"));
     assert!(error.contains("may have been applied"), "{error}");
-    assert_eq!(composer(&mut rig).field.text(), "/goal pause");
+    assert_eq!(composer(&mut rig).field.text(), "ship it");
 }
 
 fn node_from(rig: &Rig, label: &str, from: f32) -> Option<Rect> {

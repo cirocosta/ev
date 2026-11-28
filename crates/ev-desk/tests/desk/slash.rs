@@ -263,14 +263,15 @@ fn stop_without_a_turn_says_so() {
 }
 
 #[test]
-fn goal_sets_pauses_and_follows_the_server_with_the_text_kept_until_then() {
+fn goal_mode_sets_the_objective_with_the_text_kept_until_the_server_has_it() {
     let (mut rig, bus) = Rig::with_bus(&calm());
     typed(&mut rig, "/goal ship it");
-    assert_eq!(labels(&mut rig), ["Set the goal"]);
+    assert_eq!(text(&mut rig), "ship it");
+    assert!(labels(&mut rig).is_empty(), "no chips in Goal mode");
     bus.hold(true);
     rig.enter(false);
     bus.await_entered(1);
-    assert_eq!(text(&mut rig), "/goal ship it");
+    assert_eq!(text(&mut rig), "ship it");
     bus.hold(false);
     rig.settle("accepted", |desk| {
         desk.feed().is_some_and(|f| f.composer.field.is_empty())
@@ -279,9 +280,6 @@ fn goal_sets_pauses_and_follows_the_server_with_the_text_kept_until_then() {
         panic!("a goal set, got {:?}", bus.sent());
     };
     assert_eq!(objective, "ship it");
-    // with no goal there is nothing to pause: only the objective
-    typed(&mut rig, "/goal ");
-    assert_eq!(labels(&mut rig), ["Write the objective"]);
 }
 
 #[test]

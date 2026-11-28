@@ -822,7 +822,6 @@ impl Desk {
             pending: requests.pending(&tab.key),
             waiting: &snap.pending,
             keys: &self.keys,
-            stand,
             plan: crate::plan_ops::line(&snap, self.plans.get(&tab.key)),
         };
         let state = self.voice.state();

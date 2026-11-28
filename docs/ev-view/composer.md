@@ -105,8 +105,8 @@ not a command, so Enter sends it as an ordinary message.
 | `/effort <level>` | Switches the reasoning effort. |
 | `/stop` | Stops the running turn. |
 | `/draw` | Reports that drawing a canvas is not built yet. It sends no message and generates no image. |
-| `/goal <objective>` | Keeps the session working toward an objective until Jev, ev's completion judge, verifies it. Also `/goal pause`, `/goal resume`, `/goal clear`, and `/goal edit <objective>`. See [Goals](../goals.md). |
-| `/plan`, `/plan on`, `/plan off`, `/plan implement` | Enters or leaves [Plan mode](planning.md), or implements the presented plan. |
+| `/goal` | Turns the box into Goal mode: Enter sets its text as the objective, and the session works toward it until Jev, ev's completion judge, verifies it. See [Goals](../goals.md). |
+| `/plan` | Turns the box into [Plan mode](planning.md) at once and keeps the words typed after it. |
 | `/compact` | Compacts earlier messages to free the model's context. See [Context](../context.md#compact-on-demand). |
 | `/voice`, `/voice on`, `/voice mute`, `/voice unmute`, `/voice off` | Starts, mutes, or ends [voice](#voice). `/voice` alone is `/voice on`. |
 | `/fold`, `/unfold` | Folds or unfolds every turn in the feed. |
@@ -117,15 +117,16 @@ not a command, so Enter sends it as an ordinary message.
 | `/archive` | Archives the session at once, without a confirmation, and removes its managed workspace if it has one. See [Panels](panels.md). |
 | `/help` | Lists the commands. |
 
-`/goal`, `/plan`, `/stop`, `/compact`, and `/voice` send a request to
+A goal's objective, `/stop`, `/compact`, and `/voice` send a request to
 the server and keep their text in the field until the server accepts
-it, so a failure leaves the text for another try. `/fork` turns its
+it, so a failure leaves the text for another try. `/plan` leaves the
+field at once and keeps the words after it. `/fork` turns its
 text into the fork's prompt. The other commands clear the field at once.
 
 Starting or resuming a goal needs a completion judge on the server. When
-it is missing, the `/goal` chip reads `/goal · unavailable` and explains
-what to enable; see [ev decide](../decide.md). Pausing or clearing an
-existing goal works without it.
+it is missing, the server refuses the objective and says what to
+enable; see [ev decide](../decide.md). Pausing or clearing an existing
+goal in Details works without it.
 
 ## Modes
 
@@ -139,8 +140,8 @@ your next Enter goes.
 | **Answering question** | You answer a question from the model. |
 | **Adding a comment** | You write a review comment; see [Feed](feed.md). |
 | **Fork** | Fork mode: Enter creates a [fork](forks.md). |
-| **Plan** | [Plan mode](planning.md) is on, or you typed a `/plan` command. |
-| **Goal** | A goal is working or being checked, or you typed a `/goal` command. |
+| **Plan** | [Plan mode](planning.md) is on, or you typed `/plan`. The box says no words; its placeholder asks what to plan. |
+| **Goal** | A goal is working or being checked, or you typed `/goal`. |
 | **Goal paused** | The session's goal is paused. |
 | **Shell mode** | The first character of the session draft is a literal `!`. |
 

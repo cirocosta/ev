@@ -38,7 +38,7 @@ fn open_draft(rig: &mut Rig) {
 }
 
 #[test]
-fn the_line_remains_above_the_expanded_composer_and_the_mode_is_named() {
+fn the_line_remains_above_the_expanded_composer() {
     let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
     rig.plan_is_ready(&bus, "# Plan", "v1");
     let before = top(&rig, "Implement until complete");
@@ -58,14 +58,8 @@ fn the_line_remains_above_the_expanded_composer_and_the_mode_is_named() {
         line <= before + 1.0,
         "the box did not move down: {line} vs {before}"
     );
-    rig.settle_frame("the footer names the mode", |rig| {
-        tops(rig, "Plan mode").len() == 1
-    });
-    let footer = top(&rig, "Plan mode");
-    assert!(
-        line < footer,
-        "the footer ({footer}) is below the line ({line})"
-    );
+    // the line names the state; the box's color names the mode
+    assert_eq!(tops(&rig, "Plan mode"), Vec::<f32>::new());
 }
 
 #[test]

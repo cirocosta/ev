@@ -14,7 +14,7 @@
 use ev_live::{Command as Cmd, GoalCommand, SessionKey};
 
 use crate::app::Desk;
-use crate::chrome::composer;
+use crate::chrome::composer::{self, Aim};
 use crate::keys::Action;
 use crate::panes::Resource;
 use crate::slash::Command;
@@ -27,31 +27,6 @@ enum Then {
     Archive(SessionKey),
 }
 
-/// The goal change a `/goal` choice means.
-fn goal_change(value: &str) -> GoalCommand {
-    match value.trim() {
-        "pause" => GoalCommand::Pause,
-        "resume" => GoalCommand::Resume,
-        "clear" => GoalCommand::Clear,
-        other => match other.strip_prefix("edit ") {
-            Some(objective) => GoalCommand::Edit {
-                objective: objective.trim().to_owned(),
-                budget: 0,
-            },
-            None => GoalCommand::set(other, 0),
-        },
-    }
-}
-
-/// What `/plan` says to a word it does not know (`144c5067:crates/ev-view/src/session/composing.rs:722`).
-const USAGE: &str = "Use /plan, /plan on, /plan off, or /plan implement";
-
-/// What a switch of Plan mode says once the server accepts it
-/// (`144c5067:crates/ev-view/src/session/composing.rs:733`).
-const PLAN_ON: &str = "Plan mode is on. Send a prompt to create or revise the draft; \
-                       entering mode does not create a file.";
-const PLAN_OFF: &str = "Plan mode is off.";
-
 /// Asks the server to turn Plan mode on or off. The rules the server
 /// checks are checked first, in its words, so that the reader hears
 /// them without a round trip; a refusal of the server's own is shown
@@ -63,7 +38,7 @@ fn change_planning(
     busy: Option<&str>,
     saving: bool,
     enabled: bool,
-) {
+) -> bool {
     if let Some(why) = busy {
         composer.say(why);
     } else if composer.sending() || saving {
@@ -71,12 +46,10 @@ fn change_planning(
     } else {
         composer.claim_if_needed(hub, key);
         let id = hub.request(key, Cmd::Planning { enabled });
-        composer.slash_request_saying(
-            id,
-            "change Plan mode",
-            if enabled { PLAN_ON } else { PLAN_OFF },
-        );
+        composer.aim_request(id, "change Plan mode", Aim::Plan);
+        return true;
     }
+    false
 }
 
 /// What a command that cannot run yet is called in its notice.
@@ -169,17 +142,10 @@ impl Desk {
             (snap.running, snap.facts.planning_busy)
         };
         let composer = &mut tab.data.composer;
-        // handing a plan over checks the reader's own work before it asks
-        // for control, and asks in its own words
-        if command == Command::Plan
-            && value.is_some_and(|v| matches!(v.trim(), "implement" | "implement goal"))
-        {
-            self.implement_plan_at(tab_index, false);
-            self.again = true;
-            return;
-        }
-        // another client's control: the first Enter arms, the second runs
+        // another client's control: the first Enter arms, the second runs;
+        // typing `/plan` is the ask itself, and takes control at once
         if command.needs_control()
+            && command != Command::Plan
             && let Some(client) = composer.other_controller().map(str::to_owned)
             && !composer.armed_for(command, value)
         {
@@ -201,7 +167,8 @@ impl Desk {
             return;
         }
         // a local command consumes the slash text at once; a request
-        // keeps it until the server accepts
+        // keeps it until the server accepts. Plan mode took its command
+        // out of the box already, and keeps what follows it
         if command.keeps_text() {
             composer.dismiss();
         } else {
@@ -223,20 +190,18 @@ impl Desk {
                     );
                     composer.slash_request(id, "stop the turn");
                 }
-                (Command::Goal, Some(value)) => {
+                (Command::Goal, Some(objective)) => {
                     composer.claim_if_needed(hub, &key);
-                    let id = hub.request(&key, Cmd::Goal(goal_change(value)));
-                    composer.slash_request(id, "change the goal");
+                    let id = hub.request(&key, Cmd::Goal(GoalCommand::set(objective, 0)));
+                    composer.aim_request(id, "change the goal", Aim::Goal);
                 }
-                (Command::Plan, value) => match value.map(str::trim) {
-                    None | Some("" | "on") => {
-                        change_planning(composer, hub, &key, busy, saving, true);
+                // `/plan` enters Plan mode; the Plan line's Leave sends "off"
+                (Command::Plan, value) => {
+                    let enabled = value != Some("off");
+                    if !change_planning(composer, hub, &key, busy, saving, enabled) {
+                        composer.set_aim(None);
                     }
-                    Some("off") => {
-                        change_planning(composer, hub, &key, busy, saving, false);
-                    }
-                    Some(_) => composer.say(USAGE),
-                },
+                }
                 (Command::Search, _) => then = Then::Run(Action::Search),
                 (Command::Files, _) => then = Then::ShowFiles,
                 (Command::Archive, _) => then = Then::Archive(key.clone()),

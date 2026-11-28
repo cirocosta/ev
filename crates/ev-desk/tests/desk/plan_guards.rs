@@ -53,31 +53,12 @@ fn a_save_that_is_out_holds_back_the_mode_switch_and_the_text_stays() {
     rig.pump();
     assert!(rig.desk().file_tabs().any_saving(), "the save is still out");
     rig.cmd('l', code::L);
-    for text in ["/plan on", "/plan off"] {
-        composer(&mut rig).set_box("");
-        rig.type_text(text);
-        rig.enter(false);
-        assert_eq!(
-            composer(&mut rig).notice(),
-            Some("Wait for pending saves and messages before changing Plan mode"),
-            "{text}"
-        );
-        assert_eq!(composer(&mut rig).field.text(), text);
-    }
-    // nothing was sent before the marker
-    common::barrier::nothing_was_sent(&mut rig, &bus);
-}
-
-#[test]
-fn a_word_that_is_no_mode_is_answered_with_the_usage_and_sends_nothing() {
-    let (mut rig, bus) = Rig::with_bus(&head(10));
-    rig.cmd('l', code::L);
-    rig.type_text("/plan foo");
-    rig.enter(false);
+    rig.type_text("/plan draft it");
     assert_eq!(
         composer(&mut rig).notice(),
-        Some("Use /plan, /plan on, /plan off, or /plan implement")
+        Some("Wait for pending saves and messages before changing Plan mode"),
     );
-    assert_eq!(composer(&mut rig).field.text(), "/plan foo");
+    assert_eq!(composer(&mut rig).field.text(), "draft it");
+    // nothing was sent before the marker
     common::barrier::nothing_was_sent(&mut rig, &bus);
 }

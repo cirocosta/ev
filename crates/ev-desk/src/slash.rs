@@ -1,8 +1,8 @@
 //! The slash commands of the message box (`docs/ev-view/commands.md`,
 //! "Slash commands"): the catalog with the old viewer's wording, and
 //! what `/` and the text after it suggest, as a cheap filter over a
-//! short list. `/goal` is always offered and a server that cannot is heard from
-//! when it refuses.
+//! short list. `/plan` and `/goal` are not commands of the list once
+//! typed: the composer takes them into its mode (`Aim`).
 //!
 //! This module only decides what the box offers and what a pick means
 //! ([`Pick`]); `slash_ops` carries a pick out.
@@ -48,12 +48,12 @@ const COMMANDS: [(Command, &str, &str); 19] = [
     (
         Command::Goal,
         "/goal",
-        "Keep working toward an objective until Jev verifies it",
+        "Goal mode: Enter sets the objective; work goes on until Jev verifies it",
     ),
     (
         Command::Plan,
         "/plan",
-        "Plan before implementing; send a prompt to draft the plan",
+        "Plan mode: the model drafts a plan before it changes anything",
     ),
     (
         Command::Compact,
@@ -122,7 +122,7 @@ impl Command {
 
     /// Whether the command takes a choice after its name.
     fn takes_choice(self) -> bool {
-        matches!(self, Command::Model | Command::Effort | Command::Goal)
+        matches!(self, Command::Model | Command::Effort)
     }
 }
 
@@ -259,8 +259,6 @@ pub struct Choices<'a> {
     pub efforts: &'a [String],
     pub model: &'a str,
     pub effort: &'a str,
-    /// Where the session's goal stands, if it has one.
-    pub goal: Option<Stand>,
     pub voice: VoiceChoices,
 }
 
@@ -281,10 +279,6 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
     // fork prompts may span lines and must never fall through as chat
     if let Some(arg) = fork_prompt(text) {
         return Some(vec![fork_suggestion(arg)]);
-    }
-    // goal objectives may span lines; they must never fall through as chat
-    if let Some(arg) = after(rest, "goal") {
-        return Some(goal_suggestions(arg, choices.goal));
     }
     if let Some(title) = rename_title(text) {
         return Some(vec![Suggestion::new(
@@ -307,9 +301,6 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
         return Some(commands(rest, choices));
     };
     let (command, ..) = COMMANDS.iter().find(|(_, n, _)| n[1..] == *name)?;
-    if *command == Command::Plan {
-        return Some(plan_suggestions(arg.trim()));
-    }
     if *command == Command::Voice {
         return Some(voice_suggestions(arg.trim(), choices.voice));
     }
@@ -346,12 +337,6 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
     Some(suggestions)
 }
 
-/// The trimmed text after `word`, when whitespace separates the two.
-fn after<'a>(rest: &'a str, word: &str) -> Option<&'a str> {
-    let arg = rest.strip_prefix(word)?;
-    arg.starts_with(char::is_whitespace).then(|| arg.trim())
-}
-
 pub(crate) fn rename_title(text: &str) -> Option<&str> {
     let rest = text.strip_prefix("/rename")?;
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
@@ -369,92 +354,6 @@ pub(crate) fn fork_prompt(text: &str) -> Option<&str> {
 /// Commands that can be typed fully before the first chip frame.
 pub(crate) fn opens_editor(text: &str) -> bool {
     text.trim_end() == "/draw" || rename_title(text).is_some()
-}
-
-fn plan_suggestions(arg: &str) -> Vec<Suggestion> {
-    // the old spelling is read without advertising a second choice
-    let arg = if arg == "implement goal" {
-        "implement"
-    } else {
-        arg
-    };
-    let mut found: Vec<Suggestion> = [
-        ("on", "Enter Plan mode; send a prompt to create a draft"),
-        ("off", "Leave Plan mode; keep the plan document available"),
-        (
-            "implement",
-            "Implement the saved proposal until independently verified",
-        ),
-    ]
-    .into_iter()
-    .filter(|(name, _)| name.starts_with(arg))
-    .map(|(name, detail)| {
-        Suggestion::new(
-            format!("/plan {name}"),
-            detail,
-            Pick::With(Command::Plan, name.into()),
-        )
-    })
-    .collect();
-    // a word that is none of them still runs, and the usage answers it,
-    // as the old viewer's did (`144c5067:crates/ev-view/src/session/composing.rs:722`)
-    if found.is_empty() {
-        found.push(Suggestion::new(
-            format!("/plan {arg}"),
-            "Use /plan, /plan on, /plan off, or /plan implement",
-            Pick::With(Command::Plan, arg.into()),
-        ));
-    }
-    found
-}
-
-/// What `/goal` offers: the actions on the goal there is, and setting
-/// the words written after it as the goal; always at least one, so that
-/// Enter never sends the command as a message.
-fn goal_suggestions(arg: &str, stand: Option<Stand>) -> Vec<Suggestion> {
-    let actions: &[(&str, &str)] = match stand {
-        Some(Stand::Working) => &[
-            ("pause", "Pause it after this turn"),
-            ("clear", "Clear the goal"),
-        ],
-        Some(Stand::Paused | Stand::Blocked | Stand::BudgetLimited | Stand::Complete) => &[
-            ("resume", "Resume work toward it"),
-            ("clear", "Clear the goal"),
-        ],
-        _ => &[],
-    };
-    let suggestion = |label: &str, detail: &str, value: String| {
-        Suggestion::new(label, detail, Pick::With(Command::Goal, value))
-    };
-    let mut out: Vec<Suggestion> = ranked(actions.iter(), arg, |(name, _)| name)
-        .into_iter()
-        .map(|(name, detail)| suggestion(name, detail, (*name).to_string()))
-        .collect();
-    if let Some(objective) = arg
-        .strip_prefix("edit ")
-        .map(str::trim)
-        .filter(|o| !o.is_empty())
-    {
-        out.insert(
-            0,
-            suggestion("Edit the goal", objective, format!("edit {objective}")),
-        );
-    } else if !arg.is_empty() && !actions.iter().any(|(name, _)| *name == arg) {
-        let label = if actions.is_empty() {
-            "Set the goal"
-        } else {
-            "Replace the goal"
-        };
-        out.push(suggestion(label, arg, arg.to_string()));
-    }
-    if out.is_empty() {
-        out.push(Suggestion::new(
-            "Write the objective",
-            "The session works toward it, turn after turn, until Jev verifies it",
-            Pick::Choose(Command::Goal),
-        ));
-    }
-    out
 }
 
 /// Opens the fork composer; an initial prompt is optional.
@@ -554,7 +453,7 @@ fn ranked<T>(items: impl Iterator<Item = T>, typed: &str, key: impl Fn(&T) -> &s
 mod tests {
     use super::*;
 
-    fn labels(text: &str, goal: Option<Stand>) -> Option<Vec<String>> {
+    fn labels(text: &str) -> Option<Vec<String>> {
         let efforts = ["low".to_string(), "high".into()];
         let choices = Choices {
             catalog: None,
@@ -562,7 +461,6 @@ mod tests {
             efforts: &efforts,
             model: "gpt-5",
             effort: "low",
-            goal,
             voice: VoiceChoices::Start,
         };
         suggest(text, &choices).map(|s| s.into_iter().map(|s| s.label).collect())
@@ -590,7 +488,6 @@ mod tests {
             model: "vendor/c:d",
             efforts: &[],
             effort: "",
-            goal: None,
             voice: VoiceChoices::Start,
         };
         let heading = suggest("/model", &choices).unwrap();
@@ -615,23 +512,23 @@ mod tests {
 
     #[test]
     fn a_slash_lists_every_command_and_typing_ranks_prefixes_first() {
-        assert_eq!(labels("/", None).unwrap().len(), COMMANDS.len());
+        assert_eq!(labels("/").unwrap().len(), COMMANDS.len());
         // names that start with the text, then names that contain it
         assert_eq!(
-            labels("/f", None).unwrap(),
+            labels("/f").unwrap(),
             ["/fold", "/files", "/fork", "/effort", "/unfold"]
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
         );
-        assert_eq!(labels("/zzz", None).unwrap(), Vec::<String>::new());
-        assert_eq!(labels("hello", None), None);
+        assert_eq!(labels("/zzz").unwrap(), Vec::<String>::new());
+        assert_eq!(labels("hello"), None);
     }
 
     #[test]
     fn text_after_a_command_that_takes_none_is_not_a_command() {
-        assert_eq!(labels("/new later", None), None);
-        assert_eq!(labels("/a\nb", None), None);
+        assert_eq!(labels("/new later"), None);
+        assert_eq!(labels("/a\nb"), None);
     }
 
     #[test]
@@ -646,7 +543,6 @@ mod tests {
             efforts: &[],
             model: "o3",
             effort: "",
-            goal: None,
             voice: VoiceChoices::Start,
         };
         let items = suggest("/model ", &choices).unwrap();
@@ -678,33 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn goal_offers_only_what_applies_and_never_falls_through() {
-        assert_eq!(labels("/goal ", None).unwrap(), ["Write the objective"]);
-        assert_eq!(labels("/goal ship it", None).unwrap(), ["Set the goal"]);
-        assert_eq!(
-            labels("/goal ", Some(Stand::Paused)).unwrap(),
-            ["resume", "clear"]
-        );
-        assert_eq!(
-            labels("/goal ", Some(Stand::Working)).unwrap(),
-            ["pause", "clear"]
-        );
-        assert_eq!(
-            labels("/goal edit more\nlines", Some(Stand::Working)).unwrap()[0],
-            "Edit the goal"
-        );
-    }
-
-    #[test]
-    fn plan_and_fork_suggestions_follow_the_old_ones() {
-        assert_eq!(
-            labels("/plan ", None).unwrap(),
-            ["/plan on", "/plan off", "/plan implement"]
-        );
-        assert_eq!(
-            labels("/plan implement goal", None),
-            labels("/plan implement", None)
-        );
-        assert_eq!(labels("/fork do it\nnow", None).unwrap(), ["Create fork"]);
+    fn fork_suggestions_follow_the_old_ones() {
+        assert_eq!(labels("/fork do it\nnow").unwrap(), ["Create fork"]);
     }
 }

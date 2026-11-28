@@ -393,6 +393,7 @@ impl Desk {
                 Send::Queue
             }
         };
+        let mut goal = None;
         let sent = if let Some((revision, queue)) = out.shell {
             let blocked = if queue {
                 Some("Shell commands are not queued. Press Enter to run.")
@@ -414,6 +415,12 @@ impl Desk {
             };
             revision == composer.field.revision()
                 && composer.submit_shell(hub, &key, blocked, out.pasted.is_some())
+        } else if composer.aim() == Some(composer::Aim::Goal) {
+            // in Goal mode Enter sets the box's text as the objective
+            if out.submitted.is_some() {
+                goal = Some(composer.field.text().trim().to_owned());
+            }
+            false
         } else {
             !composer.shell_draft()
                 && out.submitted.is_some_and(|queue| {
@@ -493,6 +500,15 @@ impl Desk {
         }
         if let Some((command, value)) = &out.command {
             self.run_slash_at(tab_index, *command, value.as_deref());
+        }
+        if out.aim == Some(composer::Aim::Plan) {
+            self.run_slash_at(tab_index, crate::slash::Command::Plan, None);
+        }
+        if out.leave_plan {
+            self.run_slash_at(tab_index, crate::slash::Command::Plan, Some("off"));
+        }
+        if let Some(objective) = goal {
+            self.run_slash_at(tab_index, crate::slash::Command::Goal, Some(&objective));
         }
         self.again = true;
     }

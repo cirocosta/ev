@@ -29,7 +29,7 @@ use crate::slash::{Command, Stand};
 use crate::slash_ops::capitalized;
 use crate::wiring::Mail;
 
-/// What `/plan implement` says when work of the reader's is pending.
+/// What Implement says when work of the reader's is pending.
 const PENDING: &str = "Finish pending sends/saves and resolve local drafts, attachments, \
                        review comments, or uncertain file saves before implementing. \
                        Your work is kept.";
@@ -118,6 +118,16 @@ pub(crate) fn line<'a>(snap: &'a SessionSnap, check: Option<&'a PlanCheck>) -> O
     let draft = check.map_or(&unchecked, |c| &c.draft);
     let state = draft.state(plan, snap.facts.planning_busy.is_none());
     let attempt = check.and_then(|c| c.attempt.as_ref());
+    // Plan mode with no draft yet: the box's color says it all
+    if state == PlanState::Mode
+        && attempt.is_none()
+        && matches!(
+            draft,
+            PlanDraft::Unchecked | PlanDraft::Checking | PlanDraft::Missing
+        )
+    {
+        return None;
+    }
     Some(View {
         label: match state {
             PlanState::Ready => "Plan ready",
@@ -239,7 +249,7 @@ impl Desk {
                 }
             }
             Act::Implement => {
-                self.implement_plan_at(tab_index, true);
+                self.implement_plan_at(tab_index);
                 return;
             }
             Act::Recheck => self.plan_read(&key),
@@ -248,22 +258,18 @@ impl Desk {
     }
 
     /// Implements the plan the Plan line shows as ready, or sends the
-    /// request that may have been accepted again. `from_line` is a click
-    /// on the Plan line; otherwise `/plan implement` asked, with its text
-    /// in the box.
+    /// request that may have been accepted again.
     ///
     /// The reader's own work is checked first, and so is the plan: only
     /// a request that can go asks for control, so a refusal never costs
     /// the reader the text in the box. Asking leaves the box as it was
-    /// when the click came from the line (the old header button never
-    /// touched it).
-    pub(crate) fn implement_plan_at(&mut self, tab_index: usize, from_line: bool) {
+    /// (the old header button never touched it).
+    pub(crate) fn implement_plan_at(&mut self, tab_index: usize) {
         let unsaved = self.file_tabs().first_blocking().is_some();
         let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let hub = self.wiring.hub();
-        let send_key = self.keys.key_of("composer.send");
         let key = tab.key.clone();
         let snap = Arc::clone(tab.data.facts());
         let composer = &mut tab.data.composer;
@@ -275,9 +281,7 @@ impl Desk {
         {
             return;
         }
-        let typed = composer.field.text().trim();
-        let own = matches!(typed, "" | "/plan implement" | "/plan implement goal");
-        if !own
+        if !composer.field.text().trim().is_empty()
             || !composer.attach.is_empty()
             || composer.sending()
             || composer
@@ -310,14 +314,9 @@ impl Desk {
         if let Some(client) = composer.other_controller().map(str::to_owned)
             && !composer.armed_for(Command::Plan, Some("implement"))
         {
-            let hint = if from_line {
-                "Click Implement until complete again".to_owned()
-            } else {
-                composer.set_box("/plan implement");
-                send_key.map_or_else(|| "Click Send".to_owned(), |k| format!("Press {k} again"))
-            };
             composer.say(format!(
-                "{} has control. {hint} to take control and implement the plan.",
+                "{} has control. Click Implement until complete again to take control \
+                 and implement the plan.",
                 capitalized(composer::who(&client)),
             ));
             self.again = true;
@@ -434,21 +433,8 @@ impl Desk {
             let Some(tab) = self.tabs.iter_mut().find(|tab| tab.key == *key) else {
                 continue;
             };
-            match say {
-                Some(text) => tab.data.composer.say(text),
-                None => {
-                    // `/plan implement` was the text that asked
-                    if tab
-                        .data
-                        .composer
-                        .field
-                        .text()
-                        .trim()
-                        .starts_with("/plan implement")
-                    {
-                        tab.data.composer.clear_box();
-                    }
-                }
+            if let Some(text) = say {
+                tab.data.composer.say(text);
             }
         }
         for key in reread {
