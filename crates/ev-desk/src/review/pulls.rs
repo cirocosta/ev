@@ -3,7 +3,6 @@ use std::{sync::Arc, time::Duration};
 
 use ev_draw::color::Paint;
 use ev_live::{
-    RequestError,
     github_pulls::{PageRequest, Reply, Request, Scope},
     row::{RowBody, document, model::BlockKind},
 };
@@ -16,11 +15,21 @@ use crate::{
     theme::{Styles, Type, radius, role, space},
 };
 
+/// How long a conversation read stays fresh for a revisit. Every read of a
+/// conversation makes GitHub fetch the pull, its comments, its reviews and
+/// its threads, so a revisit inside this window must not spend them again.
+const FRESH_FOR: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 pub(super) struct Pulls {
     scope: Option<Scope>,
     pages: Vec<Arc<Reply>>,
     detail: Option<Arc<Reply>>,
+    /// When the conversation on screen was read from GitHub.
+    detail_at: Option<ev_host::Time>,
+    /// The conversation on screen came back from the cache older than
+    /// `FRESH_FOR`: it shows now, and the next frame reads it again.
+    revalidate: bool,
     prose: Vec<Option<document::Document>>,
     recent: Vec<ReadConversation>,
     selected: Option<u64>,
@@ -39,6 +48,8 @@ struct ReadConversation {
     number: u64,
     reply: Arc<Reply>,
     prose: Vec<Option<document::Document>>,
+    /// When the reply was read, so a later revisit can tell its age.
+    at: ev_host::Time,
 }
 
 impl Pulls {
@@ -81,10 +92,15 @@ impl Pulls {
             }
         }
         let scope = self.scope.as_ref()?;
+        // a conversation already on screen is only read again when the cache
+        // it came from had aged: this is not a poll
         let number = self.selected.filter(|_| {
-            self.pending_detail.is_none() && self.detail.is_none() && self.detail_error.is_none()
+            self.pending_detail.is_none()
+                && self.detail_error.is_none()
+                && (self.detail.is_none() || self.revalidate)
         })?;
         self.pending_detail = Some(ticket);
+        self.revalidate = false;
         Some(Request::Conversation(scope.clone(), number))
     }
 
@@ -92,8 +108,9 @@ impl Pulls {
         &mut self,
         now: ev_host::Time,
         ticket: u64,
-        answer: Result<Arc<Reply>, RequestError>,
+        answer: crate::wiring::PullsAnswer,
     ) {
+        let crate::wiring::PullsAnswer { reply, prose } = answer;
         let page_lane = self.pending_page == Some(ticket);
         if page_lane {
             self.pending_page = None;
@@ -111,7 +128,7 @@ impl Pulls {
                     ))
             })
         };
-        match answer {
+        match reply {
             Ok(answer) => match &*answer {
                 Reply::Resolved(scope) if scope.route.is_current() => {
                     self.scope = Some(scope.clone());
@@ -142,8 +159,13 @@ impl Pulls {
                     if valid(&conversation.repository)
                         && self.selected == Some(conversation.item.summary.number) =>
                 {
-                    self.prose = prepare_prose(conversation);
+                    // the bodies were derived on the worker that decoded the
+                    // reply; the ticket, the route and the selection above are
+                    // the only fences adoption needs
+                    self.prose = prose;
                     self.detail = Some(answer);
+                    self.detail_at = Some(now);
+                    self.revalidate = false;
                 }
                 _ => {
                     self.fail(
@@ -152,6 +174,9 @@ impl Pulls {
                     );
                 }
             },
+            // a conversation already readable is not replaced by the error
+            // of a background read: the next revisit asks again
+            Err(_) if !page_lane && self.detail.is_some() => {}
             Err(error) => self.fail(page_lane, error.to_string()),
         }
     }
@@ -382,6 +407,7 @@ impl Pulls {
                 .iter()
                 .position(|entry| Some(entry.number) == picked)
                 .map(|at| self.recent.remove(at));
+            let at = self.detail_at.take();
             if let (Some(number), Some(reply)) = (self.selected, self.detail.take())
                 && matches!(reply.as_ref(), Reply::Conversation(detail) if detail.complete)
             {
@@ -393,14 +419,20 @@ impl Pulls {
                     number,
                     reply,
                     prose: std::mem::take(&mut self.prose),
+                    at: at.unwrap_or_else(|| ui.now()),
                 });
             }
             self.selected = picked;
             if let Some(entry) = cached {
+                // the cached conversation shows at once, and is read again
+                // only when it has aged
+                self.revalidate = ui.now() - entry.at >= FRESH_FOR;
                 self.detail = Some(entry.reply);
                 self.prose = entry.prose;
+                self.detail_at = Some(entry.at);
             } else {
                 self.prose.clear();
+                self.revalidate = false;
             }
             self.pending_detail = None;
             self.detail_error = None;
@@ -434,7 +466,7 @@ fn retry(ui: &mut Ui, styles: &Styles, message: &str, label: &str) -> bool {
     clicked
 }
 
-fn prepare_prose(detail: &PullConversation) -> Vec<Option<document::Document>> {
+pub(crate) fn prepare_prose(detail: &PullConversation) -> Vec<Option<document::Document>> {
     let mut remaining = 128 * 1024;
     std::iter::once(detail.item.body.as_str())
         .chain(

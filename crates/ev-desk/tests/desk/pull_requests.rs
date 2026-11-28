@@ -129,15 +129,26 @@ fn late_same_number_detail_does_not_cross_worktrees() {
             loop {
                 inbox.wait_for_mail().await;
                 while let Some(reply) = inbox.pop() {
-                    let late = matches!(&reply, ev_desk::wiring::Mail::Pulls(_, _, Ok(answer))
-                        if matches!(answer.as_ref(), ev_live::github_pulls::Reply::Conversation(detail) if detail.repository == "example/alpha-only"));
+                    let late = match &reply {
+                        ev_desk::wiring::Mail::Pulls(_, _, answer) => matches!(
+                            &answer.reply,
+                            Ok(shared) if matches!(
+                                &**shared,
+                                ev_live::github_pulls::Reply::Conversation(detail)
+                                    if detail.repository == "example/alpha-only"
+                            )
+                        ),
+                        _ => false,
+                    };
                     mail.push(reply);
                     if late {
                         return mail;
                     }
                 }
             }
-        }).await.expect("A's late conversation arrived")
+        })
+        .await
+        .expect("A's late conversation arrived")
     });
     for reply in mail.drain(..) {
         inbox.push(reply, &waker);
@@ -472,4 +483,228 @@ fn retry_revalidates_after_a_paging_conflict() {
         format!("{pulls}?page=1&warm=1&refresh=1")
     );
     assert!(rig.center_of("Discussion on paging").is_some());
+}
+
+/// A page of two pulls: a revisit needs no narrow layout's Back row.
+fn two_pulls(server: &FakeServer, name: &str) -> (String, String) {
+    let pulls = format!("/v1/github/repos/example/{name}/pulls");
+    server.set_route(
+        "GET",
+        &pulls,
+        200,
+        json!({
+            "repository": format!("example/{name}"),
+            "source": "live",
+            "items": [
+                {"number":42,"title":format!("Fix {name}"),"state":"open","author":{"login":"maya"}},
+                {"number":41,"title":format!("Other {name}"),"state":"open","author":{"login":"eli"}},
+            ],
+        }),
+    );
+    let first = format!("{pulls}/42");
+    let second = format!("{pulls}/41");
+    (first, second)
+}
+
+fn conversation(
+    name: &str,
+    number: u64,
+    title: &str,
+    body: &str,
+    comments: &[&str],
+) -> serde_json::Value {
+    json!({
+        "repository": format!("example/{name}"),
+        "item": {
+            "number": number,
+            "title": title,
+            "state": "open",
+            "author": {"login": "maya"},
+            "body": body,
+        },
+        "comments": comments
+            .iter()
+            .map(|body| json!({"author":{"login":"maya"},"body":body}))
+            .collect::<Vec<_>>(),
+        "reviews": [],
+        "threads": [],
+        "complete": true,
+    })
+}
+
+#[test]
+fn a_cached_conversation_revalidates_only_after_it_ages() {
+    let server = FakeServer::start("alpha");
+    repo(&server, "revisit");
+    let (detail, other) = two_pulls(&server, "revisit");
+    server.set_route(
+        "GET",
+        &detail,
+        200,
+        conversation(
+            "revisit",
+            42,
+            "Fix revisit",
+            "Discussion on revisit",
+            &["First note"],
+        ),
+    );
+    server.set_route(
+        "GET",
+        &other,
+        200,
+        conversation(
+            "revisit",
+            41,
+            "Other revisit",
+            "Discussion on the other pull",
+            &[],
+        ),
+    );
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix revisit");
+    rig.click_label("#42 Fix revisit");
+    wait_label(&mut rig, "First note");
+    rig.click_label("#41 Other revisit");
+    wait_label(&mut rig, "Discussion on the other pull");
+    // a revisit inside the freshness window is answered by the cache
+    rig.click_label("#42 Fix revisit");
+    wait_label(&mut rig, "First note");
+    rig.pump();
+    assert_eq!(
+        server.seen_where("GET", &detail).len(),
+        1,
+        "a fresh revisit uses the scoped cache"
+    );
+    // the same conversation, now with the comment that arrived on GitHub
+    server.set_route(
+        "GET",
+        &detail,
+        200,
+        conversation(
+            "revisit",
+            42,
+            "Fix revisit",
+            "Discussion on revisit",
+            &["First note", "Second note"],
+        ),
+    );
+    rig.click_label("#41 Other revisit");
+    wait_label(&mut rig, "Discussion on the other pull");
+    // any freshness window worth having is shorter than five minutes
+    rig.script.advance(Duration::from_secs(300));
+    rig.pump();
+    assert_eq!(
+        server.seen_where("GET", &other).len(),
+        1,
+        "a conversation on screen is not polled"
+    );
+    let mut aged = server.hold_next_route(&detail);
+    rig.click_label("#42 Fix revisit");
+    rig.settle("aged conversation asked for again", |_| {
+        aged.entered.try_recv().is_ok()
+    });
+    assert!(
+        rig.center_of("First note").is_some(),
+        "the cached conversation stays readable while it revalidates"
+    );
+    assert!(
+        rig.center_of("Loading conversation…").is_none(),
+        "the reader is not reset to a loading row"
+    );
+    aged.release.send(()).unwrap();
+    wait_label(&mut rig, "Second note");
+    assert!(
+        rig.center_of("#42 Fix revisit").is_some(),
+        "the list was never reset"
+    );
+    assert_eq!(
+        server.seen_where("GET", &detail).len(),
+        2,
+        "an aged conversation is asked for once, and only then"
+    );
+}
+
+#[test]
+fn a_held_conversation_never_adopts_over_a_newer_selection() {
+    let server = FakeServer::start("alpha");
+    repo(&server, "held");
+    let (held_detail, newer_detail) = two_pulls(&server, "held");
+    server.set_route(
+        "GET",
+        &held_detail,
+        200,
+        conversation("held", 42, "Fix held", "Body of the held pull", &[]),
+    );
+    server.set_route(
+        "GET",
+        &newer_detail,
+        200,
+        conversation("held", 41, "Other held", "Body of the newer pull", &[]),
+    );
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix held");
+    let mut held = server.hold_next_route(&held_detail);
+    rig.click_label("#42 Fix held");
+    rig.settle("held conversation entered", |_| {
+        held.entered.try_recv().is_ok()
+    });
+    rig.click_label("#41 Other held");
+    wait_label(&mut rig, "Body of the newer pull");
+    // the held reply reaches the mailbox only after the worker decoded it and
+    // derived its bodies: the mailbox is the worker boundary
+    let inbox = Arc::clone(rig.desk().inbox());
+    let waker = ev_host::Waker::new(
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        Arc::new(|| {}),
+    );
+    held.release.send(()).unwrap();
+    let (earlier, held_mail) = server.block_on(async {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let mut earlier = Vec::new();
+            loop {
+                inbox.wait_for_mail().await;
+                while let Some(reply) = inbox.pop() {
+                    let held = matches!(
+                        &reply,
+                        ev_desk::wiring::Mail::Pulls(_, _, answer)
+                            if matches!(
+                                &answer.reply,
+                                Ok(shared) if matches!(
+                                    &**shared,
+                                    ev_live::github_pulls::Reply::Conversation(detail)
+                                        if detail.repository == "example/held"
+                                            && detail.item.summary.number == 42
+                                )
+                            )
+                    );
+                    if held {
+                        return (earlier, reply);
+                    }
+                    earlier.push(reply);
+                }
+            }
+        })
+        .await
+        .expect("the held conversation arrived")
+    });
+    let ev_desk::wiring::Mail::Pulls(_, _, held_answer) = &held_mail else {
+        unreachable!("the mailbox reply was matched as a conversation")
+    };
+    assert!(
+        held_answer.prose.len() == 1 && held_answer.prose[0].is_some(),
+        "the held conversation's body was derived in the frame, after delivery"
+    );
+    for reply in earlier {
+        inbox.push(reply, &waker);
+    }
+    inbox.push(held_mail, &waker);
+    rig.pump();
+    assert!(
+        rig.center_of("Body of the held pull").is_none(),
+        "the held answer adopted over the newer selection"
+    );
+    assert!(rig.center_of("Body of the newer pull").is_some());
+    assert_eq!(server.seen_where("GET", &held_detail).len(), 1);
+    assert_eq!(server.seen_where("GET", &newer_detail).len(), 1);
 }

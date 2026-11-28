@@ -13,7 +13,7 @@ use crate::{
     feed::copy::FeedClipboard,
     panes::{PaneId, Resource},
     views::Body,
-    wiring::Mail,
+    wiring::{Mail, PullsAnswer},
 };
 
 mod body;
@@ -22,7 +22,7 @@ pub(crate) mod gallery;
 mod graph;
 mod page;
 mod pinned;
-mod pulls;
+pub(crate) mod pulls;
 mod repository_picker;
 #[cfg(feature = "perf")]
 pub(crate) mod stack_perf;
@@ -990,7 +990,10 @@ impl Desk {
                     Arc::clone(&review.machine),
                     request,
                     move |answer| {
-                        inbox.push(Mail::Pulls(serial, ticket, answer), &waker);
+                        // the bodies are derived here, beside the decode: the
+                        // frame that adopts them only draws
+                        let answer = PullsAnswer::prepare(answer);
+                        inbox.push(Mail::Pulls(serial, ticket, Box::new(answer)), &waker);
                     },
                 );
             }
@@ -1013,7 +1016,7 @@ impl Desk {
         ui: &mut Ui,
         serial: u64,
         ticket: u64,
-        answer: Result<Arc<ev_live::github_pulls::Reply>, RequestError>,
+        answer: PullsAnswer,
     ) {
         if let Some(view) = self
             .views

@@ -445,8 +445,13 @@ fn answer_pulls(ui: &mut Ui, view: &mut Review, state: usize) {
         && let Some(request) = view.pulls.request(ui, &view.root, ticket)
     {
         view.ticket = ticket;
-        view.pulls
-            .answer(ui.now(), ticket, pull_answer(&request, state));
+        view.pulls.answer(
+            ui.now(),
+            ticket,
+            // the gallery derives its synthetic answers in the frame: it
+            // measures no frame and needs the bodies the reader shows
+            crate::wiring::PullsAnswer::prepare(pull_answer(&request, state)),
+        );
         ui.request_frame();
     }
 }

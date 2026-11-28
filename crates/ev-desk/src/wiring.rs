@@ -179,11 +179,7 @@ pub enum Mail {
         u64,
         Result<crate::review::Received, ev_live::RequestError>,
     ),
-    Pulls(
-        u64,
-        u64,
-        Result<Arc<ev_live::github_pulls::Reply>, RequestError>,
-    ),
+    Pulls(u64, u64, Box<PullsAnswer>),
     /// The repositories of a project's sessions, for the project page
     /// that asked with this ticket.
     ProjectRepos(u64, Arc<[ev_live::ProjectRepo]>),
@@ -193,6 +189,35 @@ pub enum Mail {
     MdPreviewImage(u64, crate::md_preview::RasterAnswer),
     /// A weak hint that a Timeline glyph owner's current answer is available.
     TimelineLabels(crate::timeline::labels::Hint),
+}
+
+/// The answer to one read of a pull request's conversation: the reply, and
+/// the bodies the reader shows, already derived. Boxed into [`Mail::Pulls`]
+/// so every message of the mailbox stays small.
+pub struct PullsAnswer {
+    pub reply: Result<Arc<ev_live::github_pulls::Reply>, RequestError>,
+    /// The conversation's bodies in the reply's order; empty for the replies
+    /// that are not a conversation.
+    pub prose: Vec<Option<ev_live::row::document::Document>>,
+}
+
+impl PullsAnswer {
+    /// Derives the conversation's bodies. Call this on the worker that
+    /// decoded the reply, never in a frame: it parses up to 128 KiB of
+    /// Markdown into one document per body, which is what opening a long
+    /// conversation would otherwise spend inside the frame that adopts it.
+    pub fn prepare(reply: Result<Arc<ev_live::github_pulls::Reply>, RequestError>) -> PullsAnswer {
+        let prose = match &reply {
+            Ok(reply) => match &**reply {
+                ev_live::github_pulls::Reply::Conversation(conversation) => {
+                    crate::review::pulls::prepare_prose(conversation)
+                }
+                _ => Vec::new(),
+            },
+            Err(_) => Vec::new(),
+        };
+        PullsAnswer { reply, prose }
+    }
 }
 
 /// Mail for the UI thread, from any thread.

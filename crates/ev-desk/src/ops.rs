@@ -800,7 +800,7 @@ impl Desk {
                     self.review_answer(ui, serial, ticket, answer);
                 }
                 Mail::Pulls(serial, ticket, answer) => {
-                    self.pulls_answer(ui, serial, ticket, answer);
+                    self.pulls_answer(ui, serial, ticket, *answer);
                 }
                 Mail::MdPreview(serial, answer) => self.md_preview_answer(serial, *answer, ui),
                 Mail::MdPreviewImage(serial, answer) => {
