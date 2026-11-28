@@ -64,6 +64,10 @@ pub struct Controller {
     done: std::sync::atomic::AtomicBool,
     workers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
+/// A capture gap this long is filled with silent frames: well inside the
+/// provider's 30 s input deadline, and long enough that ordinary capture
+/// jitter never mixes silence into speech.
+const CAPTURE_GAP: Duration = Duration::from_secs(2);
 struct CancelOnDrop(CancellationToken);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -219,15 +223,34 @@ impl Controller {
         mut capture: media::Capture,
         mic_tx: mpsc::Sender<f64>,
     ) -> Result<(), Error> {
+        // the provider expires a call whose input audio has not started about
+        // 30 s after it opens, as when a room joins muted. a disabled
+        // microphone track still sends silence, so fill capture gaps with it.
+        let mut pace = tokio::time::interval(Duration::from_millis(20));
+        pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut heard = std::time::Instant::now();
         loop {
-            let frame = capture.next().await.ok_or("voice capture closed")?;
-            let current = self.media.lock().expect("voice media mutex").generation();
-            if frame.generation == current {
-                let _ = mic_tx.try_send(audio::level(&frame.pcm));
-                tokio::time::timeout(Duration::from_millis(250), self.call.send_audio(&frame.pcm))
-                    .await
-                    .map_err(|_| "realtime capture stalled")??;
-            }
+            let pcm = tokio::select! {
+                frame = capture.next() => {
+                    let frame = frame.ok_or("voice capture closed")?;
+                    let current = self.media.lock().expect("voice media mutex").generation();
+                    if frame.generation != current {
+                        continue;
+                    }
+                    heard = std::time::Instant::now();
+                    let _ = mic_tx.try_send(audio::level(&frame.pcm));
+                    frame.pcm
+                }
+                _ = pace.tick() => {
+                    if heard.elapsed() < CAPTURE_GAP {
+                        continue;
+                    }
+                    vec![0; 960]
+                }
+            };
+            tokio::time::timeout(Duration::from_millis(250), self.call.send_audio(&pcm))
+                .await
+                .map_err(|_| "realtime capture stalled")??;
         }
     }
     async fn run(
@@ -521,6 +544,62 @@ mod meter_tests {
         assert_eq!(meter.report(0.5, 0.2), Some((0.5, 0.2)));
         assert_eq!(meter.report(0., 0.), Some((0., 0.)));
         assert_eq!(meter.report(0., 0.), None);
+    }
+}
+
+#[cfg(test)]
+mod muted_tests {
+    use super::*;
+    struct Silent;
+    impl media::Port for Silent {
+        fn generation(&self) -> u64 {
+            0
+        }
+        fn play(&self, _: Vec<u8>, _: u64) -> Result<(), Error> {
+            Ok(())
+        }
+        fn interrupt(&self, _: u64) {}
+        fn set_muted(&self, _: bool) {}
+        fn error(&self) -> Option<String> {
+            None
+        }
+        fn close(&mut self) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+    #[tokio::test]
+    async fn a_muted_start_still_sends_input_audio_to_the_provider() {
+        let mut fixture = crate::test_support::Transport::start().await;
+        // a room that joins muted captures nothing at all.
+        let open: Arc<media::Open> = Arc::new(|_| {
+            Ok(media::Opened {
+                capture: Box::pin(futures_util::stream::pending()),
+                port: Box::new(Silent),
+            })
+        });
+        let session = Controller::start_cancellable(
+            Config {
+                auth: fixture.auth.clone(),
+                realtime: fixture.config.clone(),
+                context: String::new(),
+                audio: AudioConfig::default(),
+                submit: Arc::new(|_| Ok(())),
+                transcript: Arc::new(|_| Ok(())),
+                level: Arc::new(|_, _| {}),
+            },
+            &CancellationToken::new(),
+            Some(open),
+        )
+        .await
+        .unwrap();
+        for _ in 0..5 {
+            tokio::time::timeout(CAPTURE_GAP * 2, fixture.captured.recv())
+                .await
+                .expect("provider input stays open while muted")
+                .unwrap();
+        }
+        session.close().await.unwrap();
+        fixture.close().await;
     }
 }
 
