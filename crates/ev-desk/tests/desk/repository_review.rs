@@ -158,7 +158,7 @@ fn visible_history_reloads_when_head_moves() {
 }
 
 #[test]
-fn unchanged_worktree_polls_rotate_through_visible_patches() {
+fn unchanged_worktree_polls_recover_a_refused_patch_and_reach_the_ninth_file() {
     use ev_protocol::git_review::{ChangeGroup, Patch, WorktreeFile};
     use std::time::Duration;
 
@@ -191,7 +191,11 @@ fn unchanged_worktree_polls_rotate_through_visible_patches() {
     let files = Answer::Worktree(
         (0..9)
             .map(|i| WorktreeFile {
-                group: ChangeGroup::Unstaged,
+                group: if i == 0 {
+                    ChangeGroup::Untracked
+                } else {
+                    ChangeGroup::Unstaged
+                },
                 file: File {
                     path: format!("file-{i}.txt"),
                     status: FileStatus::Modified,
@@ -233,8 +237,37 @@ fn unchanged_worktree_polls_rotate_through_visible_patches() {
         Operation::Worktree
     );
     draw_reply(&mut rig, &bus, next + 1, files.clone());
-    assert_eq!(patch(&mut rig, &mut next), "file-0.txt");
-    next += 1;
+    const REFUSAL: &str = "this untracked file is too large to preview";
+    {
+        let mut calls = bus.git.lock().unwrap();
+        assert_eq!(
+            calls[next].query.operation,
+            Operation::WorktreePatch {
+                group: ChangeGroup::Untracked,
+                path: "file-0.txt".into(),
+            }
+        );
+        calls[next]
+            .reply
+            .take()
+            .unwrap()
+            .send(Err(ev_live::RequestError::new(REFUSAL)))
+            .unwrap();
+    }
+    next += 2;
+    let shows_refusal = |desk: &ev_desk::app::Desk| {
+        let views = desk.views();
+        let Body::Review(review) = &views.get(views.shown.unwrap()).unwrap().body else {
+            panic!("expected the worktree reader");
+        };
+        review.patch_rows().any(|row| {
+            row.chunk
+                .into_iter()
+                .flat_map(ev_draw::chunk::Chunk::texts)
+                .any(|text| text.shaped.source() == Some(REFUSAL))
+        })
+    };
+    rig.settle("file-local refusal is shown", |desk| shows_refusal(desk));
     for i in 1..9 {
         assert_eq!(patch(&mut rig, &mut next), format!("file-{i}.txt"));
     }
@@ -249,6 +282,10 @@ fn unchanged_worktree_polls_rotate_through_visible_patches() {
             );
         }
     }
+    assert!(
+        !shows_refusal(rig.desk()),
+        "the unchanged list did not prevent recovery"
+    );
 }
 
 #[test]

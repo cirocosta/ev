@@ -465,6 +465,7 @@ pub struct PreparedPatch {
     split: Vec<Content>,
     pub unreadable: bool,
     pub empty: bool,
+    unavailable: Option<Arc<str>>,
 }
 
 impl PreparedPatch {
@@ -478,6 +479,17 @@ impl PreparedPatch {
             split,
             unreadable: patch.unreadable_text,
             empty: patch.diff.hunks.is_empty() && patch.diff.more == 0,
+            unavailable: None,
+        }
+    }
+
+    pub(super) fn unavailable(message: &str) -> Self {
+        Self {
+            unified: Vec::new(),
+            split: Vec::new(),
+            unreadable: false,
+            empty: false,
+            unavailable: Some(message.into()),
         }
     }
 
@@ -867,7 +879,9 @@ impl Diff {
             contents.push(Content::Header("Binary file changed.".into()));
         } else {
             let patch = patch?;
-            if patch.unreadable {
+            if let Some(message) = &patch.unavailable {
+                contents.push(Content::Header(Arc::clone(message)));
+            } else if patch.unreadable {
                 contents.push(Content::Header(
                     "The file contents are not UTF-8. Preview unavailable.".into(),
                 ));

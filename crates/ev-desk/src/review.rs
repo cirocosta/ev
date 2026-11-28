@@ -613,6 +613,20 @@ impl Review {
                     self.more = true;
                 }
                 let message = error.to_string();
+                if let Operation::WorktreePatch {
+                    group: ChangeGroup::Untracked,
+                    path,
+                } = &operation
+                    && matches!(error, RequestError::Failed(_))
+                    && message.contains("this untracked file is too large to preview")
+                {
+                    self.accept_patch(
+                        path,
+                        Some(ChangeGroup::Untracked),
+                        diff::PreparedPatch::unavailable(&message),
+                    );
+                    return true;
+                }
                 self.error = Some(
                     if matches!(
                         operation,
@@ -672,29 +686,11 @@ impl Review {
                 }
                 self.patch.set_files(files);
             }
-            (
-                Received::Patch(patch),
-                Operation::Patch { path, .. } | Operation::WorktreePatch { path, .. },
-            ) => {
-                if let Some(index) = self.patch.files.as_ref().and_then(|files| {
-                    files
-                        .iter()
-                        .position(|file| !file.unreadable_path && file.path == path)
-                }) {
-                    if self.patch.patches.get(&index) != Some(&patch) {
-                        if let Some(file) =
-                            self.patch.files.as_ref().and_then(|files| files.get(index))
-                            && self.diff.patch_ready(index)
-                            && !self.reset_diff
-                        {
-                            self.diff
-                                .update_stack_patch(index, file, &patch, self.drawn_split);
-                        } else {
-                            self.diff_dirty = true;
-                        }
-                        Arc::make_mut(&mut self.patch.patches).insert(index, patch);
-                    }
-                }
+            (Received::Patch(patch), Operation::Patch { path, .. }) => {
+                self.accept_patch(&path, None, patch);
+            }
+            (Received::Patch(patch), Operation::WorktreePatch { group, path }) => {
+                self.accept_patch(&path, Some(group), patch);
             }
             _ if choosing => {
                 self.picker.error =
@@ -704,6 +700,28 @@ impl Review {
         }
         self.sync_patch();
         true
+    }
+
+    fn accept_patch(&mut self, path: &str, group: Option<ChangeGroup>, patch: diff::PreparedPatch) {
+        let Some((index, file)) = self.patch.files.as_ref().and_then(|files| {
+            files.iter().enumerate().find(|(index, file)| {
+                !file.unreadable_path
+                    && file.path == path
+                    && group.is_none_or(|group| self.patch.groups.get(*index) == Some(&group))
+            })
+        }) else {
+            return;
+        };
+        if self.patch.patches.get(&index) == Some(&patch) {
+            return;
+        }
+        if self.diff.patch_ready(index) && !self.reset_diff {
+            self.diff
+                .update_stack_patch(index, file, &patch, self.drawn_split);
+        } else {
+            self.diff_dirty = true;
+        }
+        Arc::make_mut(&mut self.patch.patches).insert(index, patch);
     }
 
     fn accept_repository(&mut self, repo: Repository, choosing: bool) {
