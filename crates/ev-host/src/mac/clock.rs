@@ -17,7 +17,8 @@
 //!   transaction as the window edge. Other external size changes wait for
 //!   the display link, so bursts cannot exhaust transaction drawables or
 //!   block the window manager inside a resize callback. During a live resize
-//!   resize frames drive size changes; ticks can refine content between them.
+//!   resize frames drive size changes; ticks can refine content between them
+//!   using ordinary presentation at the current size.
 //! - A recent immediate frame suppresses a tick only when both target the
 //!   same refresh and no new request has arrived since.
 //!
@@ -453,6 +454,11 @@ impl WindowShared {
                     return false;
                 }
                 clock.deferred.set(None);
+                // a live resize frame leaves the flag on for AppKit's
+                // transaction. Clear it before the next ordinary draw.
+                if clock.live_resize.get() && self.layer.presentsWithTransaction() {
+                    self.layer.setPresentsWithTransaction(false);
+                }
             }
         }
         clock
@@ -468,6 +474,7 @@ impl WindowShared {
         let clock = &self.clock;
         clock.in_frame.set(false);
         clock.fresh_request.set(false);
+        // during a drag the resize's AppKit transaction can still be open.
         if !clock.live_resize.get() {
             self.layer.setPresentsWithTransaction(false);
         }

@@ -140,7 +140,9 @@ pub trait Window {
     /// a [`FrameKind::Immediate`] frame, as soon as the running callback
     /// and the events queued behind it are done, and the clock then runs
     /// for as long as frames keep being requested. Without a request the
-    /// clock stops, so an idle window costs nothing.
+    /// clock stops, so an idle window costs nothing. During macOS live
+    /// resize, a request at a held size resumes the clock instead of
+    /// delivering an immediate frame.
     fn request_frame(&mut self);
     /// Sets the display's vertical sync: on (the default) a frame waits for
     /// the next refresh, off (`displaySyncEnabled = false` on macOS) it

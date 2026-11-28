@@ -296,9 +296,11 @@ wake to the main run loop. Wakes and the frame clock run in the common
 run loop modes, so menus, sheets, and a live resize do not stop frames.
 Its scripted host also runs on Linux with a virtual clock. The native clock is
 a `CADisplayLink` attached to the view (macOS 14+); drawables are acquired just
-before encoding. An idle clock draws the first request immediately. Live edge
-drags use resize transactions. Other external resizes wait for the clock,
-coalescing bursts to avoid blocking the window manager on its two drawables.
+before encoding. Outside live resize, an idle clock draws the first request
+immediately. Size changes during a live edge drag use resize transactions;
+requested redraws at the held size use the clock and present normally. Other
+external resizes wait for the clock, coalescing bursts to avoid blocking the
+window manager on its two drawables.
 Hidden/off-display views and absent clocks use transactional fallback for pending resizes too.
 Without a clock, follow-ups share one main-queue closure delayed by the refresh
 estimate, yielding to input/timers. Programmatic sizing uses ordinary frames.

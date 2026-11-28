@@ -138,8 +138,8 @@ define_class!(
             });
         }
 
-        // presentsWithTransaction keeps the layer and the window edge in
-        // step while AppKit tracks the resize in its own run loop mode.
+        // mark the tracking interval so size changes draw in AppKit's
+        // transaction and clock ticks can answer demand at a held size.
         #[unsafe(method(viewWillStartLiveResize))]
         fn will_start_live_resize(&self) {
             guard(|| {

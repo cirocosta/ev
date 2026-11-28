@@ -110,6 +110,18 @@ mod window_test {
             .collect()
     }
 
+    pub fn frame_modes_since(mark: usize) -> Vec<(FrameKind, bool)> {
+        LOG.with(|log| {
+            log.borrow()[mark..]
+                .iter()
+                .filter_map(|entry| match &entry.event {
+                    Some(Event::Frame(frame)) => Some((frame.kind, entry.tx)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
     pub fn frame_routes_since(mark: usize) -> Vec<(WindowId, FrameKind)> {
         LOG.with(|log| {
             log.borrow()[mark..]
@@ -435,9 +447,6 @@ mod window_test {
         fn step(&mut self, host: &mut dyn Host) {
             let n = self.step;
             self.step += 1;
-            let after = |host: &mut dyn Host, ms: u64| {
-                host.set_timer(host.now() + Duration::from_millis(ms), 100);
-            };
             match n {
                 // idle -> a request gives one immediate frame, at once.
                 0 => {
@@ -607,28 +616,53 @@ mod window_test {
                     });
                 }
                 6 => {
-                    // a request during a live resize waits: ticks hold.
+                    // refine the held size on demand, without a new size event.
                     self.log_mark = log_len();
                     self.request(host);
-                    after(host, 120);
+                    self.wait(host);
                 }
                 7 => {
-                    let frames = frames_since(self.log_mark);
-                    check(frames.is_empty(), || {
-                        format!("frames during a live resize: {frames:?}")
-                    });
-                    self.log_mark = log_len();
-                    Self::probe(host, probes::live_resize_end);
-                }
-                8 => self.wait(host),
-                9 => {
-                    let frames = frames_since(self.log_mark);
-                    if frames.iter().all(|f| f.kind == FrameKind::Resize) && self.poll(host) {
+                    let frames = frame_modes_since(self.log_mark);
+                    if frames.is_empty() && self.poll(host) {
                         return;
                     }
-                    check(frames.iter().any(|f| f.kind != FrameKind::Resize), || {
-                        format!("no frame after the live resize: {frames:?}")
+                    check(frames == [(FrameKind::Clock, false)], || {
+                        format!("held-size redraw: {frames:?}")
                     });
+                    check(
+                        !since(self.log_mark)
+                            .iter()
+                            .any(|e| matches!(e, Event::Resized { .. })),
+                        || "the held-size redraw reported a resize".into(),
+                    );
+                    self.log_mark = log_len();
+                    host.set_timer(host.now() + IDLE, 100);
+                }
+                8 => {
+                    let frames = frames_since(self.log_mark);
+                    check(frames.is_empty(), || {
+                        format!("frames during an idle hold: {frames:?}")
+                    });
+                    self.log_mark = log_len();
+                    self.polls = 0;
+                    Self::probe(host, probes::live_resize_move_and_end);
+                }
+                9 => {
+                    let frames = frame_modes_since(self.log_mark);
+                    if frames.iter().all(|&(kind, _)| kind == FrameKind::Resize) && self.poll(host)
+                    {
+                        return;
+                    }
+                    check(
+                        matches!(
+                            frames.as_slice(),
+                            [
+                                (FrameKind::Resize, true),
+                                (FrameKind::Clock | FrameKind::Immediate, false)
+                            ]
+                        ),
+                        || format!("frames on resize and release: {frames:?}"),
+                    );
                     let off = self
                         .window_of(host)
                         .and_then(metal_layer)
