@@ -98,6 +98,8 @@ struct Attempt: Equatable {
     var projectID: String?
     var permissions: String?
     var prompt: Draft?
+    /// The photos the words were sent with, frozen with them (#1568).
+    var photos: [StartPhoto] = []
     /// What the page showed when the person was told that the resume goes
     /// as first sent; a second Start with exactly that still showing goes.
     var warnedAt: Shown?
@@ -147,9 +149,12 @@ struct Attempt: Equatable {
     /// start on what the menu no longer shows, so the person is told
     /// once, and the next try goes. A new one also keeps the rest of its
     /// request: retries never take what the page shows by then.
-    mutating func confirms(_ now: StartSettings, projectID: String?, permissions: String?, prompt: Draft?) -> Bool {
+    mutating func confirms(
+        _ now: StartSettings, projectID: String?, permissions: String?, prompt: Draft?, photos: [StartPhoto] = []
+    ) -> Bool {
         guard let settings else {
             (settings, self.projectID, self.permissions, self.prompt) = (now, projectID, permissions, prompt)
+            self.photos = photos
             return true
         }
         // other permissions are a change like another model: a retry never

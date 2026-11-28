@@ -31,8 +31,15 @@ struct NewSessionView: View {
     @State private var error: String?
     @State private var progress: String?
     @State private var attempt: Attempt?
-    /// A session that finished starting after this page left the screen.
-    @State private var waiting: (session: Started, draft: Draft?)?
+    /// A session that finished starting after this page left the screen,
+    /// with the draft and photos it took.
+    @State private var waiting: WaitingStart?
+    /// The first message's photos, prepared and not yet uploaded (#1568).
+    @State private var photos: [StartPhoto] = []
+    @State private var preparingPhotos = 0
+    /// A session made whose photos did not reach it: Start tries the
+    /// upload there again rather than making another.
+    @State private var created: (session: SessionInfo, attempt: Attempt)?
     @State private var showing = Showing()
     @State private var addingRepository = false
     /// Repositories started from before, one `url#branch` a line.
@@ -77,6 +84,10 @@ struct NewSessionView: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.inkDim)
                         .accessibilityIdentifier("issue-inputs")
+                    }
+                    if !photos.isEmpty || preparingPhotos > 0 {
+                        StartPhotoStrip(photos: $photos, preparing: preparingPhotos)
+                            .padding(.top, Space.close)
                     }
                     composer
                         // the page centers its lines; what is typed starts at the edge.
@@ -150,6 +161,7 @@ struct NewSessionView: View {
                         if field.consume(waiting.draft) {
                             editorText = field.text
                         }
+                        photos.removeAll { waiting.photos.contains($0.id) }
                         open(result)
                     }
                 }
@@ -227,7 +239,13 @@ struct NewSessionView: View {
     }
 
     private var canStart: Bool {
-        canBegin && target != nil && (resumes || !field.draft.message.isEmpty)
+        canBegin && target != nil && preparingPhotos == 0 && (resumes || !field.draft.message.isEmpty || sendsPhotos)
+    }
+
+    /// Photos alone start a session; Goal mode has no first message to
+    /// carry them, so its objective is still needed.
+    private var sendsPhotos: Bool {
+        !photos.isEmpty && field.mode != .goal
     }
 
     /// Only one completed start can be offered on return to this page.
@@ -238,7 +256,12 @@ struct NewSessionView: View {
     /// A kept text attempt the page still asks for: Start resumes it, with
     /// its own words.
     private var resumes: Bool {
-        attempt?.prompt != nil && retries(live: false)
+        (attempt?.prompt != nil && retries(live: false)) || uploadsAgain
+    }
+
+    /// A session already made for this start still waits for its photos.
+    private var uploadsAgain: Bool {
+        created?.attempt.matches(place: place, project: project.name, live: false, chosen: machine) == true
     }
 
     private func retries(live: Bool) -> Bool {
@@ -278,6 +301,7 @@ struct NewSessionView: View {
         guard let target, canBegin, live ? catalog != nil || retries(live: true) : canStart else { return }
         // typing goes on while the session is made: only this draft is its.
         let draft = live ? nil : field.draft
+        let images = live || field.mode == .goal ? [] : photos
         let asked = showing.current
         starting = true
         error = nil
@@ -286,40 +310,16 @@ struct NewSessionView: View {
             progress = nil
         }
         do {
-            let (session, done) = try await create(on: target, live: live, draft: draft)
-            for repository in done.place.chosen.reversed() {
-                remember(repository)
+            let session: SessionInfo, done: Attempt
+            if !live, uploadsAgain, let created {
+                (session, done) = created
+            } else {
+                // another start: a session left waiting keeps its photos
+                // on disk, offered when it is opened from the list.
+                created = nil
+                (session, done) = try await create(on: target, live: live, draft: draft, photos: images)
             }
-            let (machine, sent) = (done.machine, done.prompt)
-            let message = sent?.mode == .goal ? "" : sent?.message ?? ""
-            // the session sends its first message itself, shown at once and
-            // retried under one id like any other. the list catches up
-            // when it is next in view: a refresh now would redraw it
-            // beneath the transition.
-            let ref = SessionRef(server: machine, id: session.id)
-            // the pairing it was sent on, or nothing: the draft stays.
-            let current = { model.client(for: machine)?.endpoint }
-            guard let written = await StartPairing.keep(message, for: ref, after: done, current: current),
-                  let landed = Started(
-                      ref: ref, message: message, input: written.id, planning: sent?.mode == .plan, live: live
-                  )
-                  .landing(after: done, current: current())
-            else { return error = StartPairing.replaced }
-            guard showing.isOn(asked) else {
-                // this page no longer owns the screen, or left it and
-                // came back since the tap; it offers the session when it
-                // is in view. without its room: a microphone opens for a
-                // tap made in front of it.
-                var background = landed
-                background.live = false
-                waiting = (background, written.kept ? sent : nil)
-                return
-            }
-            started += 1
-            if written.kept, field.consume(sent) {
-                editorText = field.text
-            }
-            open(landed)
+            try await land(session, after: done, live: live, asked: asked)
         } catch {
             self.error = ErrorText(error)?.summary ?? error.localizedDescription
         }
@@ -338,6 +338,10 @@ private extension NewSessionView {
             placeholder: (Dictation.shared.owner != nil) ? "Listening" : "Describe the task",
             text: $editorText, focused: $focused, glow: glow
         ) {
+            StartPhotoMenu(
+                room: mode == .goal || !canBegin ? 0 : StartPhoto.limit - photos.count - preparingPhotos,
+                color: glow ?? Theme.inkDim, add: addPhotos
+            ) { error = $0 }
             if let mode {
                 NewSessionModeMenu(mode: mode, color: glow ?? Theme.inkDim) { field.select($0) }
                     .transition(.opacity)
@@ -401,7 +405,9 @@ private extension NewSessionView {
     }
 
     /// Creates the session under an attempt a lost reply leaves to resume.
-    func create(on target: Machine, live: Bool, draft: Draft?) async throws -> (SessionInfo, Attempt) {
+    func create(
+        on target: Machine, live: Bool, draft: Draft?, photos: [StartPhoto]
+    ) async throws -> (SessionInfo, Attempt) {
         var attempt = Attempt.next(
             after: attempt, place: place, project: project.name, live: live, chosen: machine, target: target.id
         )
@@ -413,7 +419,9 @@ private extension NewSessionView {
             now = try checked(on: target, live: live)
             projectID = try project.id(in: model, on: attempt.machine, machineName: name(of: attempt.machine))
         }
-        guard attempt.confirms(now, projectID: projectID, permissions: permissions, prompt: draft) else {
+        // a resume sends the photos of its first try, as its words.
+        guard attempt.confirms(now, projectID: projectID, permissions: permissions, prompt: draft, photos: photos)
+        else {
             self.attempt = attempt // the menu moved on since it was sent: said once.
             throw StartRefusal(
                 "A start here may already be under way, on \(attempt.sentAs). "
@@ -446,7 +454,7 @@ private extension NewSessionView {
             try await attempt.beginMode(on: client, in: model, session: session.id)
         } catch let refusal as EvError where attempt.refusedGoal(refusal) {
             let ref = SessionRef(server: attempt.machine, id: session.id)
-            waiting = (Started(ref: ref, message: "", pairing: attempt.pairing), nil)
+            waiting = WaitingStart(session: Started(ref: ref, message: "", pairing: attempt.pairing))
             self.attempt = nil
             throw refusal
         }
@@ -582,5 +590,97 @@ private extension NewSessionView {
 private extension NewSessionView {
     var chosen: [EvClient.Repository] {
         place.chosen
+    }
+}
+
+/// A start's photos and how its session is reached (#1568).
+private extension NewSessionView {
+    /// The session `done` made gets its first message: kept, its photos
+    /// uploaded there, and opened, or offered later from the toolbar
+    /// when this page has left the screen since the tap `asked`.
+    func land(_ session: SessionInfo, after done: Attempt, live: Bool, asked: Int) async throws {
+        for repository in done.place.chosen.reversed() {
+            remember(repository)
+        }
+        let (machine, sent) = (done.machine, done.prompt)
+        let message = sent?.mode == .goal ? "" : sent?.message ?? ""
+        let staged = sent?.mode == .goal ? [] : done.photos
+        // the session sends its first message itself, shown at once and
+        // retried under one id like any other. the list catches up
+        // when it is next in view: a refresh now would redraw it
+        // beneath the transition.
+        let ref = SessionRef(server: machine, id: session.id)
+        // the pairing it was sent on, or nothing: the draft stays.
+        let current = { model.client(for: machine)?.endpoint }
+        // the photos are kept with the words before they go up, so an
+        // app ended during the upload still offers them.
+        guard let written = await StartPairing.keep(
+            message, photos: staged.map(\.staged), for: ref, after: done, current: current
+        ) else { return error = StartPairing.replaced }
+        let attachments: [Attachment]
+        do {
+            attachments = try await StartPhoto.upload(staged, to: session.id, after: done, in: model) { progress = $0 }
+        } catch {
+            created = (session, done)
+            throw error
+        }
+        created = nil
+        if !attachments.isEmpty {
+            // kept by ref from here: a relaunch offers them without uploading again.
+            try? await FirstInputs.shared.attach(attachments, to: written.id, at: ref)
+        }
+        guard let landed = Started(
+            ref: ref, message: message, input: written.id, attachments: attachments,
+            planning: sent?.mode == .plan, live: live
+        )
+        .landing(after: done, current: current())
+        else { return error = StartPairing.replaced }
+        guard showing.isOn(asked) else {
+            // this page no longer owns the screen, or left it and
+            // came back since the tap; it offers the session when it
+            // is in view. without its room: a microphone opens for a
+            // tap made in front of it.
+            var background = landed
+            background.live = false
+            waiting = WaitingStart(
+                session: background, draft: written.kept ? sent : nil, photos: written.kept ? staged.map(\.id) : []
+            )
+            return
+        }
+        started += 1
+        if written.kept, field.consume(sent) {
+            editorText = field.text
+        }
+        if written.kept {
+            // only the photos it took: any added since stay.
+            photos.removeAll { photo in staged.contains(photo) }
+        }
+        open(landed)
+    }
+
+    /// Prepares picked or taken photos off the main actor, holding their
+    /// places first so quick picks never pass the limit between them.
+    func addPhotos(_ loads: [() async -> Data?]) {
+        let room = StartPhoto.limit - photos.count - preparingPhotos
+        let taken = min(loads.count, room)
+        if taken < loads.count {
+            error = "A message can have up to \(StartPhoto.limit) images."
+        }
+        preparingPhotos += taken
+        Task {
+            for load in loads.prefix(taken) {
+                defer { preparingPhotos -= 1 }
+                guard let data = await load() else {
+                    error = "This image could not be read."
+                    continue
+                }
+                do {
+                    let photo = try await Composer.prepare(data)
+                    withAnimation(.snappy) { photos.append(StartPhoto(photo: photo)) }
+                } catch {
+                    self.error = ErrorText(error)?.summary ?? error.localizedDescription
+                }
+            }
+        }
     }
 }

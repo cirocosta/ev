@@ -18,7 +18,7 @@ struct RecoveredFirst: View {
                     Text("Recovered message")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.inkDim)
-                    Text(input.text)
+                    Text(input.summary)
                         .font(.callout)
                         .foregroundStyle(Theme.ink)
                         .lineLimit(2)
@@ -55,7 +55,7 @@ private struct RecoveredReview: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                Text(input.text)
+                Text(input.summary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Space.block + 4)
@@ -82,5 +82,15 @@ private struct RecoveredReview: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+extension FirstInput {
+    /// Its words, and its images when it has any: an image-only message
+    /// is not an empty one.
+    var summary: String {
+        let images = max(attachments.count, photos.count)
+        let count = images == 0 ? "" : "\(images) image\(images == 1 ? "" : "s")"
+        return [text, count].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }

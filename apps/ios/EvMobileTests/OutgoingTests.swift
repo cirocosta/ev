@@ -13,21 +13,24 @@ final class Receipts {
     private(set) var turns: [String?] = []
     private(set) var planRevisions: [String?] = []
     private(set) var texts: [String] = []
+    private(set) var images: [[EvKit.Attachment]] = []
     private var waiting: [String: CheckedContinuation<Void, Error>] = [:]
 
     func submit(_ command: Command) async throws {
         let id: String
         switch command {
-        case let .submit(sent, text, _, _, turn), let .submitPlan(sent, text, _, _, turn, _):
+        case let .submit(sent, text, _, attached, turn), let .submitPlan(sent, text, _, attached, turn, _):
             id = sent
             turns.append(turn)
             planRevisions.append(nil)
             texts.append(text)
+            images.append(attached)
         case let .revisePlan(sent, revision, text):
             id = sent
             turns.append(nil)
             planRevisions.append(revision)
             texts.append(text)
+            images.append([])
         default:
             return
         }

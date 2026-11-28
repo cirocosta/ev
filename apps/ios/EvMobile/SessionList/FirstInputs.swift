@@ -13,6 +13,39 @@ import Foundation
 struct FirstInput: Codable, Hashable {
     let id: String
     let text: String
+    /// Its images once uploaded to the session (#1568).
+    var attachments: [Attachment] = []
+    /// Its images before they reach the session: a start keeps them from
+    /// the moment the session exists, so an app ended before the upload
+    /// still has them to offer.
+    var photos: [StagedPhoto] = []
+
+    init(id: String, text: String, attachments: [Attachment] = [], photos: [StagedPhoto] = []) {
+        self.id = id
+        self.text = text
+        self.attachments = attachments
+        self.photos = photos
+    }
+
+    /// A file kept before images could be attached has none.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        text = try c.decode(String.self, forKey: .text)
+        attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
+        photos = try c.decodeIfPresent([StagedPhoto].self, forKey: .photos) ?? []
+    }
+
+    /// Nothing to send: no words, and no image either way.
+    var isEmpty: Bool {
+        text.isEmpty && attachments.isEmpty && photos.isEmpty
+    }
+}
+
+/// An image picked for a first message, as it will be uploaded.
+struct StagedPhoto: Codable, Hashable {
+    let bytes: Data
+    let mime: String
 }
 
 /// One small file per session, written before the start lets go of its
@@ -47,11 +80,12 @@ actor FirstInputs {
     /// The id a start's first message goes under, and whether it is kept
     /// on disk: only then may the start let go of its draft. A start with
     /// no message, as one by voice, keeps nothing.
-    func start(_ text: String, for ref: SessionRef) -> (id: String, kept: Bool) {
+    func start(_ text: String, photos: [StagedPhoto] = [], for ref: SessionRef) -> (id: String, kept: Bool) {
         let id = EvID.make()
-        guard !text.isEmpty else { return (id, true) }
+        let input = FirstInput(id: id, text: text, photos: photos)
+        guard !input.isEmpty else { return (id, true) }
         do {
-            try keep(FirstInput(id: id, text: text), for: ref)
+            try keep(input, for: ref)
             return (id, true)
         } catch {
             return (id, false)
@@ -75,6 +109,15 @@ actor FirstInputs {
               kept.server == ref.server, kept.session == ref.id
         else { return nil }
         return kept
+    }
+
+    /// The images of input `id` reached the session as `attachments`:
+    /// kept by their refs from now on, not their bytes. Only while the
+    /// file still holds that input, not a newer start's.
+    func attach(_ attachments: [Attachment], to id: String, at ref: SessionRef) throws {
+        guard let kept = pending(ref), kept.input.id == id else { return }
+        let input = FirstInput(id: id, text: kept.input.text, attachments: attachments)
+        try keep(input, for: ref, now: kept.at)
     }
 
     /// The input `id` of the session at `ref` needs keeping no more: the
