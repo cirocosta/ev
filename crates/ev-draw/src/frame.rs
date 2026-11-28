@@ -163,7 +163,7 @@ pub struct Frame {
     /// One more than the highest atlas slot id any instance names; 0 for
     /// none.
     slot_limit: u32,
-    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     slot_min: u32,
 }
 
@@ -188,7 +188,7 @@ fn mix(hash: u64, a: u64, b: u64) -> u64 {
 impl Frame {
     // Copies only submission metadata, not the instances in the Arena.
     // Caller must reserve their lifetime before it hands this away.
-    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     pub(crate) fn copy_submission_from(&mut self, src: &Self) {
         self.size = src.size;
         self.scale = src.scale;
@@ -219,7 +219,7 @@ impl Frame {
             starts: vec![Start::default()],
             signature: SEED,
             slot_limit: 0,
-            #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+            #[cfg(all(target_os = "linux", feature = "linux-preview"))]
             slot_min: 0,
         }
     }
@@ -240,7 +240,7 @@ impl Frame {
         self.starts.push(Start::default());
         self.signature = SEED;
         self.slot_limit = 0;
-        #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+        #[cfg(all(target_os = "linux", feature = "linux-preview"))]
         {
             self.slot_min = 0;
         }
@@ -307,7 +307,7 @@ impl Frame {
     pub fn draw_spans(&mut self, chunk: &Chunk, slot: SlotId) {
         let (back, fore) = (chunk.back(), chunk.fore());
         self.slot_limit = self.slot_limit.max(chunk.atlas_slot_limit());
-        #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+        #[cfg(all(target_os = "linux", feature = "linux-preview"))]
         self.note_slot_min(chunk.atlas_slot_min());
         if !back.is_empty() {
             self.back.push(Span { range: back, slot });
@@ -350,11 +350,11 @@ impl Frame {
 
     fn note_glyph(&mut self, instance: &Instance) {
         self.slot_limit = self.slot_limit.max(instance.glyph);
-        #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+        #[cfg(all(target_os = "linux", feature = "linux-preview"))]
         self.note_slot_min(instance.glyph);
     }
 
-    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     fn note_slot_min(&mut self, id: u32) {
         if id != 0 && (self.slot_min == 0 || id < self.slot_min) {
             self.slot_min = id;
@@ -362,7 +362,7 @@ impl Frame {
     }
 
     /// Inclusive bounds on slot IDs plus one. Zero means no glyphs.
-    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     pub(crate) fn atlas_slot_bounds(&self) -> (u32, u32) {
         (self.slot_min, self.slot_limit)
     }

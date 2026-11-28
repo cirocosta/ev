@@ -141,7 +141,7 @@ pub struct GraphicsWorker {
     open: Option<JoinHandle<()>>,
     free: [Option<Box<Packet>>; SLOTS],
     hold_next: Duration,
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     native: Option<super::sdl::Sdl>,
 }
 
@@ -157,7 +157,7 @@ pub struct GraphicsConfig {
 }
 
 fn trace_thread_cpu(enabled: bool) -> Option<Duration> {
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     if enabled {
         return ev_gauge::cpu::thread_cpu_time();
     }
@@ -233,7 +233,7 @@ impl GraphicsWorker {
     /// SDL video call. No outside code may change SDL's window or context
     /// while the worker owns the binding. This is a dedicated lab binary
     /// path, not a generic SDL or Wayland threading contract.
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub unsafe fn start_x11(
         config: GraphicsConfig,
         notify: impl Fn() + Send + 'static,
@@ -246,7 +246,7 @@ impl GraphicsWorker {
     ///
     /// # Safety
     /// The initial-thread and ownership requirements of [`Self::start_x11`] apply.
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub unsafe fn start_x11_with_title(
         config: GraphicsConfig,
         title: &std::ffi::CStr,
@@ -290,7 +290,7 @@ impl GraphicsWorker {
         Ok(worker)
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub fn native_events(&mut self) -> Result<super::SdlWake, String> {
         self.native
             .as_mut()
@@ -298,14 +298,14 @@ impl GraphicsWorker {
             .enable_events()
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub fn set_cursor(&self, cursor: super::SdlCursor) {
         if let Some(owner) = &self.native {
             owner.set_cursor(cursor);
         }
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub fn publish_copy(&self, text: &str) -> Result<(), String> {
         self.native
             .as_ref()
@@ -313,7 +313,7 @@ impl GraphicsWorker {
             .publish_copy(text)
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub fn window_event(
         &self,
         wait_ms: i32,
@@ -325,12 +325,12 @@ impl GraphicsWorker {
             .event(wait_ms, measure)
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub fn native_dimensions(&self) -> Option<super::SdlSize> {
         self.native.as_ref().map(super::sdl::Sdl::dimensions)
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub fn native_configure(&mut self, size: Option<(i32, i32)>) -> Result<bool, String> {
         self.native.as_ref().ok_or("no native worker window")?;
         self.surface.publish(size)
@@ -435,7 +435,7 @@ impl GraphicsWorker {
                         // completion observation. Capture always uses the
                         // pre-swap framebuffer. Resources remain reserved
                         // until the same fence retires in both variants.
-                        #[cfg(feature = "linux-sdl")]
+                        #[cfg(feature = "linux-preview")]
                         let early = if native
                             && swap_first
                             && !packet.capture
@@ -448,7 +448,7 @@ impl GraphicsWorker {
                         } else {
                             None
                         };
-                        #[cfg(not(feature = "linux-sdl"))]
+                        #[cfg(not(feature = "linux-preview"))]
                         let early: Option<(Duration, Instant)> = {
                             let _ = swap_first;
                             None
@@ -481,7 +481,7 @@ impl GraphicsWorker {
                                 DiscardCause::Surface,
                             ));
                         }
-                        #[cfg(feature = "linux-sdl")]
+                        #[cfg(feature = "linux-preview")]
                         let (swap, swap_ack) = if let Some((duration, ack)) = early {
                             (Some(duration), Some(ack))
                         } else if native {
@@ -492,7 +492,7 @@ impl GraphicsWorker {
                         } else {
                             (None, None)
                         };
-                        #[cfg(not(feature = "linux-sdl"))]
+                        #[cfg(not(feature = "linux-preview"))]
                         let (swap, swap_ack) = (None, None);
                         // Each transient instance has one eight-byte reference.
                         let transient_index = timings.transient_bytes
@@ -553,7 +553,7 @@ impl GraphicsWorker {
                 open: Some(open),
                 free: std::array::from_fn(|_| Some(Box::new(Packet::new()))),
                 hold_next: Duration::ZERO,
-                #[cfg(feature = "linux-sdl")]
+                #[cfg(feature = "linux-preview")]
                 native: None,
             }),
             result => {
@@ -855,7 +855,7 @@ mod tests {
         assert_eq!(&pixels[at..at + 4], &[255, 0, 0, 255]);
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     #[test]
     #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
     fn queued_surface_serials_do_not_revive_after_resize_a_b_a() {

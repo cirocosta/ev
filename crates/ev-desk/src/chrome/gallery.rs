@@ -19,13 +19,13 @@ pub enum Section {
     Buttons,
     Composers,
     Changes,
-    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     Images,
-    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     HitProbe,
 }
 
-#[cfg(all(target_os = "linux", feature = "linux-capture"))]
+#[cfg(all(target_os = "linux", feature = "linux-preview"))]
 pub const LAB_IMAGE_KEY: ev_draw::image::ImageKey = ev_draw::image::ImageKey(0x4556_4c41_4249_4d47);
 
 /// Retained widget state; normal application windows do not allocate it.
@@ -37,9 +37,9 @@ pub struct Gallery {
     choice: usize,
     focus_field: bool,
     review: Option<crate::review::gallery::Gallery>,
-    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     lab_image: Option<Id>,
-    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     hit_probe: (bool, [u32; 2]),
 }
 
@@ -53,14 +53,14 @@ impl Gallery {
             icon_on: false,
             choice: 0,
             review: None,
-            #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+            #[cfg(all(target_os = "linux", feature = "linux-preview"))]
             lab_image: None,
-            #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+            #[cfg(all(target_os = "linux", feature = "linux-preview"))]
             hit_probe: (false, [0; 2]),
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     pub(crate) fn hit_probe(&mut self) -> bool {
         if self.section != Section::HitProbe {
             return false;
@@ -75,7 +75,7 @@ impl Gallery {
     }
 
     pub(crate) fn paint(&mut self, cx: &mut PaintCx) {
-        #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+        #[cfg(all(target_os = "linux", feature = "linux-preview"))]
         if self.section == Section::Images
             && let Some(id) = self.lab_image
             && let Some(rect) = cx.rect(id)
@@ -145,7 +145,7 @@ impl Gallery {
                     }
                     Section::Composers => self.composers.show(ui, styles, keys, marks),
                     Section::Changes => {}
-                    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+                    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
                     Section::HitProbe => {
                         let second = usize::from(self.hit_probe.0);
                         ui.label(
@@ -172,7 +172,7 @@ impl Gallery {
                             true,
                         );
                     }
-                    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+                    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
                     Section::Images => {
                         ui.label(
                             Id::new("lab-img-title"),

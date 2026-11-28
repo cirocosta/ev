@@ -205,7 +205,7 @@ impl RetainedGl {
 
     /// Opens an SDL drawable at the given device pixel size. This is
     /// a diagnostic target; a swap is not presentation feedback.
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub fn new_sdl(
         blocks: Arc<RetainedBlocks>,
         arena: Arena,
@@ -224,28 +224,28 @@ impl RetainedGl {
     }
 
     /// Issues one swap. Call after draw (and any final readback).
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub fn swap_window(&self) -> Result<(), String> {
         self.context.make_current()?;
         self.context.swap_window()
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub fn enable_window_events(&mut self) -> Result<super::SdlWake, String> {
         self.context.enable_events()
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub fn set_cursor(&self, cursor: super::SdlCursor) {
         self.context.set_cursor(cursor);
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub fn publish_copy(&self, text: &str) -> Result<(), String> {
         self.context.publish_copy(text)
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub fn window_event(
         &self,
         timeout_ms: i32,
@@ -254,7 +254,7 @@ impl RetainedGl {
         self.context.event(timeout_ms, measure)
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub(super) fn new_x11_worker(
         checkout: super::sdl::DetachedGl,
         blocks: Arc<RetainedBlocks>,

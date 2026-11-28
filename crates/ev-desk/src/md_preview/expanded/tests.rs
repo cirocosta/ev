@@ -277,7 +277,7 @@ fn close_after_publication_allows_only_the_admitted_finite_grid_without_demands_
     assert!(expanded.declared.is_none());
 }
 
-#[cfg(feature = "linux-sdl-capture")]
+#[cfg(feature = "linux-preview")]
 #[test]
 fn canceled_primary_gesture_cannot_fit_the_modal_on_release() {
     use ev_host::{Event, Pointer, PointerKind};

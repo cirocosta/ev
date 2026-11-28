@@ -40,5 +40,5 @@ pub mod render;
 pub mod stroke;
 pub mod text;
 
-#[cfg(all(target_os = "linux", feature = "linux-egl"))]
+#[cfg(all(target_os = "linux", feature = "linux-preview"))]
 pub mod linux_egl;

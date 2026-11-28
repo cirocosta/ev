@@ -105,9 +105,9 @@ impl Drop for Egl {
 
 enum Target {
     Pbuffer(Egl),
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     Sdl(super::sdl::Sdl),
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     X11Worker(super::sdl::DetachedGl),
 }
 
@@ -166,7 +166,7 @@ impl Gl {
         }
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub(super) fn window(w: i32, h: i32) -> Result<(Self, String), String> {
         let (sdl, gl, driver) = super::sdl::Sdl::new(w, h)?;
         Ok((
@@ -178,7 +178,7 @@ impl Gl {
         ))
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub(super) fn x11_worker(mut checkout: super::sdl::DetachedGl) -> Result<Self, String> {
         let gl = checkout.bind()?;
         if std::env::var_os("EV_LINUX_X11_REPORT_BINDING").is_some() {
@@ -198,7 +198,7 @@ impl Gl {
         })
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub(super) fn swap_window(&self) -> Result<(), String> {
         match &self.target {
             Target::Sdl(sdl) => sdl.swap(),
@@ -207,7 +207,7 @@ impl Gl {
         }
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub(super) fn enable_events(&mut self) -> Result<super::SdlWake, String> {
         match &mut self.target {
             Target::Sdl(sdl) => sdl.enable_events(),
@@ -215,14 +215,14 @@ impl Gl {
         }
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub(super) fn set_cursor(&self, cursor: super::SdlCursor) {
         if let Target::Sdl(owner) = &self.target {
             owner.set_cursor(cursor);
         }
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub(super) fn publish_copy(&self, text: &str) -> Result<(), String> {
         match &self.target {
             Target::Sdl(sdl) => sdl.publish_copy(text),
@@ -230,7 +230,7 @@ impl Gl {
         }
     }
 
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub(super) fn event(
         &self,
         timeout_ms: i32,
@@ -245,9 +245,9 @@ impl Gl {
     pub(super) fn make_current(&self) -> Result<(), String> {
         let e = match &self.target {
             Target::Pbuffer(e) => e,
-            #[cfg(feature = "linux-sdl")]
+            #[cfg(feature = "linux-preview")]
             Target::Sdl(sdl) => return sdl.make_current(),
-            #[cfg(feature = "linux-sdl")]
+            #[cfg(feature = "linux-preview")]
             Target::X11Worker(checkout) => return checkout.make_current(),
         };
         // SAFETY: this struct owns the valid handle on the context thread.

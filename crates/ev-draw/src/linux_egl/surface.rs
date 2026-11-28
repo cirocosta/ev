@@ -46,7 +46,7 @@ impl Surface {
 
     /// Only the native event owner may publish. Duplicate native events
     /// for one geometry do not supersede accepted work.
-    #[cfg(feature = "linux-sdl")]
+    #[cfg(feature = "linux-preview")]
     pub(super) fn publish(&self, size: Option<(i32, i32)>) -> Result<bool, String> {
         let previous = self.current();
         if previous.pixels() == size {
@@ -59,7 +59,7 @@ impl Surface {
     }
 }
 
-#[cfg(all(test, feature = "linux-sdl"))]
+#[cfg(all(test, feature = "linux-preview"))]
 mod tests {
     use super::*;
 

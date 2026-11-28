@@ -1,12 +1,12 @@
 //! Experimental SDL/X11 Desk preview and offscreen diagnostic runner.
 
-#[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
+#[cfg(all(target_os = "linux", feature = "linux-preview"))]
 #[path = "bin/linux_capture/capture_writer.rs"]
 mod capture_writer;
-#[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
+#[cfg(all(target_os = "linux", feature = "linux-preview"))]
 #[path = "bin/linux_capture/live.rs"]
 mod live;
-#[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
+#[cfg(all(target_os = "linux", feature = "linux-preview"))]
 #[path = "bin/linux_capture/metrics.rs"]
 mod metrics;
 #[cfg(target_os = "linux")]
@@ -18,16 +18,16 @@ mod presenter;
 #[cfg(target_os = "linux")]
 #[path = "bin/linux_capture/raster.rs"]
 mod raster;
-#[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
+#[cfg(all(target_os = "linux", feature = "linux-preview"))]
 #[path = "bin/linux_capture/replay.rs"]
 mod replay;
 #[cfg(target_os = "linux")]
 #[path = "bin/linux_capture/term_probe.rs"]
 mod term_probe;
-#[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
+#[cfg(all(target_os = "linux", feature = "linux-preview"))]
 #[path = "bin/linux_capture/timeline.rs"]
 mod timeline;
-#[cfg(all(target_os = "linux", feature = "linux-egl-capture"))]
+#[cfg(all(target_os = "linux", feature = "linux-preview"))]
 #[path = "bin/linux_capture/worker.rs"]
 mod worker;
 
@@ -135,8 +135,8 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
     let scale = f32::from(quarters) / 4.0;
     let pixels = |points: u16| (u32::from(points) * u32::from(quarters) + 2) / 4;
     let (pixel_width, pixel_height) = (pixels(width), pixels(height));
-    if sdl && !cfg!(feature = "linux-sdl-capture") {
-        return Err("EV_LINUX_SDL needs feature linux-sdl-capture".into());
+    if sdl && !cfg!(feature = "linux-preview") {
+        return Err("EV_LINUX_SDL needs feature linux-preview".into());
     }
     if sdl && !direct {
         return Err("EV_LINUX_SDL needs EV_LINUX_DIRECT_EGL".into());
@@ -276,7 +276,7 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     let (arena, mut backend) = if direct {
-        #[cfg(feature = "linux-egl-capture")]
+        #[cfg(feature = "linux-preview")]
         {
             use ev_draw::linux_egl::{RetainedBlocks, RetainedGl};
             let blocks = Arc::new(RetainedBlocks::default());
@@ -298,7 +298,7 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
                         wake.wake();
                     }
                 };
-                #[cfg(feature = "linux-sdl-capture")]
+                #[cfg(feature = "linux-preview")]
                 let renderer = if sdl {
                     // SAFETY: this dedicated diagnostic main has not used
                     // SDL or Xlib; the worker's owner is the only window.
@@ -314,7 +314,7 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     None
                 };
-                #[cfg(not(feature = "linux-sdl-capture"))]
+                #[cfg(not(feature = "linux-preview"))]
                 let renderer = None;
                 let renderer = match renderer {
                     Some(renderer) => renderer,
@@ -337,7 +337,7 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
                     ))),
                 )
             } else {
-                #[cfg(feature = "linux-sdl-capture")]
+                #[cfg(feature = "linux-preview")]
                 let renderer = if sdl {
                     let (renderer, driver) = RetainedGl::new_sdl(
                         blocks.clone(),
@@ -354,7 +354,7 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     None
                 };
-                #[cfg(not(feature = "linux-sdl-capture"))]
+                #[cfg(not(feature = "linux-preview"))]
                 let renderer: Option<RetainedGl> = None;
                 let renderer = match renderer {
                     Some(renderer) => renderer,
@@ -386,14 +386,14 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
                     skipped: 0,
                     high_water: 0,
                     completions: Vec::with_capacity(32),
-                    #[cfg(feature = "linux-sdl-capture")]
+                    #[cfg(feature = "linux-preview")]
                     live: None,
                 }));
                 (arena, backend)
             }
         }
-        #[cfg(not(feature = "linux-egl-capture"))]
-        return Err("EV_LINUX_DIRECT_EGL needs feature linux-egl-capture".into());
+        #[cfg(not(feature = "linux-preview"))]
+        return Err("EV_LINUX_DIRECT_EGL needs feature linux-preview".into());
     } else {
         let blocks = Arc::new(HeapBlocks::new());
         let arena = Arena::new(blocks.clone(), 1 << 18);
@@ -444,14 +444,14 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
     // Without a live frontend the scripted runner keeps its original
     // deterministic wake behavior.
     let signal: Arc<dyn Fn() + Send + Sync> = {
-        #[cfg(feature = "linux-sdl-capture")]
+        #[cfg(feature = "linux-preview")]
         if live_ms != 0 {
             let wake = backend.enable_window_events()?;
             Arc::new(move || wake.signal())
         } else {
             Arc::new(|| {})
         }
-        #[cfg(not(feature = "linux-sdl-capture"))]
+        #[cfg(not(feature = "linux-preview"))]
         {
             let _ = &mut backend;
             Arc::new(|| {})
@@ -500,7 +500,7 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
     });
     let window = script.windows()[0];
     let settle = |script: &mut Script<Driver<Desk, presenter::Backend>>| {
-        #[cfg(feature = "linux-egl-capture")]
+        #[cfg(feature = "linux-preview")]
         if graphics_worker {
             return worker::settle(script, window);
         }
@@ -809,7 +809,7 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
     // native path. F12 still requests an explicit capture from the UI.
     let evidence_begin = std::time::Instant::now();
     if !skip_start_capture {
-        #[cfg(feature = "linux-sdl-capture")]
+        #[cfg(feature = "linux-preview")]
         if sdl && graphics_worker {
             use ev_host::Host;
             if let presenter::Backend::Worker(worker) = script.handler_mut().presenter_mut() {
@@ -873,12 +873,12 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(edge) = atlas_page {
         println!("atlas page lab at startup edge={edge}: {:?}", atlas.stats());
     }
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     if sdl {
         script.handler().presenter().swap_window()?;
         println!("SDL accepted final swap; not proof of scanout");
     }
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     if live_ms != 0 {
         live::run(
             &mut script,
@@ -916,7 +916,7 @@ fn encode_png(out: impl std::io::Write, image: &presenter::Snapshot<'_>) -> std:
 
 /// Opens the experimental Linux window. Unlike capture, this runs until closed
 /// and ignores diagnostic environment settings.
-#[cfg(feature = "linux-sdl-capture")]
+#[cfg(feature = "linux-preview")]
 // keep window setup and graphics worker ownership together.
 #[allow(clippy::too_many_lines)]
 pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {

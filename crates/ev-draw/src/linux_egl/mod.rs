@@ -6,11 +6,11 @@ mod blocks;
 mod context;
 mod flight;
 mod image;
-#[cfg(feature = "linux-sdl")]
+#[cfg(feature = "linux-preview")]
 mod sdl;
 mod surface;
 mod timer;
-#[cfg(feature = "linux-sdl")]
+#[cfg(feature = "linux-preview")]
 mod x11_wait;
 pub use blocks::RetainedBlocks;
 
@@ -18,7 +18,7 @@ mod draw;
 mod glyph_pages;
 pub use draw::{FenceReport, RetainedGl, TimedFrame};
 
-#[cfg(feature = "linux-sdl")]
+#[cfg(feature = "linux-preview")]
 pub use sdl::{SdlCursor, SdlEvent, SdlSize, SdlStamped, SdlWake};
 
 mod worker;

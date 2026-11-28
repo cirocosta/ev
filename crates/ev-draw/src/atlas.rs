@@ -577,7 +577,7 @@ impl Atlas {
     /// Accepts immutable current-epoch slots and checks out their batches
     /// as one transaction. A dropping/worker renderer must not grab a new
     /// epoch's atlas batch for an old queued frame.
-    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     pub(crate) fn take_if_covers(
         &self,
         (first, last): (u32, u32),

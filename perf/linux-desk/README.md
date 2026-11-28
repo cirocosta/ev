@@ -3,7 +3,7 @@
 ## Launch the experimental `ev-view` window
 
 ```sh
-cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin ev-view
+cargo build --locked --release -p ev-desk --features linux-preview --bin ev-view
 SDL_VIDEODRIVER=x11 target/release/ev-view --linux-preview --demo
 ```
 
@@ -36,7 +36,7 @@ libEGL, libSDL2 and libX11. Mesa llvmpipe runs the diagnostics without a
 hardware GPU, but cannot certify latency or cadence on a physical screen.
 
 ```sh
-cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+cargo build --locked --release -p ev-desk --features linux-preview --bin linux_capture
 SDL_VIDEODRIVER=x11 EV_LINUX_X11_FD_WAKE=1 EV_LINUX_DIRECT_EGL=1 \
   EV_LINUX_SDL=1 EV_LINUX_GRAPHICS_WORKER=1 EV_LINUX_SDL_LIVE_MS=90000 \
   target/release/linux_capture /tmp/desk.png changes-history dark 1200
@@ -203,11 +203,11 @@ draws (the omission count is printed). It does not use
 EGL, present, expose a desktop, or run a live coding session.
 
 ```sh
-cargo run --locked --release -p ev-desk --features linux-capture \
+cargo run --locked --release -p ev-desk --features linux-preview \
   --bin linux_capture -- /tmp/controls-light.png controls light 1200
-cargo run --locked --release -p ev-desk --features linux-capture \
+cargo run --locked --release -p ev-desk --features linux-preview \
   --bin linux_capture -- /tmp/controls-narrow.png controls dark 640
-cargo run --locked --release -p ev-desk --features linux-capture \
+cargo run --locked --release -p ev-desk --features linux-preview \
   --bin linux_capture -- /tmp/composers-dark.png composers dark 1200
 ```
 
@@ -244,7 +244,7 @@ future presenter: the packet flattens the scene only for verification.
 
 ```sh
 EV_LINUX_GL_PACKET=/tmp/desk.evgl \
-  cargo run --locked --release -p ev-desk --features linux-capture \
+  cargo run --locked --release -p ev-desk --features linux-preview \
   --bin linux_capture -- /tmp/desk-cpu.png controls light 1200
 sh perf/linux-desk/replay.sh /tmp/desk.evgl /tmp/desk-gl.ppm
 python3 perf/linux-desk/compare.py /tmp/desk-cpu.png /tmp/desk-gl.ppm
@@ -279,7 +279,7 @@ presentation as separate stages, bounded buffers and warmed reuse.
 
 ```sh
 EV_LINUX_GL_PACKET=/tmp/feed.evgl \
-  cargo run --locked --release -p ev-desk --features linux-capture \
+  cargo run --locked --release -p ev-desk --features linux-preview \
   --bin linux_capture -- /tmp/feed-cpu.png feed dark 1200
 sh perf/linux-desk/replay.sh /tmp/feed.evgl /tmp/feed-gl.ppm
 python3 perf/linux-desk/compare.py /tmp/feed-cpu.png /tmp/feed-gl.ppm
@@ -305,7 +305,7 @@ adoption, then measure actual presentation on eligible hardware.
 
 ```sh
 EV_LINUX_GL_SERIES=/tmp/desk1024-series \
-  cargo run --locked --release -p ev-desk --features linux-capture \
+  cargo run --locked --release -p ev-desk --features linux-preview \
   --bin linux_capture -- /tmp/feed-cpu.png feed dark 1200
 sh perf/linux-desk/series.sh /tmp/desk1024-series
 ```
@@ -345,10 +345,10 @@ userspace; this is not an estimate of production renderer residency.
 
 ```sh
 EV_LINUX_DIRECT_EGL=1 \
-  cargo run --locked --release -p ev-desk --features linux-egl-capture \
+  cargo run --locked --release -p ev-desk --features linux-preview \
   --bin linux_capture -- /tmp/feed-direct.png feed dark 1200
 python3 perf/linux-desk/compare.py /tmp/feed-cpu.png /tmp/feed-direct.png
-cargo test --locked -p ev-draw --features linux-egl --lib linux_egl
+cargo test --locked -p ev-draw --features linux-preview --lib linux_egl
 ```
 
 This opt-in backend submits actual live Desk Driver `Frame` data in the
@@ -403,7 +403,7 @@ tail anchor, then measures 24 wheel gestures. This is warmed and differs
 from the first-pass scroll numbers above. It is not actual display refresh.
 
 ```sh
-cargo build --locked --release -p ev-desk --features linux-egl-capture --bin linux_capture
+cargo build --locked --release -p ev-desk --features linux-preview --bin linux_capture
 export EV_LINUX_DIRECT_EGL=1 EV_LINUX_EGL_STEP_US=8333 EV_LINUX_NEUTRAL_SNAPSHOT=1
 target/release/linux_capture /tmp/sync.png feed dark 1200
 EV_LINUX_EGL_PIPELINE=1 target/release/linux_capture /tmp/fenced.png feed dark 1200
@@ -411,8 +411,8 @@ EV_LINUX_EGL_PIPELINE=1 EV_LINUX_EGL_TEST_HOLD=1 \
   target/release/linux_capture /tmp/held.png feed dark 1200
 python3 perf/linux-desk/compare.py /tmp/sync.png /tmp/fenced.png --caret 374 750 376 772
 python3 perf/linux-desk/compare.py /tmp/sync.png /tmp/held.png --caret 374 750 376 772
-cargo test --locked -p ev-draw --features linux-egl --lib linux_egl
-cargo test --locked -p ev-draw --features linux-egl --lib saturated_pbuffer -- --ignored
+cargo test --locked -p ev-draw --features linux-preview --lib linux_egl
+cargo test --locked -p ev-draw --features linux-preview --lib saturated_pbuffer -- --ignored
 ```
 
 The fenced mode rotates the frame-local scope/order/transient buffers,
@@ -478,7 +478,7 @@ export EV_LINUX_DIRECT_EGL=1 EV_LINUX_NEUTRAL_SNAPSHOT=1
 target/release/linux_capture /tmp/cold-control.png feed dark 1200
 EV_LINUX_SHAPE_REUSE=1 target/release/linux_capture /tmp/cold-reuse.png feed dark 1200
 python3 perf/linux-desk/compare.py /tmp/cold-control.png /tmp/cold-reuse.png
-cargo test --locked -p ev-draw --features linux-fonts --lib text::linux::tests
+cargo test --locked -p ev-draw --features linux-preview --lib text::linux::tests
 ```
 
 | Same-binary cold pair | Rust allocator calls off → on | Requested bytes off → on | Gesture p95 off → on |
@@ -510,7 +510,7 @@ shader, and retained frame submission are unchanged. See SDL2's
 and [swap API](https://wiki.libsdl.org/SDL2/SDL_GL_SwapWindow).
 
 ```sh
-cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+cargo build --locked --release -p ev-desk --features linux-preview --bin linux_capture
 export EV_LINUX_DIRECT_EGL=1 EV_LINUX_NEUTRAL_SNAPSHOT=1
 target/release/linux_capture /tmp/pbuffer.png feed dark 1200
 SDL_VIDEODRIVER=offscreen EV_LINUX_SDL=1 \
@@ -545,7 +545,7 @@ The CPU witness uses independent point-to-segment distance.
 target/release/linux_capture /tmp/history-cpu.png changes-history dark 1200
 EV_LINUX_DIRECT_EGL=1 target/release/linux_capture /tmp/history-gl.png changes-history dark 1200
 python3 perf/linux-desk/compare.py /tmp/history-cpu.png /tmp/history-gl.png
-cargo test --locked -p ev-draw --features linux-egl --lib clipped_round_segments -- --ignored
+cargo test --locked -p ev-draw --features linux-preview --lib clipped_round_segments -- --ignored
 ```
 
 The fixture enters History by clicking the actual Changes UI control, not
@@ -570,7 +570,7 @@ The screenshot below is the X11 window's OpenGL back buffer, captured
 after genuine pointer input and before the swap, not a standalone re-render.
 
 ```sh
-cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+cargo build --locked --release -p ev-desk --features linux-preview --bin linux_capture
 SDL_VIDEODRIVER=x11 EV_LINUX_DIRECT_EGL=1 EV_LINUX_SDL=1 \
   EV_LINUX_SDL_LIVE_MS=120000 target/release/linux_capture /tmp/ev.png changes-history dark 1200
 ```
@@ -620,7 +620,7 @@ authorize early reuse. Callers have to keep the newest frame dirty when
 admission fails and retry after a completion wake.
 
 ```sh
-cargo test --locked -p ev-draw --features linux-egl --lib held_worker -- --ignored
+cargo test --locked -p ev-draw --features linux-preview --lib held_worker -- --ignored
 ```
 
 On the VM this test held the renderer, admitted two frames, dropped a
@@ -648,7 +648,7 @@ old and new glyphs); both retire unpainted and a fresh retry draws the
 correct glyph. This backend still rejects separate images.
 
 ```sh
-cargo build --locked --release -p ev-desk --features linux-egl-capture --bin linux_capture
+cargo build --locked --release -p ev-desk --features linux-preview --bin linux_capture
 export EV_LINUX_DIRECT_EGL=1 EV_LINUX_EGL_STEP_US=8333 EV_LINUX_NEUTRAL_SNAPSHOT=1
 target/release/linux_capture /tmp/direct.png feed dark 1200
 EV_LINUX_GRAPHICS_WORKER=1 target/release/linux_capture /tmp/async.png feed dark 1200
@@ -693,7 +693,7 @@ makes room for the newest dirty frame when both packets were occupied.
 The window stays alive until the context detaches and the thread joins.
 
 ```sh
-cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+cargo build --locked --release -p ev-desk --features linux-preview --bin linux_capture
 export SDL_VIDEODRIVER=x11 EV_LINUX_DIRECT_EGL=1 EV_LINUX_SDL=1
 export EV_LINUX_GRAPHICS_WORKER=1 EV_LINUX_SDL_LIVE_MS=120000
 target/release/linux_capture /tmp/worker-changes.png changes-history dark 1200
@@ -763,7 +763,7 @@ dimensions **byte for byte** (no crop, mask, or scaling).
 EV_LINUX_CAPTURE_HEIGHT=812 EV_LINUX_DIRECT_EGL=1 \
   target/release/linux_capture /tmp/narrow-oracle.png changes-history dark 837
 python3 perf/linux-desk/compare.py /tmp/narrow-oracle.png /tmp/narrow-window.png
-cargo test --locked -p ev-draw --features linux-sdl --lib queued_surface -- --ignored
+cargo test --locked -p ev-draw --features linux-preview --lib queued_surface -- --ignored
 ```
 
 The focused real-EGL fault test holds a queued frame, publishes a different
@@ -859,7 +859,7 @@ The bounded GPU cache can also keep up to 32 MiB of decoded CPU backing alive;
 the image store's own memory is accounted separately.
 
 ```sh
-cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+cargo build --locked --release -p ev-desk --features linux-preview --bin linux_capture
 EV_LINUX_CAPTURE_HEIGHT=980 SDL_VIDEODRIVER=x11 EV_LINUX_X11_FD_WAKE=1 \
   EV_LINUX_DIRECT_EGL=1 EV_LINUX_SDL=1 EV_LINUX_GRAPHICS_WORKER=1 \
   EV_LINUX_SDL_LIVE_MS=90000 target/release/linux_capture attachment.png images dark 1200
@@ -892,7 +892,7 @@ neither button; a fresh click after B became visible activated B normally.
 [guarded B before the fresh click](evidence/hit-probe-guarded-b.png).
 
 ```sh
-cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+cargo build --locked --release -p ev-desk --features linux-preview --bin linux_capture
 SDL_VIDEODRIVER=x11 EV_LINUX_X11_FD_WAKE=1 EV_LINUX_DIRECT_EGL=1 \
   EV_LINUX_SDL=1 EV_LINUX_GRAPHICS_WORKER=1 EV_LINUX_X11_FENCE_HITS=1 \
   EV_LINUX_SDL_LIVE_MS=120000 target/release/linux_capture /tmp/hit.png hit-probe dark 1200
@@ -981,7 +981,7 @@ completions for the exact window and subscription. See the
 and [XCB wire layout](https://xcb.freedesktop.org/manual/present_8h_source.html).
 
 ```sh
-cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+cargo build --locked --release -p ev-desk --features linux-preview --bin linux_capture
 sh perf/linux-desk/native-present.sh /tmp/ev-desk-present
 ```
 

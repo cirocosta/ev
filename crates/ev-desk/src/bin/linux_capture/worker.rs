@@ -34,11 +34,11 @@ pub struct Worker {
     capture: bool,
     capture_serial: Option<u64>,
     pixels: Option<Snapshot<'static>>,
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub live: Option<super::presenter::LiveStats>,
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     png: Option<super::capture_writer::Writer>,
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     trace: Option<super::timeline::Timeline>,
 }
 
@@ -65,11 +65,11 @@ impl Worker {
             capture: false,
             capture_serial: None,
             pixels: None,
-            #[cfg(feature = "linux-sdl-capture")]
+            #[cfg(feature = "linux-preview")]
             live: None,
-            #[cfg(feature = "linux-sdl-capture")]
+            #[cfg(feature = "linux-preview")]
             png: None,
-            #[cfg(feature = "linux-sdl-capture")]
+            #[cfg(feature = "linux-preview")]
             trace: None,
         }
     }
@@ -84,22 +84,22 @@ impl Worker {
         self.reports.clear();
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn enable_window_events(&mut self) -> io::Result<ev_draw::linux_egl::SdlWake> {
         self.renderer.native_events().map_err(io::Error::other)
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn set_cursor(&self, cursor: ev_draw::linux_egl::SdlCursor) {
         self.renderer.set_cursor(cursor);
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn publish_copy(&self, text: &str) -> io::Result<()> {
         self.renderer.publish_copy(text).map_err(io::Error::other)
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn window_event(
         &self,
         ms: i32,
@@ -110,12 +110,12 @@ impl Worker {
             .map_err(io::Error::other)
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn hit_serials(&self) -> (u64, u64) {
         (self.swapped, self.newest)
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn new_gesture_is_current(&self, stamped: Option<Instant>) -> bool {
         self.has_current_packet
             && self.swapped == self.newest
@@ -125,17 +125,17 @@ impl Worker {
                 .is_some_and(|(ack, at)| ack <= at)
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn hold_probe(&mut self) {
         self.renderer.hold_next(Duration::from_secs(4));
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn native_dimensions(&self) -> Option<ev_draw::linux_egl::SdlSize> {
         self.renderer.native_dimensions()
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn native_configure(&mut self, size: Option<(i32, i32)>) -> io::Result<bool> {
         let changed = self
             .renderer
@@ -147,12 +147,12 @@ impl Worker {
         Ok(changed)
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn request_capture(&mut self) {
         self.capture = true;
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn request_live_capture(&mut self, path: std::path::PathBuf) -> io::Result<bool> {
         if self.capture || self.capture_serial.is_some() {
             return Ok(false);
@@ -171,7 +171,7 @@ impl Worker {
         Ok(true)
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn finish_live(&mut self) -> io::Result<super::presenter::LiveStats> {
         self.reap()?;
         // The live loop is already stopped. If F12 had been admitted,
@@ -203,7 +203,7 @@ impl Worker {
     pub fn reap(&mut self) -> io::Result<()> {
         while let Some(mut report) = self.renderer.try_reap().map_err(io::Error::other)? {
             self.queued -= 1;
-            #[cfg(feature = "linux-sdl-capture")]
+            #[cfg(feature = "linux-preview")]
             if let Some(trace) = &mut self.trace {
                 trace.result(&report);
             }
@@ -223,7 +223,7 @@ impl Worker {
                 // a pixel readback carries nonnegative surface dimensions.
                 #[allow(clippy::cast_sign_loss)]
                 let (w, h) = (w as usize, h as usize);
-                #[cfg(feature = "linux-sdl-capture")]
+                #[cfg(feature = "linux-preview")]
                 if let Some(path) = self.live.as_mut().and_then(|live| live.capture.take()) {
                     self.png
                         .as_mut()
@@ -232,12 +232,12 @@ impl Worker {
                 } else {
                     self.pixels = Some(Snapshot::from_gl(pixels, w, h));
                 }
-                #[cfg(not(feature = "linux-sdl-capture"))]
+                #[cfg(not(feature = "linux-preview"))]
                 {
                     self.pixels = Some(Snapshot::from_gl(pixels, w, h));
                 }
             }
-            #[cfg(feature = "linux-sdl-capture")]
+            #[cfg(feature = "linux-preview")]
             if let Some(live) = &mut self.live
                 && let Some(swap) = report.swap
             {
@@ -305,7 +305,7 @@ impl Worker {
             if self.measuring {
                 self.busy += 1;
             }
-            #[cfg(feature = "linux-sdl-capture")]
+            #[cfg(feature = "linux-preview")]
             if let Some(live) = &mut self.live {
                 live.frames_saturated += 1;
             }
@@ -356,7 +356,7 @@ impl Worker {
         );
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn start_live(&mut self, measure: bool, trace: Option<std::path::PathBuf>) {
         self.trace = trace.map(super::timeline::Timeline::new);
         self.measuring = false;
@@ -364,14 +364,14 @@ impl Worker {
         self.live = Some(super::presenter::LiveStats::new(measure));
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn trace_input(&mut self, sequence: u64, demanded: bool, at: Instant, span: Duration) {
         if let Some(trace) = &mut self.trace {
             trace.input(sequence, demanded, at, span);
         }
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn trace_admission(
         &mut self,
         serial: u64,
@@ -385,7 +385,7 @@ impl Worker {
         }
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn trace_pending(&mut self, inputs: super::timeline::InputDemand) {
         if let Some(trace) = &mut self.trace {
             trace.pending(inputs);
@@ -395,12 +395,12 @@ impl Worker {
     /// A frame callback builds layout and advances hit geometry; leave it
     /// pending while every GPU packet is occupied rather than knowingly
     /// running that whole callback only for its submit to fail.
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn can_admit_live_frame(&self) -> bool {
         self.queued < 2
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn live_tick(&mut self) -> io::Result<bool> {
         self.reap()?;
         Ok(self.retry && self.queued < 2)
