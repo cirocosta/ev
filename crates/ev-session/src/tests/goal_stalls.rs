@@ -1,6 +1,77 @@
 use super::*;
 
 #[test]
+fn goal_continues_past_a_hundred_turns_without_milestones() {
+    const TURNS: usize = 105;
+    let id = new_id();
+    let script = Script::new(
+        (1..TURNS)
+            .map(|n| Message {
+                role: "assistant".into(),
+                text: format!("Verified check {n}"),
+                ..Message::default()
+            })
+            .chain([goal_call("get_goal", json!({}))])
+            .collect(),
+    );
+    let script = Script {
+        disable: Some(script.release.clone()),
+        ..script
+    };
+    let (root, manager, session) = fixture(&script);
+    session
+        .goal(
+            "client",
+            json!({"id":id,"action":"set","objective":"Verify all 105 checks"}),
+        )
+        .unwrap();
+    let revision = session.info()["goal"]["since"].as_u64().unwrap();
+    for count in 1..=TURNS {
+        wait(|| {
+            lock(&script.requests).len() >= count || session.info()["goal"]["status"] != "working"
+        });
+        assert_eq!(
+            session.info()["goal"]["status"],
+            "working",
+            "before request {count}"
+        );
+        script.release.store(true, Ordering::Release);
+    }
+    wait(|| lock(&script.requests).len() == TURNS + 1);
+    script.reply(goal_call(
+        "update_goal",
+        json!({"id":id,"revision":revision,"status":"complete","reason":"Verified all 105 checks"}),
+    ));
+    script.release.store(true, Ordering::Release);
+    wait(|| lock(&script.requests).len() == TURNS + 2);
+    script.release.store(true, Ordering::Release);
+    done(&session);
+    assert_eq!(session.info()["goal"]["status"], "complete");
+    let events = session.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["turn_end"]["goal"] == id)
+            .count(),
+        TURNS
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["input"]["from"] == "goal")
+            .count(),
+        TURNS - 1
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e["goal"]["action"].as_str(), Some("limit" | "milestone")))
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn goal_set_can_complete_in_its_first_turn() {
     let script = Script::new(vec![goal_call("get_goal", json!({}))]);
     let script = Script {
