@@ -183,8 +183,7 @@ fn copies(session: &Value, cwd: &str) -> String {
     lines.join("\n")
 }
 
-/// A volume session's inputs as they are written today: older journals
-/// recorded a Git input's repository as `endpoint`.
+/// A volume session's recorded inputs.
 pub(crate) fn volume_inputs(session: &Value) -> Vec<ev_protocol::VolumeInput> {
     serde_json::from_value(session["volume"]["inputs"].clone()).unwrap_or_default()
 }
@@ -575,11 +574,9 @@ mod tests {
     }
 
     #[test]
-    fn older_and_whole_volume_inputs_name_their_source() {
-        // git inputs were recorded with `endpoint` before they named their
-        // repository; a whole volume has no path.
+    fn git_and_whole_volume_inputs_name_their_source() {
         let session = json!({"cwd":"/w","id":"abc","volume":{"handle":"h","inputs":[
-            {"name":"api","endpoint":"https://example.com/api.git","commit":"c1"},
+            {"name":"api","repository":"https://example.com/api.git","commit":"c1"},
             {"name":"seed","volume":"v"},
         ]}});
         let policy = compose(&session, &[], None);

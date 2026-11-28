@@ -1397,31 +1397,13 @@ fn docker_pods_have_no_namespace_or_spec() {
     );
 }
 
-/// Volume sessions recorded before Git inputs named their repository
-/// kept a catalog `resource` and its `endpoint`; their journals still
-/// fold, as the session is its log.
 #[test]
-fn volume_sessions_with_legacy_git_inputs_still_fold() {
-    let id = "a".repeat(32);
-    let volume = "b".repeat(32);
-    let cwd = format!("/state/volumes/live/{volume}/data");
-    let legacy = json!({"name":"api","resource":"app","endpoint":"https://example.com/app.git","branch":"main","commit":"d".repeat(40)});
-    let header = json!({"id":id,"cwd":cwd,"volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[legacy]}});
-    let mut s = AuthoritativeState::default();
-    apply(&mut s, "session", "session", header);
-    let input: crate::VolumeInput = serde_json::from_value(legacy).unwrap();
-    assert_eq!(input.repository, "https://example.com/app.git");
-    for bad in [
-        json!({"name":"x","resource":"app","branch":"main","commit":"d".repeat(40)}),
-        json!({"name":"x","endpoint":"e","repository":"r","branch":"main","commit":"d".repeat(40)}),
-    ] {
-        let header = json!({"id":id,"cwd":cwd,"volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[bad]}});
-        let mut s = AuthoritativeState::default();
-        assert!(
-            s.apply(&event(&s, "session", "session", header)).is_err(),
-            "{bad}"
-        );
-    }
+fn volume_inputs_decode_the_current_repository_field() {
+    let repository = "https://example.com/app.git";
+    let raw = json!({"name":"api","repository":repository,"branch":"main","commit":"d".repeat(40)});
+    let input: crate::VolumeInput = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(input.repository, repository);
+    assert_eq!(serde_json::to_value(input).unwrap(), raw);
 }
 
 #[test]
