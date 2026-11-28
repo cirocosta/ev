@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use ev_live::{RequestError, SessionKey};
 use ev_protocol::git_review::{
-    Answer, ChangeGroup, File, HistoryScope, Operation, Query, Repository, Trees,
+    Answer, ChangeGroup, File, HistoryScope, Operation, Query, Repository, Trees, WorktreeFile,
 };
 use ev_ui::{Context, Id, PaintCx, TextFieldState, Ui};
 
@@ -166,6 +166,7 @@ pub struct Review {
     reader_generation: u64,
     worktree_rows: [usize; 2],
     refresh_patches: Vec<usize>,
+    last_refreshed_patch: Option<usize>,
     worktree_pending: Option<u64>,
     head_pending: Option<u64>,
     live_after: Option<ev_host::Time>,
@@ -256,6 +257,7 @@ impl Review {
             worktree: None,
             worktree_rows: [0; 2],
             refresh_patches: Vec::new(),
+            last_refreshed_patch: None,
             worktree_pending: None,
             head_pending: None,
             live_after: None,
@@ -319,7 +321,7 @@ impl Review {
         let trees = self.target();
         if self.patch.trees != trees {
             self.invalidate();
-            self.patch.clear(trees);
+            self.clear_patch(trees);
             self.reset_diff = true;
             self.diff_dirty = true;
         }
@@ -414,7 +416,11 @@ impl Review {
             if previewable(files.get(selected)?) && !self.patch.patches.contains_key(&selected) {
                 selected
             } else {
-                self.diff.waiting().or_else(|| self.refresh_patches.pop())?
+                self.diff.waiting().or_else(|| {
+                    let index = self.refresh_patches.pop()?;
+                    self.last_refreshed_patch = Some(index);
+                    Some(index)
+                })?
             };
         self.refresh_patches.retain(|&entry| entry != index);
         let file = files.get(index)?;
@@ -493,9 +499,7 @@ impl Review {
                 Ok(Received::Answer(Answer::WorktreeSummary(summary))) => {
                     self.worktree_rows = [summary.unstaged, summary.staged];
                 }
-                Ok(Received::Answer(Answer::Worktree(changes))) => {
-                    self.accept_worktree(changes.iter().cloned())
-                }
+                Ok(Received::Answer(Answer::Worktree(changes))) => self.accept_worktree(changes),
                 _ => {}
             }
             return Some(true);
@@ -519,38 +523,55 @@ impl Review {
         None
     }
 
-    fn accept_worktree(
-        &mut self,
-        changes: impl IntoIterator<Item = ev_protocol::git_review::WorktreeFile>,
-    ) {
+    fn accept_worktree(&mut self, changes: &[WorktreeFile]) {
         let Some(side) = self.worktree else {
             return;
         };
-        let (groups, files): (Vec<_>, Vec<_>) = changes
-            .into_iter()
-            .filter(|change| side.includes(change.group))
-            .map(|change| (change.group, change.file))
-            .unzip();
-        if self.patch.groups == groups && self.patch.files.as_deref() == Some(files.as_slice()) {
-            // A rewrite can keep the same line counts. Re-read visible patches
-            // without dropping the displayed content while requests are in flight.
-            self.refresh_patches.clear();
-            self.refresh_patches.extend(
-                self.diff
-                    .visible_files()
-                    .filter(|index| self.patch.patches.contains_key(index))
-                    .take(8),
-            );
-            self.refresh_patches.reverse();
+        let changes = changes.iter().filter(|change| side.includes(change.group));
+        if self.patch.files.as_ref().is_some_and(|files| {
+            changes.clone().map(|c| (c.group, &c.file)).eq(self
+                .patch
+                .groups
+                .iter()
+                .copied()
+                .zip(files.iter()))
+        }) {
+            self.queue_patch_refresh();
             return;
         }
-        self.refresh_patches.clear();
+        let (groups, files) = changes.map(|c| (c.group, c.file.clone())).unzip();
         self.invalidate();
-        self.patch.clear(None);
+        self.clear_patch(None);
         self.patch.groups = groups;
         self.patch.set_files(files);
         self.diff_dirty = true;
         self.reset_diff = true;
+    }
+
+    fn clear_patch(&mut self, trees: Option<Trees>) {
+        self.refresh_patches.clear();
+        self.last_refreshed_patch = None;
+        self.patch.clear(trees);
+    }
+
+    fn queue_patch_refresh(&mut self) {
+        if !self.refresh_patches.is_empty() {
+            return;
+        }
+        // a rewrite can keep the same counts; revisit visible patches in
+        // bounded batches without replacing work still in the queue.
+        let visible = || {
+            self.diff
+                .visible_files()
+                .filter(|i| self.patch.patches.contains_key(i))
+        };
+        let start = self
+            .last_refreshed_patch
+            .and_then(|last| visible().position(|i| i == last))
+            .map_or(0, |at| at + 1);
+        self.refresh_patches
+            .extend(visible().skip(start).chain(visible().take(start)).take(8));
+        self.refresh_patches.reverse();
     }
 
     fn answer(&mut self, ticket: u64, answer: Result<Received, RequestError>) -> bool {
@@ -638,7 +659,7 @@ impl Review {
                 self.pinned = Some(commit);
             }
             (Received::Answer(Answer::Worktree(changes)), Operation::Worktree) => {
-                self.accept_worktree(changes);
+                self.accept_worktree(&changes);
             }
             (Received::Answer(Answer::Files(files)), Operation::Files { .. }) => {
                 if let Some(path) = self.initial_file.take()
@@ -723,7 +744,7 @@ impl Review {
             self.pulls = pulls::Pulls::default();
             self.reset_reader();
             self.live_after = None;
-            self.patch.clear(None);
+            self.clear_patch(None);
             self.diff_dirty = true;
             self.reset_diff = true;
             if !matches!(self.pending, Some((_, Operation::Discover))) {
@@ -752,12 +773,11 @@ impl Review {
         self.live_after = None;
         self.worktree_pending = None;
         self.head_pending = None;
-        self.refresh_patches.clear();
         self.history_reset_scroll = true;
         if self.commit.is_none() {
             self.reset_reader();
         }
-        self.patch.clear(None);
+        self.clear_patch(None);
         self.diff_dirty = true;
         self.reset_diff = true;
         self.sync_patch();

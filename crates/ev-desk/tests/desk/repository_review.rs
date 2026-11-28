@@ -158,6 +158,100 @@ fn visible_history_reloads_when_head_moves() {
 }
 
 #[test]
+fn unchanged_worktree_polls_rotate_through_visible_patches() {
+    use ev_protocol::git_review::{ChangeGroup, Patch, WorktreeFile};
+    use std::time::Duration;
+
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1440.0, 950.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+    draw_reply(
+        &mut rig,
+        &bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".into(),
+            head: Some("b".repeat(40)),
+            ..Repository::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 3);
+    draw_reply(&mut rig, &bus, 1, Answer::History(History::default()));
+    draw_reply(
+        &mut rig,
+        &bus,
+        2,
+        Answer::WorktreeSummary(WorktreeSummary {
+            staged: 0,
+            unstaged: 9,
+        }),
+    );
+    rig.click_label("Unstaged changes");
+    let files = Answer::Worktree(
+        (0..9)
+            .map(|i| WorktreeFile {
+                group: ChangeGroup::Unstaged,
+                file: File {
+                    path: format!("file-{i}.txt"),
+                    status: FileStatus::Modified,
+                    added: 1,
+                    removed: 1,
+                    binary: false,
+                    unreadable_path: false,
+                    mode: None,
+                },
+            })
+            .collect(),
+    );
+    let mut next = 3;
+    let answer_list = |rig: &mut Rig, next: &mut usize| {
+        wait_for(rig, &bus, *next + 1);
+        assert_eq!(
+            bus.git.lock().unwrap()[*next].query.operation,
+            Operation::Worktree
+        );
+        draw_reply(rig, &bus, *next, files.clone());
+        *next += 1;
+    };
+    let patch = |rig: &mut Rig, next: &mut usize| {
+        wait_for(rig, &bus, *next + 1);
+        let operation = bus.git.lock().unwrap()[*next].query.operation.clone();
+        let Operation::WorktreePatch { path, .. } = operation else {
+            panic!("expected a worktree patch at {next}, got {operation:?}");
+        };
+        draw_reply(rig, &bus, *next, Answer::Patch(Patch::default()));
+        *next += 1;
+        path
+    };
+    answer_list(&mut rig, &mut next);
+    // Answer the initial live poll before any patch is loaded, so it
+    // does not start a refresh batch ahead of the two timed polls.
+    wait_for(&mut rig, &bus, next + 2);
+    assert_eq!(
+        bus.git.lock().unwrap()[next + 1].query.operation,
+        Operation::Worktree
+    );
+    draw_reply(&mut rig, &bus, next + 1, files.clone());
+    assert_eq!(patch(&mut rig, &mut next), "file-0.txt");
+    next += 1;
+    for i in 1..9 {
+        assert_eq!(patch(&mut rig, &mut next), format!("file-{i}.txt"));
+    }
+    for first in [0, 8] {
+        rig.script.advance(Duration::from_secs(3));
+        rig.nudge();
+        answer_list(&mut rig, &mut next);
+        for i in 0..8 {
+            assert_eq!(
+                patch(&mut rig, &mut next),
+                format!("file-{}.txt", (first + i) % 9)
+            );
+        }
+    }
+}
+
+#[test]
 fn history_copies_full_shas_without_changing_the_selected_commit() {
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
     rig.resize(1440.0, 800.0);
