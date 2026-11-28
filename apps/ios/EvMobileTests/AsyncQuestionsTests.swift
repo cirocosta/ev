@@ -175,6 +175,70 @@ struct AsyncQuestionsTests {
         #expect(!m.later.contains(q))
     }
 
+    /// Two pairings of one owner at one address keep their own record of
+    /// the same card: neither write replaces the other's bytes.
+    @Test func eachPairingKeepsItsOwnFile() async throws {
+        let target = try JSONDecoder().decode(AsyncQuestionDetail.self, from: Data(detail("open").utf8)).target
+        let old = AsyncRequest(target: target, operationID: String(repeating: "a", count: 32), action: .close)
+        let new = AsyncRequest(
+            target: target, operationID: String(repeating: "b", count: 32), action: .reply([Reply(text: "x")])
+        )
+        let store = AsyncOperations(directory: directory)
+        #expect(try await store.claim(old, for: ref, pairing: "old") == old)
+        #expect(try await store.claim(new, for: ref, pairing: "new") == new)
+        let reopened = AsyncOperations(directory: directory)
+        #expect(await reopened.pending(ref, pairing: "old") == [old])
+        #expect(await reopened.pending(ref, pairing: "new") == [new])
+    }
+
+    private actor Gate {
+        private var waiting: CheckedContinuation<Void, Never>?
+        private var open = false
+
+        func wait() async {
+            guard !open else { return }
+            await withCheckedContinuation { waiting = $0 }
+        }
+
+        func release() {
+            open = true
+            waiting?.resume()
+            waiting = nil
+        }
+    }
+
+    /// A `not_controller` refusal held while another path settles the
+    /// operation and a newer one claims the card: on release, the file
+    /// keeps the newer operation and nothing is resent.
+    @Test func aLateRefusalNeitherRewritesNorResends() async throws {
+        let owner = Owner()
+        let gate = Gate()
+        let store = AsyncOperations(directory: directory)
+        let m = AsyncQuestions(
+            ref: ref, pairing: "p1", store: store,
+            detail: { _ in try JSONDecoder().decode(AsyncQuestionDetail.self, from: Data(detail("open").utf8)) },
+            operate: { request in
+                owner.sent.append(request)
+                await gate.wait()
+                throw EvError(status: 409, code: "not_controller", message: "held")
+            }
+        )
+        let post = try post
+        let replying = Task { await m.reply(post, answers: [Reply(text: "x")]) }
+        while owner.sent.isEmpty {
+            await Task.yield()
+        }
+        let first = owner.sent[0]
+        await store.settle(first, at: ref, pairing: "p1")
+        let newer = AsyncRequest(target: first.target, operationID: String(repeating: "e", count: 32), action: .close)
+        #expect(try await store.claim(newer, for: ref, pairing: "p1") == newer)
+        await gate.release()
+        await replying.value
+        #expect(owner.sent.count == 1)
+        #expect(await store.pending(ref, pairing: "p1") == [newer])
+        #expect(m.phases[q] == nil)
+    }
+
     @Test func aDraftSendsWordsOrOptionsNeverBoth() throws {
         var draft = try AsyncDraft(post)
         #expect(!draft.answeredAll)
