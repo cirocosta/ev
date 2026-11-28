@@ -56,6 +56,9 @@ extension SessionModel {
         var checklist: Checklist?
         /// What the goal has achieved so far.
         var milestones: [Milestone] = []
+        /// Nonblocking question cards that wait to be answered or
+        /// resumed, in the order they were posted.
+        var waitingCards: [String] = []
 
         /// Capture this command when rendering Stop. A later stream update
         /// must not retarget the action, even when no turn is then running.

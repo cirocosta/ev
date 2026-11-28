@@ -331,7 +331,7 @@ extension Space {
         switch item.kind {
         case .user: .message
         case .assistant: .prose
-        case .tool, .question: .card
+        case .tool, .question, .asyncQuestion: .card
         case .turnEnd: .turnEnd
         case .notice, .milestone, .thinking: .aside
         // a room's lines keep close, as talk does.

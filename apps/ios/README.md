@@ -222,6 +222,18 @@ The notes are off without `EV_HANG`, and cost a string and a short lock
 each with it, so compare frame times with them off. A view that feeds a
 measurement back into layout should note it with `HangWatch.note`.
 
+## Questions that don't block
+
+When a session asks with `ask_async` ([nonblocking questions](../../docs/http-api-questions.md)),
+the question is a card in the feed, and the turn keeps working. Reply
+answers it from a sheet; Later folds it to a line and answers nothing.
+A count beside the title shows how many cards wait and brings the first
+into view. The card's state comes from the journal: Reply queued,
+Answered, Delivery interrupted (with Resume), or Closed. Each Reply,
+Resume or Close is kept on disk with its operation id before it is
+sent, so a lost reply or a relaunch sends the same operation again and
+gets the first receipt back.
+
 ## GitHub
 
 When a server is configured for GitHub ([GitHub](../../docs/github.md)),

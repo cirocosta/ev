@@ -31,6 +31,8 @@ struct FeedRow: View {
             ApprovalCard(tool: t, model: model)
         case let .question(q):
             QuestionRow(item: q)
+        case let .asyncQuestion(card):
+            AsyncQuestionCard(item: card, model: model)
         case let .turnEnd(summary):
             TurnEndRow(
                 summary: summary,

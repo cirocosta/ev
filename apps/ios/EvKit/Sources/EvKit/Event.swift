@@ -40,6 +40,7 @@ public struct Event: Decodable, Sendable {
         case goal(GoalChange)
         case planning(Planning)
         case fileEdit(FileEdit)
+        case asyncQuestion(AsyncQuestionRecord)
         case ping
         case other
     }
@@ -93,6 +94,8 @@ public struct Event: Decodable, Sendable {
         case "goal": decode(GoalChange.self).map(Payload.goal)
         case "planning": decode(Planning.self).map(Payload.planning)
         case "file.edit": decode(FileEdit.self, key: "file_edit").map(Payload.fileEdit)
+        case AsyncQuestionRecord.event: decode(AsyncQuestionRecord.self, key: "async_question")
+            .map(Payload.asyncQuestion)
         case "ping": .ping
         default: nil
         }
