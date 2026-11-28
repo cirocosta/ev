@@ -18,6 +18,14 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
         ("POST", REVIEWS) => {
             let mut review = request.body.clone();
             world.extra["sent"] = review.clone();
+            if world.extra["own"] == true {
+                // what GitHub answers a review of one's own pull request.
+                return Reply::Json(
+                    422,
+                    json!({"message": "Unprocessable Entity",
+                        "errors": ["Review Can not approve your own pull request"]}),
+                );
+            }
             review["id"] = json!(17);
             review["state"] = json!("APPROVED");
             review["user"] = json!({"id":42});
@@ -247,4 +255,19 @@ fn incomplete_or_ambiguous_reviews_remain_unknown_across_restart() {
             HEAD
         );
     }
+}
+
+#[test]
+fn own_pull_refusal_names_githubs_reason() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let owner = service(&fixture, home.path(), "t1");
+    fixture.world.lock().unwrap().extra = json!({"own": true});
+    let status = run(owner.submit(OWNER, REPO, "ios", draft())).unwrap();
+    assert_eq!(status["phase"], "rejected", "{status}");
+    assert_eq!(
+        status["error"]["message"],
+        "GitHub refused the review: Review Can not approve your own pull request"
+    );
+    assert_eq!(fixture.count("POST", REVIEWS), 1);
 }
