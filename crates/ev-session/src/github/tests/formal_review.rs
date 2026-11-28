@@ -68,7 +68,15 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
                     Reply::Paged(json!([other]), None)
                 }
                 Some("distinct") => Reply::Paged(json!(world.comments), Some(2)),
-                _ => Reply::Paged(json!([]), None),
+                // a stale-approval rule dismissed the review before recovery.
+                Some("dismissed") => {
+                    let mut rows = world.comments.clone();
+                    for row in &mut rows {
+                        row["state"] = json!("DISMISSED");
+                    }
+                    Reply::Paged(json!(rows), None)
+                }
+                _ =>Reply::Paged(json!([]), None),
             }
         }
         _ => github(world, request, url),
@@ -203,6 +211,7 @@ fn incomplete_or_ambiguous_reviews_remain_unknown_across_restart() {
         drop(owner);
         let restarted = service(&fixture, home.path(), "t1");
         for mode in [
+            "dismissed",
             "distinct",
             "truncated",
             "stuck",
