@@ -332,6 +332,27 @@ struct DraftTests {
         #expect(reopened.body == "Revised\n\n" + imageLink)
     }
 
+    /// Several photos are told apart by their alt text, in the order
+    /// they were added; a lone photo stays "Photo". A body written before
+    /// the numbers, with every photo "Photo", still owns its photos.
+    @Test func severalPhotosAreNumberedInTheirAltText() throws {
+        let second = try #require(URL(string: "https://github.com/user-attachments/assets/second"))
+        var draft = GitHub.Draft(target: target, body: "Look")
+        draft.attachPhoto(photo)
+        #expect(draft.body == "Look\n\n![Photo](<\(photo.absoluteString)>)")
+        draft.attachPhoto(second)
+        #expect(draft.body == "Look\n\n![Photo 1](<\(photo.absoluteString)>)\n\n![Photo 2](<\(second.absoluteString)>)")
+        let owned = draft.photoContent.photos
+        #expect(owned.map(\.url) == [photo, second] && draft.photoContent.text == "Look")
+
+        var older = draft
+        older.body = "Look\n\n![Photo](<\(photo.absoluteString)>)\n\n![Photo](<\(second.absoluteString)>)"
+        #expect(older.photoContent.photos == owned && older.photoContent.text == "Look")
+
+        try draft.removePhoto(id: #require(owned.first).id)
+        #expect(draft.body == "Look\n\n![Photo](<\(second.absoluteString)>)")
+    }
+
     @Test func changedMarkdownStopsOwningTheNativePhotos() {
         var draft = GitHub.Draft(target: target)
         draft.attachPhoto(photo)
