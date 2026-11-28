@@ -41,6 +41,11 @@ impl State {
             crate::TYPE_SHELL_LIFECYCLE => self.check_shell_lifecycle(e),
             TYPE_INPUT => self.check_input_event(e.input.as_deref()),
             TYPE_DISCARD => self.check_discard_event(e),
+            crate::async_question::EVENT => self.check_async_record(
+                e.async_question
+                    .as_deref()
+                    .ok_or("missing async question record")?,
+            ),
             TYPE_TURN_START => self.check_turn_start_event(e),
             TYPE_MESSAGE => self.check_message_event(e),
             crate::TYPE_THINKING => self.check_thinking(e),
@@ -245,6 +250,11 @@ impl State {
             {
                 return Err("message must deliver a pending terminal delegation result".into());
             }
+        }
+        if self.async_attempt(&message.input) != message.async_answer.as_deref()
+            || (message.async_answer.is_some() && message.role != crate::ROLE_USER)
+        {
+            return Err("message must correlate its async answer with the queued input".into());
         }
         if !message.input.is_empty() && !self.queue.iter().any(|input| input.id == message.input) {
             return Err(format!(

@@ -1,4 +1,5 @@
 mod admission;
+mod async_questions;
 use admission::check_settings_event;
 
 use std::borrow::Cow;
@@ -61,6 +62,7 @@ pub struct State {
     pub approval: Option<Approval>,
     /// The question that waits for an answer.
     pub question: Option<Question>,
+    async_questions: async_questions::Questions,
     pub closed: bool,
     /// The sum of the turns that ended.
     pub usage: Usage,
@@ -278,6 +280,7 @@ impl State {
                 },
             ),
             TYPE_DISCARD => self.apply_discard(e),
+            crate::async_question::EVENT => self.apply_async_record(e),
             TYPE_TURN_START => self.apply_turn_start(e),
             TYPE_MESSAGE => self.apply_message(e),
             crate::TYPE_THINKING => self.apply_thinking(e),
@@ -296,6 +299,7 @@ impl State {
             TYPE_TURN_END => self.apply_turn_end(e),
             TYPE_COMPACT => self.apply_compact(e),
             TYPE_CLOSE => {
+                self.close_async_questions();
                 self.closed = true;
                 Ok(())
             }
@@ -694,7 +698,9 @@ impl State {
 
     fn apply_discard(&mut self, e: &Event) -> Result<(), String> {
         self.check_discard_event(e)?;
-        self.dequeue(&e.discard.as_ref().expect("validated discard").input);
+        let input = &e.discard.as_ref().expect("validated discard").input;
+        self.finish_async_attempt(input, crate::async_question::Status::Closed);
+        self.dequeue(input);
         Ok(())
     }
 
@@ -703,6 +709,7 @@ impl State {
         let start = e.turn_start.as_ref().expect("validated turn start");
         self.messages += usize::from(!start.notice.is_empty());
         self.planning_calls.clear();
+        self.clear_async_calls();
         self.thinking = None;
         self.thinking_closed.clear();
         self.thinking_budget = crate::ThinkingBudget::default();
@@ -761,7 +768,9 @@ impl State {
                 planning.proposal = Some(proposal.clone());
             }
         }
+        self.track_async_calls(message);
         if !message.input.is_empty() {
+            self.finish_async_attempt(&message.input, crate::async_question::Status::Answered);
             self.dequeue(&message.input);
         }
         if message.role == ROLE_TOOL

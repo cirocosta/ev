@@ -131,6 +131,7 @@ fn decodes_alike(e: &Event) -> bool {
         approval,
         decision: _,
         question,
+        async_question: _,
         answer: _,
         turn_end,
         compact,

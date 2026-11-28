@@ -148,7 +148,7 @@ fn view_message(
         tool_calls: fields
             .tool_calls
             .iter()
-            .filter(|(_, name)| *name == "present_plan")
+            .filter(|(_, name)| matches!(*name, "present_plan" | crate::async_question::TOOL))
             .map(|(id, name)| crate::ToolCall {
                 id: id.into(),
                 name: name.into(),
@@ -158,6 +158,7 @@ fn view_message(
         tool_call_id: fields.tool_call_id.as_ref().into(),
         human_shell: fields.human_shell,
         input: fields.input.as_ref().into(),
+        async_answer: None,
         failed: fields.failed,
         interrupted,
         skipped,
@@ -205,6 +206,7 @@ fn message_event(seq: u64, time: Time, message: crate::Message) -> Event {
         approval: None,
         decision: None,
         question: None,
+        async_question: None,
         answer: None,
         turn_end: None,
         compact: None,
@@ -440,6 +442,7 @@ fn lines_cover_every_field(
         tool_calls: _,
         tool_call_id: _,
         input: _,
+        async_answer: _,
         failed: _,
         interrupted: _,
         skipped: _,

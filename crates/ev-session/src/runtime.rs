@@ -147,11 +147,7 @@ impl Session {
             ));
         }
         if let Some(input) = owner.state.queue().first() {
-            opening.push((
-                "message",
-                "message",
-                input_message(input, &owner.state.view.session.id),
-            ));
+            opening.push(("message", "message", queued_message(input, &owner.state)));
         }
         opening.extend(
             Self::delegation_messages(owner)
@@ -305,7 +301,7 @@ impl Session {
             owner,
             "message",
             "message",
-            input_message(input, &owner.state.view.session.id),
+            queued_message(input, &owner.state),
             AppendClass::Normal,
         )
     }
@@ -555,6 +551,7 @@ impl Session {
         let pod = session["pod"].is_object();
         if !session["parent"].is_object() {
             specs.push(question_spec());
+            specs.push(crate::async_questions::spec());
         }
         if !pod {
             if self.native_planning(session) {
@@ -1516,6 +1513,8 @@ impl Session {
         let mut publication = None;
         let result = if call.name == "ask" {
             self.ask(call, cancel)?
+        } else if call.name == ev_protocol::async_question::TOOL {
+            self.ask_async(call, cancel)?
         } else if matches!(call.name.as_str(), "get_goal" | "update_goal") {
             self.goal_tool(call, cancel)
         } else if call.name == "report_bug" {
@@ -2074,6 +2073,14 @@ const TURN_ENDED_UNREAD: &str = "the turn this input steered ended before readin
 pub(crate) fn steering(owner: &Inner) -> bool {
     owner.state.queue().iter().any(|i| i.mode == "steer")
 }
+fn queued_message(input: &Input, state: &ev_protocol::AuthoritativeState) -> Value {
+    let mut message = input_message(input, &state.view.session.id);
+    if let Some(correlation) = state.view.async_attempt(&input.id) {
+        message["async_answer"] = json!(correlation);
+    }
+    message
+}
+
 /// The message that delivers a queued input.
 fn input_message(input: &Input, session: &str) -> Value {
     let text = input.implementation.as_ref().map_or_else(|| input.text.clone(), |plan| {

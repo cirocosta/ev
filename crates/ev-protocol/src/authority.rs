@@ -802,6 +802,7 @@ impl AuthoritativeState {
             "bug.report" => "bug_report",
             "mail.sent" => "mail_sent",
             "reasoning.effort" => "reasoning_effort",
+            crate::async_question::EVENT => "async_question",
             other => other,
         };
         wire::check(&e.kind, &raw[key])?;
@@ -827,6 +828,9 @@ impl AuthoritativeState {
                     Some(message) => Ok(Some(message)),
                     None => self.admit_message(payload(raw, "message")?).map(Some),
                 };
+            }
+            crate::async_question::EVENT if self.archive.is_some() || self.workspace_pending() => {
+                Err("async questions need a live, ready session".into())
             }
             "mail" => self.check_mail(payload(raw, "mail")?),
             "mail.sent" => self.check_mail_sent(payload(raw, "mail_sent")?),

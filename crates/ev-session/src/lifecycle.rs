@@ -1666,7 +1666,7 @@ fn fork_events(
     let mut references = HashMap::new();
     for raw in &source[..boundary] {
         let mut event = raw.clone();
-        let kind = text(&event, "type");
+        let kind = text(raw, "type");
         if matches!(
             kind,
             "project.association"
@@ -1683,6 +1683,7 @@ fn fork_events(
                 | "delegation"
                 | ev_protocol::TYPE_MAIL
                 | ev_protocol::TYPE_MAIL_SENT
+                | ev_protocol::async_question::EVENT
                 | "workspace_base"
                 | "workspace_ready"
                 | "workspace_error"
@@ -1698,6 +1699,20 @@ fn fork_events(
         }
         if kind == "decision" && removed.contains(text(&event["decision"], "approval")) {
             continue;
+        }
+        if kind == "discard"
+            && original
+                .view
+                .async_attempt(text(&event["discard"], "input"))
+                .is_some()
+        {
+            continue;
+        }
+        if kind == "message" && event["message"]["async_answer"].is_object() {
+            // Keep delivered history without the source's answer or queue authority.
+            let message = event["message"].as_object_mut().expect("validated message");
+            message.remove("input");
+            message.remove("async_answer");
         }
         if kind == "session" {
             rewrite_fork_header(&mut event, &original, &source_id, target, seq)?;

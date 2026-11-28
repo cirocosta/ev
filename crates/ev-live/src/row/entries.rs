@@ -269,6 +269,7 @@ pub fn note_row(note_: &Note, turn: Option<&Turn>, cwd: &str) -> NoteRow {
                 ..note(NoteKind::FileEdit, text, "")
             }
         }
+        Note::AsyncQuestion { .. } => unreachable!("async question rows are not rendered yet"),
         Note::Close { .. } => note(NoteKind::Close, "Session closed", ""),
         Note::Voice { voice, .. } if voice.action == ev_protocol::VOICE_UTTERANCE => {
             voice_line(&voice.role, &voice.text)
@@ -363,6 +364,7 @@ pub fn turn_end(turn: &Turn, machine: &Arc<str>) -> Option<RowBody> {
 pub fn plain_entry(entry: &Entry, cwd: &str) -> Option<RowBody> {
     match entry {
         Entry::Setup(setup) => Some(setup_line(setup)),
+        Entry::Note(Note::AsyncQuestion { .. }) => None,
         Entry::Note(n) => Some(RowBody::Note(note_row(n, None, cwd))),
         Entry::Turn(_) => None,
     }
