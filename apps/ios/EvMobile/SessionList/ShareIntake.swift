@@ -2,23 +2,35 @@ import EvKit
 import Foundation
 
 /// How a New Session page takes pictures shared from another app
-/// (#1777). It reads only as many as its draft has room for, and holds
-/// them while they are in the draft: a file leaves the inbox only when
-/// the picture is safe elsewhere, kept by a start or removed by the
-/// person. Until then a relaunch, or the page going away, leaves it in
-/// the inbox for the next page. Taking a share sends nothing.
+/// (#1777). It claims only as many as its draft has room for, prepares
+/// them one at a time off the main actor, and holds them while they are
+/// in the draft: a file leaves the inbox only when the picture is safe
+/// elsewhere, kept by a start or removed by the person. Until then a
+/// relaunch, or the page going away, leaves it in the inbox for the
+/// next page. Taking a share sends nothing.
 @MainActor
 final class ShareIntake {
+    /// Removes acknowledged files; a worker's job, as it lists and
+    /// unlinks. A test holds it to see what happens meanwhile.
+    typealias Cleanup = @Sendable ([URL]) async -> Void
+
     /// Files some live page holds, so two pages never take the same one.
     private static var claimed: Set<URL> = []
+    /// Files being removed: not offered again, whatever page asked for
+    /// their removal and whether it is still there.
+    private static var removing: Set<URL> = []
 
     private let inbox: ShareInbox?
+    private let cleanup: Cleanup
     private(set) var held: Set<URL> = []
     /// Files this page could not read: left in the inbox, not tried again.
     private var failed: Set<URL> = []
 
-    init(inbox: ShareInbox? = ShareInbox()) {
+    init(inbox: ShareInbox? = ShareInbox(), cleanup: Cleanup? = nil) {
         self.inbox = inbox
+        self.cleanup = cleanup ?? { files in
+            await Task.detached { inbox?.acknowledge(files) }.value
+        }
     }
 
     isolated deinit {
@@ -29,26 +41,30 @@ final class ShareIntake {
     func available() async -> [URL] {
         guard let inbox else { return [] }
         let all = await Task.detached { inbox.waiting() }.value
-        let skip = Self.claimed.union(failed)
+        let skip = Self.claimed.union(Self.removing).union(failed)
         return all.filter { !skip.contains($0) }
     }
 
-    /// Up to `room` waiting pictures, claimed before they are read, with
-    /// their bytes; nil bytes for one that could not be read, which stays
-    /// in the inbox.
-    func take(room: Int) async -> [(file: URL, data: Data?)] {
+    /// Claims up to `room` waiting pictures for this page, without
+    /// reading them: each is read and prepared on its own by `prepare`.
+    func claim(room: Int) async -> [URL] {
         guard room > 0 else { return [] }
         let files = await Array(available().prefix(room))
         // the slots are this page's from here, before any await.
-        let fresh = files.filter { !Self.claimed.contains($0) }
+        let fresh = files.filter { !Self.isClaimed($0) }
         Self.claimed.formUnion(fresh)
         held.formUnion(fresh)
-        var taken: [(URL, Data?)] = []
-        for file in fresh {
-            let data = await Task.detached { try? Data(contentsOf: file) }.value
-            taken.append((file, data))
-        }
-        return taken
+        return fresh
+    }
+
+    /// One claimed picture, read and made ready on a worker: only the
+    /// prepared photo comes back, never the original's bytes, so at most
+    /// one original is in memory at a time. Nil when it cannot be read.
+    nonisolated static func prepare(_ file: URL) async -> Composer.Photo? {
+        await Task.detached(priority: .utility) { () async -> Composer.Photo? in
+            guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
+            return try? await Composer.prepare(data)
+        }.value
     }
 
     /// A picture could not be made ready: it stays in the inbox, and
@@ -58,11 +74,18 @@ final class ShareIntake {
         release([file])
     }
 
-    /// The pictures are safe elsewhere, or the person removed them.
+    /// The pictures are safe elsewhere, or the person removed them. The
+    /// files go on a worker; they stay claimed until they are gone, so
+    /// no page takes them back meanwhile.
     func acknowledge(_ files: [URL]) {
         guard !files.isEmpty else { return }
         release(files)
-        inbox?.acknowledge(files)
+        Self.removing.formUnion(files)
+        let cleanup = cleanup
+        Task { @MainActor in
+            await cleanup(files)
+            Self.removing.subtract(files)
+        }
     }
 
     private func release(_ files: [URL]) {
@@ -70,8 +93,8 @@ final class ShareIntake {
         Self.claimed.subtract(files)
     }
 
-    /// Whether a page holds the file; for a test.
+    /// Whether a page holds the file or it is being removed.
     static func isClaimed(_ file: URL) -> Bool {
-        claimed.contains(file)
+        claimed.contains(file) || removing.contains(file)
     }
 }
