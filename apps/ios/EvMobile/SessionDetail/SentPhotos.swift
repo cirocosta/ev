@@ -10,13 +10,15 @@ struct SentPhotos: View {
     let client: EvClient
     let session: String
     let attachments: [Attachment]
+    /// What each tile is called to VoiceOver, before its number.
+    var name = "Sent image"
 
     var body: some View {
         Flow(spacing: Space.tight, lineSpacing: Space.tight) {
             ForEach(Array(attachments.enumerated()), id: \.offset) { index, attachment in
                 SentPhotoTile(
                     client: client, session: session, attachment: attachment,
-                    label: attachments.count == 1 ? "Sent image" : "Sent image \(index + 1) of \(attachments.count)",
+                    label: attachments.count == 1 ? name : "\(name) \(index + 1) of \(attachments.count)",
                     size: Self.tile(attachment, among: attachments.count)
                 )
             }
