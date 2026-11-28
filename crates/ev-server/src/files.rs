@@ -421,7 +421,7 @@ pub(crate) fn image_type(bytes: &[u8]) -> Option<&'static str> {
 fn directory_flags() -> OFlags {
     OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
-fn open(root: &str, path: &str, directory: bool) -> Result<File, ServerError> {
+pub(crate) fn open(root: &str, path: &str, directory: bool) -> Result<File, ServerError> {
     let parts = safe_parts(path, directory)?;
     let canonical = std::fs::canonicalize(root)?;
     let root = rustix::fs::open(&canonical, directory_flags(), Mode::empty())

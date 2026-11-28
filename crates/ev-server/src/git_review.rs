@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ev_protocol::git_review::{
-    Answer, Checkouts, Operation, Query, Reference, Repository, valid_commit,
+    Answer, Checkouts, HistoryTip, Operation, Query, Reference, Repository, valid_commit,
 };
 
 use crate::ServerError;
@@ -22,6 +22,7 @@ pub(crate) fn review(call: &Call) -> Reply {
     let answer = match query.operation {
         Operation::Checkouts => Answer::Checkouts(checkouts(Path::new(&query.root))?),
         Operation::Discover => Answer::Repository(repository(&query.root)?),
+        Operation::HistoryTip => Answer::HistoryTip(git.history_tip()?),
         Operation::GitHubRepository => {
             let remote = git
                 .read(&["config", "--get", "remote.origin.url"])
@@ -38,6 +39,11 @@ pub(crate) fn review(call: &Call) -> Reply {
         ),
         Operation::Files { trees } => Answer::Files(git.files(&trees)?),
         Operation::Patch { trees, path } => Answer::Patch(git.patch(&trees, &path)?),
+        Operation::Worktree => Answer::Worktree(git.worktree()?),
+        Operation::WorktreeSummary => Answer::WorktreeSummary(git.worktree_summary()?),
+        Operation::WorktreePatch { group, path } => {
+            Answer::Patch(git.worktree_patch(group, &path)?)
+        }
     };
     Ok(json_response(answer))
 }
@@ -197,6 +203,35 @@ impl<'a> Git<'a> {
             root,
             deadline: Instant::now() + Duration::from_secs(5),
         })
+    }
+
+    fn history_tip(&self) -> Result<HistoryTip, ServerError> {
+        let branch = self.optional_ref(&["symbolic-ref", "-q", "HEAD"])?;
+        let reference = branch.as_deref().unwrap_or("HEAD");
+        let head = self.optional_ref(&[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("{reference}^{{commit}}"),
+        ])?;
+        if head.as_ref().is_some_and(|id| !valid_commit(id)) || (head.is_none() && branch.is_none())
+        {
+            return Err(invalid_output());
+        }
+        Ok(HistoryTip { head, branch })
+    }
+
+    fn optional_ref(&self, args: &[&str]) -> Result<Option<String>, ServerError> {
+        match self.read(args) {
+            Ok(value) => Ok(Some(
+                value
+                    .strip_suffix('\n')
+                    .ok_or_else(invalid_output)?
+                    .to_owned(),
+            )),
+            Err(error) if error.status == axum::http::StatusCode::BAD_REQUEST => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn verify_root(&self) -> Result<(), ServerError> {
@@ -385,6 +420,73 @@ mod tests {
             git.patch(&trees, "text").unwrap().diff.hunks[0].lines,
             [" same", " ", "-old", "+new"]
         );
+    }
+
+    #[test]
+    fn worktree_keeps_index_and_disk_changes_separate() {
+        use ev_protocol::git_review::ChangeGroup::{Staged, Unstaged, Untracked};
+        use std::fs;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        run(&root, &["init", "-q", "-b", "main"]);
+        fs::write(root.join(".gitignore"), "ignored\n").unwrap();
+        fs::write(root.join("file"), "original\n").unwrap();
+        run(&root, &["add", "--all"]);
+        run(&root, &["commit", "-qm", "base"]);
+        fs::write(root.join("file"), "index\n").unwrap();
+        run(&root, &["add", "file"]);
+        fs::write(root.join("file"), "disk\n").unwrap();
+        fs::write(root.join("[new]"), "new without newline").unwrap();
+        fs::write(root.join("ignored"), "ignored\n").unwrap();
+        std::os::unix::fs::symlink("/dev/null", root.join("link")).unwrap();
+        let index = fs::read(root.join(".git/index")).unwrap();
+        let git = Git::new(root.to_str().unwrap()).unwrap();
+        let rows = git.worktree().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.group, row.file.path.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (Unstaged, "file"),
+                (Staged, "file"),
+                (Untracked, "[new]"),
+                (Untracked, "link")
+            ]
+        );
+        for (group, before, after) in [
+            (Unstaged, "-index", "+disk"),
+            (Staged, "-original", "+index"),
+        ] {
+            let patch = git.worktree_patch(group, "file").unwrap();
+            assert_eq!(patch.diff.hunks[0].lines, [before, after]);
+        }
+        let untracked = git.worktree_patch(Untracked, "[new]").unwrap();
+        assert_eq!(untracked.diff.hunks[0].lines, ["+new without newline"]);
+        assert!(untracked.no_newline_after);
+        for path in ["link", "../file", "/dev/null", "ignored", ".git/config"] {
+            assert!(git.worktree_patch(Untracked, path).is_err(), "{path}");
+        }
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+        let tip = git.history_tip().unwrap();
+        assert_eq!(tip.branch.as_deref(), Some("refs/heads/main"));
+        assert!(tip.head.as_deref().is_some_and(valid_commit));
+        let summary = git.worktree_summary().unwrap();
+        assert_eq!((summary.unstaged, summary.staged), (3, 1));
+
+        fs::remove_file(root.join("file")).unwrap();
+        fs::create_dir(root.join("file")).unwrap();
+        fs::write(root.join("file/child"), "child\n").unwrap();
+        run(&root, &["add", "--all"]);
+        let git = Git::new(root.to_str().unwrap()).unwrap();
+        let deleted = git.worktree_patch(Staged, "file").unwrap();
+        assert_eq!(deleted.diff.hunks.len(), 1);
+        assert_eq!(deleted.diff.hunks[0].lines, ["-original"]);
     }
 
     pub(super) fn run(root: &Path, args: &[&str]) {

@@ -15,6 +15,12 @@ pub struct Repository {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryTip {
+    pub head: Option<String>,
+    pub branch: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reference {
     /// Fully qualified, so a tag and a branch with the same name stay distinct.
     pub name: String,
@@ -46,11 +52,15 @@ pub struct Query {
 pub enum Operation {
     Checkouts,
     Discover,
+    HistoryTip,
     GitHubRepository,
     History { scope: HistoryScope, offset: usize },
     Commit { id: String },
     Files { trees: Trees },
     Patch { trees: Trees, path: String },
+    Worktree,
+    WorktreeSummary,
+    WorktreePatch { group: ChangeGroup, path: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,11 +88,34 @@ pub struct Trees {
 pub enum Answer {
     Checkouts(Checkouts),
     Repository(Repository),
+    HistoryTip(HistoryTip),
     GitHubRepository(GitHubRepository),
     History(History),
     Commit(Commit),
     Files(Vec<File>),
     Patch(Patch),
+    Worktree(Vec<WorktreeFile>),
+    WorktreeSummary(WorktreeSummary),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeGroup {
+    Unstaged,
+    Staged,
+    Untracked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeSummary {
+    pub unstaged: usize,
+    pub staged: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeFile {
+    pub group: ChangeGroup,
+    pub file: File,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

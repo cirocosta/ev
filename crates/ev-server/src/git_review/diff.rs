@@ -1,7 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Component, Path};
 
-use ev_protocol::git_review::{File, FileStatus, ModeChange, Patch, Trees};
+use ev_protocol::git_review::{
+    ChangeGroup, File, FileStatus, ModeChange, Patch, Trees, WorktreeFile,
+};
 use ev_protocol::{DiffFacts, Hunk};
 
 use super::{Git, ServerError, invalid_output, require_commit};
@@ -67,54 +70,233 @@ impl Git<'_> {
     }
 
     pub(super) fn patch(&self, trees: &Trees, path: &str) -> Result<Patch, ServerError> {
-        // Literal pathspecs still include descendants when a file becomes a
-        // directory. Pick the exact raw entry and keep only its status.
-        let raw = self.diff(trees, &["--raw", "-z"], Some(path))?;
-        let mut fields = nul_fields(&raw);
-        let mut status = None;
-        while let Some(header) = fields.next() {
-            if fields.next().ok_or_else(invalid_output)? == path.as_bytes() {
-                status = std::str::from_utf8(header)
-                    .ok()
-                    .and_then(|header| header.rsplit(' ').next());
-                break;
+        read_patch(path, |flags| self.diff(trees, flags, Some(path)))
+    }
+}
+
+fn read_patch(
+    path: &str,
+    diff: impl Fn(&[&str]) -> Result<Vec<u8>, ServerError>,
+) -> Result<Patch, ServerError> {
+    // Literal pathspecs still include descendants when a file becomes a
+    // directory. Pick the exact raw entry and keep only its status.
+    let raw = diff(&["--raw", "-z"])?;
+    let mut fields = nul_fields(&raw);
+    let mut status = None;
+    while let Some(header) = fields.next() {
+        if fields.next().ok_or_else(invalid_output)? == path.as_bytes() {
+            status = std::str::from_utf8(header)
+                .ok()
+                .and_then(|header| header.rsplit(' ').next());
+            break;
+        }
+    }
+    let exact = match status {
+        Some("A") => "--diff-filter=A",
+        Some("D") => "--diff-filter=D",
+        Some("M") => "--diff-filter=M",
+        Some("T") => "--diff-filter=T",
+        _ => {
+            return Err(ServerError::not_found(
+                "the file did not change in this comparison",
+            ));
+        }
+    };
+    let diff = diff(&[
+        "--patch",
+        exact,
+        "--unified=3",
+        "--inter-hunk-context=0",
+        "--output-indicator-new=+",
+        "--output-indicator-old=-",
+        "--output-indicator-context= ",
+    ])?;
+    match std::str::from_utf8(&diff) {
+        Ok(text) => parse(text, path),
+        Err(_) => Ok(Patch {
+            diff: DiffFacts {
+                path: path.to_owned(),
+                ..DiffFacts::default()
+            },
+            unreadable_text: true,
+            ..Patch::default()
+        }),
+    }
+}
+
+impl Git<'_> {
+    // Worktree diff converts on-disk bytes for comparison. Do not run any
+    // clean/process drivers configured for the checkout's attributes.
+    fn worktree_config(&self) -> Result<Vec<String>, ServerError> {
+        let config = self.read(&["config", "--null", "--name-only", "--list"])?;
+        let mut drivers = BTreeSet::new();
+        for key in config.split_terminator('\0') {
+            if let Some((name, _)) = key
+                .strip_prefix("filter.")
+                .and_then(|key| key.rsplit_once('.'))
+            {
+                drivers.insert(name);
             }
         }
-        let exact = match status {
-            Some("A") => "--diff-filter=A",
-            Some("D") => "--diff-filter=D",
-            Some("M") => "--diff-filter=M",
-            Some("T") => "--diff-filter=T",
-            _ => {
-                return Err(ServerError::not_found(
-                    "the file did not change in this comparison",
-                ));
-            }
+        Ok(drivers
+            .into_iter()
+            .flat_map(|name| {
+                ["clean=", "process=", "required=false"]
+                    .into_iter()
+                    .flat_map(move |setting| ["-c".to_owned(), format!("filter.{name}.{setting}")])
+            })
+            .collect())
+    }
+
+    fn tracked_diff(
+        &self,
+        config: &[String],
+        group: ChangeGroup,
+        flags: &[&str],
+        path: Option<&str>,
+    ) -> Result<Vec<u8>, ServerError> {
+        let mut args: Vec<_> = config.iter().map(String::as_str).collect();
+        args.extend([
+            "--literal-pathspecs",
+            "diff",
+            "--no-relative",
+            "--no-renames",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=dirty",
+            "--submodule=short",
+            "--diff-algorithm=myers",
+        ]);
+        if !flags.iter().any(|flag| flag.starts_with("--diff-filter=")) {
+            args.push("--diff-filter=ADMT");
+        }
+        if group == ChangeGroup::Staged {
+            args.push("--cached");
+        }
+        args.extend_from_slice(flags);
+        args.push("--");
+        args.extend(path);
+        self.bytes(&args)
+    }
+
+    fn untracked(&self, path: Option<&str>) -> Result<Vec<u8>, ServerError> {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ];
+        args.extend(path);
+        self.bytes(&args)
+    }
+
+    pub(super) fn worktree_summary(
+        &self,
+    ) -> Result<ev_protocol::git_review::WorktreeSummary, ServerError> {
+        let config = self.worktree_config()?;
+        let count = |group| {
+            self.tracked_diff(&config, group, &["--name-only", "-z"], None)
+                .map(|bytes| nul_fields(&bytes).count())
         };
-        let diff = self.diff(
-            trees,
-            &[
-                "--patch",
-                exact,
-                "--unified=3",
-                "--inter-hunk-context=0",
-                "--output-indicator-new=+",
-                "--output-indicator-old=-",
-                "--output-indicator-context= ",
-            ],
-            Some(path),
-        )?;
-        match std::str::from_utf8(&diff) {
-            Ok(text) => parse(text, path),
-            Err(_) => Ok(Patch {
+        Ok(ev_protocol::git_review::WorktreeSummary {
+            unstaged: count(ChangeGroup::Unstaged)? + nul_fields(&self.untracked(None)?).count(),
+            staged: count(ChangeGroup::Staged)?,
+        })
+    }
+
+    pub(super) fn worktree(&self) -> Result<Vec<WorktreeFile>, ServerError> {
+        let config = self.worktree_config()?;
+        let mut changes = Vec::new();
+        for group in [ChangeGroup::Unstaged, ChangeGroup::Staged] {
+            let bytes = self.tracked_diff(&config, group, &["--raw", "--numstat", "-z"], None)?;
+            changes.extend(
+                parse_files(&bytes)?
+                    .into_iter()
+                    .map(|file| WorktreeFile { group, file }),
+            );
+        }
+        changes.extend(nul_fields(&self.untracked(None)?).map(|path| WorktreeFile {
+            group: ChangeGroup::Untracked,
+            file: File {
+                path: String::from_utf8_lossy(path).into_owned(),
+                status: FileStatus::Added,
+                added: 0,
+                removed: 0,
+                binary: false,
+                unreadable_path: std::str::from_utf8(path).is_err(),
+                mode: None,
+            },
+        }));
+        Ok(changes)
+    }
+
+    pub(super) fn worktree_patch(
+        &self,
+        group: ChangeGroup,
+        path: &str,
+    ) -> Result<Patch, ServerError> {
+        if path.is_empty()
+            || path.split('/').any(|part| {
+                part.is_empty()
+                    || part == "."
+                    || part == ".."
+                    || part.eq_ignore_ascii_case(".git")
+                    || part.contains('\0')
+            })
+        {
+            return Err(ServerError::invalid("choose a file in the worktree"));
+        }
+        if group != ChangeGroup::Untracked {
+            let config = self.worktree_config()?;
+            return read_patch(path, |flags| {
+                self.tracked_diff(&config, group, flags, Some(path))
+            });
+        }
+        if !nul_fields(&self.untracked(Some(path))?).any(|entry| entry == path.as_bytes()) {
+            return Err(ServerError::not_found("the file is no longer untracked"));
+        }
+        let file = crate::files::open(self.root, path, false)?;
+        if !file.metadata()?.is_file() {
+            return Err(ServerError::invalid(
+                "only regular untracked files can be previewed",
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.take(PATCH_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > PATCH_BYTES {
+            return Err(ServerError::invalid(
+                "this untracked file is too large to preview",
+            ));
+        }
+        let Some(text) = std::str::from_utf8(&bytes)
+            .ok()
+            .filter(|text| !text.contains('\0'))
+        else {
+            return Ok(Patch {
                 diff: DiffFacts {
                     path: path.to_owned(),
                     ..DiffFacts::default()
                 },
                 unreadable_text: true,
                 ..Patch::default()
-            }),
+            });
+        };
+        if text.is_empty() {
+            return parse("", path);
         }
+        let mut diff = format!("@@ -0,0 +1,{} @@\n", text.lines().count());
+        for line in text.split_terminator('\n') {
+            diff.push('+');
+            diff.push_str(line);
+            diff.push('\n');
+        }
+        if !text.ends_with('\n') {
+            diff.push_str("\\ No newline at end of file\n");
+        }
+        parse(&diff, path)
     }
 }
 
