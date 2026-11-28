@@ -76,8 +76,9 @@ impl Popup {
     /// A row: as wide as the surface, `row` tall, its text `inset` in, the
     /// keyboard's row (`cursor`) in `fill_2`.
     pub fn row(&self, cursor: bool) -> Style {
+        // a wrapped aside makes its row taller rather than spill into the next
         let style = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(self.row))
+            .size(Sizing::GROW, Sizing::fit(self.row, f32::INFINITY))
             .padding(Edges::xy(self.inset, 0.0))
             .gap(space::S8)
             .radius(self.row_radius())
