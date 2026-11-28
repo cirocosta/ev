@@ -92,7 +92,7 @@ struct SessionView: View {
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: Space.tight) {
                 if let input = model.recovered {
-                    RecoveredFirst(input: input) { model.sendRecovered() } discard: {
+                    RecoveredFirst(input: input, source: (model.client, model.id)) { model.sendRecovered() } discard: {
                         Task { await model.discardRecovered() }
                     }
                 }
