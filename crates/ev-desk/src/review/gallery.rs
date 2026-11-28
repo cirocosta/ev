@@ -508,9 +508,25 @@ fn pull_answer(
             item["body"] = json!("Keep the selected worktree when the repository is refreshed. A late response from another machine must not replace the current selection.");
             Reply::Conversation(serde_json::from_value(json!({
                 "repository":REPO,"item":item,"complete":true,
-                "comments":[{"author":{"login":"eli"},"body":"Verified the same PR number on both machines."}],
-                "reviews":[{"author":{"login":"riley"},"state":"CHANGES_REQUESTED","body":"Please cover the narrow layout."}],
-                "threads":[{"path":"src/review.rs","line":42,"resolved":false,"outdated":false,"html_url":"https://github.com/example/ev/pull/42#discussion_r123","comments":[{"author":{"login":"riley"},"body":"Keep this check tied to the selected route."}]}]
+                "comments":[
+                    {"author":{"login":"eli"},"body":"Verified the same PR number on both machines. The `select` check needs [the route](https://example.com/route) to stay current.","created_at":"2026-10-18T14:03:00Z"},
+                    {"author":{"login":"maya"},"body":"The comment write lane lands separately; this reader stays read-only.","created_at":"2026-10-18T15:26:00Z"}
+                ],
+                "reviews":[
+                    {"author":{"login":"riley"},"state":"COMMENTED","body":"","submitted_at":"2026-10-18T16:00:00Z"},
+                    {"author":{"login":"riley"},"state":"APPROVED","body":"","submitted_at":"2026-10-19T09:12:00Z"},
+                    {"author":{"login":"sam"},"state":"CHANGES_REQUESTED","body":"Please cover the narrow layout.","submitted_at":"2026-10-19T10:04:00Z"}
+                ],
+                "threads":[
+                    {"path":"src/review.rs","line":42,"resolved":false,"outdated":false,"html_url":"https://github.com/example/ev/pull/42#discussion_r123","comments":[
+                        {"author":{"login":"riley"},"body":"Keep this check tied to the selected route.","created_at":"2026-10-18T16:00:00Z"},
+                        {"author":{"login":"maya"},"body":"Covered by the route fence in `select`.","created_at":"2026-10-18T17:05:00Z"},
+                        {"author":{"login":"riley"},"body":"Confirmed on the narrow frame.","created_at":"2026-10-19T08:44:00Z"}
+                    ]},
+                    {"path":"docs/ev-desk/changes.md","original_line":12,"resolved":true,"outdated":true,"html_url":"https://github.com/example/ev/pull/42#discussion_r456","comments":[
+                        {"author":{"login":"sam"},"body":"An outdated anchor stays readable.","created_at":"2026-10-17T11:20:00Z"}
+                    ]}
+                ]
             })).expect("synthetic pull conversation"))
         }
     }))

@@ -8,11 +8,14 @@ use std::sync::Arc;
 
 use ev_live::{
     github_pulls::{Reply, Request, Scope},
-    row::{RowBody, document, model::BlockKind},
+    row::{
+        RowBody, document,
+        model::{BlockKind, TextBlock},
+    },
 };
 use ev_protocol::{
     git_review::GitHubRepository,
-    github_pulls::{Comment, PullConversation},
+    github_pulls::{Comment, PullConversation, Thread},
 };
 use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
 
@@ -22,7 +25,11 @@ use super::{
     same_repository,
 };
 use crate::{
-    chrome::controls::{Button, Kind, button},
+    chrome::{
+        controls::{Button, Kind, button},
+        page_shell::typed,
+    },
+    feed::paint::text::span_style,
     theme::{Styles, Type, role, space},
     wiring::PullsAnswer,
 };
@@ -379,7 +386,7 @@ fn prose(ui: &mut Ui, styles: &Styles, body: &str, doc: Option<&document::Docume
                                 role::TEXT_2,
                                 false,
                             );
-                            text(ui, styles, "body", &block.text, Type::UI, role::TEXT, true);
+                            words(ui, styles, block, Type::UI, role::TEXT);
                         });
                     }
                     BlockKind::TableRow {
@@ -427,7 +434,7 @@ fn prose(ui: &mut Ui, styles: &Styles, body: &str, doc: Option<&document::Docume
                             BlockKind::Quote { .. } => (Type::UI, role::TEXT_2),
                             _ => (Type::UI, role::TEXT),
                         };
-                        text(ui, styles, "body", &block.text, kind, ink, true);
+                        words(ui, styles, block, kind, ink);
                     }
                 }
             }
@@ -453,6 +460,32 @@ fn prose(ui: &mut Ui, styles: &Styles, body: &str, doc: Option<&document::Docume
     }
 }
 
+/// One block's words, in the styles of the inline Markdown the document
+/// parser marked: code in the mono face, emphasis in its weight, links
+/// underlined in the link ink. A block with no usable mark is the plain
+/// label it would have been.
+fn words(ui: &mut Ui, styles: &Styles, block: &TextBlock, kind: Type, ink: u8) {
+    let base = typed(styles, kind, ink);
+    let mut ranges = Vec::with_capacity(block.spans.len());
+    let mut runs = Vec::with_capacity(block.spans.len());
+    for span in block.spans.iter() {
+        let range = span.range.start as usize..span.range.end as usize;
+        if range.start >= range.end || block.text.get(range.clone()).is_none() {
+            continue;
+        }
+        ranges.push(range);
+        runs.push(span_style(styles, base, span.style));
+    }
+    if ranges.is_empty() {
+        text(ui, styles, "body", &block.text, kind, ink, true);
+    } else {
+        ui.label_styled(Id::new("body"), &block.text, &base, (&ranges, &runs), true);
+    }
+}
+
+/// The conversation's groups: the pull request's own description, the
+/// written discussion, and the threads anchored to files. A group's
+/// heading shows only when the group has something to show.
 fn discussion(
     ui: &mut Ui,
     styles: &Styles,
@@ -506,48 +539,135 @@ fn discussion(
             "The server returned only part of this conversation.",
         );
     }
+    let mut shown = 0usize;
     for (index, entry) in detail.comments.iter().chain(&detail.reviews).enumerate() {
+        // the bodies were derived for every entry, wrapped or not
+        let doc = docs.next().and_then(Option::as_ref);
+        if !substantive(entry) {
+            continue;
+        }
+        if shown == 0 {
+            heading(ui, styles, "discussion-heading", "Discussion");
+        }
+        shown += 1;
         ui.container(Id::new("entry").with(index as u64), &column(), |ui| {
-            comment(ui, styles, entry, docs.next().and_then(Option::as_ref));
+            comment(ui, styles, entry, doc);
         });
     }
-    for (index, thread) in detail.threads.iter().enumerate() {
+    for (index, entry) in detail.threads.iter().enumerate() {
+        if index == 0 {
+            heading(ui, styles, "threads-heading", "File threads");
+        }
         ui.container(Id::new("thread").with(index as u64), &column(), |ui| {
-            let status = match thread.resolved {
-                Some(true) => "Resolved",
-                Some(false) => "Unresolved",
-                None => "Resolution unknown",
-            };
-            let anchor = thread.line.or(thread.original_line).map_or_else(
-                || thread.path.clone(),
-                |line| format!("{}:{line}", thread.path),
-            );
-            let label = format!(
-                "{anchor} · {status}{}",
-                if thread.outdated { " · Outdated" } else { "" }
-            );
-            text(ui, styles, "anchor", &label, Type::LABEL, role::TEXT, true);
-            if let Some(url) = &thread.html_url
-                && expected
-                    .as_deref()
-                    .is_some_and(|expected| source_matches(url, expected))
-                && button(
-                    ui,
-                    styles,
-                    None,
-                    Id::new("source"),
-                    Button::new(Kind::Ghost, "Open on GitHub"),
-                )
-            {
-                crate::app::open_url(url);
-            }
-            for (index, entry) in thread.comments.iter().enumerate() {
-                ui.scope(Id::new("reply").with(index as u64), |ui| {
-                    comment(ui, styles, entry, docs.next().and_then(Option::as_ref));
-                });
-            }
+            thread(ui, styles, expected.as_deref(), entry, &mut docs);
         });
     }
+}
+
+/// One thread anchored to a file: its anchor and source link, the comment
+/// that opened it, and every reply indented under that comment.
+fn thread(
+    ui: &mut Ui,
+    styles: &Styles,
+    expected: Option<&str>,
+    thread: &Thread,
+    docs: &mut std::slice::Iter<'_, Option<document::Document>>,
+) {
+    let status = match thread.resolved {
+        Some(true) => "Resolved",
+        Some(false) => "Unresolved",
+        None => "Resolution unknown",
+    };
+    let anchor = thread.line.or(thread.original_line).map_or_else(
+        || thread.path.clone(),
+        |line| format!("{}:{line}", thread.path),
+    );
+    let label = format!(
+        "{anchor} · {status}{}",
+        if thread.outdated { " · Outdated" } else { "" }
+    );
+    text(ui, styles, "anchor", &label, Type::LABEL, role::TEXT, true);
+    if let Some(url) = &thread.html_url
+        && expected.is_some_and(|expected| source_matches(url, expected))
+        && button(
+            ui,
+            styles,
+            None,
+            Id::new("source"),
+            Button::new(Kind::Ghost, "Open on GitHub"),
+        )
+    {
+        crate::app::open_url(url);
+    }
+    for (index, entry) in thread.comments.iter().enumerate() {
+        let doc = docs.next().and_then(Option::as_ref);
+        if index == 0 {
+            comment(ui, styles, entry, doc);
+        } else {
+            ui.container(Id::new("reply").with(index as u64), &reply(), |ui| {
+                comment(ui, styles, entry, doc);
+            });
+        }
+    }
+}
+
+/// A group's heading: one quiet strong line above its entries, set on the
+/// same edge as the column's words.
+fn heading(ui: &mut Ui, styles: &Styles, id: &str, label: &str) {
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .align(Align::Start, Align::Center)
+        .padding(Edges {
+            top: space::S16,
+            bottom: space::S4,
+            left: space::S16,
+            right: space::S16,
+        });
+    ui.container(Id::new(id), &row, |ui| {
+        text(
+            ui,
+            styles,
+            "title",
+            label,
+            Type::UI.weight(600),
+            role::TEXT,
+            false,
+        );
+    });
+}
+
+/// A follow-up in a file thread, one indent step inside the comment it
+/// answers.
+fn reply() -> Style {
+    Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(space::S16, 0.0))
+        .gap(space::S8)
+}
+
+/// Whether a review says something of its own. GitHub writes a review with
+/// no body and the state `COMMENTED` for a batch of inline comments: its
+/// words are the file threads, which the reader shows under their own
+/// heading. An approval, a request for changes, a dismissal or any written
+/// body is an event the conversation shows.
+fn substantive(entry: &Comment) -> bool {
+    !entry.body.trim().is_empty() || entry.state.as_deref() != Some("COMMENTED")
+}
+
+/// When an entry was written, in the reader's zone, as the product writes
+/// times; a payload with no time, or one GitHub wrote in another shape,
+/// shows none.
+fn when(entry: &Comment) -> Option<String> {
+    when_in(entry, &chrono::Local)
+}
+
+fn when_in<Z>(entry: &Comment, zone: &Z) -> Option<String>
+where
+    Z: chrono::TimeZone,
+    Z::Offset: std::fmt::Display,
+{
+    let at = chrono::DateTime::parse_from_rfc3339(entry.time()?).ok()?;
+    Some(crate::zone::text_in(at, zone, "%b %-d, %H:%M"))
 }
 
 fn source_matches(raw: &str, expected: &str) -> bool {
@@ -593,8 +713,150 @@ fn comment(ui: &mut Ui, styles: &Styles, entry: &Comment, doc: Option<&document:
                 false,
             );
         }
+        if let Some(time) = when(entry) {
+            text(ui, styles, "time", &time, Type::LABEL, role::TEXT_3, false);
+        }
     });
-    if !entry.body.is_empty() {
+    if !entry.body.trim().is_empty() {
         prose(ui, styles, &entry.body, doc);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ev_protocol::github_pulls::Author;
+
+    use super::*;
+
+    fn entry(body: &str, state: Option<&str>) -> Comment {
+        Comment {
+            author: Author {
+                login: Some("maya".into()),
+            },
+            body: body.into(),
+            state: state.map(str::to_owned),
+            created_at: None,
+            submitted_at: None,
+        }
+    }
+
+    fn conversation_value() -> serde_json::Value {
+        serde_json::json!({
+            "repository": "example/ev",
+            "item": {
+                "number": 42,
+                "title": "Keep the route",
+                "state": "open",
+                "author": {"login": "maya"},
+                "body": "The description.",
+            },
+            "comments": [
+                {"author": {"login": "eli"}, "body": "A note."},
+            ],
+            "reviews": [
+                {"author": {"login": "riley"}, "state": "COMMENTED", "body": ""},
+                {"author": {"login": "sam"}, "state": "CHANGES_REQUESTED", "body": "Cover the narrow layout."},
+            ],
+            "threads": [{
+                "path": "src/review.rs",
+                "line": 42,
+                "outdated": false,
+                "resolved": false,
+                "comments": [
+                    {"author": {"login": "riley"}, "body": "Keep this check."},
+                    {"author": {"login": "eli"}, "body": "Covered by the fence."},
+                ],
+            }],
+            "complete": true,
+        })
+    }
+
+    #[test]
+    fn a_bodyless_comment_wrapper_is_not_discussion_but_every_other_event_is() {
+        assert!(substantive(&entry("", None)));
+        assert!(!substantive(&entry("", Some("COMMENTED"))));
+        assert!(
+            !substantive(&entry(" \n", Some("COMMENTED"))),
+            "whitespace is no written body"
+        );
+        assert!(substantive(&entry("words", Some("COMMENTED"))));
+        assert!(substantive(&entry("", Some("APPROVED"))));
+        assert!(substantive(&entry("", Some("CHANGES_REQUESTED"))));
+        assert!(substantive(&entry("", Some("DISMISSED"))));
+        // a state the reader does not know is still an event of its own
+        assert!(substantive(&entry("", Some("REVIEWED"))));
+    }
+
+    #[test]
+    fn a_time_uses_the_field_the_entry_carries_and_the_readers_zone() {
+        let zone = chrono::FixedOffset::east_opt(2 * 3600).expect("a zone");
+        let mut comment = entry("", None);
+        comment.created_at = Some("2026-10-18T14:03:00Z".into());
+        assert_eq!(when_in(&comment, &zone).as_deref(), Some("Oct 18, 16:03"));
+        let mut review = entry("", Some("APPROVED"));
+        review.submitted_at = Some("2026-10-19T08:30:00Z".into());
+        assert_eq!(when_in(&review, &zone).as_deref(), Some("Oct 19, 10:30"));
+        review.created_at = Some("2026-10-18T14:03:00Z".into());
+        assert_eq!(
+            when_in(&review, &zone).as_deref(),
+            Some("Oct 18, 16:03"),
+            "a comment's time wins when a payload carries both"
+        );
+        assert_eq!(when_in(&entry("", None), &zone), None);
+        comment.created_at = Some("yesterday".into());
+        assert_eq!(
+            when_in(&comment, &zone),
+            None,
+            "an unreadable time shows none"
+        );
+    }
+
+    #[test]
+    fn bodies_keep_a_slot_for_every_entry_a_wrapper_included() {
+        let conversation: PullConversation =
+            serde_json::from_value(conversation_value()).expect("a conversation");
+        let docs = prepare_prose(&conversation);
+        assert_eq!(
+            docs.len(),
+            1 + conversation.comments.len()
+                + conversation.reviews.len()
+                + conversation.threads[0].comments.len()
+        );
+        assert!(docs[0].is_some(), "the description");
+        assert!(docs[1].is_some(), "the comment");
+        assert!(docs[2].is_none(), "the wrapper has no body to derive");
+        assert!(docs[3].is_some(), "the request for changes");
+        assert!(docs[4].is_some(), "the thread's first comment");
+        assert!(docs[5].is_some(), "the thread's reply");
+    }
+
+    #[test]
+    fn a_styled_block_keeps_the_text_the_parser_marks() {
+        let doc = document::derive("The `select` check reads [the route](https://example.com).");
+        let Some(document::Piece::Row(at)) = doc.pieces.last() else {
+            panic!("a paragraph");
+        };
+        let row = doc.rows.get(*at as usize).expect("the paragraph's row");
+        let RowBody::Text(block) = &*row.body else {
+            panic!("a text row");
+        };
+        assert_eq!(
+            &*block.text, "The select check reads the route.",
+            "markers are not words"
+        );
+        assert!(
+            block
+                .spans
+                .iter()
+                .any(|span| span.style.has(ev_live::row::SpanStyle::CODE)),
+            "the code span survives"
+        );
+        assert!(
+            block
+                .spans
+                .iter()
+                .any(|span| span.style.has(ev_live::row::SpanStyle::LINK)),
+            "the link span survives"
+        );
     }
 }

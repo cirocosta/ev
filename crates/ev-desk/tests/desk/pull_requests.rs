@@ -380,6 +380,97 @@ fn a_narrow_pull_tab_keeps_refresh_and_session_action_on_one_row() {
     assert_eq!(pull_serials(&mut rig).len(), 1);
 }
 
+/// A fixture with every shape the reader groups: written comments with and
+/// without a time, a review batch GitHub wraps around inline comments, a
+/// substantive review event, and a file thread with a reply.
+fn grouped_conversation(number: u64, title: &str) -> serde_json::Value {
+    json!({
+        "repository": "example/groups",
+        "item": {
+            "number": number,
+            "title": title,
+            "state": "open",
+            "author": {"login": "maya"},
+            "body": "Body of the groups pull.",
+        },
+        "comments": [
+            {"author": {"login": "eli"}, "body": "A note with a time.", "created_at": "2026-10-18T14:03:00Z"},
+            {"author": {"login": "old"}, "body": "A note from an older payload."},
+        ],
+        "reviews": [
+            {"author": {"login": "ghost"}, "state": "COMMENTED", "body": "", "submitted_at": "2026-10-18T16:00:00Z"},
+            {"author": {"login": "ada"}, "state": "APPROVED", "body": "", "submitted_at": "2026-10-19T09:12:00Z"},
+            {"author": {"login": "sam"}, "state": "CHANGES_REQUESTED", "body": "Please cover the narrow layout.", "submitted_at": "2026-10-19T10:04:00Z"},
+        ],
+        "threads": [{
+            "path": "src/review.rs",
+            "line": 42,
+            "resolved": false,
+            "outdated": false,
+            "html_url": "https://github.com/example/groups/pull/42#discussion_r1",
+            "comments": [
+                {"author": {"login": "riley"}, "body": "Keep this check tied to the selected route.", "created_at": "2026-10-18T16:00:00Z"},
+                {"author": {"login": "maya"}, "body": "Covered by the route fence.", "created_at": "2026-10-18T17:05:00Z"},
+            ],
+        }],
+        "complete": true,
+    })
+}
+
+#[test]
+fn the_conversation_shows_times_in_groups_and_skips_bodyless_comment_wrappers() {
+    let server = FakeServer::start("alpha");
+    repo(&server, "groups");
+    let (detail, _other) = two_pulls(&server, "groups");
+    server.set_route("GET", &detail, 200, grouped_conversation(42, "Fix groups"));
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix groups");
+    click_row(&mut rig, "#42 Fix groups");
+    wait_label(&mut rig, "A note with a time.");
+    // the reader writes the reader's own zone, like the rest of the product
+    let at = |raw: &str| {
+        ev_desk::zone::local(
+            chrono::DateTime::parse_from_rfc3339(raw).expect("a time"),
+            "%b %-d, %H:%M",
+        )
+    };
+    wait_label(&mut rig, &at("2026-10-18T14:03:00Z"));
+    wait_label(&mut rig, &at("2026-10-19T09:12:00Z"));
+    wait_label(&mut rig, &at("2026-10-18T17:05:00Z"));
+    // the review GitHub writes for inline comments alone says nothing the
+    // threads do not say, and is left out; its author is seen nowhere else
+    assert!(
+        rig.center_of("ghost").is_none() && rig.center_of("Reviewed").is_none(),
+        "a bodyless COMMENTED wrapper is not an entry"
+    );
+    // an approval and a request for changes are events of their own
+    wait_label(&mut rig, "ada");
+    wait_label(&mut rig, "Approved");
+    wait_label(&mut rig, "Please cover the narrow layout.");
+    // an entry with no time still reads
+    wait_label(&mut rig, "old");
+    wait_label(&mut rig, "A note from an older payload.");
+    // the groups are in reading order, threads below the discussion
+    wait_label(&mut rig, "Discussion");
+    wait_label(&mut rig, "File threads");
+    wait_label(&mut rig, "Covered by the route fence.");
+    let discussion = rig.rect_of("Discussion").expect("discussion heading");
+    let entry = rig.rect_of("A note with a time.").expect("first note");
+    let threads = rig.rect_of("File threads").expect("threads heading");
+    let reply = rig.rect_of("Covered by the route fence.").expect("reply");
+    assert!(
+        discussion.1 < entry.1 && entry.1 < threads.1 && threads.1 < reply.1,
+        "Discussion, its entries, File threads and the reply read in order"
+    );
+    let anchor = rig
+        .rect_of("Keep this check tied to the selected route.")
+        .expect("thread root");
+    assert!(
+        anchor.0 < reply.0,
+        "a reply is indented under the comment it answers"
+    );
+}
+
 #[test]
 fn a_cold_page_checks_again_without_a_click() {
     let server = FakeServer::start("alpha");

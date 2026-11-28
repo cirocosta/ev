@@ -45,7 +45,11 @@ A restored tab keeps the repository it was saved with: if the checkout now
 resolves elsewhere, the tab refuses the read instead of showing another
 repository's pull request.
 The
-tab shows the conversation and inline review threads. **Refresh** rechecks
+tab shows the conversation and inline review threads. Each written entry shows
+its author and the time GitHub recorded, in the reader's local zone. The
+discussion and the file threads are separate groups; a review GitHub files only
+to carry inline comments is left out, while approvals, requests for changes and
+written reviews stay. **Refresh** rechecks
 the checkout's repository and reads the conversation again without hiding
 the text or losing the reading position. If the checkout now points to a
 different repository, the tab refuses that read and keeps its content.
