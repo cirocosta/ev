@@ -568,6 +568,68 @@ fn a_refresh_press_during_a_roster_poll_is_absorbed() {
 }
 
 #[test]
+fn refresh_changes_reads_the_selected_patch_before_the_passive_batch() {
+    use std::time::Duration;
+
+    let rows = (0..9)
+        .map(|i| untracked(&format!("file-{i}.txt")))
+        .collect::<Vec<_>>();
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1440.0, 2000.0);
+    let first = open_unstaged_roster(&mut rig, &bus, rows.clone());
+    for i in first..first + 9 {
+        wait_for(&mut rig, &bus, i + 1);
+        let Operation::WorktreePatch { path, .. } =
+            bus.git.lock().unwrap()[i].query.operation.clone()
+        else {
+            panic!("initial patch request {i}");
+        };
+        draw_reply(&mut rig, &bus, i, worktree_patch(&path, "before-refresh"));
+    }
+
+    rig.script.advance(Duration::from_secs(3));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 10);
+    draw_reply(&mut rig, &bus, first + 9, Answer::Worktree(rows.clone()));
+    wait_for(&mut rig, &bus, first + 11);
+    let Operation::WorktreePatch { path, .. } =
+        bus.git.lock().unwrap()[first + 10].query.operation.clone()
+    else {
+        panic!("passive batch request");
+    };
+    assert_ne!(path, "file-4.txt");
+    rig.click_label("Jump to file");
+    rig.click_label("file-4.txt");
+    rig.click_label("Refresh Changes");
+    draw_reply(
+        &mut rig,
+        &bus,
+        first + 10,
+        worktree_patch(&path, "before-refresh"),
+    );
+    wait_for(&mut rig, &bus, first + 12);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 11].query.operation,
+        Operation::Worktree
+    );
+    draw_reply(&mut rig, &bus, first + 11, Answer::Worktree(rows));
+    wait_for(&mut rig, &bus, first + 13);
+    assert!(matches!(
+        &bus.git.lock().unwrap()[first + 12].query.operation,
+        Operation::WorktreePatch { path, .. } if path == "file-4.txt"
+    ));
+    draw_reply(
+        &mut rig,
+        &bus,
+        first + 12,
+        worktree_patch("file-4.txt", "after-refresh"),
+    );
+    rig.settle("the selected patch repaints immediately", |desk| {
+        shows_patch(desk, "after-refresh")
+    });
+}
+
+#[test]
 fn a_same_count_change_repaints_through_rotation() {
     use std::time::Duration;
 

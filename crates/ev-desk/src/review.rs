@@ -259,6 +259,7 @@ pub struct Review {
     worktree_rows: [usize; 2],
     worktree_total: usize,
     worktree_refresh: bool,
+    refresh_selected: Option<usize>,
     refresh_patches: Vec<usize>,
     last_refreshed_patch: Option<usize>,
     worktree_pending: Option<u64>,
@@ -353,6 +354,7 @@ impl Review {
             worktree_rows: [0; 2],
             worktree_total: 0,
             worktree_refresh: false,
+            refresh_selected: None,
             refresh_patches: Vec::new(),
             last_refreshed_patch: None,
             worktree_pending: None,
@@ -495,7 +497,7 @@ impl Review {
                 self.patch_request()
             }
         } else if self.worktree.is_some() {
-            if self.patch.files.is_none() || std::mem::take(&mut self.worktree_refresh) {
+            if self.patch.files.is_none() || self.worktree_refresh && !self.roster_in_flight() {
                 Some(Operation::Worktree)
             } else {
                 self.patch_request()
@@ -537,16 +539,17 @@ impl Review {
         }
         let files = self.patch.files.as_ref()?;
         let selected = self.patch.jump.unwrap_or(self.patch.selected);
-        let index =
-            if previewable(files.get(selected)?) && !self.patch.patches.contains_key(&selected) {
-                selected
-            } else {
-                self.diff.waiting().or_else(|| {
-                    let index = self.refresh_patches.pop()?;
-                    self.last_refreshed_patch = Some(index);
-                    Some(index)
-                })?
-            };
+        let index = if let Some(index) = self.refresh_selected.take() {
+            index
+        } else if previewable(files.get(selected)?) && !self.patch.patches.contains_key(&selected) {
+            selected
+        } else {
+            self.diff.waiting().or_else(|| {
+                let index = self.refresh_patches.pop()?;
+                self.last_refreshed_patch = Some(index);
+                Some(index)
+            })?
+        };
         self.refresh_patches.retain(|&entry| entry != index);
         let file = files.get(index)?;
         if !previewable(file) {
@@ -616,10 +619,6 @@ impl Review {
                 if !self.roster_in_flight() {
                     self.ticket += 1;
                     self.worktree_pending = Some(self.ticket);
-                    if self.worktree.is_some() {
-                        // the periodic poll answers a queued refresh too
-                        self.worktree_refresh = false;
-                    }
                     queries[0] = Some((
                         self.ticket,
                         Query {
@@ -666,7 +665,7 @@ impl Review {
                 Ok(Received::Answer(Answer::Worktree(changes))) => {
                     self.accept_worktree(now, changes);
                 }
-                _ => {}
+                _ => self.worktree_refresh = false,
             }
             return Some(true);
         }
@@ -693,6 +692,7 @@ impl Review {
         let Some(side) = self.worktree else {
             return;
         };
+        let explicit = std::mem::take(&mut self.worktree_refresh);
         self.worktree_total = changes.len();
         // a full answer is a fresh roster: the next idle poll waits from
         // here, so opening or refreshing never repeats its own request. it
@@ -709,6 +709,20 @@ impl Review {
                 .zip(files.iter()))
         }) {
             self.queue_patch_refresh();
+            // the accepted roster has the same index-to-path mapping.
+            // read the selected patch before resuming the passive batch.
+            if explicit {
+                let index = self.patch.jump.unwrap_or(self.patch.selected);
+                if self
+                    .patch
+                    .files
+                    .as_ref()
+                    .and_then(|files| files.get(index))
+                    .is_some_and(previewable)
+                {
+                    self.refresh_selected = Some(index);
+                }
+            }
             return;
         }
         let (groups, files) = changes.map(|c| (c.group, c.file.clone())).unzip();
@@ -721,6 +735,7 @@ impl Review {
     }
 
     fn clear_patch(&mut self, trees: Option<Trees>) {
+        self.refresh_selected = None;
         self.refresh_patches.clear();
         self.last_refreshed_patch = None;
         self.patch.clear(trees);
@@ -794,6 +809,9 @@ impl Review {
                         diff::PreparedPatch::unavailable(refusal),
                     );
                     return true;
+                }
+                if operation == Operation::Worktree {
+                    self.worktree_refresh = false;
                 }
                 if self.worktree.is_some() {
                     // a failed roster keeps its idle cadence instead of
