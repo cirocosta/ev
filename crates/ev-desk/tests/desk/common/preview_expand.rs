@@ -93,12 +93,26 @@ pub fn fixture() -> TimelineRig {
     fixture_source(SOURCE)
 }
 
+pub fn companion_fixture() -> TimelineRig {
+    fixture_with(SOURCE, true)
+}
+
 pub fn fixture_source(source: &str) -> TimelineRig {
+    fixture_with(source, false)
+}
+
+fn fixture_with(source: &str, companion: bool) -> TimelineRig {
     let mut rig = TimelineRig::new(&journal_titled("Docs", &[("hi", "hello")]));
     rig.desk()
         .stage_file("README.md", source, ev_desk::file_tabs::Staged::Normal);
-    rig.desk().toggle_file_preview();
-    rig.send(Event::Visibility(true));
+    if companion {
+        rig.send(Event::Visibility(true));
+        rig.nudge();
+        rig.click_label("Open Preview");
+    } else {
+        rig.desk().toggle_file_preview();
+        rig.send(Event::Visibility(true));
+    }
     rig.wait("the ready diagram is presented", |desk| {
         desk.shown_preview()
             .is_some_and(|p| !p.asking() && p.drawn())

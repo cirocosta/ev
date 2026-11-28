@@ -28,6 +28,22 @@ fn ready_canvas_opens_on_primary_down_and_escape_returns_to_preview() {
 }
 
 #[test]
+fn companion_diagram_expands_and_returns_to_the_same_tab() {
+    let mut rig = crate::common::preview_expand::companion_fixture();
+    let companion = rig.desk().views().shown;
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_some());
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert_eq!(rig.desk().views().shown, companion);
+    assert_rests(&mut rig, "dismissed companion diagram");
+}
+
+#[test]
 fn busy_layout_cache_markdown_expand_opens_on_one_click() {
     let mut rig = fixture();
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));

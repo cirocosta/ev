@@ -550,6 +550,9 @@ impl Desk {
                         Some(crate::views::Body::File(_)) => {
                             self.file_page(ui, serial, width, clipboard);
                         }
+                        Some(crate::views::Body::Preview { source, .. }) => {
+                            self.preview_tab_page(ui, serial, *source, clipboard);
+                        }
                         Some(crate::views::Body::Terminal(_)) => self.term_page(ui, serial),
                         Some(crate::views::Body::Review(_)) => {
                             self.review_page(ui, serial, width, clipboard);
@@ -911,6 +914,7 @@ impl Desk {
                     }
                     Resource::View(serial) => {
                         if !self.paint_file(cx, serial)
+                            && !self.paint_preview_tab(cx, serial)
                             && !self.views.paint_term(cx, serial)
                             && !self.paint_review(cx, serial)
                         {

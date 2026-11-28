@@ -449,7 +449,7 @@ impl Desk {
             Action::Minimize => self.minimize = true,
             Action::NextNeeding => self.open_next_needing(),
             Action::ToggleFiles => self.toggle_files(),
-            Action::ToggleFilePreview => self.toggle_file_preview(),
+            Action::ToggleFilePreview => self.switch_preview_tab(),
             Action::FocusComposer => {
                 if self.show_conversation_first() {
                     self.focus_composer();

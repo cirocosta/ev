@@ -301,7 +301,7 @@ fn hidden_candidate_keeps_its_ticket_until_shown() {
         .and_then(|tab| tab.preview.as_ref())
         .expect("hidden preview");
     assert_eq!(hidden.preparation(), Some(asked));
-    rig.desk().open_file_as("README.md", 0, true);
+    rig.desk().show_view(first);
     rig.desk().md_gate().hold(false);
     rig.nudge();
     shown(&mut rig);

@@ -33,9 +33,80 @@ pub fn load(rig: &mut Rig, bus: &Bus, n: usize, text: &str) {
     rig.pump();
 }
 
-/// Cmd-Shift-V.
+/// Exercise the legacy in-tab rendering used by the geometry probes.
 pub fn toggle(rig: &mut Rig) {
-    rig.key(Key::char('v'), Modifiers::META | Modifiers::SHIFT, code::V);
+    rig.desk().toggle_file_preview();
+    rig.nudge();
+}
+
+#[test]
+fn open_preview_creates_a_companion_that_follows_unsaved_text() {
+    use ev_desk::views::Body;
+    let (mut rig, bus) = with_file("notes.md", "A paragraph.\n");
+    rig.resize(1440.0, 900.0);
+    let source = rig.desk().views().shown.unwrap();
+    rig.click_label("Open Preview");
+    let companion = rig.desk().views().shown.unwrap();
+    assert_ne!(source, companion);
+    assert!(matches!(rig.desk().views().get(companion).unwrap().body,
+        Body::Preview { source: from, .. } if from == source));
+    rig.settle("the companion paints the file", |desk| {
+        desk.shown_preview().is_some_and(|p| p.drawn())
+    });
+    assert!(
+        painted(&mut rig)
+            .iter()
+            .any(|line| line.contains("A paragraph"))
+    );
+    let at = rig.center_of("notes.md (preview)").expect("preview tab");
+    let pane = rig.desk().panes().command();
+    let id = ev_ui::Id::within(
+        ev_ui::Id::new("pane").with(pane.serial()),
+        ev_ui::Id::new("pane-root"),
+    );
+    let body = rig.script.handler().geometry().rect(id).unwrap();
+    let drop = (body.x + body.w - 12.0, body.y + 200.0);
+    for (kind, point) in [
+        (PointerKind::Down, (at.x, at.y)),
+        (PointerKind::Moved, drop),
+        (PointerKind::Up, drop),
+    ] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, point).with_button(ev_host::Button::Left),
+        ));
+        rig.pump();
+    }
+    use ev_desk::panes::Resource;
+    assert_ne!(
+        rig.desk().panes().placement(Resource::View(source)),
+        rig.desk().panes().placement(Resource::View(companion)),
+        "the companion moved beside the editor"
+    );
+    rig.desk().show_view(source);
+    rig.nudge();
+    type_in_editor(&mut rig, "Unsaved: ");
+    rig.nudge();
+    rig.settle("the unfocused companion paints the unsaved edit", |desk| {
+        let Body::File(tab) = &desk.views().get(source).unwrap().body else {
+            return false;
+        };
+        let revision = tab.host.editor().document().buffer().revision();
+        desk.views().shown == Some(source)
+            && tab
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.drawn() && p.shown() == Some(revision))
+    });
+    rig.desk().show_view(companion);
+    rig.nudge();
+    assert!(
+        painted(&mut rig)
+            .iter()
+            .any(|line| line.contains("Unsaved:"))
+    );
+    assert_eq!(bus.file_calls().len(), 1, "no preview read or save");
+    rig.desk().close_view(companion);
+    assert!(rig.desk().shown_file_tab_mut().unwrap().dirty());
 }
 
 /// Waits until the preview on screen shows the editor's text as it is
@@ -853,10 +924,19 @@ fn a_markdown_file_opens_as_a_preview_from_a_link_and_in_the_editor_otherwise() 
         out
     });
     load(&mut rig, &bus, 0, &guide);
-    shown(&mut rig);
-    let tab = rig.desk().file_tabs().shown_tab().expect("the guide");
+    rig.settle("the companion paints the guide", |desk| {
+        desk.shown_preview().is_some_and(|preview| preview.drawn())
+    });
+    use ev_desk::views::Body;
+    let views = rig.desk().views();
+    let Body::Preview { source, .. } = &views.get(views.shown.unwrap()).unwrap().body else {
+        panic!("expected a companion preview tab");
+    };
+    let Body::File(tab) = &views.get(*source).unwrap().body else {
+        panic!("expected a source editor tab");
+    };
     assert_eq!(tab.identity.path, "docs/guide.md");
-    assert_eq!(tab.mode, FileMode::Preview);
+    assert_eq!(tab.mode, FileMode::Edit);
     // its line 3 (from 1) is the piece on top
     assert_eq!(
         rig.desk()

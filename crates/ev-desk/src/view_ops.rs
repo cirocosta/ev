@@ -156,6 +156,7 @@ impl Desk {
             | Body::Prompt(_)
             | Body::Review(_)
             | Body::Browser(_)
+            | Body::Preview { .. }
             | Body::Timeline(_) => {}
         }
         self.set_settings_open(false);
@@ -176,6 +177,15 @@ impl Desk {
     pub fn close_view(&mut self, serial: u64) {
         match self.views.get(serial).map(|view| &view.body) {
             Some(Body::File(_)) => return self.close_file(serial),
+            Some(Body::Preview { source, .. }) => {
+                let source = *source;
+                let focused = self.command_resource() == Some(crate::panes::Resource::View(serial));
+                self.remove_preview_tab(serial, source);
+                if focused {
+                    self.show_file(source);
+                }
+                return;
+            }
             Some(Body::Terminal(_)) => return self.close_terminal(serial),
             Some(_) => {}
             None => return,

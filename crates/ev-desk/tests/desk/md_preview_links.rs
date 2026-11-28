@@ -84,10 +84,12 @@ fn a_heading_link_scrolls_and_web_and_mail_links_go_to_the_host() {
 }
 
 #[test]
-fn cmd_f_searches_the_previews_rows_in_the_find_bar() {
+fn cmd_f_searches_the_companion_previews_rows() {
     let (mut rig, _bus) = with_file("guide.md", &document());
-    toggle(&mut rig);
-    shown(&mut rig);
+    rig.click_label("Open Preview");
+    rig.settle("companion is ready", |desk| {
+        desk.shown_preview().is_some_and(|p| p.drawn())
+    });
     rig.cmd('f', code::F);
     assert!(rig.rect_of("Find in preview").is_some());
     assert!(
@@ -103,8 +105,7 @@ fn cmd_f_searches_the_previews_rows_in_the_find_bar() {
             .is_some_and(|s| !s.scanning() && s.set().len() == 1)
     });
     // it went to the match: the paragraph under the heading shows
-    rig.nudge();
-    shown(&mut rig);
+    rig.pump();
     assert!(
         painted(&mut rig).iter().any(|t| t == "Run the installer."),
         "the match is in view"

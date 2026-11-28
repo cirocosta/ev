@@ -16,13 +16,16 @@ use std::sync::Arc;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 use crate::app::Desk;
-use crate::chrome::controls::{Button, Kind, button, segmented};
+#[cfg(feature = "probe")]
+use crate::chrome::controls::segmented;
+use crate::chrome::controls::{Button, Kind, button};
 use crate::document::Phase;
 use crate::feed::hit::Hit;
 use crate::file_tabs::FileMode;
 use crate::icons::Mark;
 use crate::md_preview::{MdPreview, TOP, is_markdown};
 use crate::theme::{Styles, height, role, space};
+use crate::{panes::Resource, views::Body};
 
 /// How far one click of an arrow scrolls a wide diagram, in points: the
 /// feed's step.
@@ -40,7 +43,26 @@ pub struct PageOut {
     pub(crate) copy: Option<(usize, String)>,
 }
 
-/// The shared mode control at the right of a Markdown file tab.
+pub(crate) fn open_button(ui: &mut Ui, styles: &Styles) -> bool {
+    let mut clicked = false;
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
+        .padding(Edges::xy(space::S12, 0.0))
+        .align(Align::End, Align::Center);
+    ui.container(Id::new("preview-command"), &row, |ui| {
+        clicked = button(
+            ui,
+            styles,
+            None,
+            Id::new("open-preview"),
+            Button::new(Kind::Ghost, "Open Preview"),
+        );
+    });
+    clicked
+}
+
+/// The shared mode control used by legacy preview probes.
+#[cfg(feature = "probe")]
 pub(crate) fn head(ui: &mut Ui, styles: &Styles, mode: FileMode) -> Option<FileMode> {
     let row = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
@@ -194,6 +216,142 @@ pub(crate) fn page(
 }
 
 impl Desk {
+    pub(crate) fn preview_source(&self, serial: u64) -> Option<u64> {
+        match &self.views.get(serial)?.body {
+            Body::Preview { source, .. } => Some(*source),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn preview_file_serial(&self, serial: u64) -> Option<u64> {
+        self.preview_source(serial).or_else(|| {
+            self.views
+                .file(serial)
+                .filter(|tab| tab.mode.shows_preview())
+                .map(|tab| tab.serial)
+        })
+    }
+
+    pub(crate) fn preview_companion(&self, source: u64) -> Option<u64> {
+        self.views.iter().find_map(|view| match view.body {
+            Body::Preview { source: s, .. } if source == s => Some(view.serial),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn open_preview_tab(&mut self, source: u64) {
+        self.open_preview_tab_at(source, None);
+    }
+
+    pub(crate) fn open_preview_tab_at(&mut self, source: u64, line: Option<u32>) {
+        if let Some(serial) = self.preview_companion(source) {
+            self.show_view(serial);
+            return;
+        }
+        let Some(tab) = self
+            .views
+            .file(source)
+            .filter(|tab| tab.pending_route.is_none() && is_markdown(&tab.identity.path))
+        else {
+            return;
+        };
+        let label = format!("{} (preview)", tab.label);
+        let owner = self.views.get(source).expect("source view").owner.clone();
+        let pane = self
+            .panes
+            .placement(Resource::View(source))
+            .unwrap_or(self.panes.command());
+        self.set_file_mode(source, FileMode::Edit);
+        self.apply_file_mode(source);
+        if let Some(tab) = self.views.file_mut(source) {
+            if let Some(line) = line {
+                tab.preview_line = line;
+            } else if *tab.host.phase() == Phase::Ready {
+                tab.preview_line =
+                    u32::try_from(tab.host.editor().visible_lines().start).unwrap_or(u32::MAX);
+            }
+        }
+        let serial = self.push_view_in(pane, &owner, Body::Preview { source, label });
+        self.show_view(serial);
+    }
+
+    pub(crate) fn handoff_preview_line(&mut self, source: u64) {
+        if let Some(tab) = self.views.file_mut(source)
+            && let Some(top) = tab.preview.as_deref().and_then(MdPreview::top_line)
+        {
+            tab.preview_line = top;
+            if *tab.host.phase() == Phase::Ready {
+                tab.host.editor_mut().scroll_to_line(top as usize);
+            }
+        }
+    }
+
+    pub(crate) fn switch_preview_tab(&mut self) {
+        if let Some(Resource::View(serial)) = self.command_resource() {
+            if let Some(source) = self.preview_source(serial) {
+                self.handoff_preview_line(source);
+                self.show_file(source);
+            } else {
+                self.open_preview_tab(serial);
+            }
+        }
+    }
+
+    pub(crate) fn remove_preview_tab(&mut self, serial: u64, source: u64) {
+        self.dismiss_view_expansion(serial);
+        self.views.remove(serial);
+        self.forget_view(serial, None);
+        self.retire_file_preview(source);
+        self.tabs_changed();
+        self.again = true;
+    }
+
+    pub(crate) fn preview_tab_page(
+        &mut self,
+        ui: &mut Ui,
+        serial: u64,
+        source: u64,
+        clipboard: &mut crate::feed::copy::FeedClipboard,
+    ) {
+        if self.command_resource() == Some(Resource::View(serial)) && self.take_preview_key(ui) {
+            self.handoff_preview_line(source);
+            self.show_file(source);
+        }
+        if let Some(tab) = self.views.file_mut(source)
+            && ui.presentation_visible()
+            && std::mem::take(&mut tab.unstarted)
+        {
+            tab.host.start();
+            tab.describe();
+        }
+        self.sync_file_preview(source);
+        let focus = self.command_resource() == Some(Resource::View(serial))
+            && std::mem::take(&mut self.focus_view);
+        let Some(tab) = self.views.file_mut(source) else {
+            return;
+        };
+        let Some(preview) = tab.preview.as_mut() else {
+            let caption = ui.theme().caption;
+            ui.label(Id::new("source-status"), &tab.page, &caption, true);
+            return;
+        };
+        let mut out = page(
+            ui,
+            &self.styles,
+            (&mut self.marks, &mut self.float_marks),
+            preview,
+            focus,
+        );
+        if let Some((order, text)) = out.copy.take() {
+            clipboard.offer(order, crate::feed::copy::FeedCopy::Text(text));
+        }
+        if out.edit {
+            self.handoff_preview_line(source);
+            self.show_file(source);
+        }
+        self.file_preview_out(source, &out);
+    }
+
     /// Toggle File Preview: the Markdown file on screen switches between
     /// the editor and its preview. Any other file stays as it is.
     pub fn toggle_file_preview(&mut self) {
@@ -278,10 +436,11 @@ impl Desk {
     /// Makes the preview before declaration. Its post-layout paint asks
     /// for rows only once the actual preview area is known.
     pub(crate) fn sync_file_preview(&mut self, serial: u64) {
+        let companion = self.preview_companion(serial).is_some();
         let Some(tab) = self.views.file_mut(serial) else {
             return;
         };
-        if !tab.mode.shows_preview() || *tab.host.phase() != Phase::Ready {
+        if !(companion || tab.mode.shows_preview()) || *tab.host.phase() != Phase::Ready {
             return;
         }
         if tab.preview.is_none() {
@@ -410,14 +569,12 @@ impl Desk {
     /// Whether the preview on screen has a finished scan to take.
     pub(crate) fn preview_search_ready(&self) -> bool {
         self.views.iter().any(|view| {
-            self.resource_visible(crate::panes::Resource::View(view.serial))
-                && self.views.file(view.serial).is_some_and(|tab| {
-                    tab.mode.shows_preview()
-                        && tab
-                            .preview
-                            .as_ref()
-                            .is_some_and(|preview| preview.search_ready())
-                })
+            self.resource_visible(Resource::View(view.serial))
+                && self
+                    .preview_file_serial(view.serial)
+                    .and_then(|source| self.views.file(source))
+                    .and_then(|tab| tab.preview.as_deref())
+                    .is_some_and(MdPreview::search_ready)
         })
     }
 
@@ -427,18 +584,15 @@ impl Desk {
         if self.covered() {
             return false;
         }
-        let panes = &self.panes;
-        self.views.file_iter_mut().any(|tab| {
-            panes
-                .selected()
-                .any(|resource| resource == crate::panes::Resource::View(tab.serial))
-                && tab.mode.shows_preview()
-                && tab.preview.as_mut().is_some_and(|preview| {
-                    preview
-                        .view
-                        .layout()
-                        .is_some_and(|layout| layout.needs_frame)
-                })
+        self.panes.selected().any(|resource| {
+            let Resource::View(serial) = resource else {
+                return false;
+            };
+            self.preview_file_serial(serial)
+                .and_then(|source| self.views.file(source))
+                .and_then(|tab| tab.preview.as_deref())
+                .and_then(|preview| preview.view.layout())
+                .is_some_and(|layout| layout.needs_frame)
         })
     }
 
@@ -473,17 +627,21 @@ impl Desk {
 
     /// The preview of the file on screen, when it shows one.
     pub fn shown_preview(&self) -> Option<&MdPreview> {
+        let serial = self.views.shown?;
+        let source = self.preview_source(serial);
         self.views
-            .shown_file()
-            .filter(|tab| tab.mode.shows_preview())
+            .file(source.unwrap_or(serial))
+            .filter(|tab| source.is_some() || tab.mode.shows_preview())
             .and_then(|tab| tab.preview.as_deref())
     }
 
     /// The preview of the file on screen, to change: a test or a pose.
     pub fn shown_preview_mut(&mut self) -> Option<&mut MdPreview> {
+        let serial = self.views.shown?;
+        let source = self.preview_source(serial);
         self.views
-            .shown_file_mut()
-            .filter(|tab| tab.mode.shows_preview())
+            .file_mut(source.unwrap_or(serial))
+            .filter(|tab| source.is_some() || tab.mode.shows_preview())
             .and_then(|tab| tab.preview.as_deref_mut())
     }
 }

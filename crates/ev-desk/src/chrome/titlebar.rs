@@ -216,6 +216,7 @@ fn one_of<'a>(
                     middle: false,
                 },
                 Body::Files(_)
+                | Body::Preview { .. }
                 | Body::Details
                 | Body::Prompt(_)
                 | Body::Review(_)
@@ -225,6 +226,7 @@ fn one_of<'a>(
                     label: view.label(),
                     lead: Lead::Icon(match &view.body {
                         Body::Files(_) => Icon::Folder,
+                        Body::Preview { .. } => Icon::FileText,
                         Body::Details => Icon::Info,
                         Body::Review(_) => Icon::FilePen,
                         Body::Timeline(_) => Icon::ChartGantt,
