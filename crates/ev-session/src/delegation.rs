@@ -501,6 +501,8 @@ impl Session {
         // read before the request is sent: whoever sees the request knows
         // the grace has begun.
         let until = clock() + STOP_GRACE;
+        // own the displaced replay outside the owner guard, even on unwind.
+        let mut retired = None;
         let (place, machine, record_error, generation) = {
             let mut owner = lock(&self.inner);
             let delegations = owner.state.view.delegations();
@@ -557,7 +559,7 @@ impl Session {
                     mode: "queue".into(),
                     ..Default::default()
                 };
-                self.remote_children()?.bind_stop_task(
+                retired = self.remote_children()?.bind_stop_task(
                     &remote_handle(&machine, child),
                     &binding,
                     &input,
@@ -602,6 +604,7 @@ impl Session {
                     .unwrap_or_default(),
             )
         };
+        drop(retired);
         // the turn's flag may be set by now, or while the request is sent,
         // and the transport sends nothing under a set flag: the interrupt
         // goes under the session's, which only a close or unload sets.

@@ -41,6 +41,12 @@ pub type PreparedLaunch<'a> =
 #[doc(hidden)]
 pub type ObservationFence<'a> = dyn Fn(&mut dyn FnMut()) -> bool + 'a;
 
+/// A displaced replay the caller must drop outside the parent owner lock.
+#[doc(hidden)]
+pub struct RetiredObservation {
+    _observation: Observation,
+}
+
 #[doc(hidden)]
 pub struct ObservationEvidence {
     pub(crate) result: Result<Value>,
@@ -176,18 +182,20 @@ pub trait RemoteChildren: Send + Sync {
         Err(peers_unavailable())
     }
     fn decide(&self, handle: &RemoteHandle, decision: Decision, cancel: &AtomicBool) -> Result<()>;
-    /// Send the child the stop request, as steering input for the turn
-    /// of its task. False, with nothing sent, when that turn does not
-    /// run: the request would start one. Unavailable where the transport
-    /// cannot send it; the caller interrupts instead.
+    /// Bind the durable Stop target and return any replay displaced by the binding.
+    #[doc(hidden)]
     fn bind_stop_task(
         &self,
         _handle: &RemoteHandle,
         _parent: &Value,
         _input: &Input,
-    ) -> Result<()> {
-        Ok(())
+    ) -> Result<Option<RetiredObservation>> {
+        Ok(None)
     }
+    /// Send the child the stop request, as steering input for the turn
+    /// of its task. False, with nothing sent, when that turn does not
+    /// run: the request would start one. Unavailable where the transport
+    /// cannot send it; the caller interrupts instead.
     fn request_stop(&self, _handle: &RemoteHandle, _cancel: &AtomicBool) -> Result<bool> {
         Err(peers_unavailable())
     }
@@ -319,24 +327,26 @@ impl Drop for RetireProbe {
     }
 }
 impl Observation {
-    fn expect_task(&mut self, parent: &Value, input: &Input) -> Result<()> {
+    fn expect_task(&mut self, parent: &Value, input: &Input) -> Result<Option<Self>> {
         if let Some(expected) = &self.expected_text {
             if expected != &input.text || self.task != input.id || &self.parent != parent {
                 return Err(SessionError::conflict(
                     "remote child task or parent changed for the same identity",
                 ));
             }
-        } else {
-            // a stop may have cached events before it knew the binding.
-            // replay them with the binding before trusting their outcome.
-            *self = Self {
+            return Ok(None);
+        }
+        // a stop may have cached events before it knew the binding.
+        // replay them with the binding before trusting their outcome.
+        Ok(Some(std::mem::replace(
+            self,
+            Self {
                 task: input.id.clone(),
                 expected_text: Some(input.text.clone()),
                 parent: parent.clone(),
                 ..Default::default()
-            };
-        }
-        Ok(())
+            },
+        )))
     }
     fn bind_endpoint(&mut self, endpoint: &Endpoint) {
         if self.endpoint.as_ref() != Some(endpoint) {
@@ -526,11 +536,12 @@ impl RemotePool {
     ) -> T {
         let cell = self.observation(handle);
         let mut observation = lock(&cell);
-        let revision = observation.revision;
-        let result = f(&mut observation);
-        observation.revision = revision
+        let revision = observation
+            .revision
             .checked_add(1)
             .expect("observation revision exhausted");
+        let result = f(&mut observation);
+        observation.revision = revision;
         result
     }
     fn has_input(&self, client: &Client, handle: &RemoteHandle, input: &Input) -> bool {
@@ -767,7 +778,12 @@ impl RemotePool {
         drop(retired);
         result
     }
-    fn expect_task(&self, handle: &RemoteHandle, parent: &Value, input: &Input) -> Result<()> {
+    fn expect_task(
+        &self,
+        handle: &RemoteHandle,
+        parent: &Value,
+        input: &Input,
+    ) -> Result<Option<Observation>> {
         self.with_observation(handle, |observation| observation.expect_task(parent, input))
     }
 }
@@ -896,7 +912,7 @@ impl RemoteChildren for RemotePool {
         let client = self.client(&handle, cancel)?;
         Ok(Box::new(move |cancel, claim| {
             check(cancel)?;
-            self.expect_task(&handle, &description["parent"], &input)?;
+            drop(self.expect_task(&handle, &description["parent"], &input)?);
             if !claim()? {
                 return Ok(None);
             }
@@ -921,7 +937,7 @@ impl RemoteChildren for RemotePool {
         _finish_stop: bool,
         cancel: &AtomicBool,
     ) -> Result<Value> {
-        self.expect_task(handle, parent, input)?;
+        drop(self.expect_task(handle, parent, input)?);
         self.observe(handle, cancel)
     }
     fn observe_bound(
@@ -934,19 +950,23 @@ impl RemoteChildren for RemotePool {
         fence: &ObservationFence<'_>,
     ) -> Option<ObservationEvidence> {
         let cell = self.observation(handle);
-        let (base, binding) = under_fence(fence, || {
+        let mut retired = None;
+        let bound = under_fence(fence, || {
             let mut state = lock(&cell);
             let revision = state.revision;
-            let unbound = state.expected_text.is_none();
-            let binding = state.expect_task(parent, input);
-            if binding.is_ok() && unbound {
-                state.revision = revision
-                    .checked_add(1)
-                    .expect("observation revision exhausted");
-            }
+            let binding = state.expect_task(parent, input).map(|displaced| {
+                retired = displaced;
+                if retired.is_some() {
+                    state.revision = revision
+                        .checked_add(1)
+                        .expect("observation revision exhausted");
+                }
+            });
             Ok((state.clone(), binding))
-        })
-        .ok()?;
+        });
+        // a first binding can retire a populated replay, just like publication.
+        drop(retired);
+        let (base, binding) = bound.ok()?;
         let mut revision = Some(base.revision);
         let mut sender = None;
         let result = binding.and_then(|()| {
@@ -1014,8 +1034,17 @@ impl RemoteChildren for RemotePool {
             .map_err(|error| remote_error(&error))?;
         check(cancel)
     }
-    fn bind_stop_task(&self, handle: &RemoteHandle, parent: &Value, input: &Input) -> Result<()> {
-        self.expect_task(handle, parent, input)
+    fn bind_stop_task(
+        &self,
+        handle: &RemoteHandle,
+        parent: &Value,
+        input: &Input,
+    ) -> Result<Option<RetiredObservation>> {
+        Ok(self
+            .expect_task(handle, parent, input)?
+            .map(|observation| RetiredObservation {
+                _observation: observation,
+            }))
     }
     fn request_stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<bool> {
         self.request_stop_fenced(handle, cancel, &unfenced)
@@ -2380,6 +2409,146 @@ pub(crate) mod tests {
             (true, true)
         );
         assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    pub(crate) fn probe_unbound_replay(
+        pool: &RemotePool,
+        handle: &RemoteHandle,
+        owner_available: impl FnOnce() -> bool + Send + 'static,
+    ) -> std::sync::mpsc::Receiver<(bool, bool)> {
+        let cell = pool.observation(handle);
+        let mut state = lock(&cell);
+        assert!(state.expected_text.is_none());
+        assert!(state.state.last_seq > 0);
+        assert!(state.endpoint.is_some());
+        let (sent, observed) = std::sync::mpsc::channel();
+        let cell = Arc::downgrade(&cell);
+        state.retire_probe = RetireProbe(Some(Box::new(move || {
+            let owner = owner_available();
+            let cell = cell.upgrade().is_some_and(|cell| cell.try_lock().is_ok());
+            let _ = sent.send((owner, cell));
+        })));
+        observed
+    }
+
+    #[test]
+    fn first_observer_binding_retires_after_both_fences_release() {
+        let (handle, events) = running_child();
+        let parent = events[0]["session"]["parent"].clone();
+        let body = stream(events);
+        let (endpoint, server) = serve(vec![
+            (200, body.clone()),
+            (200, body),
+            (200, stream(vec![])),
+        ]);
+        let pool = Arc::new(pool(endpoint));
+        let cancel = AtomicBool::new(false);
+        assert_eq!(pool.observe(&handle, &cancel).unwrap()["seq"], 6);
+        let owner = Arc::new(Mutex::new(()));
+        let observed = probe_unbound_replay(&pool, &handle, {
+            let owner = owner.clone();
+            move || owner.try_lock().is_ok()
+        });
+        let input = Input {
+            id: task_id(&handle.session),
+            text: "work".into(),
+            ..Default::default()
+        };
+        let fence = |action: &mut dyn FnMut()| {
+            let _owner = lock(&owner);
+            action();
+            true
+        };
+        let cell = pool.observation(&handle);
+        let base = lock(&cell).clone();
+        let revision = base.revision;
+        assert!(
+            pool.observe_bound(&handle, &parent, &input, false, &cancel, &|_| false)
+                .is_none()
+        );
+        assert_eq!(lock(&cell).revision, revision);
+        BEFORE_FOLD.set(Some(Box::new({
+            let (pool, handle, cell, owner) =
+                (pool.clone(), handle.clone(), cell.clone(), owner.clone());
+            move || {
+                // try publishing a candidate from the pre-binding base before the new replay can publish.
+                let cancel = AtomicBool::new(false);
+                let client = pool.client(&handle, &cancel).unwrap();
+                let error = pool
+                    .fold_observation(&client, &handle, &cancel, None, &cell, base, &|action| {
+                        let _owner = lock(&owner);
+                        action();
+                        true
+                    })
+                    .unwrap_err();
+                assert_eq!(error.to_string(), "remote child observation was superseded");
+                let current = lock(&cell);
+                assert_eq!(current.revision, revision + 1);
+                assert_eq!(current.state.last_seq, 0);
+                assert_eq!(current.expected_text.as_deref(), Some("work"));
+            }
+        })));
+        let evidence = pool
+            .observe_bound(&handle, &parent, &input, false, &cancel, &fence)
+            .unwrap();
+        assert_eq!(evidence.result.unwrap()["turn"], "turn");
+        assert_eq!(lock(&cell).revision, revision + 2);
+        let requests = server.join().unwrap();
+        assert!(requests[1].0.contains("events?after=0 "));
+        assert!(requests[2].0.contains("events?after=6 "));
+        assert_eq!(observed.try_recv().unwrap(), (true, true));
+    }
+
+    #[test]
+    fn repeat_and_conflicting_bindings_keep_the_cursor() {
+        let (handle, events) = running_child();
+        let parent = events[0]["session"]["parent"].clone();
+        let (endpoint, server) = serve(vec![(200, stream(events))]);
+        let pool = pool(endpoint);
+        let input = Input {
+            id: task_id(&handle.session),
+            text: "work".into(),
+            ..Default::default()
+        };
+        pool.expect_task(&handle, &parent, &input).unwrap();
+        assert_eq!(
+            pool.observe(&handle, &AtomicBool::new(false)).unwrap()["seq"],
+            6
+        );
+        server.join().unwrap();
+        let cell = pool.observation(&handle);
+        let revision = lock(&cell).revision;
+        for (binding, code) in [
+            (&parent, ErrorCode::Unavailable),
+            (&Value::Null, ErrorCode::Conflict),
+        ] {
+            // cancellation prevents any new fold, but does not skip binding.
+            let evidence = pool
+                .observe_bound(
+                    &handle,
+                    binding,
+                    &input,
+                    false,
+                    &AtomicBool::new(true),
+                    &unfenced,
+                )
+                .unwrap();
+            assert_eq!(evidence.result.unwrap_err().code, code);
+            let state = lock(&cell);
+            assert_eq!(state.revision, revision);
+            assert_eq!(state.state.last_seq, 6);
+            assert_eq!(state.parent, parent);
+        }
+        assert!(pool.bind_stop_task(&handle, &parent, &input).is_ok());
+        assert_eq!(lock(&cell).revision, revision + 1);
+        assert_eq!(lock(&cell).state.last_seq, 6);
+        assert!(
+            matches!(pool.bind_stop_task(&handle, &Value::Null, &input), Err(error) if error.code == ErrorCode::Conflict)
+        );
+        let state = lock(&cell);
+        assert_eq!(state.revision, revision + 2);
+        assert_eq!(state.state.last_seq, 6);
+        assert_eq!(state.parent, parent);
     }
 
     #[test]
