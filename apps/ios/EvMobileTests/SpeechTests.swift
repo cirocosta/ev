@@ -14,27 +14,6 @@ func aLevelIsDroppedRatherThanWaitedFor() {
     #expect(loudness.value(at: 1) == 0.9)
 }
 
-/// A capture lost to a recognizer that could not start sends nothing: the
-/// room asks for it again, and the whole of it, said again, is sent once.
-@MainActor
-@Test
-func aLostCaptureIsAskedForAgainAndSentOnce() {
-    let listener = FakeListener()
-    let session = FakeSession()
-    let live = LiveVoice(listener: listener, speaker: FakeSpeaker())
-    live.start(with: session.voice)
-    #expect(listener.captures == 1)
-    listener.end(.again)
-    #expect(session.sent.isEmpty)
-    #expect(session.kept.isEmpty)
-    #expect(listener.captures == 2)
-    #expect(live.repeats)
-    #expect(live.phase == .listening)
-    listener.end(.final("Compare the two branches"))
-    #expect(session.sent == ["Compare the two branches"])
-    #expect(!live.repeats)
-}
-
 /// However text arrives, in one burst or as a steady stream of small
 /// chunks that outruns the fades, no more than a bounded number of glyphs
 /// fade at once; the ones over the bound, the oldest, show whole, and the

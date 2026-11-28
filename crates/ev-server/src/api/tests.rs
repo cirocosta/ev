@@ -2872,19 +2872,6 @@ async fn info_advertises_route_capabilities() {
     let (_root, local) = fixture(true);
     let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
     let capabilities = info["capabilities"].as_array().unwrap();
-    assert!(capabilities.iter().any(|c| c == "voice-room-v1"), "{info}");
-    assert!(
-        capabilities
-            .iter()
-            .any(|c| c == "voice-room-journal-identity-v1"),
-        "{info}"
-    );
-    assert!(
-        capabilities
-            .iter()
-            .any(|c| c == "voice-room-release-by-attempt-v1"),
-        "{info}"
-    );
     assert!(
         capabilities.iter().any(|c| c == "pod-image-hint-v1"),
         "{info}"
@@ -2897,10 +2884,6 @@ async fn info_advertises_route_capabilities() {
                 "goals"
                     | "goals-v2"
                     | "goal-milestones-v1"
-                    | "voice-room-v1"
-                    | "voice-room-journal-identity-v1"
-                    | "voice-room-release-by-attempt-v1"
-                    | "voice-room-revision-v1"
                     | "pod-image-hint-v1"
                     | "file-head-defer-v1"
                     | "journal-lineage-v1"
@@ -4801,10 +4784,6 @@ async fn info_keeps_the_provider_row_schema() {
             "goals",
             "goals-v2",
             "goal-milestones-v1",
-            "voice-room-v1",
-            "voice-room-journal-identity-v1",
-            "voice-room-release-by-attempt-v1",
-            "voice-room-revision-v1",
             "pod-image-hint-v1",
             "file-head-defer-v1",
             "journal-lineage-v1",
@@ -4859,10 +4838,6 @@ async fn info_reads_credentials_on_every_request() {
             "goals",
             "goals-v2",
             "goal-milestones-v1",
-            "voice-room-v1",
-            "voice-room-journal-identity-v1",
-            "voice-room-release-by-attempt-v1",
-            "voice-room-revision-v1",
             "pod-image-hint-v1",
             "file-head-defer-v1",
             "journal-lineage-v1",
@@ -4921,10 +4896,6 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "goals",
             "goals-v2",
             "goal-milestones-v1",
-            "voice-room-v1",
-            "voice-room-journal-identity-v1",
-            "voice-room-release-by-attempt-v1",
-            "voice-room-revision-v1",
             "pod-image-hint-v1",
             "file-head-defer-v1",
             "journal-lineage-v1",

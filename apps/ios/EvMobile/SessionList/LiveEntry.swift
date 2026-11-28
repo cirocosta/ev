@@ -41,7 +41,7 @@ struct LiveEntry: ViewModifier {
             Task { await start() }
         case .refused:
             opening = .typing
-            error = machine.map { "Live Voice is not available on \($0)." } ?? Self.unreached
+            error = machine.map { "Live Voice could not reach \($0)." } ?? Self.unreached
         case .waits:
             // a cold start has not heard from its machines yet. it waits
             // for their first answer, but not long: a room that started

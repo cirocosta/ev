@@ -35,9 +35,6 @@ struct SessionView: View {
     @State private var visible: CGFloat = 0
     /// A conversation by voice with this session, when one is on.
     @State private var live = LiveVoice()
-    /// The question to the server that precedes a room: taken back when
-    /// the page is left.
-    @State private var asking: Task<Void, Never>?
     /// The session was started to talk to: its room starts as the page
     /// arrives, once.
     @State private var entersLive: Bool
@@ -128,7 +125,7 @@ struct SessionView: View {
         .sheet(item: $reading) { ReadingSheet(reading: $0) }
         .environment(\.readWhole) { reading = $0 }
         .environment(\.sessionServer, model.client.endpoint.baseURL)
-        .background { Announcer(model: model, live: live) }
+        .background { Announcer(model: model) }
         .task(id: model.planningReconnect) { await model.follow() }
         // for the title's menu, which is built before it is opened.
         .task { await model.loadCatalog() }
@@ -143,37 +140,18 @@ struct SessionView: View {
         }
         .onDisappear {
             forks.shown = false
-            asking?.cancel()
             live.end()
         }
     }
 
-    /// Starts a conversation by voice with this session.
+    /// Starts a conversation by voice with this session: a room on its
+    /// server, which says why when it cannot be had.
     private func startLive() {
-        asking?.cancel()
-        asking = Task {
-            // a server that holds rooms with codex gives the real thing:
-            // then nothing is recognized or spoken on the phone.
-            let info = try? await model.client.info()
-            // the page may have been left while the server was asked: a
-            // late answer must not open a microphone nobody is there for.
-            guard !Task.isCancelled else { return }
-            HangWatch.note("live voice asked: capabilities=\(info?.capabilities ?? ["?"])")
-            guard let info else {
-                // no answer is not an older server: nothing else stands in.
-                model.error = "Live voice could not reach this machine."
-                return
-            }
-            let demo = Self.demoRoom
-            if demo || LiveRoom.supportsNativeRoom(info.capabilities) {
-                live.start(
-                    room: model.client, session: model.id, hold: { model.hold($0) },
-                    report: { model.error = ErrorText(summary: $0) }
-                )
-            } else {
-                startLocalVoice(needsNativeUpdate: info.capabilities.contains(LiveRoom.capability))
-            }
-        }
+        HangWatch.note("live voice asked")
+        live.start(
+            room: model.client, session: model.id, hold: { model.hold($0) },
+            report: { model.error = ErrorText(summary: $0) }
+        )
     }
 
     /// A recorded room stands in for a server's, for looking at one where
@@ -184,20 +162,6 @@ struct SessionView: View {
         #else
             false
         #endif
-    }
-
-    /// The conversation an older server gets: recognized and spoken on
-    /// the phone, turn by turn.
-    private func startLocalVoice(needsNativeUpdate: Bool) {
-        live.start(with: VoiceSession(
-            // while a turn runs, what is said steers it.
-            send: { model.send($0, mode: .init(.steer, runningTurn: model.state.runningTurn)) },
-            reply: { model.reply(to: $0) },
-            failed: { model.failed($0) },
-            // after what is typed, never in its place.
-            keep: { draft = draft.isEmpty ? $0 : draft + "\n" + $0 },
-            report: { model.error = ErrorText(summary: $0) }
-        ), needsNativeUpdate: needsNativeUpdate)
     }
 
     /// The item page a link opens on this session's own server; nil for
@@ -430,23 +394,9 @@ struct EndReach: Equatable {
 /// Haptics and VoiceOver for what a sighted person would glance at.
 private struct Announcer: View {
     let model: SessionModel
-    let live: LiveVoice
 
     var body: some View {
         Color.clear
-            // a send that failed frees a room that waits on it.
-            .onChange(of: model.outgoing) {
-                if live.isOn {
-                    live.sessionChanged()
-                }
-            }
-            // an input withdrawn elsewhere ends no turn, and a room that
-            // waits on its answer would wait for good.
-            .onChange(of: model.state.discards) {
-                if live.isOn {
-                    live.sessionChanged()
-                }
-            }
             .sensoryFeedback(.warning, trigger: model.attentionTick)
             .onChange(of: model.attentionTick) {
                 AccessibilityNotification.Announcement(
@@ -456,11 +406,6 @@ private struct Announcer: View {
             .onChange(of: model.state.endedTurns) { old, new in
                 guard model.caughtUp, new > old else { return }
                 AccessibilityNotification.Announcement("Turn finished").post()
-                // only the reply to what a voice conversation sent is
-                // spoken; with none on, nothing is looked up.
-                if live.isOn {
-                    live.sessionChanged()
-                }
             }
     }
 }

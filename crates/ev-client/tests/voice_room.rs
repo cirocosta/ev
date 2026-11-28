@@ -159,9 +159,6 @@ async fn selected_origin_exchanges_duplex_media_and_keyed_controls() {
     let host = origin().await;
     let room = attempt(&host);
     let serve = async {
-        Exchange::accept(&host, "GET", "/v1/info").await.ok(&json!({
-            "api": ev_protocol::API, "capabilities":[wire::CAPABILITY,wire::JOURNAL_IDENTITY,"voice-room-release-by-attempt-v1"]
-        })).await;
         let mut snap = admit(&host).await;
         let id = snap["attempt"].as_str().unwrap().to_owned();
         answer_media(&host, &id).await;
@@ -179,7 +176,6 @@ async fn selected_origin_exchanges_duplex_media_and_keyed_controls() {
         end.reply("204 No Content", "").await;
     };
     let run = async {
-        room.check().await.unwrap();
         let ready = room.open().await.unwrap();
         let mut socket = room.media(&ready).await.unwrap();
         socket

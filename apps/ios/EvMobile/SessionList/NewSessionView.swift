@@ -421,16 +421,14 @@ private extension NewSessionView {
     /// Whether a conversation by voice can begin here (see `LiveRoom.offer`).
     var liveOffer: LiveRoom.Offer {
         LiveRoom.offer(
-            capabilities: roomCapabilities, draft: field.text,
+            answered: roomAnswered, draft: field.text,
             busy: !canBegin || Dictation.shared.owner != nil || (catalog == nil && !retries(live: true))
         )
     }
 
-    /// The target's capabilities, once it has answered.
-    var roomCapabilities: [String]? {
-        SessionView.demoRoom
-            ? [LiveRoom.capability, LiveRoom.journalIdentityCapability]
-            : target?.info?.capabilities
+    /// The target has answered, so a room can be asked of it.
+    var roomAnswered: Bool {
+        SessionView.demoRoom || target?.info != nil
     }
 
     /// A link's request for a room, while this page is in view to answer
@@ -439,7 +437,7 @@ private extension NewSessionView {
     var liveRequest: LiveRoom.Request? {
         guard opening == .live, showing.visible else { return nil }
         let request = LiveRoom.request(
-            capabilities: roomCapabilities, unreachable: target == nil || target?.error != nil
+            answered: roomAnswered, unreachable: target == nil || target?.error != nil
         )
         return request == .starts && catalog == nil && !retries(live: true) ? .waits : request
     }
@@ -456,7 +454,7 @@ private extension NewSessionView {
             now = catalog == nil || attempt.restored ? sent : StartSettings(selection, usual: usualName)
             projectID = attempt.projectID
         } else {
-            now = try checked(on: target, live: live)
+            now = try checked(on: target)
             projectID = try project.id(in: model, on: attempt.machine, machineName: name(of: attempt.machine))
         }
         // a resume sends the photos of its first try, as its words.
@@ -607,10 +605,7 @@ private extension NewSessionView {
     }
 
     /// Checks a new start against the target it will actually use.
-    func checked(on target: Machine, live: Bool) throws -> StartSettings {
-        if live, !SessionView.demoRoom, !LiveRoom.supportsNativeRoom(target.info?.capabilities ?? []) {
-            throw StartRefusal("Live Voice is not available on \(name(of: target.id)).")
-        }
+    func checked(on target: Machine) throws -> StartSettings {
         guard let catalog else {
             let message = currentCatalog == nil ? "Still reading the server’s models. Try again in a moment."
                 : "Could not load the server’s models. Open the model picker to retry."

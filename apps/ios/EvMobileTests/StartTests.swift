@@ -176,13 +176,6 @@ func dictationAddsToWhatWasTyped() {
     #expect(Dictation.merge(before: "Typed ", heard: "") == "Typed")
 }
 
-@Test
-func anAnswerIsSpokenAsProse() {
-    let fence = String(repeating: "`", count: 3)
-    let answer = "## Done\n\nI fixed **two** tests in `store`.\n\n- one\n- two\n\n\(fence)sh\ncargo test\n\(fence)\n"
-    #expect(LiveVoice.spoken(answer) == "Done\nI fixed two tests in store.\none\ntwo\nThere is code on screen.")
-}
-
 /// A start into its own folder keeps one identity
 /// across a lost reply, as a repository start does: the retry goes to the
 /// same machine under the same id, though another machine now ranks

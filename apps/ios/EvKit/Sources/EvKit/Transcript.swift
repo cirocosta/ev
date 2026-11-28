@@ -139,8 +139,6 @@ public struct Transcript: Sendable {
     private var editedPaths: Set<String> = []
     /// How many turns ended, however they ended.
     public private(set) var endedTurns = 0
-    /// Inputs withdrawn before a turn took them.
-    public private(set) var discardedInputs = 0
     /// How many inputs are queued: taken by no turn and not withdrawn.
     /// Counted as records arrive, not by walking the feed.
     public private(set) var waiting = 0
@@ -149,9 +147,6 @@ public struct Transcript: Sendable {
     /// A preamble of this turn without calls, and its item: see `prose`.
     private var preamble: (text: String, item: Int)?
     private var inputIndex: [String: Int] = [:]
-    /// Where the feed stood when each input was delivered to a turn: what
-    /// follows, up to that turn's end, answers it.
-    var deliveredAt: [String: Int] = [:]
     private var questionIndex: [String: Int] = [:]
     /// Where each line of the open room is, by the name its server gave it.
     private var utterances: [String: Int] = [:]
@@ -343,7 +338,6 @@ public struct Transcript: Sendable {
             u.state = .discarded(d.reason)
             touch(i)
             items[i].kind = .user(u)
-            discardedInputs += 1
         }
     }
 
@@ -428,7 +422,6 @@ public struct Transcript: Sendable {
                 u.messageSeq = e.seq
                 touch(i)
                 items[i].kind = .user(u)
-                deliveredAt[m.input] = items.count
             }
         case "assistant":
             let label = prose(e, m)

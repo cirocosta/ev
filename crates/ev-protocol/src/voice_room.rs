@@ -1,8 +1,5 @@
 //! Binary media for the session-scoped voice room protocol.
 
-pub const CAPABILITY: &str = "voice-room-v1";
-/// Native room journal records carry room and line identity.
-pub const JOURNAL_IDENTITY: &str = "voice-room-journal-identity-v1";
 pub const VERSION: u32 = 1;
 pub const FORMAT: &str = "pcm_s16le_24000_mono_20ms";
 pub const PCM_BYTES: usize = 960;

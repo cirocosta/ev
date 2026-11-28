@@ -96,7 +96,7 @@ private func voiceFrame(_ seq: Int, _ room: LiveRoom.Identity, _ body: String) t
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let model = SessionModel(client: client, id: "s", info: nil)
     let link = FakeLink()
-    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, _ in
+    let live = LiveVoice { _, session, _ in
         CodexRoom(link: link, session: session, sound: FakeSound(), every: .milliseconds(20)) { true }
     }
     defer { live.end() }
@@ -194,16 +194,13 @@ func aDelayedRoomCannotRetireAnotherRoomsIdenticalLine(sameRoom: Bool) throws {
 }
 
 @Test func theRoomSaysOnlyWhatTheRoomDoes() {
-    // in a room with codex the session may work while the room listens:
+    // the session may work while the room listens:
     // the word is the room's, whatever the session does, and the feed
     // says the rest.
-    #expect(VoiceRoom.status(.listening, muted: false, room: true, quiet: true) == "Say something")
-    #expect(VoiceRoom.status(.listening, muted: false, room: true, quiet: false) == "Listening")
-    #expect(VoiceRoom.status(.speaking, muted: false, room: true, quiet: false) == "Speaking")
-    #expect(VoiceRoom.status(.speaking, muted: true, room: true, quiet: false) == "Muted")
-    // on the phone the conversation itself waits on the turn, and says so.
-    #expect(VoiceRoom.status(.working, muted: false, room: false, quiet: false) == "Working")
-    #expect(VoiceRoom.status(.listening, muted: false, room: false, quiet: true, repeats: true) == "Say that again")
+    #expect(VoiceRoom.status(.listening, muted: false, quiet: true) == "Say something")
+    #expect(VoiceRoom.status(.listening, muted: false, quiet: false) == "Listening")
+    #expect(VoiceRoom.status(.speaking, muted: false, quiet: false) == "Speaking")
+    #expect(VoiceRoom.status(.speaking, muted: true, quiet: false) == "Muted")
 }
 
 @Test func aGoalIsNamedByItsFirstWords() {

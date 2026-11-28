@@ -430,10 +430,6 @@ async fn run(
     };
     let mut binding = None;
     let work = async {
-        #[cfg(any(test, feature = "probe"))]
-        if matches!(&audio, Sound::Fixture(_)) {
-            a.check().await.map_err(problem)?;
-        }
         if !guard.is_current() {
             return Err(lost("Voice start cancelled."));
         }

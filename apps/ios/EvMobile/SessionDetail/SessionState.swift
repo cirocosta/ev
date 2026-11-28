@@ -42,8 +42,6 @@ extension SessionModel {
         /// The status line says this in place of a general "Working".
         var runningTool: String?
         var endedTurns = 0
-        /// Inputs withdrawn before a turn took them.
-        var discards = 0
         var itemCount = 0
         /// The goal the session works toward, when it has one.
         var goal: Goal?

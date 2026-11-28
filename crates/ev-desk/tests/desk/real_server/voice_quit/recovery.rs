@@ -19,7 +19,6 @@ use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 use tokio_util::sync::CancellationToken;
 
 const BASE: &str = "/v1/sessions/shared/voice/rooms";
-const INFO: &str = r#"{"api":5,"capabilities":["voice-room-v1","voice-room-journal-identity-v1","voice-room-release-by-attempt-v1"]}"#;
 const TICK: Duration = Duration::from_millis(5);
 
 struct Owner {
@@ -132,12 +131,6 @@ async fn reply(mut request: Request, status: &str, body: &str) {
         .unwrap();
 }
 async fn preflight(owner: &UnixListener) -> Request {
-    reply(
-        Request::next(owner, "GET", "/v1/info").await,
-        "200 OK",
-        INFO,
-    )
-    .await;
     Request::next(owner, "GET", BASE).await
 }
 async fn post(

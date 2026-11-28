@@ -178,10 +178,6 @@ pub(crate) fn info(call: &Call) -> Reply {
         &[]
     };
     let common = [
-        ev_protocol::voice_room::CAPABILITY,
-        ev_protocol::voice_room::JOURNAL_IDENTITY,
-        "voice-room-release-by-attempt-v1",
-        "voice-room-revision-v1",
         ev_protocol::POD_IMAGE_HINT,
         "file-head-defer-v1",
         "journal-lineage-v1",
