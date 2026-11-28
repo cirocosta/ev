@@ -165,7 +165,10 @@ if room {
     _ = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in routeQueue.async { checkRoute() } }
     for selector in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice] {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, routeQueue) { _, _ in checkRoute() }
+        // the engine posts nothing when a default device moves, so without
+        // these listeners a new route would go unnoticed; never join blind.
+        let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, routeQueue) { _, _ in checkRoute() }
+        guard status == noErr else { state.fail("Live Voice could not watch its microphone and speakers") }
     }
 }
 do{try engine.start()}catch{state.fail("voice audio devices failed; check System Settings")}
