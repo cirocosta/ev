@@ -221,10 +221,23 @@ impl VoiceUi {
             };
         });
         if here && !state.message.is_empty() {
-            ui.label(Id::new("voice-detail"), &state.message, &styles.label, true);
+            detail(ui, styles, &state.message);
         }
         action
     }
+}
+
+/// The error detail under the strip, lined up with it rather than the pane edge.
+fn detail(ui: &mut Ui, styles: &Styles, message: &str) {
+    ui.container(
+        Id::new("voice-detail-row"),
+        &Style::column()
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges::xy(size::INSET, 0.0)),
+        |ui| {
+            ui.label(Id::new("voice-detail"), message, &styles.label, true);
+        },
+    );
 }
 
 fn meter_enabled(state: &State) -> bool {
