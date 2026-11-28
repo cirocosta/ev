@@ -349,6 +349,7 @@ struct Entry {
     queue: Option<Sender<Queued>>,
     /// What the hub tells the follow of this client's commands.
     locals: UnboundedSender<Local>,
+    voice_captions: CancellationToken,
     /// How many opens are not yet closed.
     opened: u32,
     /// How many [`CallsWatch`]es are alive; the call index is kept while
@@ -365,6 +366,51 @@ struct Entry {
     /// Tells this follow from a later one of the same session, so a guard
     /// of a follow that ended does not unwatch the next.
     incarnation: u64,
+}
+
+/// One call's caption feed. A recovery binding never follows a new route or follow.
+pub struct VoiceCaptions {
+    slot: Slot<SessionSnap>,
+    locals: UnboundedSender<Local>,
+    owner: crate::DirectoryRoute,
+    valid: CancellationToken,
+}
+
+impl VoiceCaptions {
+    pub fn ready_epoch(&self) -> Option<u64> {
+        let snap = self.slot.load();
+        (!self.valid.is_cancelled() && snap.voice_origin() == Some(&self.owner))
+            .then_some(snap.reset_epoch)
+    }
+
+    /// Capture a replay binding before requesting the room snapshot, not on reply.
+    pub fn binding(&self, epoch: u64) -> Option<CaptionBinding<'_>> {
+        (self.ready_epoch() == Some(epoch)).then(|| CaptionBinding {
+            feed: self,
+            epoch,
+            inbox: Arc::new(crate::session::captions::Inbox::default()),
+        })
+    }
+}
+
+pub struct CaptionBinding<'a> {
+    feed: &'a VoiceCaptions,
+    pub epoch: u64,
+    inbox: Arc<crate::session::captions::Inbox>,
+}
+
+impl CaptionBinding<'_> {
+    pub fn publish(&self, room: &str, generation: u64, lines: &[ev_client::VoiceLine]) {
+        if self.feed.ready_epoch() == Some(self.epoch) && self.inbox.offer(room, generation, lines)
+        {
+            let _ = self.feed.locals.send(Local::Captions {
+                epoch: self.epoch,
+                inbox: self.inbox.clone(),
+                owner: Some(self.feed.owner.clone()),
+                valid: self.feed.valid.clone(),
+            });
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1016,31 +1062,25 @@ impl Hub {
         }
     }
 
-    /// Publishes a native room's small caption window into this open follow.
-    /// Send an empty window on End so partial words leave immediately.
+    /// Pins one call's captions to this follow and the owner that admitted it.
     pub fn voice_captions(
         &self,
         session: &SessionKey,
-    ) -> impl Fn(&str, u64, &[ev_client::VoiceLine]) + Send + Sync + 'static + use<> {
-        let locals = self
-            .inner
-            .follows
-            .lock()
-            .by_key
-            .get(session)
-            .filter(|entry| entry.opened > 0)
-            .map(|entry| (entry.locals.clone(), entry.slot.load().reset_epoch));
-        let inbox = Arc::new(crate::session::captions::Inbox::default());
-        move |room, generation, lines| {
-            if let Some((locals, epoch)) = &locals
-                && inbox.offer(room, generation, lines)
-            {
-                let _ = locals.send(Local::Captions {
-                    epoch: *epoch,
-                    inbox: inbox.clone(),
-                });
-            }
+        owner: &crate::DirectoryRoute,
+    ) -> Option<VoiceCaptions> {
+        let mut follows = self.inner.follows.lock();
+        let entry = follows.by_key.get_mut(session)?;
+        if entry.opened == 0 || entry.slot.load().voice_origin() != Some(owner) {
+            return None;
         }
+        entry.voice_captions.cancel();
+        entry.voice_captions = entry.cancel.child_token();
+        Some(VoiceCaptions {
+            slot: entry.slot.clone(),
+            locals: entry.locals.clone(),
+            owner: owner.clone(),
+            valid: entry.voice_captions.clone(),
+        })
     }
 
     /// The outcomes of commands: how many of each session wait, and what
@@ -2735,6 +2775,7 @@ fn open_session(inner: &Arc<Inner>, session: SessionKey) -> Slot<SessionSnap> {
             cancel,
             queue: None,
             locals,
+            voice_captions: CancellationToken::new(),
             opened: 1,
             watchers: 0,
             edit_watchers: 0,

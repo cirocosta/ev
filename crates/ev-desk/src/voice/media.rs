@@ -4,6 +4,13 @@ use super::{
     Packet, Phase, Snapshot, Status, device, lost, mpsc, problem, terminal,
 };
 
+use ev_live::hub::{CaptionBinding, VoiceCaptions};
+
+type Captions<'a, 'b> = (
+    Option<&'a VoiceCaptions>,
+    &'b mut Option<CaptionBinding<'a>>,
+);
+
 pub(super) async fn conversation(
     c: &Call,
     a: &Attempt,
@@ -11,7 +18,7 @@ pub(super) async fn conversation(
     media: &mut Media,
     audio: (MicrophoneLease, device::Config),
     controls: mpsc::Receiver<(Control, u64)>,
-    captions: &(impl Fn(&str, u64, &[ev_client::VoiceLine]) + Sync),
+    captions: Captions<'_, '_>,
 ) -> Result<(), Failure> {
     // The opening worker owns its reservation even if cancelled during setup.
     let cancel = c.stop.child_token();
@@ -57,7 +64,7 @@ async fn monitor(
     a: &Attempt,
     first: &Snapshot,
     mut controls: mpsc::Receiver<(Control, u64)>,
-    captions: &(impl Fn(&str, u64, &[ev_client::VoiceLine]) + Sync),
+    (feed, binding): Captions<'_, '_>,
 ) -> Result<(), Failure> {
     let mut current = first.clone();
     let mut receipt = None;
@@ -68,7 +75,9 @@ async fn monitor(
     }
     loop {
         if current.transcripts != prior_lines {
-            captions(current.room(), current.generation(), &current.transcripts);
+            if let Some(binding) = &*binding {
+                binding.publish(current.room(), current.generation(), &current.transcripts);
+            }
             prior_lines.clone_from(&current.transcripts);
         }
         if start_muted
@@ -86,12 +95,30 @@ async fn monitor(
         }
         let poll = async {
             tokio::time::sleep(Duration::from_millis(150)).await;
-            a.status(&current).await
+            let recovery = feed.and_then(|feed| {
+                let epoch = feed.ready_epoch()?;
+                if binding.as_ref().is_some_and(|old| old.epoch == epoch) {
+                    return None;
+                }
+                feed.binding(epoch)
+            });
+            if let Some(recovery) = recovery {
+                let next = a.fresh_status(&current).await?;
+                Ok((Some(next), Some(recovery)))
+            } else {
+                a.status(&current).await.map(|next| (next, None))
+            }
         };
         let command = tokio::select! {
             command = controls.recv() => command,
             result = poll => {
-                if let Some(next) = result.map_err(lost)? {
+                let (next, recovery) = result.map_err(lost)?;
+                if let Some(next) = next {
+                    if let Some(recovery) = recovery {
+                        recovery.publish(next.room(), next.generation(), &next.transcripts);
+                        prior_lines.clone_from(&next.transcripts);
+                        *binding = Some(recovery);
+                    }
                     current = next;
                 }
                 continue;

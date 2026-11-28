@@ -335,6 +335,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/voice", LOCAL, Empty, Async(voice::state)),
         route(M::PATCH, "/v1/voice", LOCAL, JSON, Async(voice::control)),
         route(M::GET, "/v1/voice/events", LOCAL, Empty, Async(voice::events)),
+        route(M::GET, "/v1/sessions/{}/voice/rooms", CLIENT, Empty, Blocking(voice::room::availability)),
         route(M::POST, "/v1/sessions/{}/voice/rooms", CLIENT, Read(1024), Async(voice::room::create)),
         route(M::DELETE, "/v1/sessions/{}/voice/rooms", CLIENT, Empty, Async(voice::room::release_attempt)),
         route(M::GET, "/v1/sessions/{}/voice/rooms/{}", CLIENT, Empty, Async(voice::room::status)),

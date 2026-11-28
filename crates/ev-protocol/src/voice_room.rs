@@ -8,6 +8,14 @@ pub const FORMAT: &str = "pcm_s16le_24000_mono_20ms";
 pub const PCM_BYTES: usize = 960;
 pub const PACKET_BYTES: usize = 16 + PCM_BYTES;
 
+/// The destination owner's local Realtime configuration, not a reservation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Availability {
+    Ready,
+    Disabled,
+}
+
 /// One utterance in a native room. The owning transcript scopes this key to
 /// one server and session.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

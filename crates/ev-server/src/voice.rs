@@ -121,6 +121,32 @@ impl Service {
         *current = state.clone();
         let _ = self.frames.send(json!({"type":"state","state":state}));
     }
+    fn realtime_selection(
+        providers: &ev_provider::config::Store,
+    ) -> Result<Option<(ev_protocol::providers::Connection, RealtimeConfig)>, ServerError> {
+        let invalid = |error: ev_provider::Error| ServerError::invalid(error.to_string());
+        let Some((connection, assignment)) =
+            providers.resolve_if_enabled("realtime").map_err(invalid)?
+        else {
+            return Ok(None);
+        };
+        if connection.adapter != "codex" {
+            return Err(ServerError::invalid(
+                "realtime requires a Codex subscription connection",
+            ));
+        }
+        providers.session_enabled(&connection).map_err(invalid)?;
+        let realtime = RealtimeConfig {
+            model: assignment.model,
+            voice: assignment.voice,
+            ..RealtimeConfig::default()
+        };
+        realtime
+            .validate()
+            .map_err(|error| ServerError::invalid(error.to_string()))?;
+        Ok(Some((connection, realtime)))
+    }
+
     async fn remote_config(&self) -> Result<OwnerConfig, ServerError> {
         #[cfg(test)]
         if let Some((auth, realtime)) = self.fixture.get() {
@@ -132,29 +158,10 @@ impl Service {
             });
         }
         let providers = self.providers.clone();
-        let resolved = tokio::task::spawn_blocking(move || {
-            let (connection, assignment) = providers.resolve("realtime")?;
-            if connection.adapter != "codex" {
-                return Err(ev_provider::Error::Protocol(
-                    "realtime requires a Codex subscription connection".into(),
-                ));
-            }
-            providers.session_enabled(&connection)?;
-            Ok((
-                connection,
-                RealtimeConfig {
-                    model: assignment.model,
-                    voice: assignment.voice,
-                    ..RealtimeConfig::default()
-                },
-            ))
-        })
-        .await?;
         let (connection, realtime) =
-            resolved.map_err(|error| ServerError::invalid(error.to_string()))?;
-        realtime
-            .validate()
-            .map_err(|error| ServerError::invalid(error.to_string()))?;
+            tokio::task::spawn_blocking(move || Self::realtime_selection(&providers))
+                .await??
+                .ok_or_else(|| ServerError::invalid("realtime provider role is disabled"))?;
         Ok(OwnerConfig {
             auth: Arc::new(Auth {
                 providers: self.providers.clone(),

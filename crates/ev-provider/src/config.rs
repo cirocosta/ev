@@ -193,6 +193,22 @@ impl Store {
         let (connection, assignment) = resolve_in(&config, role)?;
         Ok((connection.clone(), assignment.clone()))
     }
+    /// Resolve an optional role from the same configuration read that checks opt-in.
+    pub fn resolve_if_enabled(
+        &self,
+        role: &str,
+    ) -> Result<Option<(Connection, Assignment)>, Error> {
+        let config = self.effective()?;
+        let assignment = config
+            .defaults
+            .role(role)
+            .ok_or_else(|| Error::Protocol("unknown provider role".into()))?;
+        if !assignment.enabled {
+            return Ok(None);
+        }
+        let (connection, assignment) = resolve_in(&config, role)?;
+        Ok(Some((connection.clone(), assignment.clone())))
+    }
     pub fn defaults(&self) -> Result<ev_protocol::Settings, Error> {
         work_settings(&self.effective()?)
     }

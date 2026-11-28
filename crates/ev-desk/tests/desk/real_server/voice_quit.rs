@@ -11,7 +11,10 @@ use tokio::{
     net::{UnixListener, UnixStream},
 };
 
+mod recovery;
+
 const CLIENT: &str = "voice-quit-fixture";
+static MIC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Request {
     stream: UnixStream,
@@ -93,6 +96,7 @@ fn start(rig: &mut Rig, key: &SessionKey, path: &Path, route: &DirectoryRoute, w
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn held_voice_admission_survives_tab_close_and_expires_after_viewer_quit() {
+    let _mic = MIC.lock().await;
     tokio::time::timeout(Duration::from_secs(40), Box::pin(lifecycle()))
         .await
         .expect("voice quit lifecycle");
@@ -122,6 +126,10 @@ async fn lifecycle() {
         before.elapsed() < Duration::from_secs(1),
         "quit blocked the host"
     );
+    while !first.desk().quit_requested() {
+        first.script.wake_pending();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let release = Request::next(&listener, "DELETE", &base).await;
     assert_eq!(release.attempt, post.attempt);
     assert!(!ev_voice::audio::room_owns_microphone());
@@ -197,6 +205,10 @@ async fn lifecycle() {
         "tab close abandoned release"
     );
     next.script.command(Command::QuitRequested);
+    while !next.desk().quit_requested() {
+        next.script.wake_pending();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let sidebar = next.desk().sidebar_open();
     next.cmd('b', ev_host::code::B);
     assert_eq!(

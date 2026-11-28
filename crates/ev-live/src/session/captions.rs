@@ -176,6 +176,8 @@ mod tests {
         folder.local(Local::Captions {
             epoch: folder.reset_epoch,
             inbox,
+            owner: None,
+            valid: tokio_util::sync::CancellationToken::new(),
         });
     }
 
@@ -214,6 +216,8 @@ mod tests {
         folder.local(Local::Captions {
             epoch: old_epoch,
             inbox: old,
+            owner: None,
+            valid: tokio_util::sync::CancellationToken::new(),
         });
         let empty: [(String, String); 0] = [];
         assert_eq!(said(&mut folder), empty, "first snapshot after reset");

@@ -657,6 +657,21 @@ fn snapshot_response(room: &Room, since: Option<u64>) -> axum::response::Respons
     response
 }
 
+pub(crate) fn availability(call: &Call) -> crate::routes::Reply {
+    use ev_protocol::voice_room::Availability;
+
+    let session = call.app.sessions.listed(call.param(0))?;
+    if session["closed"] == true || session.get("damaged").is_some() {
+        return Err(ServerError::invalid("session unavailable for Live Voice"));
+    }
+    let status = if Service::realtime_selection(&call.app.providers)?.is_some() {
+        Availability::Ready
+    } else {
+        Availability::Disabled
+    };
+    Ok(crate::routes::json_response(status))
+}
+
 pub(crate) fn create(call: Call) -> Pending {
     Box::pin(async move {
         let start: Start = call.json()?;

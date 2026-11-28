@@ -180,6 +180,8 @@ pub(crate) enum Local {
     Captions {
         epoch: u64,
         inbox: Arc<captions::Inbox>,
+        owner: Option<crate::DirectoryRoute>,
+        valid: tokio_util::sync::CancellationToken,
     },
     /// Show or hide the child under a `Child` row (see `inline`).
     Inline { call: RowId, open: bool },
@@ -819,11 +821,21 @@ impl Folder {
             Local::Unconfirmed(id) => self.unconfirmed(&id),
             Local::Removing(id) => self.removing(&id),
             Local::Kept(id) => self.kept(&id),
-            Local::Captions { epoch, inbox } => {
+            Local::Captions {
+                epoch,
+                inbox,
+                owner,
+                valid,
+            } => {
                 let Some((room, generation, lines)) = inbox.take() else {
                     return;
                 };
-                if epoch == self.reset_epoch {
+                if epoch == self.reset_epoch
+                    && !valid.is_cancelled()
+                    && owner.as_ref().is_none_or(|owner| {
+                        owner.is_current() && self.follow_origin.as_deref() == Some(owner)
+                    })
+                {
                     self.pending.news |=
                         self.captions
                             .update(&self.transcript, &room, generation, &lines);
