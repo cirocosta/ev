@@ -19,14 +19,7 @@ pub enum Section {
     Buttons,
     Composers,
     Changes,
-    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
-    Images,
-    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
-    HitProbe,
 }
-
-#[cfg(all(target_os = "linux", feature = "linux-preview"))]
-pub const LAB_IMAGE_KEY: ev_draw::image::ImageKey = ev_draw::image::ImageKey(0x4556_4c41_4249_4d47);
 
 /// Retained widget state; normal application windows do not allocate it.
 pub struct Gallery {
@@ -37,10 +30,6 @@ pub struct Gallery {
     choice: usize,
     focus_field: bool,
     review: Option<crate::review::gallery::Gallery>,
-    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
-    lab_image: Option<Id>,
-    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
-    hit_probe: (bool, [u32; 2]),
 }
 
 impl Gallery {
@@ -53,20 +42,7 @@ impl Gallery {
             icon_on: false,
             choice: 0,
             review: None,
-            #[cfg(all(target_os = "linux", feature = "linux-preview"))]
-            lab_image: None,
-            #[cfg(all(target_os = "linux", feature = "linux-preview"))]
-            hit_probe: (false, [0; 2]),
         }
-    }
-
-    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
-    pub(crate) fn hit_probe(&mut self) -> bool {
-        if self.section != Section::HitProbe {
-            return false;
-        }
-        self.hit_probe.0 = !self.hit_probe.0;
-        true
     }
 
     pub(crate) fn logical_layout(&mut self, cx: &mut LogicalLayoutCx<'_>) -> bool {
@@ -75,23 +51,6 @@ impl Gallery {
     }
 
     pub(crate) fn paint(&mut self, cx: &mut PaintCx) {
-        #[cfg(all(target_os = "linux", feature = "linux-preview"))]
-        if self.section == Section::Images
-            && let Some(id) = self.lab_image
-            && let Some(rect) = cx.rect(id)
-            && let Some(clip) = cx.clip(id)
-            && !rect.intersect(clip).is_empty()
-        {
-            let slot = cx.frame().slot(ev_draw::frame::Slot::new(
-                ev_draw::geom::Point::default(),
-                clip,
-                1.0,
-            ));
-            cx.frame().image(
-                ev_draw::image::ImageDraw::new(rect, LAB_IMAGE_KEY).radius(radius::CONTROL),
-                slot,
-            );
-        }
         if self.section == Section::Changes
             && let Some(review) = &mut self.review
         {
@@ -145,60 +104,6 @@ impl Gallery {
                     }
                     Section::Composers => self.composers.show(ui, styles, keys, marks),
                     Section::Changes => {}
-                    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
-                    Section::HitProbe => {
-                        let second = usize::from(self.hit_probe.0);
-                        ui.label(
-                            Id::new("hit-probe-title"),
-                            "Hit test fixture · F11 changes the button",
-                            &styles.label,
-                            true,
-                        );
-                        let label = ["Activate A", "Activate B"][second];
-                        if button(
-                            ui,
-                            styles,
-                            None,
-                            Id::new("hit-probe-button").with(second as u64),
-                            Button::new(Kind::Primary, label),
-                        ) {
-                            self.hit_probe.1[second] += 1;
-                            println!("hit-probe activated {}", ["A", "B"][second]);
-                        }
-                        ui.label(
-                            Id::new("hit-probe-counts"),
-                            &format!("A: {}  B: {}", self.hit_probe.1[0], self.hit_probe.1[1]),
-                            &styles.small,
-                            true,
-                        );
-                    }
-                    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
-                    Section::Images => {
-                        ui.label(
-                            Id::new("lab-img-title"),
-                            "Attachment preview",
-                            &styles.label,
-                            true,
-                        );
-                        ui.label(
-                            Id::new("lab-img-subtitle"),
-                            "Changes · 837 × 812 PNG",
-                            &styles.small,
-                            true,
-                        );
-                        let width = (ui.input().size.w - 2.0 * space::S12).clamp(1.0, 837.0);
-                        let height = (width * 812.0 / 837.0).floor();
-                        let id = Id::new("linux-lab-image");
-                        self.lab_image = Some(ui.scoped(id));
-                        ui.container(
-                            id,
-                            &Style::column()
-                                .size(Sizing::Fixed(width), Sizing::Fixed(height))
-                                .radius(radius::CONTROL)
-                                .fill(Paint::indexed(role::BG)),
-                            |_| {},
-                        );
-                    }
                 },
             );
         });
