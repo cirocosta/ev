@@ -719,6 +719,15 @@ impl Transcript {
         }
         // the discarded input leaves the queue when it is applied.
         let discarded = self.discard_note(e);
+        let uncertain = if e.kind == TYPE_TURN_END
+            && e.turn_end
+                .as_ref()
+                .is_some_and(|end| end.status != crate::TURN_DONE)
+        {
+            self.state.async_taken_in_turn().map(str::to_owned)
+        } else {
+            None
+        };
         if e.kind == TYPE_CLOSE && self.changes.on {
             for card in self.state.outstanding_questions() {
                 if let Some(&(entry, item)) = self.question_notes.get(&card.post.id) {
@@ -815,7 +824,12 @@ impl Transcript {
             TYPE_DECISION => self.decision(e),
             TYPE_QUESTION => self.question(e),
             TYPE_ANSWER => self.answer(e),
-            TYPE_TURN_END => return Rest::TurnEnd,
+            TYPE_TURN_END => {
+                if let Some(id) = uncertain {
+                    self.touch_async_question(&id);
+                }
+                return Rest::TurnEnd;
+            }
             TYPE_DISCARD => {
                 if let Some(answer) = e
                     .discard

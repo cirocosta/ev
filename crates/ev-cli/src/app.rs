@@ -19,9 +19,29 @@ use crate::{
 
 /// The commands a person may mean; `worker` is not one.
 const COMMANDS: &[&str] = &[
-    "ask", "close", "compute", "decide", "dictate", "help", "machines", "mcp", "pair", "pod",
-    "remote", "restart", "resume", "serve", "sessions", "show", "stop", "top", "version", "view",
-    "vm", "volumes",
+    "ask",
+    "close",
+    "compute",
+    "decide",
+    "dictate",
+    "help",
+    "machines",
+    "mcp",
+    "pair",
+    "pod",
+    "questions",
+    "remote",
+    "restart",
+    "resume",
+    "serve",
+    "sessions",
+    "show",
+    "stop",
+    "top",
+    "version",
+    "view",
+    "vm",
+    "volumes",
 ];
 
 const DECIDE_HELP: &str = "decide answers a question, not --help";
@@ -97,6 +117,7 @@ pub fn run(input: &[String]) -> Result<()> {
             error => Error::Failed(error.to_string()),
         }),
         "sessions" => App::sessions(rest),
+        "questions" => App::questions(rest),
         "show" => App::show(rest),
         "volumes" => App::volumes(rest),
         "machines" => App::machines(rest),
@@ -420,6 +441,63 @@ impl App {
                 "--cwd of a remote session must be an absolute path on the server".into(),
             ))
         }
+    }
+
+    fn questions(input: &[String]) -> Result<()> {
+        use ev_protocol::async_question::{Action, Request};
+        let Some((verb, input)) = input.split_first() else {
+            return Err(Error::Help);
+        };
+        let values: &[&str] = match verb.as_str() {
+            "list" | "show" => &["remote"],
+            "reply" => &["remote", "target", "operation-id", "answers"],
+            "resume" => &["remote", "target", "operation-id", "interrupted-input"],
+            "close" => &["remote", "target", "operation-id"],
+            _ => {
+                return Err(Error::Usage(
+                    "questions expects list, show, reply, resume or close".into(),
+                ));
+            }
+        };
+        let read = matches!(verb.as_str(), "list" | "show");
+        let args = Args::plain(input, values, if read { &[] } else { &["take-control"] })?;
+        let app = Self::find()?;
+        let output = match (verb.as_str(), args.words.as_slice()) {
+            ("list", [session]) => {
+                let client = app.connect_to(args.get("remote"), true)?;
+                serde_json::to_string_pretty(&client.questions(session)?)
+            }
+            ("show", [session, question]) => {
+                let client = app.connect_to(args.get("remote"), true)?;
+                serde_json::to_string_pretty(&client.question(session, question)?)
+            }
+            ("reply" | "resume" | "close", []) => {
+                let required = |name: &str| {
+                    let value = args.get(name);
+                    if value.is_empty() { Err(Error::Usage(format!("questions {verb} requires --{name}"))) }
+                    else { Ok(value) }
+                };
+                let operation_id = required("operation-id")?;
+                if !ev_protocol::async_question::valid_id(operation_id) {
+                    return Err(Error::Usage("--operation-id needs 32 lowercase hexadecimal characters".into()));
+                }
+                let request = Request {
+                    target: read_question_json(required("target")?, 8192)?,
+                    operation_id: operation_id.into(),
+                    action: match verb.as_str() {
+                        "reply" => Action::Reply { answers: read_question_json(required("answers")?, 128 << 10)? },
+                        "resume" => Action::Resume { interrupted_input: required("interrupted-input")?.into() },
+                        _ => Action::Close,
+                    },
+                    take_control: args.flag("take-control"),
+                };
+                let client = app.connect_to(args.get("remote"), true)?;
+                serde_json::to_string_pretty(&client.question_operation(&request)?)
+            }
+            _ => return Err(Error::Usage("questions list needs a session ID; show needs session and question IDs; mutations use --target".into())),
+        }.map_err(|error| Error::Message(error.to_string()))?;
+        writeln!(std::io::stdout(), "{output}")?;
+        Ok(())
     }
 
     fn ask(input: &[String]) -> Result<()> {
@@ -1173,6 +1251,19 @@ fn unattended_response(
 }
 
 /// The command that returns to `session`.
+fn read_question_json<T: serde::de::DeserializeOwned>(path: &str, max: u64) -> Result<T> {
+    let mut data = Vec::new();
+    std::fs::File::open(path)?
+        .take(max + 1)
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > max {
+        return Err(Error::Usage(format!(
+            "{path}: question JSON exceeds {max} bytes"
+        )));
+    }
+    serde_json::from_slice(&data).map_err(|error| Error::Usage(format!("{path}: {error}")))
+}
+
 pub(crate) fn resume_command(args: &Args, session: &str) -> String {
     session_command("resume", args, session)
 }

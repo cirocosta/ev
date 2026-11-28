@@ -295,6 +295,39 @@ impl Client {
         }
     }
 
+    /// Returns the bounded list of outstanding question cards on this owner.
+    pub fn questions(
+        &self,
+        session: &str,
+    ) -> Result<Vec<ev_protocol::async_question::Detail>, Error> {
+        check_question_id(session)?;
+        self.get_json(&format!("/v1/sessions/{session}/questions"))
+    }
+
+    pub fn question(
+        &self,
+        session: &str,
+        question: &str,
+    ) -> Result<ev_protocol::async_question::Detail, Error> {
+        check_question_id(session)?;
+        check_question_id(question)?;
+        self.get_json(&format!("/v1/sessions/{session}/questions/{question}"))
+    }
+
+    /// Send once. After uncertain delivery retry this same request on the same owner.
+    pub fn question_operation(
+        &self,
+        request: &ev_protocol::async_question::Request,
+    ) -> Result<ev_protocol::async_question::Receipt, Error> {
+        let session = &request.target.session;
+        let question = &request.target.question;
+        check_question_id(session)?;
+        check_question_id(question)?;
+        let action = request.action.name();
+        let path = format!("/v1/sessions/{session}/questions/{question}/{action}");
+        decode(&path, &self.exchange("POST", &path, request)?)
+    }
+
     /// Removes accepted input that has not yet been delivered. Already
     /// delivered or discarded input succeeds without changing the session.
     pub fn discard(&self, session: &str, input: &str) -> Result<(), Error> {
@@ -713,6 +746,16 @@ impl Client {
 }
 
 /// The route of `session`'s commands.
+fn check_question_id(id: &str) -> Result<(), Error> {
+    if ev_protocol::async_question::valid_id(id) {
+        Ok(())
+    } else {
+        Err(Error::Invalid(
+            "session and question IDs need 32 lowercase hexadecimal characters".into(),
+        ))
+    }
+}
+
 fn commands(session: &str) -> String {
     format!("/v1/sessions/{}/commands", escape(session))
 }
