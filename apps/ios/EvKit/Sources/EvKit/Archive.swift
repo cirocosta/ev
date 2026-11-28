@@ -41,9 +41,10 @@ public extension EvClient {
     /// Throws when the server refused for another reason and the session
     /// is still open.
     ///
-    /// `incarnation` is the life of the session the person selected. It
-    /// goes with the archive, so a session made since under the same id is
-    /// not closed in its place. A read that finds another life is
+    /// `incarnation` is the life of the session the person selected, or
+    /// else the one the read before the archive found. It goes with the
+    /// archive, so a session made since under the same id is not closed in
+    /// its place. A read that finds another life is
     /// `replaced`, before any question about its turn, and only a closed
     /// session of the selected life is read back as this archive's doing.
     func archive(
@@ -56,15 +57,18 @@ public extension EvClient {
         // after. a confirmation already names its life.
         let chosen = selected.flatMap { $0.isEmpty ? nil : $0 }
         let read = try await preflight(
-            session, stoppingTurn: stoppingTurn, pinned: children?.incarnation ?? chosen, guarded: chosen != nil
+            session, stoppingTurn: stoppingTurn, pinned: children?.incarnation ?? chosen
         )
         if let early = read.outcome {
             return early
         }
         let (pinned, expected) = (read.pinned, read.idle ? "" : agreed)
         do {
+            // the life read before the archive goes with it when none was
+            // selected, so a replacement made since is refused too.
+            let life = pinned.flatMap { $0.isEmpty ? nil : $0 }
             try await archive(
-                session, expectedTurn: expected ?? "", expectedIncarnation: chosen, stopChildren: children
+                session, expectedTurn: expected ?? "", expectedIncarnation: life, stopChildren: children
             )
             return .done
         } catch let error as EvError where error.code == "archive_incarnation_mismatch" {
@@ -110,7 +114,7 @@ extension EvClient {
     /// under way is named for the person; a session of another life than
     /// the pinned one is `replaced`, before any question about its turn.
     func preflight(
-        _ session: String, stoppingTurn: Bool, pinned: String?, guarded: Bool
+        _ session: String, stoppingTurn: Bool, pinned: String?
     ) async throws -> Preflight {
         if !stoppingTurn {
             let now = try await self.session(session)
@@ -127,13 +131,6 @@ extension EvClient {
         }
         // a confirmation that names the life: the archive itself refuses
         // a replacement, under the lock that closes it.
-        if guarded {
-            return Preflight(pinned: pinned)
-        }
-        // without one, only this read can tell: one that fails sends nothing.
-        if try await self.session(session).incarnation != pinned {
-            return Preflight(outcome: .replaced)
-        }
         return Preflight(pinned: pinned)
     }
 }
