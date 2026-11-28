@@ -11,13 +11,13 @@ use super::raster::Raster;
 
 pub enum Backend {
     Cpu(Box<Raster>),
-    #[cfg(feature = "linux-egl-capture")]
+    #[cfg(feature = "linux-preview")]
     Gl(Box<Direct>),
-    #[cfg(feature = "linux-egl-capture")]
+    #[cfg(feature = "linux-preview")]
     Worker(Box<super::worker::Worker>),
 }
 
-#[cfg(feature = "linux-egl-capture")]
+#[cfg(feature = "linux-preview")]
 pub struct Direct {
     pub renderer: ev_draw::linux_egl::RetainedGl,
     pub width: usize,
@@ -31,11 +31,11 @@ pub struct Direct {
     pub skipped: usize,
     pub high_water: usize,
     pub completions: Vec<std::time::Duration>,
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub live: Option<LiveStats>,
 }
 
-#[cfg(feature = "linux-sdl-capture")]
+#[cfg(feature = "linux-preview")]
 #[derive(Default)]
 pub struct LiveStats {
     pub swaps: u64,
@@ -46,7 +46,7 @@ pub struct LiveStats {
     pub timing: Option<super::metrics::Graphics>,
 }
 
-#[cfg(feature = "linux-sdl-capture")]
+#[cfg(feature = "linux-preview")]
 impl LiveStats {
     pub fn new(measure: bool) -> Self {
         Self {
@@ -74,7 +74,7 @@ pub struct Snapshot<'a> {
 }
 
 impl Backend {
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn enable_window_events(&mut self) -> io::Result<ev_draw::linux_egl::SdlWake> {
         match self {
             Self::Gl(d) => d.renderer.enable_window_events().map_err(io::Error::other),
@@ -83,7 +83,7 @@ impl Backend {
         }
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn set_cursor(&self, cursor: ev_host::Cursor) {
         use ev_draw::linux_egl::SdlCursor as Sdl;
         use ev_host::Cursor;
@@ -104,7 +104,7 @@ impl Backend {
         }
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn publish_copy(&self, text: &str) -> io::Result<()> {
         match self {
             Self::Gl(direct) => direct.renderer.publish_copy(text).map_err(io::Error::other),
@@ -113,7 +113,7 @@ impl Backend {
         }
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn window_event(
         &self,
         ms: i32,
@@ -129,7 +129,7 @@ impl Backend {
         }
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub fn swap_window(&self) -> io::Result<()> {
         match self {
             Self::Gl(direct) => direct.renderer.swap_window().map_err(io::Error::other),
@@ -141,7 +141,7 @@ impl Backend {
     pub fn export(&self, out: impl io::Write) -> io::Result<()> {
         match self {
             Self::Cpu(raster) => raster.export(out),
-            #[cfg(feature = "linux-egl-capture")]
+            #[cfg(feature = "linux-preview")]
             Self::Gl(_) | Self::Worker(_) => {
                 Err(io::Error::other("only the CPU witness emits a packet"))
             }
@@ -149,20 +149,20 @@ impl Backend {
     }
 
     pub fn pipeline(&mut self, enabled: bool) {
-        #[cfg(feature = "linux-egl-capture")]
+        #[cfg(feature = "linux-preview")]
         if let Self::Gl(direct) = self {
             direct.pipelined = enabled;
         }
-        #[cfg(not(feature = "linux-egl-capture"))]
+        #[cfg(not(feature = "linux-preview"))]
         let _ = enabled;
     }
 
     pub fn start_measure(&mut self) {
-        #[cfg(feature = "linux-egl-capture")]
+        #[cfg(feature = "linux-preview")]
         if let Self::Worker(worker) = self {
             worker.start_measure();
         }
-        #[cfg(feature = "linux-egl-capture")]
+        #[cfg(feature = "linux-preview")]
         if let Self::Gl(direct) = self {
             direct
                 .renderer
@@ -178,7 +178,7 @@ impl Backend {
     }
 
     pub fn retry_pending(&self) -> bool {
-        #[cfg(feature = "linux-egl-capture")]
+        #[cfg(feature = "linux-preview")]
         if let Self::Gl(direct) = self {
             return direct.retry;
         }
@@ -186,7 +186,7 @@ impl Backend {
     }
 
     pub fn finish_pending(&mut self) -> io::Result<()> {
-        #[cfg(feature = "linux-egl-capture")]
+        #[cfg(feature = "linux-preview")]
         if let Self::Gl(direct) = self {
             if direct.retry {
                 return Err(io::Error::other(
@@ -200,11 +200,11 @@ impl Backend {
     }
 
     pub fn stop_measure(&mut self) {
-        #[cfg(feature = "linux-egl-capture")]
+        #[cfg(feature = "linux-preview")]
         if let Self::Worker(worker) = self {
             worker.measuring = false;
         }
-        #[cfg(feature = "linux-egl-capture")]
+        #[cfg(feature = "linux-preview")]
         if let Self::Gl(direct) = self {
             direct.measuring = false;
         }
@@ -212,7 +212,7 @@ impl Backend {
 
     pub fn hold_test_fences(&mut self) -> io::Result<()> {
         self.finish_pending()?;
-        #[cfg(feature = "linux-egl-capture")]
+        #[cfg(feature = "linux-preview")]
         if let Self::Gl(direct) = self {
             direct.test_hold = 3;
         }
@@ -220,7 +220,7 @@ impl Backend {
     }
 
     pub fn report_images(&self) {
-        #[cfg(feature = "linux-egl-capture")]
+        #[cfg(feature = "linux-preview")]
         match self {
             Self::Gl(direct) => println!(
                 "image GL resident bytes={}",
@@ -232,11 +232,11 @@ impl Backend {
     }
 
     pub fn report(&self) {
-        #[cfg(feature = "linux-egl-capture")]
+        #[cfg(feature = "linux-preview")]
         if let Self::Worker(worker) = self {
             worker.report();
         }
-        #[cfg(feature = "linux-egl-capture")]
+        #[cfg(feature = "linux-preview")]
         if let Self::Gl(direct) = self {
             let report =
                 |name, select: fn(&ev_draw::linux_egl::TimedFrame) -> std::time::Duration| {
@@ -330,15 +330,15 @@ impl Backend {
                 images_omitted: r.images_omitted,
                 reference_segments: Some(r.segments_drawn),
             }),
-            #[cfg(feature = "linux-egl-capture")]
+            #[cfg(feature = "linux-preview")]
             Self::Gl(d) => d.snapshot(),
-            #[cfg(feature = "linux-egl-capture")]
+            #[cfg(feature = "linux-preview")]
             Self::Worker(d) => d.snapshot(),
         }
     }
 }
 
-#[cfg(feature = "linux-egl-capture")]
+#[cfg(feature = "linux-preview")]
 impl Direct {
     fn snapshot(&self) -> io::Result<Snapshot<'static>> {
         let stride = self.width * 4;
@@ -361,7 +361,7 @@ impl Direct {
     }
 }
 
-#[cfg(feature = "linux-egl-capture")]
+#[cfg(feature = "linux-preview")]
 impl Snapshot<'static> {
     pub fn from_gl(mut pixels: Vec<u8>, width: usize, height: usize) -> Self {
         let stride = width * 4;
@@ -390,9 +390,9 @@ impl Presenter for Backend {
     ) -> RenderStats {
         match self {
             Self::Cpu(r) => r.present(frame, palette, window, time),
-            #[cfg(feature = "linux-egl-capture")]
+            #[cfg(feature = "linux-preview")]
             Self::Worker(worker) => worker.present(frame, palette, window),
-            #[cfg(feature = "linux-egl-capture")]
+            #[cfg(feature = "linux-preview")]
             Self::Gl(d) => {
                 let before = d.measuring.then(ev_gauge::alloc::thread_counts);
                 let outcome = if d.pipelined {
@@ -417,7 +417,7 @@ impl Presenter for Backend {
                     if d.measuring {
                         d.skipped += 1;
                     }
-                    #[cfg(feature = "linux-sdl-capture")]
+                    #[cfg(feature = "linux-preview")]
                     if let Some(live) = &mut d.live {
                         live.frames_saturated += 1;
                     }
@@ -438,7 +438,7 @@ impl Presenter for Backend {
                     d.allocations[1] += after.1 - before.1;
                     d.frames.push(measurement);
                 }
-                #[cfg(feature = "linux-sdl-capture")]
+                #[cfg(feature = "linux-preview")]
                 if let Some(path) = d.live.as_mut().and_then(|l| l.capture.take()) {
                     // An explicit proof capture synchronizes/readbacks, so
                     // it is never enabled in a timed scorer.
@@ -449,7 +449,7 @@ impl Presenter for Backend {
                         d.live.as_mut().expect("live capture").error = Some(error.to_string());
                     }
                 }
-                #[cfg(feature = "linux-sdl-capture")]
+                #[cfg(feature = "linux-preview")]
                 if let Some(live) = &mut d.live {
                     let start = std::time::Instant::now();
                     match d.renderer.swap_window() {

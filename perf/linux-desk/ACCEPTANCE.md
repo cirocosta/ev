@@ -17,7 +17,7 @@ and 120 Hz (or higher) separately. The script alternates the order of each
 baseline/candidate pair and saves both binary hashes for attribution.
 
 ```sh
-cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+cargo build --locked --release -p ev-desk --features linux-preview --bin linux_capture
 python3 perf/linux-desk/hardware-probe.py target/release/linux_capture /tmp/desk-x11-120   --baseline /path/to/baseline/linux_capture --pairs 5 --require-nonsoftware
 ```
 

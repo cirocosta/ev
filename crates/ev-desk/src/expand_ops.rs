@@ -45,7 +45,7 @@ impl Input {
         *self = Self::default();
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub(crate) fn cancel_primary(&mut self) -> bool {
         // Do not dismiss an open modal or bypass its frame barrier.
         std::mem::take(&mut self.release)
@@ -102,7 +102,7 @@ impl Desk {
         self.expansion.barrier = true;
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     pub(crate) fn cancel_expansion_primary(&mut self) -> bool {
         let release = self.expansion.cancel_primary();
         let fit = self.expanded_mut().is_some_and(Expanded::cancel_primary);
@@ -808,7 +808,7 @@ fn primary(button: Option<Button>) -> bool {
     button.is_none_or(|button| button == Button::Left)
 }
 
-#[cfg(all(test, feature = "linux-sdl-capture"))]
+#[cfg(all(test, feature = "linux-preview"))]
 mod async_tests {
     use super::{Input, Resource};
 

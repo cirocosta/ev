@@ -9,7 +9,7 @@ static ALLOCATOR: ev_gauge::alloc::Counting = ev_gauge::alloc::Counting;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    #[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     if let [flag, rest @ ..] = args.as_slice()
         && flag == "--linux-preview"
     {

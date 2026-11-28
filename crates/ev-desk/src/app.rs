@@ -1072,7 +1072,7 @@ impl Desk {
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     pub fn toggle_linux_hit_probe(&mut self) -> bool {
         self.gallery.as_mut().is_some_and(|g| g.hit_probe())
     }
@@ -2265,7 +2265,7 @@ impl App for Desk {
         self.files_input(cx, target, event);
     }
 
-    #[cfg(feature = "linux-sdl-capture")]
+    #[cfg(feature = "linux-preview")]
     fn pointer_gesture_canceled(&mut self, cx: &mut EventCx) {
         let expansion = self.cancel_expansion_primary();
         let tab_drag = self.tab_drag.take().is_some();

@@ -104,11 +104,11 @@ contexts. The portable UI integration suite passed all 536 tests.
 None of these runs verifies Metal on hardware.
 
 ```sh
-cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+cargo build --locked --release -p ev-desk --features linux-preview --bin linux_capture
 cargo check --locked -p ev-desk --bin ev-view
-cargo check --locked -p ev-desk --features linux-egl-capture --bin linux_capture
-cargo test --locked -p ev-draw --features linux-sdl,linux-fonts --lib
-cargo test --locked -p ev-draw --features linux-sdl,linux-fonts --lib -- --ignored
+cargo check --locked -p ev-desk --features linux-preview --bin linux_capture
+cargo test --locked -p ev-draw --features linux-preview --lib
+cargo test --locked -p ev-draw --features linux-preview --lib -- --ignored
 cargo test --locked -p ev-ui --test ui
 ```
 

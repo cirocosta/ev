@@ -114,7 +114,7 @@ pub struct Chunk {
     epoch: Option<u64>,
     /// One more than the highest atlas slot id an instance names, or 0.
     slot_limit: u32,
-    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     slot_min: u32,
     conditional_copy: bool,
 }
@@ -189,7 +189,7 @@ impl Chunk {
     }
 
     /// Lowest named slot plus one, or zero if there are no glyphs.
-    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     pub(crate) fn atlas_slot_min(&self) -> u32 {
         self.slot_min
     }
@@ -531,9 +531,9 @@ impl ChunkBuilder {
     /// builder for the next one, keeping its capacity.
     pub fn finish(&mut self, size: Size, arena: &Arena) -> Chunk {
         let glyphs = self.back.iter().chain(&self.fore).map(|item| item.glyph);
-        #[cfg(not(all(target_os = "linux", feature = "linux-egl")))]
+        #[cfg(not(all(target_os = "linux", feature = "linux-preview")))]
         let slot_limit = glyphs.max().unwrap_or(0);
-        #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+        #[cfg(all(target_os = "linux", feature = "linux-preview"))]
         let (slot_min, slot_limit) = {
             let (lo, hi) = glyphs
                 .filter(|&id| id != 0)
@@ -564,7 +564,7 @@ impl ChunkBuilder {
             marks,
             epoch: self.epoch.take(),
             slot_limit,
-            #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+            #[cfg(all(target_os = "linux", feature = "linux-preview"))]
             slot_min,
             conditional_copy: std::mem::take(&mut self.conditional_copy),
         }

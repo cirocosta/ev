@@ -98,7 +98,7 @@ On a Linux X11 desktop with OpenGL 4.3 and the EGL, SDL2 and X11
 libraries, run these commands to install the optional viewer and try the demo.
 
 ```sh
-cargo install --locked --path crates/ev-desk --features linux-sdl-capture --bin ev-view
+cargo install --locked --path crates/ev-desk --features linux-preview --bin ev-view
 ev view --linux-preview --demo
 ```
 
