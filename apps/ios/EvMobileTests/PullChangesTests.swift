@@ -101,6 +101,15 @@ final class Server: Sendable {
         waiter?.resume()
     }
 
+    /// Lets a held detail read answer with the current discussion.
+    func releaseDetail() {
+        state.withLock { s -> CheckedContinuation<Void, Never>? in
+            s.detailHeld = false
+            defer { s.detailWaiter = nil }
+            return s.detailWaiter
+        }?.resume()
+    }
+
     func detailWaits() -> Bool {
         state.withLock { $0.detailWaiter != nil }
     }
@@ -496,6 +505,46 @@ struct PullChangesTests {
         server.failDetail()
         await reload.value
         #expect(model.threads.isEmpty && model.first?.headSha == "h2")
+    }
+
+    /// After a stale-head refusal, Refresh Changes returns once the new
+    /// page and its rows are in, while the discussion is still held. The
+    /// held discussion lands later, and only a reply for the new pair
+    /// places threads (#1838).
+    @Test func aReviewRefreshDoesNotWaitForTheDiscussion() async throws {
+        for latest in [true, false] {
+            let server = Server()
+            try server.answer(1, files(["a.swift"], head: "h1"))
+            try server.discussion(detail(head: "h1", thread: 1))
+            let model = model(server)
+            await model.load()
+            #expect(model.threads["a.swift"]?.isEmpty == false)
+
+            try server.answer(1, files(["a.swift"], head: "h2", base: "b2"))
+            server.holdDetail()
+            defer { server.failDetail() }
+            let returned = OSAllocatedUnfairLock<String??>(initialState: nil)
+            let refresh = Task {
+                let head = await model.refreshReviewHead()
+                returned.withLock { $0 = .some(head) }
+            }
+            #expect(await eventually { returned.withLock { $0 } != nil }, "the review refresh waited for the discussion")
+            #expect(returned.withLock { $0 } == .some("h2"), "the review refresh lost the new page")
+            #expect(!model.refreshing && model.rows["a.swift"] != nil)
+            #expect(model.threads.isEmpty, "no h1 threads under h2 rows")
+            #expect(await eventually { server.detailWaits() }, "the discussion was not still held")
+
+            try server.discussion(latest ? detail(head: "h2", base: "b2", thread: 1) : detail(head: "h1", thread: 1))
+            server.releaseDetail()
+            await refresh.value
+            if latest {
+                #expect(await eventually { model.threads["a.swift"]?.isEmpty == false })
+            } else {
+                #expect(await eventually { model.threadsHidden == .moved })
+                #expect(model.threads.isEmpty)
+            }
+            #expect(model.first?.headSha == "h2")
+        }
     }
 
     /// The pull request's own pair, read before the discussion, is not

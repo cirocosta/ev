@@ -140,13 +140,24 @@ final class PullChangesModel {
         if !loaded, !refreshing { await load(refreshDiscussion: false) }
     }
 
+    /// The head after a fresh first page and its rows. The review sheet
+    /// waits for Changes, not for the discussion that follows them.
     func refreshReviewHead() async -> String? {
         let before = snapshot
-        await load()
+        await loadChanges(refreshDiscussion: true)
         return snapshot == before + 1 && error == nil && !stale && !refreshing ? first?.headSha : nil
     }
 
     func load(refreshDiscussion: Bool = true) async {
+        guard let discussion = await loadChanges(refreshDiscussion: refreshDiscussion) else { return }
+        await withTaskCancellationHandler { await discussion.value } onCancel: { discussion.cancel() }
+    }
+
+    /// Commits the first page and its rows, then returns the separately
+    /// cancellable work that places this load's discussion. That work
+    /// keeps the generation and head/base checks of `place`.
+    @discardableResult
+    private func loadChanges(refreshDiscussion: Bool) async -> Task<Void, Never>? {
         generation += 1
         let asked = generation
         refreshing = true
@@ -155,13 +166,15 @@ final class PullChangesModel {
                 refreshing = false
             }
         }
+        reads += 1
+        let order = reads
+        let discussion = Task { try await discussionForLoad(refresh: refreshDiscussion) }
         do {
-            async let firstPage = page(1)
-            reads += 1
-            let order = reads
-            async let discussion = discussionForLoad(refresh: refreshDiscussion)
-            let got = try await firstPage
-            guard asked == generation else { return }
+            let got = try await withTaskCancellationHandler { try await page(1) } onCancel: { discussion.cancel() }
+            guard asked == generation else {
+                discussion.cancel()
+                return nil
+            }
             // a new pair takes the old one's threads with it: they were
             // placed for lines of another revision.
             if first?.headSha != got.headSha || first?.baseSha != got.baseSha {
@@ -189,22 +202,29 @@ final class PullChangesModel {
                 // for the discussion, a read of its own.
                 refreshing = false
             }
-            let read: Result<GitHub.Detail, any Error>
-            do {
-                guard let detail = try await discussion else {
-                    if asked == generation { await projectShared() }
-                    return
+            return Task { [weak self] in
+                let read: Result<GitHub.Detail, any Error>
+                do {
+                    let detail = try await withTaskCancellationHandler {
+                        try await discussion.value
+                    } onCancel: { discussion.cancel() }
+                    guard let detail else {
+                        if let self, asked == generation { await projectShared() }
+                        return
+                    }
+                    read = .success(detail)
+                } catch {
+                    read = .failure(error)
                 }
-                read = .success(detail)
-            } catch {
-                read = .failure(error)
+                await self?.place(read, generation: asked, order: order)
             }
-            await place(read, generation: asked, order: order)
         } catch {
+            discussion.cancel()
             // a load given up on says nothing, and leaves the page as it was.
-            guard asked == generation, let text = ErrorText(error) else { return }
+            guard asked == generation, let text = ErrorText(error) else { return nil }
             self.error = text
             loaded = true
+            return nil
         }
     }
 
