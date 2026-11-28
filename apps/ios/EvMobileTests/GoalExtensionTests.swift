@@ -258,3 +258,152 @@ struct GoalExtensionTests {
         #expect(words.contains("12 turns"))
     }
 }
+
+/// One id per confirmation, and a saved request checked whatever the
+/// Goal shows (#1866).
+extension GoalExtensionTests {
+    /// Holds every save until released, and counts the saves that came.
+    private actor Gate {
+        private(set) var arrived = 0
+        private var open = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        func pass() async {
+            arrived += 1
+            if !open {
+                await withCheckedContinuation { waiting.append($0) }
+            }
+        }
+
+        func release() {
+            open = true
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+    }
+
+    private func arrivals(_ gate: Gate, reach count: Int) async {
+        while await gate.arrived < count {
+            await Task.yield()
+        }
+    }
+
+    /// A second tap while the first save is on its way confirms nothing:
+    /// one POST, one id, and a relaunch finds that same id.
+    @Test func aSecondConfirmWhileSavingMakesNoSecondID() async throws {
+        let gate = Gate()
+        let store = GoalExtensions(directory: directory) { await gate.pass() }
+        let owner = Owner()
+        owner.replies = [.failure(URLError(.networkConnectionLost))]
+        let m = model(owner, store: store)
+        await m.load()
+        let shown = try offer(m)
+        let first = Task { await m.raise(by: 4, of: shown) }
+        await arrivals(gate, reach: 1)
+        await m.raise(by: 4, of: shown)
+        guard case let .saving(saving) = m.phase else {
+            Issue.record("the first confirmation holds the page while it saves, got \(m.phase)")
+            return
+        }
+        await gate.release()
+        await first.value
+        #expect(await gate.arrived == 1, "the second confirmation saved nothing")
+        #expect(owner.sent.count == 1)
+        #expect(owner.sent.first?.operationID == saving.operationID)
+        #expect(m.phase == .uncertain(saving))
+
+        let relaunched = Owner()
+        let after = model(relaunched, store: store)
+        await after.load()
+        #expect(after.phase == .uncertain(saving))
+        #expect(relaunched.previews == 0)
+    }
+
+    /// A failed save puts the offer back, with nothing sent.
+    @Test func aFailedSaveRestoresTheOffer() async throws {
+        let owner = Owner()
+        // a file where the directory should be: the write fails.
+        try Data().write(to: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let m = model(owner, store: GoalExtensions(directory: directory))
+        await m.load()
+        let shown = try offer(m)
+        await m.raise(by: 4, of: shown)
+        #expect(m.phase == .offer(shown))
+        #expect(m.notice?.contains("could not be saved") == true)
+        #expect(owner.sent.isEmpty)
+    }
+
+    /// Two pages of one session confirming at once claim one id between
+    /// them: the second sends the first's operation, not one of its own.
+    @Test func twoPagesOfOneSessionShareOneID() async throws {
+        let gate = Gate()
+        let store = GoalExtensions(directory: directory) { await gate.pass() }
+        let owner = Owner()
+        owner.replies = [.failure(URLError(.timedOut)), .failure(URLError(.timedOut))]
+        let a = model(owner, store: store)
+        let b = model(owner, store: store)
+        await a.load()
+        await b.load()
+        let (shownA, shownB) = try (offer(a), offer(b))
+        let first = Task { await a.raise(by: 4, of: shownA) }
+        let second = Task { await b.raise(by: 6, of: shownB) }
+        await arrivals(gate, reach: 2)
+        await gate.release()
+        await first.value
+        await second.value
+        let ids = Set(owner.sent.map(\.operationID))
+        #expect(ids.count == 1)
+        #expect(await store.pending(ref)?.operationID == ids.first)
+    }
+
+    /// The owner admitted the extension and the reply was lost; by the
+    /// time Goal Details opens again the Goal works on. The saved request
+    /// is still offered for checking, and checking it gets the original
+    /// receipt with one entry in the journal.
+    @Test func aSavedRequestIsCheckedOnAGoalNoLongerSpent() async throws {
+        let store = GoalExtensions(directory: directory)
+        var journal: [String: String] = [:]
+        var posts = 0
+        var loseReply = true
+        var asked = 0
+        func page() -> GoalExtension {
+            GoalExtension(
+                ref: ref, store: store,
+                capabilities: {
+                    asked += 1
+                    return [Command.goalExtendCapability]
+                },
+                preview: { try JSONDecoder().decode(GoalExtensionPreview.self, from: Data(eligible.utf8)) },
+                extend: { request in
+                    posts += 1
+                    // admitted once by its operation id; a repeat gets the
+                    // first receipt back.
+                    let receipt = journal[request.operationID] ?? Self.receipt(request.operationID, 12)
+                    journal[request.operationID] = receipt
+                    if loseReply {
+                        loseReply = false
+                        throw URLError(.networkConnectionLost)
+                    }
+                    return try JSONDecoder().decode(EvClient.CommandReceipt.self, from: Data(receipt.utf8))
+                }
+            )
+        }
+        let before = page()
+        await before.load()
+        try await before.raise(by: 4, of: offer(before))
+        let saved = try #require(await store.pending(ref))
+
+        // reopened on a working Goal: no offer is read, the saved one is.
+        asked = 0
+        let after = page()
+        await after.recover()
+        #expect(after.phase == .uncertain(saved))
+        #expect(asked == 0, "checking a saved request asks for no new turns")
+        await after.retry()
+        #expect(after.phase == .raised(12))
+        #expect(posts == 2)
+        #expect(journal.count == 1)
+        #expect(await store.pending(ref) == nil)
+    }
+}

@@ -32,16 +32,29 @@ actor GoalExtensions {
     }
 
     private let directory: URL
+    /// Awaited before a claim looks at the disk; tests hold a save here.
+    private let hold: @Sendable () async -> Void
 
-    init(directory: URL) {
+    init(directory: URL, hold: @escaping @Sendable () async -> Void = {}) {
         self.directory = directory
+        self.hold = hold
     }
 
-    /// On disk when it returns, or it throws and nothing may be sent.
-    func keep(_ request: GoalExtensionRequest, for ref: SessionRef) throws {
+    /// Keeps `request` unless the session already has one kept, and
+    /// returns the one kept: two pages of one session never hold two
+    /// ids for it. On disk when it returns, or it throws and nothing may
+    /// be sent.
+    func claim(_ request: GoalExtensionRequest, for ref: SessionRef) async throws -> GoalExtensionRequest {
+        await hold()
+        // no suspension from here to the write: on this actor the look
+        // and the write are one step, so no other claim comes between.
+        if let kept = pending(ref) {
+            return kept
+        }
         let data = try JSONEncoder().encode(Kept(server: ref.server, session: ref.id, request: request))
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: file(for: ref), options: .atomic)
+        return request
     }
 
     func pending(_ ref: SessionRef) -> GoalExtensionRequest? {
@@ -92,6 +105,9 @@ final class GoalExtension {
         case upgrade
         case offer(Offer)
         case unavailable(GoalExtendReason?)
+        /// Confirmed and being written to disk: a second confirmation
+        /// finds this, not the offer, and makes no second id.
+        case saving(GoalExtensionRequest)
         case sending(GoalExtensionRequest)
         /// The reply was lost: Try Again sends this same operation.
         case uncertain(GoalExtensionRequest)
@@ -138,11 +154,11 @@ final class GoalExtension {
     /// Reads what to offer: an operation kept from before comes first,
     /// since it may already be admitted.
     func load() async {
-        if case .sending = phase {
-            return
-        }
+        guard !inFlight else { return }
         if let kept = await store.pending(ref) {
-            phase = .uncertain(kept)
+            if !inFlight {
+                phase = .uncertain(kept)
+            }
             return
         }
         guard let capabilities = try? await capabilities() else {
@@ -182,13 +198,34 @@ final class GoalExtension {
             goalID: offer.goalID, revision: offer.revision, additionalTurns: turns,
             operationID: EvID.make(), fromLimit: offer.limit
         )
+        // claimed before the first suspension: a second tap meanwhile
+        // finds no offer to confirm.
+        phase = .saving(request)
+        let kept: GoalExtensionRequest
         do {
-            try await store.keep(request, for: ref)
+            kept = try await store.claim(request, for: ref)
         } catch {
+            phase = .offer(offer)
             notice = "The request could not be saved. Nothing was sent."
             return
         }
-        await deliver(request)
+        // another page of this session kept one first: that one is sent.
+        await deliver(kept)
+    }
+
+    /// Reads a kept operation alone, whatever the Goal shows now: one
+    /// admitted before a lost reply has already moved the Goal on, and
+    /// only its own receipt says whether it went through.
+    func recover() async {
+        guard !inFlight, let kept = await store.pending(ref), !inFlight else { return }
+        phase = .uncertain(kept)
+    }
+
+    private var inFlight: Bool {
+        switch phase {
+        case .saving, .sending: true
+        default: false
+        }
     }
 
     /// Sends the kept operation again, exactly: a receipt for it comes
