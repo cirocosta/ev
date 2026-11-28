@@ -75,7 +75,9 @@ public enum LiveRoom {
             error = c.lenient(.error, nil)
             cause = c.lenient(.cause, nil)
             transcripts = c.lenient(.transcripts, [])
-            revision = c.lenient(.revision, 0)
+            // required: a success without it is not a snapshot, and would
+            // otherwise read as an old revision and hide a broken room.
+            revision = try c.decode(UInt64.self, forKey: .revision)
         }
 
         enum CodingKeys: String, CodingKey {
