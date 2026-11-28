@@ -14,6 +14,15 @@ struct GoalSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Every milestone is listed, not only the latest few.
     @State private var all = false
+    /// Adding turns to a Goal its turn limit stopped, as the owner allows.
+    @State private var adding: GoalExtension
+    @State private var confirming = false
+
+    init(goal: Goal, model: SessionModel) {
+        self.goal = goal
+        self.model = model
+        _adding = State(initialValue: GoalExtension(client: model.client, session: model.id))
+    }
 
     private var now: Goal {
         model.state.goal ?? goal
@@ -24,6 +33,7 @@ struct GoalSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.passage) {
                     standing
+                    extensionNote
                     if now.status == .working, let step = model.state.checklist?.current {
                         part("Now") {
                             Text(inlineMarkdown(step.text)).font(.callout)
@@ -65,6 +75,14 @@ struct GoalSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { actions }
+            .navigationDestination(isPresented: $confirming) { GoalExtendView(adding: adding) }
+        }
+        // read again as the Goal stops: only the owner says whether more
+        // turns would help, never `.spent` alone.
+        .task(id: now.status) {
+            if now.status == .spent {
+                await adding.load()
+            }
         }
         .tint(Theme.goalMode)
         .presentationDetents([.medium, .large])
@@ -185,7 +203,13 @@ struct GoalSheet: View {
                         wide("Resume Goal").foregroundStyle(Theme.onAccent)
                     }
                     .buttonStyle(.glassProminent)
-                case .done, .spent:
+                case .spent:
+                    VStack(spacing: Space.close) {
+                        extendAction
+                        Button { act(.clearGoal) } label: { wide("Dismiss Goal") }
+                            .buttonStyle(.glass)
+                    }
+                case .done:
                     Button { act(.clearGoal) } label: { wide("Dismiss Goal") }
                         .buttonStyle(.glass)
                 }
@@ -194,6 +218,54 @@ struct GoalSheet: View {
             .padding(.bottom, Space.close)
             .background(Theme.background)
         }
+    }
+
+    /// Add Turns when the owner's snapshot allows it; Try Again for an
+    /// extension whose reply was lost, which sends that same operation.
+    @ViewBuilder
+    private var extendAction: some View {
+        switch adding.phase {
+        case .offer:
+            Button { confirming = true } label: {
+                wide("Add Turns…").foregroundStyle(Theme.onAccent)
+            }
+            .buttonStyle(.glassProminent)
+            .accessibilityIdentifier("goal-add-turns")
+        case .uncertain:
+            Button { confirming = true } label: {
+                wide("Check Added Turns…").foregroundStyle(Theme.onAccent)
+            }
+            .buttonStyle(.glassProminent)
+            .accessibilityIdentifier("goal-add-turns")
+        default:
+            EmptyView()
+        }
+    }
+
+    /// Why more turns are not offered, or what the last try did.
+    @ViewBuilder
+    private var extensionNote: some View {
+        switch adding.phase {
+        case .upgrade where now.status == .spent:
+            note("Adding turns needs a newer ev on this machine.")
+        case let .unavailable(reason) where now.status == .spent:
+            note(GoalExtension.words(reason))
+        case let .raised(limit):
+            note("Turn limit raised to \(limit). The Goal continues.")
+        case .uncertain where now.status == .spent:
+            note(adding.notice ?? GoalExtension.unconfirmed)
+        case .offer where adding.notice != nil:
+            note(adding.notice ?? "")
+        default:
+            EmptyView()
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.callout)
+            .foregroundStyle(Theme.inkDim)
+            .accessibilityIdentifier("goal-extend-note")
     }
 
     private func wide(_ title: String) -> some View {
