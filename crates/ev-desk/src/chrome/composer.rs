@@ -358,9 +358,6 @@ pub struct Composer {
     pub draft: Option<crate::draft_editor::Draft>,
     /// The mode `/plan` or `/goal` turned the box into.
     aim: Option<Aim>,
-    /// A bare `/plan` or `/goal` was just typed: the space after it is
-    /// the separator, not text.
-    swallow: bool,
 }
 
 /// What typing `/plan` or `/goal` turns the box into, as on iOS: the
@@ -375,14 +372,16 @@ pub enum Aim {
 }
 
 impl Aim {
-    /// The aim a draft starts, with the text after the command: the
-    /// command alone or followed by whitespace, never `/planner`.
+    /// The aim a draft starts, with the text after the command. The
+    /// command counts once whitespace follows it, the separator, so a
+    /// word typed key by key, such as `/planner` or `/plan/notes`, stays
+    /// text; the bare command waits for that key or for its chip.
     fn parse(text: &str) -> Option<(Self, &str)> {
         [("/plan", Self::Plan), ("/goal", Self::Goal)]
             .into_iter()
             .find_map(|(name, aim)| {
                 let rest = text.strip_prefix(name)?;
-                (rest.is_empty() || rest.starts_with(char::is_whitespace))
+                rest.starts_with(char::is_whitespace)
                     .then(|| (aim, rest.trim_start()))
             })
     }
@@ -633,23 +632,17 @@ impl Composer {
     /// Leaves or enters a mode of the box's own.
     pub fn set_aim(&mut self, aim: Option<Aim>) {
         self.aim = aim;
-        self.swallow = false;
     }
 
     /// Takes `/plan` or `/goal` out of the box's text and into its mode,
-    /// keeping the words after it and the caret on them. A bare command
-    /// waits for its separator, which is not kept.
+    /// keeping the words after it and the caret on them; the separator
+    /// goes with the command.
     fn take_aim(&mut self) -> Option<Aim> {
         if self.field.composition().is_some() {
             return None;
         }
         let text = self.field.text();
-        if std::mem::take(&mut self.swallow) && text == " " {
-            self.field.set_text("");
-            return None;
-        }
         let (aim, rest) = Aim::parse(text)?;
-        self.swallow = rest.is_empty() && !text.ends_with(char::is_whitespace);
         let removed = text.len() - rest.len();
         let (anchor, head) = self.field.selection();
         let rest = rest.to_owned();
@@ -2674,11 +2667,12 @@ mod tests {
 
     #[test]
     fn plan_and_goal_take_the_command_and_leave_its_words() {
-        assert_eq!(Aim::parse("/plan"), Some((Aim::Plan, "")));
+        assert_eq!(Aim::parse("/plan "), Some((Aim::Plan, "")));
         assert_eq!(Aim::parse("/plan  fix it"), Some((Aim::Plan, "fix it")));
         assert_eq!(Aim::parse("/plan\nfix it"), Some((Aim::Plan, "fix it")));
         assert_eq!(Aim::parse("/goal ship"), Some((Aim::Goal, "ship")));
-        for text in ["/planner", "/plan/notes", "plan", " /plan", "/pla"] {
+        // with no separator yet, a word typed key by key stays text
+        for text in ["/plan", "/planner", "/plan/notes", "plan", " /plan", "/pla"] {
             assert_eq!(Aim::parse(text), None, "{text}");
         }
         // the session's own mode wins over the box's
@@ -2690,17 +2684,13 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_command_swallows_one_separator_and_keeps_the_caret() {
+    fn the_separator_goes_with_the_command_and_the_caret_stays_on_the_words() {
         let mut c = Composer::new("");
         c.field.set_text("/plan");
+        assert_eq!(c.take_aim(), None);
+        c.field.set_text("/plan ");
         assert_eq!(c.take_aim(), Some(Aim::Plan));
         assert_eq!(c.field.text(), "");
-        c.field.set_text(" ");
-        assert_eq!(c.take_aim(), None);
-        assert_eq!(c.field.text(), "", "the separator");
-        c.field.set_text(" ");
-        assert_eq!(c.take_aim(), None);
-        assert_eq!(c.field.text(), " ", "a second space is text");
         c.field.set_text("/goal ab");
         c.field.select(7, 7);
         assert_eq!(c.take_aim(), Some(Aim::Goal));

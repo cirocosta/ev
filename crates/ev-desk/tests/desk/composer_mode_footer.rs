@@ -23,10 +23,10 @@ fn a_typed_mode_adds_no_line_above_the_box() {
     let (mut rig, _bus) = Rig::with_bus(&calm());
     rig.cmd('l', ev_host::code::L);
     let before = rig.composer_rect();
-    rig.type_text("/plan");
+    rig.type_text("/plan ");
     assert!(rig.rect_of("Plan mode").is_none());
     assert_eq!(rig.composer_rect(), before, "plan mode");
-    rig.type_text("/goal");
+    rig.type_text("/goal ");
     assert!(rig.rect_of("Goal mode").is_none());
     assert_eq!(rig.composer_rect(), before, "goal mode");
 }

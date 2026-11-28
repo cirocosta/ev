@@ -105,8 +105,8 @@ not a command, so Enter sends it as an ordinary message.
 | `/effort <level>` | Switches the reasoning effort. |
 | `/stop` | Stops the running turn. |
 | `/draw` | Reports that drawing a canvas is not built yet. It sends no message and generates no image. |
-| `/goal` | Turns the box into Goal mode: Enter sets its text as the objective, and the session works toward it until Jev, ev's completion judge, verifies it. See [Goals](../goals.md). |
-| `/plan` | Turns the box into [Plan mode](planning.md) at once and keeps the words typed after it. |
+| `/goal` | With a space after it, turns the box into Goal mode: Enter sets its text as the objective, and the session works toward it until Jev, ev's completion judge, verifies it. See [Goals](../goals.md). |
+| `/plan` | With a space after it, turns the box into [Plan mode](planning.md) at once and keeps the words typed after it. |
 | `/compact` | Compacts earlier messages to free the model's context. See [Context](../context.md#compact-on-demand). |
 | `/voice`, `/voice on`, `/voice mute`, `/voice unmute`, `/voice off` | Starts, mutes, or ends [voice](#voice). `/voice` alone is `/voice on`. |
 | `/fold`, `/unfold` | Folds or unfolds every turn in the feed. |

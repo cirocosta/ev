@@ -44,30 +44,57 @@ fn typing_plan_turns_the_box_into_plan_mode_and_keeps_the_words_after_it() {
 }
 
 #[test]
-fn the_space_after_a_bare_command_is_its_separator_and_nothing_is_dropped() {
-    let (mut rig, _bus) = Rig::with_bus(&calm());
+fn key_by_key_the_command_waits_for_its_separator_and_nothing_is_dropped() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
     rig.cmd('l', ev_host::code::L);
-    rig.type_text("/");
-    rig.type_text("p");
-    rig.type_text("l");
-    rig.type_text("a");
-    rig.type_text("n");
-    assert_eq!(composer(&mut rig).field.text(), "");
-    assert_eq!(composer(&mut rig).aim(), Some(Aim::Plan));
+    for c in ["/", "p", "l", "a", "n"] {
+        rig.type_text(c);
+    }
+    assert_eq!(composer(&mut rig).field.text(), "/plan");
+    assert_eq!(
+        composer(&mut rig).aim(),
+        None,
+        "no mode before the separator"
+    );
     for c in [" ", "f", "i", "x", " ", "i", "t"] {
         rig.type_text(c);
     }
     assert_eq!(composer(&mut rig).field.text(), "fix it");
+    assert_eq!(composer(&mut rig).aim(), Some(Aim::Plan));
+    rig.settle("asked", |_| !bus.sent().is_empty());
+    assert_eq!(bus.sent(), [Command::Planning { enabled: true }]);
 }
 
 #[test]
-fn a_path_that_starts_like_the_command_stays_text() {
+fn a_word_that_starts_like_the_command_typed_key_by_key_stays_text() {
     let (mut rig, bus) = Rig::with_bus(&calm());
     rig.cmd('l', ev_host::code::L);
-    rig.type_text("/planner notes");
-    assert_eq!(composer(&mut rig).field.text(), "/planner notes");
-    assert_eq!(composer(&mut rig).aim(), None);
-    assert_eq!(bus.sent(), []);
+    for word in ["/planner notes", "/plan/notes", "/goals"] {
+        composer(&mut rig).set_box("");
+        rig.pump();
+        for c in word.chars() {
+            rig.type_text(&c.to_string());
+        }
+        assert_eq!(composer(&mut rig).field.text(), word);
+        assert_eq!(composer(&mut rig).aim(), None, "{word}");
+    }
+    assert_eq!(bus.sent(), [], "nothing asked of the server");
+}
+
+#[test]
+fn the_plan_chip_does_what_the_separator_does() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("/plan");
+    rig.key(
+        ev_host::Key::Tab,
+        ev_host::Modifiers::NONE,
+        ev_host::code::TAB,
+    );
+    assert_eq!(composer(&mut rig).field.text(), "");
+    assert_eq!(composer(&mut rig).aim(), Some(Aim::Plan));
+    rig.settle("asked", |_| !bus.sent().is_empty());
+    assert_eq!(bus.sent(), [Command::Planning { enabled: true }]);
 }
 
 #[test]
@@ -85,7 +112,11 @@ fn a_running_turn_refuses_plan_mode_in_the_servers_words_and_sends_nothing() {
         composer(&mut rig).notice(),
         Some("Plan mode requires an idle, open session; stop or finish pending work first")
     );
-    assert_eq!(composer(&mut rig).field.text(), "draft it", "the words stay");
+    assert_eq!(
+        composer(&mut rig).field.text(),
+        "draft it",
+        "the words stay"
+    );
     assert_eq!(composer(&mut rig).aim(), None, "no mode color");
     assert_eq!(bus.sent(), []);
 }
@@ -112,7 +143,7 @@ fn an_uncertain_plan_mode_is_not_told_as_a_refusal() {
     let (mut rig, bus) = Rig::with_bus(&calm());
     bus.fail(RequestError::Uncertain("connection reset".into()));
     rig.cmd('l', ev_host::code::L);
-    rig.type_text("/plan");
+    rig.type_text("/plan ");
     rig.settle("the failure", |desk| {
         desk.feed().is_some_and(|f| f.composer.error().is_some())
     });
@@ -146,7 +177,7 @@ fn backspace_in_the_empty_box_leaves_plan_mode_but_a_held_one_does_not() {
 fn goal_mode_sets_the_text_as_the_objective_and_backspace_leaves_it() {
     let (mut rig, bus) = Rig::with_bus(&calm());
     rig.cmd('l', ev_host::code::L);
-    rig.type_text("/goal");
+    rig.type_text("/goal ");
     assert_eq!(composer(&mut rig).aim(), Some(Aim::Goal));
     backspace(&mut rig);
     assert_eq!(composer(&mut rig).aim(), None);
