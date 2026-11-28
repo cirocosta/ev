@@ -142,12 +142,6 @@ impl ListedSession<'_> {
             || single_line(self.machine),
             |pod| single_line(&format!("{}/{}", self.machine, pod.context)),
         );
-        // older servers omit permissions; keep the preceding columns in their places.
-        let permissions = if session.permissions.is_empty() {
-            "-"
-        } else {
-            &session.permissions
-        };
         writeln!(
             out,
             "{}\t{machine}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -160,7 +154,7 @@ impl ListedSession<'_> {
             crate::time::session(&session.updated),
             single_line(&session.cwd),
             single_line(session.display_title()),
-            single_line(permissions)
+            single_line(&session.permissions)
         )
     }
 }
@@ -297,7 +291,7 @@ impl App {
         reference: &str,
         directory: Option<&str>,
     ) -> Result<Located> {
-        if ev_protocol::peer::valid_session(reference) {
+        let scan_local = if ev_protocol::peer::valid_session(reference) {
             match client.session(reference) {
                 Ok(session) if session.id == reference => {
                     return Ok((client, session, remote.to_owned()));
@@ -307,20 +301,24 @@ impl App {
                         "the server returned a different session for {reference:?}"
                     )));
                 }
-                // A missing row can also mean an older server without this route.
-                Err(ev_client::Error::Refused { status: 404, .. }) => {}
+                Err(ev_client::Error::Refused {
+                    status: 404, code, ..
+                }) if code == "not_found" => false,
                 // The catalogue skips non-journals (such as a directory or
                 // symlink at this ID) that the one-row route refuses.
                 Err(ev_client::Error::Refused {
                     status: 400,
                     code,
                     text,
-                }) if code == "invalid" && text == "session journal must be a regular file" => {}
+                }) if code == "invalid" && text == "session journal must be a regular file" => true,
                 Err(error) => return Err(error.into()),
             }
-        }
-        if let Some(session) =
-            crate::selection::select(client.list()?, reference, directory, remote)?
+        } else {
+            true
+        };
+        if scan_local
+            && let Some(session) =
+                crate::selection::select(client.list()?, reference, directory, remote)?
         {
             return Ok((client, session, remote.to_owned()));
         }

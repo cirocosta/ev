@@ -3231,8 +3231,6 @@ fn resubmitted_input(owner: &Inner, seq: u64, input: &Input, plan_only: bool) ->
             "this input id already names a shell command",
         ));
     }
-    // the server sets `from`, and older servers recorded none.
-    recorded.from.clone_from(&input.from);
     if recorded != *input {
         return Err(SessionError::conflict(
             "this input id was already submitted with other content; use a new id",

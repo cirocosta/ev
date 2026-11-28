@@ -3898,13 +3898,14 @@ fn a_failed_peer_is_named_while_a_newer_catalog_is_still_held() {
 }
 
 #[test]
-fn session_list_hints_still_filter_on_a_legacy_server() {
+fn session_listing_applies_advisory_filters_and_unicode_search() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let id = "0123456789abcdef0123456789abcdef";
     let (listener, info, sessions) = fixture_server(root, id);
     let mut rows: Vec<Value> = serde_json::from_str(&sessions).unwrap();
     rows[0]["title"] = json!("Résumé review ΟΣΤ Straße\nprivate second line");
+    rows[0]["permissions"] = json!("full-access");
     let mut checkout = rows[0].clone();
     checkout["id"] = json!("matching-directory");
     checkout["title"] = json!("maintenance");
@@ -3988,7 +3989,13 @@ fn session_list_hints_still_filter_on_a_legacy_server() {
         let stdout = String::from_utf8(output.stdout).unwrap();
         let mut lines = stdout.lines();
         assert_eq!(lines.next(), Some(header));
-        let visible: Vec<_> = lines.map(|line| line.split('\t').next().unwrap()).collect();
+        let visible: Vec<_> = lines
+            .map(|line| {
+                let (id, _) = line.split_once('\t').unwrap();
+                assert_eq!(line.rsplit_once('\t').unwrap().1, "full-access");
+                id
+            })
+            .collect();
         assert_eq!(visible, expected);
         assert_eq!(
             requests.try_recv().unwrap(),

@@ -341,10 +341,8 @@ impl Manager {
 
     fn record_fork_created(&self, source: &str, target: &str, fork: &Session) -> Result<()> {
         let origin = lock(&fork.inner).state.view.fork_origin.clone();
-        // legacy targets keep their retry contract without a historical migration.
-        let Some(origin) = origin else {
-            return Ok(());
-        };
+        let origin =
+            origin.ok_or_else(|| SessionError::conflict("fork target has no recorded origin"))?;
         let session = match self.existing_lifecycle(source) {
             Ok(session) => session,
             Err(error)
@@ -2353,7 +2351,7 @@ mod tests {
     }
 
     #[test]
-    fn fork_retry_repairs_a_published_boundary_but_leaves_legacy_forks_unchanged() {
+    fn fork_retry_repairs_a_published_boundary_or_refuses_a_missing_origin() {
         let fixture = Fixture::new();
         for provenance in [false, true] {
             let source = fixture.session();
@@ -2372,18 +2370,19 @@ mod tests {
                 .manager
                 .publish_branch(&id, &target, &events)
                 .unwrap();
+            if !provenance {
+                let error = fixture.manager.fork(&id, &target, boundary).err().unwrap();
+                assert_eq!(error.code, ErrorCode::Conflict);
+                assert_eq!(source.events(), original);
+                continue;
+            }
             let fork = fixture.manager.fork(&id, &target, boundary).unwrap();
             assert_eq!(fork.events(), events);
+            assert_eq!(source.events().len(), original.len() + 1);
             assert_eq!(
-                source.events().len(),
-                original.len() + usize::from(provenance)
+                source.events().last().unwrap()["fork_created"]["title"],
+                "Fork of original title"
             );
-            if provenance {
-                assert_eq!(
-                    source.events().last().unwrap()["fork_created"]["title"],
-                    "Fork of original title"
-                );
-            }
             let settled = source.events();
             fixture.manager.fork(&id, &target, boundary).unwrap();
             assert_eq!(source.events(), settled);

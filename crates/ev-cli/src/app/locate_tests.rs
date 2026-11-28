@@ -101,17 +101,20 @@ fn exact_uses_one_row_including_closed_child_sessions() {
 }
 
 #[test]
-fn exact_404_uses_legacy_catalogue_or_reports_missing() {
-    let old_route = || exact("404 Not Found", &json!({"error":"fixture route missing"}));
-    assert_eq!(
-        locate(vec![old_route(), list(&json!([row(ID)]))], "fixture", ID)
-            .unwrap()
-            .1
-            .id,
-        ID
+fn exact_lookup_distinguishes_missing_row_from_missing_route() {
+    let missing = exact(
+        "404 Not Found",
+        &json!({"code":"not_found","error":"no session"}),
     );
-    let error = locate(vec![old_route(), list(&json!([]))], "fixture", ID).unwrap_err();
+    let error = locate(vec![missing], "fixture", ID).unwrap_err();
     assert_eq!(error.to_string(), format!("no session {ID:?}"));
+
+    let missing_route = exact("404 Not Found", &json!({"error":"fixture route missing"}));
+    let error = locate(vec![missing_route], "", ID).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::Client(ev_client::Error::Refused { status: 404, .. })
+    ));
 }
 
 #[test]
@@ -270,14 +273,11 @@ fn default_lookup_keeps_local_precedence_and_foreign_fallback() {
             .to_string(),
         format!("no session {ID:?}")
     );
-    for absent in [missing(), non_journal] {
+    for replies in [vec![missing()], vec![non_journal, list(&json!([]))]] {
         let (peer, worker) = script(vec![list(&json!([row(ID)]))]);
-        let (client, local) = script(vec![
-            absent,
-            list(&json!([])),
-            info(),
-            machines(&[("peer", &peer)]),
-        ]);
+        let mut replies = replies;
+        replies.extend([info(), machines(&[("peer", &peer)])]);
+        let (client, local) = script(replies);
         let (client, found, machine) = App::locate_from(client, "", ID, None).unwrap();
         local.join().unwrap();
         worker.join().unwrap();
