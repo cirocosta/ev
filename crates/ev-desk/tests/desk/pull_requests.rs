@@ -295,6 +295,24 @@ fn open_pulls(server: &FakeServer) -> Rig {
 }
 
 #[test]
+fn a_narrow_reader_keeps_navigation_and_session_action_on_one_row() {
+    let server = FakeServer::start("alpha");
+    repo(&server, "narrow");
+    let mut rig = open_pulls(&server);
+    rig.resize(640.0, 720.0);
+    wait_label(&mut rig, "#42 Fix narrow");
+    rig.click_label("#42 Fix narrow");
+    wait_label(&mut rig, "Discussion on narrow");
+    let (bx, by, bw, bh) = rig.rect_of("Back to pull requests").expect("back");
+    let (sx, sy, sw, sh) = rig.rect_of("Start session").expect("start");
+    assert!(bx >= 0.0 && bx + bw <= sx && sx + sw <= 640.0);
+    assert!(by < sy + sh && sy < by + bh, "actions share a row");
+    rig.click_label("Back to pull requests");
+    wait_label(&mut rig, "#42 Fix narrow");
+    assert!(rig.rect_of("Start session").is_none());
+}
+
+#[test]
 fn a_cold_page_checks_again_without_a_click() {
     let server = FakeServer::start("alpha");
     let pulls = repo(&server, "cold");

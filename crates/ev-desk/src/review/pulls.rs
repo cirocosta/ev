@@ -1,17 +1,18 @@
 //! The read-only pull request mode of Changes.
 use std::{sync::Arc, time::Duration};
 
+use ev_draw::color::Paint;
 use ev_live::{
     RequestError,
     github_pulls::{PageRequest, Reply, Request, Scope},
 };
 use ev_protocol::github_pulls::{Comment, PullConversation};
-use ev_ui::{Id, Sizing, Style, Ui};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
-use super::page::{WIDE, bar, column, rule, state, text};
+use super::page::{column, rule, state, text};
 use crate::{
     chrome::controls::{Button, Kind, button},
-    theme::{Styles, Type, role},
+    theme::{Styles, Type, radius, role, space},
 };
 
 #[derive(Default)]
@@ -199,7 +200,7 @@ impl Pulls {
             state(ui, styles, "No open pull requests.");
             return;
         }
-        let wide = width >= WIDE;
+        let wide = width >= 960.0;
         let expand = Style::column().size(Sizing::GROW, Sizing::GROW);
         let mut picked = self.selected;
         ui.container(
@@ -207,7 +208,17 @@ impl Pulls {
             &Style::row().size(Sizing::GROW, Sizing::GROW),
             |ui| {
                 if wide || picked.is_none() {
-                    ui.scroll(Id::new("pull-list"), &expand, |ui| {
+                    let list = expand
+                        .size(
+                            if wide {
+                                Sizing::Fixed(300.0)
+                            } else {
+                                Sizing::GROW
+                            },
+                            Sizing::GROW,
+                        )
+                        .padding(Edges::xy(space::S8, space::S8));
+                    ui.scroll(Id::new("pull-list"), &list, |ui| {
                         let mut seen = std::collections::HashSet::new();
                         for row in self
                             .pages
@@ -220,25 +231,31 @@ impl Pulls {
                             .filter(|row| seen.insert(row.number))
                         {
                             let label = format!("#{} {}", row.number, row.title);
-                            ui.container(Id::new("pull").with(row.number), &column(), |ui| {
-                                if button(
-                                    ui,
-                                    styles,
-                                    None,
-                                    Id::new("select"),
-                                    Button::new(Kind::Secondary, &label)
-                                        .truncate()
-                                        .on(picked == Some(row.number)),
-                                ) {
-                                    picked = Some(row.number);
-                                }
+                            let id = Id::new("pull").with(row.number);
+                            let style = Style::column()
+                                .size(Sizing::GROW, Sizing::FIT)
+                                .padding(Edges::xy(space::S12, space::S8))
+                                .gap(space::S2)
+                                .radius(radius::CONTROL);
+                            let style = if picked == Some(row.number) {
+                                style.fill(Paint::indexed(role::FILL_2))
+                            } else if ui.hovered() == Some(ui.scoped(id)) {
+                                style.fill(Paint::indexed(role::FILL_1))
+                            } else {
+                                style
+                            };
+                            let response = ui.control(id, Role::Button, &label, &style, |ui, _| {
+                                text(ui, styles, "title", &label, Type::UI, role::TEXT, false);
                                 let meta = format!(
                                     "{} · {}",
                                     row.author.login.as_deref().unwrap_or("Unknown author"),
-                                    row.state
+                                    pull_state(&row.state)
                                 );
                                 text(ui, styles, "meta", &meta, Type::LABEL, role::TEXT_2, false);
                             });
+                            if response.clicked() {
+                                picked = Some(row.number);
+                            }
                         }
                         if let Some(error) = &self.page_error {
                             if retry(ui, styles, error, "Retry list") {
@@ -270,29 +287,31 @@ impl Pulls {
                     rule(ui, "pull-divider", true);
                 }
                 if wide || self.selected.is_some() {
-                    ui.container(Id::new("conversation"), &expand, |ui| {
-                        if !wide
-                            && button(
-                                ui,
-                                styles,
-                                None,
-                                Id::new("back"),
-                                Button::new(Kind::Secondary, "Back to pull requests"),
-                            )
-                        {
-                            picked = None;
-                        }
-                        if picked != self.selected {
-                            return;
-                        }
-                        if let Some(error) = &self.detail_error {
-                            if retry(ui, styles, error, "Retry conversation") {
-                                self.detail_error = None;
+                    let reader = expand
+                        .padding(Edges::xy(space::S16, space::S8))
+                        .align(Align::Start, Align::Center);
+                    ui.container(Id::new("conversation"), &reader, |ui| {
+                        let measure = crate::theme::page::MEASURE;
+                        let toolbar = Style::row()
+                            .size(Sizing::grow_between(0.0, measure), Sizing::FIT)
+                            .align(Align::Start, Align::Center)
+                            .gap(space::S8);
+                        ui.container(Id::new("actions"), &toolbar, |ui| {
+                            if !wide
+                                && button(
+                                    ui,
+                                    styles,
+                                    None,
+                                    Id::new("back"),
+                                    Button::new(Kind::Ghost, "Back to pull requests").truncate(),
+                                )
+                            {
+                                picked = None;
                             }
-                            return;
-                        }
-                        match self.detail.as_deref() {
-                            Some(Reply::Conversation(detail)) => {
+                            if picked != self.selected {
+                                return;
+                            }
+                            if let Some(Reply::Conversation(detail)) = self.detail.as_deref() {
                                 if button(
                                     ui,
                                     styles,
@@ -304,9 +323,24 @@ impl Pulls {
                                 {
                                     self.start = Some((scope.clone(), detail.item.summary.number));
                                 }
+                            }
+                        });
+                        if picked != self.selected {
+                            return;
+                        }
+                        if let Some(error) = &self.detail_error {
+                            if retry(ui, styles, error, "Retry conversation") {
+                                self.detail_error = None;
+                            }
+                            return;
+                        }
+                        match self.detail.as_deref() {
+                            Some(Reply::Conversation(detail)) => {
+                                let scroll =
+                                    expand.size(Sizing::grow_between(0.0, measure), Sizing::GROW);
                                 ui.scroll(
                                     Id::new("discussion").with(detail.item.summary.number),
-                                    &expand,
+                                    &scroll,
                                     |ui| discussion(ui, styles, detail, self.scope.as_ref()),
                                 );
                             }
@@ -330,6 +364,16 @@ impl Pulls {
             self.detail_error = None;
             ui.request_frame();
         }
+    }
+}
+
+fn pull_state(state: &str) -> &str {
+    match state {
+        "draft" => "Draft",
+        "open" => "Open",
+        "closed" => "Closed",
+        "merged" => "Merged",
+        _ => state,
     }
 }
 
@@ -362,6 +406,13 @@ fn discussion(ui: &mut Ui, styles: &Styles, detail: &PullConversation, scope: Op
             detail.item.summary.number, detail.item.summary.title
         );
         text(ui, styles, "title", &title, Type::TITLE, role::TEXT, true);
+        let summary = &detail.item.summary;
+        let meta = format!(
+            "{} · {}",
+            summary.author.login.as_deref().unwrap_or("Unknown author"),
+            pull_state(&summary.state)
+        );
+        text(ui, styles, "meta", &meta, Type::LABEL, role::TEXT_2, false);
         let body = &detail.item.body;
         text(
             ui,
@@ -440,7 +491,11 @@ fn source_matches(raw: &str, expected: &str) -> bool {
 }
 
 fn comment(ui: &mut Ui, styles: &Styles, entry: &Comment) {
-    ui.container(Id::new("comment-header"), &bar(), |ui| {
+    let header = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .align(Align::Start, Align::Center)
+        .gap(space::S8);
+    ui.container(Id::new("comment-header"), &header, |ui| {
         text(
             ui,
             styles,
@@ -455,7 +510,13 @@ fn comment(ui: &mut Ui, styles: &Styles, entry: &Comment) {
                 ui,
                 styles,
                 "review-state",
-                state,
+                match state.as_str() {
+                    "APPROVED" => "Approved",
+                    "CHANGES_REQUESTED" => "Requested changes",
+                    "COMMENTED" => "Reviewed",
+                    "DISMISSED" => "Dismissed",
+                    _ => state,
+                },
                 Type::LABEL,
                 role::TEXT_2,
                 false,
