@@ -8,7 +8,7 @@ struct GoalBar: View {
     let goal: Goal
     let model: SessionModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showing = false
+    @Environment(\.openGoal) private var openGoal
 
     var body: some View {
         let title = Self.title(of: goal.objective)
@@ -17,7 +17,7 @@ struct GoalBar: View {
             // the words open the goal whole: a bar has room for a line of
             // it, and for the turn it is on, but not for what a turn is.
             Button {
-                showing = true
+                openGoal?(goal)
             } label: {
                 HStack(spacing: Space.close) {
                     Image(systemName: Self.symbol(goal.status))
@@ -72,7 +72,6 @@ struct GoalBar: View {
         .padding(.trailing, Space.tight)
         .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
         .accessibilityElement(children: .contain)
-        .sheet(isPresented: $showing) { GoalSheet(goal: goal, model: model) }
         // a soft tap as the work reaches a milestone.
         .sensoryFeedback(.success, trigger: goal.milestones)
         .animation(Motion.toggle(reduceMotion), value: goal.status)
