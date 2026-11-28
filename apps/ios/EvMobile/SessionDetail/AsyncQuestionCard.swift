@@ -26,7 +26,11 @@ struct AsyncQuestionCard: View {
                 card
             }
         }
-        .accessibilityIdentifier("async-question-\(id)")
+        // a marker beside the card, not on it: an identifier on the card
+        // would replace its buttons' own.
+        .background {
+            Color.clear.accessibilityElement().accessibilityIdentifier("async-question-\(id)")
+        }
     }
 
     /// Put away with Later: one line, still marked as waiting.
@@ -308,9 +312,12 @@ struct WaitingCards: View {
                 model.asks.bringBack(first)
                 show(AsyncCards.itemID(first))
             } label: {
-                Label("\(waiting.count)", systemImage: "questionmark.bubble")
-                    .font(.meta.weight(.semibold))
-                    .monospacedDigit()
+                // icon and count both: a bar shows a label's icon alone.
+                HStack(spacing: Space.tight) {
+                    Image(systemName: "questionmark.bubble")
+                    Text("\(waiting.count)").monospacedDigit()
+                }
+                .font(.meta.weight(.semibold))
             }
             .tint(Theme.waiting)
             .accessibilityLabel(waiting.count == 1 ? "1 question waits" : "\(waiting.count) questions wait")
