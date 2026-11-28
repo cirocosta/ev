@@ -81,6 +81,9 @@ struct Board: View {
     @State private var opening = Launch.Opening.typing
     /// The new session page is the one on screen.
     @State private var composing = false
+    /// Shared pictures already offered: a share left waiting for room
+    /// does not push another page at every return to the app.
+    @State private var surfacedShares: Set<URL> = []
 
     init(clients: [EvClient]) {
         _model = State(initialValue: SessionsModel(clients: clients))
@@ -176,6 +179,12 @@ struct Board: View {
         // and can open another over itself, as its own fork.
         .environment(\.openSession) { path.append($0) }
         .task { await model.poll() }
+        // back from sharing pictures to ev (#1777): New Session offers them,
+        // unsent. a launch opens on that page already.
+        .onChange(of: phase) { before, now in
+            guard before == .background, now == .active else { return }
+            Task { await surfaceShares() }
+        }
         .onChange(of: app.launch, initial: true) {
             guard let launch = app.takeLaunch() else { return }
             if case let .session(link) = launch {
@@ -209,6 +218,18 @@ struct Board: View {
                 path.append(SessionRef(server: first.id, id: id))
             }
         }
+    }
+
+    /// Opens New Session over the page on screen when pictures shared
+    /// to ev wait that no page has taken; back returns to where it was.
+    private func surfaceShares() async {
+        let waiting = await ShareIntake().available()
+        guard !composing, waiting.contains(where: { !surfacedShares.contains($0) }) else { return }
+        surfacedShares.formUnion(waiting)
+        if path.isEmpty {
+            path.append(Route.sessions(.all))
+        }
+        path.append(Route.new(.all))
     }
 
     /// A page of one machine's, made with its client: made again when

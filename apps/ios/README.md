@@ -15,7 +15,7 @@ version 9 and refuses other versions.
 | --- | --- |
 | `EvKit/` | Swift package: wire types, the HTTP and NDJSON client, and the fold from events to feed rows. No UI; builds and tests on macOS. |
 | `EvMobile/` | The app (iOS 26, SwiftUI, Liquid Glass), by feature: `App/` (entry, connection), `SessionList/`, `SessionDetail/`, `SharedUI/` (palette, status glyph). |
-| `EvShare/` | The share extension: pictures shared to ev open New Session with them attached, unsent. It hands them over in the app group `group.dev.cirocosta.ev.mobile`. |
+| `EvShare/` | The share extension: it saves the pictures shared to ev in the app group `group.dev.cirocosta.ev.mobile`, and the next time ev opens, New Session offers them in an unsent draft. |
 | `EvMobileTests/` | Model tests that run in the app without a server. |
 | `EvMobileUITests/` | UI tests that drive the app against a live server, and a driver an agent can operate step by step. |
 | `project.yml` | [XcodeGen](https://github.com/yonaskolb/XcodeGen) spec. The `.xcodeproj` is generated and not checked in. |
