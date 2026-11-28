@@ -59,7 +59,7 @@ archiving a session is not followed.
 
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
-| The terminal uses light or dark colors with the viewer's appearance; `EV_VIEW_THEME` applies | [Terminal: Light and dark colors](../ev-view/terminal.md#light-and-dark-colors) | In progress (`ev-desk/src/term_tabs.rs`) | None | None | Pose `94-terminal-colors-light`; the pane follows the server's colors |
+| The terminal uses light or dark colors with the viewer's appearance | [Terminal: Light and dark colors](../ev-view/terminal.md#light-and-dark-colors) | In progress (`ev-desk/src/term_tabs.rs`) | None | None | Pose `94-terminal-colors-light`; the pane follows the server's colors |
 | A system appearance change recolors each terminal this viewer controls at once, keeping the shell, scrollback, selection and position | [Terminal: Light and dark colors](../ev-view/terminal.md#light-and-dark-colors) | In progress (`ev-desk/src/app.rs` `set_dark`) | None | None | Sent to every terminal; no test |
 | An errored or ended tab keeps its colors until it attaches again | [Terminal: Light and dark colors](../ev-view/terminal.md#light-and-dark-colors) | Missing | None | None |  |
 | The viewer sends its appearance at create or attach; the server answers OSC 10, 11 and 4 with the shown colors | [Terminal: Light and dark colors](../ev-view/terminal.md#light-and-dark-colors) | Missing | None | None |  |

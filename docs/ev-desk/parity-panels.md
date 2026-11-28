@@ -87,7 +87,7 @@ address.
 | The viewer adds its own entries for the outcome of an operation, such as a deletion | [Panels: Notifications](../ev-view/panels.md#notifications) | Missing | None | None | Not built; the old entries are never persisted |
 | Each kind has its own icon and color | [Panels: Notifications](../ev-view/panels.md#notifications) | Missing | None | None | The new cards have a blue dot for unread; icons cannot paint inside a floating panel yet |
 | A notification of the session the reader is looking at is read at once | [Panels: Notifications](../ev-view/panels.md#notifications) | Missing | None | None | Not built |
-| Notification sounds play, and `EV_VIEW_SOUNDS=0` turns them off | [Panels: Notifications](../ev-view/panels.md#notifications) | Missing | unit: `ev-desk/src/paths.rs` `theme_sounds_and_dictation` | None | Only the variable is parsed |
+| Notification sounds play unless disabled in settings | [Panels: Notifications](../ev-view/panels.md#notifications) | Missing | None | None | The persisted switch is available; playback is not built. |
 
 ## Archiving, archives, deleting, review
 

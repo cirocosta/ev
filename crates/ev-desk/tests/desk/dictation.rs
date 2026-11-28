@@ -19,10 +19,10 @@ struct World {
     identity: Identity,
 }
 
-fn world(allowed: bool) -> World {
+fn world(enabled: bool) -> World {
     let dir = tempfile::tempdir().expect("scratch");
     let path = dir.path().join("settings.json");
-    std::fs::write(&path, br#"{"dictation":true}"#).expect("settings");
+    std::fs::write(&path, format!(r#"{{"dictation":{enabled}}}"#)).expect("settings");
     let identity = Identity::new(
         &dir.path().join("ev.sock"),
         &path,
@@ -42,7 +42,7 @@ fn world(allowed: bool) -> World {
         settings: Some(path),
         shortcuts: Some(shortcuts),
     };
-    setup.dictation = Some(Host::probe(allowed, Arc::clone(&effects)));
+    setup.dictation = Some(Host::probe(Arc::clone(&effects)));
     let wakes = Notifications::new();
     let mut rig = Rig::with_setup_wakes(setup, firehose, Some(&wakes));
     wakes.until(&mut rig, "startup settings read", |d| {
@@ -119,15 +119,9 @@ fn failed_save_keeps_the_running_value_and_the_edit() {
 }
 
 #[test]
-fn debug_override_prevents_runtime_effects_and_residency() {
-    let mut w = world(false);
-    w.open_settings();
-    w.rig.click_label("System-wide dictation switch");
-    w.save();
-    assert_eq!(w.effects(), [] as [bool; 0]);
-    w.rig.send(Event::CloseRequested);
-    w.rig.pump();
-    assert!(w.rig.script.host().quit_called);
+fn startup_keeps_dictation_disabled_when_the_saved_switch_is_off() {
+    let w = world(false);
+    assert_eq!(w.effects(), [false]);
 }
 
 #[test]

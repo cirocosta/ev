@@ -274,8 +274,7 @@ memory, rotate the secret.
 
 ## Turn memory off
 
-Set `"memory": false` in `~/.ev/settings.json`, or start the ev server with
-`EV_MEMORY=off` in its environment, then restart the server with
+Set `"memory": false` in `~/.ev/settings.json`, then restart the server with
 `ev restart`. With memory off, sessions get no recall and no `memory` tool,
 and the memory routes answer 404 with `memory is off on this server`. The
 files stay where they are.

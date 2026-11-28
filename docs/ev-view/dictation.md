@@ -173,9 +173,7 @@ for example `dictation provider role is disabled; try again`.
 | `focus moved to another app; dictation stopped` | Keep the target app focused until the final text arrives. |
 
 If the hotkey does nothing and the menu bar icon is missing, the setting
-is off or was not saved. If the viewer was started with
-`EV_VIEW_DICTATION=0`, it never installs the tap; that switch exists so a
-viewer paused in a debugger does not delay keystrokes in other apps.
+is off or was not saved.
 
 ## The `ev dictate` command
 
