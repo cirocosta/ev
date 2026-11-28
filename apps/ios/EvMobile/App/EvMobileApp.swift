@@ -20,6 +20,8 @@ struct EvMobileApp: App {
             #elseif DEBUG
                 if ProcessInfo.processInfo.environment["EV_PREVIEW_RETRY_FIXTURE"] != nil {
                     PreviewRetryFixture()
+                } else if ProcessInfo.processInfo.environment["EV_SENT_IMAGE_FIXTURE"] != nil {
+                    SentImageRetryFixture()
                 } else if ProcessInfo.processInfo.environment["EV_QUESTION_FIXTURE"] != nil {
                     QuestionFixture()
                 } else if ComponentGallery.isOn {
