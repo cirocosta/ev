@@ -116,15 +116,16 @@ struct UserBubble: View {
                         .font(.caption2)
                         .foregroundStyle(Theme.inkDim)
                 }
-                MessageBubble(text: item.input.text, withdrawn: isDiscarded)
-                    // any message a turn took is a place to branch from:
-                    // the fork holds the conversation through it.
-                    .contextMenu {
-                        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.input.text }
-                        if let fork, let seq = item.messageSeq {
-                            Button("Fork from Here", systemImage: "arrow.triangle.branch") { fork(seq) }
+                // an image-only message has no words to show: no empty bubble.
+                if !item.input.text.isEmpty {
+                    MessageBubble(text: item.input.text, withdrawn: isDiscarded)
+                        // any message a turn took is a place to branch from:
+                        // the fork holds the conversation through it.
+                        .contextMenu {
+                            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.input.text }
+                            forkButton
                         }
-                    }
+                }
                 if !item.input.attachments.isEmpty {
                     Label(
                         "\(item.input.attachments.count) image\(item.input.attachments.count == 1 ? "" : "s")",
@@ -132,9 +133,20 @@ struct UserBubble: View {
                     )
                     .font(.caption2)
                     .foregroundStyle(Theme.inkDim)
+                    .contextMenu {
+                        if item.input.text.isEmpty {
+                            forkButton
+                        }
+                    }
                 }
                 stateLabel
             }
+        }
+    }
+
+    @ViewBuilder private var forkButton: some View {
+        if let fork, let seq = item.messageSeq {
+            Button("Fork from Here", systemImage: "arrow.triangle.branch") { fork(seq) }
         }
     }
 

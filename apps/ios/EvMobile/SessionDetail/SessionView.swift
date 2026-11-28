@@ -280,7 +280,7 @@ struct SessionView: View {
                     // where its row in the journal will sit: a passage
                     // under what is there, nothing above the very first.
                     let first = model.lines.isEmpty && item.id == model.outgoing.first { $0.failure == nil }?.id
-                    PendingBubble(text: item.text)
+                    PendingBubble(text: item.text, images: item.attachments.count)
                         .padding(.top, first ? 0 : Space.passage)
                         .modifier(mark(item.id == pending))
                 }
@@ -501,13 +501,23 @@ extension AnyTransition {
 /// A message on its way, drawn as the bubble it is about to become.
 struct PendingBubble: View {
     let text: String
+    var images = 0
 
     var body: some View {
         HStack {
             Spacer(minLength: 48)
             // the same bubble as the journal's row, folded alike: a long
             // message does not change height when its record arrives.
-            MessageBubble(text: text)
+            VStack(alignment: .trailing, spacing: 6) {
+                if !text.isEmpty || images == 0 {
+                    MessageBubble(text: text)
+                }
+                if images > 0 {
+                    Label("\(images) image\(images == 1 ? "" : "s")", systemImage: "photo")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.inkDim)
+                }
+            }
         }
     }
 }
