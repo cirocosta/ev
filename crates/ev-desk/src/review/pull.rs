@@ -46,6 +46,15 @@ enum Lane {
 /// The comment shown over a conversation whose refresh did not finish.
 const STALE_HINT: &str = "Stale: showing the last read.";
 
+/// The refusal of a checkout that resolves somewhere else, as the inbox
+/// words it: there is a Changes page to open the pull request again from.
+const OTHER_REPOSITORY: &str = "This checkout now resolves to a different GitHub \
+     repository. Open the pull request again in Changes.";
+
+/// The same refusal in a monitoring window, which has no inbox behind it.
+const OTHER_REPOSITORY_MONITOR: &str = "This checkout resolves to a different GitHub \
+     repository than this window's pull request.";
+
 /// One pull request's conversation tab. The machine, root and number name
 /// it; the scope names the repository the conversation must come from.
 pub(super) struct Pull {
@@ -57,6 +66,9 @@ pub(super) struct Pull {
     title: Option<String>,
     detail: Option<Arc<Reply>>,
     prose: Vec<PreparedBody>,
+    /// What the tab says when the checkout resolves to another repository.
+    /// A monitoring window has no inbox to go back to, so its words differ.
+    other_repository: &'static str,
     pending: Option<(u64, Lane)>,
     /// The content on screen belongs to an older read, and the next frame
     /// reads it again without hiding it.
@@ -74,7 +86,12 @@ pub(super) struct Pull {
 }
 
 impl Pull {
-    pub(super) fn new(target: PullTarget, scope: Option<Scope>, title: Option<String>) -> Self {
+    pub(super) fn new(
+        target: PullTarget,
+        scope: Option<Scope>,
+        title: Option<String>,
+        monitor: bool,
+    ) -> Self {
         // opening from the inbox knows the repository the row came from; a
         // restored tab carries the one it was saved with
         let PullTarget { number, repository } = target;
@@ -86,6 +103,11 @@ impl Pull {
             title,
             detail: None,
             prose: Vec::new(),
+            other_repository: if monitor {
+                OTHER_REPOSITORY_MONITOR
+            } else {
+                OTHER_REPOSITORY
+            },
             pending: None,
             refresh: true,
             revalidate: false,
@@ -172,11 +194,7 @@ impl Pull {
                             if !same_repository(expected, &scope.repository) {
                                 self.target_confirmed = false;
                                 self.scope = None;
-                                self.error = Some(
-                                    "This checkout now resolves to a different GitHub repository. \
-                                     Open the pull request again in Changes."
-                                        .to_owned(),
-                                );
+                                self.error = Some(self.other_repository.to_owned());
                                 self.stale = false;
                                 return true;
                             }
@@ -926,6 +944,7 @@ mod tests {
                 route,
             }),
             None,
+            false,
         )
     }
 

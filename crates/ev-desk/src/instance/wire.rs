@@ -7,7 +7,9 @@
 //! ```
 //!
 //! `kind` is `activate`, `open` (`session` is an id or prefix on any
-//! machine), `open_local` (`session` is a full id), or `settings`.
+//! machine), `open_local` (`session` is a full id), `settings`, `review`
+//! (`root`), or `monitor` (the machine, checkout root, repository and number
+//! of one pull request).
 //!
 //! Reply line, sent by the owner once it has queued the request for its
 //! window:
@@ -55,6 +57,15 @@ pub enum Request {
     Review {
         root: String,
     },
+    /// Bring forward the window that reads one pull request. The fields are
+    /// its identity, not a resolution: the window compares all of them.
+    Monitor {
+        machine: String,
+        root: String,
+        owner: String,
+        name: String,
+        number: u64,
+    },
 }
 
 impl From<Launch> for Request {
@@ -65,6 +76,16 @@ impl From<Launch> for Request {
             Launch::Local(session) => Self::OpenLocal { session },
             Launch::Settings => Self::Settings,
             Launch::Review(root) => Self::Review { root },
+            Launch::Monitor(target) => {
+                let repository = target.expected();
+                Self::Monitor {
+                    machine: target.machine().to_owned(),
+                    root: target.root().to_owned(),
+                    owner: repository.owner,
+                    name: repository.name,
+                    number: target.number(),
+                }
+            }
         }
     }
 }
@@ -77,6 +98,15 @@ impl From<Request> for Launch {
             Request::OpenLocal { session } => Self::Local(session),
             Request::Settings => Self::Settings,
             Request::Review { root } => Self::Review(root),
+            Request::Monitor {
+                machine,
+                root,
+                owner,
+                name,
+                number,
+            } => Self::Monitor(crate::monitor::Monitor::from_fields(
+                machine, root, owner, name, number,
+            )),
         }
     }
 }
@@ -175,6 +205,16 @@ mod tests {
                 },
                 r#"{"v":1,"kind":"open_local","session":"cd"}"#,
             ),
+            (
+                Request::Monitor {
+                    machine: "ssh:beta".into(),
+                    root: "/srv/ev".into(),
+                    owner: "example".into(),
+                    name: "ev".into(),
+                    number: 42,
+                },
+                r#"{"v":1,"kind":"monitor","machine":"ssh:beta","root":"/srv/ev","owner":"example","name":"ev","number":42}"#,
+            ),
         ];
         for (request, text) in cases {
             let envelope = Envelope {
@@ -224,6 +264,10 @@ mod tests {
             Launch::Review("/repo".to_owned()),
             Launch::Cluster("a".into()),
             Launch::Local("b".into()),
+            Launch::Monitor(
+                crate::monitor::Monitor::new("ssh:beta", "/srv/ev", "example/ev", 42)
+                    .expect("target"),
+            ),
         ] {
             assert_eq!(Launch::from(Request::from(launch.clone())), launch);
         }

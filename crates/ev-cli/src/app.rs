@@ -905,6 +905,16 @@ impl App {
     fn start_viewer(&self, args: &[String], replace: bool) -> Result<()> {
         const VIEWER: &str = "ev-view";
         let executable = std::env::current_exe()?;
+        // the CLI inside an installed app hands a monitoring window to Launch
+        // Services, which starts the app the way a double click does: another
+        // app instance, not a child of this process.
+        #[cfg(target_os = "macos")]
+        if !replace
+            && crate::view::monitor(args)
+            && let Some(app) = app_bundle(&executable)
+        {
+            return opened(launch_command(&app, &self.paths, args).status(), &app);
+        }
         let beside = executable
             .parent()
             .unwrap_or_else(|| Path::new("."))
@@ -943,6 +953,77 @@ impl App {
             return Ok(());
         }
         crate::pod::exited(command.status().map_err(unstarted)?)
+    }
+}
+
+/// The `.app` bundle that contains `executable`, when it is the bundle's own
+/// CLI: `<app>/Contents/MacOS/<binary>`.
+#[cfg(target_os = "macos")]
+fn app_bundle(executable: &Path) -> Option<PathBuf> {
+    let macos = executable.parent()?;
+    if macos.file_name()? != "MacOS" {
+        return None;
+    }
+    let contents = macos.parent()?;
+    if contents.file_name()? != "Contents" {
+        return None;
+    }
+    let app = contents.parent()?;
+    (app.extension()? == "app").then(|| app.to_path_buf())
+}
+
+/// The command that starts `app` as a new instance with the viewer's
+/// arguments. Launch Services gives an app a bare environment, so the
+/// directory the viewer's files come from, `HOME`, and the caller's `PATH`
+/// travel as `--env`. `EV_LOGIN_PATH=0` keeps the launch from asking a login
+/// shell for a `PATH` again: it is the caller's, as `ev view` passes it.
+#[cfg(target_os = "macos")]
+fn launch_command(app: &Path, paths: &Paths, args: &[String]) -> Command {
+    let mut command = Command::new("/usr/bin/open");
+    command.arg("-n").arg("-a").arg(app);
+    let mut env = Vec::with_capacity(6);
+    if let Some(home) = std::env::var_os("HOME") {
+        env.push(("HOME".to_owned(), home));
+    }
+    env.push(("EV_STATE".to_owned(), paths.state.clone().into_os_string()));
+    env.push(("EV_HOME".to_owned(), paths.config.clone().into_os_string()));
+    env.push((
+        "CODEX_HOME".to_owned(),
+        paths.codex.clone().into_os_string(),
+    ));
+    env.push(("EV_LOGIN_PATH".to_owned(), "0".into()));
+    let path = paths
+        .path
+        .clone()
+        .map(std::ffi::OsString::from)
+        .or_else(|| std::env::var_os("PATH"));
+    if let Some(path) = path {
+        env.push(("PATH".to_owned(), path));
+    }
+    for (key, value) in env {
+        let mut pair = std::ffi::OsString::from(key);
+        pair.push("=");
+        pair.push(value);
+        command.arg("--env").arg(pair);
+    }
+    command.arg("--args").args(args);
+    command
+}
+
+/// How a launch through Launch Services ended: `open` reports before the app
+/// draws anything.
+#[cfg(target_os = "macos")]
+fn opened(status: std::io::Result<std::process::ExitStatus>, app: &Path) -> Result<()> {
+    match status {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(Error::Message(format!(
+            "cannot open {}: open {status}",
+            app.display()
+        ))),
+        Err(error) => Err(Error::Message(format!(
+            "cannot open {}: {error}",
+            app.display()
+        ))),
     }
 }
 
@@ -2129,3 +2210,86 @@ mod turn_tests {
 
 #[cfg(test)]
 mod locate_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    fn paths(root: &Path) -> Paths {
+        Paths {
+            state: root.join("state"),
+            config: root.join("ev"),
+            codex: root.join("codex"),
+            path: Some("/opt/homebrew/bin:/usr/bin".into()),
+        }
+    }
+
+    #[test]
+    fn an_app_bundle_is_the_cli_inside_contents_macos() {
+        assert_eq!(
+            app_bundle(Path::new("/Applications/ev.app/Contents/MacOS/ev")),
+            Some(PathBuf::from("/Applications/ev.app"))
+        );
+        assert_eq!(app_bundle(Path::new("/usr/local/bin/ev")), None);
+        assert_eq!(app_bundle(Path::new("/x/ev.app/Contents/ev")), None);
+        assert_eq!(
+            app_bundle(Path::new("/x/Elsewhere/Contents/MacOS/ev")),
+            None
+        );
+        assert_eq!(app_bundle(Path::new("/x/ev.gui/Contents/MacOS/ev")), None);
+    }
+
+    #[test]
+    fn a_monitor_goes_to_launch_services_with_the_viewers_place() {
+        let args = [
+            "monitor".to_owned(),
+            "--root".to_owned(),
+            "/src/ev".to_owned(),
+            "--repo".to_owned(),
+            "example/ev".to_owned(),
+            "--number".to_owned(),
+            "42".to_owned(),
+        ];
+        let command = launch_command(
+            Path::new("/Applications/ev.app"),
+            &paths(Path::new("/scratch")),
+            &args,
+        );
+        assert_eq!(command.get_program(), "/usr/bin/open");
+        let got: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let mut want = vec![
+            "-n".to_owned(),
+            "-a".to_owned(),
+            "/Applications/ev.app".to_owned(),
+        ];
+        if let Some(home) = std::env::var_os("HOME") {
+            want.push("--env".to_owned());
+            want.push(format!("HOME={}", home.to_string_lossy()));
+        }
+        want.extend(
+            [
+                "--env",
+                "EV_STATE=/scratch/state",
+                "--env",
+                "EV_HOME=/scratch/ev",
+                "--env",
+                "CODEX_HOME=/scratch/codex",
+                "--env",
+                "EV_LOGIN_PATH=0",
+                "--env",
+                "PATH=/opt/homebrew/bin:/usr/bin",
+                "--args",
+            ]
+            .map(str::to_owned),
+        );
+        want.extend(args.iter().cloned());
+        assert_eq!(got, want, "the launch services arguments");
+        assert!(
+            command.get_envs().next().is_none(),
+            "the app's environment travels as --env, not as this command's"
+        );
+    }
+}

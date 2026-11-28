@@ -110,10 +110,10 @@ fn window(env: &Env, paths: &Paths, launch: Launch, isolated: bool) -> u8 {
         Ok(identity) => identity,
         Err(error) => return fail(&format!("{}: {error}", paths.state.display())),
     };
-    let identity = if isolated {
-        identity.isolated()
-    } else {
-        identity
+    let identity = match &launch {
+        Launch::Monitor(target) => identity.monitor(target),
+        _ if isolated => identity.isolated(),
+        _ => identity,
     };
     match Instance::acquire(&identity) {
         Err(error) => fail(&error),
@@ -131,11 +131,15 @@ fn window(env: &Env, paths: &Paths, launch: Launch, isolated: bool) -> u8 {
 /// releases its lock.
 #[cfg(target_os = "macos")]
 fn run_window(owner: Owner, env: &Env, launch: Launch, isolated: bool) -> u8 {
+    // a monitoring window hosts no dictation: it reads one pull request.
+    let dictation = keeps_workbench(&launch);
     let mut setup = match real_setup(env, Some(owner), launch, isolated) {
         Ok(setup) => setup,
         Err(error) => return workbench_startup_failure(&error),
     };
-    setup.dictation = Some(crate::dictation::Host::native(env.dictation));
+    if dictation {
+        setup.dictation = Some(crate::dictation::Host::native(env.dictation));
+    }
     crate::window::run(setup, None, None)
 }
 
@@ -179,39 +183,52 @@ fn real_setup(
         client: client.into(),
         ..Config::default()
     };
-    let records = workbench_records(env, isolated);
-    let restored = open_workbench(&records);
-    match restored {
-        Ok((persist, restored)) => {
-            setup.persist = Some(persist);
-            setup.restored = restored;
+    // a monitoring window is an instance of its own that keeps no
+    // workbench: it opens neither the shared nor the isolated writer, and
+    // names no settings file, so it cannot change them.
+    if keeps_workbench(&launch) {
+        let records = workbench_records(env, isolated);
+        let restored = open_workbench(&records);
+        match restored {
+            Ok((persist, restored)) => {
+                setup.persist = Some(persist);
+                setup.restored = restored;
+            }
+            Err(error) if isolated => return Err(error),
+            Err(error) => {
+                eprintln!(
+                    "ev-view: cannot keep records in {}: {error}",
+                    paths.state.display()
+                );
+                setup.restored = Restored::empty();
+            }
         }
-        Err(error) if isolated => return Err(error),
-        Err(error) => {
-            eprintln!(
-                "ev-view: cannot keep records in {}: {error}",
-                paths.state.display()
-            );
-            setup.restored = Restored::empty();
-        }
+        // a bad shortcuts file keeps the defaults; the settings page will
+        // show why when it exists
+        let bytes = std::fs::read(records.shortcuts()).ok();
+        let keymap = Keymap::decode(bytes.as_deref()).unwrap_or_else(|error| {
+            eprintln!("ev-view: {}: {error}", records.shortcuts().display());
+            Keymap::defaults()
+        });
+        setup.keys = Keys::new(keymap);
+        setup.files = crate::settings::Files {
+            settings: Some(paths.settings.clone()),
+            shortcuts: Some(records.shortcuts()),
+        };
     }
-    // a bad shortcuts file keeps the defaults; the settings page will
-    // show why when it exists
-    let bytes = std::fs::read(records.shortcuts()).ok();
-    let keymap = Keymap::decode(bytes.as_deref()).unwrap_or_else(|error| {
-        eprintln!("ev-view: {}: {error}", records.shortcuts().display());
-        Keymap::defaults()
-    });
-    setup.keys = Keys::new(keymap);
-    setup.files = crate::settings::Files {
-        settings: Some(paths.settings.clone()),
-        shortcuts: Some(records.shortcuts()),
-    };
     setup.forced_dark = env.theme.map(|theme| theme == Theme::Dark);
     setup.trace = env.trace.is_some();
     setup.owner = owner;
     setup.launch = launch;
     Ok(setup)
+}
+
+/// Whether a window keeps the workbench: its presentation records, its
+/// settings files, and its dictation host. A monitoring window keeps none of
+/// them; it draws one pull request and writes nothing.
+#[cfg(target_os = "macos")]
+fn keeps_workbench(launch: &Launch) -> bool {
+    !matches!(launch, Launch::Monitor(_))
 }
 
 fn workbench_records(env: &Env, isolated: bool) -> crate::record::Records {
@@ -457,5 +474,64 @@ mod tests {
     fn a_bad_command_line_is_status_2() {
         assert_eq!(run(&args(&["bogus"])), 2);
         assert_eq!(run(&args(&["dump"])), 2);
+    }
+
+    /// A viewer environment under one directory, as `Env::from_map` reads
+    /// one from the process.
+    #[cfg(target_os = "macos")]
+    fn env(root: &std::path::Path) -> Env {
+        Env {
+            home: root.join("home"),
+            state: root.join("state"),
+            config: root.join("ev"),
+            codex: root.join("codex"),
+            theme: None,
+            sounds: true,
+            dictation: true,
+            trace: None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_monitoring_window_keeps_no_workbench() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = crate::monitor::Monitor::new("", "/src/ev", "example/ev", 42).expect("target");
+        let setup =
+            real_setup(&env(dir.path()), None, Launch::Monitor(target), false).expect("setup");
+        assert!(!keeps_workbench(&setup.launch));
+        // neither the shared nor the isolated workbench writer is opened.
+        assert!(setup.persist.is_none());
+        // with no settings file named, the page cannot change settings.
+        assert!(setup.files.settings.is_none());
+        assert!(setup.files.shortcuts.is_none());
+        assert!(setup.restored.tabs.is_empty(), "a monitor restores no tabs");
+        // and nothing of the workbench was created on the way.
+        let state = dir.path().join("state");
+        for name in [
+            "view-workbench",
+            "view-workbench-v2",
+            "view-layout.json",
+            "view-shortcuts.json",
+        ] {
+            assert!(!state.join(name).exists(), "{name} must not exist");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_workbench_window_still_keeps_its_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let setup = real_setup(&env(dir.path()), None, Launch::Activate, false).expect("setup");
+        assert!(keeps_workbench(&setup.launch));
+        assert!(setup.persist.is_some());
+        assert_eq!(
+            setup.files.settings,
+            Some(dir.path().join("ev/settings.json"))
+        );
+        assert_eq!(
+            setup.files.shortcuts,
+            Some(dir.path().join("state/view-shortcuts.json"))
+        );
     }
 }

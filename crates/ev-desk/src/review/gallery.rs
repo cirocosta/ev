@@ -162,7 +162,7 @@ impl Gallery {
                 }
                 super::OpenReview::Worktree(side) => view.set_worktree(side),
                 super::OpenReview::Pull(open) => {
-                    view.set_pull(open.target(), open.scope, open.title);
+                    view.set_pull(open.target(), open.scope, open.title, open.monitor);
                 }
             }
             self.pinned = Some(view);

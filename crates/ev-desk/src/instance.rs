@@ -2,7 +2,9 @@
 //!
 //! Identity: the socket path, the settings path, `CODEX_HOME`, and `HOME`,
 //! as the old viewer keyed it. Two launches with the same four values are
-//! one instance; any difference makes an independent one.
+//! one instance; any difference makes an independent one. A monitoring
+//! window adds its target to the key, so it is an instance of its own and
+//! every target has one window.
 //!
 //! Mechanism:
 //!
@@ -79,7 +81,8 @@ const QUEUE: usize = 64;
 /// on macOS, with the terminating NUL.
 const SOCKET_PATH_LIMIT: usize = 100;
 
-/// The four values that name an instance.
+/// The four values that name an instance, and the target of a monitoring
+/// window when it is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
     socket: PathBuf,
@@ -87,6 +90,7 @@ pub struct Identity {
     codex: PathBuf,
     home: PathBuf,
     isolated: bool,
+    monitor: Option<String>,
 }
 
 impl Identity {
@@ -99,6 +103,7 @@ impl Identity {
             codex: resolve(codex)?,
             home: resolve(home)?,
             isolated: false,
+            monitor: None,
         })
     }
 
@@ -113,6 +118,17 @@ impl Identity {
         self
     }
 
+    /// The instance of the window that reads `target`: one per target, and
+    /// none of them the workbench's. The target is hashed here, not on the
+    /// wire, and it names no path this process resolves.
+    #[must_use]
+    pub fn monitor(&self, target: &crate::monitor::Monitor) -> Self {
+        Self {
+            monitor: Some(target.key_tag()),
+            ..self.clone()
+        }
+    }
+
     /// A stable name for files, not an authority.
     fn key(&self) -> String {
         let parts = [&self.socket, &self.settings, &self.codex, &self.home];
@@ -123,10 +139,17 @@ impl Identity {
                 hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
             }
         }
-        if self.isolated {
-            format!("v2-{hash:016x}")
-        } else {
-            format!("{hash:016x}")
+        // a workbench identity hashes exactly as it always did, so the next
+        // launch still finds the viewer that is already running.
+        if let Some(tag) = &self.monitor {
+            for byte in tag.as_bytes() {
+                hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        match (self.monitor.is_some(), self.isolated) {
+            (true, _) => format!("m-{hash:016x}"),
+            (false, true) => format!("v2-{hash:016x}"),
+            (false, false) => format!("{hash:016x}"),
         }
     }
 

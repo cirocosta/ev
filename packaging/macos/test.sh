@@ -39,6 +39,15 @@ STUB
     printf '%s\n' view --exec 'a b' --flag >"$work/expected"
     cmp "$work/expected" "$work/args"
     pass 'launcher forwards arguments and exit status without PATH tools'
+    # the bundle layout's own route for a monitoring window: the same exec
+    # launch, with the target untouched.
+    PATH=/nonexistent "$macos/ev-launch" monitor --machine alpha --root /src/ev \
+        --repo example/ev --number 42 >"$work/args" || status=$?
+    [ "$status" = 37 ]
+    printf '%s\n' view --exec monitor --machine alpha --root /src/ev --repo example/ev \
+        --number 42 >"$work/expected"
+    cmp "$work/expected" "$work/args"
+    pass 'launcher forwards a monitor target to the bundled viewer'
     [ "$(cat "$macos/ev.login-path")" = 1 ]
     PATH=/nonexistent EV_LOGIN_PATH=0 "$macos/ev-launch" >/dev/null || status=$?
     [ "$(cat "$macos/ev.login-path")" = 0 ]
@@ -51,6 +60,44 @@ test_bundle_inputs() {
     reject 'empty bundle version' env MACOS_VERSION= packaging/macos/bundle.sh
     reject 'multiline bundle version' env MACOS_VERSION="0.1.0
 bad" packaging/macos/bundle.sh
+}
+
+# The install layout's ev-view wrapper is the route a window launch takes: it
+# hands the arguments to Launch Services. The test keeps the generated script
+# as shipped, except that a stub open records the call, so nothing is installed
+# and no app starts.
+test_install_wrapper() {
+    local app="$work/fixture/ev.app" open="$work/bin/open" args="$work/open-args"
+    mkdir -p "$app" "$work/bin"
+    sed '/^main "\$@"$/d' packaging/macos/install.sh >"$work/install-functions.sh"
+    # shellcheck disable=SC1091
+    . "$work/install-functions.sh"
+    write_wrapper "$app" >"$work/wrapper"
+    sed "s|/usr/bin/open|$open|" "$work/wrapper" >"$work/wrapper-test"
+    chmod 755 "$work/wrapper-test"
+    cat >"$open" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$@"
+STUB
+    chmod 755 "$open"
+    HOME=/fixture/home EV_STATE=/fixture/state EV_HOME=/fixture/ev \
+        CODEX_HOME=/fixture/codex PATH=/fixture/bin \
+        "$work/wrapper-test" monitor --machine alpha --root /src/ev \
+        --repo example/ev --number 42 >"$args"
+    printf '%s\n' \
+        -n -a "$app" \
+        --env HOME=/fixture/home \
+        --env EV_STATE=/fixture/state \
+        --env EV_HOME=/fixture/ev \
+        --env CODEX_HOME=/fixture/codex \
+        --env PATH=/fixture/bin \
+        --env EV_LOGIN_PATH=0 \
+        --args monitor --machine alpha --root /src/ev --repo example/ev --number 42 \
+        >"$work/open-expected"
+    cmp "$work/open-expected" "$args"
+    pass 'the installed wrapper hands a monitor to Launch Services with its files'
+    grep -q 'exec /usr/bin/open -n -a' packaging/macos/install.sh
+    pass 'the shipped wrapper names the system open'
 }
 
 # EV_TEST_MACOS_APP names a built app to verify, such as dist/ev.app.
@@ -76,6 +123,7 @@ main() {
     pass 'shell syntax (not runtime coverage)'
     test_plist
     test_launcher
+    test_install_wrapper
     test_bundle_inputs
     if [ -n "${EV_TEST_MACOS_APP-}" ]; then test_built_app; fi
     echo 'PASS all local packaging tests (no GUI launch in this suite)'

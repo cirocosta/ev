@@ -166,13 +166,21 @@ struct OpenPull {
     number: u64,
     scope: Option<Scope>,
     title: Option<String>,
+    /// The repository the window was opened for, when its caller named one:
+    /// the tab refuses a checkout that resolves anywhere else.
+    repository: Option<GitHubRepository>,
+    /// A monitoring window, whose refusal names no inbox to go back to.
+    monitor: bool,
 }
 
 impl OpenPull {
     fn target(&self) -> PullTarget {
         PullTarget {
             number: self.number,
-            repository: self.scope.as_ref().map(|scope| scope.repository.clone()),
+            repository: self
+                .repository
+                .clone()
+                .or_else(|| self.scope.as_ref().map(|scope| scope.repository.clone())),
         }
     }
 }
@@ -396,9 +404,15 @@ impl Review {
 
     /// Makes this Review the tab of one pull request. The route is resolved
     /// when the tab opens from the inbox; a restored tab resolves it again.
-    fn set_pull(&mut self, target: PullTarget, scope: Option<Scope>, title: Option<String>) {
+    fn set_pull(
+        &mut self,
+        target: PullTarget,
+        scope: Option<Scope>,
+        title: Option<String>,
+        monitor: bool,
+    ) {
         let number = target.number;
-        self.pull = Some(pull::Pull::new(target, scope, title));
+        self.pull = Some(pull::Pull::new(target, scope, title, monitor));
         self.commit = None;
         self.worktree = None;
         self.label = self
@@ -408,7 +422,7 @@ impl Review {
     }
 
     pub(crate) fn restore_pull(&mut self, target: PullTarget) {
-        self.set_pull(target, None, None);
+        self.set_pull(target, None, None, false);
     }
 
     pub(crate) fn set_worktree(&mut self, side: WorktreeSide) {
@@ -1055,6 +1069,28 @@ impl Desk {
         self.open_review(self.panes.command(), Arc::from(""), root, None);
     }
 
+    /// Opens the reader of the pull request a monitoring window was started
+    /// for. The tab resolves the checkout root on its own machine and
+    /// refuses a repository that is not the one the window names.
+    pub(crate) fn open_pull_review(&mut self, target: &crate::monitor::Monitor) {
+        self.close_archives();
+        self.close_machine_page();
+        self.close_project_page();
+        let machine: Arc<str> = Arc::from(target.machine());
+        self.open_review(
+            self.panes.command(),
+            machine,
+            target.root().to_owned(),
+            Some(OpenReview::Pull(OpenPull {
+                number: target.number(),
+                scope: None,
+                title: None,
+                repository: Some(target.expected()),
+                monitor: true,
+            })),
+        );
+    }
+
     pub(crate) fn open_repository_review(&mut self, origin: PaneId, owner: &SessionKey) {
         if let Some(root) = self.repository_review_root(owner) {
             self.open_review(origin, Arc::clone(&owner.machine), root, None);
@@ -1128,7 +1164,7 @@ impl Desk {
                 }
                 Some(OpenReview::Worktree(side)) => review.set_worktree(side),
                 Some(OpenReview::Pull(open)) => {
-                    review.set_pull(open.target(), open.scope, open.title);
+                    review.set_pull(open.target(), open.scope, open.title, open.monitor);
                 }
                 None => {}
             }

@@ -20,7 +20,7 @@ pub fn linux_preview(input: &[String]) -> bool {
 pub fn directory_args(input: &[String]) -> Result<Option<Args>> {
     if input.first().is_none_or(|word| {
         [
-            "open", "review", "settings", "sessions", "dump", "perf", "showcase",
+            "open", "review", "settings", "monitor", "sessions", "dump", "perf", "showcase",
         ]
         .contains(&word.as_str())
     }) {
@@ -60,6 +60,12 @@ pub fn window(input: &[String]) -> bool {
     input
         .first()
         .is_none_or(|word| !["sessions", "dump", "perf"].contains(&word.as_str()))
+}
+
+/// Whether `ev view` was asked for the window of one pull request, which an
+/// installed app starts through Launch Services.
+pub fn monitor(input: &[String]) -> bool {
+    input.first().is_some_and(|word| word == "monitor")
 }
 
 /// Where the stderr of a viewer spawned for a window goes: the end of the
@@ -168,6 +174,27 @@ mod tests {
         for command in ["sessions", "dump", "perf"] {
             assert!(!window(&strings(&[command])));
         }
+    }
+
+    #[test]
+    fn a_monitor_launch_is_a_window_not_a_directory() {
+        let input = strings(&[
+            "monitor",
+            "--root",
+            "/src/ev",
+            "--repo",
+            "example/ev",
+            "--number",
+            "42",
+        ]);
+        assert!(
+            directory_args(&input).unwrap().is_none(),
+            "monitor words are not a directory to open"
+        );
+        assert!(monitor(&input));
+        assert!(window(&input));
+        assert!(!monitor(&strings(&["/tmp"])));
+        assert!(!monitor(&strings(&[])));
     }
     /// Runs a process that writes `line` to the viewer's stderr target.
     fn write_stderr(state: &Path, line: &str) {

@@ -131,6 +131,8 @@ pub(super) fn show(
                     number,
                     scope: review.pulls.scope().cloned(),
                     title: Some(title),
+                    repository: None,
+                    monitor: false,
                 }));
             }
         }

@@ -766,6 +766,13 @@ impl Desk {
                     self.open_local_review(root);
                     self.bring_forward();
                 }
+                Mail::Request(Request::Monitor {
+                    machine,
+                    root,
+                    owner,
+                    name,
+                    number,
+                }) => self.monitor_request(&machine, &root, &owner, &name, number),
                 Mail::Request(Request::OpenLocal { session }) => {
                     self.want(&session, true);
                     self.bring_forward();
@@ -990,6 +997,27 @@ impl Desk {
                 inbox.push(Mail::Models(name, models), &waker);
             }
         });
+    }
+
+    /// Answers a launch that names a pull request. Only the monitoring window
+    /// that reads exactly that target brings itself forward; any other window
+    /// ignores the request, because the instance key alone is a hash and not
+    /// the identity.
+    fn monitor_request(&mut self, machine: &str, root: &str, owner: &str, name: &str, number: u64) {
+        let repository = format!("{owner}/{name}");
+        match &self.monitor {
+            Some(target) if target.names(machine, root, &repository, number) => {
+                self.bring_forward();
+            }
+            Some(target) => eprintln!(
+                "ev-view: this window reads {}#{}, not {repository}#{number} on {machine:?} at {root}; the request was ignored",
+                target.repository(),
+                target.number()
+            ),
+            None => eprintln!(
+                "ev-view: a request for {repository}#{number} reached a window that reads no pull request; it was ignored"
+            ),
+        }
     }
 
     /// Asks to bring the window to the front. `Host::activate` needs a

@@ -19,6 +19,7 @@ Usage:
   ev vm run --state DIR --config FILE
   ev vm status|shutdown|stop|recover --state DIR
   ev view [open ID | review [DIRECTORY] | DIR [--resume ID]]
+  ev view monitor --root DIR --repo OWNER/NAME --number N [--machine NAME]  One pull request in its own window
   ev view --linux-preview [--demo | --socket ABSOLUTE_PATH]  Experimental Linux X11 viewer
   ev close [--remote NAME] [--keep-workspace|--discard-workspace] ID|last
   ev pod [--remote NAME] ID

@@ -882,6 +882,18 @@ pub(super) async fn github_pulls(
 
     let moved = || RequestError::new("The machine connection changed. Refresh the repository.");
     let client_error = |err| RequestError::new(&client_error_text(&err));
+    // an empty machine is this machine, as for `git_review`: a window that
+    // names no machine, such as a monitoring window for a local checkout,
+    // reads the local server under the name discovery gave it.
+    let machine = if machine.is_empty() {
+        let name = inner.registry.local_name();
+        if inner.registry.routed(&name).is_none() {
+            inner.discover_for_request().await;
+        }
+        inner.registry.local_name()
+    } else {
+        machine
+    };
     transport_of(&inner, &machine).await?;
     let route = inner.registry.routed(&machine).ok_or_else(moved)?;
     let current = inner.registry.directory_route(&machine);

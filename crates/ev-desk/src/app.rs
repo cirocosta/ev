@@ -184,6 +184,10 @@ pub struct Desk {
     pub(crate) pictures: Arc<Pictures>,
     pub(crate) config: Config,
     pub(crate) inbox: Arc<Inbox>,
+    /// The pull request this window was opened for, when it is a monitoring
+    /// window: a handoff compares every field of a request to it before it
+    /// treats the request as this window's.
+    pub(crate) monitor: Option<crate::monitor::Monitor>,
     pub(crate) shell_copy_reply: Option<(ev_ui::ClipboardRequest, crate::wiring::ShellCopy)>,
     /// The notification inbox: the bell's count and its panel.
     pub(crate) notices: crate::inbox::Notices,
@@ -705,12 +709,17 @@ impl Desk {
         pictures.set_dark(dark);
         let inbox = inbox_of(cx, owner.as_mut());
         let notices = crate::inbox::Notices::new(wiring.hub());
+        let monitor = match &launch {
+            Launch::Monitor(target) => Some(target.clone()),
+            _ => None,
+        };
         let mut desk = Desk {
             cx: cx.clone(),
             wiring,
             pictures,
             config,
             inbox,
+            monitor,
             shell_copy_reply: None,
             notices,
             tabs: Tabs::default(),
@@ -916,6 +925,7 @@ impl Desk {
             Launch::Cluster(id) => self.want(&id, false),
             Launch::Local(id) => self.want(&id, true),
             Launch::Review(root) => self.open_local_review(root),
+            Launch::Monitor(target) => self.open_pull_review(&target),
         }
     }
 
@@ -972,6 +982,11 @@ impl Desk {
     /// The open views.
     pub fn views(&self) -> &crate::views::Views {
         &self.views
+    }
+
+    /// The pull request this window monitors, when it is a monitoring window.
+    pub fn monitor(&self) -> Option<&crate::monitor::Monitor> {
+        self.monitor.as_ref()
     }
 
     /// The terminal views.
