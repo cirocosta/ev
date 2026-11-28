@@ -67,7 +67,6 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
                     ),
                     json!(world.comments),
                 ),
-                Some("missing_middle") => Reply::Paged(json!([]), None),
                 Some("truncated") => Reply::Paged(json!(world.comments), Some(page + 1)),
                 Some("stuck") => Reply::Paged(json!(world.comments), Some(page)),
                 Some("distinct") if page == 2 => {
