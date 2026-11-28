@@ -452,6 +452,15 @@ enum HeldPlace {
         guard let target, let measured, measured.id == target, visible > 0 else { return 0 }
         return measured.y + visible - peek
     }
+
+    /// A drag of the feed has ended, as one that puts the keyboard away
+    /// does: the reader moved the feed themselves, and the hold gives up
+    /// its room. Kept, that room stays under a short reply as a blank
+    /// half screen over the composer (#1774). A scroll the app makes,
+    /// such as to the end after a send, is not a release.
+    static func releases(from old: ScrollPhase, to new: ScrollPhase) -> Bool {
+        new == .idle && (old == .interacting || old == .decelerating)
+    }
 }
 
 /// The feed's lines, kept from one event to the next.
