@@ -373,6 +373,22 @@ public final class EvClient: Sendable {
         return a
     }
 
+    /// `GET /v1/sessions/{id}/blobs/{ref}`: the bytes of an image sent
+    /// with a message, as uploaded. A ref is the bytes' SHA-256 in hex;
+    /// anything else is refused here, before it can name another path.
+    public func blob(_ id: String, ref: String) async throws -> Data {
+        guard !ref.isEmpty, ref.count <= 64, ref.allSatisfy(\.isHexDigit) else {
+            throw EvError(status: 400, code: "invalid_ref", message: "Not an attachment ref.")
+        }
+        let (data, response) = try await session.data(for: request("/v1/sessions/\(id)/blobs/\(ref)"))
+        try Self.check(response, data)
+        // the server stores at most this much for one attachment.
+        guard data.count <= Attachable.bytes else {
+            throw EvError(status: 502, code: "blob_too_large", message: "The attachment is larger than allowed.")
+        }
+        return data
+    }
+
     /// Creates session `id` as a fork of `session`, holding its
     /// conversation through the message recorded at `seq`. The fork works
     /// in the origin's directory: the conversation is copied, the files
