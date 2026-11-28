@@ -226,32 +226,34 @@ impl Controller {
         // the provider expires a call whose input audio has not started about
         // 30 s after it opens, as when a room joins muted. a disabled
         // microphone track still sends silence, so fill capture gaps with it.
-        let mut pace = tokio::time::interval(Duration::from_millis(20));
-        pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut heard = std::time::Instant::now();
+        // the deadline only moves while capture flows; it ticks per frame
+        // only once a gap is being filled.
+        static SILENCE: [u8; 960] = [0; 960];
+        let mut silence = tokio::time::Instant::now() + CAPTURE_GAP;
         loop {
-            let pcm = tokio::select! {
+            tokio::select! {
                 frame = capture.next() => {
                     let frame = frame.ok_or("voice capture closed")?;
                     let current = self.media.lock().expect("voice media mutex").generation();
                     if frame.generation != current {
                         continue;
                     }
-                    heard = std::time::Instant::now();
+                    silence = tokio::time::Instant::now() + CAPTURE_GAP;
                     let _ = mic_tx.try_send(audio::level(&frame.pcm));
-                    frame.pcm
+                    self.send_capture(&frame.pcm).await?;
                 }
-                _ = pace.tick() => {
-                    if heard.elapsed() < CAPTURE_GAP {
-                        continue;
-                    }
-                    vec![0; 960]
+                () = tokio::time::sleep_until(silence) => {
+                    // measured from now, so a slow send cannot queue a burst.
+                    silence = tokio::time::Instant::now() + Duration::from_millis(20);
+                    self.send_capture(&SILENCE).await?;
                 }
-            };
-            tokio::time::timeout(Duration::from_millis(250), self.call.send_audio(&pcm))
-                .await
-                .map_err(|_| "realtime capture stalled")??;
+            }
         }
+    }
+    async fn send_capture(&self, pcm: &[u8]) -> Result<(), Error> {
+        tokio::time::timeout(Duration::from_millis(250), self.call.send_audio(pcm))
+            .await
+            .map_err(|_| "realtime capture stalled")?
     }
     async fn run(
         self: Arc<Self>,
@@ -567,17 +569,18 @@ mod muted_tests {
             Ok(())
         }
     }
-    #[tokio::test]
-    async fn a_muted_start_still_sends_input_audio_to_the_provider() {
-        let mut fixture = crate::test_support::Transport::start().await;
-        // a room that joins muted captures nothing at all.
-        let open: Arc<media::Open> = Arc::new(|_| {
+    async fn start(
+        fixture: &crate::test_support::Transport,
+        capture: media::Capture,
+    ) -> Arc<Controller> {
+        let capture = std::sync::Mutex::new(Some(capture));
+        let open: Arc<media::Open> = Arc::new(move |_| {
             Ok(media::Opened {
-                capture: Box::pin(futures_util::stream::pending()),
+                capture: capture.lock().unwrap().take().ok_or("opened twice")?,
                 port: Box::new(Silent),
             })
         });
-        let session = Controller::start_cancellable(
+        Controller::start_cancellable(
             Config {
                 auth: fixture.auth.clone(),
                 realtime: fixture.config.clone(),
@@ -591,13 +594,105 @@ mod muted_tests {
             Some(open),
         )
         .await
-        .unwrap();
+        .unwrap()
+    }
+    fn encoder() -> opus::Encoder {
+        let mut encoder =
+            opus::Encoder::new(24000, opus::Channels::Mono, opus::Application::Voip).unwrap();
+        encoder.set_inband_fec(true).unwrap();
+        encoder.set_packet_loss_perc(5).unwrap();
+        encoder
+    }
+    /// The peak sample of a provider-side packet: real speech or silence.
+    fn peak(decoder: &mut opus::Decoder, payload: &[u8]) -> i16 {
+        let mut pcm = [0_i16; 480];
+        let samples = decoder.decode(payload, &mut pcm, false).unwrap();
+        pcm[..samples]
+            .iter()
+            .map(|s| s.saturating_abs())
+            .max()
+            .unwrap_or(0)
+    }
+    async fn next(fixture: &mut crate::test_support::Transport) -> Vec<u8> {
+        tokio::time::timeout(CAPTURE_GAP * 2, fixture.captured.recv())
+            .await
+            .expect("provider input stays open")
+            .unwrap()
+    }
+    #[tokio::test]
+    async fn a_muted_start_still_sends_silent_input_to_the_provider() {
+        let mut fixture = crate::test_support::Transport::start().await;
+        // a room that joins muted captures nothing at all.
+        let session = start(&fixture, Box::pin(futures_util::stream::pending())).await;
+        let mut reference = encoder();
         for _ in 0..5 {
-            tokio::time::timeout(CAPTURE_GAP * 2, fixture.captured.recv())
-                .await
-                .expect("provider input stays open while muted")
-                .unwrap();
+            assert_eq!(
+                next(&mut fixture).await,
+                reference.encode_vec(&[0; 480], 4000).unwrap()
+            );
         }
+        session.close().await.unwrap();
+        fixture.close().await;
+    }
+    #[tokio::test]
+    async fn healthy_capture_sends_no_silence_and_resumes_after_a_gap() {
+        let mut fixture = crate::test_support::Transport::start().await;
+        let (frames, receiver) = mpsc::channel::<media::Captured>(8);
+        let capture =
+            futures_util::stream::unfold(receiver, |mut rx| async { Some((rx.recv().await?, rx)) });
+        let session = start(&fixture, Box::pin(capture)).await;
+        let tone: Vec<u8> = (0..480_i16)
+            .flat_map(|i| (if i % 40 < 20 { 6000_i16 } else { -6000 }).to_le_bytes())
+            .collect();
+        let feed = |count: usize| {
+            let (frames, tone) = (frames.clone(), tone.clone());
+            tokio::spawn(async move {
+                let mut pace = tokio::time::interval(Duration::from_millis(20));
+                for _ in 0..count {
+                    pace.tick().await;
+                    let frame = media::Captured {
+                        generation: 0,
+                        pcm: tone.clone(),
+                    };
+                    frames.send(frame).await.unwrap();
+                }
+            })
+        };
+        let mut decoder = opus::Decoder::new(24000, opus::Channels::Mono).unwrap();
+        // longer than the gap, so a fill on a timer would show up here.
+        let healthy = (CAPTURE_GAP.as_millis() / 20 + 25) as usize;
+        let feeding = feed(healthy);
+        for index in 0..healthy {
+            let payload = next(&mut fixture).await;
+            assert!(
+                peak(&mut decoder, &payload) > 1000,
+                "packet {index} was synthetic"
+            );
+        }
+        feeding.await.unwrap();
+        // the codec rings out the tone over a few packets, then sends silence.
+        let mut silent = 0;
+        for _ in 0..25 {
+            let payload = next(&mut fixture).await;
+            silent = if peak(&mut decoder, &payload) == 0 {
+                silent + 1
+            } else {
+                0
+            };
+            if silent == 3 {
+                break;
+            }
+        }
+        assert_eq!(silent, 3, "a gap is filled with silence");
+        let resumed = feed(10);
+        let real = loop {
+            let payload = next(&mut fixture).await;
+            if peak(&mut decoder, &payload) > 1000 {
+                break true;
+            }
+        };
+        assert!(real, "real capture resumes after a gap");
+        resumed.await.unwrap();
         session.close().await.unwrap();
         fixture.close().await;
     }
