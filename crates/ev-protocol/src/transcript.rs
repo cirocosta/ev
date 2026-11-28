@@ -57,6 +57,7 @@ pub struct Transcript {
     sources: Vec<Option<(usize, usize)>>,
     /// Locations of incoming notes, retained so delivery updates the receipt.
     mail_notes: HashMap<String, (usize, Option<usize>)>,
+    question_notes: HashMap<String, (usize, Option<usize>)>,
     /// Tool items that code-mode programs made, by entry and item, with the
     /// id of each program's call. Entries and items stay their usual size.
     nested: Vec<((usize, usize), String)>,
@@ -421,6 +422,10 @@ pub enum ModeTransition {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Note {
+    /// Resolve the current card by ID in the transcript's state.
+    AsyncQuestion {
+        id: String,
+    },
     ModeTransition {
         time: Time,
         transition: ModeTransition,
@@ -722,6 +727,13 @@ impl Transcript {
         }
         // the discarded input leaves the queue when it is applied.
         let discarded = self.discard_note(e);
+        if e.kind == TYPE_CLOSE && self.changes.on {
+            for card in self.state.outstanding_questions() {
+                if let Some(&(entry, item)) = self.question_notes.get(&card.post.id) {
+                    self.changes.mark(entry, item);
+                }
+            }
+        }
         let mode = modes::Before::capture(
             &self.state,
             e,
@@ -783,8 +795,14 @@ impl Transcript {
                     self.voice_event(e.time, voice);
                 }
             }
+            crate::async_question::EVENT => self.async_question(e),
             TYPE_TURN_START => return Rest::TurnStart,
-            TYPE_MESSAGE => return Rest::Message,
+            TYPE_MESSAGE => {
+                if let Some(answer) = e.message.as_ref().and_then(|m| m.async_answer.as_ref()) {
+                    self.touch_async_question(&answer.question);
+                }
+                return Rest::Message;
+            }
             TYPE_MEMORY => {
                 if let Some(v) = &e.memory {
                     self.met(MemoryUse::new(v.fact.clone()));
@@ -807,6 +825,14 @@ impl Transcript {
             TYPE_ANSWER => self.answer(e),
             TYPE_TURN_END => return Rest::TurnEnd,
             TYPE_DISCARD => {
+                if let Some(answer) = e
+                    .discard
+                    .as_ref()
+                    .and_then(|d| self.state.async_attempt(&d.input))
+                {
+                    let question = answer.question.clone();
+                    self.touch_async_question(&question);
+                }
                 // the fold refuses a discard without its payload.
                 if let Some(note) = discarded {
                     self.note(note);
@@ -825,6 +851,45 @@ impl Transcript {
             _ => {}
         }
         Rest::Nothing
+    }
+
+    fn async_question(&mut self, e: &Event) {
+        use crate::async_question::Record;
+        match e.async_question.as_deref().expect("folded async question") {
+            Record::Posted(post) => {
+                let last = self.entries.len().wrapping_sub(1);
+                let position = self
+                    .open_turn()
+                    .map_or((last.wrapping_add(1), None), |turn| {
+                        (last, Some(turn.items.len()))
+                    });
+                self.question_notes.insert(post.id.clone(), position);
+                self.note(Note::AsyncQuestion {
+                    id: post.id.clone(),
+                });
+            }
+            Record::Operation(op) => {
+                self.touch_async_question(&op.question);
+                if op.input.is_some() {
+                    self.resume(e.time);
+                }
+            }
+            Record::Interrupted { input, .. } => {
+                let id = self
+                    .state
+                    .async_attempt(input)
+                    .expect("folded input")
+                    .question
+                    .clone();
+                self.touch_async_question(&id);
+            }
+        }
+    }
+
+    fn touch_async_question(&mut self, id: &str) {
+        if let Some(&(entry, item)) = self.question_notes.get(id) {
+            self.changes.mark(entry, item);
+        }
     }
 
     fn fork_provenance(&mut self, e: &Event) {

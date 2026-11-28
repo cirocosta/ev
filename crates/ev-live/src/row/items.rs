@@ -423,12 +423,14 @@ pub fn build(
             )
         }
         Item::Note(note) => {
-            out.push(piece(
-                0,
-                0,
-                Fold::None,
-                RowBody::Note(note_row(note, Some(cx.turn), cx.cwd)),
-            ));
+            if !matches!(note, ev_protocol::Note::AsyncQuestion { .. }) {
+                out.push(piece(
+                    0,
+                    0,
+                    Fold::None,
+                    RowBody::Note(note_row(note, Some(cx.turn), cx.cwd)),
+                ));
+            }
             Built::new(
                 RowId::of(Kind::Note, mix(cx.key, at as u64 + 1)),
                 Class::Barrier,

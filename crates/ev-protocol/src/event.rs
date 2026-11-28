@@ -144,6 +144,7 @@ pub const CODEMODE_FORBIDDEN: &[&str] = &[
     "plan",
     "present_plan",
     "ask",
+    crate::async_question::TOOL,
     SUBAGENT_TOOL,
     "memory",
     "report_bug",
@@ -245,6 +246,8 @@ pub struct Event {
     pub decision: Option<Box<Decision>>,
     #[serde(default)]
     pub question: Option<Box<Question>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub async_question: Option<Box<crate::async_question::Record>>,
     #[serde(default)]
     pub answer: Option<Box<Answer>>,
     #[serde(default)]
@@ -947,6 +950,8 @@ pub struct Message {
     pub human_shell: bool,
     #[serde(default)]
     pub input: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub async_answer: Option<Box<crate::async_question::Correlation>>,
     #[serde(default)]
     pub failed: bool,
     #[serde(default)]

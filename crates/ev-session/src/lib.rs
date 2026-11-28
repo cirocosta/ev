@@ -12,6 +12,7 @@ pub use remote_children::{PreparedLaunch, RemoteChildren, RemoteHandle, RemotePo
 mod attach;
 pub use attach::{Attached, Dormant};
 pub use blobs::MAX_BLOB;
+mod async_questions;
 mod error;
 mod files;
 pub mod github;
@@ -2870,7 +2871,8 @@ impl Session {
     pub(crate) fn repair_storage(&self, owner: &mut Inner) -> Result<()> {
         // only an exact goal.extend retry may settle its uncertain receipt.
         if owner.journal.pending_first().is_some_and(|event| {
-            text(&event, "type") == "input" && event["input"]["goal_extension"].is_object()
+            (text(&event, "type") == "input" && event["input"]["goal_extension"].is_object())
+                || async_questions::as_operation(&event).is_some()
         }) {
             return check_loaded(owner);
         }
@@ -2907,6 +2909,7 @@ impl Session {
             {
                 Some(text(&event["input"], "id").to_owned())
             }
+            [(event, _)] => async_questions::as_operation(event).and_then(|op| op.input),
             _ => None,
         };
         let mut kinds = Vec::with_capacity(retried.len());
@@ -2969,7 +2972,7 @@ impl Session {
             )?;
         }
         if interrupted_turn {
-            self.discard_pending(owner, "the session stopped after a storage failure")?;
+            self.discard_interrupted(owner, "the session stopped after a storage failure")?;
         } else if let Some(input) = queued_input
             && owner.state.queue().iter().any(|queued| queued.id == input)
             && let Some(session) = self.me.upgrade()
@@ -3013,12 +3016,32 @@ impl Session {
         }
         self.recover_voice(owner)?;
         if !owner.state.closed {
-            self.discard_pending(owner, "the server restarted before this input ran")?;
+            self.discard_interrupted(owner, "the server restarted before this input ran")?;
         }
         self.pause_goal_after_restart(owner)
     }
     fn discard_pending(&self, owner: &mut Inner, reason: &str) -> Result<()> {
+        self.discard_queue(owner, reason, false)
+    }
+    fn discard_interrupted(&self, owner: &mut Inner, reason: &str) -> Result<()> {
+        self.discard_queue(owner, reason, true)
+    }
+    fn discard_queue(&self, owner: &mut Inner, reason: &str, interrupted: bool) -> Result<()> {
         for input in owner.state.queue().to_vec() {
+            if interrupted && owner.state.view.async_attempt(&input.id).is_some() {
+                use ev_protocol::async_question::{EVENT, Record};
+                self.append(
+                    owner,
+                    EVENT,
+                    async_questions::KEY,
+                    json!(Record::Interrupted {
+                        input: input.id,
+                        reason: reason.into(),
+                    }),
+                    AppendClass::Finalization,
+                )?;
+                continue;
+            }
             let reason = if input.from == ev_protocol::INPUT_FROM_HUMAN_SHELL {
                 ev_protocol::HUMAN_SHELL_UNSTARTED
             } else {
