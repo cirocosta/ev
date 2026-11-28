@@ -2870,25 +2870,7 @@ async fn info_advertises_route_capabilities() {
     let (_root, local) = fixture(true);
     let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
     let capabilities = info["capabilities"].as_array().unwrap();
-    assert!(
-        capabilities.iter().any(|c| c == "pod-image-hint-v1"),
-        "{info}"
-    );
-    assert!(capabilities.iter().any(|c| c == "journal-lineage-v1"));
-    assert!(
-        capabilities.iter().all(|c| matches!(
-            c.as_str(),
-            Some(
-                "goals"
-                    | "goals-v2"
-                    | "goal-milestones-v1"
-                    | "pod-image-hint-v1"
-                    | "file-head-defer-v1"
-                    | "journal-lineage-v1"
-            )
-        )),
-        "{info}"
-    );
+    assert!(capabilities.iter().all(|c| c == "goals-v2"), "{info}");
     local.sessions.shutdown().unwrap();
 }
 
@@ -4775,17 +4757,7 @@ async fn info_keeps_the_provider_row_schema() {
         info["defaults"],
         json!({"provider":"codex","model":"gpt-6.1-terra","effort":"low","permissions":"full-access"})
     );
-    assert_eq!(
-        info["capabilities"],
-        json!([
-            "goals",
-            "goals-v2",
-            "goal-milestones-v1",
-            "pod-image-hint-v1",
-            "file-head-defer-v1",
-            "journal-lineage-v1",
-        ])
-    );
+    assert_eq!(info["capabilities"], json!(["goals-v2"]));
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     let common = [
         "adapter",
@@ -4799,6 +4771,10 @@ async fn info_keeps_the_provider_row_schema() {
         "problem",
     ];
     let codex = provider_row(&info, "codex");
+    assert_eq!(
+        codex["capabilities"],
+        json!(["session", "text", "realtime", "transcription", "goals-v2"])
+    );
     let mut codex_keys = common.to_vec();
     codex_keys.insert(4, "default_model");
     assert_eq!(keys(&codex), codex_keys);
@@ -4829,17 +4805,7 @@ async fn info_reads_credentials_on_every_request() {
         &json!({"tokens":{"access_token":INFO_TOKEN}}),
     );
     let signed_in = info_now(&app).await;
-    assert_eq!(
-        signed_in["capabilities"],
-        json!([
-            "goals",
-            "goals-v2",
-            "goal-milestones-v1",
-            "pod-image-hint-v1",
-            "file-head-defer-v1",
-            "journal-lineage-v1",
-        ])
-    );
+    assert_eq!(signed_in["capabilities"], json!(["goals-v2"]));
     let audit = provider_row(&signed_in, "audit");
     assert_eq!(
         (
@@ -4887,17 +4853,7 @@ async fn info_applies_overrides_to_defaults_and_goals() {
         .set_auth(&revision, "audit", "key", INFO_KEY)
         .unwrap();
     let info = info_now(&app).await;
-    assert_eq!(
-        info["capabilities"],
-        json!([
-            "goals",
-            "goals-v2",
-            "goal-milestones-v1",
-            "pod-image-hint-v1",
-            "file-head-defer-v1",
-            "journal-lineage-v1",
-        ])
-    );
+    assert_eq!(info["capabilities"], json!(["goals-v2"]));
     assert_eq!(info["defaults"]["effort"], "high");
     assert_eq!(info["service_defaults"]["work"]["effort"], "high");
     assert_eq!(info["service_defaults"]["decisions"]["enabled"], false);

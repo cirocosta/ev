@@ -38,8 +38,7 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
             }
         }
     }
-    let (mut request, supports_image_hint) =
-        client.volume_session_request_with_image_hint(Vec::new())?;
+    let mut request = client.volume_session_request(Vec::new())?;
     if args.has("id") {
         if !valid_session(args.get("id")) {
             return Err(Error::Usage("--id takes a full session ID".into()));
@@ -67,17 +66,7 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         let name = implicit_input_name(existing.as_ref()).to_owned();
         say!("ev: copying this directory into the pod; --input chooses other inputs");
         let directory = cwd.canonicalize()?;
-        if pod.image.is_empty()
-            && let Some((file, named)) = crate::devcontainer::image(&directory)
-        {
-            if supports_image_hint {
-                say!("ev: offering image hint {named} from {file}");
-                pod.image_hint = named;
-            } else {
-                say!("ev: using image {named} from {file}; --image overrides it");
-                pod.image = named;
-            }
-        }
+        hint_image(pod, &directory);
         inputs.push(if local {
             VolumeInput {
                 name: name.clone(),
@@ -117,6 +106,40 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         say!("ev: tools run in {}", pod.describe());
     }
     Ok(session)
+}
+
+fn hint_image(pod: &mut ev_protocol::PodRequest, directory: &std::path::Path) {
+    if pod.image.is_empty()
+        && let Some((file, named)) = crate::devcontainer::image(directory)
+    {
+        say!("ev: offering image hint {named} from {file}");
+        pod.image_hint = named;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn devcontainer_image_is_a_hint_unless_an_image_is_explicit() {
+    let checkout = tempfile::tempdir().unwrap();
+    std::fs::write(
+        checkout.path().join(".devcontainer.json"),
+        r#"{"image":"rust:1.90"}"#,
+    )
+    .unwrap();
+    let mut pod = ev_protocol::PodRequest::default();
+    hint_image(&mut pod, checkout.path());
+    let request = serde_json::to_value(&pod).unwrap();
+    assert_eq!(request["image_hint"], "rust:1.90");
+    assert!(request.get("image").is_none());
+
+    let mut pod = ev_protocol::PodRequest {
+        image: "debian:stable".into(),
+        ..Default::default()
+    };
+    hint_image(&mut pod, checkout.path());
+    let request = serde_json::to_value(&pod).unwrap();
+    assert_eq!(request["image"], "debian:stable");
+    assert!(request.get("image_hint").is_none());
 }
 
 fn implicit_input_name(volume: Option<&ev_protocol::SessionVolume>) -> &str {

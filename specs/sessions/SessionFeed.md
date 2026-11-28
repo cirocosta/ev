@@ -30,8 +30,8 @@ records actually folded. A fresh disk token alone cannot certify a retained
 view. A simpler alternative is replaying from zero and replacing the fold
 when the journal's identity is uncertain.
 
-The shipped protocol takes that simpler route. A server with
-`journal-lineage-v1` names the journal's life in an `X-Ev-Lineage` header
+The shipped protocol takes that simpler route. The server names the
+journal's life in an `X-Ev-Lineage` header
 before its replay, and a restore or repair that rewrites the journal gives
 it a new lineage ([stream](../../crates/ev-server/src/stream.rs)). The phone
 keeps the lineage beside its disk log, carries the view's lineage into

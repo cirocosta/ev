@@ -382,9 +382,9 @@ the exact request and do not generate a new `request_id`.
 
 ## Goals
 
-The working model verifies the goal. `GET /v1/info` lists `"goals"` and
-`"goals-v2"` in `capabilities` for a default work adapter that carries ev
-goal tools. Provider rows advertise those capabilities for each adapter.
+The working model verifies the goal. `GET /v1/info` lists `"goals-v2"`
+in `capabilities` for a default work adapter that carries ev goal tools.
+Provider rows advertise `"goals-v2"` for each adapter that supports them.
 Claude Code owns its tools; `goal.set` and `goal.resume` answer `409` for
 that adapter. Decisions credentials do not affect goals.
 

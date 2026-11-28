@@ -50,8 +50,6 @@ their count (`milestones`) and the latest one's words (`milestone`).
 A milestone is evidence of progress, so it starts the turn count again:
 the turn budget limits the turns a goal may take without reaching one. The
 token budget is not affected. The same words twice in a row are refused.
-Servers that record milestones list `goal-milestones-v1` in
-`capabilities`.
 
 If a turn finishes normally without changing the goal, ev queues a
 continuation only when no input or delegation result is pending. That

@@ -108,7 +108,7 @@ shapes described here. The response is one JSON object:
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
 | `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. It contains `"jira-browse-v1"` when [Jira](jira.md) is configured, `"pod-image-hint-v1"`, which accepts a separate `pod.image_hint` on volume-session creation. It contains `"goals"` and `"goals-v2"` if the default work adapter supports [goal tools](http-api-commands.md#goal-tools), and `"goal-milestones-v1"` if goals record [milestones](goals.md#milestones). |
+| `capabilities` | A list of strings. It contains `"jira-browse-v1"` when [Jira](jira.md) is configured and `"goals-v2"` if the default work adapter supports [goal tools](http-api-commands.md#goal-tools). |
 | `sessions_directory` | The directory that holds the session logs. |
 | `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
 | `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [Providers](providers.md). |
@@ -397,8 +397,7 @@ If lineage matches, the server reattaches in the same response, replays
 from the last record it sent, and sends a fresh `live` with the current
 partial text. If it differs, the stream closes before sending new replay.
 
-`journal-lineage-v1` in `/v1/info` advertises `live.lineage`, an opaque
-string. Appends and unload/reload keep it; repair, replacement, and
+`live.lineage` is an opaque string. Appends and unload/reload keep it; repair, replacement, and
 server restart change it. Do not edit journals while the server is running.
 The events response also names the first replay's lineage in its
 `X-Ev-Lineage` header, before any record, so a client can decide whether
