@@ -1560,6 +1560,112 @@ fn cold_stop_rejects_wrong_durable_task_or_parent() {
 }
 
 #[test]
+fn direct_stop_retires_unbound_replay_after_both_locks_release() {
+    use crate::RemoteChildren;
+    use crate::delegation::{derive, remote_handle};
+    use crate::remote_children::tests::{
+        BEFORE_FOLD, awaiting_events, probe_unbound_replay, stream,
+    };
+
+    for fail_marker in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (_, remote) = loopback_remote(&listener, true);
+        let fixture = Fixture::with(|config| {
+            config.machine = Some(Arc::new(|| "near".into()));
+            config.remote_children = Some(remote.clone());
+        });
+        let id = new_id();
+        let parent = fixture.session("root", &id, None);
+        let child = admitted_remote_fixture(&parent, false);
+        let handle = remote_handle("far", &child);
+        let binding = json!({"session":id,"call":"worker","machine":"near"});
+        let mut events = awaiting_events(&child, &binding, &derive(&format!("{child}/task")));
+        for event in &mut events {
+            if event["input"]["text"] == "work" {
+                event["input"]["text"] = json!("wait");
+            }
+        }
+        let body = stream(events);
+        std::thread::scope(|scope| {
+            let seed = scope.spawn(|| remote.observe(&handle, &AtomicBool::new(false)));
+            reply_to_remote(next_remote_request(&listener).0, "200 OK", &body);
+            assert_eq!(seed.join().unwrap().unwrap()["seq"], 6);
+            let weak = Arc::downgrade(&parent);
+            let retired = probe_unbound_replay(&remote, &handle, move || {
+                weak.upgrade()
+                    .is_some_and(|parent| parent.inner.try_lock().is_ok())
+            });
+
+            let (folding, started) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let stale = scope.spawn(|| {
+                BEFORE_FOLD.set(Some(Box::new(move || {
+                    folding.send(()).unwrap();
+                    released.recv_timeout(Duration::from_secs(5)).unwrap();
+                })));
+                remote.observe(&handle, &AtomicBool::new(false))
+            });
+            let (socket, request) = next_remote_request(&listener);
+            assert!(request.contains("events?after=6 "), "{request}");
+            reply_to_remote(socket, "200 OK", &stream(vec![]));
+            started.recv_timeout(Duration::from_secs(3)).unwrap();
+            if fail_marker {
+                lock(&parent.inner).journal.fail_next_sync();
+            }
+            let stop = scope
+                .spawn(|| parent.stop_child(&child, true, &AtomicBool::new(false), &Instant::now));
+            let (socket, request) = next_remote_request(&listener);
+            assert!(request.contains("events?after=0 "), "{request}");
+            // the new binding is visible, but the cursor-zero replay cannot publish yet.
+            let drop_locks = retired.try_recv().unwrap();
+            release.send(()).unwrap();
+            assert_eq!(
+                stale.join().unwrap().unwrap_err().to_string(),
+                "remote child observation was superseded"
+            );
+            {
+                let owner = lock(&parent.inner);
+                assert_eq!(owner.remote_stop_generations.get(&child), Some(&1));
+                let delegation = owner
+                    .state
+                    .view
+                    .delegations()
+                    .iter()
+                    .find(|d| d.child == child)
+                    .unwrap();
+                assert_eq!(delegation.stop_requested, !fail_marker);
+            }
+            reply_to_remote(socket, "200 OK", &body);
+            let mut interrupt = None;
+            wait(|| match listener.accept() {
+                Ok((socket, _)) => {
+                    interrupt = Some(socket);
+                    true
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
+                Err(error) => panic!("accept: {error}"),
+            });
+            let mut interrupt = interrupt.unwrap();
+            let (_, command) = crate::remote_children::tests::request(&mut interrupt);
+            assert_eq!(
+                command,
+                json!({"type":"turn.interrupt","expect":{"turn":"turn"}})
+            );
+            reply_to_remote(interrupt, "200 OK", "{}");
+            let result = stop.join().unwrap().unwrap();
+            assert_eq!(
+                result
+                    .text
+                    .contains("unable to record the stop for reconnect"),
+                fail_marker
+            );
+            assert_eq!(drop_locks, (true, true));
+        });
+    }
+}
+
+#[test]
 fn admitted_stop_progresses_during_same_child_cold_read_and_fold() {
     use crate::RemoteChildren;
     use crate::remote_children::tests::{BEFORE_FOLD, awaiting_events, stream};
