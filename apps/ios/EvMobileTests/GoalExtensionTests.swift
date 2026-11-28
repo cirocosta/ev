@@ -73,7 +73,7 @@ struct GoalExtensionTests {
         let m = model(Owner())
         await m.load()
         let offer = try offer(m)
-        #expect(offer == .init(goalID: "g1", revision: 41, limit: 8, used: 8, turns: 1 ... 92))
+        #expect(offer == .init(goalID: "g1", revision: 41, limit: 8, used: 8, turns: 1 ... 92, objective: "Run tests"))
         #expect(offer.suggested == 4)
     }
 
@@ -495,5 +495,82 @@ extension GoalExtensionTests {
         #expect(posts == 2)
         #expect(journal.count == 1)
         #expect(await store.pending(ref) == nil)
+    }
+
+    // MARK: the Goal shown, on this pairing
+
+    /// The feed lags: it still shows spent Goal A while the owner has
+    /// spent Goal B. B's snapshot offers nothing for the page showing A,
+    /// and nothing can be sent; once the page shows B, B is offered.
+    @Test func aSnapshotOfAnotherGoalOffersNothing() async throws {
+        let owner = Owner()
+        owner.snapshots = [#"{"goal_id":"gB","revision":7,"objective":"Ship B","turn_limit":8,"turns_used":8,"#
+            + #""min_additional_turns":1,"max_additional_turns":92}"#]
+        let m = model(owner)
+        await m.load(showing: "gA")
+        #expect(m.phase == .changed)
+        let stale = GoalExtension.Offer(goalID: "gB", revision: 7, limit: 8, used: 8, turns: 1 ... 92)
+        await m.raise(by: 4, of: stale)
+        #expect(owner.sent.isEmpty)
+
+        await m.load(showing: "gB")
+        let offer = try offer(m)
+        #expect(offer.goalID == "gB" && offer.objective == "Ship B", "the confirmation names the owner's Goal")
+    }
+
+    /// The fold carries the owner's id for a Goal: the `set` record's, or
+    /// the accepted plan's input id.
+    @Test func theFeedsGoalCarriesTheOwnersID() throws {
+        let set = try JSONDecoder().decode(
+            GoalChange.self, from: Data(#"{"id":"gA","action":"set","objective":"Ship A"}"#.utf8)
+        )
+        #expect(Goal(set: set)?.id == "gA")
+        let paused = try JSONDecoder().decode(GoalChange.self, from: Data(#"{"action":"pause"}"#.utf8))
+        #expect(Goal(set: set)?.applying(paused)?.id == "gA")
+        #expect(Goal(plan: "Ship", id: "input-1").id == "input-1")
+    }
+
+    /// A request kept under one pairing is not offered or sent under a
+    /// pairing made again at the same address with a new token.
+    @Test func aRequestKeptUnderAnotherPairingIsNotOffered() async throws {
+        let store = GoalExtensions(directory: directory)
+        let url = try #require(URL(string: "http://a.test:7448"))
+        let before = GoalExtensions.pairing(of: Endpoint(baseURL: url, token: "old"))
+        let after = GoalExtensions.pairing(of: Endpoint(baseURL: url, token: "new"))
+        #expect(before != after)
+        #expect(!before.contains("old"), "the mark is a digest, not the token")
+        let first = Owner()
+        first.replies = [.failure(URLError(.networkConnectionLost))]
+        let old = GoalExtension(
+            ref: ref, pairing: before, store: store, capabilities: { first.capabilities },
+            preview: { try JSONDecoder().decode(GoalExtensionPreview.self, from: Data(eligible.utf8)) },
+            extend: { request in
+                first.sent.append(request)
+                throw URLError(.networkConnectionLost)
+            }
+        )
+        await old.load()
+        try await old.raise(by: 4, of: offer(old))
+        #expect(await store.pending(ref, pairing: before) != nil)
+
+        let second = Owner()
+        let paired = GoalExtension(
+            ref: ref, pairing: after, store: store, capabilities: { second.capabilities },
+            preview: { try JSONDecoder().decode(GoalExtensionPreview.self, from: Data(eligible.utf8)) },
+            extend: { request in
+                second.sent.append(request)
+                return try JSONDecoder().decode(
+                    EvClient.CommandReceipt.self, from: Data(Self.receipt(request.operationID, 12).utf8)
+                )
+            }
+        )
+        await paired.recover()
+        #expect(paired.phase == .checking, "nothing kept for this pairing")
+        await paired.load()
+        let fresh = try offer(paired)
+        await paired.raise(by: 2, of: fresh)
+        #expect(second.sent.count == 1)
+        #expect(second.sent[0].operationID != first.sent[0].operationID)
+        #expect(paired.phase == .raised(12))
     }
 }

@@ -187,6 +187,9 @@ public struct Goal: Equatable, Sendable {
         case spent
     }
 
+    /// The owner's id for this goal: the `set` record's id, or the
+    /// accepted plan's input id. Empty when the journal gave none.
+    public var id = ""
     public var objective: String
     public var status: Status
     /// Turns used, of `budget`.
@@ -244,7 +247,8 @@ public struct Goal: Equatable, Sendable {
     }
 
     /// The goal an accepted plan becomes: its text is the objective.
-    public init(plan: String) {
+    public init(plan: String, id: String = "") {
+        self.id = id
         objective = plan
         status = .working
     }
@@ -252,6 +256,7 @@ public struct Goal: Equatable, Sendable {
     /// The goal a `set` makes.
     public init?(set change: GoalChange) {
         guard change.action == "set", !change.objective.isEmpty else { return nil }
+        id = change.id
         objective = change.objective
         status = .working
         budget = change.budget > 0 ? change.budget : Goal.turns

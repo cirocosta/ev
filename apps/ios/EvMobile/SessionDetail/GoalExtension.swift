@@ -28,7 +28,19 @@ actor GoalExtensions {
     private struct Kept: Codable {
         let server: URL
         let session: String
+        /// The pairing it was kept under (see `pairing(of:)`); a record
+        /// from an earlier pairing at the same address is never offered.
+        var pairing = ""
         let request: GoalExtensionRequest
+    }
+
+    /// A pairing's mark, not its secret: a digest of the address and
+    /// token, so pairing again with a new token at the same address does
+    /// not find the old pairing's request. A tailnet pairing has no token,
+    /// so pairing it again at the same address is not told apart.
+    nonisolated static func pairing(of endpoint: Endpoint) -> String {
+        let digest = SHA256.hash(data: Data("\(endpoint.baseURL.absoluteString)\n\(endpoint.token)".utf8))
+        return digest.withUnsafeBytes(Hex.encode)
     }
 
     private let directory: URL
@@ -44,30 +56,34 @@ actor GoalExtensions {
     /// returns the one kept: two pages of one session never hold two
     /// ids for it. On disk when it returns, or it throws and nothing may
     /// be sent.
-    func claim(_ request: GoalExtensionRequest, for ref: SessionRef) async throws -> GoalExtensionRequest {
+    func claim(
+        _ request: GoalExtensionRequest, for ref: SessionRef, pairing: String = ""
+    ) async throws -> GoalExtensionRequest {
         await hold()
         // no suspension from here to the write: on this actor the look
         // and the write are one step, so no other claim comes between.
-        if let kept = pending(ref) {
+        // an earlier pairing's record is replaced, never sent.
+        if let kept = pending(ref, pairing: pairing) {
             return kept
         }
-        let data = try JSONEncoder().encode(Kept(server: ref.server, session: ref.id, request: request))
+        let kept = Kept(server: ref.server, session: ref.id, pairing: pairing, request: request)
+        let data = try JSONEncoder().encode(kept)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: file(for: ref), options: .atomic)
         return request
     }
 
-    func pending(_ ref: SessionRef) -> GoalExtensionRequest? {
+    func pending(_ ref: SessionRef, pairing: String = "") -> GoalExtensionRequest? {
         guard let data = try? Data(contentsOf: file(for: ref)),
               let kept = try? JSONDecoder().decode(Kept.self, from: data),
-              kept.server == ref.server, kept.session == ref.id
+              kept.server == ref.server, kept.session == ref.id, kept.pairing == pairing
         else { return nil }
         return kept.request
     }
 
     /// Only while the file still holds that operation, not a newer one.
-    func settle(_ operationID: String, at ref: SessionRef) {
-        guard pending(ref)?.operationID == operationID else { return }
+    func settle(_ operationID: String, at ref: SessionRef, pairing: String = "") {
+        guard pending(ref, pairing: pairing)?.operationID == operationID else { return }
         try? FileManager.default.removeItem(at: file(for: ref))
     }
 
@@ -88,6 +104,8 @@ final class GoalExtension {
         let limit: UInt32
         let used: UInt32
         let turns: ClosedRange<UInt32>
+        /// The objective as the owner has it, shown on the confirmation.
+        var objective = ""
 
         /// What the stepper starts at: a few turns, within the range.
         var suggested: UInt32 {
@@ -105,6 +123,9 @@ final class GoalExtension {
         case upgrade
         case offer(Offer)
         case unavailable(GoalExtendReason?)
+        /// The owner's Goal is not the one this page shows: the feed is
+        /// behind, or the Goal was replaced. Nothing is offered for it.
+        case changed
         /// Confirmed and being written to disk: a second confirmation
         /// finds this, not the offer, and makes no second id.
         case saving(GoalExtensionRequest)
@@ -125,18 +146,20 @@ final class GoalExtension {
     private(set) var notice: String?
 
     private let ref: SessionRef
+    private let pairing: String
     private let store: GoalExtensions
     private let capabilities: () async throws -> [String]
     private let preview: () async throws -> GoalExtensionPreview
     private let extend: (GoalExtensionRequest) async throws -> EvClient.CommandReceipt
 
     init(
-        ref: SessionRef, store: GoalExtensions,
+        ref: SessionRef, pairing: String = "", store: GoalExtensions,
         capabilities: @escaping () async throws -> [String],
         preview: @escaping () async throws -> GoalExtensionPreview,
         extend: @escaping (GoalExtensionRequest) async throws -> EvClient.CommandReceipt
     ) {
         self.ref = ref
+        self.pairing = pairing
         self.store = store
         self.capabilities = capabilities
         self.preview = preview
@@ -145,7 +168,8 @@ final class GoalExtension {
 
     convenience init(client: EvClient, session: String, store: GoalExtensions = .shared) {
         self.init(
-            ref: SessionRef(server: client.endpoint.baseURL, id: session), store: store,
+            ref: SessionRef(server: client.endpoint.baseURL, id: session),
+            pairing: GoalExtensions.pairing(of: client.endpoint), store: store,
             capabilities: { try await client.info().capabilities },
             preview: { try await client.goalExtensionPreview(session) },
             extend: { r in
@@ -157,9 +181,17 @@ final class GoalExtension {
         )
     }
 
+    /// The id of the Goal the page shows; the owner's snapshot must name
+    /// it before anything is offered.
+    @ObservationIgnored private var showing: String?
+
     /// Reads what to offer: an operation kept from before comes first,
-    /// since it may already be admitted.
-    func load() async {
+    /// since it may already be admitted. `goalID` is the Goal the page
+    /// shows; nil keeps the one given before.
+    func load(showing goalID: String? = nil) async {
+        if let goalID {
+            showing = goalID
+        }
         guard !inFlight else { return }
         let seen = changes
         // each answer is published only if nothing moved the phase while
@@ -169,7 +201,7 @@ final class GoalExtension {
                 phase = next
             }
         }
-        if let kept = await store.pending(ref) {
+        if let kept = await store.pending(ref, pairing: pairing) {
             return publish(.uncertain(kept))
         }
         guard let capabilities = try? await capabilities() else {
@@ -181,15 +213,22 @@ final class GoalExtension {
         guard let snapshot = try? await preview() else {
             return publish(.hidden)
         }
-        publish(Self.phase(of: snapshot))
+        publish(Self.phase(of: snapshot, showing: showing))
     }
 
-    nonisolated static func phase(of snapshot: GoalExtensionPreview) -> Phase {
+    /// `showing` is the id of the Goal on the page, when known: a
+    /// snapshot of another Goal offers nothing, since its id and revision
+    /// would extend a Goal the person never saw.
+    nonisolated static func phase(of snapshot: GoalExtensionPreview, showing: String? = nil) -> Phase {
+        if let showing, let goalID = snapshot.goalID, goalID != showing {
+            return .changed
+        }
         if let turns = snapshot.additionalTurns, let goalID = snapshot.goalID, let revision = snapshot.revision,
            let limit = snapshot.turnLimit
         {
             return .offer(Offer(
-                goalID: goalID, revision: revision, limit: limit, used: snapshot.turnsUsed ?? limit, turns: turns
+                goalID: goalID, revision: revision, limit: limit, used: snapshot.turnsUsed ?? limit, turns: turns,
+                objective: snapshot.objective ?? ""
             ))
         }
         switch snapshot.refusal {
@@ -201,7 +240,8 @@ final class GoalExtension {
     /// Sends one extension of the offer shown, under a new operation id
     /// that is on disk before it leaves.
     func raise(by turns: UInt32, of offer: Offer) async {
-        guard phase == .offer(offer), offer.turns.contains(turns) else { return }
+        guard phase == .offer(offer), offer.turns.contains(turns), showing.map({ $0 == offer.goalID }) ?? true
+        else { return }
         let request = GoalExtensionRequest(
             goalID: offer.goalID, revision: offer.revision, additionalTurns: turns,
             operationID: EvID.make(), fromLimit: offer.limit
@@ -211,7 +251,7 @@ final class GoalExtension {
         phase = .saving(request)
         let kept: GoalExtensionRequest
         do {
-            kept = try await store.claim(request, for: ref)
+            kept = try await store.claim(request, for: ref, pairing: pairing)
         } catch {
             phase = .offer(offer)
             notice = "The request could not be saved. Nothing was sent."
@@ -233,7 +273,7 @@ final class GoalExtension {
     func recover() async {
         guard !inFlight else { return }
         let seen = changes
-        guard let kept = await store.pending(ref), changes == seen else { return }
+        guard let kept = await store.pending(ref, pairing: pairing), changes == seen else { return }
         phase = .uncertain(kept)
     }
 
@@ -255,7 +295,7 @@ final class GoalExtension {
     /// Goal revision, so a later extension of a changed Goal is refused.
     func forget() async {
         guard case let .uncertain(request) = phase else { return }
-        await store.settle(request.operationID, at: ref)
+        await store.settle(request.operationID, at: ref, pairing: pairing)
         notice = nil
         await load()
     }
@@ -271,11 +311,11 @@ final class GoalExtension {
                 notice = Self.unconfirmed
                 return
             }
-            await store.settle(request.operationID, at: ref)
+            await store.settle(request.operationID, at: ref, pairing: pairing)
             phase = .raised(receipt.goalExtension?.turnLimit ?? request.toLimit)
         } catch let error as EvError where error.isRefusal {
             // refused: nothing was admitted under this id.
-            await store.settle(request.operationID, at: ref)
+            await store.settle(request.operationID, at: ref, pairing: pairing)
             notice = Self.saying(error)
             phase = .checking
             await load()

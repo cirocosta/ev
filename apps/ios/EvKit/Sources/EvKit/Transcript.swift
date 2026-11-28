@@ -306,7 +306,7 @@ public struct Transcript: Sendable {
             // the mode was on; a plain handoff leaves the goal there was.
             if plan.enabled, accepted.goal {
                 startGoal()
-                goal = Goal(plan: accepted.content)
+                goal = Goal(plan: accepted.content, id: input.id)
             }
             plan = PlanState()
         } else if !input.compact {
