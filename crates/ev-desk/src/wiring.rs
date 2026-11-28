@@ -196,9 +196,8 @@ pub enum Mail {
 /// so every message of the mailbox stays small.
 pub struct PullsAnswer {
     pub reply: Result<Arc<ev_live::github_pulls::Reply>, RequestError>,
-    /// The conversation's bodies in the reply's order; empty for the replies
-    /// that are not a conversation.
-    pub prose: Vec<Option<ev_live::row::document::Document>>,
+    /// The conversation's prepared bodies and time labels in reply order.
+    pub prose: Vec<crate::review::pull::PreparedBody>,
 }
 
 impl PullsAnswer {

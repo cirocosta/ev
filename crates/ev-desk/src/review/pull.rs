@@ -53,7 +53,7 @@ pub(super) struct Pull {
     scope: Option<Scope>,
     title: Option<String>,
     detail: Option<Arc<Reply>>,
-    prose: Vec<Option<document::Document>>,
+    prose: Vec<PreparedBody>,
     pending: Option<(u64, Lane)>,
     /// The content on screen belongs to an older read, and the next frame
     /// reads it again without hiding it.
@@ -332,23 +332,31 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
     });
 }
 
-pub(crate) fn prepare_prose(detail: &PullConversation) -> Vec<Option<document::Document>> {
+/// One display slot per body, including a skipped review wrapper.
+pub struct PreparedBody {
+    doc: Option<document::Document>,
+    time: Option<String>,
+}
+
+pub(crate) fn prepare_prose(detail: &PullConversation) -> Vec<PreparedBody> {
     let mut remaining = 128 * 1024;
-    std::iter::once(detail.item.body.as_str())
+    std::iter::once((detail.item.body.as_str(), None))
         .chain(
             detail
                 .comments
                 .iter()
                 .chain(&detail.reviews)
                 .chain(detail.threads.iter().flat_map(|thread| &thread.comments))
-                .map(|entry| entry.body.as_str()),
+                .map(|entry| (entry.body.as_str(), when_in(entry, &chrono::Local))),
         )
-        .map(|body| {
-            if body.is_empty() || body.len() > remaining {
-                return None;
-            }
-            remaining -= body.len();
-            document::derive_with_limits(body, document::Limits::default()).ok()
+        .map(|(body, time)| {
+            let doc = if body.is_empty() || body.len() > remaining {
+                None
+            } else {
+                remaining -= body.len();
+                document::derive_with_limits(body, document::Limits::default()).ok()
+            };
+            PreparedBody { doc, time }
         })
         .collect()
 }
@@ -501,7 +509,7 @@ fn discussion(
     styles: &Styles,
     detail: &PullConversation,
     scope: Option<&Scope>,
-    docs: &[Option<document::Document>],
+    docs: &[PreparedBody],
 ) {
     let mut docs = docs.iter();
     let expected = scope.map(|scope| {
@@ -539,7 +547,7 @@ fn discussion(
             } else {
                 body
             },
-            docs.next().and_then(Option::as_ref),
+            docs.next().and_then(|body| body.doc.as_ref()),
         );
     });
     if !detail.complete {
@@ -552,7 +560,7 @@ fn discussion(
     let mut shown = 0usize;
     for (index, entry) in detail.comments.iter().chain(&detail.reviews).enumerate() {
         // the bodies were derived for every entry, wrapped or not
-        let doc = docs.next().and_then(Option::as_ref);
+        let doc = docs.next();
         if !substantive(entry) {
             continue;
         }
@@ -581,7 +589,7 @@ fn thread(
     styles: &Styles,
     expected: Option<&str>,
     thread: &Thread,
-    docs: &mut std::slice::Iter<'_, Option<document::Document>>,
+    docs: &mut std::slice::Iter<'_, PreparedBody>,
 ) {
     let status = match thread.resolved {
         Some(true) => "Resolved",
@@ -610,7 +618,7 @@ fn thread(
         crate::app::open_url(url);
     }
     for (index, entry) in thread.comments.iter().enumerate() {
-        let doc = docs.next().and_then(Option::as_ref);
+        let doc = docs.next();
         if index == 0 {
             comment(ui, styles, entry, doc);
         } else {
@@ -667,10 +675,6 @@ fn substantive(entry: &Comment) -> bool {
 /// When an entry was written, in the reader's zone, as the product writes
 /// times; a payload with no time, or one GitHub wrote in another shape,
 /// shows none.
-fn when(entry: &Comment) -> Option<String> {
-    when_in(entry, &chrono::Local)
-}
-
 fn when_in<Z>(entry: &Comment, zone: &Z) -> Option<String>
 where
     Z: chrono::TimeZone,
@@ -691,7 +695,7 @@ fn source_matches(raw: &str, expected: &str) -> bool {
         && url.as_str().eq_ignore_ascii_case(expected)
 }
 
-fn comment(ui: &mut Ui, styles: &Styles, entry: &Comment, doc: Option<&document::Document>) {
+fn comment(ui: &mut Ui, styles: &Styles, entry: &Comment, body: Option<&PreparedBody>) {
     let header = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .align(Align::Start, Align::Center)
@@ -723,12 +727,17 @@ fn comment(ui: &mut Ui, styles: &Styles, entry: &Comment, doc: Option<&document:
                 false,
             );
         }
-        if let Some(time) = when(entry) {
-            text(ui, styles, "time", &time, Type::LABEL, role::TEXT_3, false);
+        if let Some(time) = body.and_then(|body| body.time.as_deref()) {
+            text(ui, styles, "time", time, Type::LABEL, role::TEXT_3, false);
         }
     });
     if !entry.body.trim().is_empty() {
-        prose(ui, styles, &entry.body, doc);
+        prose(
+            ui,
+            styles,
+            &entry.body,
+            body.and_then(|body| body.doc.as_ref()),
+        );
     }
 }
 
@@ -832,12 +841,12 @@ mod tests {
                 + conversation.reviews.len()
                 + conversation.threads[0].comments.len()
         );
-        assert!(docs[0].is_some(), "the description");
-        assert!(docs[1].is_some(), "the comment");
-        assert!(docs[2].is_none(), "the wrapper has no body to derive");
-        assert!(docs[3].is_some(), "the request for changes");
-        assert!(docs[4].is_some(), "the thread's first comment");
-        assert!(docs[5].is_some(), "the thread's reply");
+        assert!(docs[0].doc.is_some(), "the description");
+        assert!(docs[1].doc.is_some(), "the comment");
+        assert!(docs[2].doc.is_none(), "the wrapper has no body to derive");
+        assert!(docs[3].doc.is_some(), "the request for changes");
+        assert!(docs[4].doc.is_some(), "the thread's first comment");
+        assert!(docs[5].doc.is_some(), "the thread's reply");
     }
 
     #[test]
