@@ -78,3 +78,21 @@ fn with_an_empty_box_the_first_click_asks_and_the_second_takes_control_and_imple
     assert!(matches!(bus.sent()[1], Command::ImplementPlan { .. }));
     assert_eq!(bus.sent().len(), 2);
 }
+
+#[test]
+fn the_keyboard_stays_in_the_box_after_a_click_on_the_plan_line() {
+    let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
+    rig.plan_is_ready(&bus, "# Plan", "v1");
+    rig.cmd('l', ev_host::code::L);
+    rig.click_label("Recheck plan");
+    // before, the click took the keyboard and this text went nowhere
+    rig.type_text("next");
+    assert_eq!(composer(&mut rig).field.text(), "next");
+    composer(&mut rig).set_box("");
+    rig.settle("the recheck read", |_| bus.file_calls().len() == 2);
+    bus.answer_read(1, Ok(("# Plan", "v1")));
+    rig.until_shown("Implement until complete");
+    rig.click_label("Implement until complete");
+    rig.type_text("steer");
+    assert_eq!(composer(&mut rig).field.text(), "steer");
+}

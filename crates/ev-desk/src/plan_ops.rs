@@ -248,11 +248,15 @@ impl Desk {
                     self.open_file_as_at(tab_index, &path, 0, false);
                 }
             }
-            Act::Implement => {
-                self.implement_plan_at(tab_index);
-                return;
-            }
+            Act::Implement => self.implement_plan_at(tab_index),
             Act::Recheck => self.plan_read(&key),
+        }
+        // the line belongs to the box: a click on it leaves the keyboard
+        // there, so the next words do not go nowhere
+        if !matches!(act, Act::Open)
+            && let Some(tab) = self.tabs.get_mut(tab_index)
+        {
+            tab.data.composer.focus();
         }
         self.again = true;
     }
