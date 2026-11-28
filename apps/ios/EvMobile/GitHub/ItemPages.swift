@@ -35,6 +35,12 @@ struct ItemPage: View {
         displayed.value
     }
 
+    /// The item on github.com, from its read when there is one.
+    var webURL: URL {
+        detail?.item.htmlUrl.flatMap(URL.init(string:))
+            ?? URL(string: "https://github.com/\(repository.fullName)/\(kind == .pull ? "pull" : "issues")/\(number)")!
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             itemList
@@ -121,7 +127,7 @@ struct ItemPage: View {
                 }
                 .listRowBackground(Color.clear)
             } else if case let .gone(reason) = displayed.phase {
-                GitHubGone(reason: reason) { await load() }
+                GitHubGone(reason: reason, web: webURL) { await load() }
             } else if case let .failed(error) = displayed.phase {
                 ContentUnavailableView {
                     Label("Could Not Load", systemImage: "exclamationmark.triangle")
@@ -129,6 +135,8 @@ struct ItemPage: View {
                     Text(error.summary).errorDetail(error)
                 } actions: {
                     Button("Try Again") { Task { await load() } }
+                    // a link from a chat lands here first: GitHub stays a way to read it.
+                    Link("Open on GitHub", destination: webURL)
                 }
                 .listRowBackground(Color.clear)
             }

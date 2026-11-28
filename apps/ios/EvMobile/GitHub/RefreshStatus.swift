@@ -50,6 +50,8 @@ struct GitHubStaleStatus: View {
 /// nothing read before is shown, and nothing it allowed is offered.
 struct GitHubGone: View {
     let reason: ErrorText
+    /// The page on GitHub itself, still a way to read it.
+    var web: URL?
     let retry: () async -> Void
 
     var body: some View {
@@ -59,6 +61,9 @@ struct GitHubGone: View {
             Text(reason.summary).errorDetail(reason)
         } actions: {
             Button("Try Again") { Task { await retry() } }
+            if let web {
+                Link("Open on GitHub", destination: web)
+            }
         }
         .listRowBackground(Color.clear)
         .accessibilityIdentifier("refresh-gone")
