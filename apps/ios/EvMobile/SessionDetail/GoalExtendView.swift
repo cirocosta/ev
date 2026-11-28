@@ -23,6 +23,8 @@ struct GoalExtendView: View {
             VStack(alignment: .leading, spacing: Space.passage) {
                 if let offer {
                     summary(offer)
+                } else if case let .saving(request) = adding.phase {
+                    words(request.fromLimit, request.toLimit, used: nil)
                 } else if case let .sending(request) = adding.phase {
                     words(request.fromLimit, request.toLimit, used: nil)
                 } else if case let .uncertain(request) = adding.phase {
@@ -103,7 +105,7 @@ struct GoalExtendView: View {
                 }
                 .buttonStyle(.glassProminent)
                 .accessibilityIdentifier("goal-extend-confirm")
-            case .sending:
+            case .saving, .sending:
                 Button {} label: { wide("Raising Turn Limit…") }
                     .buttonStyle(.glass)
                     .disabled(true)

@@ -84,6 +84,9 @@ struct GoalSheet: View {
                 await adding.load()
             }
         }
+        // a request kept from a lost reply, whatever the Goal shows: if it
+        // went through, the Goal is no longer spent.
+        .task { await adding.recover() }
         .tint(Theme.goalMode)
         .presentationDetents([.medium, .large])
     }
@@ -190,7 +193,16 @@ struct GoalSheet: View {
             LinearGradient(colors: [Theme.background.opacity(0), Theme.background], startPoint: .top, endPoint: .bottom)
                 .frame(height: Space.passage)
                 .allowsHitTesting(false)
-            Group {
+            VStack(spacing: Space.close) {
+                // apart from offering new turns, and whatever the Goal
+                // shows: checking sends the saved operation, never a new one.
+                if case .uncertain = adding.phase {
+                    Button { confirming = true } label: {
+                        wide("Check Saved Request…").foregroundStyle(Theme.onAccent)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .accessibilityIdentifier("goal-check-saved")
+                }
                 switch now.status {
                 case .working:
                     // quiet: the goal is going well, and pausing is there
@@ -220,20 +232,13 @@ struct GoalSheet: View {
         }
     }
 
-    /// Add Turns when the owner's snapshot allows it; Try Again for an
-    /// extension whose reply was lost, which sends that same operation.
+    /// Add Turns when the owner's snapshot allows it.
     @ViewBuilder
     private var extendAction: some View {
         switch adding.phase {
         case .offer:
             Button { confirming = true } label: {
                 wide("Add Turns…").foregroundStyle(Theme.onAccent)
-            }
-            .buttonStyle(.glassProminent)
-            .accessibilityIdentifier("goal-add-turns")
-        case .uncertain:
-            Button { confirming = true } label: {
-                wide("Check Added Turns…").foregroundStyle(Theme.onAccent)
             }
             .buttonStyle(.glassProminent)
             .accessibilityIdentifier("goal-add-turns")
@@ -252,7 +257,7 @@ struct GoalSheet: View {
             note(GoalExtension.words(reason))
         case let .raised(limit):
             note("Turn limit raised to \(limit). The Goal continues.")
-        case .uncertain where now.status == .spent:
+        case .uncertain:
             note(adding.notice ?? GoalExtension.unconfirmed)
         case .offer where adding.notice != nil:
             note(adding.notice ?? "")
