@@ -984,6 +984,22 @@ impl Service {
         Ok(pull.clone())
     }
 
+    /// Whether the server's account may mark a pull request ready, and the
+    /// viewer and pull request a mark-ready write must pin. Kept apart from
+    /// the detail so reading a draft never waits on this GraphQL read; the
+    /// write checks both again before it dispatches.
+    pub async fn pull_ready(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
+        let access = self.access(owner, name).await?;
+        let observation = self.ready_observation(&access, number).await?;
+        let pull = &observation["repository"]["pullRequest"];
+        let eligible =
+            pull["state"] == "OPEN" && pull["isDraft"] == true && pull["viewerCanUpdate"] == true;
+        let ready = eligible.then(
+            || json!({"pull_node_id": pull["id"], "viewer_node_id": observation["viewer"]["id"]}),
+        );
+        Ok(json!({"number": number, "ready": ready}))
+    }
+
     pub(super) async fn ready_observation(&self, access: &Access, number: u64) -> Result<Value> {
         let (owner, name) = (&access.owner, &access.name);
         let body = json!({"query":"query($owner:String!,$name:String!,$number:Int!){viewer{id} repository(owner:$owner,name:$name){pullRequest(number:$number){id state isDraft viewerCanUpdate}}}","variables":{"owner":owner,"name":name,"number":number}});

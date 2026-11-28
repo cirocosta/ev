@@ -170,6 +170,16 @@ pub(crate) fn pull(call: Call) -> Pending {
     })
 }
 
+pub(crate) fn pull_ready(call: Call) -> Pending {
+    Box::pin(async move {
+        let n = number(call.param(2), "a pull request number")?;
+        let github = &call.app.github;
+        Ok(json_response(
+            github.pull_ready(call.param(0), call.param(1), n).await?,
+        ))
+    })
+}
+
 pub(crate) fn pull_files(call: Call) -> Pending {
     Box::pin(async move {
         let n = number(call.param(2), "a pull request number")?;
