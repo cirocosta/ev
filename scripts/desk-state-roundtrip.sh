@@ -1,28 +1,13 @@
 #!/usr/bin/env bash
-# Old viewer -> new viewer -> old viewer on one state directory, to prove
-# that switching a checkout to the new viewer does not strand the state the
-# viewer of `main` reads. Everything is in a scratch directory under /tmp: a
-# scratch server from this checkout, its own EV_STATE, EV_HOME, CODEX_HOME
-# and HOME. No server or state of yours is touched.
+# Restart the current viewer on one scratch state directory. The first run
+# opens two sessions and saves a draft; the second restores them and opens
+# another session. The script compares both workbench snapshots.
 #
 #   scripts/desk-state-roundtrip.sh [--skip-build] [--keep]
 #
-# A: the OLD viewer (the pinned commit of docs/ev-desk/reference, built by
-#    scripts/parity-capture.sh --reference-only) opens two sessions in tabs,
-#    leaves a draft, and quits with Cmd-Q.
-# B: the NEW viewer (this checkout) restores that, opens a third session,
-#    and quits.
-# C: the OLD viewer starts again on the result and quits.
-# Every view-* file is snapshotted after each phase and compared as JSON:
-# a path that vanished, changed or appeared is listed with its class. The
-# run fails when the new viewer drops or alters what the old one wrote
-# (anything outside the lists in classify below), when the old viewer
-# prints an error or fails to restore the tabs and the draft after B.
-#
-# macOS only. Cmd-Q reaches each viewer through System Events, so the
-# terminal needs Accessibility; the script moves no pointer and types into
-# the old viewer's composer once, by posting to the HID tap with the viewer
-# active (scripts/parity-input.swift). Leave the machine alone while it runs.
+# macOS only. The terminal needs Accessibility for the composer input and
+# Cmd-Q and Screen Recording for the window captures. Leave the machine
+# alone while it runs. No personal server or state directory is used.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -45,9 +30,7 @@ done
     exit 2
 }
 
-REFERENCE=$(tr -d '[:space:]' <"$ROOT/docs/ev-desk/reference")
-OLD=${EV_PARITY_REF:-$ROOT/target/parity-ref}/$REFERENCE/target/release/ev-view
-NEW=$TARGET/release/ev-view
+VIEW=$TARGET/release/ev-view
 EV=$TARGET/release/ev
 STATE=$W/state
 SERVER_PID=
@@ -75,10 +58,9 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 if [ "$SKIP_BUILD" = 0 ]; then
-    "$ROOT/scripts/parity-capture.sh" --reference-only
     (cd "$ROOT" && cargo build --release -p ev-cli -p ev-desk >&2)
 fi
-for b in "$OLD" "$NEW" "$EV"; do
+for b in "$VIEW" "$EV"; do
     [ -x "$b" ] || {
         log "missing $b"
         exit 1
@@ -172,190 +154,75 @@ snapshot() { # NAME
     done)
 }
 
-# ---- A: the old viewer writes real state -------------------------------
+# ---- write current-format state ---------------------------------------
 
-log "A: the old viewer ($REFERENCE) opens two tabs and leaves a draft"
-launch old-a "$OLD"
-"$OLD" open "$A" # a second launch: handed to the running viewer
+DRAFT='A draft that must survive restarting the viewer.'
+log "A: open two tabs and leave a draft"
+launch first "$VIEW"
+"$VIEW" open "$A"
 sleep 2
-"$OLD" open "$B"
+"$VIEW" open "$B"
 sleep 2
-screencapture -l "$WID" -o -x "$W/a.png"
-# the composer of the active tab, at the 1440x900 default window
 "$W/input" click "$VPID" 716 820
-"$W/input" type "$VPID" "A draft the old viewer wrote before the new one ran."
+"$W/input" type "$VPID" "$DRAFT"
 sleep 3
 screencapture -l "$WID" -o -x "$W/a-draft.png"
 quit_viewer
 snapshot a
 
-# ---- B: the new viewer restores it, changes it -------------------------
-
-log "B: the new viewer restores A and opens a third session"
-launch new-b "$NEW"
+log "B: restart, restore the tabs and draft, and open a third tab"
+launch restarted "$VIEW"
 sleep 3
 screencapture -l "$WID" -o -x "$W/b-restored.png"
-"$NEW" open "$C"
+"$VIEW" open "$C"
 sleep 4
-screencapture -l "$WID" -o -x "$W/b-opened.png"
 quit_viewer
 snapshot b
-
-# ---- C: the old viewer again --------------------------------------------
-
-log "C: the old viewer starts on what B left"
-launch old-c "$OLD"
-sleep 4
-screencapture -l "$WID" -o -x "$W/c.png"
-quit_viewer
-snapshot c
 
 stop_pid "$SERVER_PID"
 SERVER_PID=
 
-# ---- compare -----------------------------------------------------------
-
-FAILED=0
-python3 -I - "$W" "$A" "$B" "$C" <<'PY' || FAILED=1
+python3 -I - "$W/snap" "$A" "$B" "$C" "$DRAFT" <<'PY'
+import hashlib
 import json
 import pathlib
 import sys
 
-work = pathlib.Path(sys.argv[1])
-a_id, b_id, c_id = sys.argv[2:5]
-snap = work / "snap"
-failures = []
+snap = pathlib.Path(sys.argv[1])
+a, b, c, expected = sys.argv[2:]
 
-
-def files(phase):
-    root = snap / phase
-    return {p.relative_to(root).as_posix(): p for p in sorted(root.rglob("*")) if p.is_file()}
-
-
-def load(path):
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
-        return None
-
-
-def walk(old, new, at, out):
-    if isinstance(old, dict) and isinstance(new, dict):
-        for key in sorted(set(old) | set(new)):
-            if key not in new:
-                out.append(("dropped", f"{at}/{key}", json.dumps(old[key])[:70], ""))
-            elif key not in old:
-                out.append(("added", f"{at}/{key}", "", json.dumps(new[key])[:70]))
-            else:
-                walk(old[key], new[key], f"{at}/{key}", out)
-    elif isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
-        for i, (x, y) in enumerate(zip(old, new)):
-            walk(x, y, f"{at}[{i}]", out)
-    elif old != new:
-        out.append(("changed", at, json.dumps(old)[:70], json.dumps(new)[:70]))
-
-
-def compare(before, after):
-    rows = []
-    fb, fa = files(before), files(after)
-    for name in sorted(set(fb) | set(fa)):
-        if name.startswith("logs/"):
-            continue
-        if name not in fa:
-            rows.append((name, "file dropped", "", "", ""))
-        elif name not in fb:
-            rows.append((name, "file added", "", "", ""))
+def workbench(phase):
+    root = snap / phase / 'view-workbench'
+    content = json.loads((root / 'workbench.json').read_text())['content']
+    tabs = {tuple(t) for col in content['state']['workbench']['columns']
+            for t in col['tabs'] if isinstance(t, list)}
+    drafts = {}
+    for key, draft in content.get('drafts', {}).items():
+        if 'Inline' in draft:
+            drafts[key] = draft['Inline']
         else:
-            diffs = []
-            walk(load(fb[name]), load(fa[name]), "", diffs)
-            rows.extend((name, *d) for d in diffs)
-    return rows
+            digest = draft['Payload']
+            assert len(digest) == 64 and all(x in '0123456789abcdef' for x in digest), digest
+            payload = (root / 'draft-payloads' / digest).read_bytes()
+            assert hashlib.sha256(payload).hexdigest() == digest
+            drafts[key] = payload.decode('utf-8')
+    return tabs, drafts
 
-
-# what the new viewer is allowed to change in the old schema, and to add
-ALLOWED_ADDED = {
-    # its own per-session folds and anchors, under its own key
-    ("view-workbench/workbench.json", "/content/state/sessions"),
-    # the layout record it writes at start (the old viewer writes it on change)
-    ("view-layout.json", "file added"),
-}
-for label, (b, a) in {"A to B (old, then new)": ("a", "b"), "B to C (new, then old)": ("b", "c")}.items():
-    print(f"\n== {label}")
-    rows = compare(b, a)
-    for name, kind, path, old, new in rows:
-        print(f"  {name}: {kind} {path} {old} -> {new}")
-    if label.startswith("A"):
-        for name, kind, path, old, new in rows:
-            if kind == "file added" and (name, "file added") in ALLOWED_ADDED:
-                continue
-            if kind == "added" and (name, path) in ALLOWED_ADDED:
-                continue
-            # the seen marks and the tabs change as the viewer is used
-            if name == "view-seen.json" and path.startswith("/sessions/"):
-                continue
-            # opening a tab changes the tab list and what is active and focused
-            if name == "view-workbench/workbench.json" and path.startswith(
-                (
-                    "/content/state/workbench/columns[0]/tabs",
-                    "/content/state/workbench/columns[0]/active",
-                    "/content/state/workbench/focused",
-                )
-            ):
-                continue
-            if name == "view-workbench/workbench.json" and path.startswith("/content/state/surfaces"):
-                continue
-            failures.append(f"A to B: {name} {kind} {path}")
-
-# what the old viewer restored in C must be what A and B left
-def tabs(phase):
-    wb = load(snap / phase / "view-workbench" / "workbench.json")
-    cols = wb["content"]["state"]["workbench"]["columns"]
-    return [t[1] for c in cols for t in c["tabs"] if isinstance(t, list)]
-
-def drafts(phase):
-    wb = load(snap / phase / "view-workbench" / "workbench.json")
-    return wb["content"].get("drafts", {})
-
-print("\n== tabs and drafts")
-for phase in "abc":
-    print(f"  {phase}: tabs {[t[:8] for t in tabs(phase)]}; drafts {json.dumps(drafts(phase))[:90]}")
-if tabs("a")[:2] != [a_id, b_id] and set(tabs("a")) != {a_id, b_id}:
-    failures.append("A: the old viewer did not write both tabs")
-if not set(tabs("a")) <= set(tabs("b")):
-    failures.append("B: the new viewer dropped a tab the old one wrote")
-if c_id not in tabs("b"):
-    failures.append("B: the new viewer's third tab was not written")
-if set(tabs("b")) != set(tabs("c")):
-    failures.append("C: the old viewer did not keep the tabs the new viewer wrote")
-if not drafts("a"):
-    failures.append("A: the old viewer wrote no draft (the click or typing missed the composer)")
-for phase in "bc":
-    if drafts(phase) != drafts("a"):
-        failures.append(f"{phase.upper()}: the draft the old viewer wrote changed")
-placement = snap / "c" / "view-placement.json"
-if (snap / "a" / "view-placement.json").read_text() != (placement.read_text() if placement.exists() else None):
-    failures.append("view-placement.json was changed")
-
-print()
-for line in failures:
-    print("FAIL:", line)
-sys.exit(1 if failures else 0)
+before, drafts = workbench('a')
+after, drafts_after = workbench('b')
+assert {sid for _, sid in before} == {a, b}, before
+assert before <= after and {sid for _, sid in after} == {a, b, c}, after
+assert any(key.endswith('/' + b) and text == expected for key, text in drafts.items()), drafts
+assert drafts_after == drafts, (drafts, drafts_after)
+assert (snap / 'a/view-placement.json').read_bytes() == (snap / 'b/view-placement.json').read_bytes()
+print('tabs and draft survived the restart')
 PY
 
-for log in old-a old-c; do
-    if grep -Eiq 'error|panic|cannot|invalid|parse' "$W/$log.log"; then
-        log "FAIL: $log printed an error:"
-        cat "$W/$log.log" >&2
-        FAILED=1
-    fi
-done
-if [ -s "$STATE/logs/view.log" ] && grep -q . "$STATE/logs/view.log"; then
-    log "FAIL: a panic log was written:"
+if [ -s "$STATE/logs/view.log" ]; then
+    log "FAIL: a panic log was written"
     cat "$STATE/logs/view.log" >&2
-    FAILED=1
+    exit 1
 fi
 mkdir -p "${EV_ROUNDTRIP_OUT:-$TARGET/desk-roundtrip}"
-cp "$W"/*.png "${EV_ROUNDTRIP_OUT:-$TARGET/desk-roundtrip}/" 2>/dev/null || true
+cp "$W"/*.png "${EV_ROUNDTRIP_OUT:-$TARGET/desk-roundtrip}/"
 log "captures: ${EV_ROUNDTRIP_OUT:-$TARGET/desk-roundtrip}"
-if [ $FAILED = 0 ]; then log "PASS"; else log "FAILED"; fi
-exit $FAILED

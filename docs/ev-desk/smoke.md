@@ -35,22 +35,9 @@ window tests against the fake server instead:
 
 ## State round trip: `scripts/desk-state-roundtrip.sh`
 
-The old viewer (the pinned commit in `docs/ev-desk/reference`), the new
-viewer and the old viewer again run on one `EV_STATE`. The script
-snapshots every `view-*` file after each run, compares them as JSON, and
-fails when the new viewer drops or alters what the old one wrote, loses a
-tab or the draft, or when the old viewer prints an error.
-
-| File in `$EV_STATE` | New viewer | Verdict |
-| --- | --- | --- |
-| `view-workbench/workbench.json` (tabs, columns, drafts, `surfaces`) | reads and writes the old envelope; keeps `surfaces` and unknown fields; adds a `sessions` key of its own | Shared. The old viewer drops `sessions` when it rewrites the file, so the new viewer's folds and scroll anchors are lost after a run of the old one. |
-| `view-layout.json` | reads and writes the old fields, keeps unknown ones; writes it at start | Shared. |
-| `view-seen.json` | reads and writes; timestamps are written in UTC with `Z` | Shared; the old reader parses them. |
-| `view-shortcuts.json` | reads only; a bad file keeps the defaults | Shared, never written. |
-| `view-placement.json`, `view-reviews/`, `view-fork-intents/` | no code reads or writes them yet | Untouched. |
-| `view-workbench/lease`, `recovery/` | not used | Untouched. |
-| `logs/view.log` | appends panics, rotates at 1 MiB | Shared. |
-
-The new viewer's instance lock and socket (`viewer-KEY.lock`) differ from
-the old viewer's (`viewer-instances/`), so the two can run on one state at
-once, and then the last writer of `workbench.json` wins. Quit one first.
+The current viewer runs twice on one scratch `EV_STATE`. The first run
+opens two sessions and leaves a draft. The second restores them and opens
+a third session. The check verifies the saved session tabs and draft text
+survived and that an unrelated placement file was not touched. Use
+`--keep` to inspect the scratch records and captures. The script is macOS-only
+and needs Accessibility and Screen Recording.

@@ -1398,12 +1398,29 @@ fn docker_pods_have_no_namespace_or_spec() {
 }
 
 #[test]
-fn volume_inputs_decode_the_current_repository_field() {
+fn volume_sessions_require_current_input_fields() {
+    let id = "a".repeat(32);
+    let volume = "b".repeat(32);
+    let cwd = format!("/state/volumes/live/{volume}/data");
     let repository = "https://example.com/app.git";
-    let raw = json!({"name":"api","repository":repository,"branch":"main","commit":"d".repeat(40)});
-    let input: crate::VolumeInput = serde_json::from_value(raw.clone()).unwrap();
-    assert_eq!(input.repository, repository);
-    assert_eq!(serde_json::to_value(input).unwrap(), raw);
+    let git = json!({"name":"api","repository":repository,"branch":"main","commit":"d".repeat(40)});
+    let pull = json!({"name":"pr","repository":repository,"branch":"pull/1","commit":"e".repeat(40),
+        "volume":"f".repeat(64),"pull_request":"https://github.com/example/app/pull/1"});
+    let header = |input: Value| json!({"id":id,"cwd":cwd,"volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[input]}});
+    for raw in [git, pull] {
+        let input: crate::VolumeInput = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(input.repository, repository);
+        assert_eq!(serde_json::to_value(input).unwrap(), raw);
+        let mut state = AuthoritativeState::default();
+        apply(&mut state, "session", "session", header(raw.clone()));
+        for field in ["endpoint", "resource"] {
+            let mut obsolete = raw.clone();
+            obsolete[field] = json!("obsolete");
+            let mut state = AuthoritativeState::default();
+            let entry = event(&state, "session", "session", header(obsolete));
+            assert!(state.apply(&entry).is_err(), "accepted obsolete {field}");
+        }
+    }
 }
 
 #[test]
