@@ -63,6 +63,7 @@
                 "generation": room.generation,
                 "state": "ready",
                 "epoch": 1,
+                "revision": 1,
                 "transcripts": rows,
             ]
             guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }

@@ -80,6 +80,7 @@ func aPacketCanStartAtANonzeroOffset(sequence: UInt64) throws {
 
 @Test func aRoomSnapshotDecodes() throws {
     let json = #"{"room":"r1","attempt":"a","generation":4,"state":"speaking","muted":false,"epoch":2,"error":null,"#
+        + #""revision":3,"#
         + #""transcripts":[{"type":"transcript","id":"t1","role":"user","text":"hi","final":true}]}"#
     let s = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
     #expect(s.room == "r1" && s.generation == 4 && s.state == .speaking && s.epoch == 2 && s.error == nil)
@@ -105,7 +106,7 @@ func aPacketCanStartAtANonzeroOffset(sequence: UInt64) throws {
 @Test func aPollThatSaysNothingNewIsCounted() throws {
     func answer(_ state: String, _ text: String, epoch: Int = 1) throws -> LiveRoom.Snapshot {
         let json = #"{"room":"r","generation":1,"state":"\#(state)","muted":false,"epoch":\#(epoch),"capture_epoch":0,"#
-            + #""transcripts":[{"id":"t1","role":"user","text":"\#(text)","final":false}]}"#
+            + #""revision":1,"transcripts":[{"id":"t1","role":"user","text":"\#(text)","final":false}]}"#
         var snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
         // as the client notes it when the answer comes off the wire.
         snapshot.bytes = json.utf8.count
@@ -134,8 +135,10 @@ func aPacketCanStartAtANonzeroOffset(sequence: UInt64) throws {
         snapshot.bytes = json.utf8.count
         return snapshot
     }
-    let tight = #"{"room":"r","generation":1,"state":"listening","muted":false,"epoch":1,"transcripts":[]}"#
-    let loose = #"{"state": "listening", "room": "r", "generation": 1, "epoch": 1, "muted": false, "transcripts": []}"#
+    let tight = #"{"room":"r","generation":1,"state":"listening","muted":false,"epoch":1,"revision":1,"#
+        + #""transcripts":[]}"#
+    let loose = #"{"state": "listening", "room": "r", "generation": 1, "epoch": 1, "muted": false, "revision": 1, "#
+        + #""transcripts": []}"#
     var traffic = LiveRoom.Traffic()
     try traffic.note(answer(tight))
     try traffic.note(answer(loose))
@@ -150,6 +153,12 @@ func aPacketCanStartAtANonzeroOffset(sequence: UInt64) throws {
     let full = #"{"room":"r","generation":1,"state":"listening","muted":false,"epoch":1,"revision":7,"transcripts":[]}"#
     let snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(full.utf8))
     #expect(snapshot.revision == 7)
+    // a success without a revision, or with one of the wrong type, is not
+    // a snapshot: it fails like any other malformed answer.
+    let missing = #"{"room":"r","generation":1,"state":"listening","muted":false,"epoch":1,"transcripts":[]}"#
+    #expect(throws: DecodingError.self) { try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(missing.utf8)) }
+    let mistyped = missing.replacingOccurrences(of: #""epoch":1,"#, with: #""epoch":1,"revision":"7","#)
+    #expect(throws: DecodingError.self) { try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(mistyped.utf8)) }
     #expect(LiveRoom.isUnchanged(Data(#"{"unchanged":true}"#.utf8)))
     #expect(!LiveRoom.isUnchanged(Data(#"{"unchanged":false}"#.utf8)))
     #expect(!LiveRoom.isUnchanged(Data(full.utf8)))
