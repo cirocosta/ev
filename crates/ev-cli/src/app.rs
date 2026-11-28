@@ -831,8 +831,10 @@ impl App {
                 return Err(Error::Usage("resume accepts at most one session ID".into()));
             }
             let reference = args.words.first().map_or("last", String::as_str);
-            let (client, session, machine) = app.locate(&args, reference)?;
-            configure(&client, &session.id, &args)?;
+            let (client, mut session, machine) = app.locate(&args, reference)?;
+            if configure(&client, &session.id, &args)? {
+                session = client.session(&session.id)?;
+            }
             args.set_remote(machine);
             (client, session, String::new())
         } else {
@@ -1074,15 +1076,15 @@ pub(crate) fn session_settings(
     Ok(())
 }
 
-/// Applies the session flags the server can change on an existing session.
-fn configure(client: &Client, session: &str, args: &Args) -> Result<()> {
+/// Applies the session flags on an existing session, returning whether it sent a change.
+fn configure(client: &Client, session: &str, args: &Args) -> Result<bool> {
     let change = Change {
         provider: args.get("provider").to_owned(),
         model: args.get("model").to_owned(),
         effort: args.get("effort").to_owned(),
     };
     if change == Change::default() {
-        return Ok(());
+        return Ok(false);
     }
     // a claim cannot be undone, and the server refuses a bad provider before
     // it asks who controls the session; so claim only when that is the refusal.
@@ -1093,7 +1095,7 @@ fn configure(client: &Client, session: &str, args: &Args) -> Result<()> {
         }
         result => result?,
     }
-    Ok(())
+    Ok(true)
 }
 
 /// A session's permissions are fixed when it starts; asking an existing
