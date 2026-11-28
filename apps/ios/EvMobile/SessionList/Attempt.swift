@@ -20,7 +20,7 @@ struct StartCatalogKey: Equatable {
 
 /// What a start asks the server to run the session on, as it goes on the
 /// wire: the provider is empty for the server's usual one.
-struct StartSettings: Equatable {
+struct StartSettings: Equatable, Codable {
     var provider: String
     var model: String
     var effort: String
@@ -100,6 +100,9 @@ struct Attempt: Equatable {
     var prompt: Draft?
     /// The photos the words were sent with, frozen with them (#1568).
     var photos: [StartPhoto] = []
+    /// Restored from disk after a relaunch: a try sends what was sent
+    /// first, whatever the menu shows now.
+    var restored = false
     /// What the page showed when the person was told that the resume goes
     /// as first sent; a second Start with exactly that still showing goes.
     var warnedAt: Shown?
