@@ -10,7 +10,6 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::FileTypeExt;
     use std::path::PathBuf;
     use std::sync::{Arc, OnceLock};
-    use std::time::Duration;
 
     use ev_draw::arena::{Arena, DEFAULT_BLOCK_CAPACITY};
     use ev_draw::atlas::Atlas;
@@ -69,9 +68,7 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         arena: arena.clone(),
         atlas: atlas.clone(),
         pixel_size: (i32::from(width), i32::from(height)),
-        delay: Duration::ZERO,
-        images: Some(images),
-        native_swap_first: false,
+        images,
     };
     let notify = {
         let wake = wake.clone();

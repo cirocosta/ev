@@ -30,6 +30,7 @@ pub(super) struct Pages {
 }
 
 impl Pages {
+    #[cfg(test)]
     #[allow(clippy::cast_sign_loss)] // allocation stores nonnegative sides and capacities
     pub(super) fn bytes(&self) -> usize {
         self.arrays

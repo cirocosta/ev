@@ -75,11 +75,6 @@ impl Wait {
             }
             XConnectionNumber(info.payload[0] as *mut c_void)
         };
-        if std::env::var_os("EV_LINUX_X11_PRESENT_TRACE").is_some() {
-            // Observability only; this launcher uses its own lab window.
-            // X11's Window is the unsigned long following Display*.
-            println!("X11 lab drawable=0x{:x}", info.payload[1]);
-        }
         if x11 < 0 {
             return Err("X11 display returned no connection fd".into());
         }

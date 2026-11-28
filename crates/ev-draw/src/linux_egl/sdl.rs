@@ -1,5 +1,4 @@
-//! Optional diagnostic drawable. SDL owns the window and GL context;
-//! the exact same retained renderer owns resources created inside it.
+//! SDL owns the X11 window and lends its GL context to the graphics worker.
 //! ABI definitions are from SDL2's `SDL_video.h`, `SDL_mouse.h` and `SDL_error.h`.
 
 use core::ffi::{c_char, c_void};
@@ -7,7 +6,6 @@ use std::cell::Cell;
 use std::ffi::{CStr, CString};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 type Handle = *mut c_void;
 
@@ -15,9 +13,7 @@ type Handle = *mut c_void;
 // pointers make the owner !Send and !Sync (all video calls stay on one
 // thread). External SDL users must not coexist with this diagnostic.
 static VIDEO: AtomicBool = AtomicBool::new(false);
-pub(super) const DIAGNOSTIC_TITLE: &CStr = c"EV Desk Linux renderer diagnostic";
 const INIT_VIDEO: u32 = 0x20;
-const REPLAY_WHEEL: u32 = u32::MAX - 1;
 const WINDOW_OPENGL: u32 = 0x2;
 const WINDOW_SHOWN: u32 = 0x4;
 const WINDOW_RESIZABLE: u32 = 0x20;
@@ -55,18 +51,12 @@ unsafe extern "C" {
     fn SDL_ShowCursor(toggle: i32) -> i32;
     fn SDL_SetClipboardText(text: *const c_char) -> i32;
     fn SDL_StopTextInput();
-    fn SDL_GetTicks() -> u32;
     fn SDL_GetWindowSize(window: Handle, w: *mut i32, h: *mut i32);
     fn SDL_SetWindowMinimumSize(window: Handle, w: i32, h: i32);
     fn SDL_SetWindowMaximumSize(window: Handle, w: i32, h: i32);
     fn SDL_GL_SetSwapInterval(interval: i32) -> i32;
-    fn SDL_GL_GetSwapInterval() -> i32;
-    fn SDL_RegisterEvents(num: i32) -> u32;
-    fn SDL_PushEvent(event: *mut RawEvent) -> i32;
-    fn SDL_PollEvent(event: *mut RawEvent) -> i32;
     fn SDL_PumpEvents();
     fn SDL_PeepEvents(event: *mut RawEvent, count: i32, action: i32, low: u32, high: u32) -> i32;
-    fn SDL_WaitEventTimeout(event: *mut RawEvent, timeout_ms: i32) -> i32;
     fn SDL_free(data: Handle);
 }
 
@@ -93,7 +83,7 @@ impl DetachedGl {
         self.make_current()?;
         self.bound = true;
         // SAFETY: current context exclusively belongs to this worker.
-        unsafe { lab_swap_interval() };
+        let _ = unsafe { SDL_GL_SetSwapInterval(0) };
         Ok(load_gl())
     }
 
@@ -151,26 +141,15 @@ pub(super) struct Sdl {
     initialized: bool,
     cursors: [(SdlCursor, Handle); SYSTEM_CURSORS.len()],
     cursor: Cell<Option<SdlCursor>>,
-    detached: bool,
     wheel: WheelFields,
     input: Cell<QueuedInput>,
-    wake: Option<SdlWake>,
-    wait: Option<super::x11_wait::Wait>,
+    events: Option<Events>,
 }
 
 impl Sdl {
-    pub(super) fn new(w: i32, h: i32) -> Result<(Self, glow::Context, String), String> {
-        Self::with_flags(w, h, 0, DIAGNOSTIC_TITLE)
-    }
-
-    fn with_flags(
-        w: i32,
-        h: i32,
-        flags: u32,
-        title: &CStr,
-    ) -> Result<(Self, glow::Context, String), String> {
+    fn open(w: i32, h: i32, title: &CStr) -> Result<Self, String> {
         if VIDEO.swap(true, Ordering::AcqRel) {
-            return Err("the SDL diagnostic only owns one video target".into());
+            return Err("the SDL preview only owns one window".into());
         }
         let mut out = Self {
             window: null_mut(),
@@ -178,11 +157,9 @@ impl Sdl {
             initialized: false,
             cursors: SYSTEM_CURSORS.map(|(shape, _)| (shape, null_mut())),
             cursor: Cell::default(),
-            detached: false,
             wheel: WheelFields::from_version(linked_version()),
             input: Cell::default(),
-            wake: None,
-            wait: None,
+            events: None,
         };
         // SAFETY: atomic claim owns the subsystem. Output pointers and
         // strings are valid for each call. Drop handles partial setup.
@@ -207,7 +184,7 @@ impl Sdl {
                 WINDOWPOS_CENTERED,
                 w,
                 h,
-                WINDOW_OPENGL | WINDOW_SHOWN | flags,
+                WINDOW_OPENGL | WINDOW_SHOWN | WINDOW_RESIZABLE,
             );
             if out.window.is_null() {
                 return Err(error());
@@ -229,11 +206,14 @@ impl Sdl {
                 return Err(error());
             }
             let driver = CStr::from_ptr(name).to_string_lossy().into_owned();
-            Ok((out, load_gl(), driver))
+            if driver != "x11" {
+                return Err("SDL context checkout requires x11".into());
+            }
+            Ok(out)
         }
     }
 
-    // Lab only: this constructor must be the process's first Xlib use.
+    // This constructor must be the process's first Xlib use.
     // Reject other SDL backends rather than assuming the X11 handoff is
     // valid on Wayland or a future platform.
     pub(super) unsafe fn new_x11_checkout(
@@ -248,19 +228,15 @@ impl Sdl {
         if unsafe { XInitThreads() } == 0 {
             return Err("X11 did not enable threaded use".into());
         }
-        let (mut owner, _, driver) = Self::with_flags(w, h, WINDOW_RESIZABLE, title)?;
+        let owner = Self::open(w, h, title)?;
         // SAFETY: frontend owns the shown SDL window and its event pump.
         unsafe {
             SDL_SetWindowMinimumSize(owner.window, 420, 360);
             SDL_SetWindowMaximumSize(owner.window, 4096, 4096);
         }
-        if driver != "x11" {
-            return Err("SDL context checkout requires x11".into());
-        }
         if unsafe { SDL_GL_MakeCurrent(owner.window, null_mut()) } != 0 {
             return Err(error());
         }
-        owner.detached = true;
         let checkout = DetachedGl {
             window: owner.window,
             context: owner.context,
@@ -279,34 +255,16 @@ impl Sdl {
     }
 
     pub(super) fn enable_events(&mut self) -> Result<SdlWake, String> {
-        if let Some(wake) = &self.wake {
-            return Ok(wake.clone());
+        if let Some(events) = &self.events {
+            return Ok(events.wake.clone());
         }
-        // SAFETY: owns the video and event subsystem; register once.
-        let (kind, id) = unsafe { (SDL_RegisterEvents(1), SDL_GetWindowID(self.window)) };
-        if kind == u32::MAX || id == 0 {
+        // SAFETY: this owner destroys SDL only after the event loop.
+        let id = unsafe { SDL_GetWindowID(self.window) };
+        if id == 0 {
             return Err(error());
         }
-        // For the lab, pace demand explicitly rather than asking SwapWindow
-        // for a second pacing policy. Some offscreen drivers reject this.
-        if !self.detached {
-            // SAFETY: this window owner holds the current SDL context.
-            unsafe { lab_swap_interval() };
-        }
-        let signal = if std::env::var_os("EV_LINUX_X11_FD_WAKE").is_some() {
-            // SAFETY: this owner destroys SDL only after the event loop.
-            let (wait, signal) = unsafe { super::x11_wait::Wait::new(self.window)? };
-            self.wait = Some(wait);
-            Some(signal)
-        } else {
-            None
-        };
-        let wake = SdlWake {
-            kind,
-            window: id,
-            active: std::sync::Arc::new(AtomicBool::new(true)),
-            signal,
-        };
+        let (wait, signal) = unsafe { super::x11_wait::Wait::new(self.window)? };
+        let wake = SdlWake(signal);
         // Keep committed text separate from physical key events. SDL
         // collects XKB/dead-key text on the video owner, not the GL thread.
         unsafe {
@@ -315,7 +273,11 @@ impl Sdl {
             // once before input; a missing shape falls back to the arrow.
             self.cursors = SYSTEM_CURSORS.map(|(shape, id)| (shape, SDL_CreateSystemCursor(id)));
         }
-        self.wake = Some(wake.clone());
+        self.events = Some(Events {
+            id,
+            wait,
+            wake: wake.clone(),
+        });
         Ok(wake)
     }
 
@@ -333,43 +295,33 @@ impl Sdl {
     }
 
     #[allow(clippy::too_many_lines)] // keep the native poll, event decoding, and timestamps together
-    pub(super) fn event(
-        &self,
-        timeout_ms: i32,
-        measure: bool,
-    ) -> Result<Option<SdlStamped>, String> {
-        let wake = self.wake.as_ref().ok_or("SDL events not enabled")?;
+    pub(super) fn event(&self, timeout_ms: i32) -> Result<Option<SdlStamped>, String> {
+        let events = self.events.as_ref().ok_or("SDL events not enabled")?;
+        let wait = &events.wait;
         // SAFETY: owned video thread. RawEvent matches SDL2's 56-byte
         // ABI on Linux 32-/64-bit. SDL owns any reported drop data.
         unsafe {
             let mut raw = RawEvent::default();
             SDL_ClearError();
-            let n = if let Some(wait) = &self.wait {
-                // Check already queued SDL events without its polling
-                // sentinel. Only this thread pumps the native display.
-                let peek = |event: &mut RawEvent| SDL_PeepEvents(event, 1, 2, 0, 0xffff);
-                let ready = peek(&mut raw);
-                if ready != 0 {
-                    ready
-                } else if timeout_ms == 0 {
-                    SDL_PumpEvents();
-                    peek(&mut raw)
-                } else {
-                    let source = wait.wait(timeout_ms).map_err(|e| e.to_string())?;
-                    if !source.any {
-                        return Ok(None);
-                    }
-                    SDL_PumpEvents();
-                    let n = peek(&mut raw);
-                    if n == 0 && source.x11 {
-                        wait.unproductive_x();
-                    }
-                    n
-                }
+            // SDL owns native input decoding. Only this thread pumps its queue.
+            let peek = |event: &mut RawEvent| SDL_PeepEvents(event, 1, 2, 0, 0xffff);
+            let ready = peek(&mut raw);
+            let n = if ready != 0 {
+                ready
             } else if timeout_ms == 0 {
-                SDL_PollEvent(&raw mut raw)
+                SDL_PumpEvents();
+                peek(&mut raw)
             } else {
-                SDL_WaitEventTimeout(&raw mut raw, timeout_ms)
+                let source = wait.wait(timeout_ms).map_err(|e| e.to_string())?;
+                if !source.any {
+                    return Ok(None);
+                }
+                SDL_PumpEvents();
+                let n = peek(&mut raw);
+                if n == 0 && source.x11 {
+                    wait.unproductive_x();
+                }
+                n
             };
             if n < 0 {
                 return Err(error());
@@ -401,7 +353,7 @@ impl Sdl {
             if kind == 0x100 {
                 return Ok(Some(SdlStamped::plain(SdlEvent::Close)));
             }
-            if raw.u32(8) != wake.window {
+            if raw.u32(8) != events.id {
                 return Ok(Some(SdlStamped::plain(SdlEvent::Other)));
             }
             let mut input = self.input.get();
@@ -409,7 +361,6 @@ impl Sdl {
                 self.input.set(input);
             }
             let on = match kind {
-                kind if kind == wake.kind => SdlEvent::Wake,
                 0x200 => match raw.bytes[12] {
                     1 | 3 | 9 => SdlEvent::Reveal,
                     2 | 7 => SdlEvent::Hide,
@@ -419,10 +370,6 @@ impl Sdl {
                     14 => SdlEvent::Close,
                     _ => SdlEvent::Other,
                 },
-                0x300 if raw.i32(20) == (1 << 30) | 0x45 => SdlEvent::Capture,
-                0x300 if raw.i32(20) == (1 << 30) | 0x44 && raw.bytes[13] == 0 => {
-                    SdlEvent::HitProbe
-                }
                 0x300 | 0x301 => SdlEvent::Key {
                     down: kind == 0x300,
                     scancode: raw.i32(16),
@@ -441,34 +388,9 @@ impl Sdl {
                 0x403 => decode_wheel(&raw, self.wheel, input.position),
                 _ => SdlEvent::Other,
             };
-            // SDL integer ticks are paired with a monotonic reading
-            // before the query, not after a possibly preempted return.
-            let button_sample =
-                (measure && matches!(on, SdlEvent::Button { .. })).then(Instant::now);
-            let age_ms = if measure
-                && matches!(
-                    on,
-                    SdlEvent::Wheel { .. }
-                        | SdlEvent::Motion(..)
-                        | SdlEvent::Button { .. }
-                        | SdlEvent::Key { .. }
-                        | SdlEvent::Text(_)
-                ) {
-                queue_age(SDL_GetTicks(), raw.u32(4))
-            } else {
-                None
-            };
             Ok(Some(SdlStamped {
                 event: on,
-                age_ms,
                 modifiers: input.modifiers,
-                button_stamp_floor: button_sample.zip(age_ms).and_then(|(at, age)| {
-                    // SDL ticks round to milliseconds. This is a
-                    // conservative comparison against the swap API,
-                    // not a device or compositor timestamp.
-                    at.checked_sub(Duration::from_millis(u64::from(age) + 1))
-                }),
-                replayed: kind == 0x403 && raw.u32(12) == REPLAY_WHEEL,
             }))
         }
     }
@@ -518,19 +440,6 @@ impl Sdl {
             Err(error())
         }
     }
-
-    pub(super) fn swap(&self) -> Result<(), String> {
-        swap(self.window)
-    }
-}
-
-/// These are SDL/driver configuration results, not presentation timing.
-unsafe fn lab_swap_interval() {
-    // SAFETY: caller owns the current SDL context on this thread.
-    let (result, reported) = unsafe { (SDL_GL_SetSwapInterval(0), SDL_GL_GetSwapInterval()) };
-    println!(
-        "SDL swap interval: requested=0 set_result={result} reported={reported}; not display feedback"
-    );
 }
 
 fn load_gl() -> glow::Context {
@@ -559,12 +468,9 @@ fn swap(window: Handle) -> Result<(), String> {
 
 impl Drop for Sdl {
     fn drop(&mut self) {
-        if let Some(wake) = &self.wake {
-            wake.active.store(false, Ordering::Release);
-        }
         // SAFETY: only releases what this owner successfully created.
         unsafe {
-            if self.wake.is_some() {
+            if self.events.is_some() {
                 let default = SDL_GetDefaultCursor();
                 if !default.is_null() {
                     SDL_SetCursor(default);
@@ -605,15 +511,11 @@ fn error() -> String {
     }
 }
 
-/// One supported SDL window event. The diagnostic does not route text
-/// preediting, system clipboard, full IME or other native window services.
+/// One SDL window event routed by the preview.
 #[derive(Debug, Clone, Copy)]
 pub enum SdlEvent {
     Other,
-    Wake,
     Close,
-    Capture,
-    HitProbe,
     Text(SdlText),
     Key {
         down: bool,
@@ -668,34 +570,19 @@ fn parse_text(input: &[u8]) -> Option<SdlText> {
     })
 }
 
-/// Time since SDL stamped the event, in milliseconds. This is not an
-/// OS device or display timestamp.
+/// A decoded event and its modifiers in SDL dequeue order.
 pub struct SdlStamped {
     pub event: SdlEvent,
-    pub age_ms: Option<u32>,
-    /// SDL modifier bits at this point in dequeue order.
     pub modifiers: u16,
-    pub button_stamp_floor: Option<Instant>,
-    pub replayed: bool,
 }
 
 impl SdlStamped {
     fn plain(event: SdlEvent) -> Self {
         Self {
             event,
-            age_ms: None,
             modifiers: 0,
-            button_stamp_floor: None,
-            replayed: false,
         }
     }
-}
-
-fn queue_age(now: u32, then: u32) -> Option<u32> {
-    let delta = now.wrapping_sub(then);
-    // Reject unknown/implausibly old stamps and future clocks. A wrap
-    // between a recent SDL stamp and receipt is handled modulo u32.
-    (then != 0 && delta <= 30_000).then_some(delta)
 }
 
 /// SDL appends wheel fields for newer SDL2 library versions. Cache the
@@ -754,8 +641,7 @@ fn decode_wheel(
     fields: WheelFields,
     queued_position: Option<(i32, i32)>,
 ) -> SdlEvent {
-    let replay = raw.u32(12) == REPLAY_WHEEL;
-    let at = if fields.position || replay {
+    let at = if fields.position {
         (raw.i32(36), raw.i32(40))
     } else if let Some(position) = queued_position {
         position
@@ -768,7 +654,7 @@ fn decode_wheel(
     #[allow(clippy::cast_precision_loss)]
     // legacy SDL integer wheel deltas use the same f32 units as precise deltas
     let delta = |precise, integer| {
-        if fields.precise || replay {
+        if fields.precise {
             let value = f32::from_bits(raw.u32(precise));
             if value.is_finite() && value != 0.0 {
                 return value * sign;
@@ -784,15 +670,11 @@ fn decode_wheel(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        QueuedInput, REPLAY_WHEEL, RawEvent, SdlEvent, WheelFields, decode_wheel, parse_text,
-        queue_age,
-    };
+    use super::{QueuedInput, RawEvent, SdlEvent, WheelFields, decode_wheel, parse_text};
 
-    fn wheel(which: u32, version: [u8; 3], queued_position: Option<(i32, i32)>) {
+    fn wheel(version: [u8; 3], queued_position: Option<(i32, i32)>) {
         let mut raw = RawEvent::default();
         for (at, value) in [
-            (12, which),
             (16, 2),
             (20, 3),
             (24, 1),
@@ -803,7 +685,6 @@ mod tests {
         ] {
             raw.bytes[at..at + 4].copy_from_slice(&value.to_ne_bytes());
         }
-        let replay = which == REPLAY_WHEEL;
         let SdlEvent::Wheel { at, delta } =
             decode_wheel(&raw, WheelFields::from_version(version), queued_position)
         else {
@@ -811,7 +692,7 @@ mod tests {
         };
         assert_eq!(
             at,
-            if replay || version >= [2, 26, 0] {
+            if version >= [2, 26, 0] {
                 (0, 42)
             } else {
                 (90, 100)
@@ -819,7 +700,7 @@ mod tests {
         );
         assert_eq!(
             delta,
-            if replay || version >= [2, 0, 18] {
+            if version >= [2, 0, 18] {
                 (-1.5, -2.5)
             } else {
                 (-2.0, -3.0)
@@ -829,15 +710,14 @@ mod tests {
 
     #[test]
     fn native_wheel_uses_enqueued_coordinates_even_at_zero() {
-        wheel(0, [2, 26, 0], Some((90, 100)));
-        wheel(0, [2, 26, 0], None);
+        wheel([2, 26, 0], Some((90, 100)));
+        wheel([2, 26, 0], None);
     }
 
     #[test]
-    fn older_sdl_uses_queued_position_and_replay_uses_recorded_coordinates() {
-        wheel(0, [2, 24, 0], Some((90, 100)));
-        wheel(0, [2, 0, 17], Some((90, 100)));
-        wheel(REPLAY_WHEEL, [2, 0, 17], None);
+    fn older_sdl_uses_queued_position() {
+        wheel([2, 24, 0], Some((90, 100)));
+        wheel([2, 0, 17], Some((90, 100)));
     }
 
     #[test]
@@ -895,15 +775,6 @@ mod tests {
         assert!(parse_text(&[0]).is_none());
         assert!(parse_text(&[0xf0, 0x9f, 0]).is_none());
     }
-
-    #[test]
-    fn sdl_age_checks_clock_wrap_and_rejects_invalid_stamps() {
-        assert_eq!(queue_age(20, 15), Some(5));
-        assert_eq!(queue_age(2, u32::MAX - 3), Some(6));
-        assert_eq!(queue_age(2, 4), None);
-        assert_eq!(queue_age(200, 0), None);
-        assert_eq!(queue_age(50_000, 1), None);
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -912,98 +783,19 @@ pub struct SdlSize {
     pub pixels: (i32, i32),
 }
 
-/// Cloneable wake signal with no window or context handle. SDL documents
-/// `SDL_PushEvent` as safe from other threads; Script coalesces calls to this.
-#[derive(Clone)]
-pub struct SdlWake {
-    kind: u32,
-    window: u32,
-    active: std::sync::Arc<AtomicBool>,
-    signal: Option<std::sync::Arc<super::x11_wait::Signal>>,
+struct Events {
+    id: u32,
+    wait: super::x11_wait::Wait,
+    wake: SdlWake,
 }
 
+/// Cloneable private wake signal with no SDL or Xlib handles.
+#[derive(Clone)]
+pub struct SdlWake(std::sync::Arc<super::x11_wait::Signal>);
+
 impl SdlWake {
-    /// A diagnostic event travels through SDL's normal input queue. This
-    /// is a synthetic benchmark, not a hardware event.
-    #[allow(clippy::cast_precision_loss)] // encode the precise SDL wheel field as f32
-    pub fn push_replay_wheel(&self, (x, y): (i32, i32), lines: i32) -> bool {
-        if !self.active.load(Ordering::Acquire) {
-            return false;
-        }
-        let mut raw = RawEvent::default();
-        for (offset, value) in [
-            (0, 0x403),
-            (8, self.window),
-            (12, REPLAY_WHEEL),
-            (20, lines.cast_unsigned()),
-            (32, (lines as f32).to_bits()),
-            (36, x.cast_unsigned()),
-            (40, y.cast_unsigned()),
-        ] {
-            raw.bytes[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
-        }
-        self.push_replay(raw)
-    }
-
-    /// Inject a synthetic left button event into this diagnostic window.
-    pub fn push_replay_button(&self, (x, y): (i32, i32), down: bool, clicks: u8) -> bool {
-        if !self.active.load(Ordering::Acquire) {
-            return false;
-        }
-        let mut raw = RawEvent::default();
-        let kind = if down { 0x401u32 } else { 0x402 };
-        raw.bytes[..4].copy_from_slice(&kind.to_ne_bytes());
-        raw.bytes[8..12].copy_from_slice(&self.window.to_ne_bytes());
-        raw.bytes[16] = 1;
-        raw.bytes[17] = u8::from(down);
-        raw.bytes[18] = clicks;
-        raw.bytes[20..24].copy_from_slice(&x.to_ne_bytes());
-        raw.bytes[24..28].copy_from_slice(&y.to_ne_bytes());
-        self.push_replay(raw)
-    }
-
-    /// Queue the diagnostic Ctrl+C without changing desktop keyboard state.
-    pub fn push_replay_copy(&self, down: bool) -> bool {
-        if !self.active.load(Ordering::Acquire) {
-            return false;
-        }
-        let mut raw = RawEvent::default();
-        let kind = if down { 0x300u32 } else { 0x301 };
-        raw.bytes[..4].copy_from_slice(&kind.to_ne_bytes());
-        raw.bytes[8..12].copy_from_slice(&self.window.to_ne_bytes());
-        raw.bytes[12] = u8::from(down);
-        raw.bytes[16..20].copy_from_slice(&6u32.to_ne_bytes()); // SDL_SCANCODE_C
-        raw.bytes[20..24].copy_from_slice(&u32::from(b'c').to_ne_bytes());
-        raw.bytes[24..26].copy_from_slice(&(if down { 0x0040u16 } else { 0 }).to_ne_bytes());
-        self.push_replay(raw)
-    }
-
-    fn push_replay(&self, mut raw: RawEvent) -> bool {
-        // SAFETY: the event queue copies the initialized SDL2 buffer.
-        let queued = unsafe { SDL_PushEvent(&raw mut raw) == 1 };
-        if queued && let Some(signal) = &self.signal {
-            signal.notify();
-        }
-        queued
-    }
-
     pub fn signal(&self) {
-        if self.active.load(Ordering::Acquire) {
-            if let Some(signal) = &self.signal {
-                // The UI checks its coalesced pending flag on any wake;
-                // there is no need to allocate/enqueue an SDL user event.
-                signal.notify();
-                return;
-            }
-            let mut raw = RawEvent::default();
-            raw.bytes[..4].copy_from_slice(&self.kind.to_ne_bytes());
-            raw.bytes[8..12].copy_from_slice(&self.window.to_ne_bytes());
-            // SAFETY: SDL copies this initialized event before returning.
-            // A full queue already contains events that wake the reader.
-            unsafe {
-                SDL_PushEvent(&raw mut raw);
-            }
-        }
+        self.0.notify();
     }
 }
 

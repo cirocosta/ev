@@ -89,6 +89,7 @@ impl Images {
         self.textures.completed = serial;
     }
 
+    #[cfg(test)]
     pub(super) fn resident_bytes(&self) -> usize {
         self.textures.bytes
     }
