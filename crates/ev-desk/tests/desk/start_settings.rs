@@ -275,6 +275,13 @@ fn a_long_reason_a_model_cannot_run_wraps_inside_the_menu() {
     assert!(w <= 240.0, "the reason wraps: {w} wide");
     assert!(h > 20.0, "on more than one line: {h} tall");
     assert!(x + w < width, "inside the window: {x} + {w} of {width}");
+    // the row grows with it instead of letting it spill into the next row
+    let (_, row_y, _, row_h) = rig.rect_of("opus").expect("the row");
+    let (_, y, ..) = rig.rect_of(WHY).expect("the reason");
+    assert!(
+        y >= row_y && y + h <= row_y + row_h + 0.5,
+        "the reason {y}+{h} is inside its row {row_y}+{row_h}"
+    );
 }
 
 #[test]
