@@ -119,10 +119,15 @@ private struct SentPhotoTile: View {
                 .font(.caption2)
                 .multilineTextAlignment(.center)
             if retry {
-                Button("Retry") { attempt += 1 }
-                    .font(.caption2.weight(.semibold))
-                    .buttonStyle(.borderless)
-                    .frame(minHeight: 44)
+                Button("Retry") {
+                    // the failure shown is this tile's; with it in place the
+                    // new attempt would find a result and not ask again.
+                    result = nil
+                    attempt += 1
+                }
+                .font(.caption2.weight(.semibold))
+                .buttonStyle(.borderless)
+                .frame(minHeight: 44)
             }
         }
         .foregroundStyle(Theme.inkDim)
@@ -278,13 +283,19 @@ actor SentImages {
                 let picture = Picture(image)
                 cache.setObject(picture, forKey: Key(identity), cost: image.bytesPerRow * image.height)
                 return Result(identity: identity, picture: picture, failure: nil)
-            } catch let error as EvError where (400 ..< 500).contains(error.status) {
+            } catch let error as EvError where (400 ..< 500).contains(error.status) && !Self.retryable(error.status) {
                 return Result(identity: identity, picture: nil, failure: .missing)
             } catch {
                 return Result(identity: identity, picture: nil, failure: .unreached)
             }
         }
         return Flight(id: UUID(), task: task, readers: [])
+    }
+
+    /// A refusal that says to come back later, not that the image is gone:
+    /// a timeout, too early, or too many requests.
+    nonisolated static func retryable(_ status: Int) -> Bool {
+        [408, 425, 429].contains(status)
     }
 
     private func leave(_ identity: Identity, flight id: UUID, reader: UUID) {

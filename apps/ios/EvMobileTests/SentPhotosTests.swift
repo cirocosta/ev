@@ -110,6 +110,34 @@ func aMissingImageIsNotAskedAsAgainAndALostOneIs() async throws {
     #expect(await garbage.image(identity, size: 10, from: owner).failure == .missing)
     let lost = SentImages { _, _, _ in throw URLError(.timedOut) }
     #expect(await lost.image(identity, size: 10, from: owner).failure == .unreached)
+    let busy = SentImages { _, _, _ in throw EvError(status: 429, code: "busy", message: "") }
+    #expect(await busy.image(identity, size: 10, from: owner).failure == .unreached, "a 429 counted as gone")
+}
+
+/// A read that failed is asked again on a retry, once, and brings the image.
+@Test
+func aRetryAfterALostReadAsksOnceMore() async throws {
+    let owner = try client("a")
+    let identity = SentImages.Identity(client: owner, session: "s", ref: ref, rendition: .tile)
+    let image = try png(width: 20, height: 10)
+    let calls = Counter()
+    let images = SentImages { _, _, _ in
+        if await calls.next() == 1 {
+            throw URLError(.timedOut)
+        }
+        return image
+    }
+    #expect(await images.image(identity, size: UInt64(image.count), from: owner).failure == .unreached)
+    #expect(await images.image(identity, size: UInt64(image.count), from: owner).picture != nil)
+    #expect(await calls.count == 2)
+}
+
+private actor Counter {
+    private(set) var count = 0
+    func next() -> Int {
+        count += 1
+        return count
+    }
 }
 
 @Test
