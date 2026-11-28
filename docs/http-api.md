@@ -108,7 +108,7 @@ shapes described here. The response is one JSON object:
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
 | `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. It contains `"jira-browse-v1"` when [Jira](jira.md) is configured, `"archive-turn-precondition-v1"` and `"archive-incarnation-precondition-v1"` for [conditional archive](#conditional-archive) and `"pod-image-hint-v1"`, which accepts a separate `pod.image_hint` on volume-session creation. `"interrupt-take-control-v1"` supports [taking control with a guarded interrupt](http-api-commands.md#turninterrupt). `"decision-take-control-v1"` supports [taking control with a decision](http-api-commands.md#take-control-with-a-decision). It contains `"goals"` and `"goals-v2"` if the default work adapter supports [goal tools](http-api-commands.md#goal-tools), and `"goal-milestones-v1"` if goals record [milestones](goals.md#milestones). |
+| `capabilities` | A list of strings. It contains `"jira-browse-v1"` when [Jira](jira.md) is configured, `"pod-image-hint-v1"`, which accepts a separate `pod.image_hint` on volume-session creation. It contains `"goals"` and `"goals-v2"` if the default work adapter supports [goal tools](http-api-commands.md#goal-tools), and `"goal-milestones-v1"` if goals record [milestones](goals.md#milestones). |
 | `sessions_directory` | The directory that holds the session logs. |
 | `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
 | `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [Providers](providers.md). |
@@ -295,10 +295,10 @@ stream, needs no control.
 
 ## Conditional archive
 
-- With `archive-turn-precondition-v1`, send the confirmed turn ID in `expected_turn`, or `""` for idle. The server checks it under the closing lock even with `force`.
-- With `archive-incarnation-precondition-v1`, send the selected entry's nonempty `incarnation` as `expected_incarnation`, on each archive PUT, including a retry after a cleanup error. The server checks it before stopping children, canceling work or draining a closed session.
+- Send the confirmed turn ID in `expected_turn`, or `""` for idle. The server checks it under the closing lock even with `force`.
+- Send the selected entry's nonempty `incarnation` as `expected_incarnation`, on each archive PUT, including a retry after a cleanup error. The server checks it before stopping children, canceling work or draining a closed session.
 
-Both fields reject `null`. Omit a field for legacy behavior. See [archive refusals and retry rules](http-api-routes.md#archiving-a-session).
+Both fields reject `null`. An omitted field skips its check. See [archive refusals and retry rules](http-api-routes.md#archiving-a-session).
 
 ## Accepted is not completed
 

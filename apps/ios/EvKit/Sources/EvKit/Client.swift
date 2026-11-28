@@ -340,13 +340,9 @@ public final class EvClient: Sendable {
     /// any other answer is passed on, never followed by a second command.
     ///
     /// A stop of a named turn, an approval decision and an answer take
-    /// control only with themselves, on a server that can (#1567, #1500):
-    /// one the server refuses, as stale, leaves the controller as it was,
-    /// and one already sent that way is never followed by a claim. A
-    /// decision is never followed by a claim at all: on an older server
-    /// its refusal is the answer, and taking control is the person's own
-    /// act (`claimControl`). An older server still gets a stop after a
-    /// claim, as before: there a stale stop can still move control.
+    /// control only with themselves (#1567, #1500): one the server
+    /// refuses, as stale, leaves the controller as it was, and one already
+    /// sent that way is never followed by a claim.
     @discardableResult
     public func commandClaiming(_ session: String, _ command: Command) async throws -> UInt64 {
         try await commandReceiptClaiming(session, command).seq ?? 0
@@ -359,23 +355,13 @@ public final class EvClient: Sendable {
             if command.takesControl || command.isGoalExtension {
                 throw e
             }
-            if let (guarded, capability) = command.takingControl,
-               try await info().capabilities.contains(capability)
-            {
+            if let guarded = command.takingControl {
                 return try await commandReceipt(session, guarded)
-            }
-            if command.isDecision {
-                throw e
             }
             try await self.command(session, .claimControl)
             return try await commandReceipt(session, command)
         }
     }
-
-    /// The server takes control with a stop, under one lock.
-    static let interruptTakesControl = "interrupt-take-control-v1"
-    /// The server takes control with an accepted decision or answer.
-    static let decisionTakesControl = "decision-take-control-v1"
 
     /// Uploads an image for `input.submit`.
     public func uploadBlob(_ session: String, data: Data, mime: String, name: String) async throws -> Attachment {
@@ -444,7 +430,7 @@ public final class EvClient: Sendable {
     }
 
     /// `PUT /v1/sessions/{id}/archive`; with `expectedTurn`, only if that
-    /// is still the session's turn (`""`: none), on a server that checks it.
+    /// is still the session's turn (`""`: none).
     /// With `expectedIncarnation`, only that life of the session.
     public func archive(
         _ session: String,

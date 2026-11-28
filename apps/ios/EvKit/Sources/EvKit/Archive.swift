@@ -28,65 +28,44 @@ public enum Archived: Equatable, Sendable {
 }
 
 public extension EvClient {
-    /// The capability of a server that checks an archive's turn under its
-    /// closing lock (`expected_turn`).
-    static let archiveTurnGuard = "archive-turn-precondition-v1"
-    /// The capability of a server that archives only the life of the
-    /// session named (`expected_incarnation`).
-    static let archiveIncarnationGuard = "archive-incarnation-precondition-v1"
-
     /// Archives a session without stopping a turn behind the person's
     /// back. The session is read first: when it has a turn and
     /// `stoppingTurn` is false, nothing is sent, and the turn is named for
     /// the person to agree to. Agreed, `turn` is that turn.
     ///
-    /// On a server that `guards` the archive with the turn (nil: not known
-    /// yet, so the server is asked first), the turn seen is sent with it (none, for a session seen idle), so one that
-    /// starts
-    /// or takes the agreed one's place meanwhile is not stopped: the
-    /// server refuses, and the answer is `turnMoved`. Elsewhere such a turn
-    /// is still stopped. Nothing is forced past a conflict or a workspace
-    /// safeguard.
+    /// The turn seen goes with the archive (none, for a session seen
+    /// idle), so one that starts or takes the agreed one's place meanwhile
+    /// is not stopped: the server refuses, and the answer is `turnMoved`.
+    /// Nothing is forced past a conflict or a workspace safeguard.
     ///
     /// Throws when the server refused for another reason and the session
     /// is still open.
     ///
-    /// `incarnation` is the life of the session the person selected. On a
-    /// server that checks it (`guardsIncarnation`; nil: asked first), it
+    /// `incarnation` is the life of the session the person selected. It
     /// goes with the archive, so a session made since under the same id is
-    /// not closed in its place. Whatever the server checks, the selected
-    /// life is the one this archive is about: a read that finds another is
+    /// not closed in its place. A read that finds another life is
     /// `replaced`, before any question about its turn, and only a closed
     /// session of the selected life is read back as this archive's doing.
     func archive(
-        _ session: String, stoppingTurn: Bool, turn agreed: String? = nil, guards known: Bool? = false,
-        stopping children: StopChildren? = nil, incarnation selected: String? = nil,
-        guardsIncarnation knownLife: Bool? = false
+        _ session: String, stoppingTurn: Bool, turn agreed: String? = nil,
+        stopping children: StopChildren? = nil, incarnation selected: String? = nil
     ) async throws -> Archived {
-        // not known whether the server checks the turn: it is asked, so a
-        // missing answer never turns the check off unseen.
-        let guards = if let known {
-            known
-        } else {
-            try await info().capabilities.contains(Self.archiveTurnGuard)
-        }
-        let life = try await expectedLife(selected, known: knownLife)
         // the life of the session this attempt is about, read before the
         // archive is asked for: a refusal names the children of the life
         // that refused, which is this one only if it is still the same
         // after. a confirmation already names its life.
         let chosen = selected.flatMap { $0.isEmpty ? nil : $0 }
         let read = try await preflight(
-            session, stoppingTurn: stoppingTurn, pinned: children?.incarnation ?? chosen, guarded: life != nil
+            session, stoppingTurn: stoppingTurn, pinned: children?.incarnation ?? chosen, guarded: chosen != nil
         )
         if let early = read.outcome {
             return early
         }
         let (pinned, expected) = (read.pinned, read.idle ? "" : agreed)
         do {
-            // stopping children needs the turn named, whatever the guard.
-            let turn = guards || children != nil ? expected ?? "" : nil
-            try await archive(session, expectedTurn: turn, expectedIncarnation: life, stopChildren: children)
+            try await archive(
+                session, expectedTurn: expected ?? "", expectedIncarnation: chosen, stopChildren: children
+            )
             return .done
         } catch let error as EvError where error.code == "archive_incarnation_mismatch" {
             return .replaced
@@ -146,28 +125,16 @@ extension EvClient {
         guard let pinned else {
             return await Preflight(pinned: try? self.session(session).incarnation)
         }
-        // a confirmation on a server that checks the life: the archive
-        // itself refuses a replacement, under the lock that closes it.
+        // a confirmation that names the life: the archive itself refuses
+        // a replacement, under the lock that closes it.
         if guarded {
             return Preflight(pinned: pinned)
         }
-        // elsewhere only this read can tell: one that fails sends nothing.
+        // without one, only this read can tell: one that fails sends nothing.
         if try await self.session(session).incarnation != pinned {
             return Preflight(outcome: .replaced)
         }
         return Preflight(pinned: pinned)
-    }
-
-    /// The life to name in an archive: the one selected, on a server that
-    /// checks it; nil elsewhere, or when none was selected.
-    func expectedLife(_ selected: String?, known: Bool?) async throws -> String? {
-        guard let selected, !selected.isEmpty else { return nil }
-        let guards = if let known {
-            known
-        } else {
-            try await info().capabilities.contains(Self.archiveIncarnationGuard)
-        }
-        return guards ? selected : nil
     }
 }
 

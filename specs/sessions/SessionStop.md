@@ -17,11 +17,10 @@ The model separates journal changes, stream observation, rendering, the
 tap, task dispatch and server admission. It covers two distinct turns of
 one journal and one Stop request. The server can finish A, start B, and
 admit the request at any time. A refused control claim is equivalent to no
-cancellation. Ownership changes are a separate effect: on a server with
-`interrupt-take-control-v1`, [commandClaiming](../../apps/ios/EvKit/Sources/EvKit/Client.swift)
-takes control only with the guarded stop, so a stale stop moves no control
-([#1567](https://github.com/cirocosta/ev/issues/1567)); an older server still
-gets a claim, then the stop. The model assumes distinct turn IDs and makes no
+cancellation. Ownership changes are a separate effect:
+[commandClaiming](../../apps/ios/EvKit/Sources/EvKit/Client.swift) takes
+control only with the guarded stop, so a stale stop moves no control
+([#1567](https://github.com/cirocosta/ev/issues/1567)). The model assumes distinct turn IDs and makes no
 delivery or progress promise.
 
 [StopTargetTests](../../apps/ios/EvMobileTests/StopTargetTests.swift)

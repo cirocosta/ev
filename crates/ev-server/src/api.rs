@@ -183,12 +183,8 @@ pub(crate) fn info(call: &Call) -> Reply {
         "voice-room-release-by-attempt-v1",
         "voice-room-revision-v1",
         ev_protocol::POD_IMAGE_HINT,
-        ev_protocol::ARCHIVE_TURN_PRECONDITION,
-        ev_protocol::ARCHIVE_INCARNATION_PRECONDITION,
-        ev_protocol::INTERRUPT_TAKE_CONTROL,
         "file-head-defer-v1",
         "journal-lineage-v1",
-        ev_protocol::DECISION_TAKE_CONTROL,
         ev_session::github::WARM_PULLS_CAPABILITY,
         "github-image-uploads-v1",
         "github-image-previews-v1",
@@ -198,7 +194,6 @@ pub(crate) fn info(call: &Call) -> Reply {
         "github-formal-review-v1",
         "github-pull-ready-v1",
         ev_protocol::GITHUB_ISSUE_INPUT,
-        ev_protocol::PLAN_FEEDBACK,
     ];
     let jira = app
         .sessions

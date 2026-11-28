@@ -17,21 +17,6 @@ pub const POD_IMAGE_HINT: &str = "pod-image-hint-v1";
 /// The server accepts a GitHub issue as a volume session input.
 pub const GITHUB_ISSUE_INPUT: &str = "github-issue-input-v1";
 
-/// The server accepts plan feedback guarded by the presented revision.
-pub const PLAN_FEEDBACK: &str = "plan-feedback-v1";
-
-/// The server accepts a turn precondition on session archive requests.
-pub const ARCHIVE_TURN_PRECONDITION: &str = "archive-turn-precondition-v1";
-
-/// The server accepts an incarnation precondition on session archive requests.
-pub const ARCHIVE_INCARNATION_PRECONDITION: &str = "archive-incarnation-precondition-v1";
-
-/// The server supports taking control with an interrupt of a named turn.
-pub const INTERRUPT_TAKE_CONTROL: &str = "interrupt-take-control-v1";
-
-/// The server supports taking control with a fresh local decision.
-pub const DECISION_TAKE_CONTROL: &str = "decision-take-control-v1";
-
 /// A directly owned delegation that prevents a lifecycle operation.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChildBlocker {

@@ -103,22 +103,6 @@ final class BulkArchiveUITests: XCTestCase {
         XCTAssertEqual(replaced, "idle", "the replacement is not archived")
     }
 
-    /// A machine that cannot guard an archive by both turn and life gets
-    /// nothing sent: the rows are said to need archiving one at a time.
-    func testAnOlderServerArchivesNothingTogether() async throws {
-        let server = try server("EV_BULK_LEGACY")
-        let app = XCUIApplication()
-        let ids = try await selectAll(2, on: server, app: app)
-        confirm(app)
-        let summary = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'one at a time'")).firstMatch
-        XCTAssertTrue(summary.waitForExistence(timeout: 20), "said, not sent")
-        keep("5-older-server", of: app)
-        for id in ids {
-            let status = try await server.status(id)
-            XCTAssertEqual(status, "idle", "nothing was archived")
-        }
-    }
-
     func testIdleSessionsAreArchivedTogether() async throws {
         guard let spec = ProcessInfo.processInfo.environment["EV_BULK"] else {
             throw XCTSkip("set TEST_RUNNER_EV_BULK=url,token of a throwaway server")

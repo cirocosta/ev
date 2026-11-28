@@ -152,9 +152,8 @@ Send `expected_incarnation` with the nonempty `incarnation` from the selected
 session entry to guard against ID reuse. A mismatch or a journal without an
 incarnation yields `409 archive_incarnation_mismatch` before child preflight
 or cascade work. An empty `expected_incarnation` yields `400`.
-Clients that need this guarantee should not archive if the server lacks the
-capability or the session entry lacks an incarnation. Omit the field for legacy
-behavior. Neither precondition accepts `null` or can be bypassed with `force`.
+Clients that need this guarantee should not archive if the session entry lacks
+an incarnation. Neither precondition accepts `null` or can be bypassed with `force`.
 
 If directly owned subagents block archive, the server returns `409` with
 `code: "child_blockers"` and a `children` array of `{id, machine, status,
