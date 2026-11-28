@@ -210,9 +210,8 @@ changing the default for other groups.
 Use **Toggle Compact** in Desk's palette to open all groups or collapse
 all groups again. This bulk action resets individual group choices, not
 whole-turn or call-result folds. Desk remembers the bulk setting and
-individual choices across launches. When upgrading, legacy Compact On,
-Off, and missing preferences all start collapsed; valid saved group
-choices still apply.
+individual choices across launches. Without a saved workbench compact
+preference, groups start collapsed.
 
 In the classic viewer, groups start open. Click a header to fold or open
 one group without changing which call results you opened inside it.

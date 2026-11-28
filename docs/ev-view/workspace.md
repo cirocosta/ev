@@ -262,10 +262,9 @@ session.
 
 | File | Holds |
 | --- | --- |
-| `view-layout.json` | Sidebar and inspector widths, whether each shows, and whether Compact is on; see [Feed](feed.md#activity-groups). A record from before Compact loads with it off. |
-| `view-workbench/workbench.json` | Columns, their widths and tabs, the focused tab, and for each open session its scroll position, folds, pending attachments, and unsent draft. Group folds saved under the other Compact setting are dropped on restore, so those groups follow Compact. |
+| `view-layout.json` | Sidebar and inspector widths and visibility. |
+| `view-workbench/workbench.json` | Columns, their widths and tabs, the focused tab, and for each open session its scroll position, folds, pending attachments, and unsent draft. It also stores the viewer-wide [Compact](feed.md#activity-groups) preference. Group folds from a previous bulk setting are dropped on restore. |
 | `view-workbench/draft-payloads/` | New composer drafts, stored separately as private UTF-8 files. |
-| `view-workbench/recovery/` | Legacy draft records; still read on restore. |
 | `view-seen.json` | What you last saw of each session, for unread marks. |
 | `view-placement.json` | The machine you last chose for each project. |
 | `view-shortcuts.json` | Changed key bindings; see [Commands](commands.md). |
