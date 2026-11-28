@@ -89,7 +89,8 @@ extension SessionsModel {
     /// it is still idle, a few at a time, through the same rules as one
     /// row's archive. The server guards each by both the turn and the
     /// life under its closing lock, so nothing a read missed is closed.
-    /// `failure` says how all of it went.
+    /// A pick with no life is not sent, and counts as failed. `failure`
+    /// says how all of it went.
     ///
     /// `one` archives a single row; the row's own archive unless a test
     /// stands in for the server.
@@ -111,7 +112,13 @@ extension SessionsModel {
         var rows: [SessionInfo] = []
         for pick in picked {
             if let row = byPick[pick], row.pickable {
-                rows.append(row)
+                // a row that names no life is a malformed answer: never
+                // archived by its id alone.
+                if pick.incarnation.isEmpty {
+                    outcome.failed += 1
+                } else {
+                    rows.append(row)
+                }
             } else if let life = lives[pick.ref], life != pick.incarnation {
                 outcome.replaced += 1
             } else {
