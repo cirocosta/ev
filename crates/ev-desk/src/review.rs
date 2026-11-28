@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+use ev_host::Time;
 use ev_live::{RequestError, SessionKey};
 use ev_protocol::git_review::{
     Answer, ChangeGroup, File, HistoryScope, Operation, Query, Repository, Trees, WorktreeFile,
@@ -28,6 +29,15 @@ mod repository_picker;
 pub(crate) mod stack_perf;
 
 use repository_picker::{Focus as PickerFocus, RepositoryPicker};
+
+/// How often a visible worktree roster is polled when it is small enough to
+/// revalidate cheaply, and when it is not. The full request rescans the whole
+/// worktree, so a large roster polls less often; passive discovery and the
+/// visible patch rotation that rides on unchanged answers wait the same gap.
+const WORKTREE_IDLE: Duration = Duration::from_secs(3);
+const WORKTREE_IDLE_LARGE: Duration = Duration::from_secs(20);
+/// Total rows on both sides at which a roster takes the large gap.
+const WORKTREE_LARGE_ROWS: usize = 512;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Mode {
@@ -165,6 +175,8 @@ pub struct Review {
     reader: Option<Box<pinned::Reader>>,
     reader_generation: u64,
     worktree_rows: [usize; 2],
+    worktree_total: usize,
+    worktree_refresh: bool,
     refresh_patches: Vec<usize>,
     last_refreshed_patch: Option<usize>,
     worktree_pending: Option<u64>,
@@ -256,6 +268,8 @@ impl Review {
             pinned: None,
             worktree: None,
             worktree_rows: [0; 2],
+            worktree_total: 0,
+            worktree_refresh: false,
             refresh_patches: Vec::new(),
             last_refreshed_patch: None,
             worktree_pending: None,
@@ -370,7 +384,7 @@ impl Review {
                 self.patch_request()
             }
         } else if self.worktree.is_some() {
-            if self.patch.files.is_none() {
+            if self.patch.files.is_none() || std::mem::take(&mut self.worktree_refresh) {
                 Some(Operation::Worktree)
             } else {
                 self.patch_request()
@@ -442,6 +456,39 @@ impl Review {
         self.commit.is_some() || self.worktree.is_some()
     }
 
+    /// How long the visible worktree roster waits before it is polled again.
+    /// The Changes page keeps its 3s summary cadence: a summary is a much
+    /// smaller request than the full stacked roster.
+    fn idle_gap(&self) -> Duration {
+        if self.worktree.is_some() && self.worktree_total >= WORKTREE_LARGE_ROWS {
+            WORKTREE_IDLE_LARGE
+        } else {
+            WORKTREE_IDLE
+        }
+    }
+
+    /// Whether a full roster request is in flight or queued behind the
+    /// current request.
+    fn roster_in_flight(&self) -> bool {
+        self.worktree_pending.is_some() || matches!(self.pending, Some((_, Operation::Worktree)))
+    }
+
+    /// Whether an explicit roster refresh can be accepted now. A press
+    /// while a roster request is in flight is absorbed by that request; a
+    /// press while a patch is in flight is queued until it answers.
+    fn can_refresh_worktree(&self) -> bool {
+        self.worktree.is_some()
+            && self.error.is_none()
+            && !self.worktree_refresh
+            && !self.roster_in_flight()
+    }
+
+    fn request_worktree_refresh(&mut self) {
+        if self.can_refresh_worktree() {
+            self.worktree_refresh = true;
+        }
+    }
+
     fn live_queries(&mut self, ui: &mut Ui) -> impl Iterator<Item = (u64, Query)> + use<> {
         let mut queries = [None, None];
         if self.commit.is_none()
@@ -453,10 +500,14 @@ impl Review {
             let was_scheduled = self.live_after.is_some();
             let due = self.live_after.is_none_or(|after| now >= after);
             if due {
-                self.live_after = Some(now + Duration::from_secs(3));
-                if self.worktree_pending.is_none() {
+                self.live_after = Some(now + self.idle_gap());
+                if !self.roster_in_flight() {
                     self.ticket += 1;
                     self.worktree_pending = Some(self.ticket);
+                    if self.worktree.is_some() {
+                        // the periodic poll answers a queued refresh too
+                        self.worktree_refresh = false;
+                    }
                     queries[0] = Some((
                         self.ticket,
                         Query {
@@ -490,6 +541,7 @@ impl Review {
 
     fn live_answer(
         &mut self,
+        now: Time,
         ticket: u64,
         answer: &Result<Received, RequestError>,
     ) -> Option<bool> {
@@ -499,7 +551,9 @@ impl Review {
                 Ok(Received::Answer(Answer::WorktreeSummary(summary))) => {
                     self.worktree_rows = [summary.unstaged, summary.staged];
                 }
-                Ok(Received::Answer(Answer::Worktree(changes))) => self.accept_worktree(changes),
+                Ok(Received::Answer(Answer::Worktree(changes))) => {
+                    self.accept_worktree(now, changes);
+                }
                 _ => {}
             }
             return Some(true);
@@ -523,10 +577,16 @@ impl Review {
         None
     }
 
-    fn accept_worktree(&mut self, changes: &[WorktreeFile]) {
+    fn accept_worktree(&mut self, now: Time, changes: &[WorktreeFile]) {
         let Some(side) = self.worktree else {
             return;
         };
+        self.worktree_total = changes.len();
+        // a full answer is a fresh roster: the next idle poll waits from
+        // here, so opening or refreshing never repeats its own request. it
+        // also proves the reader can read the repository again.
+        self.live_after = Some(now + self.idle_gap());
+        self.error = None;
         let changes = changes.iter().filter(|change| side.includes(change.group));
         if self.patch.files.as_ref().is_some_and(|files| {
             changes.clone().map(|c| (c.group, &c.file)).eq(self
@@ -574,8 +634,8 @@ impl Review {
         self.refresh_patches.reverse();
     }
 
-    fn answer(&mut self, ticket: u64, answer: Result<Received, RequestError>) -> bool {
-        if let Some(accepted) = self.live_answer(ticket, &answer) {
+    fn answer(&mut self, now: Time, ticket: u64, answer: Result<Received, RequestError>) -> bool {
+        if let Some(accepted) = self.live_answer(now, ticket, &answer) {
             return accepted;
         }
         let (operation, choosing) = if self.picker.pending == Some(ticket) {
@@ -623,6 +683,11 @@ impl Review {
                     );
                     return true;
                 }
+                if self.worktree.is_some() {
+                    // a failed roster keeps its idle cadence instead of
+                    // retrying on every frame
+                    self.live_after = Some(now + self.idle_gap());
+                }
                 self.error = Some(
                     if matches!(
                         operation,
@@ -669,7 +734,7 @@ impl Review {
                 self.pinned = Some(commit);
             }
             (Received::Answer(Answer::Worktree(changes)), Operation::Worktree) => {
-                self.accept_worktree(&changes);
+                self.accept_worktree(now, &changes);
             }
             (Received::Answer(Answer::Files(files)), Operation::Files { .. }) => {
                 if let Some(path) = self.initial_file.take()
@@ -786,6 +851,8 @@ impl Review {
         self.history_reload = false;
         self.live_after = None;
         self.worktree_pending = None;
+        self.worktree_refresh = false;
+        self.worktree_total = 0;
         self.head_pending = None;
         self.history_reset_scroll = true;
         if self.commit.is_none() {
@@ -1052,7 +1119,7 @@ impl Desk {
             && (review.pending == Some((ticket, Operation::Discover))
                 || (review.picker.pending == Some(ticket) && review.picker.requested.is_some()));
         let previous_machine = Arc::clone(&review.machine);
-        if !review.answer(ticket, answer) {
+        if !review.answer(ui.now(), ticket, answer) {
             return;
         }
         if discovering || previous_machine != review.machine {

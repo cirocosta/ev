@@ -334,6 +334,17 @@ pub(super) fn heading(
             );
         }
         spacer(ui);
+        if rv.worktree.is_some()
+            && button(
+                ui,
+                styles,
+                None,
+                Id::new("refresh-changes"),
+                Button::new(Kind::Ghost, "Refresh Changes").enabled(rv.can_refresh_worktree()),
+            )
+        {
+            rv.request_worktree_refresh();
+        }
         if !rv.stacked() && width >= COMPACT_HEADING {
             ui.absolute_scope(modes_scope, |ui| modes(ui, styles, marks, rv));
         }

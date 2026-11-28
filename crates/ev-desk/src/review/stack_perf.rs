@@ -7,7 +7,7 @@ use ev_draw::arena::{Arena, HeapBlocks};
 use ev_draw::atlas::Atlas;
 use ev_draw::text::{FixedShaper, ShapeCache, Shaper};
 use ev_gauge::{Case, Run};
-use ev_host::{Appearance, Waker};
+use ev_host::{Appearance, Time, Waker};
 use ev_protocol::{
     DiffFacts, Hunk,
     git_review::{File, FileStatus, Patch},
@@ -218,7 +218,7 @@ fn sweep<const N: usize, const FORMAT: bool, const RETAINED: bool>(run: &mut Run
             let map = std::sync::Arc::as_ptr(&review.patch.patches);
             review.pending = Some((1, operation.clone()));
             run.sample(|| {
-                assert!(review.answer(1, Ok(Received::Patch(arriving))));
+                assert!(review.answer(Time::default(), 1, Ok(Received::Patch(arriving))));
                 review.diff.show_stack(
                     review.patch.files.as_deref().unwrap(),
                     &review.patch.patches,

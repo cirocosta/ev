@@ -113,13 +113,21 @@ impl Gallery {
                     && let Some((ticket, query)) = view.next(ui)
                 {
                     let reply = answer(query, self.state == 2);
-                    view.answer(ticket, Ok(super::Received::from_shared(Arc::new(reply))));
+                    view.answer(
+                        ui.now(),
+                        ticket,
+                        Ok(super::Received::from_shared(Arc::new(reply))),
+                    );
                     ui.request_frame();
                 }
                 if matches!(self.state, 0 | 2 | 4) {
                     for (ticket, query) in view.live_queries(ui) {
                         let reply = answer(query, self.state == 2);
-                        view.answer(ticket, Ok(super::Received::from_shared(Arc::new(reply))));
+                        view.answer(
+                            ui.now(),
+                            ticket,
+                            Ok(super::Received::from_shared(Arc::new(reply))),
+                        );
                         ui.request_frame();
                     }
                 }

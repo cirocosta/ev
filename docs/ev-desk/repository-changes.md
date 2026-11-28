@@ -13,8 +13,12 @@ workspace tab keeps the selected checkout when it restores, and commit
 tabs stay pinned to their original repository.
 
 **History** opens on the current branch's commits, newest first. In a
-detached checkout, it starts at `HEAD`. While History is visible, it checks
-for new commits and local edits about every three seconds.
+detached checkout, it starts at `HEAD`. While visible, it checks for new
+commits and local edits about every three seconds. An open Unstaged or
+Staged changes reader with 512 or more changed files across both sides
+rechecks its full list every twenty seconds instead, so a large worktree is
+not rescanned that often; its **Refresh Changes** button rechecks
+immediately. Smaller readers keep the three-second cadence.
 
 **Unstaged changes** and **Staged changes** appear above `HEAD` when they
 have files. Unstaged changes include untracked files. A partly staged file

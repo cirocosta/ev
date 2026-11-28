@@ -229,14 +229,6 @@ fn unchanged_worktree_polls_recover_an_oversized_patch_and_reach_the_ninth_file(
         path
     };
     answer_list(&mut rig, &mut next);
-    // Answer the initial live poll before any patch is loaded, so it
-    // does not start a refresh batch ahead of the two timed polls.
-    wait_for(&mut rig, &bus, next + 2);
-    assert_eq!(
-        bus.git.lock().unwrap()[next + 1].query.operation,
-        Operation::Worktree
-    );
-    draw_reply(&mut rig, &bus, next + 1, files.clone());
     const REFUSAL: &str = "This file is too large to preview.";
     {
         let mut calls = bus.git.lock().unwrap();
@@ -261,7 +253,7 @@ fn unchanged_worktree_polls_recover_an_oversized_patch_and_reach_the_ninth_file(
             })))
             .unwrap();
     }
-    next += 2;
+    next += 1;
     let shows_refusal = |desk: &ev_desk::app::Desk| shows_patch(desk, REFUSAL);
     rig.settle("file-local refusal is shown", |desk| shows_refusal(desk));
     for i in 1..9 {
@@ -302,7 +294,7 @@ fn a_file_local_worktree_refusal_keeps_its_neighbour_loading() {
             &bus,
             vec![untracked("link"), untracked("small.txt")],
         );
-        assert_eq!(next, 6);
+        assert_eq!(next, 5);
         assert_eq!(
             bus.git.lock().unwrap()[refused].query.operation,
             Operation::WorktreePatch {
@@ -336,16 +328,16 @@ fn a_file_local_worktree_refusal_keeps_its_neighbour_loading() {
         rig.settle("the refusal stays on its own row", |desk| {
             shows_patch(desk, note)
         });
-        wait_for(&mut rig, &bus, 7);
+        wait_for(&mut rig, &bus, 6);
         assert_eq!(
-            bus.git.lock().unwrap()[6].query.operation,
+            bus.git.lock().unwrap()[5].query.operation,
             Operation::WorktreePatch {
                 group: ChangeGroup::Untracked,
                 path: "small.txt".into(),
             },
             "the refused row does not stop the next file"
         );
-        draw_reply(&mut rig, &bus, 6, small_patch());
+        draw_reply(&mut rig, &bus, 5, small_patch());
         rig.settle("the neighbouring patch still renders", |desk| {
             shows_patch(desk, "@@ −0,0 +1,1 @@")
         });
@@ -379,6 +371,266 @@ fn a_repository_failure_still_stops_the_whole_reader() {
             .iter()
             .all(|call| !matches!(call.query.operation, Operation::WorktreePatch { .. })),
         "a repository failure must not keep requesting files"
+    );
+}
+
+#[test]
+fn an_opened_worktree_does_not_duplicate_its_roster_and_reanchors_after_each_poll() {
+    use std::time::Duration;
+
+    let rows: Vec<_> = (0..9).map(|i| modified(&format!("file-{i}.txt"))).collect();
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let first = open_unstaged_roster(&mut rig, &bus, rows.clone());
+    assert_eq!(first, 4);
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 1,
+        "the accepted open roster must not queue another one"
+    );
+    assert_eq!(
+        bus.git
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.query.operation == Operation::Worktree)
+            .count(),
+        1
+    );
+
+    rig.script.advance(Duration::from_secs(2));
+    rig.nudge();
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 1,
+        "a small roster keeps its 3s idle gap"
+    );
+    rig.script.advance(Duration::from_secs(1));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 2);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 1].query.operation,
+        Operation::Worktree
+    );
+
+    // answer after the send-time gap has nearly elapsed: the next poll
+    // must wait from the accepted answer, not from the request.
+    rig.script.advance(Duration::from_secs(2));
+    rig.nudge();
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 2,
+        "an in-flight roster is not repeated"
+    );
+    draw_reply(&mut rig, &bus, first + 1, Answer::Worktree(rows));
+    assert_eq!(bus.git.lock().unwrap().len(), first + 2);
+    rig.script.advance(Duration::from_secs(2));
+    rig.nudge();
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 2,
+        "the accepted poll restarts the gap"
+    );
+    rig.script.advance(Duration::from_secs(1));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 3);
+}
+
+#[test]
+fn a_large_worktree_roster_waits_twenty_seconds_between_polls() {
+    use std::time::Duration;
+
+    let rows: Vec<_> = (0..512)
+        .map(|i| modified(&format!("file-{i}.txt")))
+        .collect();
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let first = open_unstaged_roster(&mut rig, &bus, rows.clone());
+    assert_eq!(bus.git.lock().unwrap().len(), first + 1);
+
+    rig.script.advance(Duration::from_secs(3));
+    rig.nudge();
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 1,
+        "a 512-row roster does not use the small gap"
+    );
+    rig.script.advance(Duration::from_secs(16));
+    rig.nudge();
+    assert_eq!(bus.git.lock().unwrap().len(), first + 1);
+    rig.script.advance(Duration::from_secs(1));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 2);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 1].query.operation,
+        Operation::Worktree
+    );
+
+    draw_reply(&mut rig, &bus, first + 1, Answer::Worktree(rows));
+    rig.script.advance(Duration::from_secs(19));
+    rig.nudge();
+    assert_eq!(bus.git.lock().unwrap().len(), first + 2);
+    rig.script.advance(Duration::from_secs(1));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 3);
+}
+
+#[test]
+fn refresh_changes_keeps_the_old_list_and_sends_one_roster_request() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let first = open_unstaged_roster(
+        &mut rig,
+        &bus,
+        vec![untracked("small.txt"), untracked("other.txt")],
+    );
+    assert!(shows_patch(rig.desk(), "small.txt"));
+
+    rig.click_label("Refresh Changes");
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 1,
+        "a refresh waits for the patch instead of overlapping it"
+    );
+    assert!(
+        shows_patch(rig.desk(), "small.txt"),
+        "the old list stays while the refresh waits"
+    );
+    rig.click_label("Refresh Changes");
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 1,
+        "a second press does not queue another request"
+    );
+
+    draw_reply(&mut rig, &bus, first, small_patch());
+    wait_for(&mut rig, &bus, first + 2);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 1].query.operation,
+        Operation::Worktree
+    );
+    assert!(
+        shows_patch(rig.desk(), "small.txt"),
+        "the old list stays while the roster is pending"
+    );
+
+    draw_reply(
+        &mut rig,
+        &bus,
+        first + 1,
+        Answer::Worktree(vec![untracked("renamed.txt"), untracked("other.txt")]),
+    );
+    let started = std::time::Instant::now();
+    while !shows_patch(rig.desk(), "renamed.txt") {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rig.pump();
+    }
+    assert!(
+        !shows_patch(rig.desk(), "small.txt"),
+        "the accepted roster replaces the old list"
+    );
+}
+
+#[test]
+fn a_refresh_press_during_a_roster_poll_is_absorbed() {
+    use std::time::Duration;
+
+    let rows = vec![untracked("small.txt"), untracked("other.txt")];
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let first = open_unstaged_roster(&mut rig, &bus, rows.clone());
+    rig.script.advance(Duration::from_secs(3));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 2);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 1].query.operation,
+        Operation::Worktree,
+        "the idle poll is in flight"
+    );
+
+    rig.click_label("Refresh Changes");
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 2,
+        "an in-flight roster poll absorbs the press"
+    );
+    draw_reply(&mut rig, &bus, first + 1, Answer::Worktree(rows));
+    rig.nudge();
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 2,
+        "the in-flight answer satisfies the refresh"
+    );
+
+    rig.script.advance(Duration::from_secs(2));
+    rig.nudge();
+    assert_eq!(bus.git.lock().unwrap().len(), first + 2);
+    rig.script.advance(Duration::from_secs(1));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 3);
+}
+
+#[test]
+fn a_same_count_change_repaints_through_rotation() {
+    use std::time::Duration;
+
+    let rows = vec![untracked("small.txt"), untracked("other.txt")];
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let first = open_unstaged_roster(&mut rig, &bus, rows.clone());
+    draw_reply(
+        &mut rig,
+        &bus,
+        first,
+        worktree_patch("small.txt", "before-rotation"),
+    );
+    wait_for(&mut rig, &bus, first + 2);
+    assert!(matches!(
+        bus.git.lock().unwrap()[first + 1].query.operation,
+        Operation::WorktreePatch { .. }
+    ));
+    draw_reply(
+        &mut rig,
+        &bus,
+        first + 1,
+        worktree_patch("other.txt", "steady"),
+    );
+    let started = std::time::Instant::now();
+    while !shows_patch(rig.desk(), "before-rotation") {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rig.pump();
+    }
+
+    rig.script.advance(Duration::from_secs(3));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 3);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 2].query.operation,
+        Operation::Worktree,
+        "the unchanged same-count roster is polled"
+    );
+    draw_reply(&mut rig, &bus, first + 2, Answer::Worktree(rows));
+    wait_for(&mut rig, &bus, first + 4);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 3].query.operation,
+        Operation::WorktreePatch {
+            group: ev_protocol::git_review::ChangeGroup::Untracked,
+            path: "small.txt".into(),
+        },
+        "the unchanged roster rotates a visible patch"
+    );
+    draw_reply(
+        &mut rig,
+        &bus,
+        first + 3,
+        worktree_patch("small.txt", "after-rotation"),
+    );
+    let started = std::time::Instant::now();
+    while !shows_patch(rig.desk(), "after-rotation") {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rig.pump();
+    }
+    assert!(
+        !shows_patch(rig.desk(), "before-rotation"),
+        "the refreshed patch replaced its rows"
     );
 }
 
@@ -866,14 +1118,16 @@ fn answer(bus: &Bus, index: usize, value: Answer) {
         .unwrap();
 }
 
-/// Opens Unstaged Changes with `rows` and answers the first live poll.
-/// Returns the first patch request and the next free call index.
-fn open_unstaged_files(
+/// Opens Unstaged Changes with `rows`, answers the initial roster, and
+/// returns the index of the first patch request. The idle lane is anchored
+/// on that accepted roster, so no poll follows before the first gap.
+fn open_unstaged_roster(
     rig: &mut Rig,
     bus: &Bus,
     rows: Vec<ev_protocol::git_review::WorktreeFile>,
-) -> (usize, usize) {
-    let list = Answer::Worktree(rows.clone());
+) -> usize {
+    let count = rows.len();
+    let list = Answer::Worktree(rows);
     rig.resize(1440.0, 950.0);
     rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
     wait_for(rig, bus, 1);
@@ -895,41 +1149,67 @@ fn open_unstaged_files(
         2,
         Answer::WorktreeSummary(WorktreeSummary {
             staged: 0,
-            unstaged: rows.len(),
+            unstaged: count,
         }),
     );
     rig.click_label("Unstaged changes");
-    draw_reply(rig, bus, 3, list.clone());
-    wait_for(rig, bus, 6);
-    assert_eq!(
-        bus.git.lock().unwrap()[5].query.operation,
-        Operation::Worktree,
-        "the first live poll follows the first patch request"
-    );
-    draw_reply(rig, bus, 5, list);
+    draw_reply(rig, bus, 3, list);
+    wait_for(rig, bus, 5);
     assert!(matches!(
         bus.git.lock().unwrap()[4].query.operation,
         Operation::WorktreePatch { .. }
     ));
-    (4, 6)
+    4
+}
+
+/// Opens Unstaged Changes with `rows` and returns the first patch request
+/// and the next free call index.
+fn open_unstaged_files(
+    rig: &mut Rig,
+    bus: &Bus,
+    rows: Vec<ev_protocol::git_review::WorktreeFile>,
+) -> (usize, usize) {
+    let first = open_unstaged_roster(rig, bus, rows);
+    (first, first + 1)
 }
 
 fn small_patch() -> Answer {
+    worktree_patch("small.txt", "small")
+}
+
+/// One single-line patch answer for a worktree file.
+fn worktree_patch(path: &str, line: &str) -> Answer {
     Answer::Patch(ev_protocol::git_review::Patch {
         diff: ev_protocol::DiffFacts {
-            path: "small.txt".into(),
+            path: path.into(),
             hunks: vec![ev_protocol::Hunk {
                 old_start: 0,
                 old_lines: 0,
                 new_start: 1,
                 new_lines: 1,
                 section: String::new(),
-                lines: vec!["+small".into()],
+                lines: vec![format!("+{line}")],
             }],
             more: 0,
         },
         ..ev_protocol::git_review::Patch::default()
     })
+}
+
+/// One modified, unstaged row of a worktree catalogue.
+fn modified(path: &str) -> ev_protocol::git_review::WorktreeFile {
+    ev_protocol::git_review::WorktreeFile {
+        group: ev_protocol::git_review::ChangeGroup::Unstaged,
+        file: File {
+            path: path.into(),
+            status: FileStatus::Modified,
+            added: 1,
+            removed: 1,
+            binary: false,
+            unreadable_path: false,
+            mode: None,
+        },
+    }
 }
 
 /// One untracked row of a worktree catalogue.
