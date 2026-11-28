@@ -295,6 +295,11 @@ public struct Transcript: Sendable {
     public static let room = (opened: "Live voice", closed: "Live voice ended")
 
     private mutating func queue(_ e: Event, _ input: Input) {
+        if let extensionRecord = input.goalExtension, input.from == "goal", goal?.status == .spent {
+            goal?.budget = extensionRecord.turnLimit
+            goal?.status = .working
+            goal?.reason = ""
+        }
         if let accepted = input.accepted {
             // the plan was accepted: plan mode ends. As in the server's
             // fold, the plan is the goal only when the handoff says so and

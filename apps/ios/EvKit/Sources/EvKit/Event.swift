@@ -159,6 +159,8 @@ public struct Input: Decodable, Sendable {
     /// The plan this input accepts, when it is the one that starts a
     /// presented plan's implementation.
     public var accepted: Accepted?
+    /// The new persistent turn limit on a Goal continuation input.
+    public var goalExtension: GoalExtensionRecord?
     /// Written by the server to compact the conversation, not by anyone.
     public var compact: Bool
 
@@ -171,6 +173,7 @@ public struct Input: Decodable, Sendable {
         from = c.lenient(.from, "")
         compact = c.lenient(.compact, false)
         accepted = (try? c.decodeIfPresent(Accepted.self, forKey: .implementation))
+        goalExtension = c.lenient(.goalExtension, nil)
         // a request spoken in a live room: the server wraps its text for
         // the model, and keeps the words the person said beside it. The
         // thread shows those words.
@@ -200,7 +203,15 @@ public struct Input: Decodable, Sendable {
         enum CodingKeys: String, CodingKey { case content, goal }
     }
 
-    enum CodingKeys: String, CodingKey { case id, text, mode, attachments, from, voice, compact, implementation }
+    public struct GoalExtensionRecord: Decodable, Sendable {
+        public let turnLimit: Int
+        enum CodingKeys: String, CodingKey { case turnLimit = "turn_limit" }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, text, mode, attachments, from, voice, compact, implementation
+        case goalExtension = "goal_extension"
+    }
 }
 
 /// What a live voice room left in the session: that it opened or closed,

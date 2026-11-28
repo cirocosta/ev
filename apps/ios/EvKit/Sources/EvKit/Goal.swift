@@ -1,5 +1,80 @@
 import Foundation
 
+public enum GoalExtendReason: String, Sendable {
+    case stale = "goal_extend_stale"
+    case tokenCeiling = "goal_extend_token_ceiling"
+    case maxBudget = "goal_extend_max_budget"
+    case busy = "goal_extend_busy"
+    case notTurnLimited = "goal_extend_not_turn_limited"
+    case planMode = "goal_extend_plan_mode"
+    case unsupportedProvider = "goal_extend_unsupported_provider"
+    case operationReused = "goal_extend_operation_reused"
+    case turnsOutOfRange = "goal_extend_turns_out_of_range"
+    case noGoal = "goal_extend_no_goal"
+}
+
+public struct GoalExtensionPreview: Decodable, Sendable {
+    public let goalID: String?
+    public let revision: UInt64?
+    public let objective: String?
+    public let turnLimit: UInt32?
+    public let turnsUsed: UInt32?
+    public let minAdditionalTurns: UInt32?
+    public let maxAdditionalTurns: UInt32?
+    public let reason: String?
+
+    public var refusal: GoalExtendReason? { reason.flatMap(GoalExtendReason.init(rawValue:)) }
+
+    public var additionalTurns: ClosedRange<UInt32>? {
+        guard reason == nil, let minAdditionalTurns, let maxAdditionalTurns,
+              minAdditionalTurns > 0, minAdditionalTurns <= maxAdditionalTurns else { return nil }
+        return minAdditionalTurns ... maxAdditionalTurns
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case goalID = "goal_id"
+        case revision, objective, reason
+        case turnLimit = "turn_limit"
+        case turnsUsed = "turns_used"
+        case minAdditionalTurns = "min_additional_turns"
+        case maxAdditionalTurns = "max_additional_turns"
+    }
+}
+
+public struct GoalExtensionReceipt: Decodable, Sendable {
+    public let operationID: String
+    public let goalID: String
+    public let turnLimit: UInt32
+
+    enum CodingKeys: String, CodingKey {
+        case operationID = "operation_id"
+        case goalID = "goal_id"
+        case turnLimit = "turn_limit"
+    }
+}
+
+extension EvError {
+    public var goalExtendRefusal: GoalExtendReason? {
+        guard status == 409, code == "conflict" else { return nil }
+        return reason.flatMap(GoalExtendReason.init(rawValue:))
+    }
+}
+
+extension EvClient {
+    public func goalExtensionPreview(_ session: String) async throws -> GoalExtensionPreview {
+        try await send(request("/v1/sessions/\(session)/goal/extension"), as: GoalExtensionPreview.self)
+    }
+
+    /// Retain all four fields on an uncertain reply. A receipt proves admission, not execution.
+    public func extendGoal(
+        _ session: String, goalID: String, revision: UInt64, additionalTurns: UInt32, operationID: String
+    ) async throws -> CommandReceipt {
+        try await commandReceipt(session, .extendGoal(
+            goalID: goalID, revision: revision, additionalTurns: additionalTurns, operationID: operationID
+        ))
+    }
+}
+
 /// A change to a session's goal, as the journal records it: an objective
 /// the session keeps working toward, turn after turn, until it is done.
 public struct GoalChange: Decodable, Sendable {

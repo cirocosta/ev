@@ -14,7 +14,11 @@ pub(super) struct Before {
 }
 
 impl Before {
-    pub(super) fn capture(state: &State, event: &Event) -> Option<Self> {
+    pub(super) fn capture(
+        state: &State,
+        event: &Event,
+        input: Option<&crate::Input>,
+    ) -> Option<Self> {
         matches!(
             event.kind.as_str(),
             crate::TYPE_PLANNING | crate::TYPE_GOAL | crate::TYPE_INPUT
@@ -24,7 +28,10 @@ impl Before {
             goal: state
                 .goal
                 .as_ref()
-                .filter(|_| event.kind == crate::TYPE_GOAL)
+                .filter(|_| {
+                    event.kind == crate::TYPE_GOAL
+                        || input.is_some_and(|input| input.goal_extension.is_some())
+                })
                 .map(|goal| (goal.id.clone(), goal.since, goal.status.clone())),
         })
     }
@@ -51,6 +58,18 @@ impl Before {
                         .as_ref()
                         .is_some_and(|goal| goal.id == input.id && goal.since == event.seq),
                 })
+            }
+            crate::TYPE_INPUT
+                if self
+                    .goal
+                    .as_ref()
+                    .is_some_and(|(_, _, status)| status == GOAL_BUDGET_LIMITED)
+                    && state
+                        .goal
+                        .as_ref()
+                        .is_some_and(|goal| goal.status == GOAL_WORKING) =>
+            {
+                Some(ModeTransition::GoalResumed)
             }
             crate::TYPE_GOAL => {
                 let goal = state.goal.as_ref()?;

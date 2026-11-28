@@ -2936,6 +2936,7 @@ async fn info_advertises_route_capabilities() {
         "{info}"
     );
     assert!(capabilities.iter().any(|c| c == "journal-lineage-v1"));
+    assert!(capabilities.iter().any(|c| c == ev_protocol::GOAL_EXTEND));
     assert!(
         capabilities.iter().all(|c| matches!(
             c.as_str(),
@@ -2957,10 +2958,14 @@ async fn info_advertises_route_capabilities() {
                     | "github-warm-pulls-v1"
                     | "github-image-uploads-v1"
                     | "github-image-previews-v1"
+                    | "github-mermaid-previews-v1"
                     | "github-repository-views-v1"
+                    | "github-label-selection-v1"
                     | "github-formal-review-v1"
+                    | "github-pull-ready-v1"
                     | "github-issue-input-v1"
                     | ev_protocol::PLAN_FEEDBACK
+                    | ev_protocol::GOAL_EXTEND
             )
         )),
         "{info}"
@@ -4872,9 +4877,14 @@ async fn info_keeps_the_provider_row_schema() {
             "github-warm-pulls-v1",
             "github-image-uploads-v1",
             "github-image-previews-v1",
+            "github-mermaid-previews-v1",
             "github-repository-views-v1",
+            "github-label-selection-v1",
+            "github-formal-review-v1",
+            "github-pull-ready-v1",
             "github-issue-input-v1",
-            ev_protocol::PLAN_FEEDBACK
+            ev_protocol::PLAN_FEEDBACK,
+            ev_protocol::GOAL_EXTEND
         ])
     );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
@@ -4940,9 +4950,14 @@ async fn info_reads_credentials_on_every_request() {
             "github-warm-pulls-v1",
             "github-image-uploads-v1",
             "github-image-previews-v1",
+            "github-mermaid-previews-v1",
             "github-repository-views-v1",
+            "github-label-selection-v1",
+            "github-formal-review-v1",
+            "github-pull-ready-v1",
             "github-issue-input-v1",
-            ev_protocol::PLAN_FEEDBACK
+            ev_protocol::PLAN_FEEDBACK,
+            ev_protocol::GOAL_EXTEND
         ])
     );
     let audit = provider_row(&signed_in, "audit");
@@ -5012,9 +5027,14 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "github-warm-pulls-v1",
             "github-image-uploads-v1",
             "github-image-previews-v1",
+            "github-mermaid-previews-v1",
             "github-repository-views-v1",
+            "github-label-selection-v1",
+            "github-formal-review-v1",
+            "github-pull-ready-v1",
             "github-issue-input-v1",
-            ev_protocol::PLAN_FEEDBACK
+            ev_protocol::PLAN_FEEDBACK,
+            ev_protocol::GOAL_EXTEND
         ])
     );
     assert_eq!(info["defaults"]["effort"], "high");
@@ -5808,6 +5828,61 @@ async fn notification_resume_retries_its_failed_sync_over_http() {
             .count(),
         1
     );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn goal_extension_routes_publish_eligibility_and_exact_receipts() {
+    let (root, app) = fixture(true);
+    let id = "d".repeat(32);
+    let goal = "a".repeat(32);
+    let operation = "b".repeat(32);
+    let commands = format!("/v1/sessions/{id}/commands");
+    let preview = format!("/v1/sessions/{id}/goal/extension");
+    let journal = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
+    let records = [
+        json!({"type":"session","session":{"id":id,"cwd":root.path(),"settings":{"provider":"unconfigured-goal-test"}}}),
+        json!({"type":"goal","goal":{"action":"set","id":goal,"objective":"Ship","budget":1}}),
+        json!({"type":"turn.start","turn_start":{"id":"t"}}),
+        json!({"type":"turn.end","turn_end":{"id":"t","status":"done","goal":goal}}),
+        json!({"type":"goal","goal":{"action":"limit","id":goal,"limit":"turns"}}),
+    ];
+    let mut contents = String::new();
+    for (i, mut record) in records.into_iter().enumerate() {
+        record["seq"] = json!(i + 1);
+        record["time"] = json!("2026-11-23T10:00:00Z");
+        contents.push_str(&record.to_string());
+        contents.push('\n');
+    }
+    std::fs::write(journal, contents).unwrap();
+    let response = request(app.clone(), "GET", &preview, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(
+        value(response).await,
+        json!({"goal_id":goal,"revision":5,"objective":"Ship","turn_limit":1,"turns_used":1,"min_additional_turns":1,"max_additional_turns":99})
+    );
+    let mut command = json!({"type":"goal.extend","goal_id":goal,"revision":4,"additional_turns":3,"operation_id":operation});
+    let response = request(app.clone(), "POST", &commands, &command.to_string()).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(value(response).await["reason"], "goal_extend_stale");
+    command["revision"] = json!(5);
+    let mut unknown = command.clone();
+    unknown["budget"] = json!(42);
+    assert_eq!(
+        request(app.clone(), "POST", &commands, &unknown.to_string())
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    for _ in 0..2 {
+        let response = request(app.clone(), "POST", &commands, &command.to_string()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            value(response).await,
+            json!({"seq":6,"goal_extension":{"operation_id":operation,"goal_id":goal,"turn_limit":4}})
+        );
+    }
     app.sessions.shutdown().unwrap();
 }
 

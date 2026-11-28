@@ -306,9 +306,15 @@ public final class EvClient: Sendable {
     public struct CommandReceipt: Decodable, Sendable {
         public let seq: UInt64?
         public let lineage: String?
+        public let goalExtension: GoalExtensionReceipt?
+
+        enum CodingKeys: String, CodingKey {
+            case seq, lineage
+            case goalExtension = "goal_extension"
+        }
     }
 
-    private func commandReceipt(_ session: String, _ command: Command) async throws -> CommandReceipt {
+    func commandReceipt(_ session: String, _ command: Command) async throws -> CommandReceipt {
         let data = try JSONEncoder().encode(command)
         let r = request("/v1/sessions/\(session)/commands", method: "POST", body: data)
         return try await send(r, as: CommandReceipt.self)
@@ -336,7 +342,7 @@ public final class EvClient: Sendable {
         do {
             return try await commandReceipt(session, command)
         } catch let e as EvError where e.status == 409 && e.code == "not_controller" {
-            if command.takesControl {
+            if command.takesControl || command.isGoalExtension {
                 throw e
             }
             if let (guarded, capability) = command.takingControl,
