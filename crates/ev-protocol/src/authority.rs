@@ -32,7 +32,6 @@ pub struct AuthoritativeState {
     pub view: State,
     pub session: Value,
     pub last_seq: u64,
-    last_goal_change: u64,
     pub turn: Option<String>,
     /// Full durable message payloads, including host facts and provenance.
     /// The model messages are decoded from them when asked for, rather than
@@ -385,8 +384,7 @@ impl AuthoritativeState {
 
     /// The last change to the current goal, including a goal set by Plan input.
     pub fn goal_revision(&self) -> u64 {
-        self.last_goal_change
-            .max(self.view.goal.as_ref().map_or(0, |goal| goal.since))
+        self.view.goal_revision()
     }
 
     /// Commit an admitted event after durability. A different intervening event
@@ -416,9 +414,6 @@ impl AuthoritativeState {
             self.retain_mail(raw, &event.kind);
         } else {
             self.retain(raw, line, &event, message);
-        }
-        if event.kind == "goal" && text(&raw["goal"], "action") != "audit" {
-            self.last_goal_change = seq;
         }
         self.last_seq = seq;
         self.turn.clone_from(&self.view.turn);

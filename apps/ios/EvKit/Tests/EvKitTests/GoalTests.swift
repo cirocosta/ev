@@ -75,6 +75,30 @@ private func audit(_ verdict: String, _ reason: String) -> String {
     #expect(try json(.pauseGoal) == #"{"type":"goal.pause"}"#)
     #expect(try json(.resumeGoal) == #"{"type":"goal.resume"}"#)
     #expect(try json(.clearGoal) == #"{"type":"goal.clear"}"#)
+    #expect(try json(.extendGoal(goalID: "g1", revision: 4, additionalTurns: 4, operationID: "key")) ==
+        #"{"additional_turns":4,"goal_id":"g1","operation_id":"key","revision":4,"type":"goal.extend"}"#)
+}
+
+@Test func goalExtensionWireAndTranscript() throws {
+    let decoder = JSONDecoder()
+    let ready = #"{"goal_id":"g1","revision":9,"objective":"ship it","turn_limit":8,"turns_used":8,"min_additional_turns":1,"max_additional_turns":92}"#
+    let offer = try decoder.decode(GoalExtensionPreview.self, from: Data(ready.utf8))
+    #expect(offer.goalID == "g1" && offer.revision == 9 && offer.additionalTurns == (1 ... 92))
+    let unknown = #"{"reason":"future_reason","min_additional_turns":1,"max_additional_turns":92}"#
+    #expect(try decoder.decode(GoalExtensionPreview.self, from: Data(unknown.utf8)).additionalTurns == nil)
+    let response = #"{"seq":10,"goal_extension":{"operation_id":"key","goal_id":"g1","turn_limit":12}}"#
+    let receipt = try decoder.decode(EvClient.CommandReceipt.self, from: Data(response.utf8))
+    #expect(receipt.seq == 10 && receipt.goalExtension?.operationID == "key" && receipt.goalExtension?.turnLimit == 12)
+
+    let set = goal(#""action":"set","objective":"ship it""#)
+    let worked = #""type":"turn.end","turn_end":{"id":"t1","status":"done","goal":"g1"}"#
+    let limit = goal(#""action":"limit","limit":"turns""#)
+    let input = #""type":"input","input":{"id":"key","mode":"queue","from":"goal","text":"Continue","goal_extension":{"goal_id":"g1","revision":9,"additional_turns":4,"turn_limit":12}}"#
+    let spent = [set] + Array(repeating: worked, count: 8) + [limit, input]
+    var t = try folded(spent)
+    #expect(t.goal?.status == .working && t.goal?.budget == 12 && t.goal?.used == 8)
+    t = try folded(spent + [goal(#""action":"milestone","reason":"verified a batch""#)])
+    #expect(t.goal?.budget == 12 && t.goal?.used == 0 && t.goal?.milestones == 1)
 }
 
 // MARK: plan mode

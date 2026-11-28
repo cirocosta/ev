@@ -5,6 +5,7 @@ import Foundation
 /// so each case encodes exactly the fields it sets.
 public enum Command: Encodable, Sendable {
     public static let planFeedbackCapability = "plan-feedback-v1"
+    public static let goalExtendCapability = "goal-extend-v1"
 
     case claimControl
     /// `turn` names the running turn a steering input is for; the server
@@ -25,6 +26,7 @@ public enum Command: Encodable, Sendable {
     case setGoal(id: String, objective: String)
     case pauseGoal
     case resumeGoal
+    case extendGoal(goalID: String, revision: UInt64, additionalTurns: UInt32, operationID: String)
     case clearGoal
     /// Accepts the plan as presented and starts its implementation as a
     /// goal: the exact revision and text that were reviewed.
@@ -48,7 +50,10 @@ public enum Command: Encodable, Sendable {
         case type, id, text, mode, attachments, input, expect, turn, lineage
         case approval, approved, reason, question, answers
         case provider, model, effort, enabled, objective, implementation, version, content, goal
-        case title
+        case title, revision
+        case goalID = "goal_id"
+        case additionalTurns = "additional_turns"
+        case operationID = "operation_id"
         case request = "request_id"
         case planRevision = "plan_revision"
         case takeControl = "take_control"
@@ -113,7 +118,7 @@ public enum Command: Encodable, Sendable {
         case let .setPlanning(enabled):
             try c.encode("planning.set", forKey: .type)
             try c.encode(enabled, forKey: .enabled)
-        case .setGoal, .pauseGoal, .resumeGoal, .clearGoal, .implementPlan, .revisePlan, .changeTitle:
+        case .setGoal, .pauseGoal, .resumeGoal, .extendGoal, .clearGoal, .implementPlan, .revisePlan, .changeTitle:
             try encodeWork(into: &c)
         }
     }
@@ -131,6 +136,12 @@ extension Command {
         case .pauseGoal: try c.encode("goal.pause", forKey: .type)
         case .resumeGoal: try c.encode("goal.resume", forKey: .type)
         case .clearGoal: try c.encode("goal.clear", forKey: .type)
+        case let .extendGoal(goalID, revision, additionalTurns, operationID):
+            try c.encode("goal.extend", forKey: .type)
+            try c.encode(goalID, forKey: .goalID)
+            try c.encode(revision, forKey: .revision)
+            try c.encode(additionalTurns, forKey: .additionalTurns)
+            try c.encode(operationID, forKey: .operationID)
         case let .implementPlan(id, version, content):
             // the server takes exactly this: a steer with fixed words.
             try c.encode("input.submit", forKey: .type)
@@ -214,6 +225,11 @@ extension Command {
         case .decide, .answer: true
         default: false
         }
+    }
+
+    var isGoalExtension: Bool {
+        if case .extendGoal = self { return true }
+        return false
     }
 
     /// Already sent to take control with itself: never followed by a claim.

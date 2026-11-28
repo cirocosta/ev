@@ -255,6 +255,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions/{}/events", CLIENT, Empty, Async(sessions::events)),
         // every command a client sends a session; each takes any client.
         route(M::POST, "/v1/sessions/{}/commands", CLIENT, JSON, Blocking(sessions::command)),
+        route(M::GET, "/v1/sessions/{}/goal/extension", CLIENT, Empty, Blocking(sessions::goal_extension)),
         route(M::PUT, "/v1/sessions/{}/archive", CLIENT, JSON, Blocking(sessions::archive)),
         route(M::DELETE, "/v1/sessions/{}/archive/workspace", CLIENT, Empty, Blocking(sessions::confirm_archive_cleanup)),
         route(M::GET, "/v1/sessions/{}", CLIENT, Empty, Async(sessions::show)),

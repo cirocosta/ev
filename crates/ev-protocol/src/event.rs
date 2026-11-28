@@ -729,6 +729,8 @@ pub struct Input {
     pub resume: Option<Box<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implementation: Option<PlanImplementation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal_extension: Option<Box<crate::GoalExtension>>,
     /// The presented revision a queued plan comment was written against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_revision: Option<Box<str>>,
