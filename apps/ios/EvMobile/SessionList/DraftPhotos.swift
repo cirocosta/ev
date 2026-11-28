@@ -65,12 +65,14 @@ final class DraftPhotos {
             // only slots for pictures that wait: none held when none do.
             let waiting = await shares.available().count
             shareRoom = min(room, waiting)
-            let taken = await shares.take(room: shareRoom)
+            let claimed = await shares.claim(room: shareRoom)
             shareRoom = 0
-            preparing += taken.count
-            for (file, data) in taken {
+            preparing += claimed.count
+            // one at a time: only a prepared photo is held, never a queue
+            // of originals.
+            for file in claimed {
                 defer { preparing -= 1 }
-                guard let data, let photo = try? await Composer.prepare(data) else {
+                guard let photo = await ShareIntake.prepare(file) else {
                     shares.fail(file)
                     report("A shared picture could not be read. It stays saved for ev.")
                     continue
