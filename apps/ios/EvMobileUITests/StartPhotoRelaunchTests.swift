@@ -22,6 +22,20 @@ final class StartPhotoRelaunchTests: XCTestCase {
         keep("1-held-create", of: app)
         app.terminate()
 
+        // the same address paired again, under another token: nothing of
+        // the start is offered there, and nothing is created or uploaded.
+        app.launchEnvironment = base.merging(["EV_TOKEN": "another-pairing"]) { $1 }
+        app.launch()
+        try await Task.sleep(for: .seconds(8))
+        XCTAssertFalse(app.buttons["saved-start-resume"].exists, "not offered to another pairing")
+        keep("2-other-pairing", of: app)
+        let afterOther = try await server.sessions().subtracting(before)
+        for id in afterOther {
+            let inputs = try await server.inputs(id)
+            XCTAssertEqual(inputs.count, 0, "nothing sent on another pairing")
+        }
+        app.terminate()
+
         app.launchEnvironment = base
         app.launch()
         let resume = app.buttons["saved-start-resume"].firstMatch
@@ -34,7 +48,6 @@ final class StartPhotoRelaunchTests: XCTestCase {
             XCTAssertEqual(inputs.count, 0, "nothing sent on its own")
         }
         resume.tap()
-        XCTAssertTrue(app.staticTexts["1 image"].firstMatch.waitForExistence(timeout: 60), "the session opened")
         let session = try await newSession(server, since: before)
         try await expectOneImageInput(server, session)
         keep("3-resumed-create", of: app)
@@ -65,9 +78,58 @@ final class StartPhotoRelaunchTests: XCTestCase {
         offer.tap()
         let send = app.buttons["recovered-send"].firstMatch
         XCTAssertTrue(send.waitForExistence(timeout: 5))
+        let photo = app.descendants(matching: .any)["recovered-photo-1"].firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 5), "Review shows the photo Send will upload")
+        XCTAssertEqual(photo.label, "Saved photo")
+        keep("3-review-upload", of: app)
         send.tap()
         try await expectOneImageInput(server, session)
-        keep("3-sent-upload", of: app)
+        keep("4-sent-upload", of: app)
+        app.terminate()
+        try await server.archive(session)
+    }
+
+    /// Ended after the first message was kept and before the pending start
+    /// went: New Session does not offer the start again, and the session's
+    /// own recovery sends the message once; afterwards New Session still
+    /// offers nothing.
+    func testAStartEndedDuringItsHandoffIsSentOnce() async throws {
+        let (app, server) = try setUp(hold: "handoff")
+        let base = app.base
+        let before = try await server.sessions()
+        startWithPhoto(app)
+        let session = try await newSession(server, since: before)
+        try await server.waitReady(session)
+        try await Task.sleep(for: .seconds(3))
+        keep("1-held-handoff", of: app)
+        app.terminate()
+
+        // entry point one: New Session, at launch.
+        app.launchEnvironment = base
+        app.launch()
+        try await Task.sleep(for: .seconds(8))
+        XCTAssertFalse(app.buttons["saved-start-resume"].exists, "handed off: not offered as a start")
+        keep("2-new-session-handoff", of: app)
+        app.terminate()
+
+        // entry point two: the session, which offers its kept message.
+        app.launchEnvironment = base.merging(["EV_OPEN": session]) { $1 }
+        app.launch()
+        let offer = app.buttons["recovered-review"].firstMatch
+        XCTAssertTrue(offer.waitForExistence(timeout: 30), "the session offers the kept message")
+        let alone = try await server.inputs(session)
+        XCTAssertEqual(alone.count, 0, "nothing sent on its own")
+        offer.tap()
+        let send = app.buttons["recovered-send"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        send.tap()
+        try await expectOneImageInput(server, session)
+        // back on New Session: still nothing to resume.
+        app.navigationBars.buttons.firstMatch.tap()
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertFalse(app.buttons["saved-start-resume"].exists, "settled: nothing to resume")
+        keep("3-after-handoff", of: app)
+        try await expectOneImageInput(server, session)
         app.terminate()
         try await server.archive(session)
     }

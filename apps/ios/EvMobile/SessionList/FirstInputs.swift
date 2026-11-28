@@ -55,7 +55,9 @@ struct StagedPhoto: Codable, Hashable {
 /// of it runs on the main actor. Only a start, the first send's outcome
 /// and opening a session touch it.
 actor FirstInputs {
-    static let shared = FirstInputs(directory: URL.applicationSupportDirectory.appending(path: "first-inputs"))
+    static let shared = FirstInputs(
+        directory: URL.applicationSupportDirectory.appending(path: "first-inputs"), starts: .shared
+    )
 
     /// What a start kept, for which session, and when.
     struct Kept: Codable, Equatable {
@@ -63,9 +65,16 @@ actor FirstInputs {
         let session: String
         let input: FirstInput
         let at: Date
+        /// The pairing it was kept under (`Endpoint.pairing`). A file
+        /// without one is from before pairings were named: it does not
+        /// decode, and is never offered.
+        var pairing: String
     }
 
     private let directory: URL
+    /// Photo starts kept from before their create request: settling the
+    /// first message settles its start too.
+    private let starts: PendingStarts?
 
     #if DEBUG
         /// Where a test stops the first send, to end the app there:
@@ -73,19 +82,24 @@ actor FirstInputs {
         static let hold = ProcessInfo.processInfo.environment["EV_FIRST_INPUT_HOLD"]
     #endif
 
-    init(directory: URL) {
+    init(directory: URL, starts: PendingStarts? = nil) {
         self.directory = directory
+        self.starts = starts
     }
 
     /// The id a start's first message goes under, and whether it is kept
     /// on disk: only then may the start let go of its draft. A start with
     /// no message, as one by voice, keeps nothing.
-    func start(_ text: String, photos: [StagedPhoto] = [], for ref: SessionRef) -> (id: String, kept: Bool) {
-        let id = EvID.make()
+    /// `id` is the attempt's, fixed before its create request, so a start
+    /// handed off twice is still one input.
+    func start(
+        _ text: String, photos: [StagedPhoto] = [], id: String = EvID.make(), pairing: String = "",
+        for ref: SessionRef
+    ) -> (id: String, kept: Bool) {
         let input = FirstInput(id: id, text: text, photos: photos)
         guard !input.isEmpty else { return (id, true) }
         do {
-            try keep(input, for: ref)
+            try keep(input, for: ref, pairing: pairing)
             return (id, true)
         } catch {
             return (id, false)
@@ -93,8 +107,8 @@ actor FirstInputs {
     }
 
     /// Writes `input` for the session at `ref`; on disk when it returns.
-    func keep(_ input: FirstInput, for ref: SessionRef, now: Date = .now) throws {
-        let kept = Kept(server: ref.server, session: ref.id, input: input, at: now)
+    func keep(_ input: FirstInput, for ref: SessionRef, now: Date = .now, pairing: String = "") throws {
+        let kept = Kept(server: ref.server, session: ref.id, input: input, at: now, pairing: pairing)
         let data = try JSONEncoder().encode(kept)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: file(for: ref), options: .atomic)
@@ -103,7 +117,15 @@ actor FirstInputs {
     /// What a start kept for the session at `ref` and has yet to send.
     /// It stays until the person sends or discards it, or the server is
     /// seen to have it: never dropped on a timer they cannot see.
-    func pending(_ ref: SessionRef) -> Kept? {
+    /// Only under the pairing it was kept under: the same address paired
+    /// again is another owner, and gets nothing of this.
+    func pending(_ ref: SessionRef, pairing: String = "") -> Kept? {
+        guard let kept = stored(ref), kept.pairing == pairing else { return nil }
+        return kept
+    }
+
+    /// The file's record for `ref`, whatever pairing kept it.
+    private func stored(_ ref: SessionRef) -> Kept? {
         guard let data = try? Data(contentsOf: file(for: ref)),
               let kept = try? JSONDecoder().decode(Kept.self, from: data),
               kept.server == ref.server, kept.session == ref.id
@@ -115,15 +137,18 @@ actor FirstInputs {
     /// kept by their refs from now on, not their bytes. Only while the
     /// file still holds that input, not a newer start's.
     func attach(_ attachments: [Attachment], to id: String, at ref: SessionRef) throws {
-        guard let kept = pending(ref), kept.input.id == id else { return }
+        guard let kept = stored(ref), kept.input.id == id else { return }
         let input = FirstInput(id: id, text: kept.input.text, attachments: attachments)
-        try keep(input, for: ref, now: kept.at)
+        try keep(input, for: ref, now: kept.at, pairing: kept.pairing)
     }
 
     /// The input `id` of the session at `ref` needs keeping no more: the
     /// server has it, refused it, or the person has it back. Its file
     /// goes only if it still holds that input, not a newer start's.
-    func settle(_ id: String, at ref: SessionRef) {
+    func settle(_ id: String, at ref: SessionRef) async {
+        // a photo start handed off as this input is done with as well:
+        // after a relaunch it is not offered again under the same id.
+        await starts?.settle(server: ref.server, session: ref.id, input: id)
         guard let data = try? Data(contentsOf: file(for: ref)),
               let kept = try? JSONDecoder().decode(Kept.self, from: data), kept.input.id == id
         else { return }

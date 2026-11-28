@@ -4,14 +4,19 @@ import Foundation
 import Testing
 
 /// A photo start is on disk before its create request (#1568), and a
-/// relaunch resumes that same attempt: same id, server and request.
+/// relaunch resumes that same attempt: same id, server, pairing, first
+/// input and request, or nothing at all.
 @MainActor
 struct PendingStartTests {
     let directory = FileManager.default.temporaryDirectory.appending(path: "pending-starts-\(UUID().uuidString)")
+    let firstsDirectory = FileManager.default.temporaryDirectory.appending(path: "firsts-\(UUID().uuidString)")
     let server = URL(string: "http://127.0.0.1:9")!
     let repository = EvClient.Repository(url: "https://github.com/cirocosta/ev", branch: "main")
+    var pairing: Endpoint {
+        Endpoint(baseURL: server, token: "first-token", pairing: "pairing-1")
+    }
 
-    func sent(photos: Int) -> Attempt {
+    func sent(photos: Int, issues: [EvClient.GitHubIssueInput] = []) -> Attempt {
         var attempt = Attempt.next(
             after: nil, place: .repositories([repository]), project: "p", chosen: nil, target: server
         )
@@ -19,9 +24,17 @@ struct PendingStartTests {
         _ = attempt.confirms(
             StartSettings(provider: "codex", model: "gpt-6.2-sol", effort: "low"), projectID: "pid",
             permissions: "full-access", prompt: Draft(text: "/plan look", revision: 4),
-            photos: Array(repeating: StartPhoto(photo: photo), count: photos)
+            photos: Array(repeating: StartPhoto(photo: photo), count: photos), issues: issues
         )
+        attempt.pairing = pairing
         return attempt
+    }
+
+    func issue(_ number: Int) throws -> EvClient.GitHubIssueInput {
+        try #require(EvClient.GitHubIssueInput(
+            number: number, address: "https://github.com/cirocosta/ev/issues/\(number)",
+            repository: GitHub.Repository(owner: "cirocosta", name: "ev")
+        ))
     }
 
     /// Remove A, add B, then resume after a lost create reply or a failed
@@ -36,9 +49,9 @@ struct PendingStartTests {
         #expect(ResumePayload.differs(saved, draft: draft, photos: [photoB]), "A removed, B added")
         #expect(ResumePayload.differs(saved, draft: Draft(text: "/plan look again", revision: 5), photos: [photoA]))
 
-        let id = saved.id
+        let (id, input) = (saved.id, saved.firstInput)
         ResumePayload.useDraft(&saved, draft: draft, photos: [photoB])
-        #expect(saved.id == id, "the pinned create id stays")
+        #expect(saved.id == id && saved.firstInput == input, "the pinned create and input ids stay")
         #expect(saved.photos.map(\.id) == [photoB.id] && !saved.photos.contains(photoA))
     }
 
@@ -46,7 +59,7 @@ struct PendingStartTests {
     /// draft: Start waits for the choice.
     @Test func aRestoredStartAsksBeforeItGoes() throws {
         let pending = try #require(PendingStart(sent(photos: 1)))
-        let restored = pending.attempt(pairing: Endpoint(baseURL: server, token: ""))
+        let restored = try #require(pending.attempt(pairing: pairing))
         #expect(restored.restored)
         #expect(ResumePayload.differs(restored, draft: Draft(text: "", revision: 0), photos: []))
     }
@@ -56,17 +69,20 @@ struct PendingStartTests {
         #expect(PendingStart(sent(photos: 2))?.photos.count == 2)
     }
 
+    /// The whole request survives a relaunch: create id, first input id,
+    /// typed issues, place and settings.
     @Test func aPendingStartSurvivesARelaunchAndResumesTheSameAttempt() async throws {
-        let original = sent(photos: 1)
+        let original = try sent(photos: 1, issues: [issue(12), issue(13)])
         let pending = try #require(PendingStart(original))
         try await PendingStarts(directory: directory).save(pending)
 
         // a new process: a new store over the same directory.
         let found = await PendingStarts(directory: directory).all()
         #expect(found == [pending])
-        let pairing = Endpoint(baseURL: server, token: "")
-        let resumed = found[0].attempt(pairing: pairing)
+        let resumed = try #require(found[0].attempt(pairing: pairing))
         #expect(resumed.id == original.id && resumed.machine == server)
+        #expect(resumed.firstInput == original.firstInput)
+        #expect(resumed.issues == original.issues && resumed.issues.map(\.number) == [12, 13])
         #expect(resumed.place == original.place && resumed.project == "p" && resumed.projectID == "pid")
         #expect(resumed.settings == original.settings && resumed.permissions == "full-access")
         #expect(resumed.prompt?.message == "look" && resumed.prompt?.mode == .plan)
@@ -75,5 +91,64 @@ struct PendingStartTests {
 
         await PendingStarts(directory: directory).remove(server: server, session: original.id)
         #expect(await PendingStarts(directory: directory).all().isEmpty)
+    }
+
+    /// The same address paired again under another token is another
+    /// owner: the start is not restored there, nor its first message
+    /// offered, so nothing is created or uploaded.
+    @Test func anotherPairingAtTheSameAddressGetsNothing() async throws {
+        let original = sent(photos: 1)
+        let starts = PendingStarts(directory: directory)
+        try await starts.save(#require(PendingStart(original)))
+        let other = Endpoint(baseURL: server, token: "first-token", pairing: "pairing-2")
+        #expect(PendingStart(original)?.attempt(pairing: other) == nil)
+        let model = SessionsModel(clients: [EvClient(endpoint: other)])
+        let firsts = FirstInputs(directory: firstsDirectory, starts: starts)
+        #expect(await starts.offered(in: model, firsts: firsts) == nil, "not offered on the new pairing")
+        #expect(await starts.all().count == 1, "kept for the pairing it belongs to")
+
+        let ref = SessionRef(server: server, id: original.id)
+        _ = await firsts.start("look", id: original.firstInput, pairing: pairing.pairing, for: ref)
+        #expect(await firsts.pending(ref, pairing: other.pairing) == nil)
+        #expect(await firsts.pending(ref, pairing: pairing.pairing) != nil)
+    }
+
+    /// Killed after the first message was kept and before the pending
+    /// start went: the start defers to that message's recovery, and
+    /// settling the message from the session settles the start too, so
+    /// no second input is made under a fresh id.
+    @Test func aStartHandedOffDefersToItsFirstInput() async throws {
+        let original = sent(photos: 1)
+        let starts = PendingStarts(directory: directory)
+        let firsts = FirstInputs(directory: firstsDirectory, starts: starts)
+        let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
+        let ref = SessionRef(server: server, id: original.id)
+        try await starts.save(#require(PendingStart(original)))
+        #expect(await starts.offered(in: model, firsts: firsts)?.0.session == original.id, "not handed off yet")
+
+        // the handoff: kept under the attempt's own input id.
+        let written = await firsts.start("look", id: original.firstInput, pairing: pairing.pairing, for: ref)
+        #expect(written.id == original.firstInput)
+        #expect(await starts.offered(in: model, firsts: firsts) == nil, "the session's recovery offers it")
+        #expect(await starts.all().isEmpty)
+
+        // or recovery sent it first: settling the input settles the start.
+        try await starts.save(#require(PendingStart(original)))
+        await firsts.settle(original.firstInput, at: ref)
+        #expect(await starts.all().isEmpty)
+        #expect(await firsts.pending(ref) == nil)
+    }
+
+    /// A start from shared pictures keeps where they came from, so it can
+    /// still acknowledge them after a relaunch.
+    @Test func aRestoredStartKnowsItsSharedFiles() throws {
+        let inbox = ShareInbox(root: directory.appending(path: "inbox"))
+        var original = sent(photos: 2)
+        let shared = inbox.file(named: "0001-share/00")
+        original.photos[0].source = shared
+        let pending = try #require(PendingStart(original, inbox: inbox))
+        #expect(pending.sources == ["0001-share/00", nil])
+        let restored = try #require(pending.attempt(pairing: pairing, inbox: inbox))
+        #expect(restored.photos.map(\.source) == [shared, nil])
     }
 }

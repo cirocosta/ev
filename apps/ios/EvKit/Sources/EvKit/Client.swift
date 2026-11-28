@@ -9,10 +9,24 @@ public struct Endpoint: Codable, Hashable, Sendable {
     public var baseURL: URL
     /// The contents of `$EV_STATE/server-token`; empty on the tailnet.
     public var token: String
+    /// Names this pairing, apart from any earlier or later one at the
+    /// same address, with the same token or none: made when the machine
+    /// is paired, kept with it, and new each time it is paired again.
+    /// Not a secret; records kept for one pairing are scoped by it.
+    public var pairing: String
 
-    public init(baseURL: URL, token: String) {
+    public init(baseURL: URL, token: String, pairing: String = "") {
         self.baseURL = baseURL
         self.token = token
+        self.pairing = pairing
+    }
+
+    /// An endpoint saved before pairings were named reads with none.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        baseURL = try c.decode(URL.self, forKey: .baseURL)
+        token = try c.decode(String.self, forKey: .token)
+        pairing = try c.decodeIfPresent(String.self, forKey: .pairing) ?? ""
     }
 }
 

@@ -34,25 +34,73 @@ public struct ShareInbox: Sendable {
     /// share's in the order it was shared.
     public func waiting() -> [URL] {
         let fm = FileManager.default
+        let acknowledged = ledger()
         let shares = (try? fm.contentsOfDirectory(atPath: root.path(percentEncoded: false))) ?? []
         return shares.sorted().filter { !$0.hasPrefix(".") }.flatMap { name in
             let folder = root.appending(path: name, directoryHint: .isDirectory)
             let files = (try? fm.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
-            return files.sorted().filter { !$0.hasPrefix(".") }.map { folder.appending(path: $0) }
+            return files.sorted().filter { !$0.hasPrefix(".") && !acknowledged.contains("\(name)/\($0)") }
+                .map { folder.appending(path: $0) }
         }
     }
 
+    /// A shared file's name within the inbox, `share/file`: the same
+    /// across launches, wherever the container is.
+    public func name(of file: URL) -> String? {
+        let share = file.deletingLastPathComponent()
+        guard share.deletingLastPathComponent().standardizedFileURL.pathComponents
+            == root.standardizedFileURL.pathComponents
+        else { return nil }
+        return "\(share.lastPathComponent)/\(file.lastPathComponent)"
+    }
+
+    /// The file a name from `name(of:)` stands for.
+    public func file(named name: String) -> URL {
+        root.appending(path: name)
+    }
+
     /// These pictures are safe elsewhere: their files go, and a share
-    /// left with none goes too.
-    public func acknowledge(_ files: [URL]) {
+    /// left with none goes too. A file that cannot be removed is written
+    /// to a ledger instead, which `waiting` honours across launches, so
+    /// it is never offered again. Returns the files neither removed nor
+    /// recorded, which the caller must go on treating as taken.
+    @discardableResult
+    public func acknowledge(_ files: [URL]) -> [URL] {
         let fm = FileManager.default
-        for file in files where file.path(percentEncoded: false).hasPrefix(root.path(percentEncoded: false)) {
-            try? fm.removeItem(at: file)
+        var stuck: [String: URL] = [:]
+        for file in files {
+            guard let name = name(of: file) else { continue }
+            do {
+                try fm.removeItem(at: file)
+            } catch where fm.fileExists(atPath: file.path(percentEncoded: false)) {
+                stuck[name] = file
+                continue
+            } catch {}
             let folder = file.deletingLastPathComponent()
             if (try? fm.contentsOfDirectory(atPath: folder.path(percentEncoded: false)))?.isEmpty == true {
                 try? fm.removeItem(at: folder)
             }
         }
+        guard !stuck.isEmpty else { return [] }
+        // still there: recorded, so no page takes it back.
+        let recorded = ledger().union(stuck.keys)
+        let kept = recorded.filter { fm.fileExists(atPath: root.appending(path: $0).path(percentEncoded: false)) }
+        do {
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data(kept.sorted().joined(separator: "\n").utf8).write(to: ledgerFile, options: .atomic)
+            return []
+        } catch {
+            return Array(stuck.values)
+        }
+    }
+
+    private var ledgerFile: URL {
+        root.appending(path: ".acknowledged")
+    }
+
+    private func ledger() -> Set<String> {
+        guard let data = try? Data(contentsOf: ledgerFile) else { return [] }
+        return Set((String(bytes: data, encoding: .utf8) ?? "").split(separator: "\n").map(String.init))
     }
 
     /// A share being written: files are copied in one at a time, then

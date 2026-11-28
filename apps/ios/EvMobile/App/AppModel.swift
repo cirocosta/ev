@@ -1,3 +1,4 @@
+import CryptoKit
 import EvKit
 import Foundation
 import Observation
@@ -41,10 +42,12 @@ final class AppModel {
             let tokens = (env["EV_TOKEN"] ?? "").split(separator: ",", omittingEmptySubsequences: false)
                 .map(String.init)
             clients = urls.split(separator: ",").enumerated().compactMap { i, raw in
-                URL(string: String(raw)).map { EvClient(endpoint: Endpoint(
-                    baseURL: $0,
-                    token: i < tokens.count ? tokens[i] : ""
-                )) }
+                URL(string: String(raw)).map {
+                    let token = i < tokens.count ? tokens[i] : ""
+                    // the same address and token from one launch to the next
+                    // is the same pairing; another token is another.
+                    return EvClient(endpoint: Endpoint(baseURL: $0, token: token, pairing: Self.devPairing($0, token)))
+                }
             }
         } else {
             // the app is built before its first page: the keychain is
@@ -105,6 +108,11 @@ final class AppModel {
         // the list this adds to is the saved one, once it is in.
         await restoration?.value
         try await vault.keep(endpoint.token, account: endpoint.baseURL.absoluteString)
+        // a new pairing, even at an address paired before with the same
+        // token or none: what the earlier one kept is not this one's.
+        var endpoint = endpoint
+        endpoint.pairing = UUID().uuidString
+        setPairing(endpoint.pairing, for: endpoint.baseURL.absoluteString)
         // after the write: a removal at this address may have begun its
         // purge meanwhile.
         await purges[endpoint.baseURL]?.value
@@ -121,6 +129,7 @@ final class AppModel {
         try await vault.delete(account: url.absoluteString)
         let rest = clients.filter { $0.endpoint.baseURL != url }
         defaults.set(rest.map(\.endpoint.baseURL.absoluteString), forKey: Self.listKey)
+        setPairing(nil, for: url.absoluteString)
         clients = rest
         // and what this device kept of its sessions, off the main actor.
         let purging = Task { [purge] in await purge(url) }
@@ -134,6 +143,8 @@ final class AppModel {
     // MARK: persistence
 
     private static let listKey = "servers"
+    /// Each saved address's pairing id (`Endpoint.pairing`), not secret.
+    private static let pairingsKey = "server.pairings"
     /// The single server of versions before several were supported.
     private static let legacyKey = "server.url"
 
@@ -149,6 +160,31 @@ final class AppModel {
         return raws
     }
 
+    /// The saved address's pairing id. A machine saved before pairings
+    /// were named gets one now: what was kept before it, with no id, is
+    /// offered at most, never sent on its own.
+    private func pairing(for address: String) -> String {
+        if let id = (defaults.dictionary(forKey: Self.pairingsKey) as? [String: String])?[address] {
+            return id
+        }
+        let id = UUID().uuidString
+        setPairing(id, for: address)
+        return id
+    }
+
+    private func setPairing(_ id: String?, for address: String) {
+        var all = defaults.dictionary(forKey: Self.pairingsKey) as? [String: String] ?? [:]
+        all[address] = id
+        defaults.set(all, forKey: Self.pairingsKey)
+    }
+
+    /// A development pairing's id, from its address and a digest of its
+    /// token, never the token itself.
+    private nonisolated static func devPairing(_ url: URL, _ token: String) -> String {
+        let digest = SHA256.hash(data: Data("ev-dev-pairing\n\(url.absoluteString)\n\(token)".utf8))
+        return "dev-" + digest.withUnsafeBytes(Hex.encode)
+    }
+
     /// Reads the saved machines' tokens, off the main actor, and shows
     /// the machines. An unreadable credential loads as an empty token for
     /// this launch only: nothing is written back, so the stored one
@@ -156,7 +192,7 @@ final class AppModel {
     private func restore(_ saved: [String]) async {
         let tokens = await vault.tokens(of: saved)
         clients = zip(saved, tokens).compactMap { raw, token in
-            URL(string: raw).map { EvClient(endpoint: Endpoint(baseURL: $0, token: token)) }
+            URL(string: raw).map { EvClient(endpoint: Endpoint(baseURL: $0, token: token, pairing: pairing(for: raw))) }
         }
         restoring = false
         settleLaunch()

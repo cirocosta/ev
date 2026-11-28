@@ -157,10 +157,14 @@ import Testing
 
     /// A file kept before images could be attached still reads (#1568).
     @Test func aTextOnlyFileFromBeforeImagesStillDecodes() throws {
-        let legacy = #"{"server":"http://127.0.0.1:9","session":"s","input":{"id":"i","text":"old"},"at":0}"#
-        let kept = try JSONDecoder().decode(FirstInputs.Kept.self, from: Data(legacy.utf8))
+        let file = #"{"server":"http://127.0.0.1:9","session":"s","input":{"id":"i","text":"old"},"#
+            + #""at":0,"pairing":"p"}"#
+        let kept = try JSONDecoder().decode(FirstInputs.Kept.self, from: Data(file.utf8))
         #expect(kept.input == FirstInput(id: "i", text: "old"))
         #expect(kept.input.attachments.isEmpty && kept.input.photos.isEmpty)
+        // one kept before pairings were named is discarded, never offered.
+        let unnamed = #"{"server":"http://127.0.0.1:9","session":"s","input":{"id":"i","text":"old"},"at":0}"#
+        #expect((try? JSONDecoder().decode(FirstInputs.Kept.self, from: Data(unnamed.utf8))) == nil)
     }
 
     /// Photos alone are a message: kept by their bytes from the start,
