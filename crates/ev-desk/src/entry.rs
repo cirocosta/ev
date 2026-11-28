@@ -51,7 +51,7 @@ pub fn run(args: &[String]) -> u8 {
         Command::Dump { source, full } => dump_command(&paths, &source, full),
         Command::Perf(rest) => perf(&rest),
         Command::DumpHelp => 0,
-        Command::Showcase(args) => showcase_command(&args, env.theme),
+        Command::Showcase(args) => showcase_command(&args),
         Command::AutoReal { screenshot } => auto_real(&env, &paths, &screenshot),
         Command::DictationPreview => dictation_preview(),
         Command::SoundTest => not_built("this window"),
@@ -138,7 +138,7 @@ fn run_window(owner: Owner, env: &Env, launch: Launch, isolated: bool) -> u8 {
         Err(error) => return workbench_startup_failure(&error),
     };
     if dictation {
-        setup.dictation = Some(crate::dictation::Host::native(env.dictation));
+        setup.dictation = Some(crate::dictation::Host::native());
     }
     crate::window::run(setup, None, None)
 }
@@ -168,7 +168,6 @@ fn real_setup(
 
     use crate::app::Setup;
     use crate::keys::Keys;
-    use crate::paths::Theme;
     use crate::persist::Restored;
     use crate::shortcuts::Keymap;
 
@@ -216,8 +215,6 @@ fn real_setup(
             shortcuts: Some(records.shortcuts()),
         };
     }
-    setup.forced_dark = env.theme.map(|theme| theme == Theme::Dark);
-    setup.trace = env.trace.is_some();
     setup.owner = owner;
     setup.launch = launch;
     Ok(setup)
@@ -278,7 +275,7 @@ fn workbench_startup_failure(error: &std::io::Error) -> u8 {
 
 /// `showcase`: the window on the firehose, or its scripted run.
 #[cfg(target_os = "macos")]
-fn showcase_command(args: &cli::Showcase, theme: Option<crate::paths::Theme>) -> u8 {
+fn showcase_command(args: &cli::Showcase) -> u8 {
     #[cfg(feature = "perf")]
     if let Ok(mode) = std::env::var("EV_DESK_BROWSER_MEASURE") {
         return crate::browser_run::run(args, &mode);
@@ -315,7 +312,6 @@ fn showcase_command(args: &cli::Showcase, theme: Option<crate::paths::Theme>) ->
         params.events_per_sec = 0.0;
     }
     let (mut setup, _firehose) = crate::showcase::setup(params, args.follows);
-    setup.forced_dark = theme.map(|theme| theme == crate::paths::Theme::Dark);
     setup.gallery = args.gallery;
     {
         setup.browser_url = args.browser.then(|| ev_host::BROWSER_BLANK_URL.to_owned());
@@ -324,7 +320,7 @@ fn showcase_command(args: &cli::Showcase, theme: Option<crate::paths::Theme>) ->
 }
 
 #[cfg(not(target_os = "macos"))]
-fn showcase_command(_: &cli::Showcase, _: Option<crate::paths::Theme>) -> u8 {
+fn showcase_command(_: &cli::Showcase) -> u8 {
     eprintln!("ev-view: the window needs macOS");
     2
 }

@@ -131,9 +131,7 @@ is refused.
 ## Light and dark colors
 
 The terminal uses the viewer's appearance: light colors when the viewer
-is light, dark colors when it is dark. `EV_VIEW_THEME` applies to the
-terminal in the same way it applies to the rest of the viewer. When the
-system appearance changes, each terminal that this viewer controls
+is light, dark colors when it is dark. When the system appearance changes, each terminal that this viewer controls
 changes its colors at once. The shell does not restart, and the
 scrollback, selection, and scroll position stay the same. A tab that
 shows an error or an ended shell keeps its colors until it attaches

@@ -13,7 +13,7 @@
 //!
 //! Nothing here sends OS input: the phases move the views through the
 //! window's public methods, so there is no input-to-present latency to
-//! report (the status bar shows it with `EV_VIEW_TRACE`).
+//! report.
 //!
 //! The run exits non-zero if an idle phase drew a frame, or a world did
 //! not settle.

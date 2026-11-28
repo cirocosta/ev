@@ -42,61 +42,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// The appearance `EV_VIEW_THEME` forces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Theme {
-    /// The light palette.
-    Light,
-    /// The dark palette.
-    Dark,
-}
-
-/// How trace lines print on stderr.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Print {
-    /// One text line a second.
-    Text,
-    /// One JSON object per line.
-    Json,
-}
-
-/// What `EV_VIEW_TRACE` turns on: a comma-separated list of `json`,
-/// `signpost`, `chrome:PATH`, `presentations`, or any other word for text.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Trace {
-    /// The stderr format, when one was asked for.
-    pub print: Option<Print>,
-    /// Emit `os_signpost` intervals.
-    pub signpost: bool,
-    /// Write a Chrome trace event file here.
-    pub chrome: Option<PathBuf>,
-    /// Record presentation details (only with `chrome`).
-    pub presentations: bool,
-}
-
-impl Trace {
-    /// Parses the variable's value; an empty value turns nothing on.
-    pub fn parse(spec: &str) -> Option<Self> {
-        let mut trace = Self::default();
-        let mut any = false;
-        for word in spec.split(',').map(str::trim).filter(|w| !w.is_empty()) {
-            any = true;
-            if word == "signpost" {
-                trace.signpost = true;
-            } else if let Some(path) = word.strip_prefix("chrome:") {
-                trace.chrome = Some(PathBuf::from(path));
-            } else if word == "presentations" {
-                trace.presentations = true;
-            } else if word == "json" {
-                trace.print = Some(Print::Json);
-            } else {
-                trace.print = Some(Print::Text);
-            }
-        }
-        any.then_some(trace)
-    }
-}
-
 /// The environment the viewer cares about, parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Env {
@@ -108,14 +53,6 @@ pub struct Env {
     pub config: PathBuf,
     /// `CODEX_HOME`, absolute.
     pub codex: PathBuf,
-    /// `EV_VIEW_THEME`.
-    pub theme: Option<Theme>,
-    /// `EV_VIEW_SOUNDS`; anything but `0` leaves sounds on.
-    pub sounds: bool,
-    /// `EV_VIEW_DICTATION`; anything but `0` leaves the key tap on.
-    pub dictation: bool,
-    /// `EV_VIEW_TRACE`.
-    pub trace: Option<Trace>,
 }
 
 impl Env {
@@ -143,19 +80,10 @@ impl Env {
                 Ok(cwd().map_err(Error::NoCwd)?.join(path))
             }
         };
-        let text = |key: &str| get(key).and_then(|v| v.to_str());
         Ok(Self {
             state: place("EV_STATE", ".local/state/ev")?,
             config: place("EV_HOME", ".ev")?,
             codex: place("CODEX_HOME", ".codex")?,
-            theme: match text("EV_VIEW_THEME") {
-                Some("dark") => Some(Theme::Dark),
-                Some("light") => Some(Theme::Light),
-                _ => None,
-            },
-            sounds: text("EV_VIEW_SOUNDS") != Some("0"),
-            dictation: text("EV_VIEW_DICTATION") != Some("0"),
-            trace: text("EV_VIEW_TRACE").and_then(Trace::parse),
             home,
         })
     }
@@ -229,8 +157,6 @@ mod tests {
             paths.record("view-seen.json"),
             Path::new("/h/.local/state/ev/view-seen.json")
         );
-        assert!(env.sounds && env.dictation);
-        assert_eq!((env.theme, env.trace), (None, None));
     }
 
     #[test]
@@ -264,41 +190,5 @@ mod tests {
         let absolute: HashMap<OsString, OsString> =
             [("HOME".into(), "/h".into())].into_iter().collect();
         assert!(Env::from_map(&absolute, gone).is_ok());
-    }
-
-    #[test]
-    fn theme_sounds_and_dictation() {
-        let at = |key, value| env(&[("HOME", "/h"), (key, value)]).unwrap();
-        assert_eq!(at("EV_VIEW_THEME", "dark").theme, Some(Theme::Dark));
-        assert_eq!(at("EV_VIEW_THEME", "light").theme, Some(Theme::Light));
-        assert_eq!(at("EV_VIEW_THEME", "sepia").theme, None);
-        assert!(!at("EV_VIEW_SOUNDS", "0").sounds);
-        assert!(at("EV_VIEW_SOUNDS", "1").sounds);
-        assert!(!at("EV_VIEW_DICTATION", "0").dictation);
-    }
-
-    #[test]
-    fn trace_lists() {
-        assert_eq!(Trace::parse(""), None);
-        assert_eq!(Trace::parse(" , "), None);
-        assert_eq!(
-            Trace::parse("1"),
-            Some(Trace {
-                print: Some(Print::Text),
-                ..Trace::default()
-            })
-        );
-        assert_eq!(
-            Trace::parse("json, signpost,chrome:/tmp/t.json,presentations"),
-            Some(Trace {
-                print: Some(Print::Json),
-                signpost: true,
-                chrome: Some("/tmp/t.json".into()),
-                presentations: true,
-            })
-        );
-        // the last format word wins, as it did in the old viewer.
-        assert_eq!(Trace::parse("json,yes").unwrap().print, Some(Print::Text));
-        assert_eq!(Trace::parse("signpost").unwrap().print, None);
     }
 }

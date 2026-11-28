@@ -78,7 +78,7 @@ pub struct Setup {
     pub restored: Restored,
     /// The instance this window owns, whose second launches it handles.
     pub owner: Option<Owner>,
-    /// `EV_VIEW_THEME`: light or dark whatever the system says.
+    /// Pin the appearance for synthetic runs; ordinary windows follow the system.
     pub forced_dark: Option<bool>,
     /// Show the frame counters in the status bar.
     pub trace: bool,

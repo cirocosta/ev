@@ -464,9 +464,8 @@ fn make_app(
     session_config.configure_microvm_pools(&config.state_dir, setting(&config, "compute").as_ref());
     session_config.user_home = home;
     session_config.build.clone_from(&config.build);
-    let memory_enabled = setting(&config, "memory").and_then(|value| value.as_bool())
-        != Some(false)
-        && std::env::var("EV_MEMORY").as_deref() != Ok("off");
+    let memory_enabled =
+        setting(&config, "memory").and_then(|value| value.as_bool()) != Some(false);
     session_config.memory = memory_enabled.then(|| memory.clone());
     session_config.changed = Some(Arc::new(move |id, kind| {
         if notifications::affects(kind) {

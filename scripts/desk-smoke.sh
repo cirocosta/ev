@@ -88,14 +88,13 @@ done
 
 mkdir -p "$STATE/sessions" "$W/ev" "$W/codex" "$W/home" "$W/work/atlas" "$W/work/created" "$OUT"
 chmod 700 "$W" "$STATE" "$STATE/sessions" "$W/ev" "$W/codex"
-printf '%s\n' '{"tailscale": false}' >"$W/ev/settings.json"
+printf '%s\n' '{"tailscale": false, "notification_sounds": false, "dictation": false}' >"$W/ev/settings.json"
 chmod 600 "$W/ev/settings.json"
 swiftc -O "$ROOT/scripts/parity-capture.swift" -o "$W/tools" 2>&1 | grep -v '^$' >&2 || true
 [ -x "$W/tools" ] || fail "cannot build the swift helper"
 
 # one scratch environment for the server, the CLI and the viewer it starts
 export EV_STATE=$STATE EV_HOME=$W/ev CODEX_HOME=$W/codex HOME=$W/home
-export EV_VIEW_THEME=light EV_VIEW_SOUNDS=0 EV_VIEW_DICTATION=0
 
 A=$(python3 -I "$ROOT/scripts/parity-journals.py" composer "$STATE/sessions")
 B=$(python3 -I "$ROOT/scripts/parity-journals.py" dense "$STATE/sessions")

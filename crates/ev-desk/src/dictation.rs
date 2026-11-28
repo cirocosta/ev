@@ -7,7 +7,6 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSWorkspace};
 
 /// The process's dictation service, explicitly owned by the ordinary viewer.
 pub struct Host {
-    allowed: bool,
     started: bool,
     applied: Option<bool>,
     backend: Backend,
@@ -22,9 +21,8 @@ enum Backend {
 
 impl Host {
     #[cfg(target_os = "macos")]
-    pub(crate) fn native(allowed: bool) -> Self {
+    pub(crate) fn native() -> Self {
         Self {
-            allowed,
             started: false,
             applied: None,
             backend: Backend::Native,
@@ -33,9 +31,8 @@ impl Host {
 
     /// A per-window effect recorder that never accesses native services.
     #[cfg(feature = "probe")]
-    pub fn probe(allowed: bool, effects: std::sync::Arc<std::sync::Mutex<Vec<bool>>>) -> Self {
+    pub fn probe(effects: std::sync::Arc<std::sync::Mutex<Vec<bool>>>) -> Self {
         Self {
-            allowed,
             started: false,
             applied: None,
             backend: Backend::Probe(effects),
@@ -43,7 +40,7 @@ impl Host {
     }
 
     pub(crate) fn start(&mut self) {
-        if self.started || !self.allowed {
+        if self.started {
             return;
         }
         #[cfg(target_os = "macos")]

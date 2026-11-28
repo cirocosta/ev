@@ -2,7 +2,9 @@
 # Paired captures of the old viewer (ev-view) and the new one (ev-desk) on
 # the same session, from their real on-screen windows, for a visual parity
 # review. The scenarios are in docs/ev-desk/captures/scenarios.toml; the
-# output is a directory a scenario and theme, and index.md.
+# output is a directory per scenario and system appearance, and index.md.
+# Select Light or Dark in macOS before running; use separate output directories
+# to keep both runs. Neither viewer's appearance is overridden.
 #
 #   scripts/parity-capture.sh --out DIR [--only ID]... [--skip-build]
 #                             [--no-motion] [--keep]
@@ -122,6 +124,14 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 log() { echo "parity-capture: $*" >&2; }
+
+system_theme() {
+    if [ "$(defaults read -g AppleInterfaceStyle 2>/dev/null || true)" = Dark ]; then
+        echo dark
+    else
+        echo light
+    fi
+}
 
 api() { curl -sf --unix-socket "$STATE/ev.sock" -H 'X-Ev-Client: parity-capture' "$@"; }
 
@@ -382,24 +392,24 @@ capture_stable() { # FILE
 
 # starts a viewer with its own HOME, EV_HOME and records, on the scratch
 # server: sets VPID
-launch_viewer() { # OLD|NEW THEME SIZE ARGS...
-    local which=$1 theme=$2 size=$3 vh binary pose=
+launch_viewer() { # OLD|NEW SIZE ARGS...
+    local which=$1 size=$2 vh binary pose=
     # the pose is the new viewer's: the old one is captured as it is
     [ "$which" = new ] && [ "${POSE:--}" != - ] && pose=$POSE
-    shift 3
+    shift 2
     rm -rf "$STATE"/view-* "$STATE"/viewer-*
     vh=$W/home-$which
     rm -rf "$vh"
     mkdir -p "$vh/ev" "$vh/h"
     chmod 700 "$vh" "$vh/ev"
-    printf '%s\n' '{"tailscale": false}' >"$vh/ev/settings.json"
+    printf '%s\n' '{"tailscale": false, "notification_sounds": false, "dictation": false}' >"$vh/ev/settings.json"
     chmod 600 "$vh/ev/settings.json"
     case $which in
     old) binary=$OLD_BIN ;;
     new) binary=$BIN/ev-view ;;
     esac
     EV_STATE=$STATE EV_HOME=$vh/ev CODEX_HOME=$W/codex HOME=$vh/h \
-        EV_VIEW_THEME=$theme EV_VIEW_SOUNDS=0 EV_VIEW_DICTATION=0 EV_DESK_WINDOW=$size EV_DESK_POSE=$pose \
+        EV_DESK_WINDOW=$size EV_DESK_POSE=$pose \
         "$binary" "$@" >"$W/$which.log" 2>&1 &
     VPID=$!
 }
@@ -436,17 +446,17 @@ run_steps() { # STEPS (separated by |)
 }
 
 # one capture of one viewer: FILE
-capture_viewer() { # OLD|NEW THEME SIZE AFTER FILE ARGS...
-    local which=$1 theme=$2 size=$3 after=$4 file=$5 steps=
+capture_viewer() { # OLD|NEW SIZE AFTER FILE ARGS...
+    local which=$1 size=$2 after=$3 file=$4 steps=
     case $which in old) steps=$STEPS_OLD ;; new) steps=$STEPS_NEW ;; esac
-    shift 5
+    shift 4
     if [ -n "$CUR_SID" ] && [ -f "$W/pristine/$CUR_SID.jsonl" ]; then
         # the other viewer's typed turns are not part of this capture
         stop_server
         cp "$W/pristine/$CUR_SID.jsonl" "$STATE/sessions/$CUR_SID.jsonl"
         start_server
     fi
-    launch_viewer "$which" "$theme" "$size" "$@"
+    launch_viewer "$which" "$size" "$@"
     if ! fit_window "$VPID" "$size"; then
         log "$which: no window of $size; see $W/$which.log"
         quit_viewer
@@ -523,6 +533,7 @@ if [ $need_live = 1 ]; then
     done <"$ROWS"
 fi
 
+APPEARANCE=$(system_theme)
 while IFS=$'\t' read -r kind id title journal opened size themes after manual steps_old steps_new pose; do
     if [ "$kind" = M ]; then
         M_FPS=$id M_SKIP=$title M_SECONDS=$journal M_RESIZE=$opened M_RESIZE_AT=$size
@@ -567,14 +578,25 @@ while IFS=$'\t' read -r kind id title journal opened size themes after manual st
         echo "- old viewer commit: \`$REFERENCE\` (ev-view, from docs/ev-desk/reference)"
         echo "- new viewer commit: \`$REV\` (ev-view from crate ev-desk, built from this checkout)"
     } >>"$INDEX_BODY"
-    for theme in ${themes//,/ }; do
+    for theme in "$APPEARANCE"; do
+        case ,$themes, in
+            *,$theme,*) ;;
+            *) echo "- $theme: not requested by this scenario" >>"$INDEX_BODY"; continue ;;
+        esac
+        if [ "$(system_theme)" != "$theme" ]; then
+            log "system appearance changed; rerun with Light or Dark selected"
+            exit 1
+        fi
         dir=$OUT/$id/$theme
         mkdir -p "$dir"
         status=captured
         {
-            capture_viewer old "$theme" "$size" "${after/#-/}" "$dir/old.png" ${args[@]+"${args[@]}"} &&
-                capture_viewer new "$theme" "$size" "${after/#-/}" "$dir/new.png" ${args[@]+"${args[@]}"}
+            capture_viewer old "$size" "${after/#-/}" "$dir/old.png" ${args[@]+"${args[@]}"} &&
+                capture_viewer new "$size" "${after/#-/}" "$dir/new.png" ${args[@]+"${args[@]}"}
         } || status="FAILED: a viewer did not draw its window"
+        if [ "$status" = captured ] && [ "$(system_theme)" != "$theme" ]; then
+            status="FAILED: system appearance changed during capture"
+        fi
         if [ "$status" = captured ]; then
             od=$("$TOOLS" size "$dir/old.png")
             nd=$("$TOOLS" size "$dir/new.png")
@@ -607,7 +629,7 @@ if [ "$MOTION" = 1 ] && [ ${#ONLY[@]} -eq 0 ]; then
     frames=$W/motion
     rm -rf "$frames"
     mkdir -p "$frames"
-    launch_viewer new light 1440x900 showcase --auto
+    launch_viewer new 1440x900 showcase --auto
     if find_window "$VPID"; then
         sleep "$M_SKIP"
         find_window "$VPID" || true
@@ -644,6 +666,7 @@ fi
     echo
     echo "Generated by \`scripts/parity-capture.sh\` from \`docs/ev-desk/captures/scenarios.toml\`."
     echo "Each image is one viewer window, captured by window id with \`screencapture -l\`."
+    echo "System appearance: $APPEARANCE. Neither viewer's appearance was overridden."
     echo "Both viewers ran on a scratch server and state. Old viewer: the pinned reference commit \`$REFERENCE\`. New viewer: \`$REV\`."
     echo
     echo "Motion: $MOTION_NOTE"
