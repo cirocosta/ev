@@ -206,7 +206,27 @@ fn repair_and_repeated_interruptions_preserve_answer_and_receipts() {
     session.claim("desk").unwrap();
     let mut req = answer(&card);
     req.take_control = true;
-    lock(&session.inner).journal.fail_next_sync();
+    let seq = session.last_seq();
+    lock(&session.inner).journal.limit = Some(0);
+    session.question_operation("phone", &req).unwrap_err();
+    assert_eq!(session.last_seq(), seq);
+    assert_eq!(session.info()["controller"], "desk");
+    {
+        let mut owner = lock(&session.inner);
+        assert!(!owner.journal.pending());
+        assert!(owner.state.queue().is_empty());
+        assert_eq!(
+            owner
+                .state
+                .view
+                .async_card(&req.target.question)
+                .unwrap()
+                .status,
+            Status::Open
+        );
+        owner.journal.limit = None;
+        owner.journal.fail_next_sync();
+    }
     session.question_operation("phone", &req).unwrap_err();
     let mut conflict = req.clone();
     conflict.action = Action::Close;
