@@ -453,7 +453,7 @@ fn finish_archive_cleanup_is_offered_to_a_closed_session_only() {
         &[],
         "",
     ));
-    let (mut rig, _world) = rig(vec![
+    let (mut rig, world) = rig(vec![
         session("anchor", "Anchor", SessionStatus::Idle, 900),
         live,
         done,
@@ -472,6 +472,15 @@ fn finish_archive_cleanup_is_offered_to_a_closed_session_only() {
     });
     rig.pump();
     assert!(rig.rect_of("Finish archive cleanup").is_some());
+    assert!(rig.desk().tabs().is_empty());
+    rig.click_label("Finish archive cleanup");
+    rig.settle("cleanup completion without a tab", |desk| {
+        desk.notice() == Some("Archived done-one")
+    });
+    assert_eq!(
+        world.calls(),
+        ["archive done-one claim=false force=false owner=true"]
+    );
 }
 
 #[test]
