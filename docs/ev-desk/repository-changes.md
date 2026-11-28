@@ -12,23 +12,23 @@ starting directory has no Git worktree, Changes opens the picker. The
 workspace tab keeps the selected checkout when it restores, and commit
 tabs stay pinned to their original repository.
 
-**Compare** defaults to `main` and `HEAD` when available. Choose Base and
-Head to compare their committed trees. The copy icon copies a command
-with their full commit IDs. Refresh resolves the selected refs again.
-Uncommitted edits stay out of the comparison. Renames appear as an addition
-and a deletion.
+**History** opens on the current branch's commits, newest first. In a
+detached checkout, it starts at `HEAD`. While History is visible, it checks
+for new commits and local edits about every three seconds.
 
-**History** shows commits reachable from branches and HEAD. Search
-matches commit messages across that history. Select a commit to inspect
-its message and changed files. **Open as tab** keeps the commit in the
-workbench, with its own diff layout and reading position. A merge
-commit shows its first-parent patch.
+**Unstaged changes** and **Staged changes** appear above `HEAD` when they
+have files. Unstaged changes include untracked files. A partly staged file
+can appear in both views: the staged patch compares `HEAD` to the index,
+and the unstaged patch compares the index to the working tree. Select a row
+to open its read-only diff tab. These rows aren't commits and don't appear
+in commit-message search results.
 
-**Commit walk** starts with the oldest commit reachable from Head
-beyond Base. Use the arrows to step through the range and **Jump to file**
-to navigate the stack. Choose a closer Base for ranges above 4,096
-commits. In **Split**, text selection stays on the side where the drag
-started. Use **Unified** when a pane is too narrow for both sides.
+Select a commit to inspect its message and changed files. **Open as tab**
+keeps the commit in the workbench, with its own diff layout and reading
+position. A merge commit shows its first-parent patch. In any diff tab,
+use **Jump to file** to move between files. In **Split**, text selection stays
+on the side where the drag started. Use **Unified** when a pane is too
+narrow for both sides.
 
 **Pull Requests** lists open and draft GitHub pull requests for the selected
 worktree. The server that owns the worktree resolves its GitHub `origin` and

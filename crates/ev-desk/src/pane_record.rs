@@ -33,6 +33,7 @@ impl Desk {
                             root: review.root.clone(),
                             workspace: review.workspace().map(str::to_owned),
                             commit: review.commit.clone(),
+                            worktree: review.worktree,
                             extra: extra.clone(),
                         },
                         extra,
@@ -195,6 +196,7 @@ impl Desk {
                         root,
                         workspace,
                         commit,
+                        worktree,
                         ..
                     },
                 ..
@@ -207,6 +209,9 @@ impl Desk {
                     root.clone(),
                     commit.clone(),
                 );
+                if let Some(side) = worktree.filter(|_| commit.is_none()) {
+                    review.set_worktree(side);
+                }
                 if let Some(workspace) = workspace {
                     review.restore_workspace(workspace);
                 }

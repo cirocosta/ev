@@ -22,7 +22,6 @@ const ROOT: Id = Id::new("commit-reader");
 const INTRO: Id = Id::new("commit-intro");
 const ACTIONS: Id = Id::new("commit-actions");
 const FILES: Id = Id::new("inspector-files");
-const INSPECTOR_WIDTH: f32 = 304.0;
 const BLOCKS: [Id; 5] = [INTRO, body::VIEW, ACTIONS, diff::VIEW, FILES];
 
 #[derive(Clone, Copy)]
@@ -30,7 +29,6 @@ enum Reading {
     Block(FlowAnchor),
     Message(Anchor),
     Patch(Anchor),
-    ConvertedPatch(Anchor),
 }
 
 #[derive(Clone, Copy)]
@@ -57,7 +55,6 @@ pub(super) struct Reader {
     sticky: diff::StickyHeader,
     reading: Option<Reading>,
     file_jump: Option<usize>,
-    comparison_file: Option<usize>,
     focus: Option<Id>,
     reveal_focus: Option<Id>,
     cancelled: bool,
@@ -85,7 +82,6 @@ impl Reader {
             sticky: diff::StickyHeader::new(cx),
             reading: None,
             file_jump: None,
-            comparison_file: None,
             focus: None,
             reveal_focus: None,
             cancelled: false,
@@ -121,37 +117,18 @@ impl Reader {
         review: &mut Review,
         width: f32,
         clipboard: &mut FeedClipboard,
-    ) -> Option<OpenCommit> {
-        let walking = review.commit.is_none();
+    ) {
         let (root, height, focus_order) = self.inputs(ui);
         let block = Style::column().size(Sizing::GROW, Sizing::FIT);
         let mut selected = None;
-        let mut open = None;
-        let mut changed = false;
-        let mut can_read = true;
         let can_split = width >= page::SPLIT;
         let mut flow = std::mem::replace(&mut self.flow, LogicalFlow::new(&[]));
         ui.logical_flow_with_state(ROOT, &mut flow, &Style::column().grow(), |ui, flow| {
             ui.flow_block(INTRO, &block, |ui| {
-                if walking {
-                    can_read = page::repository_intro(
-                        ui, self.keys, styles, marks, review, width, false, clipboard,
-                    );
-                    if !can_read {
-                        return;
-                    }
-                    open = page::walk_controls(ui, styles, review);
-                    review.sync_patch();
-                } else {
-                    page::heading(ui, styles, marks, review, width);
-                    page::error(ui, styles, review);
-                }
-                let commit = if walking {
-                    review.walk.commits.get(review.walk.selected)
-                } else {
-                    review.pinned.as_ref()
-                };
-                changed = self.message.retarget(commit);
+                page::heading(ui, styles, marks, review, width);
+                page::error(ui, styles, review);
+                let commit = review.pinned.as_ref();
+                self.message.retarget(commit);
                 if let Some(commit) = commit {
                     ui.container(Id::new("commit-info"), &page::column(), |ui| {
                         page::commit_heading(
@@ -163,26 +140,21 @@ impl Reader {
                         );
                         self.show_message = self.message.preview(ui, styles, commit, width);
                     });
-                    page::rule(ui, "metadata-edge", false);
-                } else if !walking && review.error.is_none() {
+                    if !self.show_message {
+                        page::rule(ui, "metadata-edge", false);
+                    }
+                } else if review.worktree.is_none() && review.error.is_none() {
                     page::state(ui, styles, "Loading commit…");
                 }
             });
-            if !can_read {
-                return;
-            }
-            let commit = if walking {
-                review.walk.commits.get(review.walk.selected)
-            } else {
-                review.pinned.as_ref()
-            };
-            let has_commit = commit.is_some();
+            let commit = review.pinned.as_ref();
+            let has_source = commit.is_some() || review.worktree.is_some();
             if let Some(commit) = commit {
                 if self.show_message {
                     self.message.declare(ui, commit, clipboard);
                 }
             }
-            self.show_patch = has_commit
+            self.show_patch = has_source
                 && review
                     .patch
                     .files
@@ -204,12 +176,12 @@ impl Reader {
                         height,
                         focus_order,
                         selected,
-                        walking && changed,
+                        review.reset_diff,
                     );
                     std::mem::swap(&mut reader.flow, flow);
                     reader.prepare_patch(review, can_split);
                 };
-            if has_commit {
+            if has_source {
                 ui.flow_block(ACTIONS, &block, |ui| {
                     match &review.patch.files {
                         None if review.error.is_none() => {
@@ -236,7 +208,6 @@ impl Reader {
             }
         });
         self.flow = flow;
-        open
     }
 
     #[allow(
@@ -276,83 +247,13 @@ impl Reader {
         self.finish_navigation(review, height, if retargeted { None } else { focus_order });
     }
 
-    pub(super) fn show_compare(
-        &mut self,
-        ui: &mut Ui,
-        styles: &Styles,
-        marks: &mut Vec<Mark>,
-        review: &mut Review,
-        width: f32,
-        clipboard: &mut FeedClipboard,
-    ) {
-        let (_, height, focus_order) = self.inputs(ui);
-        let selected = review.patch.selected;
-        let reset =
-            std::mem::take(&mut review.reset_diff) || self.comparison_file != Some(selected);
-        self.comparison_file = Some(selected);
-        let wide = width >= page::WIDE;
-        let copy_command = width > page::WIDE;
-        let width = if wide { width - page::RAIL } else { width };
-        let can_split = width >= page::SPLIT;
-        let block = Style::column().size(Sizing::GROW, Sizing::FIT);
-        ui.logical_flow(ROOT, &mut self.flow, &Style::column().grow(), |ui| {
-            ui.flow_block(INTRO, &block, |ui| {
-                self.show_patch = page::repository_intro(
-                    ui,
-                    self.keys,
-                    styles,
-                    marks,
-                    review,
-                    width,
-                    copy_command,
-                    clipboard,
-                ) && page::compare_intro(ui, styles, review, can_split, wide);
-            });
-            if self.show_patch {
-                self.split = can_split && review.patch.split;
-                declare_diff(ui, &mut review.diff, clipboard);
-            }
-        });
-        let reset = reset || self.show_patch && review.diff_dirty;
-        if reset {
-            // Input routed to the previous patch cannot address this one.
-            self.flow.set_offset(0.0);
-            self.navigation.clear();
-        }
-        self.finish_navigation(review, height, if reset { None } else { focus_order });
-
-        if self.show_patch && (review.diff_dirty || review.drawn_split != self.split) {
-            let files = review
-                .patch
-                .files
-                .as_deref()
-                .expect("selected comparison files");
-            let answer = review
-                .patch
-                .answer
-                .as_ref()
-                .expect("comparison patch ready");
-            let previous = match self.reading {
-                Some(Reading::Patch(anchor)) if !reset => Some(anchor),
-                _ => None,
-            };
-            let anchor = review
-                .diff
-                .show_selected(&files[selected], answer, self.split, previous);
-            if previous.is_some() {
-                self.reading = anchor.map(Reading::ConvertedPatch);
-            }
-            review.diff_dirty = false;
-            review.drawn_split = self.split;
-        }
-    }
-
     pub(super) fn show_inspector(
         &mut self,
         ui: &mut Ui,
         styles: &Styles,
         review: &mut Review,
         clipboard: &mut FeedClipboard,
+        width: f32,
     ) -> Option<OpenCommit> {
         let commit = review.history.commits.get(review.history.selected)?;
         let scope = Id::new(&commit.meta.id);
@@ -370,7 +271,7 @@ impl Reader {
             let files = review.patch.files.as_deref();
             let rows = files.map(|files| self.inspector_window(files.len(), offset, height));
             let block = Style::column().size(Sizing::GROW, Sizing::FIT);
-            let viewport = Style::column().size(Sizing::Fixed(INSPECTOR_WIDTH), Sizing::GROW);
+            let viewport = Style::column().size(Sizing::Fixed(width), Sizing::GROW);
             ui.logical_flow(ROOT, &mut self.flow, &viewport, |ui| {
                 ui.flow_block(INTRO, &block, |ui| {
                     ui.container(Id::new("selection"), &page::column(), |ui| {
@@ -381,8 +282,7 @@ impl Reader {
                             &mut review.sha_copy,
                             clipboard,
                         );
-                        self.show_message =
-                            self.message.preview(ui, styles, commit, INSPECTOR_WIDTH);
+                        self.show_message = self.message.preview(ui, styles, commit, width);
                     });
                 });
                 if self.show_message {
@@ -619,7 +519,7 @@ impl Reader {
             cx.set_span_extent(diff::VIEW, diff.view.surface().content_extent());
         }
 
-        let mut before = self.anchor(diff, cx.viewport_height());
+        let mut before = self.anchor(diff);
         if let Some((block, top)) = self.reveal_focus.take().and_then(|id| cx.local_top(id)) {
             let extent: f64 = BLOCKS.iter().filter_map(|&id| cx.block_extent(id)).sum();
             let limit = (extent - f64::from(cx.viewport_height())).max(0.0);
@@ -675,7 +575,7 @@ impl Reader {
                     surface.set_external_offset(next - top);
                     Some(Reading::Patch(surface.anchor()))
                 };
-                before = self.anchor(diff, cx.viewport_height());
+                before = self.anchor(diff);
                 cx.request_frame();
             } else if delta == 0.0 {
                 // the first edge sample starts the clock. Its signed zero
@@ -697,7 +597,7 @@ impl Reader {
             cx.set_span_extent(body::VIEW, surface.content_extent());
             work
         });
-        let before = self.anchor(diff, cx.viewport_height());
+        let before = self.anchor(diff);
         let patch_work = cx.work_area(&self.flow, diff::VIEW, before).map(|area| {
             let budget = ev_ui::inline_budget(
                 Duration::from_millis(1),
@@ -710,7 +610,7 @@ impl Reader {
             work
         });
 
-        let after = self.anchor(diff, cx.viewport_height());
+        let after = self.anchor(diff);
         cx.resolve(&mut self.flow, after);
         if let Some((len, declared)) = &self.inspector_rows
             && self.inspector_window(*len, self.flow.offset(), cx.viewport_height()) != *declared
@@ -725,21 +625,16 @@ impl Reader {
         }
     }
 
-    fn anchor(&self, diff: &diff::Diff, height: f32) -> Option<FlowAnchor> {
+    fn anchor(&self, diff: &diff::Diff) -> Option<FlowAnchor> {
         match self.reading? {
             Reading::Block(anchor) => Some(anchor),
             Reading::Message(anchor) => {
                 let surface = self.message.view.surface();
                 row_anchor(body::VIEW, anchor, |id| surface.row_content_top(id))
             }
-            Reading::Patch(anchor) | Reading::ConvertedPatch(anchor) => {
+            Reading::Patch(anchor) => {
                 let surface = diff.view.surface();
-                let mut resolved =
-                    row_anchor(diff::VIEW, anchor, |id| surface.row_content_top(id))?;
-                if matches!(self.reading, Some(Reading::ConvertedPatch(_))) {
-                    resolved.viewport_y = diff::sticky_inset(height);
-                }
-                Some(resolved)
+                row_anchor(diff::VIEW, anchor, |id| surface.row_content_top(id))
             }
         }
     }
@@ -766,13 +661,6 @@ impl Reader {
         if let Some((rect, viewport)) = sticky {
             self.sticky.paint(cx, rect, viewport);
         }
-    }
-}
-
-fn declare_diff(ui: &mut Ui, diff: &mut diff::Diff, clipboard: &mut FeedClipboard) {
-    let response = diff.view.declare_in_flow(ui);
-    if let Some((order, text)) = response.selection_copy {
-        clipboard.offer(order, FeedCopy::Text(text));
     }
 }
 

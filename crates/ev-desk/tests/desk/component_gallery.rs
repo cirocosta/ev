@@ -562,127 +562,46 @@ fn controls_fit_wide_and_stack_without_horizontal_overflow() {
 }
 
 #[test]
-fn focus_follows_the_review_mode_between_layouts() {
-    use ev_host::{Key, Modifiers};
-
-    let (mut rig, _) = gallery();
-    rig.resize(1240.0, 600.0);
-    rig.click_label("Changes");
-    rig.click_label("History");
-    assert!(rig.rect_of("desk: open commits as tabs").is_some());
-
-    rig.key(Key::Tab, Modifiers::SHIFT, code::TAB);
-    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
-    assert!(rig.rect_of("Base").is_some(), "Shift-Tab reached Compare");
-    assert!(rig.rect_of("desk: open commits as tabs").is_none());
-}
-
-#[test]
-fn comparison_file_scroll_leaves_the_rail_in_place() {
-    use ev_host::{Event, Pointer, PointerKind, Scroll, ScrollUnit};
-
+fn history_opens_worktree_rows_in_the_stacked_reader() {
     let (mut rig, _) = gallery();
     rig.click_label("Changes");
-    rig.resize(1260.0, 410.0);
-    let control_clip = |rig: &Rig, label| {
-        let geometry = rig.script.handler().geometry();
-        let node = geometry
-            .iter()
-            .find(|node| node.label() == label)
-            .expect("comparison controls");
-        node.rect().intersect(node.clip())
-    };
-    let file = "docs/ev-desk/changes.md";
-    let rail = rig.rect_of(file).expect("changed file in the rail");
-    let control = control_clip(&rig, "Unified");
-    let context = [control_clip(&rig, "History"), control_clip(&rig, "Base")];
-    assert!(!control.is_empty());
-    assert!(context.iter().all(|rect| !rect.is_empty()));
+    assert!(rig.rect_of("Compare").is_none());
+    let (_, unstaged, _, _) = rig.rect_of("Unstaged changes").unwrap();
+    let (_, staged, _, _) = rig.rect_of("Staged changes").unwrap();
+    let (_, head, _, _) = rig.rect_of("desk: open commits as tabs").unwrap();
+    assert!(unstaged < staged && staged < head);
 
-    let scroll = |rig: &mut Rig, distance| {
-        rig.send(Event::Scroll(
-            Scroll::new((0.0, distance), ScrollUnit::Pixels)
-                .with_position((1050.0, control.y + control.h + 30.0)),
-        ));
-        rig.pump();
-    };
-    scroll(&mut rig, -2000.0);
-    assert!(
-        control_clip(&rig, "Unified").is_empty(),
-        "controls scrolled out of the code area"
-    );
-    assert_eq!(rig.rect_of(file), Some(rail));
-    for label in ["History", "Base"] {
-        assert!(control_clip(&rig, label).is_empty());
-    }
-    scroll(&mut rig, 2000.0);
-    assert_eq!(control_clip(&rig, "Unified"), control);
-    assert_eq!(
-        [control_clip(&rig, "History"), control_clip(&rig, "Base")],
-        context
-    );
-
-    let source = "crates/ev-desk/src/review.rs";
-    for label in [file, source] {
-        let point = rig.center_of(label).expect("file in the rail");
-        for kind in [PointerKind::Down, PointerKind::Up] {
-            rig.send(Event::Pointer(Pointer::new(kind, (point.x, point.y))));
-        }
-    }
-    rig.pump();
-    assert!(
-        rig.script
-            .handler()
-            .geometry()
-            .iter()
-            .any(|node| node.role() == Role::Group && node.label() == source),
-        "the last click selects its file even when that row is declared first"
-    );
-
-    rig.resize(710.0, 490.0);
-    rig.click_label("‹ Files");
-    rig.click_label(file);
-    assert!(rig.rect_of("‹ Files").is_some());
-    rig.click_label("‹ Files");
-    assert!(rig.rect_of("‹ Files").is_none());
-    assert!(rig.rect_of(file).is_some());
-}
-
-#[test]
-fn commit_walk_reads_the_selected_body_and_opens_that_commit() {
-    let (mut rig, bus) = gallery();
-    rig.click_label("Changes");
-    rig.click_label("Commit walk");
-    assert!(rig.rect_of("1 of 2").is_some());
-    assert!(
-        rig.rect_of("Resolve both endpoints before reading changes.")
-            .is_some()
-    );
-    assert!(rig.rect_of("  Preserve their object IDs.").is_some());
+    rig.click_label("Unstaged changes");
+    assert!(rig.rect_of("Jump to file").is_some());
     assert!(rig.rect_of("View more").is_none());
-
-    rig.click_label("Next commit");
-    assert!(rig.rect_of("2 of 2").is_some());
-    rig.click_label("View more");
-    assert!(rig.rect_of("View less").is_some());
-
-    rig.click_label("Previous commit");
-    assert!(rig.rect_of("  Preserve their object IDs.").is_some());
-    assert!(rig.rect_of("View less").is_none());
-    rig.click_label("Next commit");
-    assert!(rig.rect_of("View more").is_some());
-    assert!(rig.rect_of("View less").is_none());
-
-    rig.click_label("Open as tab");
-    assert!(rig.rect_of("Back to Changes").is_some());
-    assert!(rig.rect_of("Copy full commit SHA c4a2b75").is_some());
     rig.click_label("Back to Changes");
-    assert!(rig.rect_of("2 of 2").is_some());
+    rig.click_label("Staged changes");
+    assert!(rig.rect_of("Jump to file").is_some());
+    assert!(rig.rect_of("Copy full commit SHA c4a2b75").is_none());
+}
 
-    rig.click_label("Compare");
-    assert!(rig.rect_of("2 of 2").is_none());
+#[test]
+fn history_divider_resizes_the_inspector() {
+    use ev_host::{Event, Pointer, PointerKind};
+
+    let (mut rig, _) = gallery();
+    rig.resize(1400.0, 700.0);
+    rig.click_label("Changes");
+    let inspector = |rig: &Rig| rig.rect_of("Open as tab").unwrap().0;
+    let initial = inspector(&rig);
+    let start = (initial - 19.0, 360.0);
+    let end = (start.0 - 120.0, start.1);
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Down, start)));
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, end)));
+    rig.pump();
+    assert!((inspector(&rig) - (initial - 120.0)).abs() < 1.0);
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Up, end)));
+    rig.pump();
+    assert!((inspector(&rig) - (initial - 120.0)).abs() < 1.0);
+    rig.resize(750.0, 700.0);
     assert!(rig.rect_of("Open as tab").is_none());
-    assert!(bus.git.lock().unwrap().is_empty());
+    rig.resize(1400.0, 700.0);
+    assert!((inspector(&rig) - (initial - 120.0)).abs() < 1.0);
 }
 
 #[test]

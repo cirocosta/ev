@@ -116,6 +116,13 @@ impl Gallery {
                     view.answer(ticket, Ok(super::Received::from_shared(Arc::new(reply))));
                     ui.request_frame();
                 }
+                if matches!(self.state, 0 | 2 | 4) {
+                    for (ticket, query) in view.live_queries(ui) {
+                        let reply = answer(query, self.state == 2);
+                        view.answer(ticket, Ok(super::Received::from_shared(Arc::new(reply))));
+                        ui.request_frame();
+                    }
+                }
                 #[cfg(feature = "probe")]
                 answer_pulls(ui, view, self.state);
             },
@@ -124,21 +131,29 @@ impl Gallery {
             ui.clipboard_set_at(&text, order);
         }
         if open_sample {
-            open = Some(super::OpenCommit {
+            open = Some(super::OpenReview::Commit(super::OpenCommit {
                 id: id(3),
                 file: None,
                 split: false,
-            });
+            }));
         }
         if let Some(open) = open {
             let mut view = Review::new(
                 cx,
                 self.repo.machine.clone(),
                 self.repo.root.clone(),
-                Some(open.id),
+                match &open {
+                    super::OpenReview::Commit(open) => Some(open.id.clone()),
+                    super::OpenReview::Worktree(_) => None,
+                },
             );
-            view.initial_file = open.file;
-            view.patch.split = open.split;
+            match open {
+                super::OpenReview::Commit(open) => {
+                    view.initial_file = open.file;
+                    view.patch.split = open.split;
+                }
+                super::OpenReview::Worktree(side) => view.set_worktree(side),
+            }
             self.pinned = Some(view);
             self.current = 1;
             ui.request_frame();
@@ -278,6 +293,10 @@ fn answer(query: Query, empty: bool) -> Answer {
                 ],
             })
         }
+        Operation::HistoryTip => Answer::HistoryTip(ev_protocol::git_review::HistoryTip {
+            head: Some(if empty || docs { id(1) } else { id(3) }),
+            branch: Some("refs/heads/review-tabs".to_owned()),
+        }),
         Operation::History { scope, .. } => {
             let commits = match scope {
                 HistoryScope::Tips { search, .. } => commits()
@@ -304,6 +323,49 @@ fn answer(query: Query, empty: bool) -> Answer {
                 .find(|commit| commit.id == id)
                 .unwrap_or_else(|| commits().remove(0)),
         ),
+        Operation::WorktreeSummary => {
+            Answer::WorktreeSummary(ev_protocol::git_review::WorktreeSummary {
+                unstaged: if empty || docs { 0 } else { 2 },
+                staged: usize::from(!empty && !docs),
+            })
+        }
+        Operation::Worktree => {
+            use ev_protocol::git_review::{ChangeGroup, WorktreeFile};
+            let mut changes = Vec::new();
+            if !empty && !docs {
+                for (path, group, status, added, removed) in [
+                    (
+                        "crates/ev-desk/src/review.rs",
+                        ChangeGroup::Unstaged,
+                        FileStatus::Modified,
+                        4,
+                        2,
+                    ),
+                    (
+                        "docs/ev-desk/changes.md",
+                        ChangeGroup::Staged,
+                        FileStatus::Added,
+                        3,
+                        0,
+                    ),
+                    ("notes.md", ChangeGroup::Untracked, FileStatus::Added, 0, 0),
+                ] {
+                    changes.push(WorktreeFile {
+                        group,
+                        file: File {
+                            path: path.to_owned(),
+                            status,
+                            added,
+                            removed,
+                            binary: false,
+                            mode: None,
+                            unreadable_path: false,
+                        },
+                    });
+                }
+            }
+            Answer::Worktree(changes)
+        }
         Operation::Files { trees } => {
             let files = if empty || trees.base.as_deref() == Some(trees.head.as_str()) {
                 Vec::new()
@@ -331,7 +393,7 @@ fn answer(query: Query, empty: bool) -> Answer {
             };
             Answer::Files(files)
         }
-        Operation::Patch { path, .. } => {
+        Operation::Patch { path, .. } | Operation::WorktreePatch { path, .. } => {
             let source = std::path::Path::new(&path)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));

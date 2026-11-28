@@ -178,6 +178,7 @@ impl Tab {
                             root: ar,
                             workspace: aw,
                             commit: ac,
+                            worktree: as_,
                             ..
                         },
                         ViewReference::Review {
@@ -185,12 +186,14 @@ impl Tab {
                             root: br,
                             workspace: bw,
                             commit: bc,
+                            worktree: bs,
                             ..
                         },
                     ) => {
                         a == b
                             && ac == bc
-                            && if ac.is_some() {
+                            && as_ == bs
+                            && if ac.is_some() || as_.is_some() {
                                 ar == br
                             } else {
                                 aw.as_ref().unwrap_or(ar) == bw.as_ref().unwrap_or(br)
@@ -301,6 +304,8 @@ pub enum ViewReference {
         workspace: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         commit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<crate::review::WorktreeSide>,
         #[serde(flatten)]
         extra: BTreeMap<String, Value>,
     },
