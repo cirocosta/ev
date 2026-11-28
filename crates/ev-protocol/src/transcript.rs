@@ -713,6 +713,7 @@ impl Transcript {
     /// Adds all of the event but the payload [`Rest`] names, which the
     /// caller copies or moves in. `moved` holds payloads taken out of the
     /// event.
+    #[expect(clippy::too_many_lines, reason = "keep transcript dispatch together")]
     fn fold(&mut self, e: &Event, moved: Moved) -> Rest {
         if !e.persisted() {
             return Rest::Nothing;

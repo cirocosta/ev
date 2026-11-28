@@ -787,6 +787,10 @@ impl AuthoritativeState {
 
     /// Admit `e`, decoded from `raw`; a message read from its line comes
     /// with `message`, which it was checked to hold as it decoded.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep authority's event dispatch together"
+    )]
     fn validate<'a>(
         &self,
         raw: &'a Value,
