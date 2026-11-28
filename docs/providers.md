@@ -78,7 +78,7 @@ model ID, such as claude-sonnet-5-5`.
 
 | Role | Used for | Built-in assignment |
 | --- | --- | --- |
-| `work` | The model that runs session turns. It must stay enabled. | `codex`, `gpt-6.1-terra`, effort `low` |
+| `work` | The model that runs session turns. This role is required. | `codex`, `gpt-6.1-terra`, effort `low` |
 | `background` | Work the server runs outside session turns; see [The background role](#the-background-role) | `codex`, `gpt-6-luna`, effort `low`, budget 120 runs per hour, **disabled** |
 | `decisions` | Jev, the judge behind [ev decide](decide.md) | `typesafe`, `jev-1.14.0`, budget 20 per hour, **disabled** |
 | `realtime` | Voice conversation with a session | `codex`, `gpt-live-1.1-codex`, voice `maple`, **disabled** |
@@ -385,22 +385,18 @@ and an invalid file fails every request that needs a provider with
 | `connections[].models` | array of strings | Model IDs offered in pickers; the first is the connection's default. Default: empty, which means the adapter's built-in list |
 | `defaults` | object | One assignment for each of `work`, `background`, `decisions`, `realtime`, `dictation` |
 
-Each assignment has these fields. A field that is missing takes the
-value in the last column, not the built-in assignment, so a hand-written
-file must spell out every role it wants enabled.
+Work requires a connection and accepts `model` and `effort`. Other roles
+use the same selection fields and have their own enable setting. A missing
+field takes the value in the last column, not the built-in assignment.
 
 | Field | Type | Meaning | When missing |
 | --- | --- | --- | --- |
 | `connection` | string | Connection ID. Its adapter must be able to serve the role. | `""` |
 | `model` | string | Model ID. A `chat` connection requires one; `decisions` accepts only `jev-1.14.0`; `realtime` requires `gpt-live-1.1-codex`; `dictation` takes none. | `""` |
 | `effort` | string | Model-specific. Codex lists supported choices for each known model. Saved `minimal` still works and sends `low` on those models. | `""` |
-| `enabled` | boolean | Whether the role is on. `work` must be `true`. | `false` |
+| `enabled` | boolean | Whether a role other than `work` is on. | `false` |
 | `budget` | integer | Runs per hour. Must be positive when `background` or `decisions` is enabled. | `0` |
 | `voice` | string | `realtime` only: `arbor`, `breeze`, `cove`, `ember`, `juniper`, `maple`, `sol`, `spruce`, or `vale` | `""` |
-
-ev upgrades `gpt-live-1-codex` to `gpt-live-1.1-codex` when loading
-or saving a `realtime` assignment. It keeps the connection, enabled
-state and voice. A settings save writes the new model ID.
 
 This example fragment adds a local Chat Completions server as a
 connection. It is not a complete file:

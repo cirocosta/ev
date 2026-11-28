@@ -139,7 +139,7 @@ impl Source for Paused {
 pub fn reply(ids: &[&str]) -> Providers {
     Providers { local:true, snapshot:serde_json::from_value(json!({
         "revision":"synthetic-v1","can_manage":true,"can_set_defaults":true,
-        "config":{"connections":ids.iter().map(|id|json!({"id":id,"name":format!("Choice {id}"),"adapter":"chat","base_url":"https://invalid.example"})).collect::<Vec<_>>(),"defaults":{"work":{"connection":ids.first().copied().unwrap_or(""),"enabled":true,"budget":3}}},
+        "config":{"connections":ids.iter().map(|id|json!({"id":id,"name":format!("Choice {id}"),"adapter":"chat","base_url":"https://invalid.example"})).collect::<Vec<_>>(),"defaults":{"work":{"connection":ids.first().copied().unwrap_or("")}}},
         "adapters":[{"id":"chat","name":"Chat","capabilities":["session"]}]
     })).expect("synthetic provider config") }
 }

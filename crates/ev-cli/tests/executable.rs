@@ -898,7 +898,7 @@ fn fixture_connection(root: &Path, fixture: &TcpListener) {
         &root.join("home/providers.json"),
         &json!({
             "connections":[{"id":"fixture","name":"Fixture","adapter":"chat","base_url":url,"models":["fixture-model"]}],
-            "defaults":{"work":{"connection":"fixture","model":"fixture-model","enabled":true}}
+            "defaults":{"work":{"connection":"fixture","model":"fixture-model"}}
         }),
     );
     private_json(
@@ -2610,7 +2610,7 @@ fn ask_json_names_the_connection_that_lacks_a_key() {
         &root.join("home/providers.json"),
         &json!({
             "connections":[{"id":"keyless","name":"Keyless","adapter":"chat","base_url":"http://127.0.0.1:1/v1","models":["fixture-model"]}],
-            "defaults":{"work":{"connection":"keyless","model":"fixture-model","enabled":true}}
+            "defaults":{"work":{"connection":"keyless","model":"fixture-model"}}
         }),
     );
     let server = guard(root);

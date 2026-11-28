@@ -152,7 +152,7 @@ mod tests {
         crate::auth::replace(
             &home.join("providers.json"),
             br#"{"connections":[{"id":"codex","name":"Codex","adapter":"codex"}],
-"defaults":{"work":{"connection":"codex","model":"gpt-6.1-terra","effort":"low","enabled":true,"budget":0,"voice":""},
+"defaults":{"work":{"connection":"codex","model":"gpt-6.1-terra","effort":"low"},
 "dictation":{"connection":"codex","model":"","effort":"","enabled":true,"budget":0,"voice":""}}}"#,
         )
         .unwrap();

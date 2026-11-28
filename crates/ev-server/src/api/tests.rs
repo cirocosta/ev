@@ -4697,7 +4697,7 @@ const INFO_TOKEN: &str = "codex-token-do-not-echo";
 /// An app whose providers are one Codex and one non-Codex connection, with
 /// `environment` as the whole environment; returns the settings revision.
 fn info_fixture(environment: &[(&str, &str)]) -> (tempfile::TempDir, App, String) {
-    use ev_provider::config::{Assignment, Connection, Defaults, Store};
+    use ev_provider::config::{Assignment, Connection, Defaults, Store, WorkAssignment};
     let (root, mut app) = fixture(true);
     let environment = environment
         .iter()
@@ -4719,11 +4719,10 @@ fn info_fixture(environment: &[(&str, &str)]) -> (tempfile::TempDir, App, String
         .into();
     config.defaults = Defaults {
         // a blank work model falls back to the connection's default.
-        work: Assignment {
+        work: WorkAssignment {
             connection: "codex".into(),
             effort: "low".into(),
-            enabled: true,
-            ..Assignment::default()
+            ..WorkAssignment::default()
         },
         decisions: Assignment {
             connection: "audit".into(),
