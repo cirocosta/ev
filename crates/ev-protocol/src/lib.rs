@@ -80,6 +80,7 @@ pub fn is_lower_hex(value: &str, length: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+pub mod async_question;
 pub mod authority;
 pub mod command;
 pub mod coordination;
