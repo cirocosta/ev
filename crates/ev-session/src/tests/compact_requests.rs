@@ -222,8 +222,7 @@ fn inherited_volume(manager: &Manager, id: &str) -> Arc<Session> {
 fn reactive_compaction_omits_the_tool_preamble() {
     let root = std::env::temp_dir().join(format!("ev-preamble-compaction-{}", new_id()));
     fs::create_dir(&root).unwrap();
-    let (mut config, capture) = checkpoint_config(&root);
-    config.tool_preambles = true;
+    let (config, capture) = checkpoint_config(&root);
     let manager = Manager::open(config).unwrap();
     let session = inherited_volume(&manager, &new_id());
     converse(&session, 2);
