@@ -392,8 +392,10 @@ fn the_same_exact_id_on_two_peers_remains_ambiguous() {
     let common = "x".repeat(63);
     let (first, second) = (format!("{common}.one.test"), format!("{common}.two.test"));
     let (client, local) = script(vec![
-        exact("404 Not Found", &json!({"error":"not here"})),
-        list(&json!([])),
+        exact(
+            "404 Not Found",
+            &json!({"code":"not_found","error":"not here"}),
+        ),
         info(),
         machines(&[(&first, &a), (&second, &b)]),
     ]);
