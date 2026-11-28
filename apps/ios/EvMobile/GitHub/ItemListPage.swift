@@ -20,6 +20,8 @@ struct ItemListPage: View {
     @State private var visible = VisibleRows()
     @State private var selecting = false
     @State private var picked: Set<EvClient.GitHubIssueInput> = []
+    /// The count of this device's writes to the list's items it has read.
+    @State private var writesRead: Int?
     @Environment(\.githubCapabilities) private var capabilities
 
     var body: some View {
@@ -102,9 +104,20 @@ struct ItemListPage: View {
             }
             .refreshable { list.refresh() }
             .onChange(of: refreshRequest) { list.refresh() }
-            .task(id: query) {
+            .task(id: ListRead(query: query, writes: writes)) {
                 let displayed = query
-                guard list.show(displayed) == nil, read == nil,
+                let written = writes
+                if list.show(displayed) != nil || writesRead == nil {
+                    writesRead = written
+                    return
+                }
+                if written != writesRead, read == nil {
+                    // a write made the rows stale, wherever they are.
+                    writesRead = written
+                    list.invalidate()
+                    return
+                }
+                guard read == nil,
                       await client.shouldRefreshGitHubOpen(displayed),
                       !Task.isCancelled, list.query == displayed
                 else { return }
@@ -240,10 +253,41 @@ struct ItemListPage: View {
         }
     }
 
+    private var writes: Int {
+        GitHubListWrites.shared.count(server: server, repository: repository, kind: kind)
+    }
+
+    private struct ListRead: Hashable {
+        let query: GitHub.ListQuery
+        let writes: Int
+    }
+
     private var query: GitHub.ListQuery {
         GitHub.ListQuery(
             server: server, repository: repository, kind: kind, state: state, warm: capabilities.contains(.warmPulls)
         )
+    }
+}
+
+/// Writes this device confirmed, by list: a mounted list reads its pages
+/// again when its count moves, even while a pull request covers it.
+@MainActor @Observable
+final class GitHubListWrites {
+    static let shared = GitHubListWrites()
+    private struct Key: Hashable {
+        let server: URL
+        let repository: GitHub.Repository
+        let kind: GitHub.Kind
+    }
+
+    private var counts: [Key: Int] = [:]
+
+    func count(server: URL, repository: GitHub.Repository, kind: GitHub.Kind) -> Int {
+        counts[Key(server: server, repository: repository, kind: kind)] ?? 0
+    }
+
+    func wrote(server: URL, repository: GitHub.Repository, kind: GitHub.Kind) {
+        counts[Key(server: server, repository: repository, kind: kind), default: 0] += 1
     }
 }
 
