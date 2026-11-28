@@ -104,6 +104,14 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
 private let read = "GET /v1/sessions/s1"
 private let archive = "PUT /v1/sessions/s1/archive"
 
+/// The string fields of each archive sent: key order is not the encoder's
+/// promise.
+private func sentFields(_ client: EvClient) -> [[String: String]] {
+    ArchiveStub.archives(client).map {
+        (try? JSONDecoder().decode([String: String].self, from: Data($0.utf8))) ?? [:]
+    }
+}
+
 /// An idle session is archived as asked; a running one is left alone
 /// until the person agrees to stop its turn.
 @Test func anArchiveDoesNotStopATurnUnasked() async throws {
@@ -157,7 +165,7 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
 @Test func anArchiveSendsTheTurnItMayStop() async throws {
     let idle = ArchiveStub.client(.init(statuses: ["idle"]))
     #expect(try await idle.archive("s1", stoppingTurn: false) == .done)
-    #expect(ArchiveStub.archives(idle) == [#"{"expected_turn":""}"#])
+    #expect(sentFields(idle) == [["expected_turn": "", "expected_incarnation": "inc1"]])
 
     let running = ArchiveStub.client(.init(statuses: ["running"]))
     guard case let .wouldStopTurn(turn) = try await running.archive("s1", stoppingTurn: false) else {
@@ -165,7 +173,7 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
         return
     }
     #expect(try await running.archive("s1", stoppingTurn: true, turn: turn) == .done)
-    #expect(ArchiveStub.archives(running) == [#"{"expected_turn":"t7"}"#])
+    #expect(sentFields(running) == [["expected_turn": "t7", "expected_incarnation": "inc1"]])
 
     let moved = ArchiveStub.client(.init(
         statuses: ["running"], archive: (409, #"{"error":"the turn changed","code":"archive_turn_mismatch"}"#)
@@ -244,7 +252,19 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
         [ArchiveChild.list(in: Data(#"{"children":\#(children)}"#.utf8))].flatMap(\.self),
         incarnation: "inc1", turn: ""
     ))
-    #expect(ArchiveStub.archives(blocked) == [#"{"expected_turn":""}"#])
+    #expect(sentFields(blocked) == [["expected_turn": "", "expected_incarnation": "inc1"]])
+}
+
+/// With no life selected, the life the read found goes with the archive:
+/// a session replaced by an idle one between that read and the PUT is
+/// refused by the server, not closed in its place.
+@Test func anUnselectedArchivePinsTheLifeItRead() async throws {
+    let replaced = ArchiveStub.client(.init(
+        statuses: ["idle"], archive: (409, #"{"error":"changed","code":"archive_incarnation_mismatch"}"#)
+    ))
+    #expect(try await replaced.archive("s1", stoppingTurn: false) == .replaced)
+    #expect(sentFields(replaced) == [["expected_turn": "", "expected_incarnation": "inc1"]])
+    #expect(ArchiveStub.requests(replaced) == [read, archive])
 }
 
 /// An archive names the life of the session the person selected, so a
