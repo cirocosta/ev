@@ -175,6 +175,8 @@ struct Board: View {
         .environment(alerts)
         // and can open another over itself, as its own fork.
         .environment(\.openSession) { path.append($0) }
+        // and a reply's link to an issue or pull request opens its page.
+        .environment(\.openGitHub) { path.append($0) }
         .task { await model.poll() }
         .onChange(of: app.launch, initial: true) {
             guard let launch = app.takeLaunch() else { return }

@@ -13,6 +13,8 @@ struct SessionView: View {
     /// A long message opened whole.
     @State private var reading: Reading?
     @Environment(\.openSession) private var openSession
+    @Environment(\.openGitHub) private var openGitHub
+    @Environment(SessionsModel.self) private var sessions: SessionsModel?
     @State private var forked = 0
     @State private var forks = Forks()
     @State private var atBottom = true
@@ -204,6 +206,15 @@ struct SessionView: View {
         ), needsNativeUpdate: needsNativeUpdate)
     }
 
+    /// The item page a link opens on this session's own server, when the
+    /// server shows GitHub repositories; nil for any other link.
+    private func gitHubRoute(for url: URL) -> GitHubRoute? {
+        guard let owner = sessions?.machines.first(where: { $0.client.endpoint == model.client.endpoint })
+        else { return nil }
+        let capabilities = Set((owner.info?.capabilities ?? []).compactMap(GitHubCapability.init(rawValue:)))
+        return GitHubRoute.item(for: url, on: owner.id, capabilities: capabilities)
+    }
+
     /// How the feed moves when something arrives at its end.
     private var arrival: Animation? {
         model.caughtUp && !reduceMotion ? .smooth(duration: 0.22) : nil
@@ -339,6 +350,13 @@ struct SessionView: View {
             atBottom = reach.near
         }
         .scrollDismissesKeyboard(.interactively)
+        // a reply's link to an issue or pull request opens ev's own page
+        // over the chat, which keeps its place under it (#1776).
+        .environment(\.openURL, OpenURLAction { url in
+            guard let openGitHub, let route = gitHubRoute(for: url) else { return .systemAction }
+            openGitHub(route)
+            return .handled
+        })
         .modifier(MeasuredScroll(position: $position))
         .task {
             // a measurement run: count frames from the first streamed token.
