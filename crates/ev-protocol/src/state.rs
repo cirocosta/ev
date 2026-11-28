@@ -769,7 +769,7 @@ impl State {
         }
         self.track_async_calls(message);
         if !message.input.is_empty() {
-            self.finish_async_attempt(&message.input, crate::async_question::Status::Answered);
+            self.finish_async_attempt(&message.input, crate::async_question::Status::Journaled);
             self.dequeue(&message.input);
         }
         if message.role == ROLE_TOOL

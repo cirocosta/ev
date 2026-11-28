@@ -1,3 +1,4 @@
+mod async_questions;
 mod attach;
 mod codemode;
 mod compact_requests;

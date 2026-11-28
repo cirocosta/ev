@@ -23,7 +23,7 @@ owner you read, not to another server that has a session with the same ID.
 | --- | --- |
 | `open` | Awaiting a reply; turn end and reconnect do not close it. |
 | `reply_queued` | The owner accepted the reply once and queued it behind earlier input. |
-| `answered` | The reply was taken into a turn as a journaled user message. This does not acknowledge a provider request. `delivery_uncertain: true` means the taking turn ended unsuccessfully; it is not safe to Resume the input. |
+| `journaled` | The reply was taken into a turn as a journaled user message. This does not acknowledge a provider request. `delivery_uncertain: true` means the taking turn ended unsuccessfully; it is not safe to Resume the input. |
 | `delivery_interrupted` | The owner set aside an untaken reply during recovery. Resume requeues the saved answer explicitly. |
 | `closed` | No more work can be queued for this card. Close (or discarding a queued reply) does not reopen it. |
 

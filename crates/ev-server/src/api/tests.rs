@@ -2678,6 +2678,10 @@ async fn github_warm_pulls_disabled_has_a_fallback_reason() {
 }
 
 pub(crate) fn fixture(trusted: bool) -> (tempfile::TempDir, App) {
+    fixture_for_owner(trusted, crate::identity::synthetic())
+}
+
+fn fixture_for_owner(trusted: bool, owner: ev_protocol::OwnerDomain) -> (tempfile::TempDir, App) {
     let root = tempfile::tempdir().unwrap();
     let config = crate::Config::new(
         root.path().join("state"),
@@ -2685,13 +2689,7 @@ pub(crate) fn fixture(trusted: bool) -> (tempfile::TempDir, App) {
         root.path().into(),
     );
     let (shutdown, _) = tokio::sync::watch::channel(false);
-    let mut app = crate::make_app(
-        config,
-        "secret".into(),
-        shutdown,
-        crate::identity::synthetic(),
-    )
-    .unwrap();
+    let mut app = crate::make_app(config, "secret".into(), shutdown, owner).unwrap();
     app.trusted = trusted;
     (root, app)
 }
@@ -5692,6 +5690,99 @@ async fn notification_resume_retries_its_failed_sync_over_http() {
         1
     );
     app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn async_question_routes_fence_identical_cards_on_other_owners_and_archive() {
+    let (root, app) = fixture(true);
+    let mut other_owner = crate::identity::synthetic();
+    other_owner.server_id = ev_protocol::OwnerId::new("f".repeat(32)).unwrap();
+    let (remote_root, remote) = fixture_for_owner(false, other_owner);
+    let id = "d".repeat(32);
+    let question = "e".repeat(32);
+    let lineage = "a".repeat(32);
+    let path = format!("/v1/sessions/{id}/questions/{question}");
+    let reply_path = format!("{path}/reply");
+    for (app, cwd) in [(&app, root.path()), (&remote, remote_root.path())] {
+        let records = [
+            json!({"type":"session","session":{"id":id,"incarnation":lineage,"cwd":cwd,"settings":{"provider":"question-test"}}}),
+            json!({"type":"turn.start","turn_start":{"id":"t"}}),
+            json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"c","name":"ask_async","arguments":{"questions":[{"question":"Who?"}]}}]}}),
+            json!({"type":"question.async","async_question":{"kind":"posted","id":question,"call_id":"c","turn":"t","questions":[{"question":"Who?"}]}}),
+            json!({"type":"message","message":{"role":"tool","tool_call_id":"c","text":"posted"}}),
+            json!({"type":"turn.end","turn_end":{"id":"t","status":"done"}}),
+        ];
+        let mut contents = String::new();
+        for (i, mut record) in records.into_iter().enumerate() {
+            record["seq"] = json!(i + 1);
+            record["time"] = json!("2026-11-23T10:00:00Z");
+            contents.push_str(&record.to_string());
+            contents.push('\n');
+        }
+        std::fs::write(
+            app.config.state_dir.join(format!("sessions/{id}.jsonl")),
+            contents,
+        )
+        .unwrap();
+    }
+    let observed = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(observed["card"]["status"], "open");
+    let op = json!({"target":observed["target"],"operation_id":"b".repeat(32),"action":{"action":"reply","answers":[{"text":"readers"}]}});
+    let routed = Request::builder()
+        .method("POST")
+        .uri(&reply_path)
+        .header("X-Ev-Client", "forwarded")
+        .header("Authorization", "Bearer secret")
+        .body(Body::from(op.to_string()))
+        .unwrap();
+    assert_eq!(
+        crate::router(remote.clone())
+            .oneshot(routed)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let remote_card = value(remote_request(remote.clone(), "GET", &path).await).await;
+    assert_eq!(remote_card["card"]["status"], "open");
+    assert_eq!(remote.sessions.get(&id).unwrap().events().len(), 6);
+    for (field, wrong) in [("lineage", "c"), ("session", "c")] {
+        let mut invalid = op.clone();
+        invalid["target"][field] = json!(wrong.repeat(32));
+        assert_eq!(
+            request(app.clone(), "POST", &reply_path, &invalid.to_string())
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+    }
+    let mut invalid = op.clone();
+    invalid["operation_id"] = json!("invalid");
+    assert_eq!(
+        request(app.clone(), "POST", &reply_path, &invalid.to_string())
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let response = request(app.clone(), "POST", &reply_path, &op.to_string()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let receipt = value(response).await;
+    assert_eq!(receipt["seq"], 7);
+    assert_eq!(
+        value(request(app.clone(), "POST", &reply_path, &op.to_string()).await).await,
+        receipt
+    );
+    let archive = format!("/v1/sessions/{id}/archive");
+    assert_eq!(
+        request(app.clone(), "PUT", &archive, r#"{"force":true}"#)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let response = request(app.clone(), "POST", &reply_path, &op.to_string()).await;
+    assert!(!response.status().is_success());
+    app.sessions.shutdown().unwrap();
+    remote.sessions.shutdown().unwrap();
 }
 
 #[tokio::test]

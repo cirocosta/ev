@@ -197,7 +197,7 @@ impl State {
         if let Some(correlation) = self.async_attempt(input) {
             let question = correlation.question.clone();
             self.set_async_status(&question, status);
-            if status == Status::Answered {
+            if status == Status::Journaled {
                 self.async_questions.taken_in_turn = Some(question);
             }
         }
@@ -226,7 +226,7 @@ impl State {
             .get_mut(id)
             .expect("indexed question")
             .status = status;
-        if matches!(status, Status::Closed | Status::Answered) {
+        if matches!(status, Status::Closed | Status::Journaled) {
             self.async_questions.outstanding.remove(id);
         }
     }

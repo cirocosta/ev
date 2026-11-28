@@ -101,7 +101,8 @@ impl Operation {
 pub enum Status {
     Open,
     ReplyQueued,
-    Answered,
+    /// Answered locally: a user message was journaled, not acknowledged by a provider.
+    Journaled,
     DeliveryInterrupted,
     Closed,
 }
