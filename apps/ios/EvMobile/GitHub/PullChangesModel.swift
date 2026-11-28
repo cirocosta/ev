@@ -183,6 +183,9 @@ final class PullChangesModel {
                 // what was shown was for the old pair: this load's own
                 // read, older than a reload sent meanwhile, may place.
                 shown = 0
+                // and so were its preview revisions; an older read for the
+                // new pair must not be refused for the old pair's order.
+                previewRead = 0
             }
             snapshot += 1
             let committed = snapshot
