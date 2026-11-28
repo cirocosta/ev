@@ -22,6 +22,10 @@ struct SessionView: View {
     /// screen while its reply grows into the room below (see `floor`), by
     /// its input id. Tied to that send, not to whichever message is newest.
     @State private var anchor: String?
+    /// Which send of `anchor` holds now, and the hold a drag in progress
+    /// began on: only that drag's end releases it.
+    @State private var holdGeneration = 0
+    @State private var grabbedHold: HeldPlace.Ticket?
     /// Where the held message sits in the feed, from its top, and which
     /// message that was measured for: a place measured for one message is
     /// never used for another.
@@ -332,6 +336,7 @@ struct SessionView: View {
             // feed was elsewhere.
             guard let sent else { return }
             anchor = sent.id
+            holdGeneration += 1
             justSent = true
             position.scrollTo(edge: .bottom)
         }
@@ -349,9 +354,12 @@ struct SessionView: View {
             atBottom = reach.near
         }
         .onScrollPhaseChange { old, new in
-            guard anchor != nil, HeldPlace.releases(from: old, to: new) else { return }
+            let held = anchor.map { HeldPlace.Ticket(id: $0, generation: holdGeneration) }
+            grabbedHold = HeldPlace.grabbed(held, from: old, to: new, was: grabbedHold)
+            guard HeldPlace.releases(held, grabbed: grabbedHold, from: old, to: new) else { return }
             HangWatch.note("hold released by a drag")
             anchor = nil
+            grabbedHold = nil
         }
         .scrollDismissesKeyboard(.interactively)
         // a reply's link to an issue or pull request opens ev's own page

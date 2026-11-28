@@ -461,6 +461,27 @@ enum HeldPlace {
     static func releases(from old: ScrollPhase, to new: ScrollPhase) -> Bool {
         new == .idle && (old == .interacting || old == .decelerating)
     }
+
+    /// One hold: the message held, and which send of it. A message sent
+    /// again keeps its id, so the generation tells the holds apart.
+    struct Ticket: Equatable {
+        let id: String
+        let generation: Int
+    }
+
+    /// The hold a drag starting now belongs to: the one in place when the
+    /// reader touched the feed, kept until the drag ends.
+    static func grabbed(_ held: Ticket?, from old: ScrollPhase, to new: ScrollPhase, was: Ticket?) -> Ticket? {
+        new == .interacting && old != .interacting ? held : was
+    }
+
+    /// Whether the end of a drag releases `held`: only the hold the drag
+    /// began on. A send made during the drag holds its own message, which
+    /// that drag's end must not take away.
+    static func releases(_ held: Ticket?, grabbed: Ticket?, from old: ScrollPhase, to new: ScrollPhase) -> Bool {
+        guard let held, held == grabbed else { return false }
+        return releases(from: old, to: new)
+    }
 }
 
 /// The feed's lines, kept from one event to the next.
