@@ -2239,7 +2239,7 @@ fn check_volume(s: &Value) -> Result<()> {
     let mut names = std::collections::HashSet::new();
     for input in inputs {
         crate::VolumeInput::deserialize(input)
-            .map_err(|error| AuthorityError::from(format!("invalid volume input: {error}")))?;
+            .map_err(|error| format!("invalid volume input: {error}"))?;
         let name = text(input, "name");
         if !crate::valid_input_name(name, inputs.len() == 1) || !names.insert(name) {
             return Err(
