@@ -156,6 +156,7 @@ curl -H "Authorization: Bearer $token" -H 'X-Ev-Client: me' \
 | `review_comment.create` | `number`, `body`, `path`, `side`, `line`, `commit_id` |
 | `review_comment.reply` | `number`, `comment_id` (the thread's first comment), `body` |
 | `review_thread.set_resolution` | `number`, numeric root `comment_id`, opaque `thread_id`, and explicit boolean `resolved` |
+| `pull.mark_ready` | `number`, and the opaque `pull_node_id` and `viewer_node_id` from `GET .../pulls/{n}/ready` |
 
 For `review_comment.create`, send the repository-relative `path` as
 listed in the diff and the positive source `line`: use `LEFT` for a
@@ -241,6 +242,30 @@ an open menu while replacing or downgrading the owner; neither view may
 send using the retained projection, including after a late old response.
 Only a fresh current-owner read with permission may restore the action.
 These UI checks belong to the Mac follow-on.
+
+## Marking a pull request ready
+
+`github-pull-ready-v1` in `/v1/info` advertises this protocol.
+`GET .../pulls/{n}/ready` answers `{number, ready}`. `ready` holds
+`pull_node_id` and `viewer_node_id` only while GitHub reports an open draft
+the account may update; otherwise it is null. The detail does not include
+it, so reading a draft never waits for this GraphQL read.
+
+A `pull.mark_ready` write pins both IDs. Before it dispatches, the owner reads
+the pull request and viewer again. A changed ID, a closed or merged PR,
+or a missing permission rejects the write; a PR that is already ready
+settles as `applied` with no mutation. Status reads answer `503` while
+the configured account or the pinned viewer differs. Receipts carry
+`ready_outcome`: `marked_ready`, `already_ready`, or `ready_on_github`.
+
+`GET /v1/github/operations/{id}/ready-status` observes the write and never
+dispatches it. A queued record stays `queued`; replaying the identical
+request sends it once, after the fresh checks. An `unknown` outcome is
+settled as `applied` with `reconciled: true` only when GitHub shows the PR
+ready, and `ready_observation` reports what the check saw (`ready`,
+`still_draft`, `closed` or `merged`). A settled receipt read again adds
+`historical: true`, since the PR may have changed since. A missing record
+answers `404`; it does not prove that nothing was sent.
 
 ## Selecting labels
 

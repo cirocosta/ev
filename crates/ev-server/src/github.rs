@@ -170,6 +170,16 @@ pub(crate) fn pull(call: Call) -> Pending {
     })
 }
 
+pub(crate) fn pull_ready(call: Call) -> Pending {
+    Box::pin(async move {
+        let n = number(call.param(2), "a pull request number")?;
+        let github = &call.app.github;
+        Ok(json_response(
+            github.pull_ready(call.param(0), call.param(1), n).await?,
+        ))
+    })
+}
+
 pub(crate) fn pull_files(call: Call) -> Pending {
     Box::pin(async move {
         let n = number(call.param(2), "a pull request number")?;
@@ -246,6 +256,17 @@ pub(crate) fn submit(call: Call) -> Pending {
             tokio::spawn(async move { github.submit(&owner, &name, &client, request).await })
                 .await
                 .map_err(|_| ServerError::internal("the GitHub write task failed"))??;
+        Ok(json_response(status))
+    })
+}
+
+pub(crate) fn ready_status(call: Call) -> Pending {
+    Box::pin(async move {
+        let github = call.app.github.clone();
+        let id = call.param(0).to_owned();
+        let status = tokio::spawn(async move { github.ready_status(&id).await })
+            .await
+            .map_err(|_| ServerError::internal("the GitHub ready status task failed"))??;
         Ok(json_response(status))
     })
 }

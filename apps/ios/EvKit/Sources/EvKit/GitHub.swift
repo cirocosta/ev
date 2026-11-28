@@ -1,7 +1,7 @@
 import Foundation
 
-extension KeyedDecodingContainer {
-    fileprivate func decode(
+private extension KeyedDecodingContainer {
+    func decode(
         _ type: GitHub.OptionalResolutionTarget.Type, forKey key: Key
     ) throws -> GitHub.OptionalResolutionTarget {
         try decodeIfPresent(type, forKey: key) ?? .init()
@@ -127,6 +127,20 @@ public enum GitHub {
         public var body: String?
         public var previewRevision: String?
         public var submittedAt: String?
+        public var commitId: String?
+
+        /// Older owners return the formal review's write receipt in its raw body.
+        public var visibleBody: String? {
+            guard let body, body.hasPrefix("<!-- ev-operation:") else { return body }
+            let separator = body.range(of: "\r\n\r\n").flatMap {
+                body[..<$0.lowerBound].contains(where: \.isNewline) ? nil : $0
+            } ?? body.range(of: "\n\n")
+            let header = body[..<(separator?.lowerBound ?? body.endIndex)]
+            guard header.hasSuffix(" -->") else { return body }
+            let id = header.dropFirst("<!-- ev-operation:".count).dropLast(" -->".count).utf8
+            guard id.count == 32, id.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return body }
+            return separator.map { String(body[$0.upperBound...]) } ?? ""
+        }
     }
 
     /// An inline review thread: a first comment and its replies, anchored
@@ -178,6 +192,24 @@ public enum GitHub {
         public func encode(to encoder: Encoder) throws {
             try wrappedValue.encode(to: encoder)
         }
+    }
+
+    /// The viewer and pull request a mark-ready write pins.
+    public struct ReadyEligibility: Decodable, Sendable, Equatable {
+        public var pullNodeId: String
+        public var viewerNodeId: String
+
+        public init(pullNodeId: String, viewerNodeId: String) {
+            self.pullNodeId = pullNodeId
+            self.viewerNodeId = viewerNodeId
+        }
+    }
+
+    /// `GET .../pulls/{n}/ready`: nil `ready` when the account may not
+    /// mark the pull request ready now.
+    public struct ReadyCheck: Decodable, Sendable {
+        public var number: Int
+        public var ready: ReadyEligibility?
     }
 
     public struct Detail: Decodable, Sendable {
@@ -346,9 +378,22 @@ public enum GitHub {
         public var side: String?
         public var line: Int?
         public var commitId: String?
+        public var event: String?
+        public var reviewLogin: String?
 
         public var threadId: String?
         public var resolved: Bool?
+
+        public var pullNodeId: String?
+        public var viewerNodeId: String?
+
+        public static func markReady(number: Int, eligibility: ReadyEligibility) -> Self {
+            var operation = Self(kind: "pull.mark_ready")
+            operation.number = number
+            operation.pullNodeId = eligibility.pullNodeId
+            operation.viewerNodeId = eligibility.viewerNodeId
+            return operation
+        }
 
         public static func setResolution(number: Int, root: Int, target: ResolutionTarget, resolved: Bool) -> Self {
             var result = Self(kind: "review_thread.set_resolution")
@@ -372,6 +417,7 @@ public enum GitHub {
     public struct Expect: Hashable, Codable, Sendable {
         public var title: String?
         public var body: String?
+        public var headSha: String?
 
         public init(title: String? = nil, body: String? = nil) {
             self.title = title
@@ -388,6 +434,11 @@ public enum GitHub {
         public var error: Failure?
         public var current: Expect?
         public var reconciled: Bool?
+        /// A settled mark-ready receipt read again later: the pull request
+        /// may have changed since.
+        public var historical: Bool?
+        /// What a mark-ready status check saw of the pull request now.
+        public var readyObservation: String?
 
         public init(id: String, phase: String, receipt: Receipt? = nil, error: Failure? = nil, current: Expect? = nil) {
             self.id = id
@@ -406,6 +457,13 @@ public enum GitHub {
         public var commentId: Int?
         public var threadId: String?
         public var resolved: Bool?
+        public var repository: String?
+        public var userId: Int?
+        public var commitId: String?
+        public var state: String?
+        public var pullNodeId: String?
+        public var viewerNodeId: String?
+        public var readyOutcome: String?
     }
 
     public struct Failure: Hashable, Codable, Sendable {
@@ -637,6 +695,17 @@ public extension EvClient {
         return try await github(
             Self.repo(repository) + "/operations", method: "POST", body: body, as: GitHub.OperationStatus.self
         )
+    }
+
+    /// Whether the account may mark the pull request ready, read apart
+    /// from the detail so reading a draft never waits on it.
+    func githubPullReady(_ repository: GitHub.Repository, number: Int) async throws -> GitHub.ReadyCheck {
+        try await github(Self.repo(repository) + "/pulls/\(number)/ready", as: GitHub.ReadyCheck.self)
+    }
+
+    /// Inspect a Ready operation without dispatching a queued write.
+    func githubReadyStatus(_ id: String) async throws -> GitHub.OperationStatus {
+        try await github("/operations/\(id)/ready-status", as: GitHub.OperationStatus.self)
     }
 
     /// What became of a write; an unknown outcome is looked for again.

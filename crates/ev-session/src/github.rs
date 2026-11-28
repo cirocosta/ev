@@ -156,6 +156,7 @@ pub struct Service {
     state: PathBuf,
     started: chrono::DateTime<chrono::Utc>,
     client: reqwest::Client,
+    mutations: reqwest::Client,
     /// Downloads from the addresses GitHub redirects to: no credential, and
     /// no redirects of its own.
     downloads: reqwest::Client,
@@ -181,15 +182,19 @@ impl Service {
     /// `settings_path` is the operator's file; `state` is a private
     /// directory for the write ledger.
     pub fn new(settings_path: PathBuf, state: PathBuf) -> Self {
-        let build = |pool: bool| {
+        let build = |no_retry: bool| {
             let mut builder = reqwest::Client::builder()
                 .timeout(REQUEST_TIMEOUT)
                 .connect_timeout(Duration::from_secs(10))
                 // a redirect is followed by hand, without the credential.
                 .redirect(reqwest::redirect::Policy::none())
                 .user_agent(concat!("ev/", env!("CARGO_PKG_VERSION")));
-            if !pool {
-                builder = builder.pool_max_idle_per_host(0);
+            builder = builder.pool_max_idle_per_host(0);
+            if no_retry {
+                return builder
+                    .retry(reqwest::retry::never())
+                    .build()
+                    .expect("build non-retrying GitHub mutation client");
             }
             builder.build().expect("build no-redirect GitHub client")
         };
@@ -197,9 +202,8 @@ impl Service {
             settings_path,
             state,
             started: chrono::Utc::now(),
-            // writes go out on fresh connections too: a pooled connection
-            // that the peer closed is the one case a client resends on.
             client: build(false),
+            mutations: build(true),
             downloads: build(false),
             preview_cache: attachments::previews::PreviewCache::default(),
             preview_key: ring::hmac::Key::generate(
@@ -499,7 +503,33 @@ impl Service {
         query: &[(&str, String)],
         body: Option<&Value>,
     ) -> std::result::Result<(StatusCode, HeaderMap, Vec<u8>), Transport> {
-        let mut request = self.github_request(settings, method, path, query);
+        Self::send_github(self.github_request(settings, method, path, query), body).await
+    }
+
+    async fn graphql_mutation(
+        &self,
+        settings: &Settings,
+        body: &Value,
+    ) -> std::result::Result<Answer, Transport> {
+        let request = Self::build_github_request(
+            &self.mutations,
+            settings,
+            Method::POST,
+            graphql_path(settings),
+            &[],
+        );
+        let (status, headers, bytes) = Self::send_github(request, Some(body)).await?;
+        Ok(Answer {
+            status,
+            headers,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        })
+    }
+
+    async fn send_github(
+        mut request: reqwest::RequestBuilder,
+        body: Option<&Value>,
+    ) -> std::result::Result<(StatusCode, HeaderMap, Vec<u8>), Transport> {
         if let Some(body) = body {
             request = request
                 .header("content-type", "application/json")
@@ -527,8 +557,18 @@ impl Service {
         path: &str,
         query: &[(&str, String)],
     ) -> reqwest::RequestBuilder {
+        Self::build_github_request(&self.client, settings, method, path, query)
+    }
+
+    fn build_github_request(
+        client: &reqwest::Client,
+        settings: &Settings,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> reqwest::RequestBuilder {
         let url = format!("{}{path}", settings.api_url.trim_end_matches('/'));
-        self.client
+        client
             .request(method, &url)
             .query(query)
             .bearer_auth(settings.token.trim())
@@ -1067,7 +1107,7 @@ fn review(value: &Value) -> Value {
         "id": value["id"],
         "author": user(&value["user"]),
         "state": value["state"],
-        "body": text(value, "body"),
+        "body": strip_review_wrapper(text(value, "body")),
         "preview_revision": preview_revision(value),
         "commit_id": value["commit_id"],
         "submitted_at": value["submitted_at"],
@@ -1084,6 +1124,26 @@ pub(crate) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 pub(crate) fn marker(id: &str) -> String {
     format!("<!-- ev-operation:{id} -->")
 }
+fn review_wrapper(body: &str) -> Option<(&str, &str)> {
+    let (line, summary) = body
+        .split_once("\r\n\r\n")
+        .filter(|(line, _)| !line.contains('\n'))
+        .or_else(|| body.split_once("\n\n"))
+        .unwrap_or((body, ""));
+    let id = line
+        .strip_prefix("<!-- ev-operation:")?
+        .strip_suffix(" -->")?;
+    (id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    .then_some((id, summary))
+}
+
+fn strip_review_wrapper(body: &str) -> &str {
+    review_wrapper(body).map_or(body, |(_, summary)| summary)
+}
+
 pub(crate) fn strip_marker(body: &str) -> String {
     let Some(start) = body.rfind("<!-- ev-operation:") else {
         return body.to_owned();
@@ -1104,7 +1164,22 @@ pub(crate) fn check(answer: Answer, what: &str) -> Result<Answer> {
 }
 
 pub(crate) fn refusal(answer: &Answer, what: &str) -> SessionError {
-    let said = text(&answer.body, "message");
+    // a 422's message is often only "Unprocessable Entity"; the reason,
+    // such as refusing a review of one's own pull request, is in `errors`.
+    let details: Vec<String> = answer.body["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|error| error.as_str().or_else(|| error["message"].as_str()))
+        .filter(|detail| !detail.trim().is_empty())
+        .take(3)
+        .map(|detail| detail.chars().take(300).collect())
+        .collect();
+    let said = if details.is_empty() {
+        text(&answer.body, "message").to_owned()
+    } else {
+        details.join("; ")
+    };
     let limited = rate_limited(answer)
         || answer
             .headers

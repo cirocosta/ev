@@ -20,6 +20,77 @@ private func logJSON(attempt: Int, job: Int, text: String) -> Data {
 }
 
 @Suite(.serialized) struct GitHubClientTests {
+    @Test func conversationKeepsTheReviewedCommitAcrossAHeadChange() async throws {
+        let reviewed = String(repeating: "1", count: 40)
+        let current = String(repeating: "2", count: 40)
+        let marker = "<!-- ev-operation:\(String(repeating: "a", count: 32)) -->"
+        StubProtocol.answer = { _ in
+            (200, Data("""
+            {"repository":"o/r","viewer":{"login":"r","permission":"write"},
+             "item":{"id":3,"number":3,"kind":"pull","state":"open","title":"Sample"},
+             "comments":[],"complete":true,"head_sha":"\(current)",
+             "reviews":[{"id":1,"state":"APPROVED","commit_id":"\(reviewed)","body":"\(marker)\\r\\n\\r\\nReview text"},
+                        {"id":2,"state":"COMMENTED","body":"<!-- ev-operation:keep -->\\n\\nPlain text"},
+                        {"id":3,"state":"COMMENTED","commit_id":null,"body":"\(marker)"}]}
+            """.utf8))
+        }
+        let detail = try await stubClient().githubDetail(repo, kind: .pull, number: 3)
+        #expect(detail.headSha == current)
+        #expect(detail.reviews?.map(\.commitId) == [reviewed, nil, nil])
+        #expect(detail.reviews?.map(\.visibleBody) == ["Review text", "<!-- ev-operation:keep -->\n\nPlain text", ""])
+    }
+
+    @Test func formalReviewOwnerReportsThreeDispositionsAndRecoversUnknown() async throws {
+        let sha = String(repeating: "1", count: 40)
+        for (event, state) in [("COMMENT", "COMMENTED"), ("APPROVE", "APPROVED"), ("REQUEST_CHANGES", "CHANGES_REQUESTED")] {
+            var operation = GitHub.Operation(kind: "review.create")
+            operation.event = event
+            operation.commitId = sha
+            operation.number = 3
+            operation.reviewLogin = "reviewer"
+            operation.body = event == "APPROVE" ? "" : "Summary"
+            let id = operation.id
+            StubProtocol.answer = { request in
+                if request.httpMethod == "POST" {
+                    #expect(request.url?.path == "/v1/github/repos/o/r/operations")
+                    if event == "APPROVE" {
+                        return (200, Data("""
+                        {"id":"\(id)","phase":"unknown"}
+                        """.utf8))
+                    }
+                } else {
+                    #expect(request.httpMethod == "GET")
+                    #expect(request.url?.path == "/v1/github/operations/\(id)")
+                }
+                return (200, Data("""
+                {"id":"\(id)","phase":"applied","receipt":{"id":17,"number":3,"repository":"O/R",
+                "user_id":42,"commit_id":"\(sha)","state":"\(state)"}}
+                """.utf8))
+            }
+            let client = stubClient()
+            let target = GitHub.DraftTarget(server: server, repository: repo, purpose: "review", kind: .pull,
+                                            number: 3, account: "reviewer")
+            let alternate = GitHub.DraftTarget(
+                server: server, repository: .init(owner: "O", name: "R"), purpose: "review",
+                kind: .pull, number: 3, account: "reviewer"
+            )
+            #expect(target == alternate)
+            var draft = GitHub.Draft(target: alternate)
+            _ = draft.send { _ in operation }
+            let first = try await client.githubSubmit(repo, operation)
+            if event == "APPROVE" {
+                let cleared = draft.settle(first)
+                #expect(!cleared)
+                #expect(draft.isUnknown)
+                let recovered = try await client.githubOperation(id)
+                let recoveredCleared = draft.settle(recovered)
+                #expect(recoveredCleared)
+            } else {
+                let cleared = draft.settle(first)
+                #expect(cleared)
+            }
+        }
+    }
     @Test func aHeldOldLogArrivesAfterTheRerunWasSelectedAndIsDropped() async throws {
         let gate = Gate()
         StubProtocol.answer = { request in

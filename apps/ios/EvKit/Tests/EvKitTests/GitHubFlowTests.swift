@@ -111,6 +111,28 @@ struct ListModelTests {
         #expect(await client.savedGitHubOpen(query) == nil)
     }
 
+    @Test func pullCacheFenceDiscardsSavedPageWithoutEvictingIssues() async {
+        let pull = GitHub.ListQuery(server: server, repository: repo, kind: .pull, state: "open")
+        let issue = GitHub.ListQuery(server: server, repository: repo, kind: .issue, state: "open")
+        let client = ServerStub.client { index, _ in
+            let kind = index == 1 ? "issue" : "pull"
+            let body = #"{"repository":"o/r","kind":"\#(kind)","state":"open","page":1,"next":null,"items":[]}"#
+            return ServerStub.Answer(body: Data(body.utf8))
+        }
+        await client.prefetchGitHubOpen(pull)
+        await client.prefetchGitHubOpen(issue)
+        #expect(await client.savedGitHubOpen(pull) != nil)
+        #expect(await client.savedGitHubOpen(issue) != nil)
+
+        await client.forgetGitHubOpenPulls(repo)
+
+        #expect(await client.savedGitHubOpen(pull) == nil)
+        #expect(await client.savedGitHubOpen(issue) != nil)
+        await client.prefetchGitHubOpen(pull)
+        #expect(ServerStub.requests(of: client).count == 3)
+        #expect(await client.savedGitHubOpen(pull) != nil)
+    }
+
     @Test func repositoryDecodesKnownZeroAndLegacyMissingCounts() async throws {
         let bodies = [
             """

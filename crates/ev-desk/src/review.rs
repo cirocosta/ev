@@ -64,6 +64,8 @@ impl History {
     }
 }
 
+type StackPatches = BTreeMap<usize, diff::PreparedPatch>;
+
 #[derive(Default)]
 // view mode, focus and picker visibility are independent
 #[allow(clippy::struct_excessive_bools)]
@@ -74,7 +76,8 @@ struct Patch {
     totals: (u64, u64),
     selected: usize,
 
-    patches: Arc<BTreeMap<usize, diff::PreparedPatch>>,
+    patches: StackPatches,
+    changed_group: Option<usize>,
     jump: Option<usize>,
     file_picker: bool,
     split: bool,
@@ -185,6 +188,20 @@ impl OpenPull {
     }
 }
 
+struct ReviewRequest {
+    operation: Operation,
+    stack: Option<StackRoute>,
+}
+
+impl From<Operation> for ReviewRequest {
+    fn from(operation: Operation) -> Self {
+        Self {
+            operation,
+            stack: None,
+        }
+    }
+}
+
 /// The restorable identity of a pull request tab: its number and the GitHub
 /// repository the checkout resolved for it. The repository is additive; a
 /// record written before it existed still names its pull request, and the
@@ -249,6 +266,38 @@ fn repository_host(repository: &GitHubRepository) -> &str {
     url.split(['/', ':']).next().unwrap_or_default()
 }
 
+struct StackRoute {
+    files: Arc<[File]>,
+    index: usize,
+    /// The change group a worktree patch belongs to; a stack patch reads one
+    /// tree at one index and names no group.
+    group: Option<ChangeGroup>,
+}
+
+impl StackRoute {
+    fn matches(
+        &self,
+        current: &Patch,
+        trees: Option<&Trees>,
+        path: &str,
+        compare_path: impl FnOnce(),
+    ) -> bool {
+        current.trees.as_ref() == trees
+            && current
+                .files
+                .as_ref()
+                .is_some_and(|files| Arc::ptr_eq(files, &self.files))
+            && (self.group.is_none() || current.groups.get(self.index) == self.group.as_ref())
+            && self.files.get(self.index).is_some_and(|file| {
+                if !previewable(file) {
+                    return false;
+                }
+                compare_path();
+                file.path == path
+            })
+    }
+}
+
 #[allow(clippy::struct_excessive_bools)] // independent control, fetch and presentation state
 pub struct Review {
     pub(crate) label: String,
@@ -291,7 +340,7 @@ pub struct Review {
     reset_diff: bool,
     drawn_split: bool,
     ticket: u64,
-    pending: Option<(u64, Operation)>,
+    pending: Option<(u64, ReviewRequest)>,
     error: Option<String>,
     more: bool,
 }
@@ -312,8 +361,8 @@ impl Review {
     /// Ticket of the current Git review request.
     #[cfg(feature = "probe")]
     pub fn pending_patch_ticket(&self) -> Option<u64> {
-        self.pending.as_ref().and_then(|(ticket, operation)| {
-            matches!(operation, Operation::Patch { .. }).then_some(*ticket)
+        self.pending.as_ref().and_then(|(ticket, request)| {
+            matches!(request.operation, Operation::Patch { .. }).then_some(*ticket)
         })
     }
 
@@ -477,11 +526,12 @@ impl Review {
         if self.pending.is_some() {
             return None;
         }
-        let operation = self.review_operation(ui)?;
+        let request = self.review_operation(ui)?;
         self.sync_patch();
         self.ticket += 1;
         self.more = false;
-        self.pending = Some((self.ticket, operation.clone()));
+        let operation = request.operation.clone();
+        self.pending = Some((self.ticket, request));
         Some((
             self.ticket,
             Query {
@@ -491,7 +541,7 @@ impl Review {
         ))
     }
 
-    fn review_operation(&mut self, ui: &mut Ui) -> Option<Operation> {
+    fn review_operation(&mut self, ui: &mut Ui) -> Option<ReviewRequest> {
         if self.error.is_some() {
             return None;
         }
@@ -506,13 +556,13 @@ impl Review {
         }
         if let Some(commit) = &self.commit {
             if self.pinned.is_none() {
-                Some(Operation::Commit { id: commit.clone() })
+                Some(Operation::Commit { id: commit.clone() }.into())
             } else {
                 self.patch_request()
             }
         } else if self.worktree.is_some() {
             if self.patch.files.is_none() || self.worktree_refresh && !self.roster_in_flight() {
-                Some(Operation::Worktree)
+                Some(Operation::Worktree.into())
             } else {
                 self.patch_request()
             }
@@ -524,29 +574,32 @@ impl Review {
                 || self.history_reload
                 || self.more && self.history.next.is_some()
             {
-                Some(Operation::History {
-                    scope: HistoryScope::Tips {
-                        commits: repo.head.iter().cloned().collect(),
-                        search: self.search.text().trim().to_owned(),
-                    },
-                    offset: if self.history_reload {
-                        0
-                    } else {
-                        self.history.next.unwrap_or_default()
-                    },
-                })
+                Some(
+                    Operation::History {
+                        scope: HistoryScope::Tips {
+                            commits: repo.head.iter().cloned().collect(),
+                            search: self.search.text().trim().to_owned(),
+                        },
+                        offset: if self.history_reload {
+                            0
+                        } else {
+                            self.history.next.unwrap_or_default()
+                        },
+                    }
+                    .into(),
+                )
             } else {
                 self.patch_request()
             }
         } else {
-            Some(Operation::Discover)
+            Some(Operation::Discover.into())
         }
     }
 
-    fn patch_request(&mut self) -> Option<Operation> {
+    fn patch_request(&mut self) -> Option<ReviewRequest> {
         let trees = self.target();
         if self.patch.files.is_none() {
-            return trees.map(|trees| Operation::Files { trees });
+            return trees.map(|trees| Operation::Files { trees }.into());
         }
         if !self.stacked() {
             return None;
@@ -570,13 +623,22 @@ impl Review {
             return None;
         }
         let path = file.path.clone();
+        let stack = |group| StackRoute {
+            files: Arc::clone(files),
+            index,
+            group,
+        };
         if self.worktree.is_some() {
-            Some(Operation::WorktreePatch {
-                group: self.patch.groups[index],
-                path,
+            let group = self.patch.groups[index];
+            Some(ReviewRequest {
+                operation: Operation::WorktreePatch { group, path },
+                stack: Some(stack(Some(group))),
             })
         } else {
-            trees.map(|trees| Operation::Patch { trees, path })
+            trees.map(|trees| ReviewRequest {
+                operation: Operation::Patch { trees, path },
+                stack: Some(stack(None)),
+            })
         }
     }
 
@@ -598,7 +660,11 @@ impl Review {
     /// Whether a full roster request is in flight or queued behind the
     /// current request.
     fn roster_in_flight(&self) -> bool {
-        self.worktree_pending.is_some() || matches!(self.pending, Some((_, Operation::Worktree)))
+        self.worktree_pending.is_some()
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|(_, request)| request.operation == Operation::Worktree)
     }
 
     /// Whether an explicit roster refresh can be accepted now. A press
@@ -690,7 +756,9 @@ impl Review {
             {
                 if previous.head != repo.head {
                     self.history_reload = true;
-                    if matches!(self.pending, Some((_, Operation::History { .. }))) {
+                    if self.pending.as_ref().is_some_and(|(_, request)| {
+                        matches!(request.operation, Operation::History { .. })
+                    }) {
                         self.pending = None;
                     }
                 }
@@ -775,11 +843,30 @@ impl Review {
         self.refresh_patches.reverse();
     }
 
+    fn adopt_stack(&mut self, split: bool, reset: bool, visit: impl FnMut()) {
+        let files = self.patch.files.as_deref().expect("declared patch");
+        let changed = self.patch.changed_group.take();
+        self.diff
+            .show_stack_observed(files, &self.patch.patches, split, reset, changed, visit);
+        self.diff_dirty = false;
+    }
+
     fn answer(&mut self, now: Time, ticket: u64, answer: Result<Received, RequestError>) -> bool {
+        self.answer_observed(now, ticket, answer, || {})
+    }
+
+    #[inline]
+    fn answer_observed(
+        &mut self,
+        now: Time,
+        ticket: u64,
+        answer: Result<Received, RequestError>,
+        compare_path: impl FnOnce(),
+    ) -> bool {
         if let Some(accepted) = self.live_answer(now, ticket, &answer) {
             return accepted;
         }
-        let (operation, choosing) = if self.picker.pending == Some(ticket) {
+        let (request, choosing) = if self.picker.pending == Some(ticket) {
             self.picker.pending = None;
             if self.picker.requested.take().is_none() {
                 self.picker.checkouts = Some(match answer {
@@ -793,12 +880,13 @@ impl Review {
                 });
                 return true;
             }
-            (Operation::Discover, true)
-        } else if let Some((_, operation)) = self.pending.take_if(|(active, _)| *active == ticket) {
-            (operation, false)
+            (Operation::Discover.into(), true)
+        } else if let Some((_, request)) = self.pending.take_if(|(active, _)| *active == ticket) {
+            (request, false)
         } else {
             return false;
         };
+        let ReviewRequest { operation, stack } = request;
         let answer = match answer {
             Ok(answer) => answer,
             Err(error) => {
@@ -817,11 +905,14 @@ impl Review {
                 if let Operation::WorktreePatch { group, path } = &operation
                     && let Some(refusal) = legacy_preview_refusal(*group, &error)
                 {
-                    self.accept_patch(
-                        path,
-                        Some(*group),
-                        diff::PreparedPatch::unavailable(refusal),
-                    );
+                    if let Some(route) = stack
+                        .as_ref()
+                        .filter(|route| route.matches(&self.patch, None, path, compare_path))
+                    {
+                        self.accept_patch(route, diff::PreparedPatch::unavailable(refusal));
+                    }
+                    // a stale route consumed this ticket and its refusal
+                    // named a list that is no longer shown
                     return true;
                 }
                 if operation == Operation::Worktree {
@@ -891,11 +982,23 @@ impl Review {
                 }
                 self.patch.set_files(files);
             }
-            (Received::Patch(patch), Operation::Patch { path, .. }) => {
-                self.accept_patch(&path, None, patch);
+            // a stale route still consumes its ticket; the frame requested
+            // for every answer lets the current list dispatch its own request
+            (Received::Patch(patch), Operation::Patch { path, trees }) => {
+                if let Some(route) = stack
+                    .as_ref()
+                    .filter(|route| route.matches(&self.patch, Some(&trees), &path, compare_path))
+                {
+                    self.accept_patch(route, patch);
+                }
             }
-            (Received::Patch(patch), Operation::WorktreePatch { group, path }) => {
-                self.accept_patch(&path, Some(group), patch);
+            (Received::Patch(patch), Operation::WorktreePatch { path, .. }) => {
+                if let Some(route) = stack
+                    .as_ref()
+                    .filter(|route| route.matches(&self.patch, None, &path, compare_path))
+                {
+                    self.accept_patch(route, patch);
+                }
             }
             _ if choosing => {
                 self.picker.error =
@@ -907,26 +1010,25 @@ impl Review {
         true
     }
 
-    fn accept_patch(&mut self, path: &str, group: Option<ChangeGroup>, patch: diff::PreparedPatch) {
-        let Some((index, file)) = self.patch.files.as_ref().and_then(|files| {
-            files.iter().enumerate().find(|(index, file)| {
-                !file.unreadable_path
-                    && file.path == path
-                    && group.is_none_or(|group| self.patch.groups.get(*index) == Some(&group))
-            })
-        }) else {
-            return;
-        };
+    fn accept_patch(&mut self, route: &StackRoute, patch: diff::PreparedPatch) {
+        let index = route.index;
         if self.patch.patches.get(&index) == Some(&patch) {
             return;
         }
-        if self.diff.patch_ready(index) && !self.reset_diff {
+        if self.diff.patch_ready(index)
+            && !self.reset_diff
+            && let Some(file) = self.patch.files.as_ref().and_then(|files| files.get(index))
+        {
             self.diff
                 .update_stack_patch(index, file, &patch, self.drawn_split);
+            self.patch.patches.insert(index, patch);
         } else {
+            self.patch.patches.insert(index, patch);
+            // once more than one change is pending, the next draw must
+            // reconcile the full map
+            self.patch.changed_group = (!self.diff_dirty).then_some(index);
             self.diff_dirty = true;
         }
-        Arc::make_mut(&mut self.patch.patches).insert(index, patch);
     }
 
     fn accept_repository(&mut self, repo: Repository, choosing: bool) {
@@ -970,7 +1072,11 @@ impl Review {
             self.clear_patch(None);
             self.diff_dirty = true;
             self.reset_diff = true;
-            if !matches!(self.pending, Some((_, Operation::Discover))) {
+            if !self
+                .pending
+                .as_ref()
+                .is_some_and(|(_, request)| request.operation == Operation::Discover)
+            {
                 self.invalidate();
             }
             self.sync_patch();
@@ -1355,8 +1461,9 @@ impl Desk {
             return;
         }
         let discovering = matches!(answer, Ok(Received::Answer(Answer::Repository(_))))
-            && (review.pending == Some((ticket, Operation::Discover))
-                || (review.picker.pending == Some(ticket) && review.picker.requested.is_some()));
+            && (review.pending.as_ref().is_some_and(|(active, request)| {
+                *active == ticket && request.operation == Operation::Discover
+            }) || (review.picker.pending == Some(ticket) && review.picker.requested.is_some()));
         let previous_machine = Arc::clone(&review.machine);
         if !review.answer(ui.now(), ticket, answer) {
             return;

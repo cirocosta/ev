@@ -18,7 +18,10 @@ use ev_ui::{
 };
 
 use super::diff::{Diff, PreparedPatch};
-use super::{Operation, Received, Review, Trees};
+use super::{Received, Review};
+
+mod arrival;
+pub(crate) use arrival::CASES as ARRIVAL_CASES;
 
 pub(crate) const CASES: &[Case] = &[
     Case::new("desk.review_stack_end_1k", 0, adopt::<10, false>).report_only(),
@@ -27,18 +30,12 @@ pub(crate) const CASES: &[Case] = &[
     Case::new("desk.review_stack_above_10k", 0, adopt::<100, true>).report_only(),
     Case::new("desk.review_stack_end_50k", 0, adopt::<500, false>).report_only(),
     Case::new("desk.review_stack_above_50k", 0, adopt::<500, true>).report_only(),
-    Case::new("desk.review_files_50", 0, sweep::<50, false, false>).report_only(),
-    Case::new("desk.review_files_500", 0, sweep::<500, false, false>).report_only(),
-    Case::new("desk.review_files_5000", 0, sweep::<5000, false, false>).report_only(),
-    Case::new(
-        "desk.review_files_5000_retained",
-        0,
-        sweep::<5000, false, true>,
-    )
-    .report_only(),
-    Case::new("desk.review_split_50", 0, sweep::<50, true, false>).report_only(),
-    Case::new("desk.review_split_500", 0, sweep::<500, true, false>).report_only(),
-    Case::new("desk.review_split_5000", 0, sweep::<5000, true, false>).report_only(),
+    Case::new("desk.review_files_50", 0, sweep::<50, false>).report_only(),
+    Case::new("desk.review_files_500", 0, sweep::<500, false>).report_only(),
+    Case::new("desk.review_files_5000", 0, sweep::<5000, false>).report_only(),
+    Case::new("desk.review_split_50", 0, sweep::<50, true>).report_only(),
+    Case::new("desk.review_split_500", 0, sweep::<500, true>).report_only(),
+    Case::new("desk.review_split_5000", 0, sweep::<5000, true>).report_only(),
     Case::new("desk.review_compare_split_50k", 0, comparison).report_only(),
     Case::new("desk.review_retired_payload", 0, retired_payload).report_only(),
     Case::new("desk.review_worker_adopt", 0, worker_adopt).report_only(),
@@ -118,7 +115,7 @@ fn adopt<const LOADED: u16, const ABOVE: bool>(run: &mut Run) {
             unreadable_path: false,
         })
         .collect();
-    let mut patches: BTreeMap<_, _> = files
+    let mut patches: super::StackPatches = files
         .iter()
         .enumerate()
         .filter(|&(index, _)| index != held)
@@ -175,31 +172,32 @@ fn file(index: usize, edits: usize) -> File {
     }
 }
 
-fn sweep<const N: usize, const FORMAT: bool, const RETAINED: bool>(run: &mut Run) {
+fn sweep<const N: usize, const FORMAT: bool>(run: &mut Run) {
     let cx = context();
     let rows = 50_000 / N;
     let edits = if rows == 100 { 46 } else { (rows - 2) / 2 };
     let files: Vec<_> = (0..=N)
         .map(|i| file(i, if i == 0 { 46 } else { edits }))
         .collect();
-    let patches: BTreeMap<_, _> = (1..=N).map(|i| (i, patch_rows(&files[i], rows))).collect();
+    let patches: super::StackPatches = (1..=N).map(|i| (i, patch_rows(&files[i], rows))).collect();
     let bytes: usize = patches.values().map(PreparedPatch::fixture_bytes).sum();
     run.note("prepared_bytes_excluding_map", bytes as f64);
-    let operation = Operation::Patch {
-        trees: Trees {
-            base: None,
-            head: "head".into(),
-        },
-        path: files[0].path.clone(),
-    };
     for _ in 0..41 {
         let mut review = Review::new(&cx, "local".into(), "/fixture".into(), Some("head".into()));
+        review.pinned = Some(super::body::PreparedCommit::new(
+            ev_protocol::git_review::Commit {
+                id: "head".into(),
+                parents: Vec::new(),
+                author: String::new(),
+                date: String::new(),
+                subject: String::new(),
+                message: String::new(),
+            },
+        ));
+        review.sync_patch();
         review.patch.files = Some(files.clone().into());
-        review.patch.patches = patches.clone().into();
-        let files = review.patch.files.as_deref().unwrap();
-        review
-            .diff
-            .show_stack(files, &review.patch.patches, false, false);
+        review.patch.patches = patches.clone();
+        review.adopt_stack(false, false, || {});
         let heading = review.diff.heading_id(N / 2).unwrap();
         let surface = review.diff.view.surface_mut();
         assert_eq!(surface.len(), 50_001);
@@ -207,33 +205,16 @@ fn sweep<const N: usize, const FORMAT: bool, const RETAINED: bool>(run: &mut Run
         let anchor = surface.anchor();
         if FORMAT {
             run.sample(|| {
-                review
-                    .diff
-                    .show_stack(files, &review.patch.patches, true, true)
+                review.adopt_stack(true, true, || {});
             });
             assert_eq!(review.diff.view.surface().len(), 50_001 - N * edits);
         } else {
             let arriving = patch(&files[0]);
-            let snapshot = RETAINED.then(|| std::sync::Arc::clone(&review.patch.patches));
-            let map = std::sync::Arc::as_ptr(&review.patch.patches);
-            review.pending = Some((1, operation.clone()));
+            review.pending = Some((1, review.patch_request().unwrap()));
             run.sample(|| {
                 assert!(review.answer(Time::default(), 1, Ok(Received::Patch(arriving))));
-                review.diff.show_stack(
-                    review.patch.files.as_deref().unwrap(),
-                    &review.patch.patches,
-                    false,
-                    false,
-                );
+                review.adopt_stack(false, false, || {});
             });
-            assert_eq!(
-                map == std::sync::Arc::as_ptr(&review.patch.patches),
-                !RETAINED
-            );
-            if let Some(snapshot) = snapshot {
-                assert_eq!(snapshot.len(), N);
-                assert!(!snapshot.contains_key(&0));
-            }
             assert!(review.diff.patch_ready(0));
             assert_eq!(review.diff.view.surface().len(), 50_100);
             assert_eq!(review.diff.view.surface().anchor(), anchor);
@@ -260,7 +241,7 @@ fn comparison(run: &mut Run) {
 fn worker_adopt(run: &mut Run) {
     let cx = context();
     let files = [file(0, 24_999)];
-    let patches = BTreeMap::from([(0, patch_rows(&files[0], 50_000))]);
+    let patches = super::StackPatches::from([(0_usize, patch_rows(&files[0], 50_000))]);
     for _ in 0..41 {
         let mut diff = Diff::new(&cx);
         diff.show_stack(&files, &patches, false, true);
@@ -314,9 +295,9 @@ fn retired_payload(run: &mut Run) {
     let cx = context();
     for split in [false, true] {
         let files = [file(0, 24_999), file(1, 24_999)];
-        let mut patches = BTreeMap::from([
-            (0, patch_rows(&files[0], 50_000)),
-            (1, patch_rows(&files[1], 50_000)),
+        let mut patches = super::StackPatches::from([
+            (0_usize, patch_rows(&files[0], 50_000)),
+            (1_usize, patch_rows(&files[1], 50_000)),
         ]);
         let budget = 16 * 1024 * 1024;
         let peak: usize = patches.values().map(PreparedPatch::fixture_bytes).sum();
@@ -370,7 +351,7 @@ fn retired_payload(run: &mut Run) {
         run.note(initial_key, peak as f64);
         run.note(retired_key, retained as f64);
         run.note(settled_key, settled as f64);
-        patches.insert(1, patch_rows(&files[1], 50_000));
+        patches.insert(1_usize, patch_rows(&files[1], 50_000));
         active.show_stack(&files, &patches, split, false);
         assert!(active.patch_ready(1));
     }

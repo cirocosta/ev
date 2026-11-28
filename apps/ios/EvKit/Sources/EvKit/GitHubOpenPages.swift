@@ -46,12 +46,13 @@ extension GitHub {
                     guard page.matches(query, cursor: 1) else {
                         throw EvError(status: 0, code: "", message: "The server answered for another list")
                     }
+                    // A forgotten read must neither repopulate the cache nor
+                    // deliver its page to callers waiting on the shared task.
+                    guard reads[query]?.id == id else { throw CancellationError() }
                     try Task.checkCancellation()
-                    if reads[query]?.id == id {
-                        saved[query] = Saved(page: page, checked: .now)
-                        if saved.count > 24, let oldest = saved.min(by: { $0.value.checked < $1.value.checked }) {
-                            saved[oldest.key] = nil
-                        }
+                    saved[query] = Saved(page: page, checked: .now)
+                    if saved.count > 24, let oldest = saved.min(by: { $0.value.checked < $1.value.checked }) {
+                        saved[oldest.key] = nil
                     }
                     return page
                 } catch {
@@ -68,6 +69,13 @@ extension GitHub {
         func forget(_ query: ListQuery) {
             saved[query] = nil
             reads.removeValue(forKey: query)?.task.cancel()
+        }
+
+        func forgetPulls(_ repository: Repository) {
+            let queries = Set(saved.keys).union(reads.keys)
+            for query in queries where query.repository == repository && query.kind == .pull {
+                forget(query)
+            }
         }
     }
 }
@@ -86,6 +94,11 @@ public extension EvClient {
     func shouldRefreshGitHubOpen(_ query: GitHub.ListQuery) async -> Bool {
         guard query.keepsFirstPage else { return false }
         return await githubOpenPages.needsRefresh(query)
+    }
+
+    /// Fence cached and coalesced pull pages before revalidation after a write.
+    func forgetGitHubOpenPulls(_ repository: GitHub.Repository) async {
+        await githubOpenPages.forgetPulls(repository)
     }
 
     func forgetGitHubOpen(_ query: GitHub.ListQuery) async {

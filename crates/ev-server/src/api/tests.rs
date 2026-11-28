@@ -2958,6 +2958,7 @@ async fn info_advertises_route_capabilities() {
                     | "github-image-uploads-v1"
                     | "github-image-previews-v1"
                     | "github-repository-views-v1"
+                    | "github-formal-review-v1"
                     | "github-issue-input-v1"
                     | ev_protocol::PLAN_FEEDBACK
             )

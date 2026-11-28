@@ -3,7 +3,9 @@
 //! then drop or hold its reply. Every test here is fixture evidence.
 use super::*;
 
+mod formal_review;
 mod labels;
+mod ready;
 mod review_comment;
 mod warm;
 use std::io::{BufRead, BufReader, Read, Write};

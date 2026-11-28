@@ -195,6 +195,8 @@ pub(crate) fn info(call: &Call) -> Reply {
         "github-mermaid-previews-v1",
         "github-repository-views-v1",
         "github-label-selection-v1",
+        "github-formal-review-v1",
+        "github-pull-ready-v1",
         ev_protocol::GITHUB_ISSUE_INPUT,
         ev_protocol::PLAN_FEEDBACK,
     ];

@@ -37,6 +37,66 @@ pub(crate) fn parent_client(session: &str) -> String {
 pub type PreparedLaunch<'a> =
     Box<dyn FnOnce(&AtomicBool, &dyn Fn() -> Result<bool>) -> Result<Option<RemoteHandle>> + 'a>;
 
+/// Runs a short operation under the parent owner lock, if still current.
+#[doc(hidden)]
+pub type ObservationFence<'a> = dyn Fn(&mut dyn FnMut()) -> bool + 'a;
+
+/// A displaced replay the caller must drop outside the parent owner lock.
+#[doc(hidden)]
+pub struct RetiredObservation {
+    _observation: Observation,
+}
+
+#[doc(hidden)]
+pub struct ObservationEvidence {
+    pub(crate) result: Result<Value>,
+    revision: Option<(ObservationCell, u64)>,
+    client: Option<Client>,
+}
+
+impl ObservationEvidence {
+    pub(crate) fn interrupt(
+        &mut self,
+        handle: &RemoteHandle,
+        fence: &ObservationFence<'_>,
+    ) -> Result<bool> {
+        let Some(client) = self.client.take() else {
+            return Ok(false);
+        };
+        let mut turn = None;
+        let authorized = fence(&mut || {
+            self.with_current(|result| {
+                if let Ok(info) = result
+                    && info["controller"]
+                        .as_str()
+                        .is_none_or(|owner| owner.is_empty() || owner == handle.client)
+                {
+                    turn = info["turn"].as_str().map(str::to_owned);
+                }
+            });
+        });
+        if let Some(turn) = turn.filter(|_| authorized) {
+            client
+                .child_interrupt(&handle.session, &turn, CALL_TIMEOUT)
+                .map_err(|error| remote_error(&error))?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    // The caller holds the parent lock; never acquire it inside `use_result`.
+    pub(crate) fn with_current(&self, use_result: impl FnOnce(&Result<Value>)) -> bool {
+        let guard = self.revision.as_ref().map(|(cell, _)| lock(cell));
+        if let (Some(current), Some((_, revision))) = (&guard, &self.revision)
+            && current.revision != *revision
+        {
+            return false;
+        }
+        use_result(&self.result);
+        true
+    }
+}
+
 pub trait RemoteChildren: Send + Sync {
     /// Account-trusted validated tree coordination; unavailable on older servers.
     fn coordinate(
@@ -75,7 +135,6 @@ pub trait RemoteChildren: Send + Sync {
     }
     fn observe(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Value>;
     /// Follow an exact existing task after its parent fenced new launches.
-    /// On replay only, finish a Stop that was cut short by restart.
     fn observe_stopped(
         &self,
         _handle: &RemoteHandle,
@@ -86,6 +145,36 @@ pub trait RemoteChildren: Send + Sync {
     ) -> Result<Value> {
         Err(peers_unavailable())
     }
+    #[doc(hidden)]
+    fn observe_bound(
+        &self,
+        handle: &RemoteHandle,
+        parent: &Value,
+        input: &Input,
+        stopped: bool,
+        cancel: &AtomicBool,
+        _fence: &ObservationFence<'_>,
+    ) -> Option<ObservationEvidence> {
+        let result = if stopped {
+            self.observe_stopped(handle, parent, input, false, cancel)
+        } else {
+            self.observe(handle, cancel)
+        };
+        Some(ObservationEvidence {
+            result,
+            revision: None,
+            client: None,
+        })
+    }
+    #[cfg(test)]
+    fn interrupt_fixture(
+        &self,
+        _handle: &RemoteHandle,
+        _cancel: &AtomicBool,
+        _fence: &ObservationFence<'_>,
+    ) -> Result<bool> {
+        Ok(false)
+    }
     /// What the child's delegated task reported, whole, read from the
     /// child's journal: `None` until the task ends. An observation holds
     /// at most 64 KiB of it.
@@ -93,12 +182,31 @@ pub trait RemoteChildren: Send + Sync {
         Err(peers_unavailable())
     }
     fn decide(&self, handle: &RemoteHandle, decision: Decision, cancel: &AtomicBool) -> Result<()>;
+    /// Bind the durable Stop target and return any replay displaced by the binding.
+    #[doc(hidden)]
+    fn bind_stop_task(
+        &self,
+        _handle: &RemoteHandle,
+        _parent: &Value,
+        _input: &Input,
+    ) -> Result<Option<RetiredObservation>> {
+        Ok(None)
+    }
     /// Send the child the stop request, as steering input for the turn
     /// of its task. False, with nothing sent, when that turn does not
     /// run: the request would start one. Unavailable where the transport
     /// cannot send it; the caller interrupts instead.
     fn request_stop(&self, _handle: &RemoteHandle, _cancel: &AtomicBool) -> Result<bool> {
         Err(peers_unavailable())
+    }
+    fn request_stop_fenced(
+        &self,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+        fence: &ObservationFence<'_>,
+    ) -> Result<bool> {
+        under_fence(fence, || check(cancel))?;
+        self.request_stop(handle, cancel)
     }
     /// Interrupt the turn of the child's task, if it still runs; a later
     /// turn is left alone. Its end withdraws a stop request it did not
@@ -112,6 +220,20 @@ pub trait RemoteChildren: Send + Sync {
     ) -> Result<()> {
         remaining(Some(deadline))?;
         self.stop(handle, cancel)
+    }
+    #[doc(hidden)]
+    fn stop_fenced(
+        &self,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+        deadline: Option<std::time::Instant>,
+        fence: &ObservationFence<'_>,
+    ) -> Result<()> {
+        under_fence(fence, || check(cancel))?;
+        match deadline {
+            Some(deadline) => self.stop_before(handle, cancel, deadline),
+            None => self.stop(handle, cancel),
+        }
     }
     fn machines(&self, cancel: &AtomicBool) -> Result<Value>;
     /// Passive session summaries of one machine; never loads or wakes them.
@@ -140,6 +262,26 @@ pub trait RemoteChildren: Send + Sync {
         Err(peers_unavailable())
     }
 }
+fn unfenced(action: &mut dyn FnMut()) -> bool {
+    action();
+    true
+}
+
+fn under_fence<T>(fence: &ObservationFence<'_>, action: impl FnOnce() -> Result<T>) -> Result<T> {
+    let mut action = Some(action);
+    let mut result = None;
+    if fence(&mut || {
+        let action = action.take().expect("observation fence executed twice");
+        result = Some(action());
+    }) {
+        result.expect("observation fence did not execute the action")
+    } else {
+        Err(SessionError::unavailable(
+            "remote child observation was superseded",
+        ))
+    }
+}
+
 fn peers_unavailable() -> SessionError {
     SessionError::unavailable("remote session coordination is unavailable on this server")
 }
@@ -147,6 +289,7 @@ type Resolver = Arc<dyn Fn(&str) -> Result<Client> + Send + Sync>;
 type Listing = Arc<dyn Fn(&AtomicBool) -> Result<Value> + Send + Sync>;
 #[derive(Clone, Default)]
 struct Observation {
+    revision: u64,
     endpoint: Option<Endpoint>,
     state: State,
     ended: Value,
@@ -159,26 +302,51 @@ struct Observation {
     parent: Value,
     activities: Vec<Value>,
     tools: HashMap<String, Value>,
+    #[cfg(test)]
+    retire_probe: RetireProbe,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct RetireProbe(Option<Box<dyn FnOnce() + Send>>);
+
+#[cfg(test)]
+impl Clone for RetireProbe {
+    fn clone(&self) -> Self {
+        // the probe belongs only to the installed observation, not the fold copies.
+        Self::default()
+    }
+}
+
+#[cfg(test)]
+impl Drop for RetireProbe {
+    fn drop(&mut self) {
+        if let Some(probe) = self.0.take() {
+            probe();
+        }
+    }
 }
 impl Observation {
-    fn expect_task(&mut self, parent: &Value, input: &Input) -> Result<()> {
+    fn expect_task(&mut self, parent: &Value, input: &Input) -> Result<Option<Self>> {
         if let Some(expected) = &self.expected_text {
             if expected != &input.text || self.task != input.id || &self.parent != parent {
                 return Err(SessionError::conflict(
                     "remote child task or parent changed for the same identity",
                 ));
             }
-        } else {
-            // a stop may have cached events before it knew the binding.
-            // replay them with the binding before trusting their outcome.
-            *self = Self {
+            return Ok(None);
+        }
+        // a stop may have cached events before it knew the binding.
+        // replay them with the binding before trusting their outcome.
+        Ok(Some(std::mem::replace(
+            self,
+            Self {
                 task: input.id.clone(),
                 expected_text: Some(input.text.clone()),
                 parent: parent.clone(),
                 ..Default::default()
-            };
-        }
-        Ok(())
+            },
+        )))
     }
     fn bind_endpoint(&mut self, endpoint: &Endpoint) {
         if self.endpoint.as_ref() != Some(endpoint) {
@@ -366,7 +534,15 @@ impl RemotePool {
         handle: &RemoteHandle,
         f: impl FnOnce(&mut Observation) -> T,
     ) -> T {
-        f(&mut lock(&self.observation(handle)))
+        let cell = self.observation(handle);
+        let mut observation = lock(&cell);
+        let revision = observation
+            .revision
+            .checked_add(1)
+            .expect("observation revision exhausted");
+        let result = f(&mut observation);
+        observation.revision = revision;
+        result
     }
     fn has_input(&self, client: &Client, handle: &RemoteHandle, input: &Input) -> bool {
         self.cached_observation(handle).is_some_and(|cell| {
@@ -469,59 +645,145 @@ impl RemotePool {
         handle: &RemoteHandle,
         cancel: &AtomicBool,
     ) -> Result<Value> {
-        self.observe_before(client, handle, cancel, None)
+        let cell = self.observation(handle);
+        let base = lock(&cell).clone();
+        self.fold_observation(client, handle, cancel, None, &cell, base, &unfenced)
     }
 
     fn observe_before(
+        &self,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<(Client, Value)> {
+        self.observe_fenced(handle, cancel, deadline, &unfenced)
+            .map(|(client, snapshot, _, _)| (client, snapshot))
+    }
+
+    fn observe_fenced(
+        &self,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+        deadline: Option<std::time::Instant>,
+        fence: &ObservationFence<'_>,
+    ) -> Result<(Client, Value, ObservationCell, u64)> {
+        let cell = self.observation(handle);
+        let base = under_fence(fence, || Ok(lock(&cell).clone()))?;
+        let resolved = self.client(handle, cancel);
+        let client = under_fence(fence, || {
+            Self::check_observation(&lock(&cell), &base)?;
+            resolved
+        })?;
+        let mut revision = None;
+        let snapshot = self.fold_observation_recorded(
+            &client,
+            handle,
+            cancel,
+            deadline,
+            &cell,
+            base,
+            fence,
+            &mut revision,
+        )?;
+        Ok((
+            client,
+            snapshot,
+            cell,
+            revision.expect("successful fold records a revision"),
+        ))
+    }
+
+    fn check_observation(current: &Observation, base: &Observation) -> Result<()> {
+        if current.revision != base.revision
+            || current.endpoint != base.endpoint
+            || current.state.last_seq != base.state.last_seq
+        {
+            return Err(SessionError::unavailable(
+                "remote child observation was superseded",
+            ));
+        }
+        Ok(())
+    }
+
+    fn fold_observation(
         &self,
         client: &Client,
         handle: &RemoteHandle,
         cancel: &AtomicBool,
         deadline: Option<std::time::Instant>,
+        cell: &ObservationCell,
+        base: Observation,
+        fence: &ObservationFence<'_>,
+    ) -> Result<Value> {
+        self.fold_observation_recorded(
+            client, handle, cancel, deadline, cell, base, fence, &mut None,
+        )
+    }
+
+    fn fold_observation_recorded(
+        &self,
+        client: &Client,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+        deadline: Option<std::time::Instant>,
+        cell: &ObservationCell,
+        base: Observation,
+        fence: &ObservationFence<'_>,
+        revision: &mut Option<u64>,
     ) -> Result<Value> {
         check(cancel)?;
-        let after = self.cached_observation(handle).map_or(0, |cell| {
-            let observation = lock(&cell);
-            if observation.endpoint.as_ref() == Some(client.endpoint()) {
-                observation.state.last_seq
-            } else {
-                0
-            }
-        });
-        let (events, complete) = match client.child_event_batch(
-            &handle.session,
-            after,
-            remaining(deadline)?,
-        ) {
-            Ok(events) => events,
-            Err(error) if error.code() == Some("cursor") => {
-                return Err(SessionError::conflict(
-                    "remote child history was replaced or truncated; inspect it before continuing",
-                ));
-            }
-            Err(error) => return Err(remote_error(&error)),
+        let after = if base.endpoint.as_ref() == Some(client.endpoint()) {
+            base.state.last_seq
+        } else {
+            0
         };
-        check(cancel)?;
-        self.with_observation(handle, |observation| {
-            if after != 0
-                && (observation.endpoint.as_ref() != Some(client.endpoint())
-                    || observation.state.last_seq < after)
-            {
-                return Err(SessionError::unavailable(
-                    "remote child route changed during observation",
-                ));
-            }
-            observation.bind_endpoint(client.endpoint());
-            observation.apply(handle, events)?;
-            if !complete {
-                return Err(SessionError::unavailable(
-                    "remote child replay is catching up",
-                ));
-            }
-            Ok(observation.snapshot(handle))
-        })
+        let candidate = (|| {
+            let (events, complete) = client
+                .child_event_batch(&handle.session, after, remaining(deadline)?)
+                .map_err(|error| {
+                    if error.code() == Some("cursor") {
+                        SessionError::conflict("remote child history was replaced or truncated; inspect it before continuing")
+                    } else {
+                        remote_error(&error)
+                    }
+                })?;
+            #[cfg(test)]
+            tests::BEFORE_FOLD.with(|hook| {
+                if let Some(hook) = hook.take() {
+                    hook();
+                }
+            });
+            let mut candidate = base.clone();
+            candidate.bind_endpoint(client.endpoint());
+            candidate.apply(handle, events)?;
+            let snapshot = complete.then(|| candidate.snapshot(handle));
+            Ok::<_, SessionError>((candidate, snapshot))
+        })();
+        let mut retired = None;
+        let result = under_fence(fence, || {
+            let mut current = lock(cell);
+            check(cancel)?;
+            Self::check_observation(&current, &base)?;
+            *revision = Some(base.revision);
+            let (mut candidate, snapshot) = candidate?;
+            candidate.revision = base
+                .revision
+                .checked_add(1)
+                .expect("observation revision exhausted");
+            *revision = Some(candidate.revision);
+            retired = Some(std::mem::replace(&mut *current, candidate));
+            snapshot.ok_or_else(|| SessionError::unavailable("remote child replay is catching up"))
+        });
+        // partial replay also replaces the cell; retire it after both guards unwind.
+        drop(retired);
+        result
     }
-    fn expect_task(&self, handle: &RemoteHandle, parent: &Value, input: &Input) -> Result<()> {
+    fn expect_task(
+        &self,
+        handle: &RemoteHandle,
+        parent: &Value,
+        input: &Input,
+    ) -> Result<Option<Observation>> {
         self.with_observation(handle, |observation| observation.expect_task(parent, input))
     }
 }
@@ -650,7 +912,7 @@ impl RemoteChildren for RemotePool {
         let client = self.client(&handle, cancel)?;
         Ok(Box::new(move |cancel, claim| {
             check(cancel)?;
-            self.expect_task(&handle, &description["parent"], &input)?;
+            drop(self.expect_task(&handle, &description["parent"], &input)?);
             if !claim()? {
                 return Ok(None);
             }
@@ -664,30 +926,76 @@ impl RemoteChildren for RemotePool {
         }))
     }
     fn observe(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Value> {
-        let client = self.client(handle, cancel)?;
-        self.observe_on(&client, handle, cancel)
+        self.observe_before(handle, cancel, None)
+            .map(|(_, snapshot)| snapshot)
     }
     fn observe_stopped(
         &self,
         handle: &RemoteHandle,
         parent: &Value,
         input: &Input,
-        finish_stop: bool,
+        _finish_stop: bool,
         cancel: &AtomicBool,
     ) -> Result<Value> {
-        let client = self.client(handle, cancel)?;
-        self.expect_task(handle, parent, input)?;
-        let snapshot = self.observe_on(&client, handle, cancel)?;
-        if finish_stop
-            && snapshot["turn"].is_string()
-            && let Err(error) = self.stop_observed(&client, handle, &snapshot, cancel, None)
-        {
-            eprintln!(
-                "ev subagents: cannot stop child {} after a restart: {error}",
-                handle.session
+        drop(self.expect_task(handle, parent, input)?);
+        self.observe(handle, cancel)
+    }
+    fn observe_bound(
+        &self,
+        handle: &RemoteHandle,
+        parent: &Value,
+        input: &Input,
+        _stopped: bool,
+        cancel: &AtomicBool,
+        fence: &ObservationFence<'_>,
+    ) -> Option<ObservationEvidence> {
+        let cell = self.observation(handle);
+        let mut retired = None;
+        let bound = under_fence(fence, || {
+            let mut state = lock(&cell);
+            let revision = state.revision;
+            let binding = state.expect_task(parent, input).map(|displaced| {
+                retired = displaced;
+                if retired.is_some() {
+                    state.revision = revision
+                        .checked_add(1)
+                        .expect("observation revision exhausted");
+                }
+            });
+            Ok((state.clone(), binding))
+        });
+        // a first binding can retire a populated replay, just like publication.
+        drop(retired);
+        let (base, binding) = bound.ok()?;
+        let mut revision = Some(base.revision);
+        let mut sender = None;
+        let result = binding.and_then(|()| {
+            let resolved = self.client(handle, cancel);
+            under_fence(fence, || {
+                Self::check_observation(&lock(&cell), &base)?;
+                revision = Some(base.revision);
+                Ok(())
+            })?;
+            let client = resolved?;
+            revision = None;
+            let result = self.fold_observation_recorded(
+                &client,
+                handle,
+                cancel,
+                None,
+                &cell,
+                base,
+                fence,
+                &mut revision,
             );
-        }
-        Ok(snapshot)
+            sender = Some(client);
+            result
+        });
+        Some(ObservationEvidence {
+            result,
+            revision: Some((cell, revision?)),
+            client: sender,
+        })
     }
     fn report(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Option<String>> {
         let client = self.client(handle, cancel)?;
@@ -726,10 +1034,30 @@ impl RemoteChildren for RemotePool {
             .map_err(|error| remote_error(&error))?;
         check(cancel)
     }
+    fn bind_stop_task(
+        &self,
+        handle: &RemoteHandle,
+        parent: &Value,
+        input: &Input,
+    ) -> Result<Option<RetiredObservation>> {
+        Ok(self
+            .expect_task(handle, parent, input)?
+            .map(|observation| RetiredObservation {
+                _observation: observation,
+            }))
+    }
     fn request_stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<bool> {
-        let client = self.client(handle, cancel)?;
-        // an observation names the task's turn only while it runs.
-        let observed = self.observe_on(&client, handle, cancel)?;
+        self.request_stop_fenced(handle, cancel, &unfenced)
+    }
+    fn request_stop_fenced(
+        &self,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+        fence: &ObservationFence<'_>,
+    ) -> Result<bool> {
+        let (client, observed, cell, revision) =
+            self.observe_fenced(handle, cancel, None, fence)?;
+        under_fence(fence, || check_revision(&cell, revision, cancel))?;
         let Some(turn) = observed["turn"].as_str() else {
             return Ok(false);
         };
@@ -744,7 +1072,10 @@ impl RemoteChildren for RemotePool {
             // refused because the turn ended meanwhile, and the request with
             // it; another client's control is refused alike, and remains.
             Err(error) if error.code == ErrorCode::Conflict => {
-                if self.observe_on(&client, handle, cancel)?["turn"].as_str() == Some(turn) {
+                let (_, fresh, cell, revision) =
+                    self.observe_fenced(handle, cancel, None, fence)?;
+                under_fence(fence, || check_revision(&cell, revision, cancel))?;
+                if fresh["turn"].as_str() == Some(turn) {
                     Err(error)
                 } else {
                     Ok(false)
@@ -754,9 +1085,7 @@ impl RemoteChildren for RemotePool {
         }
     }
     fn stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<()> {
-        let client = self.client(handle, cancel)?;
-        let snapshot = self.observe_on(&client, handle, cancel)?;
-        self.stop_observed(&client, handle, &snapshot, cancel, None)
+        self.stop_fenced(handle, cancel, None, &unfenced)
     }
     fn stop_before(
         &self,
@@ -764,9 +1093,45 @@ impl RemoteChildren for RemotePool {
         cancel: &AtomicBool,
         deadline: std::time::Instant,
     ) -> Result<()> {
-        let client = self.client(handle, cancel)?;
-        let snapshot = self.observe_before(&client, handle, cancel, Some(deadline))?;
-        self.stop_observed(&client, handle, &snapshot, cancel, Some(deadline))
+        self.stop_fenced(handle, cancel, Some(deadline), &unfenced)
+    }
+    fn stop_fenced(
+        &self,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+        deadline: Option<std::time::Instant>,
+        fence: &ObservationFence<'_>,
+    ) -> Result<()> {
+        let deadline = Some(deadline.unwrap_or_else(|| std::time::Instant::now() + CALL_TIMEOUT));
+        for attempt in 0..2 {
+            let (client, snapshot, cell, revision) =
+                self.observe_fenced(handle, cancel, deadline, fence)?;
+            #[cfg(test)]
+            tests::BEFORE_STOP_CLAIM.with(|hook| {
+                if let Some(hook) = hook.take() {
+                    hook();
+                }
+            });
+            let superseded = std::cell::Cell::new(false);
+            let claim = |action: &mut dyn FnMut()| {
+                let mut current = false;
+                fence(&mut || {
+                    let state = lock(&cell);
+                    if state.revision == revision {
+                        current = true;
+                        action();
+                    } else {
+                        superseded.set(true);
+                    }
+                }) && current
+            };
+            let result =
+                self.stop_observed(&client, handle, &snapshot, cancel, deadline, fence, &claim);
+            if !superseded.get() || attempt == 1 {
+                return result;
+            }
+        }
+        unreachable!()
     }
 }
 
@@ -778,7 +1143,10 @@ impl RemotePool {
         snapshot: &Value,
         cancel: &AtomicBool,
         deadline: Option<std::time::Instant>,
+        fence: &ObservationFence<'_>,
+        claim: &ObservationFence<'_>,
     ) -> Result<()> {
+        under_fence(claim, || check(cancel))?;
         if snapshot["controller"]
             .as_str()
             .is_some_and(|owner| !owner.is_empty() && owner != handle.client)
@@ -800,15 +1168,28 @@ impl RemotePool {
                 ))
             };
         };
-        // naming the turn, the interrupt is refused if it ended meanwhile.
-        check(cancel)?;
+        // claim under the owner fence; the peer independently fences the named turn.
+        let timeout = under_fence(claim, || {
+            check(cancel)?;
+            remaining(deadline)
+        })?;
         match client
-            .child_interrupt(&handle.session, turn, remaining(deadline)?)
+            .child_interrupt(&handle.session, turn, timeout)
             .map_err(|error| remote_error(&error))
         {
             Ok(()) => check(cancel),
             Err(error) if error.code == ErrorCode::Conflict => {
-                if task_ended(&self.observe_before(client, handle, cancel, deadline)?) {
+                let (_, fresh, cell, revision) =
+                    self.observe_fenced(handle, cancel, deadline, fence)?;
+                if under_fence(fence, || {
+                    check(cancel)?;
+                    if lock(&cell).revision != revision {
+                        return Err(SessionError::unavailable(
+                            "remote child observation was superseded",
+                        ));
+                    }
+                    Ok(task_ended(&fresh))
+                })? {
                     Ok(())
                 } else {
                     Err(error)
@@ -825,6 +1206,16 @@ fn remaining(deadline: Option<std::time::Instant>) -> Result<Duration> {
         Some(deadline) if deadline > now => Ok((deadline - now).min(CALL_TIMEOUT)),
         Some(_) => Err(SessionError::unavailable("child stop deadline elapsed")),
     }
+}
+
+fn check_revision(cell: &ObservationCell, revision: u64, cancel: &AtomicBool) -> Result<()> {
+    check(cancel)?;
+    if lock(cell).revision != revision {
+        return Err(SessionError::unavailable(
+            "remote child observation was superseded",
+        ));
+    }
+    Ok(())
 }
 
 fn check(cancel: &AtomicBool) -> Result<()> {
@@ -865,6 +1256,10 @@ fn remote_error(error: &ev_client::Error) -> SessionError {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    thread_local! {
+        pub(crate) static BEFORE_STOP_CLAIM: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+        pub(crate) static BEFORE_FOLD: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    }
     use super::*;
     use std::{
         io::{Read, Write},
@@ -928,7 +1323,7 @@ pub(crate) mod tests {
         event[field] = payload;
         event
     }
-    fn stream(events: Vec<Value>) -> String {
+    pub(crate) fn stream(events: Vec<Value>) -> String {
         let mut text = String::new();
         for event in events {
             text.push_str(&event.to_string());
@@ -937,7 +1332,7 @@ pub(crate) mod tests {
         text.push_str("{\"type\":\"live\",\"live\":{}}\n");
         text
     }
-    fn awaiting_events(id: &str, parent: &Value, input: &str) -> Vec<Value> {
+    pub(crate) fn awaiting_events(id: &str, parent: &Value, input: &str) -> Vec<Value> {
         vec![
             event(
                 1,
@@ -1368,6 +1763,51 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn stale_terminal_route_cannot_acknowledge_foreground_stop() {
+        let (handle, running) = running_child();
+        let mut ended = running.clone();
+        ended.push(event(
+            7,
+            "turn.end",
+            "turn_end",
+            json!({"id":"turn","status":"done","usage":{}}),
+        ));
+        let (old, a) = serve(vec![(200, stream(ended))]);
+        let (new, b) = serve(vec![
+            (200, stream(running.clone())),
+            (200, stream(running)),
+            (200, "{}".into()),
+        ]);
+        let resolutions = std::sync::atomic::AtomicUsize::new(0);
+        let pool = Arc::new(RemotePool::new(
+            Arc::new(move |_| {
+                let url = if resolutions.fetch_add(1, Ordering::Relaxed) == 0 {
+                    &old
+                } else {
+                    &new
+                };
+                Ok(Client::from_url(url, "fixture").unwrap())
+            }),
+            Arc::new(|_| Ok(json!([]))),
+        ));
+        let observer = pool.clone();
+        let watched = handle.clone();
+        BEFORE_STOP_CLAIM.set(Some(Box::new(move || {
+            assert_eq!(
+                observer.observe(&watched, &AtomicBool::new(false)).unwrap()["turn"],
+                "turn"
+            );
+        })));
+        pool.stop(&handle, &AtomicBool::new(false)).unwrap();
+        assert_eq!(a.join().unwrap().len(), 1);
+        let requests = b.join().unwrap();
+        assert_eq!(
+            requests[2].1,
+            json!({"type":"turn.interrupt","expect":{"turn":"turn"}})
+        );
+    }
+
     /// A child whose task's turn runs: its handle and its records.
     fn running_child() -> (RemoteHandle, Vec<Value>) {
         let handle = fixture_handle();
@@ -1534,15 +1974,27 @@ pub(crate) mod tests {
         };
         let cancel = AtomicBool::new(false);
         let (endpoint, server) = serve(vec![(200, stream(events.clone())), (200, "{}".into())]);
-        let observation = pool(endpoint)
-            .observe_stopped(&handle, &parent, &input, true, &cancel)
+        let mut observation = pool(endpoint)
+            .observe_bound(&handle, &parent, &input, true, &cancel, &unfenced)
             .unwrap();
-        assert_eq!(observation["turn"], "turn");
+        assert_eq!(observation.result.as_ref().unwrap()["turn"], "turn");
+        assert!(observation.interrupt(&handle, &unfenced).unwrap());
+        assert!(!observation.interrupt(&handle, &unfenced).unwrap());
         let requests = server.join().unwrap();
         assert_eq!(
             requests[1].1,
             json!({"type":"turn.interrupt","expect":{"turn":"turn"}})
         );
+
+        // A prepared claim must not send once a newer observation supersedes it.
+        let (endpoint, server) = serve(vec![(200, stream(events.clone()))]);
+        let revoked_pool = pool(endpoint);
+        let mut revoked = revoked_pool
+            .observe_bound(&handle, &parent, &input, true, &cancel, &unfenced)
+            .unwrap();
+        revoked_pool.with_observation(&handle, |_| {});
+        assert!(!revoked.interrupt(&handle, &unfenced).unwrap());
+        assert_eq!(server.join().unwrap().len(), 1);
 
         let mut other_parent = parent.clone();
         other_parent["call"] = json!("other");
@@ -1879,6 +2331,224 @@ pub(crate) mod tests {
         assert_eq!(live["approval"]["id"], "approval");
         let requests = server.join().unwrap();
         assert!(requests[1].contains("events?after=256"));
+    }
+
+    #[test]
+    fn a_held_resolver_cannot_use_a_newer_observation_base() {
+        for fail in [false, true] {
+            let (handle, events) = running_child();
+            let (endpoint, server) = serve(vec![(200, stream(events))]);
+            let winner = Client::from_url(&endpoint, "unused").unwrap();
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let (ready, started) = std::sync::mpsc::sync_channel(0);
+            let (release, released) = std::sync::mpsc::channel();
+            let released = Mutex::new(released);
+            let pool = RemotePool::new(
+                Arc::new(move |_| {
+                    if calls.fetch_add(1, Ordering::Relaxed) != 0 {
+                        return Ok(winner.clone());
+                    }
+                    ready.send(()).unwrap();
+                    lock(&released)
+                        .recv_timeout(Duration::from_secs(3))
+                        .unwrap();
+                    if fail {
+                        Err(SessionError::unavailable("old resolver failure"))
+                    } else {
+                        Client::from_url("http://127.0.0.1:1", "unused")
+                            .map_err(|error| remote_error(&error))
+                    }
+                }),
+                Arc::new(|_| Ok(json!([]))),
+            );
+            std::thread::scope(|scope| {
+                let attempt = scope.spawn(|| pool.observe(&handle, &AtomicBool::new(false)));
+                started.recv_timeout(Duration::from_secs(3)).unwrap();
+                let winning = pool.observe(&handle, &AtomicBool::new(false)).unwrap();
+                assert_eq!(winning["turn"], "turn");
+                release.send(()).unwrap();
+                let error = attempt.join().unwrap().unwrap_err();
+                assert_eq!(error.to_string(), "remote child observation was superseded");
+                let cell = pool.observation(&handle);
+                let state = lock(&cell);
+                assert_eq!(Some(state.state.last_seq), winning["seq"].as_u64());
+                assert_eq!(
+                    state.endpoint.as_ref(),
+                    Some(Client::from_url(&endpoint, "unused").unwrap().endpoint())
+                );
+            });
+            assert!(server.join().unwrap()[0].0.contains("events?after=0"));
+        }
+    }
+
+    #[test]
+    fn displaced_observation_drops_after_both_fences_release() {
+        let (handle, events) = running_child();
+        let (endpoint, server) = serve(vec![(200, stream(events))]);
+        let pool = pool(endpoint);
+        let cell = pool.observation(&handle);
+        let owner = Arc::new(Mutex::new(()));
+        let (sent, observed) = std::sync::mpsc::channel();
+        let (probe_owner, probe_cell) = (owner.clone(), Arc::downgrade(&cell));
+        lock(&cell).retire_probe = RetireProbe(Some(Box::new(move || {
+            let cell = probe_cell.upgrade().unwrap();
+            sent.send((probe_owner.try_lock().is_ok(), cell.try_lock().is_ok()))
+                .unwrap();
+        })));
+        let fence = |action: &mut dyn FnMut()| {
+            let _owner = lock(&owner);
+            action();
+            true
+        };
+        let (_, snapshot, _, _) = pool
+            .observe_fenced(&handle, &AtomicBool::new(false), None, &fence)
+            .unwrap();
+        assert_eq!(snapshot["turn"], "turn");
+        assert_eq!(
+            observed.recv_timeout(Duration::from_secs(1)).unwrap(),
+            (true, true)
+        );
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    pub(crate) fn probe_unbound_replay(
+        pool: &RemotePool,
+        handle: &RemoteHandle,
+        owner_available: impl FnOnce() -> bool + Send + 'static,
+    ) -> std::sync::mpsc::Receiver<(bool, bool)> {
+        let cell = pool.observation(handle);
+        let mut state = lock(&cell);
+        assert!(state.expected_text.is_none());
+        assert!(state.state.last_seq > 0);
+        assert!(state.endpoint.is_some());
+        let (sent, observed) = std::sync::mpsc::channel();
+        let cell = Arc::downgrade(&cell);
+        state.retire_probe = RetireProbe(Some(Box::new(move || {
+            let owner = owner_available();
+            let cell = cell.upgrade().is_some_and(|cell| cell.try_lock().is_ok());
+            let _ = sent.send((owner, cell));
+        })));
+        observed
+    }
+
+    #[test]
+    fn first_observer_binding_retires_after_both_fences_release() {
+        let (handle, events) = running_child();
+        let parent = events[0]["session"]["parent"].clone();
+        let body = stream(events);
+        let (endpoint, server) = serve(vec![
+            (200, body.clone()),
+            (200, body),
+            (200, stream(vec![])),
+        ]);
+        let pool = Arc::new(pool(endpoint));
+        let cancel = AtomicBool::new(false);
+        assert_eq!(pool.observe(&handle, &cancel).unwrap()["seq"], 6);
+        let owner = Arc::new(Mutex::new(()));
+        let observed = probe_unbound_replay(&pool, &handle, {
+            let owner = owner.clone();
+            move || owner.try_lock().is_ok()
+        });
+        let input = Input {
+            id: task_id(&handle.session),
+            text: "work".into(),
+            ..Default::default()
+        };
+        let fence = |action: &mut dyn FnMut()| {
+            let _owner = lock(&owner);
+            action();
+            true
+        };
+        let cell = pool.observation(&handle);
+        let base = lock(&cell).clone();
+        let revision = base.revision;
+        assert!(
+            pool.observe_bound(&handle, &parent, &input, false, &cancel, &|_| false)
+                .is_none()
+        );
+        assert_eq!(lock(&cell).revision, revision);
+        BEFORE_FOLD.set(Some(Box::new({
+            let (pool, handle, cell, owner) =
+                (pool.clone(), handle.clone(), cell.clone(), owner.clone());
+            move || {
+                // try publishing a candidate from the pre-binding base before the new replay can publish.
+                let cancel = AtomicBool::new(false);
+                let client = pool.client(&handle, &cancel).unwrap();
+                let error = pool
+                    .fold_observation(&client, &handle, &cancel, None, &cell, base, &|action| {
+                        let _owner = lock(&owner);
+                        action();
+                        true
+                    })
+                    .unwrap_err();
+                assert_eq!(error.to_string(), "remote child observation was superseded");
+                let current = lock(&cell);
+                assert_eq!(current.revision, revision + 1);
+                assert_eq!(current.state.last_seq, 0);
+                assert_eq!(current.expected_text.as_deref(), Some("work"));
+            }
+        })));
+        let evidence = pool
+            .observe_bound(&handle, &parent, &input, false, &cancel, &fence)
+            .unwrap();
+        assert_eq!(evidence.result.unwrap()["turn"], "turn");
+        assert_eq!(lock(&cell).revision, revision + 2);
+        let requests = server.join().unwrap();
+        assert!(requests[1].0.contains("events?after=0 "));
+        assert!(requests[2].0.contains("events?after=6 "));
+        assert_eq!(observed.try_recv().unwrap(), (true, true));
+    }
+
+    #[test]
+    fn repeat_and_conflicting_bindings_keep_the_cursor() {
+        let (handle, events) = running_child();
+        let parent = events[0]["session"]["parent"].clone();
+        let (endpoint, server) = serve(vec![(200, stream(events))]);
+        let pool = pool(endpoint);
+        let input = Input {
+            id: task_id(&handle.session),
+            text: "work".into(),
+            ..Default::default()
+        };
+        pool.expect_task(&handle, &parent, &input).unwrap();
+        assert_eq!(
+            pool.observe(&handle, &AtomicBool::new(false)).unwrap()["seq"],
+            6
+        );
+        server.join().unwrap();
+        let cell = pool.observation(&handle);
+        let revision = lock(&cell).revision;
+        for (binding, code) in [
+            (&parent, ErrorCode::Unavailable),
+            (&Value::Null, ErrorCode::Conflict),
+        ] {
+            // cancellation prevents any new fold, but does not skip binding.
+            let evidence = pool
+                .observe_bound(
+                    &handle,
+                    binding,
+                    &input,
+                    false,
+                    &AtomicBool::new(true),
+                    &unfenced,
+                )
+                .unwrap();
+            assert_eq!(evidence.result.unwrap_err().code, code);
+            let state = lock(&cell);
+            assert_eq!(state.revision, revision);
+            assert_eq!(state.state.last_seq, 6);
+            assert_eq!(state.parent, parent);
+        }
+        assert!(pool.bind_stop_task(&handle, &parent, &input).is_ok());
+        assert_eq!(lock(&cell).revision, revision + 1);
+        assert_eq!(lock(&cell).state.last_seq, 6);
+        assert!(
+            matches!(pool.bind_stop_task(&handle, &Value::Null, &input), Err(error) if error.code == ErrorCode::Conflict)
+        );
+        let state = lock(&cell);
+        assert_eq!(state.revision, revision + 2);
+        assert_eq!(state.state.last_seq, 6);
+        assert_eq!(state.parent, parent);
     }
 
     #[test]

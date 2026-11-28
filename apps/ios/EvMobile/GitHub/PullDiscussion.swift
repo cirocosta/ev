@@ -310,6 +310,8 @@ final class PullDiscussion {
         if reading != nil { followUp = next }
     }
 
+    var ownerIsCurrent: Bool { isOwner() }
+
     var eligibleRevision: Int? {
         isOwner() && shown.isCurrent && receipt == shown.generation
             && readJournalRevision == journalRevision?.value ? receipt : nil
