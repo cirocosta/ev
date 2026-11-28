@@ -1,5 +1,5 @@
-#if DEBUG
-    import EvKit
+#if DEBUG || EV_DISCLOSURE_FIXTURE
+    @_spi(Fixtures) import EvKit
     import SwiftUI
 
     /// GitHub pages whose refresh failed, from synthetic data: green checks
@@ -19,6 +19,7 @@
             case disclosureRefresh = "github-disclosure-refresh"
             case disclosureDescriptionRefresh = "github-disclosure-description-refresh"
             case disclosurePerformance = "github-disclosure-performance"
+            case commentDisclosurePerformance = "github-comment-disclosure-performance"
         }
 
         let part: Part
@@ -143,6 +144,8 @@
                 frame("A disclosure whose description changes on refresh") { disclosureRefreshPage }
             case .disclosurePerformance:
                 frame("A disclosure with 201 Markdown blocks") { disclosurePerformancePage }
+            case .commentDisclosurePerformance:
+                frame("A comment disclosure with 201 Markdown blocks") { disclosurePerformancePage }
             case .issueSelection:
                 frame("A selection while the issue list refreshes") {
                     VStack {
@@ -292,7 +295,7 @@
     }
 #endif
 
-#if DEBUG
+#if DEBUG || EV_DISCLOSURE_FIXTURE
     import EvKit
     import SwiftUI
 
@@ -386,8 +389,8 @@
             return VStack {
                 Button("Refresh Issue") { disclosureRefresh += 1 }
                 ItemPage(
-                    client: Self.client, server: Self.server, repository: Self.repository, kind: .issue,
-                    number: 24, start: { _, _, _, _ in },
+                    client: Self.client, server: Self.server, repository: Self.repository, kind: description ? .issue : .pull,
+                    number: description ? 24 : 42, start: { _, _, _, _ in },
                     fetch: { Self.disclosureIssue(revision: disclosureRefresh, description: description) },
                     refreshRequest: disclosureRefresh,
                     shown: Self.seeded(Self.disclosureIssue(revision: 0, description: description))
@@ -397,7 +400,8 @@
         }
 
         static func disclosureIssue(revision: Int, description: Bool) -> GitHub.Detail {
-            var detail = issue
+            var detail = description ? issue : pull
+            if !description { detail.comments = issue.comments }
             detail.item.body = "Refresh the same comment, then replace it."
             detail.comments[0].id = revision < 2 ? 38 : 39
             let line = revision == 0 ? "The release note is pending." : "The release note is ready."
@@ -421,15 +425,21 @@
                 detail.item.body = revision == 2 ? "The release details were removed." : body
             } else {
                 detail.comments[0].body = body
+                detail.reviews = [decode([
+                    "id": 38, "author": ["login": "lee"], "state": "commented",
+                    "body": "<details><summary>Release details</summary>\n\nReview-only note.\n\n</details>",
+                ])]
             }
             return detail
         }
 
         var disclosurePerformancePage: some View {
-            ItemPage(
-                client: Self.performanceClient, server: Self.performanceClient.endpoint.baseURL,
+            let detail = part == .commentDisclosurePerformance ? Self.performanceDiscussion : Self.performanceIssue
+            let client = part == .commentDisclosurePerformance ? Self.recordingClient : Self.performanceClient
+            return ItemPage(
+                client: client, server: client.endpoint.baseURL,
                 repository: Self.repository, kind: .issue, number: 24, start: { _, _, _, _ in },
-                fetch: { Self.performanceIssue }, shown: Self.seeded(Self.performanceIssue)
+                fetch: { detail }, shown: Self.seeded(detail)
             )
             .environment(\.githubCapabilities, [.mermaidPreviews])
         }
@@ -438,6 +448,37 @@
         static let performanceClient = EvClient(endpoint: Endpoint(
             baseURL: URL(string: "http://127.0.0.1:1")!, token: ""
         ))
+
+        static let recordingClient: EvClient = {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [DisclosurePreviewRecorder.self]
+            return EvClient(
+                fixtureEndpoint: Endpoint(baseURL: URL(string: "https://disclosure.invalid")!, token: ""),
+                configuration: config
+            )
+        }()
+
+        static let performanceDiscussion: GitHub.Detail = {
+            var detail = issue
+            detail.item.title = "Comment disclosure preparation"
+            if let source = performanceIssue.item.body, !detail.comments.isEmpty {
+                detail.comments[0].body = source
+                var neighbor = detail.comments[0]
+                neighbor.id += 1
+                neighbor.body = "The next conversation comment."
+                detail.comments = [detail.comments[0], neighbor]
+                if ProcessInfo.processInfo.arguments.contains("--discussion-viewport") {
+                    detail.comments += (1...400).map { index in
+                        var comment = neighbor
+                        comment.id = 1000 + index
+                        comment.body = "Viewport fixture \(index): " + (index.isMultiple(of: 2) ? "plain text" : "**Markdown**")
+                        return comment
+                    }
+                    detail.comments.remove(at: 1)
+                }
+            }
+            return detail
+        }()
 
         static let performanceIssue: GitHub.Detail = {
             var detail = issue
@@ -527,7 +568,7 @@
         static func readingPage(_ section: String) -> AnyView? {
             guard let part = Part(rawValue: section) else { return nil }
             switch part {
-            case .issueReading, .pullReading, .disclosureRefresh, .disclosureDescriptionRefresh, .disclosurePerformance:
+            case .issueReading, .pullReading, .disclosureRefresh, .disclosureDescriptionRefresh, .disclosurePerformance, .commentDisclosurePerformance:
                 return AnyView(Self(part: part, framed: false))
             default:
                 return nil

@@ -102,6 +102,11 @@ public final class EvClient: Sendable {
         self.init(endpoint: endpoint, clientName: clientName, configuration: config, log: .standard)
     }
 
+    @_spi(Fixtures)
+    public convenience init(fixtureEndpoint: Endpoint, configuration: URLSessionConfiguration) {
+        self.init(endpoint: fixtureEndpoint, clientName: Self.makeName(), configuration: configuration)
+    }
+
     init(
         endpoint: Endpoint,
         clientName: String,

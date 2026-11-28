@@ -389,8 +389,11 @@ extension GalleryTests {
         app.buttons["jump-to-discussion"].tap()
         let comment = app.otherElements["comment-38"]
         XCTAssertTrue(comment.waitForExistence(timeout: 5))
-        XCTAssertTrue(comment.buttons["Staging notes"].exists)
-        XCTAssertTrue(comment.staticTexts["The staging run reached the retry screen."].waitForExistence(timeout: 5))
+        let summary = app.buttons["Staging notes"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        XCTAssertTrue(summary.isHittable)
+        XCTAssertFalse(comment.buttons["Staging notes"].exists)
+        XCTAssertTrue(app.staticTexts["The staging run reached the retry screen."].waitForExistence(timeout: 5))
         keep("github-disclosure-open-comment", of: app)
     }
 
@@ -398,24 +401,80 @@ extension GalleryTests {
         XCUIDevice.shared.orientation = .portrait
         let app = open("github-disclosure-refresh")
         let original = app.otherElements["comment-38"]
-        let disclosure = original.buttons["Release details"]
-        let pending = original.staticTexts["The release note is pending."]
-        let ready = original.staticTexts["The release note is ready."]
-        let receipt = original.staticTexts["The original receipt is retained."]
+        let disclosure = app.otherElements["comment-38-body-1-0"].buttons.firstMatch
+        let pending = app.staticTexts["The release note is pending."]
+        let ready = app.staticTexts["The release note is ready."]
+        let receipt = app.staticTexts["The original receipt is retained."]
         let refresh = app.buttons["Refresh Issue"]
 
         XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
         XCTAssertFalse(pending.exists)
         keep("github-disclosure-closed-default", of: app)
+        XCTAssertTrue(disclosure.isHittable)
+        XCTAssertFalse(original.buttons["Release details"].exists)
+        XCTAssertGreaterThanOrEqual(disclosure.frame.minY, original.frame.maxY)
         disclosure.tap()
         XCTAssertTrue(pending.waitForExistence(timeout: 5))
+        let review = app.otherElements["review-38-body-1-0"].buttons.firstMatch
+        XCTAssertTrue(review.exists)
+        XCTAssertEqual(review.value as? String, "Collapsed")
+        XCTAssertFalse(app.staticTexts["Review-only note."].exists)
+        let edit = original.buttons["Edit"]
+        XCTAssertTrue(edit.isHittable)
+        edit.tap()
+        let editBar = app.navigationBars["Edit Comment"]
+        let editor = app.textViews["composer-text"]
+        XCTAssertTrue(editBar.waitForExistence(timeout: 5))
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, """
+            <details>
+            <summary>Release details</summary>
+
+            The release note is pending.
+
+            <details>
+            <summary>Receipt details</summary>
+
+            The original receipt is retained.
+
+            </details>
+
+            </details>
+            """)
+        editBar.buttons["Close"].tap()
+        XCTAssertTrue(editBar.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
         keep("github-disclosure-open-default", of: app)
-        let nested = original.buttons["Receipt details"]
-        XCTAssertTrue(nested.isHittable)
+        let nested = app.buttons["Receipt details"]
+        let window = app.windows.firstMatch
+        let toolbar = app.buttons["Comment"]
+        func clearTapFrame() -> CGRect? {
+            let frame = nested.frame
+            let windowFrame = window.frame
+            let toolbarFrame = toolbar.exists ? toolbar.frame : .null
+            print("Receipt details frame=\(frame), toolbar Comment=\(toolbarFrame), window=\(windowFrame), hittable=\(nested.isHittable)")
+            let bottom = toolbarFrame.isNull ? windowFrame.maxY : toolbarFrame.minY
+            guard nested.isHittable, frame.minY >= windowFrame.minY + 8,
+                  frame.maxY <= bottom - 8 else { return nil }
+            return frame
+        }
+        for _ in 0..<4 {
+            if clearTapFrame() != nil { break }
+            let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+            let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.57))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        guard let tapFrame = clearTapFrame() else {
+            XCTFail("Receipt details did not reach the clear viewport above the Comment toolbar")
+            return
+        }
         XCTAssertFalse(disclosure.frame.intersects(nested.frame))
         XCTAssertEqual(disclosure.value as? String, "Expanded")
         XCTAssertEqual(nested.value as? String, "Collapsed")
-        nested.tap()
+        let windowFrame = window.frame
+        window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: tapFrame.midX - windowFrame.minX, dy: tapFrame.midY - windowFrame.minY
+        )).tap()
         XCTAssertTrue(pending.exists, "Opening the receipt should leave the release disclosure open")
         XCTAssertTrue(receipt.waitForExistence(timeout: 5))
         XCTAssertEqual(nested.value as? String, "Expanded")
@@ -426,14 +485,14 @@ extension GalleryTests {
 
         refresh.tap()
         XCTAssertTrue(original.waitForNonExistence(timeout: 5))
-        let replacement = app.otherElements["comment-39"]
-        let replacementDisclosure = replacement.buttons["Release details"]
-        let replacementBody = replacement.staticTexts["The release note is ready."]
+        let replacementDisclosure = app.otherElements["comment-39-body-1-0"].buttons.firstMatch
+        let replacementBody = app.staticTexts["The release note is ready."]
         XCTAssertTrue(replacementDisclosure.waitForExistence(timeout: 5))
         XCTAssertFalse(replacementBody.exists)
+        XCTAssertTrue(replacementDisclosure.isHittable)
         replacementDisclosure.tap()
         XCTAssertTrue(replacementBody.waitForExistence(timeout: 5))
-        XCTAssertFalse(replacement.staticTexts["The original receipt is retained."].exists)
+        XCTAssertFalse(receipt.exists)
     }
 
     func testGitHubDescriptionDisclosureReconcilesNestedRows() {
