@@ -4,8 +4,6 @@ use std::collections::BTreeMap;
 
 /// The realtime model for Codex subscription calls.
 pub const CODEX_REALTIME_MODEL: &str = "gpt-live-1.1-codex";
-/// The fixed model on older servers that do not advertise it in settings.
-pub const LEGACY_CODEX_REALTIME_MODEL: &str = "gpt-live-1-codex";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -28,19 +26,27 @@ pub struct Assignment {
     pub budget: i64,
     pub voice: String,
 }
+/// Work always has an assignment; it has no opt-in switch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkAssignment {
+    pub connection: String,
+    pub model: String,
+    pub effort: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Defaults {
-    pub work: Assignment,
+    pub work: WorkAssignment,
     pub background: Assignment,
     pub decisions: Assignment,
     pub realtime: Assignment,
     pub dictation: Assignment,
 }
 impl Defaults {
-    pub fn named_roles(&self) -> [(&str, &Assignment); 5] {
+    pub fn named_roles(&self) -> [(&str, &Assignment); 4] {
         [
-            ("work", &self.work),
             ("background", &self.background),
             ("decisions", &self.decisions),
             ("realtime", &self.realtime),
@@ -53,18 +59,16 @@ impl Defaults {
             .find(|(n, _)| *n == name)
             .map(|(_, a)| a)
     }
-    pub fn roles(&self) -> [&Assignment; 5] {
+    pub fn roles(&self) -> [&Assignment; 4] {
         [
-            &self.work,
             &self.background,
             &self.decisions,
             &self.realtime,
             &self.dictation,
         ]
     }
-    pub fn roles_mut(&mut self) -> [&mut Assignment; 5] {
+    pub fn roles_mut(&mut self) -> [&mut Assignment; 4] {
         [
-            &mut self.work,
             &mut self.background,
             &mut self.decisions,
             &mut self.realtime,

@@ -406,7 +406,7 @@ private_json('settings.json', {'tailscale':False})
 private_json('providers.json', {
     'connections':[{'id':'fixture','name':'Fixture','adapter':'chat','base_url':url,'models':['fixture-model']},
                    {'id':'other','name':'Other','adapter':'chat','base_url':url,'models':['other-model']}],
-    'defaults':{'work':{'connection':'fixture','model':'fixture-model','enabled':True}}})
+    'defaults':{'work':{'connection':'fixture','model':'fixture-model'}}})
 private_json('provider-fixture-auth.json', {'source':'key','adapter':'chat','destination':url,'key':'fixture-secret'})
 private_json('provider-other-auth.json', {'source':'key','adapter':'chat','destination':url,'key':'fixture-secret'})
 env = {key: value for key, value in os.environ.items() if not key.startswith(('EV_', 'OPENAI_', 'ANTHROPIC_', 'CODEX_'))}
@@ -936,7 +936,7 @@ url = 'http://127.0.0.1:%d/v1' % server.server_port
 private_json('settings.json', {'tailscale':False})
 private_json('providers.json', {
     'connections':[{'id':'fixture','name':'Fixture','adapter':'chat','base_url':url,'models':['fixture-model']}],
-    'defaults':{'work':{'connection':'fixture','model':'fixture-model','enabled':True}}})
+    'defaults':{'work':{'connection':'fixture','model':'fixture-model'}}})
 private_json('provider-fixture-auth.json', {'source':'key','adapter':'chat','destination':url,'key':'fixture-secret'})
 env = dict(os.environ)
 for key in list(env):

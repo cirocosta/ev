@@ -481,7 +481,10 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, width: f32, s: &mut Providers, o
         realtime_model,
         ..
     } = s;
-    let assignment = draft.defaults.roles()[i];
+    let assignment = i.checked_sub(1).map(|index| draft.defaults.roles()[index]);
+    let connection = assignment.map_or(draft.defaults.work.connection.as_str(), |a| {
+        a.connection.as_str()
+    });
     let outer = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
         .gap(space::S12);
@@ -503,7 +506,7 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, width: f32, s: &mut Providers, o
                 &typed(styles, Type::TITLE, ink::TEXT),
                 false,
             );
-            if i != 0 {
+            if let Some(assignment) = assignment {
                 let label = if assignment.enabled {
                     "Enabled"
                 } else {
@@ -531,7 +534,7 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, width: f32, s: &mut Providers, o
                     .filter(|p| p.capabilities.iter().any(|c| c == capability))
                     .enumerate()
                 {
-                    let on = assignment.connection == p.id;
+                    let on = connection == p.id;
                     if chip(
                         ui,
                         styles,
@@ -568,7 +571,7 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, width: f32, s: &mut Providers, o
                         out,
                     );
                     // the connection's models: suggestions under the field
-                    if let Some(p) = providers.iter().find(|p| p.id == assignment.connection) {
+                    if let Some(p) = providers.iter().find(|p| p.id == connection) {
                         chips(ui, "models", |ui| {
                             for (at, m) in p.models.iter().enumerate() {
                                 if chip(
@@ -585,7 +588,7 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, width: f32, s: &mut Providers, o
                         });
                     }
                 });
-                if let Some(p) = providers.iter().find(|p| p.id == assignment.connection)
+                if let Some(p) = providers.iter().find(|p| p.id == connection)
                     && matches!(p.adapter.as_str(), "codex" | "claude")
                 {
                     let model = roles[i][0].text();

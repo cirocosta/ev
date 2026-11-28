@@ -229,7 +229,7 @@ fn defaults_show_the_inherited_models_efforts_and_saved_selection() {
         "can_set_defaults":true,
         "config":{
             "connections":[{"id":"codex","name":"Codex","adapter":"codex","models":[]}],
-            "defaults":{"work":{"connection":"codex","model":"","effort":"max","enabled":true}}
+            "defaults":{"work":{"connection":"codex","model":"","effort":"max"}}
         },
         "providers":[{
             "id":"codex","name":"Codex","adapter":"codex","capabilities":["session"],

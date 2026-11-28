@@ -150,7 +150,7 @@ fn wire() -> (FakeServer, Hub) {
 fn snapshot(revision: &str, can_manage: bool) -> serde_json::Value {
     json!({"revision": revision, "can_manage": can_manage, "can_set_defaults": true,
         "config": {"connections": [{"id": "codex", "name": "Codex", "adapter": "codex"}],
-            "defaults": {"work": {"connection": "codex", "model": "gpt-5", "enabled": true}}},
+            "defaults": {"work": {"connection": "codex", "model": "gpt-5"}}},
         "effective": {}, "providers": [], "adapters": [], "overrides": []})
 }
 

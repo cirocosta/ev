@@ -3,7 +3,7 @@ use crate::{
     Error,
     auth::{Stamp, lock, private_read, private_read_stamped, private_stamp, replace},
 };
-use ev_protocol::providers::{CODEX_REALTIME_MODEL, LEGACY_CODEX_REALTIME_MODEL};
+use ev_protocol::providers::CODEX_REALTIME_MODEL;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -13,7 +13,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-pub use ev_protocol::providers::{Assignment, Config, Connection, Defaults};
+pub use ev_protocol::providers::{Assignment, Config, Connection, Defaults, WorkAssignment};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct AuthRecord {
     #[serde(default)]
@@ -139,10 +139,9 @@ impl Store {
         Ok(SEEDED.get_or_init(|| parsed))
     }
     fn parse(bytes: &[u8]) -> Result<(Config, String), Error> {
-        let mut config: Config = serde_json::from_slice(bytes).map_err(|_| {
+        let config: Config = serde_json::from_slice(bytes).map_err(|_| {
             Error::Protocol("invalid provider settings JSON; repair or remove the file".into())
         })?;
-        upgrade_realtime_model(&mut config);
         validate(&config)?;
         Ok((config, format!("{:x}", Sha256::digest(bytes))))
     }
@@ -362,8 +361,7 @@ impl Store {
         if revision != current {
             return Err(Error::Conflict);
         }
-        let mut config = update(c);
-        upgrade_realtime_model(&mut config);
+        let config = update(c);
         validate(&config)?;
         let bytes = serde_json::to_vec_pretty(&config)?;
         if bytes.len() > 1 << 20 {
@@ -586,13 +584,6 @@ fn default_models(adapter: &str) -> Vec<String> {
         .map(|m| m.id)
         .collect()
 }
-fn upgrade_realtime_model(config: &mut Config) {
-    let model = &mut config.defaults.realtime.model;
-    if model.as_str() == LEGACY_CODEX_REALTIME_MODEL {
-        CODEX_REALTIME_MODEL.clone_into(model);
-    }
-}
-
 fn seed() -> Config {
     let mut config = Config {
         connections: vec![],
@@ -620,12 +611,10 @@ fn seed() -> Config {
             base_url: String::new(),
         });
     }
-    config.defaults.work = Assignment {
+    config.defaults.work = WorkAssignment {
         connection: "codex".into(),
         model: "gpt-6.1-terra".into(),
         effort: "low".into(),
-        enabled: true,
-        ..Assignment::default()
     };
     config.defaults.background = Assignment {
         connection: "codex".into(),
@@ -746,7 +735,12 @@ fn resolve_in<'a>(
     Ok((connection, assignment))
 }
 fn work_settings(config: &Config) -> Result<ev_protocol::Settings, Error> {
-    let (connection, a) = resolve_in(config, "work")?;
+    let a = &config.defaults.work;
+    let connection = config
+        .connections
+        .iter()
+        .find(|c| c.id == a.connection)
+        .ok_or_else(|| Error::Protocol("provider connection is unavailable".into()))?;
     let model = if !a.model.is_empty() {
         a.model.clone()
     } else if connection.adapter == "codex" {
@@ -785,30 +779,22 @@ pub fn validate(config: &Config) -> Result<(), Error> {
             return Err(Error::Protocol("duplicate connection ID".into()));
         }
     }
-    if !config.defaults.work.enabled {
-        return Err(Error::Protocol("work must be enabled".into()));
-    }
+    let work = &config.defaults.work;
+    let connection = config.connections.iter().find(|c| c.id == work.connection);
+    validate_model(
+        "work",
+        &work.connection,
+        &work.model,
+        &work.effort,
+        connection,
+    )?;
+    validate_role_connection("work", "session", &work.model, connection)?;
     for (role, a) in config.defaults.named_roles() {
-        if [&a.connection, &a.model, &a.voice]
-            .iter()
-            .any(|s| s.chars().any(char::is_control))
-            || a.model.len() > 512
-            || a.effort.len() > 64
-            || a.voice.len() > 128
-        {
+        if a.voice.len() > 128 || a.voice.chars().any(char::is_control) {
             return Err(Error::Protocol("invalid assignment value".into()));
         }
         let connection = config.connections.iter().find(|c| c.id == a.connection);
-        let effort = a.effort.as_str();
-        let legacy = matches!(effort, "" | "minimal" | "low" | "medium" | "high");
-        let known_codex = connection
-            .filter(|c| c.adapter == "codex")
-            .and_then(|c| crate::catalog::codex_efforts(codex_model(c, &a.model)));
-        if !legacy && !known_codex.is_some_and(|efforts| efforts.contains(&effort)) {
-            return Err(Error::Protocol(format!(
-                "{role}: effort is unsupported for the selected model"
-            )));
-        }
+        validate_model(role, &a.connection, &a.model, &a.effort, connection)?;
         if a.budget < 0 || a.enabled && ["background", "decisions"].contains(&role) && a.budget <= 0
         {
             return Err(Error::Protocol(
@@ -818,26 +804,13 @@ pub fn validate(config: &Config) -> Result<(), Error> {
         if !a.enabled && a.connection.is_empty() {
             continue;
         }
-        let c = connection
-            .ok_or_else(|| Error::Protocol(format!("{role}: select an existing connection")))?;
         let capability = match role {
-            "work" => "session",
             "background" => "text",
             "decisions" => "completion-audit",
             "realtime" => "realtime",
             _ => "transcription",
         };
-        if !supports(&c.adapter, capability) {
-            return Err(Error::Protocol(format!(
-                "{role}: connection does not support this role"
-            )));
-        }
-        if c.adapter == "claude" && crate::claude::is_alias(&a.model) {
-            return Err(claude_alias());
-        }
-        if c.adapter == "chat" && a.model.trim().is_empty() {
-            return Err(Error::Protocol("chat requires a model".into()));
-        }
+        validate_role_connection(role, capability, &a.model, connection)?;
         if role == "decisions" && !a.model.is_empty() && a.model != "jev-1.14.0" {
             return Err(Error::Protocol("unsupported completion audit model".into()));
         }
@@ -855,6 +828,55 @@ pub fn validate(config: &Config) -> Result<(), Error> {
         {
             return Err(Error::Protocol("invalid role model".into()));
         }
+    }
+    Ok(())
+}
+
+fn validate_model(
+    role: &str,
+    id: &str,
+    model: &str,
+    effort: &str,
+    connection: Option<&Connection>,
+) -> Result<(), Error> {
+    if [id, model]
+        .into_iter()
+        .any(|s| s.chars().any(char::is_control))
+        || model.len() > 512
+        || effort.len() > 64
+    {
+        return Err(Error::Protocol("invalid assignment value".into()));
+    }
+    let common = matches!(effort, "" | "minimal" | "low" | "medium" | "high");
+    let known_codex = connection
+        .filter(|c| c.adapter == "codex")
+        .and_then(|c| crate::catalog::codex_efforts(codex_model(c, model)));
+    if !common && !known_codex.is_some_and(|efforts| efforts.contains(&effort)) {
+        return Err(Error::Protocol(format!(
+            "{role}: effort is unsupported for the selected model"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_role_connection(
+    role: &str,
+    capability: &str,
+    model: &str,
+    connection: Option<&Connection>,
+) -> Result<(), Error> {
+    let c = connection
+        .ok_or_else(|| Error::Protocol(format!("{role}: select an existing connection")))?;
+    if !supports(&c.adapter, capability) {
+        return Err(Error::Protocol(format!(
+            "{role}: connection does not support this role"
+        )));
+    }
+    if c.adapter == "claude" && crate::claude::is_alias(model) {
+        return Err(claude_alias());
+    }
+    if c.adapter == "chat" && model.trim().is_empty() {
+        return Err(Error::Protocol("chat requires a model".into()));
     }
     Ok(())
 }
@@ -1021,52 +1043,18 @@ mod tests {
         assert_eq!(store.defaults().unwrap().model, "gpt-6.1-sol");
     }
     #[test]
-    fn legacy_realtime_upgrade_preserves_the_revision_fence() {
-        for enabled in [true, false] {
-            let temp = tempfile::tempdir().unwrap();
-            let path = temp.path().join("providers.json");
-            let store = store_in(&temp);
-            let mut saved = seed();
-            saved.defaults.realtime.model = "gpt-live-1-codex".into();
-            saved.defaults.realtime.voice = "cove".into();
-            saved.defaults.realtime.enabled = enabled;
-            let older_editor_defaults = saved.defaults.clone();
-            let bytes = serde_json::to_vec(&saved).unwrap();
-            replace(&path, &bytes).unwrap();
-
-            let (mut loaded, revision) = store.config().unwrap();
-            saved.defaults.realtime.model = "gpt-live-1.1-codex".into();
-            assert_eq!(loaded, saved);
-            assert_eq!(revision, format!("{:x}", Sha256::digest(&bytes)));
-            assert_eq!(fs::read(&path).unwrap(), bytes);
-            loaded.defaults.realtime.voice = "ember".into();
-            saved.defaults.realtime.voice = "ember".into();
-            store.save_defaults(&revision, loaded.defaults).unwrap();
-            let newer_bytes = fs::read(&path).unwrap();
-            let reread: Config = serde_json::from_slice(&newer_bytes).unwrap();
-            assert_eq!(reread, saved);
-            assert!(matches!(
-                store.save_defaults(&revision, older_editor_defaults.clone()),
-                Err(Error::Conflict)
-            ));
-            assert_eq!(fs::read(&path).unwrap(), newer_bytes);
-            let (reloaded, saved_revision) = store.config().unwrap();
-            assert_eq!(reloaded, saved);
-            store
-                .save_defaults(&saved_revision, older_editor_defaults)
-                .unwrap();
-            saved.defaults.realtime.voice = "cove".into();
-            assert_eq!(store.config().unwrap().0, saved);
-            assert_eq!(
-                serde_json::from_slice::<Config>(&fs::read(&path).unwrap()).unwrap(),
-                saved
-            );
-
-            saved.defaults.realtime.model = "gpt-live-1.1".into();
-            replace(&path, &serde_json::to_vec(&saved).unwrap()).unwrap();
-            assert!(store.config().is_err());
-        }
+    fn work_is_required_without_an_enable_setting() {
+        let mut config = seed();
+        let work = &serde_json::to_value(&config).unwrap()["defaults"]["work"];
+        assert_eq!(
+            work,
+            &json!({"connection":"codex","model":"gpt-6.1-terra","effort":"low"})
+        );
+        assert_eq!(work_settings(&config).unwrap().effort, "low");
+        config.defaults.work.connection.clear();
+        assert!(validate(&config).is_err());
     }
+
     #[test]
     fn adapter_auth_files_do_not_supply_built_in_keys() {
         let temp = tempfile::tempdir().unwrap();

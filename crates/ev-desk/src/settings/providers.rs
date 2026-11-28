@@ -23,9 +23,7 @@
 use std::sync::Arc;
 
 use ev_live::{ProviderError, Providers as Reply};
-use ev_protocol::providers::{
-    AuthSource, Config, Connection, Defaults, LEGACY_CODEX_REALTIME_MODEL,
-};
+use ev_protocol::providers::{AuthSource, CODEX_REALTIME_MODEL, Config, Connection, Defaults};
 use ev_ui::TextFieldState;
 
 #[cfg(test)]
@@ -38,7 +36,8 @@ mod recovery_tests;
 fn selecting_realtime_keeps_the_servers_model_and_selected_voice() {
     use ev_protocol::providers::{Assignment, CODEX_REALTIME_MODEL, Snapshot};
 
-    for model in [CODEX_REALTIME_MODEL, "gpt-live-1-codex"] {
+    {
+        let model = CODEX_REALTIME_MODEL;
         let mut snapshot = Snapshot::default();
         snapshot.config.defaults.realtime = Assignment {
             connection: "codex".into(),
@@ -64,10 +63,7 @@ fn selecting_realtime_keeps_the_servers_model_and_selected_voice() {
 fn selecting_unassigned_realtime_uses_the_servers_model() {
     use ev_protocol::providers::{CODEX_REALTIME_MODEL, Snapshot};
 
-    for (advertised, expected) in [
-        (CODEX_REALTIME_MODEL, CODEX_REALTIME_MODEL),
-        ("", LEGACY_CODEX_REALTIME_MODEL),
-    ] {
+    for advertised in [CODEX_REALTIME_MODEL, ""] {
         let mut providers = Providers::default();
         providers.accept(Arc::new(Reply {
             local: true,
@@ -79,7 +75,7 @@ fn selecting_unassigned_realtime_uses_the_servers_model() {
         providers.choose(3, "codex");
         let realtime = providers.form().defaults.realtime;
         assert_eq!(realtime.connection, "codex");
-        assert_eq!(realtime.model, expected);
+        assert_eq!(realtime.model, CODEX_REALTIME_MODEL);
         assert!(!realtime.enabled);
     }
 }
@@ -510,7 +506,10 @@ impl Providers {
 
     /// The role fields from the draft.
     fn fill(&mut self) {
-        for (fields, a) in self.roles.iter_mut().zip(self.draft.defaults.roles()) {
+        let work = &self.draft.defaults.work;
+        self.roles[0][0].set_text(&work.model);
+        self.roles[0][1].set_text(&work.effort);
+        for (fields, a) in self.roles[1..].iter_mut().zip(self.draft.defaults.roles()) {
             fields[0].set_text(&a.model);
             fields[1].set_text(&a.effort);
             fields[2].set_text(&a.budget.to_string());
@@ -538,7 +537,15 @@ impl Providers {
     /// applied.
     pub fn form(&self) -> Config {
         let mut draft = self.draft.clone();
-        for (fields, a) in self.roles.iter().zip(draft.defaults.roles_mut()) {
+        self.roles[0][0]
+            .text()
+            .trim()
+            .clone_into(&mut draft.defaults.work.model);
+        self.roles[0][1]
+            .text()
+            .trim()
+            .clone_into(&mut draft.defaults.work.effort);
+        for (fields, a) in self.roles[1..].iter().zip(draft.defaults.roles_mut()) {
             fields[0].text().trim().clone_into(&mut a.model);
             fields[1].text().trim().clone_into(&mut a.effort);
             a.budget = fields[2].text().trim().parse().unwrap_or(0);
@@ -699,24 +706,32 @@ impl Providers {
             .cloned()
             .unwrap_or_default();
         let claude = meta.is_some_and(|p| p.adapter == "claude");
-        let a = &mut *self.draft.defaults.roles_mut()[role];
+        if role == 0 {
+            let work = &mut self.draft.defaults.work;
+            id.clone_into(&mut work.connection);
+            work.model = model;
+            work.effort = if claude { "low".into() } else { String::new() };
+            self.fill();
+            self.relabel();
+            return;
+        }
+        let a = &mut *self.draft.defaults.roles_mut()[role - 1];
         id.clone_into(&mut a.connection);
         match role {
             3 if a.model.is_empty() => {
                 let advertised = &reply.snapshot.codex_realtime_model;
                 let model = if advertised.is_empty() {
-                    LEGACY_CODEX_REALTIME_MODEL
+                    CODEX_REALTIME_MODEL
                 } else {
                     advertised
                 };
                 model.clone_into(&mut a.model);
             }
-            // Keep the model advertised by the connected server, which can be older.
             3 => {}
             4 => a.model.clear(),
             _ => a.model = model,
         }
-        a.effort = if claude && role < 2 {
+        a.effort = if claude && role == 1 {
             "low".into()
         } else {
             String::new()
@@ -731,8 +746,12 @@ impl Providers {
     /// Enabled or Disabled of role `role`.
     pub fn toggle(&mut self, role: usize) {
         self.draft = self.form();
-        let a = &mut *self.draft.defaults.roles_mut()[role];
-        a.enabled = !a.enabled;
+        if let Some(a) = role
+            .checked_sub(1)
+            .and_then(|index| self.draft.defaults.roles_mut().into_iter().nth(index))
+        {
+            a.enabled = !a.enabled;
+        }
         self.relabel();
     }
 
