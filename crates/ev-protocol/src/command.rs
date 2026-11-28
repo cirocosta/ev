@@ -57,6 +57,8 @@ pub enum Command {
     GoalPause(Empty),
     #[serde(rename = "goal.resume")]
     GoalResume(Empty),
+    #[serde(rename = "goal.extend")]
+    GoalExtend(GoalExtend),
     #[serde(rename = "goal.clear")]
     GoalClear(Empty),
     /// Moves the session to another work project.
@@ -76,6 +78,16 @@ pub const MAX_SHELL_COMMAND_BYTES: usize = 64 << 10;
 pub struct ShellCommand {
     pub id: String,
     pub command: String,
+}
+
+/// Extend the exact goal the client reviewed; the operation id also names its input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalExtend {
+    pub goal_id: String,
+    pub revision: u64,
+    pub additional_turns: u32,
+    pub operation_id: String,
 }
 
 /// A command with no fields.
@@ -133,6 +145,7 @@ impl From<InputCommand> for crate::Input {
             voice: value.voice,
             compact: value.compact,
             from: String::new(),
+            goal_extension: None,
         }
     }
 }
@@ -393,6 +406,9 @@ pub struct Accepted {
     /// Clearing the title records an explicit null inside the receipt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title_edit: Option<TitleEdit>,
+    /// The original acceptance of `goal.extend`; `seq` names its input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal_extension: Option<crate::GoalExtensionReceipt>,
 }
 
 #[cfg(test)]

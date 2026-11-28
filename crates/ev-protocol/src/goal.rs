@@ -44,6 +44,94 @@ pub const VERDICT_UNAVAILABLE: &str = "unavailable";
 
 /// How many turns a goal takes when its setter names none.
 pub const DEFAULT_GOAL_BUDGET: u32 = 8;
+pub const MAX_GOAL_BUDGET: u32 = 100;
+/// The owner supports atomic, pinned turn extensions and eligibility reads.
+pub const GOAL_EXTEND: &str = "goal-extend-v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalLimit {
+    Turns,
+    Tokens,
+}
+
+/// Owner-authored metadata on the input that extends and continues a goal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalExtension {
+    pub goal_id: String,
+    pub revision: u64,
+    pub additional_turns: u32,
+    pub turn_limit: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalExtendReason {
+    GoalExtendStale,
+    GoalExtendTokenCeiling,
+    GoalExtendMaxBudget,
+    GoalExtendBusy,
+    GoalExtendNotTurnLimited,
+    GoalExtendPlanMode,
+    GoalExtendUnsupportedProvider,
+    GoalExtendOperationReused,
+    GoalExtendTurnsOutOfRange,
+    GoalExtendNoGoal,
+}
+
+impl GoalExtendReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GoalExtendStale => "goal_extend_stale",
+            Self::GoalExtendTokenCeiling => "goal_extend_token_ceiling",
+            Self::GoalExtendMaxBudget => "goal_extend_max_budget",
+            Self::GoalExtendBusy => "goal_extend_busy",
+            Self::GoalExtendNotTurnLimited => "goal_extend_not_turn_limited",
+            Self::GoalExtendPlanMode => "goal_extend_plan_mode",
+            Self::GoalExtendUnsupportedProvider => "goal_extend_unsupported_provider",
+            Self::GoalExtendOperationReused => "goal_extend_operation_reused",
+            Self::GoalExtendTurnsOutOfRange => "goal_extend_turns_out_of_range",
+            Self::GoalExtendNoGoal => "goal_extend_no_goal",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalExtensionReceipt {
+    pub operation_id: String,
+    pub goal_id: String,
+    pub turn_limit: u32,
+}
+
+/// A locked preview; not a guarantee that the next command can still run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalExtensionPreview {
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub target: Option<GoalExtensionTarget>,
+    #[serde(flatten)]
+    pub eligibility: GoalExtensionEligibility,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalExtensionTarget {
+    pub goal_id: String,
+    pub revision: u64,
+    pub objective: String,
+    pub turn_limit: u32,
+    pub turns_used: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GoalExtensionEligibility {
+    Refused {
+        reason: GoalExtendReason,
+    },
+    Eligible {
+        min_additional_turns: u32,
+        max_additional_turns: u32,
+    },
+}
 const GOAL_AUDITS: usize = 20;
 
 /// What Jev decided about one finished turn.
@@ -109,6 +197,8 @@ pub struct GoalChange {
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<GoalLimit>,
 }
 
 /// A session's goal, as the fold keeps it and listings show it.
@@ -135,6 +225,9 @@ pub struct Goal {
     /// What the latest milestone achieved, in the model's words.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub milestone: String,
+    /// The typed cause of a budget stop; absent in older journals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<GoalLimit>,
 }
 
 impl Goal {
@@ -179,7 +272,10 @@ impl Goal {
             GOAL_CLEAR => self.move_to(GOAL_CLEARED, ""),
             GOAL_COMPLETE => self.move_to(GOAL_COMPLETED, &change.reason),
             GOAL_BLOCK => self.move_to(GOAL_BLOCKED, &change.reason),
-            GOAL_LIMIT => self.move_to(GOAL_BUDGET_LIMITED, &change.reason),
+            GOAL_LIMIT => {
+                self.move_to(GOAL_BUDGET_LIMITED, &change.reason);
+                self.limit = change.limit;
+            }
             // progress, not an end: the status stays. the turn budget
             // guards against work that gets nowhere, so a milestone
             // starts its count again; the token budget is not touched.
@@ -200,7 +296,19 @@ impl Goal {
         Ok(())
     }
 
+    /// Change the limit without changing objective, usage, or history.
+    pub fn extend(&mut self, turn_limit: u32) {
+        self.budget = turn_limit;
+        self.move_to(GOAL_WORKING, "");
+    }
+
+    pub fn tokens_exhausted(&self) -> bool {
+        self.token_budget
+            .is_some_and(|limit| self.tokens_used >= limit)
+    }
+
     fn move_to(&mut self, status: &str, reason: &str) {
+        self.limit = None;
         self.status = status.into();
         self.reason = reason.into();
     }
@@ -278,6 +386,62 @@ mod tests {
         assert_eq!(g.status, "verified");
         assert_eq!(g.last().unwrap().verdict, "verified");
         assert!(g.apply(&GoalChange::default()).is_err());
+    }
+
+    #[test]
+    fn goal_extension_folds_atomically_in_owned_and_borrowed_transcripts() {
+        use crate::{Entry, Event, ModeTransition, Note, Transcript};
+        use serde_json::json;
+
+        let mut owned = Transcript::default();
+        let mut borrowed = Transcript::default();
+        let event = |seq, mut row: serde_json::Value| -> Event {
+            row["time"] = json!("2026-11-23T10:00:00Z");
+            row["seq"] = json!(seq);
+            serde_json::from_value(row).unwrap()
+        };
+        for (index, row) in [
+            json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}),
+            json!({"type":"goal","goal":{"action":"set","id":"g","objective":"Ship","budget":1}}),
+            json!({"type":"turn.start","turn_start":{"id":"t"}}),
+            json!({"type":"turn.end","turn_end":{"id":"t","status":"done","goal":"g"}}),
+            json!({"type":"goal","goal":{"action":"limit","id":"g","limit":"turns"}}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let e = event(index + 1, row);
+            owned.push_owned(Box::new(e.clone()));
+            borrowed.push(&e);
+        }
+        let row = |revision| {
+            json!({"type":"input","input":{
+                "id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mode":"queue","from":"goal","text":"Continue",
+                "goal_extension":{"goal_id":"g","revision":revision,"additional_turns":2,"turn_limit":3}
+            }})
+        };
+        let invalid = event(6, row(2));
+        let before = owned.state.clone();
+        assert!(owned.state.apply(&invalid).is_err());
+        assert_eq!(owned.state, before);
+        let accepted = event(6, row(5));
+        owned.push_owned(Box::new(accepted.clone()));
+        borrowed.push(&accepted);
+        assert_eq!(owned, borrowed);
+        let goal = owned.state.goal.as_ref().unwrap();
+        assert_eq!(
+            (goal.status.as_str(), goal.budget, goal.used),
+            (GOAL_WORKING, 3, 1)
+        );
+        assert_eq!(owned.state.goal_revision(), 6);
+        assert_eq!(owned.state.queue().len(), 1);
+        assert!(owned.entries.iter().any(|entry| matches!(
+            entry,
+            Entry::Note(Note::ModeTransition {
+                transition: ModeTransition::GoalResumed,
+                ..
+            })
+        )));
     }
 
     #[test]

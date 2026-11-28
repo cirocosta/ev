@@ -3,6 +3,9 @@ use crate::{
     Arc, Inner, Result, Session, SessionError, Value, json, lock, new_id, text, validate_id,
 };
 use ev_protocol::Goal;
+use ev_protocol::{GoalLimit, MAX_GOAL_BUDGET};
+
+mod extension;
 use ev_protocol::model::{ToolCall, ToolSpec, Usage};
 use ev_tools::ToolResult;
 use serde::Deserialize;
@@ -43,7 +46,7 @@ impl Session {
             );
         }
         if let Some(object) = change.as_object_mut() {
-            for field in ["verdict", "reason", "origin", "notification"] {
+            for field in ["verdict", "reason", "origin", "notification", "limit"] {
                 object.remove(field);
             }
         }
@@ -396,20 +399,14 @@ impl Session {
         else {
             return Ok(());
         };
-        let (action, reason) = if let Some(reason) = budget_reason(goal, Usage::default()) {
-            ("limit", reason)
+        let change = if let Some((limit, reason)) = budget_stop(goal, Usage::default()) {
+            json!({"id":goal.id,"action":"limit","origin":"server","reason":reason,"limit":limit})
         } else if let Some(reason) = repeated_stall(owner, goal, end) {
-            ("block", reason.into())
+            json!({"id":goal.id,"action":"block","origin":"server","reason":reason})
         } else {
             return Ok(());
         };
-        self.append(
-            owner,
-            "goal",
-            "goal",
-            json!({"id":goal.id,"action":action,"origin":"server","reason":reason}),
-            AppendClass::Finalization,
-        )
+        self.append(owner, "goal", "goal", change, AppendClass::Finalization)
     }
 
     pub(crate) fn after_turn(&self, owner: &mut Inner) -> Result<()> {
@@ -439,8 +436,8 @@ impl Session {
         if !self.supports_goals(owner) {
             return self.pause_goal(owner, UNSUPPORTED);
         }
-        if let Some(reason) = budget_reason(goal, Usage::default()) {
-            let change = json!({"id":goal.id,"action":"limit","origin":"server","reason":reason});
+        if let Some((limit, reason)) = budget_stop(goal, Usage::default()) {
+            let change = json!({"id":goal.id,"action":"limit","origin":"server","reason":reason,"limit":limit});
             return self.append(owner, "goal", "goal", change, AppendClass::Finalization);
         }
         self.queue_goal(
@@ -481,7 +478,7 @@ impl Session {
         let Some(reason) = token_reason(goal, usage) else {
             return Ok(false);
         };
-        let change = json!({"id":goal.id,"action":"limit","origin":"server","reason":reason});
+        let change = json!({"id":goal.id,"action":"limit","origin":"server","reason":reason,"limit":GoalLimit::Tokens});
         self.append(
             &mut owner,
             "goal",
@@ -499,15 +496,22 @@ fn tokens(usage: Usage) -> u64 {
 }
 
 fn budget_reason(goal: &Goal, usage: Usage) -> Option<String> {
-    token_reason(goal, usage).or_else(|| {
-        (goal.used >= goal.budget).then(|| {
-            if goal.milestones == 0 {
-                format!("Used its {} turns", goal.budget)
-            } else {
-                format!("Used its {} turns since the last milestone", goal.budget)
-            }
+    budget_stop(goal, usage).map(|(_, reason)| reason)
+}
+
+fn budget_stop(goal: &Goal, usage: Usage) -> Option<(GoalLimit, String)> {
+    token_reason(goal, usage)
+        .map(|reason| (GoalLimit::Tokens, reason))
+        .or_else(|| {
+            (goal.used >= goal.budget).then(|| {
+                let reason = if goal.milestones == 0 {
+                    format!("Used its {} turns", goal.budget)
+                } else {
+                    format!("Used its {} turns since the last milestone", goal.budget)
+                };
+                (GoalLimit::Turns, reason)
+            })
         })
-    })
 }
 
 fn token_reason(goal: &Goal, usage: Usage) -> Option<String> {
@@ -703,7 +707,10 @@ fn validate_change(change: &mut Value, action: &str) -> Result<()> {
         }
         change["objective"] = json!(objective);
     }
-    if change["budget"].as_u64().is_some_and(|n| n > 100) {
+    if change["budget"]
+        .as_u64()
+        .is_some_and(|n| n > u64::from(MAX_GOAL_BUDGET))
+    {
         return Err(SessionError::invalid(
             "a goal budget cannot exceed 100 turns",
         ));

@@ -139,6 +139,15 @@ pub(crate) fn show(call: Call) -> Pending {
     })
 }
 
+pub(crate) fn goal_extension(call: &Call) -> Reply {
+    let mut response = json_response(session(call)?.goal_extension_preview()?);
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
+}
+
 /// Runs one command on the session, which resolves first, so an unknown
 /// one answers 404 before the body is decoded. `seq` is read afterwards
 /// from the session that ran the command.
@@ -214,6 +223,14 @@ pub(crate) fn command(call: &Call) -> Reply {
         Command::GoalPause(_) => session.goal(client, json!({"action":"pause"}))?,
         Command::GoalResume(_) => session.goal(client, json!({"action":"resume"}))?,
         Command::GoalClear(_) => session.goal(client, json!({"action":"clear"}))?,
+        Command::GoalExtend(request) => {
+            let (seq, receipt) = session.extend_goal(client, &request)?;
+            return Ok(json_response(Accepted {
+                seq,
+                goal_extension: Some(receipt),
+                ..Accepted::default()
+            }));
+        }
         Command::Project(project) => {
             // the manager decides under the lock of the session it loads,
             // which an unload in between can make another than `session`.

@@ -73,6 +73,7 @@ pub struct State {
     pub observation: Option<crate::Observation>,
     /// The session's goal, `None` before one is set.
     pub goal: Option<crate::Goal>,
+    last_goal_change: u64,
     pub planning: Option<crate::PlanningState>,
     /// Changed only by `apply` and `skip`.
     pub last_seq: u64,
@@ -596,16 +597,27 @@ impl State {
         None
     }
 
+    /// The last change to the current goal, including a goal set by Plan input.
+    pub fn goal_revision(&self) -> u64 {
+        self.last_goal_change
+            .max(self.goal.as_ref().map_or(0, |goal| goal.since))
+    }
+
     fn apply_goal(&mut self, e: &Event) -> Result<(), String> {
         let change = e.goal.as_ref().ok_or("missing goal")?;
         if change.action == crate::GOAL_SET {
             self.goal = Some(crate::Goal::set(change, e.seq));
-            return Ok(());
+        } else {
+            self.goal
+                .as_mut()
+                .filter(|g| g.id == change.id)
+                .ok_or_else(|| format!("no goal {}", change.id))?
+                .apply(change)?;
         }
-        match self.goal.as_mut().filter(|g| g.id == change.id) {
-            Some(goal) => goal.apply(change),
-            None => Err(format!("no goal {}", change.id)),
+        if change.action != crate::GOAL_AUDIT {
+            self.last_goal_change = e.seq;
         }
+        Ok(())
     }
 
     fn apply_settings(&mut self, e: &Event) -> Result<(), String> {
@@ -634,6 +646,13 @@ impl State {
     fn apply_input(&mut self, seq: u64, input: Option<Cow<'_, Input>>) -> Result<(), String> {
         self.check_input_event(input.as_deref())?;
         let input = input.expect("validated input");
+        if let Some(extension) = &input.goal_extension {
+            self.goal
+                .as_mut()
+                .expect("validated goal extension")
+                .extend(extension.turn_limit);
+            self.last_goal_change = seq;
+        }
         // a compaction request answers no plan and resumes no delegation:
         // its turn sends the model nothing.
         if !input.compact {

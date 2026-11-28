@@ -85,6 +85,12 @@ limit or removing the token limit; it does not reset either counter. A new
 goal starts fresh. Set budgets through `goal.set` or `goal.edit`; the
 terminal and viewer use defaults when setting a goal.
 
+For a Goal stopped by its turn limit, [extend and continue](http-api-goal-extension.md)
+raises the persistent limit in one owner command without changing its
+objective or resetting usage. Raising 8 to 12 leaves four turns now if
+eight were used, and later milestones start a fresh 12-turn window.
+Adding turns cannot continue a Goal stopped by its token ceiling.
+
 ## Controls
 
 | Command | Effect |

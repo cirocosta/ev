@@ -85,6 +85,7 @@ The request body may be at most 2 MiB.
 | `planning.set` | Turn Plan mode on or off | Yes |
 | `goal.set` | Start a goal | Yes, with the same `id`, objective, and budget |
 | `goal.edit` | Change the goal's objective or budget | Same resulting goal; appends a record each time |
+| `goal.extend` | [Raise the turn limit and continue](http-api-goal-extension.md) | Yes, with the exact original operation ID and payload |
 | `goal.pause`, `goal.resume`, `goal.clear` | Pause, resume, or remove the goal | Yes |
 | `project.move` | Move the session to another work project | Yes, with the same `request_id` and content |
 | `voice.record` | Record a voice conversation event | No; each call appends a record |
@@ -418,7 +419,7 @@ answer `200` and append nothing.
 
 ### Goal records and status
 
-Each change is one event with `type: "goal"`. Examples below are separate
+Ordinary changes use `type: "goal"`; [extension](http-api-goal-extension.md) uses one `input` event. Examples below are separate
 events; `seq` and `time` are the normal event envelope.
 
 ```jsonl

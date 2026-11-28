@@ -2033,6 +2033,9 @@ impl Session {
         lineage: Option<&str>,
     ) -> Result<()> {
         validate_id(&input.id)?;
+        if input.goal_extension.is_some() {
+            return Err(SessionError::invalid("goal extensions require goal.extend"));
+        }
         input.check_plan_revision().map_err(SessionError::invalid)?;
         input
             .check_implementation()
@@ -2868,6 +2871,16 @@ impl Session {
         }
     }
     pub(crate) fn repair_storage(&self, owner: &mut Inner) -> Result<()> {
+        // only an exact goal.extend retry may settle its uncertain receipt.
+        if owner.journal.pending_first().is_some_and(|event| {
+            text(&event, "type") == "input" && event["input"]["goal_extension"].is_object()
+        }) {
+            return check_loaded(owner);
+        }
+        self.repair_storage_pending(owner)
+    }
+
+    fn repair_storage_pending(&self, owner: &mut Inner) -> Result<()> {
         if owner.unloaded {
             return Err(SessionError::closed());
         }
