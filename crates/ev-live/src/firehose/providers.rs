@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use ev_protocol::providers::{
     AdapterInfo, Assignment, AuthSource, CODEX_REALTIME_MODEL, Config, Connection, Defaults,
-    ProviderInfo, Snapshot,
+    ProviderInfo, Snapshot, WorkAssignment,
 };
 
 use crate::providers::{ProviderError, ProviderRequest, Providers};
@@ -34,13 +34,16 @@ impl Machine {
             ..Assignment::default()
         };
         let mut defaults = Defaults {
-            work: role("codex", "gpt-5", true, 0),
+            work: WorkAssignment {
+                connection: "codex".into(),
+                model: "gpt-5".into(),
+                effort: "medium".into(),
+            },
             background: role("codex", "gpt-5-mini", true, 20),
             decisions: role("codex", "", false, 5),
             realtime: role("codex", CODEX_REALTIME_MODEL, true, 0),
             dictation: role("codex", "", true, 0),
         };
-        defaults.work.effort = "medium".into();
         defaults.realtime.voice = "maple".into();
         Self {
             revision: 1,

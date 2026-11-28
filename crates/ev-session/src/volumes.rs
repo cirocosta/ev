@@ -324,17 +324,13 @@ impl Manager {
                     "an input names one Git repository, volume, directory, pull request, GitHub issue or Jira issue",
                 ));
             }
-            if !request.jira.is_empty()
-                && (!request.resource.is_empty()
-                    || ev_protocol::jira_issue_url(&request.jira).is_none())
-            {
+            if !request.jira.is_empty() && ev_protocol::jira_issue_url(&request.jira).is_none() {
                 return Err(SessionError::invalid(
                     "expected a Jira input with only an issue browse URL",
                 ));
             }
             if !request.github_issue.is_empty()
-                && (!request.resource.is_empty()
-                    || ev_protocol::github_issue_url(&request.github_issue).is_none())
+                && ev_protocol::github_issue_url(&request.github_issue).is_none()
             {
                 return Err(SessionError::invalid(
                     "expected a GitHub issue input with only an issue URL",
