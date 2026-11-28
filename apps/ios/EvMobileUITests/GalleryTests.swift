@@ -397,6 +397,45 @@ extension GalleryTests {
         keep("github-disclosure-open-comment", of: app)
     }
 
+    /// A comment's disclosure is its own List row: at the largest text
+    /// size it stays a full-size target below its comment's header, and
+    /// a review's section with the same summary stays closed.
+    func testGitHubCommentDisclosureAtLargestTextSize() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-disclosure-refresh", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.buttons["item-actions"].tap()
+        app.buttons["jump-to-discussion"].tap()
+        let list = app.collectionViews.firstMatch
+        let header = app.otherElements["comment-38"]
+        let disclosure = app.otherElements["comment-38-body-1-0"].buttons.firstMatch
+        for _ in 0 ..< 8 where !disclosure.exists || !disclosure.isHittable {
+            list.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(disclosure.exists && disclosure.isHittable)
+        XCTAssertGreaterThanOrEqual(disclosure.frame.height, 44)
+        if header.exists {
+            XCTAssertGreaterThanOrEqual(disclosure.frame.minY, header.frame.maxY)
+        }
+        keep("github-comment-disclosure-closed-accessibility", of: app)
+        disclosure.tap()
+        XCTAssertEqual(disclosure.value as? String, "Expanded")
+        // the opened section's rows follow its button and List builds only
+        // the visible ones.
+        let pending = app.staticTexts["The release note is pending."]
+        for _ in 0 ..< 4 where !pending.waitForExistence(timeout: 2) {
+            list.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(pending.exists)
+        keep("github-comment-disclosure-open-accessibility", of: app)
+        // the review's same-named section stays closed and separate.
+        let review = app.otherElements["review-38-body-1-0"].buttons.firstMatch
+        for _ in 0 ..< 8 where !review.exists {
+            list.swipeDown(velocity: .slow)
+        }
+        XCTAssertTrue(review.exists)
+        XCTAssertEqual(review.value as? String, "Collapsed")
+    }
+
     func testGitHubDisclosureKeepsItsExpansionAcrossTheSameCommentRefresh() {
         XCUIDevice.shared.orientation = .portrait
         let app = open("github-disclosure-refresh")
@@ -419,7 +458,37 @@ extension GalleryTests {
         XCTAssertTrue(review.exists)
         XCTAssertEqual(review.value as? String, "Collapsed")
         XCTAssertFalse(app.staticTexts["Review-only note."].exists)
-        let edit = original.buttons["Edit"]
+        checkEditStartsFromTheShownComment(original, in: app)
+        keep("github-disclosure-open-default", of: app)
+        let nested = app.buttons["Receipt details"]
+        XCTAssertEqual(nested.value as? String, "Collapsed")
+        guard tapClearOfToolbar(nested, in: app) else {
+            return XCTFail("Receipt details did not reach the clear viewport above the Comment toolbar")
+        }
+        XCTAssertFalse(disclosure.frame.intersects(nested.frame))
+        XCTAssertEqual(disclosure.value as? String, "Expanded")
+        XCTAssertTrue(pending.exists, "Opening the receipt should leave the release disclosure open")
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        XCTAssertEqual(nested.value as? String, "Expanded")
+        refresh.tap()
+        XCTAssertTrue(ready.waitForExistence(timeout: 5))
+        XCTAssertFalse(pending.exists)
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+
+        refresh.tap()
+        XCTAssertTrue(original.waitForNonExistence(timeout: 5))
+        let replacementDisclosure = app.otherElements["comment-39-body-1-0"].buttons.firstMatch
+        let replacementBody = app.staticTexts["The release note is ready."]
+        XCTAssertTrue(replacementDisclosure.waitForExistence(timeout: 5))
+        XCTAssertFalse(replacementBody.exists)
+        XCTAssertTrue(replacementDisclosure.isHittable)
+        replacementDisclosure.tap()
+        XCTAssertTrue(replacementBody.waitForExistence(timeout: 5))
+        XCTAssertFalse(receipt.exists)
+    }
+
+    private func checkEditStartsFromTheShownComment(_ comment: XCUIElement, in app: XCUIApplication) {
+        let edit = comment.buttons["Edit"]
         XCTAssertTrue(edit.isHittable)
         edit.tap()
         let editBar = app.navigationBars["Edit Comment"]
@@ -444,55 +513,29 @@ extension GalleryTests {
         editBar.buttons["Close"].tap()
         XCTAssertTrue(editBar.waitForNonExistence(timeout: 5))
         XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
-        keep("github-disclosure-open-default", of: app)
-        let nested = app.buttons["Receipt details"]
+    }
+
+    /// Scrolls `element` clear of the window edge and the bottom Comment
+    /// button, then taps its middle; false when it never got clear.
+    private func tapClearOfToolbar(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
         let window = app.windows.firstMatch
         let toolbar = app.buttons["Comment"]
-        func clearTapFrame() -> CGRect? {
-            let frame = nested.frame
-            let windowFrame = window.frame
-            let toolbarFrame = toolbar.exists ? toolbar.frame : .null
-            print("Receipt details frame=\(frame), toolbar Comment=\(toolbarFrame), window=\(windowFrame), hittable=\(nested.isHittable)")
-            let bottom = toolbarFrame.isNull ? windowFrame.maxY : toolbarFrame.minY
-            guard nested.isHittable, frame.minY >= windowFrame.minY + 8,
-                  frame.maxY <= bottom - 8 else { return nil }
+        func clearFrame() -> CGRect? {
+            let frame = element.frame
+            let bottom = toolbar.exists ? toolbar.frame.minY : window.frame.maxY
+            guard element.isHittable, frame.minY >= window.frame.minY + 8, frame.maxY <= bottom - 8 else { return nil }
             return frame
         }
-        for _ in 0..<4 {
-            if clearTapFrame() != nil { break }
+        for _ in 0 ..< 4 where clearFrame() == nil {
             let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
             let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.57))
             start.press(forDuration: 0.05, thenDragTo: end)
         }
-        guard let tapFrame = clearTapFrame() else {
-            XCTFail("Receipt details did not reach the clear viewport above the Comment toolbar")
-            return
-        }
-        XCTAssertFalse(disclosure.frame.intersects(nested.frame))
-        XCTAssertEqual(disclosure.value as? String, "Expanded")
-        XCTAssertEqual(nested.value as? String, "Collapsed")
-        let windowFrame = window.frame
+        guard let frame = clearFrame() else { return false }
         window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
-            dx: tapFrame.midX - windowFrame.minX, dy: tapFrame.midY - windowFrame.minY
+            dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY
         )).tap()
-        XCTAssertTrue(pending.exists, "Opening the receipt should leave the release disclosure open")
-        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
-        XCTAssertEqual(nested.value as? String, "Expanded")
-        refresh.tap()
-        XCTAssertTrue(ready.waitForExistence(timeout: 5))
-        XCTAssertFalse(pending.exists)
-        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
-
-        refresh.tap()
-        XCTAssertTrue(original.waitForNonExistence(timeout: 5))
-        let replacementDisclosure = app.otherElements["comment-39-body-1-0"].buttons.firstMatch
-        let replacementBody = app.staticTexts["The release note is ready."]
-        XCTAssertTrue(replacementDisclosure.waitForExistence(timeout: 5))
-        XCTAssertFalse(replacementBody.exists)
-        XCTAssertTrue(replacementDisclosure.isHittable)
-        replacementDisclosure.tap()
-        XCTAssertTrue(replacementBody.waitForExistence(timeout: 5))
-        XCTAssertFalse(receipt.exists)
+        return true
     }
 
     func testGitHubDescriptionDisclosureReconcilesNestedRows() {
