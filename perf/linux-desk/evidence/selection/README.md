@@ -1,5 +1,9 @@
 # Native selection replay with an exact clipboard oracle
 
+Historical evidence. The reproduction commands below apply only to the
+[pinned lab tree](https://github.com/cirocosta/ev/tree/0fa83a0d7c8335000575283d108f2acd2f8fd487/perf/linux-desk/evidence/selection),
+not to the current preview.
+
 This runs the actual Desk feed in a native X11 window. The diagnostic
 finds two known words in prepared, selectable text, then enqueues their
 double-click and Ctrl+C sequences through SDL at absolute deadlines.

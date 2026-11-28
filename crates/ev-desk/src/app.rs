@@ -1072,11 +1072,6 @@ impl Desk {
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
-    pub fn toggle_linux_hit_probe(&mut self) -> bool {
-        self.gallery.as_mut().is_some_and(|g| g.hit_probe())
-    }
-
     /// Shows or hides the page of every button kind and state.
     pub fn set_buttons_gallery(&mut self, open: bool) {
         self.gallery = open.then(|| {

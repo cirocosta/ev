@@ -129,8 +129,5 @@ pub mod wiring;
 pub mod zone;
 
 #[cfg(all(target_os = "linux", feature = "linux-preview"))]
-extern crate self as ev_desk;
-
-#[cfg(all(target_os = "linux", feature = "linux-preview"))]
 #[doc(hidden)]
 pub mod linux_desk;

@@ -1,5 +1,9 @@
 # Exact per-flight reference reuse: no native feed win
 
+Historical evidence. The reproduction commands below apply only to the
+[pinned lab tree](https://github.com/cirocosta/ev/tree/0fa83a0d7c8335000575283d108f2acd2f8fd487/perf/linux-desk/evidence/reference-reuse),
+not to the current preview.
+
 **Decision: do not ship the cache.** The controlled offset-only scene
 skipped its warmed reference uploads and produced byte-identical RGBA
 in the control and experimental paths. In four actual Desk feed replays

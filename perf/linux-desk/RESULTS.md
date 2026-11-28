@@ -1,11 +1,9 @@
 # Linux Desk: what the overnight prototype proved
 
-**Real EV Desk runs in a native Linux X11 window on the VM.** It uses
-Desk's existing Driver, controls, design tokens, layouts, and bundled
-Plex fonts. The Linux renderer consumes the shared retained draw lists;
-it is not an HTML reimplementation or an image displayed in a window.
-Feature flags keep it out of the normal macOS and Linux entry points.
-[Build and run it](README.md#try-it) · [Hardware acceptance](ACCEPTANCE.md).
+These results describe the former renderer lab, not current `ev-view`
+acceptance. The tools and exact recipes are in the
+[pre-cleanup tree][lab]. For the current viewer, run the
+[preview acceptance checks](ACCEPTANCE.md).
 
 ## The actual UI
 
@@ -59,7 +57,7 @@ Paired external process samples 38 seconds apart during warm idle showed
 no CPU tick increase at 10 ms resolution and no measured RSS change
 (103,940–104,236 KiB across runs). That is not a system CPU, memory-drift
 or leak test.
-Use [native-idle.sh](native-idle.sh) to reproduce it.
+The idle procedure is in the pre-cleanup tree.
 
 The VM is shared and uses Mesa llvmpipe; don't read these small samples
 as a universal budget. Forced EGL and a fence-only wait did not
@@ -72,8 +70,7 @@ default.
    verified both timing and known-Pixmap controls before the replay, but
    saw zero Desk drawable Pixmap completions on either VM binding. SDL swap accepted a buffer; it did
    not prove a display presented it. No defensible measured hardware
-   FPS, missed-refresh or input-to-light number is available. Follow
-   the [GPU-backed X11 test and Wayland fallback](ACCEPTANCE.md).
+   FPS, missed-refresh or input-to-light number is available. The former GPU-backed procedure is in the pre-cleanup tree.
 2. **Clicks must belong to the frame the user sees.** I reproduced a
    mismatch with two different controls at the same coordinates: when
    A was still visibly on the old frame, a click could invoke newly
@@ -88,7 +85,7 @@ default.
    premultiplied color glyph slots and staged attachment uploads; that
    is not the same as full native text support.
 
-The branch's [source notes](README.md#architecture-to-prove-next) link
+The [former lab notes][lab] link
 the pinned Chromium, Firefox and Servo code. The practical lessons were
 to separate submission, presentation and resource release (Chromium);
 keep image/glyph budgets and reuse explicit (WebRender); and preserve
@@ -103,15 +100,6 @@ the nine opt-in EGL tests also ran successfully against Mesa software
 contexts. The portable UI integration suite passed all 536 tests.
 None of these runs verifies Metal on hardware.
 
-```sh
-cargo build --locked --release -p ev-desk --features linux-preview --bin linux_capture
-cargo check --locked -p ev-desk --bin ev-view
-cargo check --locked -p ev-desk --features linux-preview --bin linux_capture
-cargo test --locked -p ev-draw --features linux-preview --lib
-cargo test --locked -p ev-draw --features linux-preview --lib -- --ignored
-cargo test --locked -p ev-ui --test ui
-```
-
 The broader `cargo test --locked -p ev-desk --test desk` run **was not
 green**: 1,194 of 1,224 tests passed on the first run. The runner denied
 localhost and temporary Unix socket operations; five real-server tests
@@ -121,3 +109,5 @@ test build. Follow-up runs had additional intermittent assertions. This
 run does not establish whether those non-socket failures differ from the
 branch base. Run the wider suite with real local socket support and
 compare any remaining failures against the same baseline before merging.
+
+[lab]: https://github.com/cirocosta/ev/tree/0fa83a0d7c8335000575283d108f2acd2f8fd487/perf/linux-desk
