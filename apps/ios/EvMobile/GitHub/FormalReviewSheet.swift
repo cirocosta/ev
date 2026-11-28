@@ -214,7 +214,15 @@ struct FormalReviewSheet: View {
         busy = true
         defer { busy = false }
         do { settle(target, try await client.githubOperation(id)) }
-        catch { uncertain(target, id, error) }
+        catch let error as EvError where error.status == 404 && error.code == "not_found" {
+            // the owner keeps every admitted write, so it never admitted this
+            // one. The same id is the safe retry: the owner admits it once and
+            // checks the account and head again before its one POST.
+            guard let operation = drafts.all[target]?.submission?.operation,
+                  operation.id.caseInsensitiveCompare(id) == .orderedSame, isOwner() else { return }
+            do { settle(target, try await client.githubSubmit(repository, operation)) }
+            catch { uncertain(target, id, error) }
+        } catch { uncertain(target, id, error) }
     }
 
     private func settle(_ target: GitHub.DraftTarget, _ status: GitHub.OperationStatus) {
