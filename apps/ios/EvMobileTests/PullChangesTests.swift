@@ -501,6 +501,7 @@ struct PullChangesTests {
         #expect(await eventually { server.detailWaits() && server.waits(1) })
         server.release(1)
         #expect(await eventually { model.first?.headSha == "h2" }, "page 1 was not published")
+        #expect(server.detailWaits(), "the discussion was not held when page 1 landed")
         #expect(model.threads.isEmpty, "no h1 threads under h2 rows while the discussion is held")
         server.failDetail()
         await reload.value
