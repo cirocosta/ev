@@ -695,6 +695,7 @@ impl Desk {
     }
 
     pub(crate) fn finish_shutdown(&mut self) {
+        self.cancel_voice_start();
         self.voice.shutdown();
         if let Some(dictation) = &mut self.dictation {
             dictation.stop();

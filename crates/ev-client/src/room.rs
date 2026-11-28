@@ -94,6 +94,20 @@ impl Attempt {
         }
     }
 
+    /// Check configuration on the pinned destination without opening a room.
+    pub async fn availability(&self) -> Result<wire::Availability, Error> {
+        self.check().await?;
+        let r = self.exchange(Method::GET, "", None).await?;
+        match r.status {
+            200 => serde_json::from_slice(&r.body)
+                .map_err(|_| Error::Decode("invalid voice availability response".into())),
+            404 | 405 => Err(Error::Invalid(
+                "Cannot check Live Voice here. Check that the session is open and ev is up to date.".into(),
+            )),
+            _ => Err(refusal(r.status, &r.body)),
+        }
+    }
+
     async fn exchange(
         &self,
         method: Method,
@@ -155,9 +169,23 @@ impl Attempt {
     }
 
     pub async fn status(&self, prior: &Snapshot) -> Result<Option<Snapshot>, Error> {
+        self.read_status(prior, prior.revision).await
+    }
+
+    pub async fn fresh_status(&self, prior: &Snapshot) -> Result<Snapshot, Error> {
+        self.read_status(prior, None)
+            .await?
+            .ok_or_else(|| Error::Decode("missing voice room snapshot".into()))
+    }
+
+    async fn read_status(
+        &self,
+        prior: &Snapshot,
+        since: Option<u64>,
+    ) -> Result<Option<Snapshot>, Error> {
         self.owns(prior)?;
         let mut suffix = format!("/{}", escape(&prior.room));
-        if let Some(revision) = prior.revision {
+        if let Some(revision) = since {
             use std::fmt::Write as _;
             let _ = write!(suffix, "?since={revision}");
         }
@@ -165,7 +193,7 @@ impl Attempt {
         if r.status != 200 {
             return Err(refusal(r.status, &r.body));
         }
-        if prior.revision.is_some()
+        if since.is_some()
             && serde_json::from_slice::<Unchanged>(&r.body).is_ok_and(|u| u.unchanged)
         {
             return Ok(None);

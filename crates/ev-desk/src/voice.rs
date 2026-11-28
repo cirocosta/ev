@@ -137,6 +137,19 @@ impl Call {
             d.interrupt();
         }
     }
+    async fn close_media(&self, socket: Option<&mut Media>) {
+        self.close_audio();
+        if let Some(media) = socket {
+            media.close().await;
+        }
+        self.gates.lock().device.take();
+        let worker = self.audio_worker.lock().take();
+        if let Some(worker) = worker {
+            drop(worker.hold);
+            let _ = worker.task.await;
+        }
+    }
+
     fn stop(&self) {
         self.publish(|s| {
             self.stop.cancel();
@@ -157,10 +170,12 @@ struct AudioWorker {
     task: tokio::task::JoinHandle<()>,
 }
 
-enum Sound {
+pub(super) enum Sound {
     Native,
     #[cfg(any(test, feature = "probe"))]
     Fixture(device::Config),
+    #[cfg(feature = "probe")]
+    CheckedFixture(device::Config),
 }
 impl Sound {
     async fn prepare(self) -> Result<device::Config, Failure> {
@@ -171,6 +186,8 @@ impl Sound {
             }
             #[cfg(any(test, feature = "probe"))]
             Self::Fixture(config) => Ok(config),
+            #[cfg(feature = "probe")]
+            Self::CheckedFixture(config) => Ok(config),
         }
     }
 }
@@ -199,23 +216,43 @@ impl Voice {
             .as_ref()
             .map_or_else(|| self.idle.clone(), |c| c.state.lock().clone())
     }
-    pub fn start(
+    pub(super) fn start_checked(
         &mut self,
         hub: &Hub,
         key: SessionKey,
-        shown: &ev_live::SessionSnap,
+        checked: (Attempt, ev_live::DirectoryRoute),
+        audio: Sound,
         muted: bool,
         wake: impl Fn() + Send + Sync + 'static,
     ) {
-        let route = hub.voice_route(&key, shown);
-        self.start_on(hub, key, route, Sound::Native, muted, wake);
+        self.start_routed(hub, key, Ok(checked), audio, muted, wake);
     }
 
+    #[cfg(any(test, feature = "probe"))]
     fn start_on(
         &mut self,
         hub: &Hub,
         key: SessionKey,
         route: Option<(ev_client::Client, ev_live::DirectoryRoute)>,
+        audio: Sound,
+        muted: bool,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) {
+        let checked = route
+            .ok_or_else(|| problem("Live Voice needs a connected session."))
+            .and_then(|(client, guard)| {
+                Attempt::new(client, &key.id)
+                    .map(|a| (a, guard))
+                    .map_err(problem)
+            });
+        self.start_routed(hub, key, checked, audio, muted, wake);
+    }
+
+    fn start_routed(
+        &mut self,
+        hub: &Hub,
+        key: SessionKey,
+        checked: Result<(Attempt, ev_live::DirectoryRoute), Failure>,
         audio: Sound,
         muted: bool,
         wake: impl Fn() + Send + Sync + 'static,
@@ -228,11 +265,15 @@ impl Voice {
         {
             return;
         }
+        let captions = checked
+            .as_ref()
+            .ok()
+            .and_then(|(_, owner)| hub.voice_captions(&key, owner));
         self.serial += 1;
         let (tx, rx) = mpsc::channel(8);
         let c = Arc::new(Call {
             state: Mutex::new(Arc::new(State {
-                key: Some(key.clone()),
+                key: Some(key),
                 attempt: self.serial,
                 phase: Phase::Joining,
                 muted,
@@ -256,9 +297,7 @@ impl Voice {
         });
         self.call = Some(c.clone());
         (c.wake)();
-
-        let captions = hub.voice_captions(&key);
-        hub.spawn_owned(move |shutdown| run(c, key, route, audio, rx, captions, shutdown));
+        hub.spawn_owned(move |shutdown| run(c, checked, audio, rx, captions, shutdown));
     }
     pub fn end(&mut self) {
         if let Some(c) = &self.call {
@@ -373,34 +412,39 @@ fn lost(e: impl std::fmt::Display) -> Failure {
 
 async fn run(
     c: Arc<Call>,
-    key: SessionKey,
-    route: Option<(ev_client::Client, ev_live::DirectoryRoute)>,
+    checked: Result<(Attempt, ev_live::DirectoryRoute), Failure>,
     audio: Sound,
     rx: mpsc::Receiver<(Control, u64)>,
-    captions: impl Fn(&str, u64, &[ev_client::VoiceLine]) + Sync,
+    captions: Option<ev_live::hub::VoiceCaptions>,
     shutdown: CancellationToken,
 ) {
     let mut room = None;
     let mut asked = false;
     let mut socket = None;
-    let Some((client, guard)) = route else {
-        c.finish(Err(problem("Live Voice needs a connected session.")));
-        return;
-    };
-    let a = match Attempt::new(client, &key.id) {
-        Ok(a) => a,
-        Err(e) => {
-            c.finish(Err(problem(e)));
+    let (a, guard) = match checked {
+        Ok(route) => route,
+        Err(error) => {
+            c.finish(Err(error));
             return;
         }
     };
+    let mut binding = None;
     let work = async {
-        a.check().await.map_err(problem)?;
+        #[cfg(any(test, feature = "probe"))]
+        if matches!(&audio, Sound::Fixture(_)) {
+            a.check().await.map_err(problem)?;
+        }
+        if !guard.is_current() {
+            return Err(lost("Voice start cancelled."));
+        }
         let lease = MicrophoneLease::for_room().map_err(problem)?;
         let config = audio.prepare().await?;
         if c.stop.is_cancelled() || !guard.is_current() {
             return Err(lost("Voice start cancelled."));
         }
+        binding = captions
+            .as_ref()
+            .and_then(|feed| feed.binding(feed.ready_epoch()?));
         asked = true;
         room = Some(match a.open().await {
             Ok(s) => s,
@@ -420,7 +464,16 @@ async fn run(
         let first = room.as_ref().expect("admitted room");
         socket = Some(a.media(first).await.map_err(problem)?);
         let media = socket.as_mut().expect("attached socket");
-        conversation(&c, &a, first, media, (lease, config), rx, &captions).await
+        conversation(
+            &c,
+            &a,
+            first,
+            media,
+            (lease, config),
+            rx,
+            (captions.as_ref(), &mut binding),
+        )
+        .await
     };
     let mut outcome = tokio::select! {
         biased;
@@ -430,29 +483,22 @@ async fn run(
         () = c.overflow.cancelled() => Err(lost("Voice controls stalled. Rejoin to continue.")),
         result = work => result,
     };
-    c.close_audio();
-    if let Some(media) = &mut socket {
-        media.close().await;
-    }
-    c.gates.lock().device.take();
-    let worker = c.audio_worker.lock().take();
-    if let Some(worker) = worker {
-        drop(worker.hold);
-        let _ = worker.task.await;
-    }
+    c.close_media(socket.as_mut()).await;
     if let (Err((Phase::Interrupted, _)), Some(last)) = (&outcome, &room)
         && !c.stop.is_cancelled()
         && let Ok(Ok(Some(status))) =
             tokio::time::timeout(Duration::from_secs(1), a.status(last)).await
         && matches!(status.state, Status::Ended | Status::Error | Status::Ending)
     {
-        captions(status.room(), status.generation(), &status.transcripts);
+        if let Some(binding) = &binding {
+            binding.publish(status.room(), status.generation(), &status.transcripts);
+        }
         if let Err(reason) = terminal(&status) {
             outcome = Err(reason);
         }
     }
-    if let Some(s) = &room {
-        captions(s.room(), s.generation(), &[]);
+    if let (Some(s), Some(binding)) = (&room, &binding) {
+        binding.publish(s.room(), s.generation(), &[]);
     }
     c.publish(|s| s.phase = Phase::Ending);
     if asked {

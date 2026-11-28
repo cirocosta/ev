@@ -147,6 +147,49 @@ impl Endpoint {
 }
 
 #[tokio::test]
+async fn availability_reads_effective_realtime_without_admitting_a_room() {
+    let endpoint = Endpoint::new().await;
+    let base = endpoint.base();
+    let providers = &endpoint.app.providers;
+    let (mut config, revision) = providers.config().unwrap();
+    config.defaults.realtime.enabled = false;
+    providers.save(&revision, config.clone()).unwrap();
+    let (status, body) = call(&endpoint.app, "GET", &base, Value::Null).await;
+    assert_eq!((status, body), (StatusCode::OK, json!("disabled")));
+    let (_, revision) = providers.config().unwrap();
+    config.defaults.realtime.enabled = true;
+    providers.save(&revision, config).unwrap();
+    let (status, _) = call(&endpoint.app, "GET", &base, Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "the owner is logged out");
+    let (_, revision) = providers.config().unwrap();
+    providers.set_auth(&revision, "codex", "auto", "").unwrap();
+    let (status, body) = call(&endpoint.app, "GET", &base, Value::Null).await;
+    assert_eq!((status, body), (StatusCode::OK, json!("ready")));
+    assert!(
+        endpoint.app.voice.get().is_none(),
+        "preflight started the voice service"
+    );
+    let (room, generation) = endpoint.start().await;
+    let (mut config, revision) = providers.config().unwrap();
+    config.defaults.realtime.enabled = false;
+    providers.save(&revision, config).unwrap();
+    let _media = endpoint.socket(&room, generation).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (_, body) = call(&endpoint.app, "GET", &room, Value::Null).await;
+            if body["state"] == "error" {
+                assert_eq!(body["error"], "realtime provider role is disabled");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    endpoint.close().await;
+}
+
+#[tokio::test]
 async fn release_by_attempt_ends_an_unattached_room() {
     let endpoint = Endpoint::new().await;
     let (room, _) = endpoint.start().await;

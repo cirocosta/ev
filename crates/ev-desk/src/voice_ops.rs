@@ -2,16 +2,19 @@
 
 use std::sync::Arc;
 
-use ev_client::room::Control;
-use ev_live::{SessionKey, SessionSnap};
+use ev_client::room::{Attempt, Control};
+use ev_live::{DirectoryRoute, SessionKey, SessionSnap};
+use ev_protocol::voice_room::Availability;
 use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
+use tokio::sync::oneshot;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::app::Desk;
 use crate::chrome::controls::{self, IconButton};
 use crate::icons::{Icon, Mark};
 use crate::slash::VoiceChoices;
 use crate::theme::{Styles, size, space};
-use crate::voice::{Phase, State, Voice};
+use crate::voice::{Phase, Sound, State, Voice};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Act {
@@ -36,6 +39,21 @@ struct Prompt {
     text: String,
 }
 
+type CheckedRoom = (Attempt, DirectoryRoute);
+
+struct Checking {
+    start: Start,
+    source: State,
+    answer: oneshot::Receiver<Result<CheckedRoom, String>>,
+    _cancel: DropGuard,
+}
+
+struct Next {
+    start: Start,
+    room: CheckedRoom,
+    release: u64,
+}
+
 struct Receipt {
     key: SessionKey,
     draft: u64,
@@ -47,10 +65,13 @@ struct Receipt {
 pub(crate) struct VoiceUi {
     pub(super) explained: bool,
     prompt: Option<Prompt>,
-    // A confirmed move waits for the old attempt's release.
-    next: Option<Start>,
+    checking: Option<Checking>,
+    // A successful move check waits for the old attempt's release.
+    next: Option<Next>,
     receipt: Option<Receipt>,
     seen: Option<Arc<State>>,
+    #[cfg(feature = "probe")]
+    fixture_output: Option<std::path::PathBuf>,
     #[cfg(target_os = "macos")]
     pub(super) menu: super::voice_menu::Menu,
 }
@@ -114,6 +135,22 @@ impl VoiceUi {
             .gap(space::S4)
             .align(Align::Start, Align::Center);
         let mut action = None;
+        if self
+            .checking
+            .as_ref()
+            .is_some_and(|check| check.start.key == *key)
+        {
+            ui.container(Id::new("voice-preflight"), &row, |ui| {
+                ui.label(
+                    Id::new("checking"),
+                    "Checking Live Voice…",
+                    &styles.label,
+                    false,
+                );
+                action = buttons(ui, styles, &[("Cancel", Act::Cancel)]);
+            });
+            return action;
+        }
         if let Some(prompt) = self
             .prompt
             .as_ref()
@@ -251,6 +288,33 @@ impl Desk {
         self.cx.waker.wake();
     }
 
+    /// Runs the composer voice action with synthetic audio on a scripted host.
+    #[cfg(feature = "probe")]
+    pub fn fixture_voice_action(
+        &mut self,
+        key: &SessionKey,
+        action: &str,
+        output: &std::path::Path,
+    ) {
+        self.voice_ui.fixture_output = Some(output.to_owned());
+        self.voice_action(
+            key,
+            match action {
+                "start" => Act::Start,
+                "confirm" => Act::Confirm,
+                "cancel" => Act::Cancel,
+                "end" => Act::End,
+                _ => panic!("unknown fixture voice action"),
+            },
+            None,
+        );
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn fixture_voice_state(&self) -> Arc<State> {
+        self.voice.state()
+    }
+
     pub(crate) fn wake_voice(&mut self) -> bool {
         let changed = self.sync_voice();
         #[cfg(target_os = "macos")]
@@ -346,7 +410,10 @@ impl Desk {
             return;
         };
         let state = self.voice.state();
-        if !cfg!(target_os = "macos") {
+        let supported = cfg!(target_os = "macos");
+        #[cfg(feature = "probe")]
+        let supported = supported || self.voice_ui.fixture_output.is_some();
+        if !supported {
             self.tabs
                 .get_mut(at)
                 .unwrap()
@@ -374,10 +441,15 @@ impl Desk {
                 return;
             }
             Act::Cancel => {
-                self.voice_ui.prompt = None;
+                self.cancel_voice_start();
                 return;
             }
-            Act::End if here => self.voice.end(),
+            Act::End if here => {
+                if state.phase != Phase::Ending {
+                    self.cancel_voice_start();
+                }
+                self.voice.end();
+            }
             Act::Mute | Act::Unmute | Act::Cut
                 if here
                     && matches!(
@@ -410,6 +482,9 @@ impl Desk {
     }
 
     fn request_voice(&mut self, start: Start, state: &State, confirm: bool) {
+        if !confirm {
+            self.cancel_voice_start();
+        }
         let moving = attached(state.phase);
         if moving && state.key.as_ref() == Some(&start.key) {
             if matches!(
@@ -455,22 +530,144 @@ impl Desk {
             start
         };
         self.voice_ui.explained = true;
-        if moving {
-            self.voice_ui.next = Some(start);
-            self.voice.end();
-        } else {
-            let muted = rejoin_muted(state, &start.key);
-            self.start_voice(start, muted);
+        self.check_voice(start, state);
+    }
+
+    pub(super) fn cancel_voice_start(&mut self) {
+        self.voice_ui.prompt = None;
+        self.voice_ui.checking = None;
+        self.voice_ui.next = None;
+    }
+
+    fn voice_feedback(&mut self, key: &SessionKey, reason: &str) {
+        let name = self.voice_name(key);
+        if let Some(tab) = self.tabs.find(key).and_then(|at| self.tabs.get_mut(at)) {
+            tab.data
+                .composer
+                .say(format!("Live Voice in {name}: {reason}"));
         }
     }
 
-    fn start_voice(&mut self, start: Start, muted: bool) {
-        let Start { key, shown, draft } = start;
+    fn check_voice(&mut self, start: Start, state: &State) {
+        let hub = self.wiring.hub();
+        let Some((client, route)) = hub.voice_route(&start.key, &start.shown) else {
+            self.voice_feedback(&start.key, "Connect to this session's owner first.");
+            return;
+        };
+        let attempt = match Attempt::new(client, &start.key.id) {
+            Ok(attempt) => attempt,
+            Err(error) => {
+                self.voice_feedback(&start.key, &error.to_string());
+                return;
+            }
+        };
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
         let wake = self.cx.waker.clone();
-        self.voice
-            .start(self.wiring.hub(), key.clone(), &shown, muted, move || {
+        // Each request has its own mailbox; replacing it revokes the old reply.
+        let (send, answer) = oneshot::channel();
+        hub.spawn_owned(move |shutdown| async move {
+            let result = tokio::select! {
+                biased;
+                () = stop.cancelled() => return,
+                () = shutdown.cancelled() => return,
+                () = route.clone().retired() => Err("The destination owner changed. Try again.".into()),
+                result = tokio::time::timeout(std::time::Duration::from_secs(8), attempt.availability()) => {
+                    match result {
+                        Ok(Ok(Availability::Ready)) => Ok((attempt, route)),
+                        Ok(Ok(Availability::Disabled)) => Err("Enable Realtime in Settings → Defaults → Realtime on the destination owner.".into()),
+                        Ok(Err(error)) => Err(error.to_string()),
+                        Err(_) => Err("The destination owner did not confirm Realtime availability. Try again.".into()),
+                    }
+                }
+            };
+            if send.send(result).is_ok() {
                 wake.wake();
+            }
+        });
+        self.voice_ui.checking = Some(Checking {
+            start,
+            source: state.clone(),
+            answer,
+            _cancel: cancel.drop_guard(),
+        });
+    }
+
+    fn current_destination(&self, start: &Start, route: &DirectoryRoute) -> bool {
+        route.is_current()
+            && self.tabs.find(&start.key).is_some()
+            && self
+                .wiring
+                .hub()
+                .voice_route(&start.key, &start.shown)
+                .is_some_and(|(_, current)| current == *route)
+    }
+
+    fn finish_voice_check(&mut self, state: &State) -> bool {
+        let Some(check) = &mut self.voice_ui.checking else {
+            return false;
+        };
+        if check.source.attempt != state.attempt
+            || check.source.key != state.key
+            || attached(check.source.phase) != attached(state.phase)
+            || (state.phase == Phase::Ending && check.source.phase != Phase::Ending)
+        {
+            self.voice_ui.checking = None;
+            return true;
+        }
+        let answer = match check.answer.try_recv() {
+            Ok(answer) => answer,
+            Err(oneshot::error::TryRecvError::Empty) => return false,
+            Err(oneshot::error::TryRecvError::Closed) => {
+                Err("Availability check cancelled.".into())
+            }
+        };
+        let Checking { start, .. } = self.voice_ui.checking.take().unwrap();
+        match answer {
+            Ok(room) if self.current_destination(&start, &room.1) => {
+                if attached(state.phase) {
+                    self.voice_ui.next = Some(Next {
+                        start,
+                        room,
+                        release: state.attempt,
+                    });
+                    self.voice.end();
+                } else {
+                    let muted = rejoin_muted(state, &start.key);
+                    self.start_voice(start, room, muted);
+                }
+            }
+            Ok(_) => self.voice_feedback(&start.key, "The destination owner changed. Try again."),
+            Err(error) => self.voice_feedback(&start.key, &error),
+        }
+        true
+    }
+
+    fn start_voice(&mut self, start: Start, room: CheckedRoom, muted: bool) {
+        let Start { key, draft, .. } = start;
+        let wake = self.cx.waker.clone();
+        let audio = Sound::Native;
+        #[cfg(feature = "probe")]
+        let audio = self
+            .voice_ui
+            .fixture_output
+            .clone()
+            .map_or(audio, |output| {
+                Sound::CheckedFixture(ev_voice::audio::device::Config {
+                    output: Some(output),
+                    ..Default::default()
+                })
             });
+        self.voice.start_checked(
+            self.wiring.hub(),
+            key.clone(),
+            room,
+            audio,
+            muted,
+            move || {
+                wake.wake();
+            },
+        );
         self.voice_ui.receipt = draft.map(|draft| Receipt {
             key,
             draft,
@@ -492,7 +689,7 @@ impl Desk {
             .voice_ui
             .next
             .as_ref()
-            .is_some_and(|start| &start.key == key)
+            .is_some_and(|next| &next.start.key == key)
         {
             self.voice_ui.next = None;
         }
@@ -503,6 +700,14 @@ impl Desk {
             .is_some_and(|p| p.start.key == *key)
         {
             self.voice_ui.prompt = None;
+        }
+        if self
+            .voice_ui
+            .checking
+            .as_ref()
+            .is_some_and(|check| &check.start.key == key || check.source.key.as_ref() == Some(key))
+        {
+            self.voice_ui.checking = None;
         }
         if self.voice.state().key.as_ref() == Some(key) {
             self.voice.end();
@@ -522,13 +727,15 @@ impl Desk {
         {
             self.voice_closed(key);
         }
+        let checked = self.finish_voice_check(&self.voice.state());
+        let state = self.voice.state();
         if self
             .voice_ui
             .seen
             .as_ref()
             .is_some_and(|s| Arc::ptr_eq(s, &state))
         {
-            return false;
+            return checked;
         }
         if self.voice_ui.seen.as_ref().and_then(|s| s.key.as_ref()) != state.key.as_ref() {
             self.sync_watches();
@@ -557,14 +764,14 @@ impl Desk {
             }
         }
         if state.phase == Phase::Off
-            && let Some(start) = self.voice_ui.next.take()
-            && self
-                .tabs
-                .find(&start.key)
-                .and_then(|at| self.tabs.get(at))
-                .is_some_and(|tab| !tab.data.slot().load().closed)
+            && let Some(next) = self.voice_ui.next.take()
         {
-            self.start_voice(start, false);
+            if next.release == state.attempt && self.current_destination(&next.start, &next.room.1)
+            {
+                self.start_voice(next.start, next.room, false);
+            } else {
+                self.voice_feedback(&next.start.key, "The destination owner changed. Try again.");
+            }
         }
         true
     }

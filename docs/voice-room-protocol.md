@@ -32,6 +32,7 @@ unless status confirms an unchanged revision. Errors use the EV JSON format.
 
 | Method and suffix | Request and effect |
 | --- | --- |
+| `GET /` (no trailing slash) | Check the session owner's local Realtime configuration. Returns `"ready"` or `"disabled"`. No token fetch, room admission, or reservation. The owner validates again on startup. |
 | `POST /` (no trailing slash) | `{"attempt":"<new UUID>","version":1,"format":"pcm_s16le_24000_mono_20ms"}`. Admit once and return the room snapshot. |
 | `GET /{room}` | Read the snapshot, or [confirm it is unchanged](http-api.md#conventions) with `?since=<revision>`; does not renew the lease or resume audio. |
 | `POST /{room}/control` | `{"generation":1,"action":"mute"}`. Actions: `mute`, `unmute`, `interrupt`. |
