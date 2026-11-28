@@ -8,9 +8,11 @@ workspace, show a Markdown file as a rendered preview, and edit and save
 it.
 
 To try it, open a session, press `cmd-p`, and pick a Markdown file. The
-file opens in the editor; press `cmd-shift-v` (**Toggle File Preview**)
-to switch between the editor and the rendered preview. Both keys are
-defaults; see [Commands](commands.md).
+file opens in the Vim editor. Choose **Open Preview** or press `cmd-shift-v`
+to open or focus a separate read-only tab. Drag that tab beside the editor
+to see unsaved edits render while you type. Press `cmd-shift-v` in the
+preview to return to the editor. Both keys are defaults; see
+[Commands](commands.md).
 
 Files are read and written by the ev server that owns the session, in that
 session's workspace. The viewer never opens a path on your Mac.
@@ -57,8 +59,10 @@ mail, and `#heading` links respond to a click.
 
 The preview is a read-only rendering of the file as it stands in the
 editor, including unsaved edits. It exists only for `.md` and `.markdown`
-files. A Markdown file opens as a preview when you follow a link to it,
-and in the editor when you open it another way.
+files. Following a Markdown link opens the companion preview tab. Closing
+the preview leaves the editor and its draft open. Closing the editor also
+closes its preview, after any unsaved-edits prompt. Preview tabs do not
+restore after restarting the viewer.
 
 The preview refuses a document it cannot draw cheaply and shows `Preview
 unavailable: <reason>. Use Edit.`
@@ -97,8 +101,8 @@ Omitted keys keep their defaults. Values must be nonnegative integers.
 A diagram count of zero refuses documents containing Mermaid fences;
 zero bytes or marks uses source fallback for diagrams exceeding that
 budget. Invalid preview settings show a preview error. These settings are
-read in the background each time a preview is created: switch to Edit
-and back to Preview, or reopen the file, after changing them. They affect
+read in the background each time a preview is created: close and reopen
+the preview after changing them. They affect
 file previews, including remote files, rather than conversation diagrams.
 
 ### Image sources

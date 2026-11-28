@@ -315,13 +315,12 @@ was removed stays removed.
 
 ## Changes
 
-Changes opens a Git review tab. Compare two committed trees, search the
-repository history, or step through the commits in a range. Click the
-repository name to switch between worktrees in the session's directory.
-Open individual commits in their own tabs.
+Changes opens the checkout's live History. Open staged changes, unstaged
+changes, or an individual commit in a diff tab. Click the repository name
+to switch worktrees, or select **Pull Requests** to review open requests.
 
 See [Repository Changes](../ev-desk/repository-changes.md) for the
-checkout picker, comparison options and commit navigation.
+checkout picker and diff navigation.
 
 ## Inspector
 

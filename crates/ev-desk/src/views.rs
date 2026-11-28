@@ -21,6 +21,8 @@ use crate::timeline::TimelineView;
 pub enum Body {
     /// A workspace file in an editor.
     File(Box<FileTab>),
+    /// A read-only companion to a Markdown editor.
+    Preview { source: u64, label: String },
     /// A private browser context on the viewing Mac.
     Browser(Box<crate::browser::BrowserTab>),
     /// A shell the server owns.
@@ -82,6 +84,7 @@ impl View {
     pub fn label(&self) -> &str {
         match &self.body {
             Body::File(tab) => &tab.label,
+            Body::Preview { label, .. } => label,
             Body::Terminal(tab) => tab.label(),
             Body::Browser(tab) => &tab.title,
             Body::Files(view) => &view.label,

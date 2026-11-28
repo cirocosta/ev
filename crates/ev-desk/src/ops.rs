@@ -454,7 +454,7 @@ impl Desk {
             Action::Minimize => self.minimize = true,
             Action::NextNeeding => self.open_next_needing(),
             Action::ToggleFiles => self.toggle_files(),
-            Action::ToggleFilePreview => self.toggle_file_preview(),
+            Action::ToggleFilePreview => self.switch_preview_tab(),
             Action::FocusComposer => {
                 if self.show_conversation_first() {
                     self.focus_composer();
@@ -777,6 +777,13 @@ impl Desk {
                     self.open_local_review(root);
                     self.bring_forward();
                 }
+                Mail::Request(Request::Monitor {
+                    machine,
+                    root,
+                    owner,
+                    name,
+                    number,
+                }) => self.monitor_request(&machine, &root, &owner, &name, number),
                 Mail::Request(Request::OpenLocal { session }) => {
                     self.want(&session, true);
                     self.bring_forward();
@@ -811,7 +818,7 @@ impl Desk {
                     self.review_answer(ui, serial, ticket, answer);
                 }
                 Mail::Pulls(serial, ticket, answer) => {
-                    self.pulls_answer(ui, serial, ticket, answer);
+                    self.pulls_answer(ui, serial, ticket, *answer);
                 }
                 Mail::MdPreview(serial, answer) => self.md_preview_answer(serial, *answer, ui),
                 Mail::MdPreviewImage(serial, answer) => {
@@ -1001,6 +1008,45 @@ impl Desk {
                 inbox.push(Mail::Models(name, models), &waker);
             }
         });
+    }
+
+    /// Answers a launch that names a pull request. Only the monitoring window
+    /// that reads exactly that target answers; any other window ignores the
+    /// request, because the instance key alone is a hash and not the identity.
+    fn monitor_request(&mut self, machine: &str, root: &str, owner: &str, name: &str, number: u64) {
+        let repository = format!("{owner}/{name}");
+        let Some(target) = self.monitor.clone() else {
+            eprintln!(
+                "ev-view: a request for {repository}#{number} reached a window that reads no pull request; it was ignored"
+            );
+            return;
+        };
+        if !target.names(machine, root, &repository, number) {
+            eprintln!(
+                "ev-view: this window reads {}#{}, not {repository}#{number} on {machine:?} at {root}; the request was ignored",
+                target.repository(),
+                target.number()
+            );
+            return;
+        }
+        self.reveal_monitor(&target);
+    }
+
+    /// Raises the window, opening its reader again when the tab was closed.
+    /// An open reader keeps its pane, scroll and content: the handoff raises
+    /// the window, and the reader's own Refresh is how it reads again.
+    fn reveal_monitor(&mut self, target: &crate::monitor::Monitor) {
+        let pull = crate::review::PullTarget {
+            number: target.number(),
+            repository: Some(target.expected()),
+        };
+        if self
+            .pull_view(target.machine(), target.root(), &pull)
+            .is_none()
+        {
+            self.open_pull_review(target);
+        }
+        self.bring_forward();
     }
 
     /// Asks to bring the window to the front. `Host::activate` needs a

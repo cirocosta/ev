@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ev_protocol::git_review::{
-    Answer, Checkouts, Operation, Query, Reference, Repository, valid_commit,
+    Answer, Checkouts, HistoryTip, Operation, Query, Reference, Repository, valid_commit,
 };
 
 use crate::ServerError;
@@ -22,6 +22,7 @@ pub(crate) fn review(call: &Call) -> Reply {
     let answer = match query.operation {
         Operation::Checkouts => Answer::Checkouts(checkouts(Path::new(&query.root))?),
         Operation::Discover => Answer::Repository(repository(&query.root)?),
+        Operation::HistoryTip => Answer::HistoryTip(git.history_tip()?),
         Operation::GitHubRepository => {
             let remote = git
                 .read(&["config", "--get", "remote.origin.url"])
@@ -38,6 +39,11 @@ pub(crate) fn review(call: &Call) -> Reply {
         ),
         Operation::Files { trees } => Answer::Files(git.files(&trees)?),
         Operation::Patch { trees, path } => Answer::Patch(git.patch(&trees, &path)?),
+        Operation::Worktree => Answer::Worktree(git.worktree()?),
+        Operation::WorktreeSummary => Answer::WorktreeSummary(git.worktree_summary()?),
+        Operation::WorktreePatch { group, path } => {
+            Answer::Patch(git.worktree_patch(group, &path)?)
+        }
     };
     Ok(json_response(answer))
 }
@@ -199,6 +205,35 @@ impl<'a> Git<'a> {
         })
     }
 
+    fn history_tip(&self) -> Result<HistoryTip, ServerError> {
+        let branch = self.optional_ref(&["symbolic-ref", "-q", "HEAD"])?;
+        let reference = branch.as_deref().unwrap_or("HEAD");
+        let head = self.optional_ref(&[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("{reference}^{{commit}}"),
+        ])?;
+        if head.as_ref().is_some_and(|id| !valid_commit(id)) || (head.is_none() && branch.is_none())
+        {
+            return Err(invalid_output());
+        }
+        Ok(HistoryTip { head, branch })
+    }
+
+    fn optional_ref(&self, args: &[&str]) -> Result<Option<String>, ServerError> {
+        match self.read(args) {
+            Ok(value) => Ok(Some(
+                value
+                    .strip_suffix('\n')
+                    .ok_or_else(invalid_output)?
+                    .to_owned(),
+            )),
+            Err(error) if error.status == axum::http::StatusCode::BAD_REQUEST => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn verify_root(&self) -> Result<(), ServerError> {
         let path = self.read(&["rev-parse", "--show-toplevel"])?;
         let actual = Path::new(path.strip_suffix('\n').ok_or_else(invalid_output)?);
@@ -236,7 +271,7 @@ fn invalid_output() -> ServerError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ev_protocol::git_review::{FileStatus, HistoryScope, Trees};
+    use ev_protocol::git_review::{FileStatus, HistoryScope, PatchUnavailable, Trees};
     use std::process::Command;
 
     #[test]
@@ -384,6 +419,162 @@ mod tests {
         assert_eq!(
             git.patch(&trees, "text").unwrap().diff.hunks[0].lines,
             [" same", " ", "-old", "+new"]
+        );
+    }
+
+    #[test]
+    fn worktree_keeps_index_and_disk_changes_separate() {
+        use ev_protocol::git_review::ChangeGroup::{Staged, Unstaged, Untracked};
+        use std::fs;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        run(&root, &["init", "-q", "-b", "main"]);
+        fs::write(root.join(".gitignore"), "ignored\n").unwrap();
+        fs::write(root.join("file"), "original\n").unwrap();
+        run(&root, &["add", "--all"]);
+        run(&root, &["commit", "-qm", "base"]);
+        fs::write(root.join("file"), "index\n").unwrap();
+        run(&root, &["add", "file"]);
+        fs::write(root.join("file"), "disk\n").unwrap();
+        fs::write(root.join("[new]"), "new without newline").unwrap();
+        fs::write(root.join("ignored"), "ignored\n").unwrap();
+        std::os::unix::fs::symlink("/dev/null", root.join("link")).unwrap();
+        let index = fs::read(root.join(".git/index")).unwrap();
+        let git = Git::new(root.to_str().unwrap()).unwrap();
+        let rows = git.worktree().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.group, row.file.path.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (Unstaged, "file"),
+                (Staged, "file"),
+                (Untracked, "[new]"),
+                (Untracked, "link")
+            ]
+        );
+        for (group, before, after) in [
+            (Unstaged, "-index", "+disk"),
+            (Staged, "-original", "+index"),
+        ] {
+            let patch = git.worktree_patch(group, "file").unwrap();
+            assert_eq!(patch.diff.hunks[0].lines, [before, after]);
+        }
+        let untracked = git.worktree_patch(Untracked, "[new]").unwrap();
+        assert_eq!(untracked.diff.hunks[0].lines, ["+new without newline"]);
+        assert!(untracked.no_newline_after);
+        for path in ["../file", "/dev/null", ".git/config"] {
+            assert!(git.worktree_patch(Untracked, path).is_err(), "{path}");
+        }
+        // a listed link is refused on its own row: the anchored walk
+        // stops at the link and its exact errno keeps that distinct
+        // from a file that is gone.
+        assert_eq!(
+            git.worktree_patch(Untracked, "link").unwrap().unavailable,
+            Some(PatchUnavailable::Unsupported)
+        );
+        assert_eq!(
+            git.worktree_patch(Untracked, "ignored")
+                .unwrap()
+                .unavailable,
+            Some(PatchUnavailable::Gone),
+            "a path outside the untracked listing is gone, not a request error"
+        );
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+        let tip = git.history_tip().unwrap();
+        assert_eq!(tip.branch.as_deref(), Some("refs/heads/main"));
+        assert!(tip.head.as_deref().is_some_and(valid_commit));
+        let summary = git.worktree_summary().unwrap();
+        assert_eq!((summary.unstaged, summary.staged), (3, 1));
+
+        fs::remove_file(root.join("file")).unwrap();
+        fs::create_dir(root.join("file")).unwrap();
+        fs::write(root.join("file/child"), "child\n").unwrap();
+        run(&root, &["add", "--all"]);
+        let git = Git::new(root.to_str().unwrap()).unwrap();
+        let deleted = git.worktree_patch(Staged, "file").unwrap();
+        assert_eq!(deleted.diff.hunks.len(), 1);
+        assert_eq!(deleted.diff.hunks[0].lines, ["-original"]);
+    }
+
+    #[test]
+    fn worktree_preview_refusals_stay_on_their_file() {
+        use ev_protocol::git_review::ChangeGroup::{Staged, Unstaged, Untracked};
+        use std::fs;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        run(&root, &["init", "-q", "-b", "main"]);
+        fs::write(root.join("tracked"), "original\n").unwrap();
+        run(&root, &["add", "--all"]);
+        run(&root, &["commit", "-qm", "base"]);
+        let head = repository(root.to_str().unwrap()).unwrap().head.unwrap();
+        fs::write(root.join("tracked"), "changed\n").unwrap();
+        fs::write(root.join("small"), "small\n").unwrap();
+        fs::write(root.join("with\\backslash"), "unsupported name\n").unwrap();
+        fs::write(root.join("big"), vec![b'a'; super::diff::PATCH_BYTES + 1]).unwrap();
+        fs::write(root.join("secret"), "never shown\n").unwrap();
+        std::os::unix::fs::symlink("secret", root.join("aliased")).unwrap();
+
+        let git = Git::new(root.to_str().unwrap()).unwrap();
+        let unavailable = |group, path| git.worktree_patch(group, path).unwrap().unavailable;
+        assert_eq!(
+            unavailable(Untracked, "big"),
+            Some(PatchUnavailable::Oversized)
+        );
+        assert_eq!(
+            unavailable(Untracked, "aliased"),
+            Some(PatchUnavailable::Unsupported)
+        );
+        assert_eq!(
+            unavailable(Untracked, "with\\backslash"),
+            Some(PatchUnavailable::Unsupported)
+        );
+        let alias = git.worktree_patch(Untracked, "aliased").unwrap();
+        assert!(alias.diff.hunks.is_empty(), "the link target was not read");
+        let small = git.worktree_patch(Untracked, "small").unwrap();
+        assert_eq!(small.unavailable, None);
+        assert_eq!(small.diff.hunks[0].lines, ["+small"]);
+
+        // a tracked change reverted before the preview is read is gone;
+        // the pinned comparison keeps its existing 404.
+        fs::write(root.join("tracked"), "original\n").unwrap();
+        assert_eq!(
+            unavailable(Unstaged, "tracked"),
+            Some(PatchUnavailable::Gone)
+        );
+        assert_eq!(unavailable(Staged, "tracked"), Some(PatchUnavailable::Gone));
+        let pinned = Trees {
+            base: Some(head.clone()),
+            head,
+        };
+        let error = git.patch(&pinned, "tracked").unwrap_err();
+        assert_eq!(error.status, axum::http::StatusCode::NOT_FOUND);
+
+        // the cap kept: exactly at it still parses, one byte over is
+        // an oversized row.
+        fs::write(root.join("edge"), vec![b'a'; super::diff::PATCH_BYTES]).unwrap();
+        let edge = git.worktree_patch(Untracked, "edge").unwrap();
+        assert_eq!(edge.unavailable, None);
+        assert_eq!(edge.diff.more, 1);
+
+        // removing a listed untracked file before its preview is read
+        // is gone as well.
+        fs::remove_file(root.join("small")).unwrap();
+        assert_eq!(
+            unavailable(Untracked, "small"),
+            Some(PatchUnavailable::Gone)
         );
     }
 

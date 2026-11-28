@@ -36,7 +36,7 @@ in the shortcuts file. These bindings work wherever the focus is.
 | Toggle Details | Cmd-R | `app.inspector` |
 | Toggle Files | Cmd-E | `app.explorer` |
 | Open Changes | Cmd-Shift-C | `app.changes` |
-| Toggle File Preview | Cmd-Shift-V | `app.file_preview` |
+| Open Preview | Cmd-Shift-V | `app.file_preview` |
 | Open Terminal | Ctrl-` | `app.terminal` |
 | New Terminal | Cmd-T | `app.new_terminal` |
 | Move Tab Left | Cmd-Alt-Shift-Left | `app.move_tab_left` |
@@ -64,9 +64,9 @@ These toggles act on the session in focus:
 - **Open Changes** opens or focuses Git review for the session's
   workspace. `/changes` does the same. While a terminal has focus,
   Cmd-Shift-C copies.
-- **Toggle File Preview** applies to an open Markdown file: it switches
-  between the editor and the rendered preview. For any other file it does
-  nothing.
+- **Open Preview** opens or focuses the separate preview tab for a Markdown
+  editor. From the preview, the shortcut returns to the editor. For any
+  other file it does nothing.
 
 [Workspace](workspace.md) explains the tab and pane actions,
 [Panels](panels.md) the inspector and Changes, and

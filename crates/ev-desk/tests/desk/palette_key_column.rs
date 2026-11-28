@@ -48,11 +48,11 @@ fn an_actions_key_is_never_marked() {
     feed.view().surface_mut().scroll_by(-400.0);
     rig.nudge();
     rig.cmd('k', code::K);
-    rig.type_text("tog ch");
+    rig.type_text("open ch");
     // the rows come from a worker: wait for the ones of this query
     notifications.until(&mut rig, "the rows of the query", |desk| {
         desk.palette()
-            .is_some_and(|p| p.current() && p.text() == "tog ch")
+            .is_some_and(|p| p.current() && p.text() == "open ch")
     });
     rig.nudge();
     let key = {

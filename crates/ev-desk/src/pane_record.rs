@@ -33,6 +33,8 @@ impl Desk {
                             root: review.root.clone(),
                             workspace: review.workspace().map(str::to_owned),
                             commit: review.commit.clone(),
+                            worktree: review.worktree,
+                            pull: review.pull_target(),
                             extra: extra.clone(),
                         },
                         extra,
@@ -60,7 +62,7 @@ impl Desk {
                         },
                         extra,
                     },
-                    Body::Prompt(_) | Body::Browser(_) => return None,
+                    Body::Prompt(_) | Body::Browser(_) | Body::Preview { .. } => return None,
                 })
             }
         }
@@ -195,6 +197,8 @@ impl Desk {
                         root,
                         workspace,
                         commit,
+                        worktree,
+                        pull,
                         ..
                     },
                 ..
@@ -207,8 +211,13 @@ impl Desk {
                     root.clone(),
                     commit.clone(),
                 );
-                if let Some(workspace) = workspace {
-                    review.restore_workspace(workspace);
+                if let Some(target) = pull {
+                    review.restore_pull(target.clone());
+                } else if let Some(side) = worktree.filter(|_| commit.is_none()) {
+                    review.set_worktree(side);
+                }
+                if let Some(workspace) = workspace.as_ref().filter(|_| pull.is_none()) {
+                    review.restore_workspace(workspace.as_str());
                 }
                 self.add_view(&owner, Body::Review(Box::new(review)));
                 continue;

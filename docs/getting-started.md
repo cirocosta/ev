@@ -159,13 +159,18 @@ directory.
    ev --permissions ask "explain this repository"
    ```
 
-3. Read the first two lines. They name the session and its directory, in
-   this form:
+3. The banner shows the session ID, location, and configured model. If
+   the session has a configured effort, it appears after `#`:
 
    ```text
-   ev session ID | DIRECTORY
+   session: ID
+   cwd: DIRECTORY
+   model: MODEL#EFFORT
+
    /help lists commands; Ctrl-D detaches
    ```
+
+   Pod sessions show `pod:` instead of `cwd:`.
 
 4. Type a message at the `> ` prompt and press Enter. The line above the
    prompt shows what the session is doing: streamed text, the running

@@ -1,6 +1,7 @@
 //! The bounded, server-local first page of open pull requests.
 use super::{
-    Access, Answer, Kind, Service, Settings, list_query, read_bounded, refusal, summary, text,
+    Access, Answer, Kind, Service, Settings, list_query, rate_limited, read_bounded, refusal,
+    summary,
 };
 use crate::{ErrorCode, Result, SessionError};
 use reqwest::header::{HeaderMap, LINK};
@@ -530,19 +531,6 @@ fn rate_key(settings: &Settings, scope: &Scope) -> RateKey {
         |url| url.origin().ascii_serialization(),
     );
     (origin, scope.1)
-}
-
-fn rate_limited(answer: &Answer) -> bool {
-    answer.status == StatusCode::TOO_MANY_REQUESTS
-        || (answer.status == StatusCode::FORBIDDEN
-            && (answer
-                .headers
-                .get("x-ratelimit-remaining")
-                .is_some_and(|value| value == "0")
-                || answer.headers.contains_key("retry-after")
-                || text(&answer.body, "message")
-                    .to_ascii_lowercase()
-                    .contains("rate limit")))
 }
 
 fn is_denial(error: &SessionError) -> bool {

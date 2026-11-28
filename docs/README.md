@@ -82,6 +82,7 @@ change must follow and the checks to run.
 | [Architecture](architecture.md) | The crate map, the session model, the life of a turn, and recovery. |
 | [Diagrams](diagrams.md) | Which Mermaid and SVG render in a message, and the crates that do it. |
 | [ev-desk architecture](ev-desk/README.md) | How the viewer is built: design rules, crates, threads, and how to build, test, and measure it. |
+| [Monitoring windows](ev-desk/monitoring.md) | Reading one pull request in its own app instance: launch, identity, records, and close limits. |
 | [ev-desk parity](ev-desk/parity.md) | The matrix of the old viewer's behavior against the new implementation, tests, and captures. |
 | [ev-desk transition](ev-desk/transition.md) | The workflows this documentation describes that the new viewer does not build yet. |
 | [ev-desk smoke test](ev-desk/smoke.md) | The scripts that check the viewer the way a branch tester uses it. |

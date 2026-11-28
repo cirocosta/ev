@@ -2,9 +2,11 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use ev_live::{RequestError, SessionKey};
+use ev_host::Time;
+use ev_live::{RequestError, SessionKey, github_pulls::Scope};
 use ev_protocol::git_review::{
-    Answer, Commit, File, HistoryScope, Operation, Query, Repository, Trees,
+    Answer, ChangeGroup, File, GitHubRepository, HistoryScope, Operation, Query, Repository, Trees,
+    WorktreeFile,
 };
 use ev_ui::{Context, Id, PaintCx, TextFieldState, Ui};
 
@@ -13,7 +15,7 @@ use crate::{
     feed::copy::FeedClipboard,
     panes::{PaneId, Resource},
     views::Body,
-    wiring::Mail,
+    wiring::{Mail, PullsAnswer},
 };
 
 mod body;
@@ -22,19 +24,27 @@ pub(crate) mod gallery;
 mod graph;
 mod page;
 mod pinned;
-mod pulls;
+pub(crate) mod pull;
+pub(crate) mod pulls;
 mod repository_picker;
 #[cfg(feature = "perf")]
 pub(crate) mod stack_perf;
 
 use repository_picker::{Focus as PickerFocus, RepositoryPicker};
 
+/// How often a visible worktree roster is polled when it is small enough to
+/// revalidate cheaply, and when it is not. The full request rescans the whole
+/// worktree, so a large roster polls less often; passive discovery and the
+/// visible patch rotation that rides on unchanged answers wait the same gap.
+const WORKTREE_IDLE: Duration = Duration::from_secs(3);
+const WORKTREE_IDLE_LARGE: Duration = Duration::from_secs(20);
+/// Total rows on both sides at which a roster takes the large gap.
+const WORKTREE_LARGE_ROWS: usize = 512;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Mode {
     #[default]
-    Compare,
     History,
-    Walk,
     Pulls,
 }
 
@@ -42,21 +52,14 @@ enum Mode {
 struct History {
     commits: Vec<body::PreparedCommit>,
     next: Option<usize>,
-    total: Option<usize>,
     loaded: bool,
     selected: usize,
 }
 
 impl History {
-    fn append(
-        &mut self,
-        commits: Vec<body::PreparedCommit>,
-        next: Option<usize>,
-        total: Option<usize>,
-    ) {
+    fn append(&mut self, commits: Vec<body::PreparedCommit>, next: Option<usize>) {
         self.commits.extend(commits);
         self.next = next;
-        self.total = total;
         self.loaded = true;
     }
 }
@@ -69,11 +72,10 @@ type StackPatches = BTreeMap<usize, diff::PreparedPatch>;
 struct Patch {
     trees: Option<Trees>,
     files: Option<Arc<[File]>>,
+    groups: Vec<ChangeGroup>,
     totals: (u64, u64),
     selected: usize,
-    detail: bool,
-    focus_file: bool,
-    answer: Option<diff::PreparedPatch>,
+
     patches: StackPatches,
     changed_group: Option<usize>,
     jump: Option<usize>,
@@ -82,6 +84,13 @@ struct Patch {
 }
 
 impl Patch {
+    fn set_files(&mut self, files: Vec<File>) {
+        self.totals = files.iter().fold((0_u64, 0_u64), |(a, r), file| {
+            (a.saturating_add(file.added), r.saturating_add(file.removed))
+        });
+        self.files = Some(files.into());
+    }
+
     fn clear(&mut self, trees: Option<Trees>) {
         *self = Self {
             trees,
@@ -124,10 +133,59 @@ impl Received {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeSide {
+    Unstaged,
+    Staged,
+}
+
+impl WorktreeSide {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Unstaged => "Unstaged changes",
+            Self::Staged => "Staged changes",
+        }
+    }
+
+    fn includes(self, group: ChangeGroup) -> bool {
+        (self == Self::Staged) == (group == ChangeGroup::Staged)
+    }
+}
+
+enum OpenReview {
+    Commit(OpenCommit),
+    Worktree(WorktreeSide),
+    Pull(OpenPull),
+}
+
 struct OpenCommit {
     id: String,
     file: Option<String>,
     split: bool,
+}
+
+struct OpenPull {
+    number: u64,
+    scope: Option<Scope>,
+    title: Option<String>,
+    /// The repository the window was opened for, when its caller named one:
+    /// the tab refuses a checkout that resolves anywhere else.
+    repository: Option<GitHubRepository>,
+    /// A monitoring window, whose refusal names no inbox to go back to.
+    monitor: bool,
+}
+
+impl OpenPull {
+    fn target(&self) -> PullTarget {
+        PullTarget {
+            number: self.number,
+            repository: self
+                .repository
+                .clone()
+                .or_else(|| self.scope.as_ref().map(|scope| scope.repository.clone())),
+        }
+    }
 }
 
 struct ReviewRequest {
@@ -144,24 +202,92 @@ impl From<Operation> for ReviewRequest {
     }
 }
 
+/// The restorable identity of a pull request tab: its number and the GitHub
+/// repository the checkout resolved for it. The repository is additive; a
+/// record written before it existed still names its pull request, and the
+/// next resolution fills it in.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PullTarget {
+    pub number: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<GitHubRepository>,
+}
+
+impl PullTarget {
+    /// Whether both names are the same pull request. A known repository must
+    /// agree; an unknown one does not contradict.
+    pub(crate) fn same_pull(&self, other: &Self) -> bool {
+        self.number == other.number
+            && match (&self.repository, &other.repository) {
+                (Some(one), Some(two)) => same_repository(one, two),
+                _ => true,
+            }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PullTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Number(u64),
+            Named {
+                number: u64,
+                #[serde(default)]
+                repository: Option<GitHubRepository>,
+            },
+        }
+        Ok(match Raw::deserialize(input)? {
+            Raw::Number(number) => Self {
+                number,
+                repository: None,
+            },
+            Raw::Named { number, repository } => Self { number, repository },
+        })
+    }
+}
+
+/// Two names are the same GitHub repository when their owner and name agree
+/// and neither host contradicts the other. The host is the one identity the
+/// origin's web URL adds; its scheme, path and credentials may differ between
+/// the ways an origin is written.
+pub(crate) fn same_repository(one: &GitHubRepository, two: &GitHubRepository) -> bool {
+    one.owner.eq_ignore_ascii_case(&two.owner)
+        && one.name.eq_ignore_ascii_case(&two.name)
+        && (repository_host(one).is_empty()
+            || repository_host(two).is_empty()
+            || repository_host(one).eq_ignore_ascii_case(repository_host(two)))
+}
+
+fn repository_host(repository: &GitHubRepository) -> &str {
+    let url = repository.web_url.trim();
+    let url = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let url = url.rsplit_once('@').map_or(url, |(_, rest)| rest);
+    url.split(['/', ':']).next().unwrap_or_default()
+}
+
 struct StackRoute {
     files: Arc<[File]>,
     index: usize,
+    /// The change group a worktree patch belongs to; a stack patch reads one
+    /// tree at one index and names no group.
+    group: Option<ChangeGroup>,
 }
 
 impl StackRoute {
     fn matches(
         &self,
         current: &Patch,
-        trees: &Trees,
+        trees: Option<&Trees>,
         path: &str,
         compare_path: impl FnOnce(),
     ) -> bool {
-        current.trees.as_ref() == Some(trees)
+        current.trees.as_ref() == trees
             && current
                 .files
                 .as_ref()
                 .is_some_and(|files| Arc::ptr_eq(files, &self.files))
+            && (self.group.is_none() || current.groups.get(self.index) == self.group.as_ref())
             && self.files.get(self.index).is_some_and(|file| {
                 if !previewable(file) {
                     return false;
@@ -178,6 +304,7 @@ pub struct Review {
     pub(crate) machine: Arc<str>,
     pub(crate) root: String,
     pub(crate) commit: Option<String>,
+    pub(crate) worktree: Option<WorktreeSide>,
     requested_machine: Arc<str>,
     picker: RepositoryPicker,
     initial_file: Option<String>,
@@ -186,19 +313,26 @@ pub struct Review {
     pinned: Option<body::PreparedCommit>,
     reader: Option<Box<pinned::Reader>>,
     reader_generation: u64,
-    base: Option<String>,
-    head: String,
+    worktree_rows: [usize; 2],
+    worktree_total: usize,
+    worktree_refresh: bool,
+    refresh_selected: Option<usize>,
+    refresh_patches: Vec<usize>,
+    last_refreshed_patch: Option<usize>,
+    worktree_pending: Option<u64>,
+    head_pending: Option<u64>,
+    live_after: Option<ev_host::Time>,
+    history_reload: bool,
     mode: Mode,
     history: History,
-    walk: History,
+    inspector_width: f32,
+    inspector_drag: Option<f32>,
     pulls: pulls::Pulls,
+    pull: Option<pull::Pull>,
     search: TextFieldState,
     search_after: Option<ev_host::Time>,
     history_reset_scroll: bool,
     graph: graph::Graph,
-    ref_query: TextFieldState,
-    ref_picker: Option<bool>,
-    ref_grab: bool,
     sha_copy: page::ShaCopy,
     patch: Patch,
     diff: diff::Diff,
@@ -273,19 +407,27 @@ impl Review {
             repo: None,
             initialized: false,
             pinned: None,
-            base: None,
-            head: String::new(),
-            mode: Mode::Compare,
+            worktree: None,
+            worktree_rows: [0; 2],
+            worktree_total: 0,
+            worktree_refresh: false,
+            refresh_selected: None,
+            refresh_patches: Vec::new(),
+            last_refreshed_patch: None,
+            worktree_pending: None,
+            head_pending: None,
+            live_after: None,
+            history_reload: false,
+            mode: Mode::default(),
             history: History::default(),
-            walk: History::default(),
+            inspector_width: page::INSPECTOR_WIDTH,
+            inspector_drag: None,
             pulls: pulls::Pulls::default(),
+            pull: None,
             search: TextFieldState::new(),
             search_after: None,
             history_reset_scroll: false,
             graph: graph::Graph::default(),
-            ref_query: TextFieldState::new(),
-            ref_picker: None,
-            ref_grab: false,
             sha_copy: page::ShaCopy::default(),
             patch: Patch::default(),
             diff: diff::Diff::new(cx),
@@ -300,56 +442,59 @@ impl Review {
     }
 
     pub(crate) fn workspace(&self) -> Option<&str> {
-        (self.commit.is_none() && self.picker.workspace != self.root)
+        (self.pull.is_none() && self.commit.is_none() && self.picker.workspace != self.root)
             .then_some(self.picker.workspace.as_str())
+    }
+
+    /// The pull request this tab reads, when it is one.
+    pub(crate) fn pull_target(&self) -> Option<PullTarget> {
+        self.pull.as_ref().map(pull::Pull::target)
+    }
+
+    /// Makes this Review the tab of one pull request. The route is resolved
+    /// when the tab opens from the inbox; a restored tab resolves it again.
+    fn set_pull(
+        &mut self,
+        target: PullTarget,
+        scope: Option<Scope>,
+        title: Option<String>,
+        monitor: bool,
+    ) {
+        let number = target.number;
+        self.pull = Some(pull::Pull::new(target, scope, title, monitor));
+        self.commit = None;
+        self.worktree = None;
+        self.label = self
+            .pull
+            .as_ref()
+            .map_or_else(|| format!("#{number}"), pull::Pull::label);
+    }
+
+    pub(crate) fn restore_pull(&mut self, target: PullTarget) {
+        self.set_pull(target, None, None, false);
+    }
+
+    pub(crate) fn set_worktree(&mut self, side: WorktreeSide) {
+        self.worktree = Some(side);
+        self.label = side.label().to_owned();
     }
 
     pub(crate) fn restore_workspace(&mut self, workspace: &str) {
         workspace.clone_into(&mut self.picker.workspace);
     }
 
-    fn resolve(&self, name: &str) -> Option<&str> {
-        let repo = self.repo.as_ref()?;
-        if name.is_empty() {
-            return repo.head.as_deref();
-        }
-        repo.refs
-            .iter()
-            .find(|reference| reference.name == name)
-            .map(|reference| reference.commit.as_str())
-    }
-
-    fn trees(&self) -> Option<Trees> {
-        Some(Trees {
-            base: Some(self.resolve(self.base.as_deref()?)?.to_owned()),
-            head: self.resolve(&self.head)?.to_owned(),
-        })
-    }
-
-    fn context(&self) -> Option<&Commit> {
-        if self.commit.is_some() {
-            return self.pinned.as_ref().map(|commit| &commit.meta);
-        }
-        match self.mode {
-            Mode::Compare | Mode::Pulls => None,
-            Mode::History => self
-                .history
+    fn target(&self) -> Option<Trees> {
+        if self.pull.is_some() {
+            None
+        } else if self.commit.is_some() {
+            self.pinned.as_ref().map(|commit| commit.meta.trees())
+        } else if self.worktree.is_none() && self.mode == Mode::History {
+            self.history
                 .commits
                 .get(self.history.selected)
-                .map(|commit| &commit.meta),
-            Mode::Walk => self
-                .walk
-                .commits
-                .get(self.walk.selected)
-                .map(|commit| &commit.meta),
-        }
-    }
-
-    fn target(&self) -> Option<Trees> {
-        if self.commit.is_none() && self.mode == Mode::Compare {
-            self.trees()
+                .map(|commit| commit.meta.trees())
         } else {
-            self.context().map(Commit::trees)
+            None
         }
     }
 
@@ -363,13 +508,16 @@ impl Review {
         let trees = self.target();
         if self.patch.trees != trees {
             self.invalidate();
-            self.patch.clear(trees);
+            self.clear_patch(trees);
             self.reset_diff = true;
             self.diff_dirty = true;
         }
     }
 
     fn next(&mut self, ui: &mut Ui) -> Option<(u64, Query)> {
+        if self.pull.is_some() {
+            return None;
+        }
         if let Some(query) = self.picker.next() {
             self.ticket += 1;
             self.picker.pending = Some(self.ticket);
@@ -412,95 +560,287 @@ impl Review {
             } else {
                 self.patch_request()
             }
+        } else if self.worktree.is_some() {
+            if self.patch.files.is_none() || self.worktree_refresh && !self.roster_in_flight() {
+                Some(Operation::Worktree.into())
+            } else {
+                self.patch_request()
+            }
         } else if let Some(repo) = &self.repo {
-            match self.mode {
-                Mode::Pulls => None,
-                Mode::History if !self.history.loaded || self.more => {
-                    let mut commits: Vec<_> = repo
-                        .refs
-                        .iter()
-                        .filter(|r| !r.name.starts_with("refs/tags/"))
-                        .map(|r| r.commit.clone())
-                        .collect();
-                    commits.extend(repo.head.clone());
-                    commits.sort_unstable();
-                    commits.dedup();
-                    if self.history.loaded && self.history.next.is_none() {
-                        None
-                    } else {
-                        Some(
-                            Operation::History {
-                                scope: HistoryScope::Tips {
-                                    commits,
-                                    search: self.search.text().trim().to_owned(),
-                                },
-                                offset: self.history.next.unwrap_or_default(),
-                            }
-                            .into(),
-                        )
+            if self.mode == Mode::Pulls {
+                return None;
+            }
+            if !self.history.loaded
+                || self.history_reload
+                || self.more && self.history.next.is_some()
+            {
+                Some(
+                    Operation::History {
+                        scope: HistoryScope::Tips {
+                            commits: repo.head.iter().cloned().collect(),
+                            search: self.search.text().trim().to_owned(),
+                        },
+                        offset: if self.history_reload {
+                            0
+                        } else {
+                            self.history.next.unwrap_or_default()
+                        },
                     }
-                }
-                Mode::Walk if !self.walk.loaded || self.more => {
-                    let trees = self.trees()?;
-                    if self.walk.loaded && self.walk.next.is_none() {
-                        None
-                    } else {
-                        Some(
-                            Operation::History {
-                                scope: HistoryScope::Range {
-                                    base: trees.base?,
-                                    head: trees.head,
-                                },
-                                offset: self.walk.next.unwrap_or_default(),
-                            }
-                            .into(),
-                        )
-                    }
-                }
-                _ => self.patch_request(),
+                    .into(),
+                )
+            } else {
+                self.patch_request()
             }
         } else {
             Some(Operation::Discover.into())
         }
     }
 
-    fn patch_request(&self) -> Option<ReviewRequest> {
-        let trees = self.target()?;
-        if self.patch.trees.as_ref() != Some(&trees) || self.patch.files.is_none() {
-            return Some(Operation::Files { trees }.into());
+    fn patch_request(&mut self) -> Option<ReviewRequest> {
+        let trees = self.target();
+        if self.patch.files.is_none() {
+            return trees.map(|trees| Operation::Files { trees }.into());
         }
-        if self.mode == Mode::History {
+        if !self.stacked() {
             return None;
         }
         let files = self.patch.files.as_ref()?;
-        let stacked = self.stacked();
-        let index = if stacked {
-            let selected = self.patch.jump.unwrap_or(self.patch.selected);
-            if previewable(files.get(selected)?) && !self.patch.patches.contains_key(&selected) {
-                selected
-            } else {
-                self.diff.waiting()?
-            }
-        } else if self.patch.answer.is_none() {
-            self.patch.selected
+        let selected = self.patch.jump.unwrap_or(self.patch.selected);
+        let index = if let Some(index) = self.refresh_selected.take() {
+            index
+        } else if previewable(files.get(selected)?) && !self.patch.patches.contains_key(&selected) {
+            selected
         } else {
-            return None;
+            self.diff.waiting().or_else(|| {
+                let index = self.refresh_patches.pop()?;
+                self.last_refreshed_patch = Some(index);
+                Some(index)
+            })?
         };
+        self.refresh_patches.retain(|&entry| entry != index);
         let file = files.get(index)?;
-        (previewable(file) && !self.patch.patches.contains_key(&index)).then(|| ReviewRequest {
-            operation: Operation::Patch {
-                trees,
-                path: file.path.clone(),
-            },
-            stack: stacked.then(|| StackRoute {
-                files: Arc::clone(files),
-                index,
-            }),
-        })
+        if !previewable(file) {
+            return None;
+        }
+        let path = file.path.clone();
+        let stack = |group| StackRoute {
+            files: Arc::clone(files),
+            index,
+            group,
+        };
+        if self.worktree.is_some() {
+            let group = self.patch.groups[index];
+            Some(ReviewRequest {
+                operation: Operation::WorktreePatch { group, path },
+                stack: Some(stack(Some(group))),
+            })
+        } else {
+            trees.map(|trees| ReviewRequest {
+                operation: Operation::Patch { trees, path },
+                stack: Some(stack(None)),
+            })
+        }
     }
 
     fn stacked(&self) -> bool {
-        self.commit.is_some() || self.mode == Mode::Walk
+        self.commit.is_some() || self.worktree.is_some()
+    }
+
+    /// How long the visible worktree roster waits before it is polled again.
+    /// The Changes page keeps its 3s summary cadence: a summary is a much
+    /// smaller request than the full stacked roster.
+    fn idle_gap(&self) -> Duration {
+        if self.worktree.is_some() && self.worktree_total >= WORKTREE_LARGE_ROWS {
+            WORKTREE_IDLE_LARGE
+        } else {
+            WORKTREE_IDLE
+        }
+    }
+
+    /// Whether a full roster request is in flight or queued behind the
+    /// current request.
+    fn roster_in_flight(&self) -> bool {
+        self.worktree_pending.is_some()
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|(_, request)| request.operation == Operation::Worktree)
+    }
+
+    /// Whether an explicit roster refresh can be accepted now. A press
+    /// while a roster request is in flight is absorbed by that request; a
+    /// press while a patch is in flight is queued until it answers.
+    fn can_refresh_worktree(&self) -> bool {
+        self.worktree.is_some()
+            && self.error.is_none()
+            && !self.worktree_refresh
+            && !self.roster_in_flight()
+    }
+
+    fn request_worktree_refresh(&mut self) {
+        if self.can_refresh_worktree() {
+            self.worktree_refresh = true;
+        }
+    }
+
+    fn live_queries(&mut self, ui: &mut Ui) -> impl Iterator<Item = (u64, Query)> + use<> {
+        let mut queries = [None, None];
+        if self.pull.is_none()
+            && self.commit.is_none()
+            && self.mode == Mode::History
+            && self.picker.requested.is_none()
+            && (self.repo.is_some() || self.worktree.is_some() && self.patch.files.is_some())
+        {
+            let now = ui.now();
+            let was_scheduled = self.live_after.is_some();
+            let due = self.live_after.is_none_or(|after| now >= after);
+            if due {
+                self.live_after = Some(now + self.idle_gap());
+                if !self.roster_in_flight() {
+                    self.ticket += 1;
+                    self.worktree_pending = Some(self.ticket);
+                    queries[0] = Some((
+                        self.ticket,
+                        Query {
+                            root: self.root.clone(),
+                            operation: if self.worktree.is_some() {
+                                Operation::Worktree
+                            } else {
+                                Operation::WorktreeSummary
+                            },
+                        },
+                    ));
+                }
+                if was_scheduled && self.worktree.is_none() && self.head_pending.is_none() {
+                    self.ticket += 1;
+                    self.head_pending = Some(self.ticket);
+                    queries[1] = Some((
+                        self.ticket,
+                        Query {
+                            root: self.root.clone(),
+                            operation: Operation::HistoryTip,
+                        },
+                    ));
+                }
+            }
+            if let Some(after) = self.live_after {
+                ui.request_frame_at(after);
+            }
+        }
+        queries.into_iter().flatten()
+    }
+
+    fn live_answer(
+        &mut self,
+        now: Time,
+        ticket: u64,
+        answer: &Result<Received, RequestError>,
+    ) -> Option<bool> {
+        if self.worktree_pending == Some(ticket) {
+            self.worktree_pending = None;
+            match answer {
+                Ok(Received::Answer(Answer::WorktreeSummary(summary))) => {
+                    self.worktree_rows = [summary.unstaged, summary.staged];
+                }
+                Ok(Received::Answer(Answer::Worktree(changes))) => {
+                    self.accept_worktree(now, changes);
+                }
+                _ => self.worktree_refresh = false,
+            }
+            return Some(true);
+        }
+        if self.head_pending == Some(ticket) {
+            self.head_pending = None;
+            if let Ok(Received::Answer(Answer::HistoryTip(repo))) = answer
+                && let Some(previous) = self.repo.as_mut()
+            {
+                if previous.head != repo.head {
+                    self.history_reload = true;
+                    if self.pending.as_ref().is_some_and(|(_, request)| {
+                        matches!(request.operation, Operation::History { .. })
+                    }) {
+                        self.pending = None;
+                    }
+                }
+                previous.head.clone_from(&repo.head);
+                previous.branch.clone_from(&repo.branch);
+            }
+            return Some(true);
+        }
+        None
+    }
+
+    fn accept_worktree(&mut self, now: Time, changes: &[WorktreeFile]) {
+        let Some(side) = self.worktree else {
+            return;
+        };
+        let explicit = std::mem::take(&mut self.worktree_refresh);
+        self.worktree_total = changes.len();
+        // a full answer is a fresh roster: the next idle poll waits from
+        // here, so opening or refreshing never repeats its own request. it
+        // also proves the reader can read the repository again.
+        self.live_after = Some(now + self.idle_gap());
+        self.error = None;
+        let changes = changes.iter().filter(|change| side.includes(change.group));
+        if self.patch.files.as_ref().is_some_and(|files| {
+            changes.clone().map(|c| (c.group, &c.file)).eq(self
+                .patch
+                .groups
+                .iter()
+                .copied()
+                .zip(files.iter()))
+        }) {
+            self.queue_patch_refresh();
+            // the accepted roster has the same index-to-path mapping.
+            // read the selected patch before resuming the passive batch.
+            if explicit {
+                let index = self.patch.jump.unwrap_or(self.patch.selected);
+                if self
+                    .patch
+                    .files
+                    .as_ref()
+                    .and_then(|files| files.get(index))
+                    .is_some_and(previewable)
+                {
+                    self.refresh_selected = Some(index);
+                }
+            }
+            return;
+        }
+        let (groups, files) = changes.map(|c| (c.group, c.file.clone())).unzip();
+        self.invalidate();
+        self.clear_patch(None);
+        self.patch.groups = groups;
+        self.patch.set_files(files);
+        self.diff_dirty = true;
+        self.reset_diff = true;
+    }
+
+    fn clear_patch(&mut self, trees: Option<Trees>) {
+        self.refresh_selected = None;
+        self.refresh_patches.clear();
+        self.last_refreshed_patch = None;
+        self.patch.clear(trees);
+    }
+
+    fn queue_patch_refresh(&mut self) {
+        if !self.refresh_patches.is_empty() {
+            return;
+        }
+        // a rewrite can keep the same counts; revisit visible patches in
+        // bounded batches without replacing work still in the queue.
+        let visible = || {
+            self.diff
+                .visible_files()
+                .filter(|i| self.patch.patches.contains_key(i))
+        };
+        let start = self
+            .last_refreshed_patch
+            .and_then(|last| visible().position(|i| i == last))
+            .map_or(0, |at| at + 1);
+        self.refresh_patches
+            .extend(visible().skip(start).chain(visible().take(start)).take(8));
+        self.refresh_patches.reverse();
     }
 
     fn adopt_stack(&mut self, split: bool, reset: bool, visit: impl FnMut()) {
@@ -511,17 +851,21 @@ impl Review {
         self.diff_dirty = false;
     }
 
-    fn answer(&mut self, ticket: u64, answer: Result<Received, RequestError>) -> bool {
-        self.answer_observed(ticket, answer, || {})
+    fn answer(&mut self, now: Time, ticket: u64, answer: Result<Received, RequestError>) -> bool {
+        self.answer_observed(now, ticket, answer, || {})
     }
 
     #[inline]
     fn answer_observed(
         &mut self,
+        now: Time,
         ticket: u64,
         answer: Result<Received, RequestError>,
         compare_path: impl FnOnce(),
     ) -> bool {
+        if let Some(accepted) = self.live_answer(now, ticket, &answer) {
+            return accepted;
+        }
         let (request, choosing) = if self.picker.pending == Some(ticket) {
             self.picker.pending = None;
             if self.picker.requested.take().is_none() {
@@ -557,7 +901,39 @@ impl Review {
                 if matches!(operation, Operation::History { offset, .. } if offset > 0) {
                     self.more = true;
                 }
-                self.error = Some(error.to_string());
+                let message = error.to_string();
+                if let Operation::WorktreePatch { group, path } = &operation
+                    && let Some(refusal) = legacy_preview_refusal(*group, &error)
+                {
+                    if let Some(route) = stack
+                        .as_ref()
+                        .filter(|route| route.matches(&self.patch, None, path, compare_path))
+                    {
+                        self.accept_patch(route, diff::PreparedPatch::unavailable(refusal));
+                    }
+                    // a stale route consumed this ticket and its refusal
+                    // named a list that is no longer shown
+                    return true;
+                }
+                if operation == Operation::Worktree {
+                    self.worktree_refresh = false;
+                }
+                if self.worktree.is_some() {
+                    // a failed roster keeps its idle cadence instead of
+                    // retrying on every frame
+                    self.live_after = Some(now + self.idle_gap());
+                }
+                self.error = Some(
+                    if matches!(
+                        operation,
+                        Operation::Worktree | Operation::WorktreePatch { .. }
+                    ) && message.contains("unknown variant `worktree")
+                    {
+                        "Update the server to view uncommitted changes.".to_owned()
+                    } else {
+                        message
+                    },
+                );
                 return true;
             }
         };
@@ -566,24 +942,34 @@ impl Review {
                 self.accept_repository(repo, choosing);
             }
             (
-                Received::History {
-                    commits,
-                    next,
-                    total,
+                Received::History { commits, next, .. },
+                Operation::History {
+                    scope: HistoryScope::Tips { search, .. },
+                    ..
                 },
-                Operation::History { scope, .. },
-            ) => match scope {
-                HistoryScope::Tips { search, .. } => {
-                    self.history.append(commits, next, total);
-                    if search.is_empty() {
-                        self.graph.rebuild(&self.history.commits);
-                    }
+            ) => {
+                if std::mem::take(&mut self.history_reload) {
+                    let selected = self
+                        .history
+                        .commits
+                        .get(self.history.selected)
+                        .map(|commit| &commit.meta.id);
+                    let index = selected
+                        .and_then(|id| commits.iter().position(|commit| &commit.meta.id == id));
+                    self.history = History::default();
+                    self.history.selected = index.unwrap_or_default();
                 }
-                HistoryScope::Range { .. } => self.walk.append(commits, next, total),
-            },
+                self.history.append(commits, next);
+                if search.is_empty() {
+                    self.graph.rebuild(&self.history.commits);
+                }
+            }
             (Received::Commit(commit), Operation::Commit { .. }) => {
                 self.label = format!("{} · {}", short_id(&commit.meta.id), commit.meta.subject);
                 self.pinned = Some(commit);
+            }
+            (Received::Answer(Answer::Worktree(changes)), Operation::Worktree) => {
+                self.accept_worktree(now, &changes);
             }
             (Received::Answer(Answer::Files(files)), Operation::Files { .. }) => {
                 if let Some(path) = self.initial_file.take()
@@ -594,26 +980,25 @@ impl Review {
                     self.patch.selected = index;
                     self.patch.jump = Some(index);
                 }
-                self.patch.totals = files.iter().fold((0_u64, 0_u64), |(a, r), file| {
-                    (a.saturating_add(file.added), r.saturating_add(file.removed))
-                });
-                self.patch.files = Some(files.into());
+                self.patch.set_files(files);
             }
+            // a stale route still consumes its ticket; the frame requested
+            // for every answer lets the current list dispatch its own request
             (Received::Patch(patch), Operation::Patch { path, trees }) => {
-                if !self.stacked() {
-                    self.patch.answer = Some(patch);
-                    self.diff_dirty = true;
-                } else if let Some(route) =
-                    stack.filter(|route| route.matches(&self.patch, &trees, &path, compare_path))
+                if let Some(route) = stack
+                    .as_ref()
+                    .filter(|route| route.matches(&self.patch, Some(&trees), &path, compare_path))
                 {
-                    self.patch.patches.insert(route.index, patch);
-                    // once more than one change is pending, the next draw
-                    // must reconcile the full map
-                    self.patch.changed_group = (!self.diff_dirty).then_some(route.index);
-                    self.diff_dirty = true;
+                    self.accept_patch(route, patch);
                 }
-                // even a stale route consumed this ticket; request a frame
-                // so the current list can dispatch its own request
+            }
+            (Received::Patch(patch), Operation::WorktreePatch { path, .. }) => {
+                if let Some(route) = stack
+                    .as_ref()
+                    .filter(|route| route.matches(&self.patch, None, &path, compare_path))
+                {
+                    self.accept_patch(route, patch);
+                }
             }
             _ if choosing => {
                 self.picker.error =
@@ -623,6 +1008,27 @@ impl Review {
         }
         self.sync_patch();
         true
+    }
+
+    fn accept_patch(&mut self, route: &StackRoute, patch: diff::PreparedPatch) {
+        let index = route.index;
+        if self.patch.patches.get(&index) == Some(&patch) {
+            return;
+        }
+        if self.diff.patch_ready(index)
+            && !self.reset_diff
+            && let Some(file) = self.patch.files.as_ref().and_then(|files| files.get(index))
+        {
+            self.diff
+                .update_stack_patch(index, file, &patch, self.drawn_split);
+            self.patch.patches.insert(index, patch);
+        } else {
+            self.patch.patches.insert(index, patch);
+            // once more than one change is pending, the next draw must
+            // reconcile the full map
+            self.patch.changed_group = (!self.diff_dirty).then_some(index);
+            self.diff_dirty = true;
+        }
     }
 
     fn accept_repository(&mut self, repo: Repository, choosing: bool) {
@@ -638,17 +1044,7 @@ impl Review {
         if !repo.machine.is_empty() {
             self.machine = Arc::from(repo.machine.as_str());
         }
-        if !self.initialized {
-            let branch = [
-                "refs/heads/main",
-                "refs/remotes/origin/main",
-                "refs/heads/master",
-            ]
-            .into_iter()
-            .find(|name| repo.refs.iter().any(|r| r.name == *name));
-            self.base = branch.map(str::to_owned).or_else(|| repo.branch.clone());
-            self.initialized = true;
-        }
+        self.initialized = true;
         self.repo = Some(repo);
     }
 
@@ -672,41 +1068,24 @@ impl Review {
             self.mode = mode;
             self.pulls = pulls::Pulls::default();
             self.reset_reader();
-            self.ref_picker = None;
-            // a stack and a single-file diff use separate prepared state
-            // even when the selected commit has the comparison's endpoints
-            self.patch.clear(None);
+            self.live_after = None;
+            self.clear_patch(None);
             self.diff_dirty = true;
             self.reset_diff = true;
-            self.invalidate();
+            if !self
+                .pending
+                .as_ref()
+                .is_some_and(|(_, request)| request.operation == Operation::Discover)
+            {
+                self.invalidate();
+            }
             self.sync_patch();
         }
     }
 
-    fn select_ref(&mut self, base: bool, name: String) {
-        if base {
-            self.base = Some(name);
-        } else {
-            self.head = name;
-        }
-        self.ref_picker = None;
-        self.reset_reader();
-        self.walk = History::default();
-        self.invalidate();
-        self.sync_patch();
-    }
-
     fn pick_file(&mut self, index: usize) {
-        self.patch.detail = true;
-        if self.stacked() {
-            self.patch.selected = index;
-            self.patch.jump = Some(index);
-        } else if self.patch.selected != index {
-            self.patch.selected = index;
-            self.patch.answer = None;
-            self.invalidate();
-            self.diff_dirty = true;
-        }
+        self.patch.selected = index;
+        self.patch.jump = Some(index);
     }
 
     fn refresh(&mut self) {
@@ -719,20 +1098,30 @@ impl Review {
         self.picker.auto_prompt = !self.initialized && !self.picker.open;
         self.repo = None;
         self.history = History::default();
+        self.history_reload = false;
+        self.live_after = None;
+        self.worktree_pending = None;
+        self.worktree_refresh = false;
+        self.worktree_total = 0;
+        self.head_pending = None;
         self.history_reset_scroll = true;
         if self.commit.is_none() {
             self.reset_reader();
         }
-        self.walk = History::default();
+        self.clear_patch(None);
+        self.diff_dirty = true;
+        self.reset_diff = true;
         self.sync_patch();
     }
 
     fn reset_repository(&mut self) {
         self.initialized = false;
-        self.head.clear();
+        self.worktree_rows = [0; 2];
         self.search.set_text("");
         self.search_after = None;
-        self.ref_picker = None;
+        // a new checkout has a different repository: its pull request
+        // scope and pages do not carry over
+        self.pulls = pulls::Pulls::default();
         self.refresh();
     }
 
@@ -752,6 +1141,28 @@ fn previewable(file: &File) -> bool {
     !file.binary && !file.unreadable_path
 }
 
+/// Whole-message refusals from a server older than `Patch.unavailable`.
+/// Only a worktree patch's own row becomes unavailable: routing,
+/// repository, and version failures keep stopping the whole reader.
+fn legacy_preview_refusal(group: ChangeGroup, error: &RequestError) -> Option<&str> {
+    let RequestError::Failed(message) = error else {
+        return None;
+    };
+    let file_local = matches!(
+        (&**message, group),
+        (
+            "this untracked file is too large to preview"
+                | "only regular untracked files can be previewed"
+                | "the file is no longer untracked",
+            ChangeGroup::Untracked,
+        ) | (
+            "the file did not change in this comparison",
+            ChangeGroup::Staged | ChangeGroup::Unstaged,
+        )
+    );
+    file_local.then_some(&**message)
+}
+
 fn short_id(id: &str) -> &str {
     id.char_indices().nth(7).map_or(id, |(end, _)| &id[..end])
 }
@@ -762,6 +1173,28 @@ impl Desk {
         self.close_machine_page();
         self.close_project_page();
         self.open_review(self.panes.command(), Arc::from(""), root, None);
+    }
+
+    /// Opens the reader of the pull request a monitoring window was started
+    /// for. The tab resolves the checkout root on its own machine and
+    /// refuses a repository that is not the one the window names.
+    pub(crate) fn open_pull_review(&mut self, target: &crate::monitor::Monitor) {
+        self.close_archives();
+        self.close_machine_page();
+        self.close_project_page();
+        let machine: Arc<str> = Arc::from(target.machine());
+        self.open_review(
+            self.panes.command(),
+            machine,
+            target.root().to_owned(),
+            Some(OpenReview::Pull(OpenPull {
+                number: target.number(),
+                scope: None,
+                title: None,
+                repository: Some(target.expected()),
+                monitor: true,
+            })),
+        );
     }
 
     pub(crate) fn open_repository_review(&mut self, origin: PaneId, owner: &SessionKey) {
@@ -776,39 +1209,89 @@ impl Desk {
         (facts.pod_workspace.is_none() && facts.cwd.starts_with('/')).then(|| facts.cwd.to_string())
     }
 
+    /// The tab that reads exactly `pull`, on `machine` at `root`, when one is
+    /// open. Opening a review reuses this identity instead of a second tab.
+    pub(crate) fn pull_view(&self, machine: &str, root: &str, pull: &PullTarget) -> Option<u64> {
+        self.views.iter().find_map(|view| {
+            let Body::Review(review) = &view.body else {
+                return None;
+            };
+            (review
+                .pull_target()
+                .is_some_and(|existing| existing.same_pull(pull))
+                && review.machine.as_ref() == machine
+                && review.root.as_str() == root)
+                .then_some(view.serial)
+        })
+    }
+
     fn open_review(
         &mut self,
         origin: PaneId,
         machine: Arc<str>,
         root: String,
-        open: Option<OpenCommit>,
+        open: Option<OpenReview>,
     ) {
-        let commit = open.as_ref().map(|open| open.id.clone());
-        let existing = self
-            .views
-            .iter()
-            .find(|view| {
-                matches!(&view.body, Body::Review(review) if review.commit == commit
-                && if commit.is_some() {
-                    review.machine == machine && review.root == root
-                } else {
-                    review.picker.workspace == root
-                        && (review.machine == machine || review.requested_machine == machine)
+        let commit = match &open {
+            Some(OpenReview::Commit(open)) => Some(open.id.clone()),
+            _ => None,
+        };
+        let worktree = match &open {
+            Some(OpenReview::Worktree(side)) => Some(*side),
+            _ => None,
+        };
+        let pull = match &open {
+            Some(OpenReview::Pull(open)) => Some(open.target()),
+            _ => None,
+        };
+        let existing = if let Some(target) = &pull {
+            // a known repository that differs is another tab, so a refused
+            // pull tab is not focused for a changed origin
+            self.pull_view(&machine, &root, target)
+        } else {
+            self.views
+                .iter()
+                .find(|view| {
+                    let Body::Review(review) = &view.body else {
+                        return false;
+                    };
+                    if commit.is_some() || worktree.is_some() {
+                        review.pull.is_none()
+                            && review.commit == commit
+                            && review.worktree == worktree
+                            && review.machine == machine
+                            && review.root == root
+                    } else {
+                        // the repository tab is not a pull request tab
+                        review.pull.is_none()
+                            && review.commit.is_none()
+                            && review.worktree.is_none()
+                            && review.picker.workspace == root
+                            && (review.machine == machine || review.requested_machine == machine)
+                    }
                 })
-            })
-            .map(|view| view.serial);
+                .map(|view| view.serial)
+        };
         let serial = existing.unwrap_or_else(|| {
             let owner = SessionKey::new(&machine, "");
             let mut review = Review::new(&self.cx, machine, root, commit);
-            if let Some(open) = open {
-                review.initial_file = open.file;
-                review.patch.split = open.split;
+            match open {
+                Some(OpenReview::Commit(open)) => {
+                    review.initial_file = open.file;
+                    review.patch.split = open.split;
+                }
+                Some(OpenReview::Worktree(side)) => review.set_worktree(side),
+                Some(OpenReview::Pull(open)) => {
+                    review.set_pull(open.target(), open.scope, open.title, open.monitor);
+                }
+                None => {}
             }
             self.push_view_in(origin, &owner, Body::Review(Box::new(review)))
         });
         self.show_view(serial);
     }
 
+    #[allow(clippy::too_many_lines)] // one frame declares the inbox or one pull tab
     pub(crate) fn review_page(
         &mut self,
         ui: &mut Ui,
@@ -858,39 +1341,68 @@ impl Desk {
             );
         });
         if ui.presentation_visible() {
-            while let Some((ticket, query)) = review.next(ui) {
-                let inbox = Arc::clone(&self.inbox);
-                let waker = self.cx.waker.clone();
-                self.wiring
-                    .hub()
-                    .git_review(Arc::clone(&review.machine), query, move |answer| {
-                        inbox.push(
-                            Mail::Review(serial, ticket, answer.map(Received::from_shared)),
-                            &waker,
+            if review.pull.is_some() {
+                let ticket = review.ticket + 1;
+                let root = review.root.clone();
+                let request = review
+                    .pull
+                    .as_mut()
+                    .and_then(|pull| pull.request(&root, ticket));
+                if let Some(request) = request {
+                    review.ticket = ticket;
+                    let inbox = Arc::clone(&self.inbox);
+                    let waker = self.cx.waker.clone();
+                    self.wiring.hub().github_pulls(
+                        Arc::clone(&review.machine),
+                        request,
+                        move |answer| {
+                            // the bodies are derived here, beside the decode:
+                            // the frame that adopts them only draws
+                            let answer = PullsAnswer::prepare(answer);
+                            inbox.push(Mail::Pulls(serial, ticket, Box::new(answer)), &waker);
+                        },
+                    );
+                }
+            } else {
+                let live = review.live_queries(ui);
+                let machine = Arc::clone(&review.machine);
+                for (ticket, query) in std::iter::from_fn(|| review.next(ui)).chain(live) {
+                    let inbox = Arc::clone(&self.inbox);
+                    let waker = self.cx.waker.clone();
+                    self.wiring
+                        .hub()
+                        .git_review(Arc::clone(&machine), query, move |answer| {
+                            inbox.push(
+                                Mail::Review(serial, ticket, answer.map(Received::from_shared)),
+                                &waker,
+                            );
+                        });
+                }
+                if review.mode == Mode::Pulls
+                    && !review.stacked()
+                    && review.repo.is_some()
+                    && review.picker.requested.is_none()
+                {
+                    let ticket = review.ticket + 1;
+                    if let Some(request) = review.pulls.request(ui, &review.root, ticket) {
+                        review.ticket = ticket;
+                        let inbox = Arc::clone(&self.inbox);
+                        let waker = self.cx.waker.clone();
+                        self.wiring.hub().github_pulls(
+                            Arc::clone(&review.machine),
+                            request,
+                            move |answer| {
+                                // the bodies are derived here, beside the
+                                // decode: the frame that adopts them only draws
+                                let answer = PullsAnswer::prepare(answer);
+                                inbox.push(Mail::Pulls(serial, ticket, Box::new(answer)), &waker);
+                            },
                         );
-                    });
+                    }
+                }
             }
         }
-        if review.mode == Mode::Pulls
-            && ui.presentation_visible()
-            && review.repo.is_some()
-            && review.picker.requested.is_none()
-        {
-            let ticket = review.ticket + 1;
-            if let Some(request) = review.pulls.request(ui, &review.root, ticket) {
-                review.ticket = ticket;
-                let inbox = Arc::clone(&self.inbox);
-                let waker = self.cx.waker.clone();
-                self.wiring.hub().github_pulls(
-                    Arc::clone(&review.machine),
-                    request,
-                    move |answer| {
-                        inbox.push(Mail::Pulls(serial, ticket, answer), &waker);
-                    },
-                );
-            }
-        }
-        if let Some((scope, number)) = review.pulls.start.take() {
+        if let Some((scope, number)) = review.pull.as_mut().and_then(pull::Pull::take_start) {
             self.stage_pull_session(scope, number);
             return;
         }
@@ -908,8 +1420,10 @@ impl Desk {
         ui: &mut Ui,
         serial: u64,
         ticket: u64,
-        answer: Result<Arc<ev_live::github_pulls::Reply>, RequestError>,
+        answer: PullsAnswer,
     ) {
+        let mut accepted = false;
+        let mut relabelled = false;
         if let Some(view) = self
             .views
             .list
@@ -917,8 +1431,23 @@ impl Desk {
             .find(|view| view.serial == serial)
             && let Body::Review(review) = &mut view.body
         {
-            review.pulls.answer(ui.now(), ticket, answer);
+            if let Some(pull) = review.pull.as_mut() {
+                accepted = pull.answer(ticket, answer);
+                let label = pull.label();
+                if review.label != label {
+                    review.label = label;
+                    relabelled = true;
+                }
+            } else {
+                review.pulls.answer(ui.now(), ticket, answer);
+                accepted = true;
+            }
+        }
+        if accepted {
             ui.request_frame();
+        }
+        if relabelled {
+            self.tabs_dirty = true;
         }
     }
 
@@ -940,12 +1469,15 @@ impl Desk {
         let Body::Review(review) = &mut view.body else {
             return;
         };
+        if review.pull.is_some() {
+            return;
+        }
         let discovering = matches!(answer, Ok(Received::Answer(Answer::Repository(_))))
             && (review.pending.as_ref().is_some_and(|(active, request)| {
                 *active == ticket && request.operation == Operation::Discover
             }) || (review.picker.pending == Some(ticket) && review.picker.requested.is_some()));
         let previous_machine = Arc::clone(&review.machine);
-        if !review.answer(ticket, answer) {
+        if !review.answer(ui.now(), ticket, answer) {
             return;
         }
         if discovering || previous_machine != review.machine {
@@ -958,7 +1490,8 @@ impl Desk {
                     view.serial != serial
                         && matches!(
                             &view.body,
-                            Body::Review(review) if review.commit.is_none()
+                            Body::Review(review) if review.pull.is_none()
+                                && !review.stacked()
                                 && review.machine == machine && review.picker.workspace == workspace
                         )
                 })

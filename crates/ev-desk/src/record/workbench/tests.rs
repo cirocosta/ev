@@ -104,6 +104,71 @@ fn old_index_keyed_state_is_ignored_but_kept() {
 }
 
 #[test]
+fn pull_request_tabs_keep_their_number_and_repository_identity() {
+    let pull = |number: u64, repository: Option<(&str, &str)>| {
+        let pull = match repository {
+            Some((web_url, name)) => json!({
+                "number": number,
+                "repository": {"web_url": web_url, "owner": "example", "name": name}
+            }),
+            None => json!(number),
+        };
+        serde_json::from_value::<Tab>(json!({
+            "view": {"kind":"review", "machine":"mac", "root":"/work", "pull": pull}
+        }))
+        .unwrap()
+    };
+    let github = Some(("https://github.com", "alpha"));
+    assert!(pull(42, github).same_resource(&pull(42, github)));
+    assert!(!pull(42, github).same_resource(&pull(41, github)));
+    assert!(
+        !pull(42, github).same_resource(&pull(42, Some(("https://github.com", "beta")))),
+        "a known repository tells the same number apart"
+    );
+    // the host is the identity the web URL adds; the way it is written is not
+    assert!(pull(42, github).same_resource(&pull(
+        42,
+        Some(("git@github.com:example/alpha.git", "alpha"))
+    )));
+    assert!(!pull(42, github).same_resource(&pull(42, Some(("https://github.example", "alpha")))));
+    // a record written before the repository was kept does not contradict one
+    assert!(pull(42, None).same_resource(&pull(42, github)));
+    let elsewhere = serde_json::from_value::<Tab>(json!({
+        "view": {"kind":"review", "machine":"mac", "root":"/other",
+                 "pull": {"number":42,
+                           "repository":{"web_url":"https://github.com","owner":"example","name":"alpha"}}}
+    }))
+    .unwrap();
+    assert!(!pull(42, github).same_resource(&elsewhere));
+    let repository = serde_json::from_value::<Tab>(json!({
+        "view": {"kind":"review", "machine":"mac", "root":"/work"}
+    }))
+    .unwrap();
+    assert!(!pull(42, github).same_resource(&repository));
+    // a pulled record and its repository round-trip together
+    assert_eq!(
+        serde_json::to_value(pull(42, github)).unwrap(),
+        json!({"view":{"kind":"review","machine":"mac","root":"/work",
+                 "pull":{"number":42,"repository":{"web_url":"https://github.com",
+                           "owner":"example","name":"alpha"}}}})
+    );
+    // the pull field is additive: an older record without it round-trips
+    // exactly, with no new key written
+    let old = serde_json::from_value::<Tab>(json!({
+        "view": {"kind":"review", "machine":"mac", "root":"/work",
+                 "commit":"abc"}
+    }))
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&old).unwrap(),
+        json!({
+            "view": {"kind":"review", "machine":"mac", "root":"/work",
+                     "commit":"abc"}
+        })
+    );
+}
+
+#[test]
 fn switching_a_checkout_keeps_the_workspace_tab_identity() {
     let review = |root: &str, workspace: Option<&str>, commit: Option<&str>| {
         serde_json::from_value::<Tab>(json!({

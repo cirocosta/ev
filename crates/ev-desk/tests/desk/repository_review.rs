@@ -1,7 +1,7 @@
 use ev_desk::views::Body;
 use ev_host::{Key, Modifiers, code};
 use ev_protocol::git_review::{
-    Answer, Checkouts, Commit, File, FileStatus, History, Operation, Reference, Repository,
+    Answer, Commit, File, FileStatus, History, Operation, Reference, Repository, WorktreeSummary,
 };
 
 use crate::common::{Bus, Rig, journal, text_point};
@@ -27,138 +27,6 @@ fn shortcut_and_slash_open_the_same_git_review() {
     rig.enter(false);
     rig.pump();
     assert_eq!(rig.desk().views().shown, Some(serial));
-}
-
-#[test]
-fn returning_to_commit_walk_gives_its_reader_the_scroll_keys() {
-    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
-    rig.resize(1000.0, 480.0);
-    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
-    wait_for(&mut rig, &bus, 1);
-
-    let head = "b".repeat(40);
-    let parent = "a".repeat(40);
-    answer(
-        &bus,
-        0,
-        Answer::Repository(Repository {
-            root: "/w".to_owned(),
-            head: Some(head.clone()),
-            refs: vec![Reference {
-                name: "refs/heads/main".to_owned(),
-                commit: parent.clone(),
-            }],
-            ..Repository::default()
-        }),
-    );
-    wait_for(&mut rig, &bus, 2);
-    answer(&bus, 1, Answer::Files(Vec::new()));
-    rig.click_label("Commit walk");
-    wait_for(&mut rig, &bus, 3);
-    answer(
-        &bus,
-        2,
-        Answer::History(History {
-            commits: vec![Commit {
-                id: head,
-                parents: vec![parent],
-                author: "Alex".to_owned(),
-                date: "2026-11-19T09:00:00Z".to_owned(),
-                subject: "Read a long commit".to_owned(),
-                message: "Read this line in the commit body.\n".repeat(48),
-            }],
-            ..History::default()
-        }),
-    );
-    wait_for(&mut rig, &bus, 4);
-    answer(&bus, 3, Answer::Files(Vec::new()));
-    rig.nudge();
-    rig.click_label("View more");
-
-    let review = rig.desk().views().shown.expect("Changes tab");
-    rig.desk().activate_tab(0);
-    rig.nudge();
-    rig.desk().show_view(review);
-    rig.nudge();
-
-    let heading = |rig: &Rig| rig.rect_of("Read a long commit").unwrap().1;
-    let start = heading(&rig);
-    rig.key(Key::PageDown, Modifiers::NONE, code::PAGE_DOWN);
-    assert!(
-        heading(&rig) < start,
-        "Page Down reaches the focused reader"
-    );
-    rig.key(Key::Home, Modifiers::NONE, code::HOME);
-    assert_eq!(heading(&rig), start, "Home returns to the introduction");
-}
-
-#[test]
-fn picker_suggestions_and_diff_requests_can_pass_one_another() {
-    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
-    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
-    wait_for(&mut rig, &bus, 1);
-    let head = "b".repeat(40);
-    answer(
-        &bus,
-        0,
-        Answer::Repository(Repository {
-            root: "/w".to_owned(),
-            head: Some(head.clone()),
-            branch: Some("refs/heads/topic".to_owned()),
-            refs: vec![Reference {
-                name: "refs/heads/main".to_owned(),
-                commit: "a".repeat(40),
-            }],
-            ..Repository::default()
-        }),
-    );
-    wait_for(&mut rig, &bus, 2);
-    assert!(matches!(
-        bus.git.lock().unwrap()[1].query.operation,
-        Operation::Files { .. }
-    ));
-    rig.click_label("w");
-    wait_for(&mut rig, &bus, 3);
-    assert_eq!(
-        bus.git.lock().unwrap()[2].query.operation,
-        Operation::Checkouts
-    );
-
-    answer(
-        &bus,
-        1,
-        Answer::Files(vec![File {
-            path: "README.md".to_owned(),
-            status: FileStatus::Modified,
-            added: 1,
-            removed: 1,
-            binary: false,
-            unreadable_path: false,
-            mode: None,
-        }]),
-    );
-    wait_for(&mut rig, &bus, 4);
-    assert!(
-        matches!(&bus.git.lock().unwrap()[3].query.operation, Operation::Patch { path, .. } if path == "README.md")
-    );
-
-    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    answer(
-        &bus,
-        2,
-        Answer::Checkouts(Checkouts {
-            directories: vec!["/w/late-checkout".to_owned()],
-            ..Checkouts::default()
-        }),
-    );
-    rig.pump();
-    assert!(rig.center_of("late-checkout").is_none());
-    rig.click_label("w");
-    wait_for(&mut rig, &bus, 5);
-    assert_eq!(
-        bus.git.lock().unwrap()[4].query.operation,
-        Operation::Checkouts
-    );
 }
 
 #[test]
@@ -196,423 +64,635 @@ fn a_delayed_discovery_failure_does_not_reopen_the_dismissed_picker() {
 }
 
 #[test]
-fn comparison_command_copy_follows_input_order_across_panes() {
-    use ev_host::{Event, Pointer, PointerKind};
-    use ev_live::SessionKey;
-
-    let child = journal(&[(
-        "copy this",
-        "```text
-neighbor
-```",
-    )]);
-    let (mut rig, bus) = Rig::with_children(
-        &journal(&[("hello", "hi")]),
-        "",
-        &[("neighbor", child.as_str())],
-    );
-    rig.resize(2400.0, 760.0);
-    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
-    wait_for(&mut rig, &bus, 1);
-    let base = "a".repeat(40);
-    let head = "b".repeat(40);
-    answer(
-        &bus,
-        0,
-        Answer::Repository(Repository {
-            root: "/w".to_owned(),
-            head: Some(head.clone()),
-            refs: vec![Reference {
-                name: "refs/heads/main".to_owned(),
-                commit: base.clone(),
-            }],
-            ..Repository::default()
-        }),
-    );
-    wait_for(&mut rig, &bus, 2);
-    answer(&bus, 1, Answer::Files(Vec::new()));
-
-    let pane = rig.desk().panes().command();
-    rig.desk()
-        .open_session_beside(pane, &SessionKey::new("alpha", "neighbor"));
-    rig.nudge();
-    rig.settle("the neighboring feed has painted", |desk| {
-        desk.feed().is_some_and(|feed| {
-            feed.snapshot().status == ev_live::Status::Live
-                && feed
-                    .view()
-                    .layout()
-                    .is_some_and(|layout| !layout.needs_frame)
-        })
-    });
-
-    let command = rig
-        .center_of("Copy Git comparison command")
-        .expect("comparison copy control");
-    let code = rig
-        .center_of("Copy code")
-        .expect("neighbor code copy control");
-    let expected = format!("git diff --no-renames --no-ext-diff --no-textconv {base}..{head}");
-    for (actions, latest) in [
-        ([code, command], expected.as_str()),
-        ([command, code], "neighbor"),
-    ] {
-        for point in actions {
-            for kind in [PointerKind::Down, PointerKind::Up] {
-                rig.send(Event::Pointer(Pointer::new(kind, (point.x, point.y))));
-            }
-        }
-        rig.pump();
-        assert_eq!(rig.script.host().clipboard.as_deref(), Some(latest));
-    }
-}
-
-#[test]
-fn a_ref_change_retires_a_file_click_from_the_old_rail() {
-    use ev_host::{Event, Pointer, PointerKind};
+fn visible_history_reloads_when_head_moves() {
+    use ev_protocol::git_review::{HistoryScope, HistoryTip};
 
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
-    rig.resize(1440.0, 660.0);
     rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
     wait_for(&mut rig, &bus, 1);
-    let base = "a".repeat(40);
-    let other = "b".repeat(40);
-    let head = "c".repeat(40);
-    answer(
+    let commit = |id: char, subject: &str| Commit {
+        id: id.to_string().repeat(40),
+        parents: Vec::new(),
+        author: "Alex".to_owned(),
+        date: "2026-11-19T09:00:00Z".to_owned(),
+        subject: subject.to_owned(),
+        message: String::new(),
+    };
+    let before = commit('a', "Previous tip");
+    let after = commit('b', "New tip");
+    draw_reply(
+        &mut rig,
         &bus,
         0,
         Answer::Repository(Repository {
             root: "/w".to_owned(),
-            head: Some(head.clone()),
-            refs: [("main", base), ("other", other.clone())]
-                .into_iter()
-                .map(|(name, commit)| Reference {
-                    name: format!("refs/heads/{name}"),
-                    commit,
-                })
-                .collect(),
+            head: Some(before.id.clone()),
             ..Repository::default()
         }),
     );
-    wait_for(&mut rig, &bus, 2);
-    let file = |path: &str| File {
-        path: path.to_owned(),
-        status: FileStatus::Added,
-        added: 1,
-        removed: 0,
-        binary: false,
-        unreadable_path: false,
-        mode: None,
-    };
-    answer(
-        &bus,
-        1,
-        Answer::Files(vec![file("initial.rs"), file("old-rail.rs")]),
-    );
     wait_for(&mut rig, &bus, 3);
-
-    rig.click_label("main");
-    rig.type_text("other");
-    for label in ["other", "old-rail.rs"] {
-        let point = rig
-            .center_of(label)
-            .expect("a control in the presented frame");
-        for kind in [PointerKind::Down, PointerKind::Up] {
-            rig.send(Event::Pointer(Pointer::new(kind, (point.x, point.y))));
-        }
-    }
-    rig.pump();
-    wait_for(&mut rig, &bus, 4);
-    let trees = ev_protocol::git_review::Trees {
-        base: Some(other),
-        head,
-    };
-    assert_eq!(
-        bus.git.lock().unwrap()[3].query.operation,
-        Operation::Files {
-            trees: trees.clone(),
-        },
-    );
-    answer(&bus, 3, Answer::Files(vec![file("current.rs")]));
-    wait_for(&mut rig, &bus, 5);
-    assert_eq!(
-        bus.git.lock().unwrap()[4].query.operation,
-        Operation::Patch {
-            trees,
-            path: "current.rs".to_owned(),
-        },
-    );
-}
-
-#[test]
-#[allow(clippy::too_many_lines)] // all resize checks use the same visible source line
-fn comparison_resize_preserves_the_visible_source_line() {
-    use ev_desk::{app::Desk, theme::Type};
-    use ev_draw::geom::Rect;
-    use ev_host::{Event, Scroll, ScrollUnit};
-    use ev_protocol::{DiffFacts, Hunk, git_review::Patch};
-
-    fn visible_source(desk: &Desk) -> impl Iterator<Item = (&str, Rect, Rect)> {
-        let views = desk.views();
-        let review = views
-            .shown
-            .and_then(|id| views.get(id))
-            .and_then(|view| match &view.body {
-                Body::Review(review) => Some(review),
-                _ => None,
-            });
-        review.into_iter().flat_map(|review| {
-            let clip = review.patch_clip();
-            review.patch_rows().flat_map(move |row| {
-                row.chunk.into_iter().flat_map(move |chunk| {
-                    chunk.texts().iter().filter_map(move |text| {
-                        let source = text.shaped.source()?;
-                        let rect = Rect::new(
-                            row.rect.x + text.origin.x,
-                            row.rect.y + text.origin.y,
-                            text.lines.size.w,
-                            text.lines.size.h,
-                        );
-                        (!rect.intersect(clip).is_empty()
-                            && (source.starts_with("old line ") || source.starts_with("new line ")))
-                        .then_some((source, rect, clip))
-                    })
-                })
-            })
-        })
-    }
-
-    fn first_source_line(desk: &Desk) -> Option<&str> {
-        visible_source(desk).next().map(|(source, _, _)| source)
-    }
-
-    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
-    rig.resize(1440.0, 500.0);
-    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
-    wait_for(&mut rig, &bus, 1);
-    answer(
-        &bus,
-        0,
-        Answer::Repository(Repository {
-            root: "/w".to_owned(),
-            head: Some("b".repeat(40)),
-            refs: vec![Reference {
-                name: "refs/heads/main".to_owned(),
-                commit: "a".repeat(40),
-            }],
-            ..Repository::default()
-        }),
-    );
-    wait_for(&mut rig, &bus, 2);
-    let file = "review.txt";
-    answer(
-        &bus,
-        1,
-        Answer::Files(vec![File {
-            path: file.to_owned(),
-            status: FileStatus::Modified,
-            added: 180,
-            removed: 180,
-            binary: false,
-            mode: None,
-            unreadable_path: false,
-        }]),
-    );
-    wait_for(&mut rig, &bus, 3);
-    let wrapped = format!("new line 330{}", " wrapped".repeat(8));
-    let hunk = |start, len| Hunk {
-        old_start: start,
-        old_lines: len,
-        new_start: start,
-        new_lines: len,
-        section: String::new(),
-        lines: (start..start + len)
-            .map(|line| format!("-old line {line:03}"))
-            .chain((start..start + len).map(|line| {
-                if line == 330 {
-                    format!("+{wrapped}")
-                } else {
-                    format!("+new line {line:03}")
-                }
-            }))
-            .collect(),
-    };
-    answer(
+    draw_reply(
+        &mut rig,
         &bus,
         2,
-        Answer::Patch(Patch {
-            diff: DiffFacts {
-                path: file.to_owned(),
-                hunks: vec![hunk(1, 64), hunk(250, 116)],
-                more: 0,
-            },
-            ..Patch::default()
+        Answer::WorktreeSummary(WorktreeSummary {
+            unstaged: 0,
+            staged: 0,
         }),
     );
-    rig.settle("the comparison patch is presented", |desk| {
-        first_source_line(desk).is_some()
-    });
-    // selecting the file keeps it open when the rail becomes a separate list.
-    rig.click_label(file);
-    rig.click_label("Split");
-    let legend = rig.center_of("After").expect("Split legend");
-    rig.send(Event::Scroll(
-        Scroll::new((0.0, -2250.0), ScrollUnit::Pixels).with_position((legend.x, legend.y + 100.0)),
-    ));
-    rig.pump();
-    let line = first_source_line(rig.desk())
-        .expect("deep Split source line")
-        .to_owned();
-    assert!(
-        line.as_str() >= "old line 250",
-        "fixture scrolled to the second hunk: {line}"
+    draw_reply(
+        &mut rig,
+        &bus,
+        1,
+        Answer::History(History {
+            commits: vec![before.clone()],
+            ..History::default()
+        }),
     );
+    wait_for(&mut rig, &bus, 4);
+    draw_reply(&mut rig, &bus, 3, Answer::Files(Vec::new()));
+    assert!(rig.rect_of("Previous tip").is_some());
 
-    rig.resize(500.0, 500.0);
-    assert!(rig.rect_of("Before").is_none() && rig.rect_of("After").is_none());
-    assert_eq!(first_source_line(rig.desk()), Some(line.as_str()));
-
-    rig.resize(1440.0, 500.0);
-    assert!(rig.rect_of("Before").is_some() && rig.rect_of("After").is_some());
-    assert_eq!(first_source_line(rig.desk()), Some(line.as_str()));
-
-    // A paired Split row can represent two distant Unified rows.
-    rig.resize(500.0, 500.0);
-    rig.send(Event::Scroll(
-        Scroll::new((0.0, -2300.0), ScrollUnit::Pixels).with_position((430.0, 300.0)),
-    ));
-    rig.pump();
-    let added = first_source_line(rig.desk())
-        .expect("added source")
-        .to_owned();
-    assert!(
-        added.starts_with("new line "),
-        "fixture reached the new side: {added}"
+    rig.script.advance(std::time::Duration::from_secs(3));
+    rig.nudge();
+    wait_for(&mut rig, &bus, 6);
+    assert_eq!(
+        bus.git.lock().unwrap()[5].query.operation,
+        Operation::HistoryTip
     );
-    rig.resize(1440.0, 500.0);
-    rig.resize(500.0, 500.0);
-    assert_eq!(first_source_line(rig.desk()), Some(added.as_str()));
-
-    let scroll = |rig: &mut Rig, delta| {
-        rig.send(Event::Scroll(
-            Scroll::new((0.0, delta), ScrollUnit::Pixels).with_position((430.0, 300.0)),
-        ));
-        rig.pump();
-    };
-    for _ in 0..20 {
-        if visible_source(rig.desk()).any(|(source, _, _)| source == wrapped) {
-            break;
+    draw_reply(
+        &mut rig,
+        &bus,
+        5,
+        Answer::HistoryTip(HistoryTip {
+            head: Some(after.id.clone()),
+            branch: None,
+        }),
+    );
+    wait_for(&mut rig, &bus, 7);
+    assert!(
+        rig.rect_of("Previous tip").is_some(),
+        "old list stays visible while loading"
+    );
+    assert_eq!(
+        bus.git.lock().unwrap()[6].query.operation,
+        Operation::History {
+            scope: HistoryScope::Tips {
+                commits: vec![after.id.clone()],
+                search: String::new()
+            },
+            offset: 0,
         }
-        scroll(&mut rig, -120.0);
-    }
-    let (_, text, clip) = visible_source(rig.desk())
-        .find(|(source, _, _)| *source == wrapped)
-        .expect("wrapped added line before the end of the final hunk");
-    assert!(text.h > Type::MONO.line);
-    // put the end of the wrapped source at the edge of readable code.
-    let to_edge = text.y + text.h - clip.y - Type::MONO.line / 2.0;
-    scroll(&mut rig, -to_edge);
-    assert_eq!(first_source_line(rig.desk()), Some(wrapped.as_str()));
-
-    let mut previous: Option<f32> = None;
-    for width in [1440.0, 500.0, 1440.0, 500.0] {
-        rig.resize(width, 500.0);
-        let (_, text, clip) = visible_source(rig.desk())
-            .find(|(source, _, _)| *source == wrapped)
-            .expect("the retained source still paints below the sticky header");
-        let position = text.y - clip.y;
-        assert!(
-            (0.0..=4.0).contains(&position),
-            "source starts at the clip: {position}"
-        );
-        if let Some(old) = previous {
-            assert!((position - old).abs() <= 1.0, "retained source drifted");
-        }
-        previous = Some(position);
-    }
-    assert_eq!(bus.git.lock().unwrap().len(), 3);
+    );
+    draw_reply(
+        &mut rig,
+        &bus,
+        6,
+        Answer::History(History {
+            commits: vec![after, before],
+            ..History::default()
+        }),
+    );
+    rig.settle("new HEAD is shown without refresh", |_| true);
+    assert!(rig.rect_of("New tip").is_some());
 }
 
 #[test]
-fn comparison_ignores_a_late_patch_for_the_previous_file() {
-    use ev_protocol::{DiffFacts, Hunk, git_review::Patch};
-    use ev_ui::Role;
+fn unchanged_worktree_polls_recover_an_oversized_patch_and_reach_the_ninth_file() {
+    use ev_protocol::git_review::{ChangeGroup, Patch, PatchUnavailable, WorktreeFile};
+    use std::time::Duration;
 
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
-    rig.resize(1440.0, 600.0);
+    rig.resize(1440.0, 950.0);
     rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
     wait_for(&mut rig, &bus, 1);
-    answer(
+    draw_reply(
+        &mut rig,
         &bus,
         0,
         Answer::Repository(Repository {
-            root: "/w".to_owned(),
+            root: "/w".into(),
             head: Some("b".repeat(40)),
-            refs: vec![Reference {
-                name: "refs/heads/main".to_owned(),
-                commit: "a".repeat(40),
-            }],
             ..Repository::default()
         }),
     );
-    wait_for(&mut rig, &bus, 2);
-    answer(
+    wait_for(&mut rig, &bus, 3);
+    draw_reply(&mut rig, &bus, 1, Answer::History(History::default()));
+    draw_reply(
+        &mut rig,
         &bus,
-        1,
-        Answer::Files(
-            ["first.txt", "second.txt"]
-                .into_iter()
-                .map(|path| File {
-                    path: path.to_owned(),
-                    status: FileStatus::Added,
+        2,
+        Answer::WorktreeSummary(WorktreeSummary {
+            staged: 0,
+            unstaged: 9,
+        }),
+    );
+    rig.click_label("Unstaged changes");
+    let files = Answer::Worktree(
+        (0..9)
+            .map(|i| WorktreeFile {
+                group: if i == 0 {
+                    ChangeGroup::Untracked
+                } else {
+                    ChangeGroup::Unstaged
+                },
+                file: File {
+                    path: format!("file-{i}.txt"),
+                    status: FileStatus::Modified,
                     added: 1,
-                    removed: 0,
+                    removed: 1,
                     binary: false,
                     unreadable_path: false,
                     mode: None,
-                })
-                .collect(),
-        ),
+                },
+            })
+            .collect(),
     );
-    wait_for(&mut rig, &bus, 3);
-    rig.click_label("second.txt");
-    wait_for(&mut rig, &bus, 4);
-    let patch = |path: &str, source| {
-        Answer::Patch(Patch {
-            diff: DiffFacts {
-                path: path.to_owned(),
-                hunks: vec![Hunk {
-                    new_start: 1,
-                    new_lines: 1,
-                    lines: vec![format!("+{source}")],
-                    ..Hunk::default()
-                }],
-                more: 0,
-            },
-            ..Patch::default()
-        })
+    let mut next = 3;
+    let answer_list = |rig: &mut Rig, next: &mut usize| {
+        wait_for(rig, &bus, *next + 1);
+        assert_eq!(
+            bus.git.lock().unwrap()[*next].query.operation,
+            Operation::Worktree
+        );
+        draw_reply(rig, &bus, *next, files.clone());
+        *next += 1;
     };
-    draw_reply(&mut rig, &bus, 3, patch("second.txt", "CurrentSource"));
-    draw_reply(&mut rig, &bus, 2, patch("first.txt", "StaleSource"));
-
-    let views = rig.desk().views();
-    let Body::Review(review) = &views.get(views.shown.unwrap()).unwrap().body else {
-        panic!("comparison view");
+    let patch = |rig: &mut Rig, next: &mut usize| {
+        wait_for(rig, &bus, *next + 1);
+        let operation = bus.git.lock().unwrap()[*next].query.operation.clone();
+        let Operation::WorktreePatch { path, .. } = operation else {
+            panic!("expected a worktree patch at {next}, got {operation:?}");
+        };
+        draw_reply(rig, &bus, *next, Answer::Patch(Patch::default()));
+        *next += 1;
+        path
     };
-    let code: Vec<_> = review
-        .patch_rows()
-        .filter_map(|row| row.chunk)
-        .flat_map(|chunk| chunk.texts().iter())
-        .filter_map(|text| text.shaped.source())
-        .collect();
-    assert!(code.contains(&"CurrentSource"));
-    assert!(!code.contains(&"StaleSource"));
+    answer_list(&mut rig, &mut next);
+    const REFUSAL: &str = "This file is too large to preview.";
+    {
+        let mut calls = bus.git.lock().unwrap();
+        assert_eq!(
+            calls[next].query.operation,
+            Operation::WorktreePatch {
+                group: ChangeGroup::Untracked,
+                path: "file-0.txt".into(),
+            }
+        );
+        calls[next]
+            .reply
+            .take()
+            .unwrap()
+            .send(Ok(Answer::Patch(Patch {
+                diff: ev_protocol::DiffFacts {
+                    path: "file-0.txt".into(),
+                    ..Default::default()
+                },
+                unavailable: Some(PatchUnavailable::Oversized),
+                ..Patch::default()
+            })))
+            .unwrap();
+    }
+    next += 1;
+    let shows_refusal = |desk: &ev_desk::app::Desk| shows_patch(desk, REFUSAL);
+    rig.settle("file-local refusal is shown", |desk| shows_refusal(desk));
+    for i in 1..9 {
+        assert_eq!(patch(&mut rig, &mut next), format!("file-{i}.txt"));
+    }
+    for first in [0, 8] {
+        rig.script.advance(Duration::from_secs(3));
+        rig.nudge();
+        answer_list(&mut rig, &mut next);
+        for i in 0..8 {
+            assert_eq!(
+                patch(&mut rig, &mut next),
+                format!("file-{}.txt", (first + i) % 9)
+            );
+        }
+    }
     assert!(
-        rig.script
-            .handler()
-            .geometry()
+        !shows_refusal(rig.desk()),
+        "the unchanged list did not prevent recovery"
+    );
+}
+
+#[test]
+fn a_file_local_worktree_refusal_keeps_its_neighbour_loading() {
+    use ev_protocol::git_review::{ChangeGroup, Patch, PatchUnavailable};
+
+    enum Refusal {
+        Typed(PatchUnavailable),
+        Older(&'static str),
+    }
+    for refusal in [
+        Refusal::Typed(PatchUnavailable::Unsupported),
+        Refusal::Older("only regular untracked files can be previewed"),
+    ] {
+        let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+        let (refused, next) = open_unstaged_files(
+            &mut rig,
+            &bus,
+            vec![untracked("link"), untracked("small.txt")],
+        );
+        assert_eq!(next, 5);
+        assert_eq!(
+            bus.git.lock().unwrap()[refused].query.operation,
+            Operation::WorktreePatch {
+                group: ChangeGroup::Untracked,
+                path: "link".into(),
+            }
+        );
+        let note: &'static str = match &refusal {
+            Refusal::Typed(_) => "This file cannot be previewed.",
+            Refusal::Older(message) => message,
+        };
+        {
+            let mut calls = bus.git.lock().unwrap();
+            let reply = calls[refused].reply.take().unwrap();
+            match refusal {
+                Refusal::Typed(reason) => reply
+                    .send(Ok(Answer::Patch(Patch {
+                        diff: ev_protocol::DiffFacts {
+                            path: "link".into(),
+                            ..Default::default()
+                        },
+                        unavailable: Some(reason),
+                        ..Patch::default()
+                    })))
+                    .unwrap(),
+                Refusal::Older(message) => reply
+                    .send(Err(ev_live::RequestError::new(message)))
+                    .unwrap(),
+            }
+        }
+        rig.settle("the refusal stays on its own row", |desk| {
+            shows_patch(desk, note)
+        });
+        wait_for(&mut rig, &bus, 6);
+        assert_eq!(
+            bus.git.lock().unwrap()[5].query.operation,
+            Operation::WorktreePatch {
+                group: ChangeGroup::Untracked,
+                path: "small.txt".into(),
+            },
+            "the refused row does not stop the next file"
+        );
+        draw_reply(&mut rig, &bus, 5, small_patch());
+        rig.settle("the neighbouring patch still renders", |desk| {
+            shows_patch(desk, "@@ −0,0 +1,1 @@")
+        });
+        assert!(shows_patch(rig.desk(), note));
+    }
+}
+
+#[test]
+fn a_repository_failure_still_stops_the_whole_reader() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let (refused, next) = open_unstaged_files(
+        &mut rig,
+        &bus,
+        vec![untracked("link"), untracked("small.txt")],
+    );
+    const FAILURE: &str = "the Git worktree at this location changed; reopen the repository";
+    bus.git.lock().unwrap()[refused]
+        .reply
+        .take()
+        .unwrap()
+        .send(Err(ev_live::RequestError::new(FAILURE)))
+        .unwrap();
+    let started = std::time::Instant::now();
+    while rig.center_of(FAILURE).is_none() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rig.pump();
+    }
+    assert!(
+        bus.git.lock().unwrap()[next..]
             .iter()
-            .any(|node| node.role() == Role::Group && node.label() == "second.txt")
+            .all(|call| !matches!(call.query.operation, Operation::WorktreePatch { .. })),
+        "a repository failure must not keep requesting files"
+    );
+}
+
+#[test]
+fn an_opened_worktree_does_not_duplicate_its_roster_and_reanchors_after_each_poll() {
+    use std::time::Duration;
+
+    let rows: Vec<_> = (0..9).map(|i| modified(&format!("file-{i}.txt"))).collect();
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let first = open_unstaged_roster(&mut rig, &bus, rows.clone());
+    assert_eq!(first, 4);
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 1,
+        "the accepted open roster must not queue another one"
+    );
+    assert_eq!(
+        bus.git
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.query.operation == Operation::Worktree)
+            .count(),
+        1
+    );
+
+    rig.script.advance(Duration::from_secs(2));
+    rig.nudge();
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 1,
+        "a small roster keeps its 3s idle gap"
+    );
+    rig.script.advance(Duration::from_secs(1));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 2);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 1].query.operation,
+        Operation::Worktree
+    );
+
+    // answer after the send-time gap has nearly elapsed: the next poll
+    // must wait from the accepted answer, not from the request.
+    rig.script.advance(Duration::from_secs(2));
+    rig.nudge();
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 2,
+        "an in-flight roster is not repeated"
+    );
+    draw_reply(&mut rig, &bus, first + 1, Answer::Worktree(rows));
+    assert_eq!(bus.git.lock().unwrap().len(), first + 2);
+    rig.script.advance(Duration::from_secs(2));
+    rig.nudge();
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 2,
+        "the accepted poll restarts the gap"
+    );
+    rig.script.advance(Duration::from_secs(1));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 3);
+}
+
+#[test]
+fn a_large_worktree_roster_waits_twenty_seconds_between_polls() {
+    use std::time::Duration;
+
+    let rows: Vec<_> = (0..512)
+        .map(|i| modified(&format!("file-{i}.txt")))
+        .collect();
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let first = open_unstaged_roster(&mut rig, &bus, rows.clone());
+    assert_eq!(bus.git.lock().unwrap().len(), first + 1);
+
+    rig.script.advance(Duration::from_secs(3));
+    rig.nudge();
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 1,
+        "a 512-row roster does not use the small gap"
+    );
+    rig.script.advance(Duration::from_secs(16));
+    rig.nudge();
+    assert_eq!(bus.git.lock().unwrap().len(), first + 1);
+    rig.script.advance(Duration::from_secs(1));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 2);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 1].query.operation,
+        Operation::Worktree
+    );
+
+    draw_reply(&mut rig, &bus, first + 1, Answer::Worktree(rows));
+    rig.script.advance(Duration::from_secs(19));
+    rig.nudge();
+    assert_eq!(bus.git.lock().unwrap().len(), first + 2);
+    rig.script.advance(Duration::from_secs(1));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 3);
+}
+
+#[test]
+fn refresh_changes_keeps_the_old_list_and_sends_one_roster_request() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let first = open_unstaged_roster(
+        &mut rig,
+        &bus,
+        vec![untracked("small.txt"), untracked("other.txt")],
+    );
+    assert!(shows_patch(rig.desk(), "small.txt"));
+
+    rig.click_label("Refresh Changes");
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 1,
+        "a refresh waits for the patch instead of overlapping it"
+    );
+    assert!(
+        shows_patch(rig.desk(), "small.txt"),
+        "the old list stays while the refresh waits"
+    );
+    rig.click_label("Refresh Changes");
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 1,
+        "a second press does not queue another request"
+    );
+
+    draw_reply(&mut rig, &bus, first, small_patch());
+    wait_for(&mut rig, &bus, first + 2);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 1].query.operation,
+        Operation::Worktree
+    );
+    assert!(
+        shows_patch(rig.desk(), "small.txt"),
+        "the old list stays while the roster is pending"
+    );
+
+    draw_reply(
+        &mut rig,
+        &bus,
+        first + 1,
+        Answer::Worktree(vec![untracked("renamed.txt"), untracked("other.txt")]),
+    );
+    let started = std::time::Instant::now();
+    while !shows_patch(rig.desk(), "renamed.txt") {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rig.pump();
+    }
+    assert!(
+        !shows_patch(rig.desk(), "small.txt"),
+        "the accepted roster replaces the old list"
+    );
+}
+
+#[test]
+fn a_refresh_press_during_a_roster_poll_is_absorbed() {
+    use std::time::Duration;
+
+    let rows = vec![untracked("small.txt"), untracked("other.txt")];
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let first = open_unstaged_roster(&mut rig, &bus, rows.clone());
+    rig.script.advance(Duration::from_secs(3));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 2);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 1].query.operation,
+        Operation::Worktree,
+        "the idle poll is in flight"
+    );
+
+    rig.click_label("Refresh Changes");
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 2,
+        "an in-flight roster poll absorbs the press"
+    );
+    draw_reply(&mut rig, &bus, first + 1, Answer::Worktree(rows));
+    rig.nudge();
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        first + 2,
+        "the in-flight answer satisfies the refresh"
+    );
+
+    rig.script.advance(Duration::from_secs(2));
+    rig.nudge();
+    assert_eq!(bus.git.lock().unwrap().len(), first + 2);
+    rig.script.advance(Duration::from_secs(1));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 3);
+}
+
+#[test]
+fn refresh_changes_reads_the_selected_patch_before_the_passive_batch() {
+    use std::time::Duration;
+
+    let rows = (0..9)
+        .map(|i| untracked(&format!("file-{i}.txt")))
+        .collect::<Vec<_>>();
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1440.0, 2000.0);
+    let first = open_unstaged_roster(&mut rig, &bus, rows.clone());
+    for i in first..first + 9 {
+        wait_for(&mut rig, &bus, i + 1);
+        let Operation::WorktreePatch { path, .. } =
+            bus.git.lock().unwrap()[i].query.operation.clone()
+        else {
+            panic!("initial patch request {i}");
+        };
+        draw_reply(&mut rig, &bus, i, worktree_patch(&path, "before-refresh"));
+    }
+
+    rig.script.advance(Duration::from_secs(3));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 10);
+    draw_reply(&mut rig, &bus, first + 9, Answer::Worktree(rows.clone()));
+    wait_for(&mut rig, &bus, first + 11);
+    let Operation::WorktreePatch { path, .. } =
+        bus.git.lock().unwrap()[first + 10].query.operation.clone()
+    else {
+        panic!("passive batch request");
+    };
+    assert_ne!(path, "file-4.txt");
+    rig.click_label("Jump to file");
+    rig.click_label("file-4.txt");
+    rig.click_label("Refresh Changes");
+    draw_reply(
+        &mut rig,
+        &bus,
+        first + 10,
+        worktree_patch(&path, "before-refresh"),
+    );
+    wait_for(&mut rig, &bus, first + 12);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 11].query.operation,
+        Operation::Worktree
+    );
+    draw_reply(&mut rig, &bus, first + 11, Answer::Worktree(rows));
+    wait_for(&mut rig, &bus, first + 13);
+    assert!(matches!(
+        &bus.git.lock().unwrap()[first + 12].query.operation,
+        Operation::WorktreePatch { path, .. } if path == "file-4.txt"
+    ));
+    draw_reply(
+        &mut rig,
+        &bus,
+        first + 12,
+        worktree_patch("file-4.txt", "after-refresh"),
+    );
+    rig.settle("the selected patch repaints immediately", |desk| {
+        shows_patch(desk, "after-refresh")
+    });
+}
+
+#[test]
+fn a_same_count_change_repaints_through_rotation() {
+    use std::time::Duration;
+
+    let rows = vec![untracked("small.txt"), untracked("other.txt")];
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let first = open_unstaged_roster(&mut rig, &bus, rows.clone());
+    draw_reply(
+        &mut rig,
+        &bus,
+        first,
+        worktree_patch("small.txt", "before-rotation"),
+    );
+    wait_for(&mut rig, &bus, first + 2);
+    assert!(matches!(
+        bus.git.lock().unwrap()[first + 1].query.operation,
+        Operation::WorktreePatch { .. }
+    ));
+    draw_reply(
+        &mut rig,
+        &bus,
+        first + 1,
+        worktree_patch("other.txt", "steady"),
+    );
+    let started = std::time::Instant::now();
+    while !shows_patch(rig.desk(), "before-rotation") {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rig.pump();
+    }
+
+    rig.script.advance(Duration::from_secs(3));
+    rig.nudge();
+    wait_for(&mut rig, &bus, first + 3);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 2].query.operation,
+        Operation::Worktree,
+        "the unchanged same-count roster is polled"
+    );
+    draw_reply(&mut rig, &bus, first + 2, Answer::Worktree(rows));
+    wait_for(&mut rig, &bus, first + 4);
+    assert_eq!(
+        bus.git.lock().unwrap()[first + 3].query.operation,
+        Operation::WorktreePatch {
+            group: ev_protocol::git_review::ChangeGroup::Untracked,
+            path: "small.txt".into(),
+        },
+        "the unchanged roster rotates a visible patch"
+    );
+    draw_reply(
+        &mut rig,
+        &bus,
+        first + 3,
+        worktree_patch("small.txt", "after-rotation"),
+    );
+    let started = std::time::Instant::now();
+    while !shows_patch(rig.desk(), "after-rotation") {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rig.pump();
+    }
+    assert!(
+        !shows_patch(rig.desk(), "before-rotation"),
+        "the refreshed patch replaced its rows"
     );
 }
 
@@ -640,16 +720,23 @@ fn history_copies_full_shas_without_changing_the_selected_commit() {
         }),
     );
     wait_for(&mut rig, &bus, 2);
-    answer(&bus, 1, Answer::Files(Vec::new()));
-    rig.click_label("History");
+    answer(
+        &bus,
+        2,
+        Answer::WorktreeSummary(WorktreeSummary {
+            staged: 0,
+            unstaged: 0,
+        }),
+    );
+
     wait_for(&mut rig, &bus, 3);
     assert!(matches!(
-        bus.git.lock().unwrap()[2].query.operation,
+        bus.git.lock().unwrap()[1].query.operation,
         Operation::History { .. }
     ));
     answer(
         &bus,
-        2,
+        1,
         Answer::History(History {
             commits: vec![
                 Commit {
@@ -712,257 +799,6 @@ fn history_copies_full_shas_without_changing_the_selected_commit() {
     rig.nudge();
     assert!(rig.center_of("Root commit").is_some());
     assert!(rig.center_of("Copy full parent SHA aaaaaaa").is_none());
-}
-
-#[test]
-#[allow(clippy::too_many_lines)] // one fixture runs both retargeting races
-fn walk_ignores_late_patch_and_range_replies_after_retargeting() {
-    use ev_draw::geom::Point;
-    use ev_host::{Button, Event, Pointer, PointerKind};
-    use ev_protocol::{
-        DiffFacts, Hunk,
-        git_review::{HistoryScope, Patch},
-    };
-
-    fn assert_commit(rig: &Rig, current: &Commit, absent: &Commit) {
-        let sha = |commit: &Commit| format!("Copy full commit SHA {}", &commit.id[..7]);
-        assert!(rig.rect_of(&sha(current)).is_some());
-        assert!(rig.rect_of(&current.subject).is_some());
-        assert!(rig.rect_of(&current.message).is_some());
-        assert!(rig.rect_of(&sha(absent)).is_none());
-        assert!(rig.rect_of(&absent.message).is_none());
-    }
-
-    fn copy_first_word(rig: &mut Rig, expected: &str) {
-        rig.key(Key::Home, Modifiers::NONE, code::HOME);
-        rig.click_label("Jump to file");
-        rig.click_label("shared.txt");
-        let viewport = rig
-            .script
-            .handler()
-            .geometry()
-            .wheel_target(Point::new(1000.0, 300.0))
-            .expect("the reader owns the wheel")
-            .rect();
-        // The sticky filename is 30pt and the hunk header is 22pt.
-        let at = (viewport.x + 110.0, viewport.y + 61.0);
-        for kind in [PointerKind::Down, PointerKind::Up] {
-            rig.send(Event::Pointer(Pointer {
-                clicks: 2,
-                button: Some(Button::Left),
-                ..Pointer::new(kind, at)
-            }));
-        }
-        rig.pump();
-        rig.script.host_mut().clipboard = None;
-        rig.key(Key::char('c'), Modifiers::META, code::C);
-        assert_eq!(rig.script.host().clipboard.as_deref(), Some(expected));
-    }
-
-    let id = |ch: char| ch.to_string().repeat(40);
-    let commit = |head, base, subject: &str, message: &str| Commit {
-        id: id(head),
-        parents: vec![id(base)],
-        author: "Alex".to_owned(),
-        date: "2026-11-19T09:00:00Z".to_owned(),
-        subject: subject.to_owned(),
-        message: message.to_owned(),
-    };
-    let first = commit('b', 'a', "First work", "Notes from the first commit.");
-    let second = commit('c', 'b', "Second work", "Notes from the second commit.");
-    let latest = commit('d', 'c', "Final work", "Notes from the final commit.");
-    let stale = commit('a', 'e', "Stale range", "Notes from the previous range.");
-    let range = |commits: Vec<Commit>| {
-        Answer::History(History {
-            total: Some(commits.len()),
-            commits,
-            ..History::default()
-        })
-    };
-    let files = || {
-        Answer::Files(
-            [("shared.txt", false), ("image.png", true)]
-                .into_iter()
-                .map(|(path, binary)| File {
-                    path: path.to_owned(),
-                    status: FileStatus::Modified,
-                    added: u64::from(!binary),
-                    removed: 0,
-                    binary,
-                    unreadable_path: false,
-                    mode: None,
-                })
-                .collect(),
-        )
-    };
-    let patch = |word| {
-        Answer::Patch(Patch {
-            diff: DiffFacts {
-                path: "shared.txt".to_owned(),
-                hunks: vec![Hunk {
-                    old_start: 1,
-                    old_lines: 95,
-                    new_start: 1,
-                    new_lines: 96,
-                    section: String::new(),
-                    lines: std::iter::once(format!("+{word}"))
-                        .chain((1..96).map(|line| format!(" context {line}")))
-                        .collect(),
-                }],
-                more: 0,
-            },
-            ..Patch::default()
-        })
-    };
-    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
-    rig.resize(1300.0, 640.0);
-    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
-    wait_for(&mut rig, &bus, 1);
-    answer(
-        &bus,
-        0,
-        Answer::Repository(Repository {
-            root: "/w".to_owned(),
-            head: Some(id('d')),
-            refs: [("main", 'a'), ("older", 'e'), ("tip-parent", 'c')]
-                .into_iter()
-                .map(|(name, at)| Reference {
-                    name: format!("refs/heads/{name}"),
-                    commit: id(at),
-                })
-                .collect(),
-            ..Repository::default()
-        }),
-    );
-    wait_for(&mut rig, &bus, 2);
-    draw_reply(&mut rig, &bus, 1, Answer::Files(Vec::new()));
-    rig.click_label("Commit walk");
-    wait_for(&mut rig, &bus, 3);
-    answer(
-        &bus,
-        2,
-        range(vec![first.clone(), second.clone(), latest.clone()]),
-    );
-    wait_for(&mut rig, &bus, 4);
-    answer(&bus, 3, files());
-    wait_for(&mut rig, &bus, 5);
-
-    let assert_patch_request = |index: usize, commit: &Commit| {
-        assert_eq!(
-            bus.git.lock().unwrap()[index].query.operation,
-            Operation::Patch {
-                trees: commit.trees(),
-                path: "shared.txt".to_owned()
-            },
-        );
-    };
-    assert_patch_request(4, &first);
-    rig.click_label("Next commit");
-    wait_for(&mut rig, &bus, 6);
-    answer(&bus, 5, files());
-    wait_for(&mut rig, &bus, 7);
-    assert_patch_request(6, &second);
-    // A's old patch reuses B's file index and path. Deliver it while B's
-    // ticket is still outstanding; B's later reply must settle the jump/copy.
-    draw_reply(&mut rig, &bus, 4, patch("FromFirst"));
-    draw_reply(&mut rig, &bus, 6, patch("FromSecond"));
-    assert_commit(&rig, &second, &first);
-    copy_first_word(&mut rig, "FromSecond");
-
-    let set_base = |rig: &mut Rig, from, to| {
-        rig.key(Key::Home, Modifiers::NONE, code::HOME);
-        rig.click_label(from);
-        rig.type_text(to);
-        rig.enter(false);
-    };
-    let assert_range_request = |index: usize, base| {
-        assert_eq!(
-            bus.git.lock().unwrap()[index].query.operation,
-            Operation::History {
-                scope: HistoryScope::Range {
-                    base: id(base),
-                    head: id('d')
-                },
-                offset: 0,
-            },
-        );
-    };
-    set_base(&mut rig, "main", "older");
-    wait_for(&mut rig, &bus, 8);
-    assert_range_request(7, 'e');
-    set_base(&mut rig, "older", "tip-parent");
-    wait_for(&mut rig, &bus, 9);
-    assert_range_request(8, 'c');
-    answer(&bus, 8, range(vec![latest.clone()]));
-    wait_for(&mut rig, &bus, 10);
-    answer(&bus, 9, files());
-    wait_for(&mut rig, &bus, 11);
-    assert_patch_request(10, &latest);
-    draw_reply(&mut rig, &bus, 10, patch("FromFinal"));
-    draw_reply(&mut rig, &bus, 7, range(vec![stale.clone(), first, second]));
-    assert_commit(&rig, &latest, &stale);
-    assert!(rig.rect_of("1 of 1").is_some());
-    copy_first_word(&mut rig, "FromFinal");
-    assert_eq!(bus.git.lock().unwrap().len(), 11);
-
-    // A different Trees value clears a Walk's patches. Use two real readers
-    // instead: retain this Walk and open its commit in a separate Pinned tab.
-    let walk = rig.desk().views().shown.unwrap();
-    let viewport_y = |rig: &Rig| rig.rect_of("Copy full commit SHA ddddddd").unwrap().1;
-    let walk_y = viewport_y(&rig);
-    rig.key(Key::Home, Modifiers::NONE, code::HOME);
-    rig.click_label("Open as tab");
-    wait_for(&mut rig, &bus, 12);
-    answer(&bus, 11, Answer::Commit(latest));
-    wait_for(&mut rig, &bus, 13);
-    answer(&bus, 12, files());
-    wait_for(&mut rig, &bus, 14);
-    draw_reply(&mut rig, &bus, 13, patch("FromPinned"));
-    copy_first_word(&mut rig, "FromPinned");
-    let pinned = rig.desk().views().shown.unwrap();
-    assert_ne!(pinned, walk);
-
-    // Revisit the loaded Walk and establish its own shown selection and offset.
-    rig.desk().show_view(walk);
-    rig.nudge();
-    copy_first_word(&mut rig, "FromFinal");
-    assert_eq!(viewport_y(&rig), walk_y);
-    rig.desk().show_view(pinned);
-    rig.nudge();
-    copy_first_word(&mut rig, "FromPinned");
-
-    rig.script.host_mut().clipboard = None;
-    rig.send(Event::Key(
-        ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::char('c'))
-            .with_code(code::C)
-            .with_modifiers(Modifiers::META),
-    ));
-    rig.send(Event::Scroll(
-        ev_host::Scroll::new((0.0, -400.0), ev_host::ScrollUnit::Pixels)
-            .with_position((1000.0, 300.0)),
-    ));
-    let frame = rig.frames();
-    rig.desk().show_view(walk);
-    rig.script.wake_pending();
-    assert!(rig.script.frame_now(rig.window));
-    assert_eq!(rig.frames(), frame + 1);
-    assert_eq!(rig.desk().views().shown, Some(walk));
-    assert_eq!(
-        rig.script.host().clipboard,
-        None,
-        "old Copy must not read the Walk selection"
-    );
-    assert_eq!(
-        viewport_y(&rig),
-        walk_y,
-        "old wheel must not advance the Walk"
-    );
-    assert_eq!(
-        bus.git.lock().unwrap().len(),
-        14,
-        "the Walk patch was already loaded"
-    );
-    copy_first_word(&mut rig, "FromFinal");
 }
 
 #[test]
@@ -1077,12 +913,19 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
             }),
         );
         wait_for(&mut rig, &bus, 2);
-        answer(&bus, 1, Answer::Files(Vec::new()));
-        rig.click_label("History");
-        wait_for(&mut rig, &bus, 3);
         answer(
             &bus,
             2,
+            Answer::WorktreeSummary(WorktreeSummary {
+                staged: 0,
+                unstaged: 0,
+            }),
+        );
+
+        wait_for(&mut rig, &bus, 3);
+        answer(
+            &bus,
+            1,
             Answer::History(History {
                 commits: vec![commit.clone()],
                 ..History::default()
@@ -1337,6 +1180,130 @@ fn answer(bus: &Bus, index: usize, value: Answer) {
         .unwrap();
 }
 
+/// Opens Unstaged Changes with `rows`, answers the initial roster, and
+/// returns the index of the first patch request. The idle lane is anchored
+/// on that accepted roster, so no poll follows before the first gap.
+fn open_unstaged_roster(
+    rig: &mut Rig,
+    bus: &Bus,
+    rows: Vec<ev_protocol::git_review::WorktreeFile>,
+) -> usize {
+    let count = rows.len();
+    let list = Answer::Worktree(rows);
+    rig.resize(1440.0, 950.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(rig, bus, 1);
+    draw_reply(
+        rig,
+        bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".into(),
+            head: Some("b".repeat(40)),
+            ..Repository::default()
+        }),
+    );
+    wait_for(rig, bus, 3);
+    draw_reply(rig, bus, 1, Answer::History(History::default()));
+    draw_reply(
+        rig,
+        bus,
+        2,
+        Answer::WorktreeSummary(WorktreeSummary {
+            staged: 0,
+            unstaged: count,
+        }),
+    );
+    rig.click_label("Unstaged changes");
+    draw_reply(rig, bus, 3, list);
+    wait_for(rig, bus, 5);
+    assert!(matches!(
+        bus.git.lock().unwrap()[4].query.operation,
+        Operation::WorktreePatch { .. }
+    ));
+    4
+}
+
+/// Opens Unstaged Changes with `rows` and returns the first patch request
+/// and the next free call index.
+fn open_unstaged_files(
+    rig: &mut Rig,
+    bus: &Bus,
+    rows: Vec<ev_protocol::git_review::WorktreeFile>,
+) -> (usize, usize) {
+    let first = open_unstaged_roster(rig, bus, rows);
+    (first, first + 1)
+}
+
+fn small_patch() -> Answer {
+    worktree_patch("small.txt", "small")
+}
+
+/// One single-line patch answer for a worktree file.
+fn worktree_patch(path: &str, line: &str) -> Answer {
+    Answer::Patch(ev_protocol::git_review::Patch {
+        diff: ev_protocol::DiffFacts {
+            path: path.into(),
+            hunks: vec![ev_protocol::Hunk {
+                old_start: 0,
+                old_lines: 0,
+                new_start: 1,
+                new_lines: 1,
+                section: String::new(),
+                lines: vec![format!("+{line}")],
+            }],
+            more: 0,
+        },
+        ..ev_protocol::git_review::Patch::default()
+    })
+}
+
+/// One modified, unstaged row of a worktree catalogue.
+fn modified(path: &str) -> ev_protocol::git_review::WorktreeFile {
+    ev_protocol::git_review::WorktreeFile {
+        group: ev_protocol::git_review::ChangeGroup::Unstaged,
+        file: File {
+            path: path.into(),
+            status: FileStatus::Modified,
+            added: 1,
+            removed: 1,
+            binary: false,
+            unreadable_path: false,
+            mode: None,
+        },
+    }
+}
+
+/// One untracked row of a worktree catalogue.
+fn untracked(path: &str) -> ev_protocol::git_review::WorktreeFile {
+    ev_protocol::git_review::WorktreeFile {
+        group: ev_protocol::git_review::ChangeGroup::Untracked,
+        file: File {
+            path: path.into(),
+            status: FileStatus::Added,
+            added: 0,
+            removed: 0,
+            binary: false,
+            unreadable_path: false,
+            mode: None,
+        },
+    }
+}
+
+/// Whether the open worktree reader paints `needle` in its patch rows.
+fn shows_patch(desk: &ev_desk::app::Desk, needle: &str) -> bool {
+    let views = desk.views();
+    let Body::Review(review) = &views.get(views.shown.unwrap()).unwrap().body else {
+        panic!("expected the worktree reader");
+    };
+    review.patch_rows().any(|row| {
+        row.chunk
+            .into_iter()
+            .flat_map(ev_draw::chunk::Chunk::texts)
+            .any(|text| text.shaped.source() == Some(needle))
+    })
+}
+
 #[test]
 fn expanded_commit_body_copies_across_a_grapheme_seam_in_both_directions() {
     fn body_rows(desk: &ev_desk::app::Desk) -> impl Iterator<Item = ev_ui::surface::ShownRow<'_>> {
@@ -1367,8 +1334,15 @@ fn expanded_commit_body_copies_across_a_grapheme_seam_in_both_directions() {
         }),
     );
     wait_for(&mut rig, &bus, 2);
-    answer(&bus, 1, Answer::Files(Vec::new()));
-    rig.click_label("History");
+    answer(
+        &bus,
+        2,
+        Answer::WorktreeSummary(WorktreeSummary {
+            staged: 0,
+            unstaged: 0,
+        }),
+    );
+
     wait_for(&mut rig, &bus, 3);
     let commit = Commit {
         id: id.clone(),
@@ -1380,7 +1354,7 @@ fn expanded_commit_body_copies_across_a_grapheme_seam_in_both_directions() {
     };
     answer(
         &bus,
-        2,
+        1,
         Answer::History(History {
             commits: vec![commit.clone()],
             ..History::default()

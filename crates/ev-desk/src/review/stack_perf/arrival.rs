@@ -4,6 +4,7 @@
 use super::{context, file, patch, patch_rows};
 use crate::review::{Received, Review, StackPatches, body::PreparedCommit};
 use ev_gauge::{Case, Run};
+use ev_host::Time;
 use ev_protocol::git_review::{Commit, File};
 use ev_ui::Context;
 use std::{hint::black_box, sync::Arc};
@@ -114,21 +115,21 @@ fn arrival<const N: usize, const HELD: usize, const STAGE: u8>(run: &mut Run) {
         if i == SAMPLES {
             let mut compares = 0;
             let mut visits = 0;
-            assert!(review.answer_observed(1, reply, || compares += 1));
+            assert!(review.answer_observed(Time::default(), 1, reply, || compares += 1));
             review.adopt_stack(false, false, || visits += 1);
             run.note("path_comparisons", f64::from(compares));
             run.note("map_visits", f64::from(visits));
         } else if STAGE == TOTAL {
             assert!(run.sample(|| {
-                let accepted = review.answer(1, reply);
+                let accepted = review.answer(Time::default(), 1, reply);
                 adopt(&mut review);
                 accepted
             }));
         } else {
             let accepted = if STAGE == ROUTE {
-                run.sample(|| review.answer(1, reply))
+                run.sample(|| review.answer(Time::default(), 1, reply))
             } else {
-                review.answer(1, reply)
+                review.answer(Time::default(), 1, reply)
             };
             assert!(accepted);
             if STAGE == ADOPT {
@@ -155,11 +156,19 @@ fn stack_route_rejects_a_replaced_list_with_the_same_path_and_index() {
     review.patch.files = Some(Arc::from(fixture.files.to_vec()));
     // Consume the stale ticket and let the reply handler request another
     // frame, without inserting anything into the current list.
-    assert!(review.answer(1, Ok(Received::Patch(patch(&fixture.files[50])))));
+    assert!(review.answer(
+        Time::default(),
+        1,
+        Ok(Received::Patch(patch(&fixture.files[50])))
+    ));
     assert!(review.pending.is_none());
     assert!(review.patch.patches.is_empty());
     review.pending = Some((2, review.patch_request().unwrap()));
-    assert!(review.answer(2, Ok(Received::Patch(patch(&fixture.files[50])))));
+    assert!(review.answer(
+        Time::default(),
+        2,
+        Ok(Received::Patch(patch(&fixture.files[50])))
+    ));
     assert!(review.patch.patches.contains_key(&50));
 }
 
@@ -172,7 +181,11 @@ fn stack_adoption_reconciles_coalesced_arrivals() {
     let answer = |ticket, index, review: &mut Review| {
         review.patch.jump = Some(index);
         review.pending = Some((ticket, review.patch_request().unwrap()));
-        assert!(review.answer(ticket, Ok(Received::Patch(patch(&fixture.files[index])))));
+        assert!(review.answer(
+            Time::default(),
+            ticket,
+            Ok(Received::Patch(patch(&fixture.files[index])))
+        ));
     };
     answer(1, 2, &mut review);
     answer(2, 50, &mut review);

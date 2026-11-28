@@ -113,8 +113,23 @@ impl Gallery {
                     && let Some((ticket, query)) = view.next(ui)
                 {
                     let reply = answer(query, self.state == 2);
-                    view.answer(ticket, Ok(super::Received::from_shared(Arc::new(reply))));
+                    view.answer(
+                        ui.now(),
+                        ticket,
+                        Ok(super::Received::from_shared(Arc::new(reply))),
+                    );
                     ui.request_frame();
+                }
+                if matches!(self.state, 0 | 2 | 4) {
+                    for (ticket, query) in view.live_queries(ui) {
+                        let reply = answer(query, self.state == 2);
+                        view.answer(
+                            ui.now(),
+                            ticket,
+                            Ok(super::Received::from_shared(Arc::new(reply))),
+                        );
+                        ui.request_frame();
+                    }
                 }
                 #[cfg(feature = "probe")]
                 answer_pulls(ui, view, self.state);
@@ -124,21 +139,32 @@ impl Gallery {
             ui.clipboard_set_at(&text, order);
         }
         if open_sample {
-            open = Some(super::OpenCommit {
+            open = Some(super::OpenReview::Commit(super::OpenCommit {
                 id: id(3),
                 file: None,
                 split: false,
-            });
+            }));
         }
         if let Some(open) = open {
             let mut view = Review::new(
                 cx,
                 self.repo.machine.clone(),
                 self.repo.root.clone(),
-                Some(open.id),
+                match &open {
+                    super::OpenReview::Commit(open) => Some(open.id.clone()),
+                    super::OpenReview::Worktree(_) | super::OpenReview::Pull(_) => None,
+                },
             );
-            view.initial_file = open.file;
-            view.patch.split = open.split;
+            match open {
+                super::OpenReview::Commit(open) => {
+                    view.initial_file = open.file;
+                    view.patch.split = open.split;
+                }
+                super::OpenReview::Worktree(side) => view.set_worktree(side),
+                super::OpenReview::Pull(open) => {
+                    view.set_pull(open.target(), open.scope, open.title, open.monitor);
+                }
+            }
             self.pinned = Some(view);
             self.current = 1;
             ui.request_frame();
@@ -278,6 +304,10 @@ fn answer(query: Query, empty: bool) -> Answer {
                 ],
             })
         }
+        Operation::HistoryTip => Answer::HistoryTip(ev_protocol::git_review::HistoryTip {
+            head: Some(if empty || docs { id(1) } else { id(3) }),
+            branch: Some("refs/heads/review-tabs".to_owned()),
+        }),
         Operation::History { scope, .. } => {
             let commits = match scope {
                 HistoryScope::Tips { search, .. } => commits()
@@ -304,6 +334,49 @@ fn answer(query: Query, empty: bool) -> Answer {
                 .find(|commit| commit.id == id)
                 .unwrap_or_else(|| commits().remove(0)),
         ),
+        Operation::WorktreeSummary => {
+            Answer::WorktreeSummary(ev_protocol::git_review::WorktreeSummary {
+                unstaged: if empty || docs { 0 } else { 2 },
+                staged: usize::from(!empty && !docs),
+            })
+        }
+        Operation::Worktree => {
+            use ev_protocol::git_review::{ChangeGroup, WorktreeFile};
+            let mut changes = Vec::new();
+            if !empty && !docs {
+                for (path, group, status, added, removed) in [
+                    (
+                        "crates/ev-desk/src/review.rs",
+                        ChangeGroup::Unstaged,
+                        FileStatus::Modified,
+                        4,
+                        2,
+                    ),
+                    (
+                        "docs/ev-desk/changes.md",
+                        ChangeGroup::Staged,
+                        FileStatus::Added,
+                        3,
+                        0,
+                    ),
+                    ("notes.md", ChangeGroup::Untracked, FileStatus::Added, 0, 0),
+                ] {
+                    changes.push(WorktreeFile {
+                        group,
+                        file: File {
+                            path: path.to_owned(),
+                            status,
+                            added,
+                            removed,
+                            binary: false,
+                            mode: None,
+                            unreadable_path: false,
+                        },
+                    });
+                }
+            }
+            Answer::Worktree(changes)
+        }
         Operation::Files { trees } => {
             let files = if empty || trees.base.as_deref() == Some(trees.head.as_str()) {
                 Vec::new()
@@ -331,7 +404,7 @@ fn answer(query: Query, empty: bool) -> Answer {
             };
             Answer::Files(files)
         }
-        Operation::Patch { path, .. } => {
+        Operation::Patch { path, .. } | Operation::WorktreePatch { path, .. } => {
             let source = std::path::Path::new(&path)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
@@ -378,13 +451,32 @@ fn answer(query: Query, empty: bool) -> Answer {
 #[cfg(feature = "probe")]
 fn answer_pulls(ui: &mut Ui, view: &mut Review, state: usize) {
     let ticket = view.ticket + 1;
-    if view.mode == super::Mode::Pulls
+    if view.pull.is_some() {
+        let root = view.root.clone();
+        let request = view
+            .pull
+            .as_mut()
+            .and_then(|pull| pull.request(&root, ticket));
+        if let Some(request) = request {
+            view.ticket = ticket;
+            let answer = crate::wiring::PullsAnswer::prepare(pull_answer(&request, state));
+            if let Some(pull) = view.pull.as_mut() {
+                pull.answer(ticket, answer);
+            }
+            ui.request_frame();
+        }
+    } else if view.mode == super::Mode::Pulls
         && view.repo.is_some()
         && let Some(request) = view.pulls.request(ui, &view.root, ticket)
     {
         view.ticket = ticket;
-        view.pulls
-            .answer(ui.now(), ticket, pull_answer(&request, state));
+        view.pulls.answer(
+            ui.now(),
+            ticket,
+            // the gallery derives its synthetic answers in the frame: it
+            // measures no frame and needs the bodies the reader shows
+            crate::wiring::PullsAnswer::prepare(pull_answer(&request, state)),
+        );
         ui.request_frame();
     }
 }
@@ -416,9 +508,25 @@ fn pull_answer(
             item["body"] = json!("Keep the selected worktree when the repository is refreshed. A late response from another machine must not replace the current selection.");
             Reply::Conversation(serde_json::from_value(json!({
                 "repository":REPO,"item":item,"complete":true,
-                "comments":[{"author":{"login":"eli"},"body":"Verified the same PR number on both machines."}],
-                "reviews":[{"author":{"login":"riley"},"state":"CHANGES_REQUESTED","body":"Please cover the narrow layout."}],
-                "threads":[{"path":"src/review.rs","line":42,"resolved":false,"outdated":false,"html_url":"https://github.com/example/ev/pull/42#discussion_r123","comments":[{"author":{"login":"riley"},"body":"Keep this check tied to the selected route."}]}]
+                "comments":[
+                    {"author":{"login":"eli"},"body":"Verified the same PR number on both machines. The `select` check needs [the route](https://example.com/route) to stay current.","created_at":"2026-10-18T14:03:00Z"},
+                    {"author":{"login":"maya"},"body":"The comment write lane lands separately; this reader stays read-only.","created_at":"2026-10-18T15:26:00Z"}
+                ],
+                "reviews":[
+                    {"author":{"login":"riley"},"state":"COMMENTED","body":"","submitted_at":"2026-10-18T16:00:00Z"},
+                    {"author":{"login":"riley"},"state":"APPROVED","body":"","submitted_at":"2026-10-19T09:12:00Z"},
+                    {"author":{"login":"sam"},"state":"CHANGES_REQUESTED","body":"Please cover the narrow layout.","submitted_at":"2026-10-19T10:04:00Z"}
+                ],
+                "threads":[
+                    {"path":"src/review.rs","line":42,"resolved":false,"outdated":false,"html_url":"https://github.com/example/ev/pull/42#discussion_r123","comments":[
+                        {"author":{"login":"riley"},"body":"Keep this check tied to the selected route.","created_at":"2026-10-18T16:00:00Z"},
+                        {"author":{"login":"maya"},"body":"Covered by the route fence in `select`.","created_at":"2026-10-18T17:05:00Z"},
+                        {"author":{"login":"riley"},"body":"Confirmed on the narrow frame.","created_at":"2026-10-19T08:44:00Z"}
+                    ]},
+                    {"path":"docs/ev-desk/changes.md","original_line":12,"resolved":true,"outdated":true,"html_url":"https://github.com/example/ev/pull/42#discussion_r456","comments":[
+                        {"author":{"login":"sam"},"body":"An outdated anchor stays readable.","created_at":"2026-10-17T11:20:00Z"}
+                    ]}
+                ]
             })).expect("synthetic pull conversation"))
         }
     }))

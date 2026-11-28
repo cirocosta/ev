@@ -14,10 +14,12 @@ use ev_draw::{
 };
 use ev_edit::highlight::{Language, highlight_language};
 use ev_live::Tree;
-use ev_protocol::git_review::{File, FileStatus, Patch};
+use ev_protocol::git_review::{File, FileStatus, Patch, PatchUnavailable};
+#[cfg(feature = "perf")]
+use ev_ui::surface::Anchor;
 use ev_ui::{
     Context, Id, PaintCx, SurfaceView,
-    surface::{Anchor, Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
+    surface::{Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
 };
 
 use crate::text::run;
@@ -52,12 +54,14 @@ enum Content {
 }
 
 // Source identity is independent of the draw ID and of the destination format.
+#[cfg(feature = "perf")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Side {
     Before,
     After,
 }
 
+#[cfg(feature = "perf")]
 impl Content {
     fn source_lines(&self) -> [Option<(Side, u64)>; 2] {
         let (before, after) = match self {
@@ -463,10 +467,14 @@ pub struct PreparedPatch {
     split: Vec<Content>,
     pub unreadable: bool,
     pub empty: bool,
+    unavailable: Option<Arc<str>>,
 }
 
 impl PreparedPatch {
     pub(super) fn new(patch: &Patch) -> Self {
+        if let Some(reason) = patch.unavailable {
+            return Self::refused(reason);
+        }
         let mut unified = Vec::new();
         let mut split = Vec::new();
         append(&mut unified, patch, false);
@@ -476,6 +484,29 @@ impl PreparedPatch {
             split,
             unreadable: patch.unreadable_text,
             empty: patch.diff.hunks.is_empty() && patch.diff.more == 0,
+            unavailable: None,
+        }
+    }
+
+    /// A host refused this one file's preview; its row keeps its place
+    /// and the rest of the reader keeps working.
+    pub(super) fn refused(reason: PatchUnavailable) -> Self {
+        Self::unavailable(match reason {
+            PatchUnavailable::Oversized => "This file is too large to preview.",
+            PatchUnavailable::Unsupported => "This file cannot be previewed.",
+            PatchUnavailable::Gone => "This file changed before its preview was read.",
+            PatchUnavailable::Unknown => "Preview unavailable.",
+        })
+    }
+
+    /// The exact words of an older server's file-local refusal.
+    pub(super) fn unavailable(message: &str) -> Self {
+        Self {
+            unified: Vec::new(),
+            split: Vec::new(),
+            unreadable: false,
+            empty: false,
+            unavailable: Some(message.into()),
         }
     }
 
@@ -670,6 +701,7 @@ impl Diff {
         )
     }
 
+    #[cfg(feature = "perf")]
     fn visible_anchor(&mut self, anchor: Anchor) -> Anchor {
         let clip = self.view.presented_clip();
         let viewport = self.view.surface().shown_viewport();
@@ -690,6 +722,7 @@ impl Diff {
     }
 
     /// The comparison rail owns file selection. Only index the selected patch.
+    #[cfg(feature = "perf")]
     pub(super) fn show_selected(
         &mut self,
         file: &File,
@@ -836,6 +869,32 @@ impl Diff {
         }
     }
 
+    pub(super) fn update_stack_patch(
+        &mut self,
+        index: usize,
+        file: &File,
+        patch: &PreparedPatch,
+        split: bool,
+    ) {
+        let Some(body) = self.stack_body(index, file, Some(patch), split) else {
+            return;
+        };
+        let start = self.rows.0.partition_point(|row| row.group < Some(index)) + 1;
+        let end = self.rows.0.partition_point(|row| row.group <= Some(index));
+        if start > end {
+            return;
+        }
+        let count = body.len();
+        self.rows.0.splice(start..end, body);
+        self.view.surface_mut().set_rows(
+            self.rows.clone(),
+            &[Change {
+                old: start..end,
+                new: start..start + count,
+            }],
+        );
+    }
+
     fn stack_rows(&mut self, files: &[File], patches: &super::StackPatches, split: bool) -> Rows {
         self.groups.clear();
         let mut rows = Vec::new();
@@ -871,7 +930,9 @@ impl Diff {
             contents.push(Content::Header("Binary file changed.".into()));
         } else {
             let patch = patch?;
-            if patch.unreadable {
+            if let Some(message) = &patch.unavailable {
+                contents.push(Content::Header(Arc::clone(message)));
+            } else if patch.unreadable {
                 contents.push(Content::Header(
                     "The file contents are not UTF-8. Preview unavailable.".into(),
                 ));
@@ -898,15 +959,25 @@ impl Diff {
         self.groups.get(index).is_some_and(|group| group.ready)
     }
 
+    pub(super) fn visible_files(&self) -> impl Iterator<Item = usize> + '_ {
+        let range = self
+            .view
+            .layout()
+            .map_or(0..0, |layout| layout.rows_in_view.clone());
+        let range = if range.end <= self.rows.len() {
+            range
+        } else {
+            0..0
+        };
+        let mut previous = None;
+        self.rows.0.range(range).filter_map(move |item| {
+            let group = item.group?;
+            (previous.replace(group) != Some(group)).then_some(group)
+        })
+    }
+
     pub fn waiting(&self) -> Option<usize> {
-        let range = self.view.layout()?.rows_in_view.clone();
-        if range.end > self.rows.len() {
-            return None;
-        }
-        self.rows
-            .0
-            .range(range)
-            .filter_map(|item| item.group)
+        self.visible_files()
             .find(|&group| self.groups.get(group).is_some_and(|group| !group.ready))
     }
 

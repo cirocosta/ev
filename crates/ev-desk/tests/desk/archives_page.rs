@@ -313,10 +313,11 @@ fn archiving_starts_at_once_and_another_clients_control_arms_the_next_click() {
         ["archive owner claim=false force=false owner=true"]
     );
     // the second click takes control and archives, with no dialog between
+    rig.desk().open_session(&key);
+    rig.settle("the tab", |desk| !desk.tabs().is_empty());
     rig.desk().archive(&key);
-    rig.settle("the archive", |desk| {
-        desk.notice() == Some("Archived owner")
-    });
+    rig.settle("the archive", |desk| desk.tabs().is_empty());
+    assert_ne!(rig.desk().notice(), Some("Archived owner"));
     assert_eq!(
         world.calls()[1],
         "archive owner claim=true force=false owner=true"

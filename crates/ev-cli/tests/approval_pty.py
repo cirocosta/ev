@@ -20,7 +20,8 @@ path = "/v1/sessions/" + sid
 other = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 other_path = "/v1/sessions/" + other
 stamp = "2026-11-13T00:00:00Z"
-session = dict(id=sid, cwd=root, status="running", updated=stamp)
+session = dict(id=sid, cwd=root, status="running", updated=stamp,
+               model="fixture-model", effort="medium")
 decisions = []
 commands = []
 history = threading.Event()
@@ -179,6 +180,11 @@ def exercise(proc):
         assert commands == [], commands
         return
     if scenario == "loading-help":
+        banner = wait("/help lists commands; Ctrl-D detaches")
+        expected = (f"  session: {sid}\r\n  cwd: {root}\r\n"
+                    "  model: fixture-model#medium\r\n  \r\n"
+                    "  /help lists commands; Ctrl-D detaches")
+        assert banner.endswith(expected.encode()), banner
         assert history.wait(5)
         wait("loading> ")
         os.write(master, b"/help close\r")

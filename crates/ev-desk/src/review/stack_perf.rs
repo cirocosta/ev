@@ -7,7 +7,7 @@ use ev_draw::arena::{Arena, HeapBlocks};
 use ev_draw::atlas::Atlas;
 use ev_draw::text::{FixedShaper, ShapeCache, Shaper};
 use ev_gauge::{Case, Run};
-use ev_host::{Appearance, Waker};
+use ev_host::{Appearance, Time, Waker};
 use ev_protocol::{
     DiffFacts, Hunk,
     git_review::{File, FileStatus, Patch},
@@ -212,7 +212,7 @@ fn sweep<const N: usize, const FORMAT: bool>(run: &mut Run) {
             let arriving = patch(&files[0]);
             review.pending = Some((1, review.patch_request().unwrap()));
             run.sample(|| {
-                assert!(review.answer(1, Ok(Received::Patch(arriving))));
+                assert!(review.answer(Time::default(), 1, Ok(Received::Patch(arriving))));
                 review.adopt_stack(false, false, || {});
             });
             assert!(review.diff.patch_ready(0));

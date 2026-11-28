@@ -148,6 +148,7 @@ mod menu_focus;
 mod message_chip;
 mod messages;
 mod mode_separators;
+mod monitor;
 mod open_lookup;
 mod page_shell;
 mod paint;

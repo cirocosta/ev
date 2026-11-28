@@ -85,7 +85,6 @@ impl Review {
             self.picker.open = false;
         } else {
             self.picker.open();
-            self.ref_picker = None;
         }
         ui.request_frame();
     }

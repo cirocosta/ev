@@ -51,9 +51,9 @@ poses remain available through ordinary `showcase --auto`.
 
 `ev-view showcase --gallery changes` opens the production
 [Repository Changes](repository-changes.md) view with two synthetic checkouts, a graph,
-commit messages and file patches. Switch among Compare, History and
-Commit walk, open a commit, or try the loading, empty and unavailable
-states. Light/Dark applies the same palette used in a live review.
+commit messages and file patches. Open staged changes, unstaged changes,
+or a commit from History, or try the loading, empty and unavailable states.
+Light/Dark applies the same palette used in a live review.
 
 ## Explorer filename find
 

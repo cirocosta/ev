@@ -17,7 +17,9 @@ use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit, CGScrollPhas
 use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSString};
 use objc2_quartz_core::CACurrentMediaTime;
 
-use super::window_test::{PRIMARY_TITLE, WHEEL_PEER_TITLE, frame_routes_since, frames_since};
+use super::window_test::{
+    PRIMARY_TITLE, WHEEL_PEER_TITLE, frame_modes_since, frame_routes_since, frames_since,
+};
 use super::{LOG, REACT, React, fail, log_len, since};
 
 /// What a probe works on.
@@ -362,33 +364,32 @@ pub fn live_resize_start(env: &Env) {
     env.view.viewWillStartLiveResize();
     env.window
         .setContentSize(objc2_foundation::NSSize::new(520.0, 360.0));
+    check_live_resize(mark, &["resized", "resized", "frame"]);
+}
+
+fn check_live_resize(mark: usize, want: &[&str]) {
     let events = since(mark);
     let shape: Vec<&str> = events
         .iter()
         .filter_map(|e| match e {
             Event::Resized { .. } => Some("resized"),
-            Event::Frame(f) if f.kind == ev_host::FrameKind::Resize => Some("resize-frame"),
-            Event::Frame(_) => Some("other-frame"),
+            Event::Frame(_) => Some("frame"),
             _ => None,
         })
         .collect();
-    check(shape == ["resized", "resized", "resize-frame"], || {
-        format!("live resize step: {shape:?}")
-    });
-    let transactions: Vec<bool> = LOG.with(|log| {
-        log.borrow()[mark..]
-            .iter()
-            .filter(|entry| matches!(&entry.event, Some(Event::Frame(f)) if f.kind == ev_host::FrameKind::Resize))
-            .map(|entry| entry.tx)
-            .collect()
-    });
-    check(transactions == [true], || {
-        format!("live resize transaction: {transactions:?}")
+    check(shape == want, || format!("live resize step: {shape:?}"));
+    let frames = frame_modes_since(mark);
+    check(frames == [(FrameKind::Resize, true)], || {
+        format!("live resize frame: {frames:?}")
     });
 }
 
-/// The live resize ends: one immediate frame, without the transaction.
-pub fn live_resize_end(env: &Env) {
+/// Changing size again must restore the transaction before release.
+pub fn live_resize_move_and_end(env: &Env) {
+    let mark = log_len();
+    env.window
+        .setContentSize(objc2_foundation::NSSize::new(540.0, 370.0));
+    check_live_resize(mark, &["resized", "frame"]);
     env.view.viewDidEndLiveResize();
 }
 

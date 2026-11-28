@@ -443,7 +443,7 @@ def text(start=0):
 def client(*args):
     return subprocess.Popen([binary, *args], cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
 def session_id(start=0):
-    return re.search(r'ev session ([a-f0-9]+)', text(start)).group(1)
+    return re.search(r'session: ([a-f0-9]+)', text(start)).group(1)
 def session(id):
     return request('GET', '/v1/sessions/'+id)
 def ended(process, label):
@@ -468,7 +468,7 @@ def detach():
     # a running turn: the notice must say it goes on, and how to reach it.
     start = len(raw)
     process = client('HANG')
-    wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'running', 'running')
+    wait(lambda: 'session:' in text(start) and session(session_id(start))['status'] == 'running', 'running')
     id = session_id(start)
     os.write(master, b'/help\r')
     wait(lambda: 'Commands:' in text(start), 'help')
@@ -496,7 +496,7 @@ def detach():
     # a closed session cannot be returned to.
     start = len(raw)
     process = client()
-    wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
+    wait(lambda: 'session:' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
     enter(b'/effort', 'ev: effort:')
     mark = len(raw)
     os.write(master, b'/close\r')
@@ -506,7 +506,7 @@ def detach():
 def interrupt():
     start = len(raw)
     process = client('RUN-SHELL')
-    wait(lambda: 'ev session' in text(start) and session(session_id(start)).get('shells') == 1, 'running shell')
+    wait(lambda: 'session:' in text(start) and session(session_id(start)).get('shells') == 1, 'running shell')
     # no row prints until the shell's yield, so the status has to show it.
     wait(lambda: '[run sleep 20' in text(start), 'running shell in the status')
     # the shell call is still waiting: the turn has not moved on.
@@ -523,7 +523,7 @@ def human_shell():
     process = client()
     gate = os.path.join(root, 'release-shell')
     try:
-        wait(lambda: 'ev session' in text() and session(session_id())['status'] == 'idle', 'new session')
+        wait(lambda: 'session:' in text() and session(session_id())['status'] == 'idle', 'new session')
         sid = session_id()
         commands = '/v1/sessions/'+sid+'/commands'
         request('POST', commands, {'type':'control.claim'})
@@ -564,7 +564,7 @@ def control():
     # a stray Enter must leave a running turn with the client driving it.
     start = len(raw)
     process = client('HANG')
-    wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'running', 'running')
+    wait(lambda: 'session:' in text(start) and session(session_id(start))['status'] == 'running', 'running')
     id = session_id(start)
     request('POST', '/v1/sessions/'+id+'/commands', {'type':'control.claim'})
     wait(lambda: 'takes control' in text(start) and re.search(r'\[observing[^\]]*\]\s*> ', text(start)), 'observer prompt after the control notice')
@@ -597,7 +597,7 @@ def control():
 def prompt_input():
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 16, 36, 0, 0))
     process = client('ASK-TWO-PARTS')
-    wait(lambda: ask_requested.is_set() and 'ev session' in text(), 'turn waiting to ask')
+    wait(lambda: ask_requested.is_set() and 'session:' in text(), 'turn waiting to ask')
     os.write(master, b'2')
     wait(lambda: '> 2' in text(), 'ordinary draft')
     mark = len(raw)
@@ -672,7 +672,7 @@ def question_outage():
 def status_freshness():
     import socketserver
     process = client()
-    wait(lambda: 'ev session' in text() and session(session_id())['status'] == 'idle', 'new session')
+    wait(lambda: 'session:' in text() and session(session_id())['status'] == 'idle', 'new session')
     sid = session_id()
     path = '/v1/sessions/'+sid
     request('POST', path+'/commands', {'type':'control.claim'})
@@ -745,7 +745,7 @@ def status_freshness():
 def outage():
     start = len(raw)
     process = client()
-    wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
+    wait(lambda: 'session:' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
     id = session_id(start)
     enter(b'/effort', 'ev: effort:')
     # a crash leaves its socket behind and no client replaces the server.
@@ -830,12 +830,15 @@ def settings():
 def resume():
     start = len(raw)
     process = client()
-    wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
+    wait(lambda: 'session:' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
     id = session_id(start)
+    wait(lambda: 'model: fixture-model\r\n' in text(start), 'model without effort in banner')
     enter(b'/effort', 'ev: effort:')
     os.write(master, b'/quit\r')
     ended(process, 'quit')
+    start = len(raw)
     process = client('resume', '--model', 'other-model', '--effort', 'high', id)
+    wait(lambda: 'model: other-model#high' in text(start), 'configured model in banner')
     enter(b'/model', 'ev: model: other-model')
     enter(b'/effort', 'ev: effort: high')
     os.write(master, b'/quit\r')
@@ -862,7 +865,7 @@ def zero_columns():
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 0, 0, 0, 0))
     start = len(raw)
     process = client()
-    wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
+    wait(lambda: 'session:' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
     enter(b'/effort', 'ev: effort:')
     os.write(master, b'typed text')
     wait(lambda: '> typed text' in text(start), 'the draft')
@@ -1094,7 +1097,7 @@ try:
         assert_committed()
         os.write(master, b'\x03')
         wait_for(lambda: line().strip() == '>', 'clear edited draft')
-    session_id = re.search(rb'ev session ([a-f0-9]+)', raw).group(1).decode()
+    session_id = re.search(rb'session: ([a-f0-9]+)', raw).group(1).decode()
     def session_info():
         return request('GET', '/v1/sessions/'+session_id)
     def controller():

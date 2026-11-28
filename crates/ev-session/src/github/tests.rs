@@ -1362,3 +1362,54 @@ fn a_hung_cli_is_stopped_and_holds_up_nothing_else() {
     });
     assert_eq!(gh_runs(home.path()), 1, "one ask for every request");
 }
+
+/// A secondary rate limit can arrive as a 403. Its headers or words make it
+/// a temporary refusal, not a decision that the credential cannot read the
+/// pull request.
+#[test]
+fn a_secondary_rate_limit_is_unavailable_before_a_forbidden_denial() {
+    let answer = |status: StatusCode, headers: &[(&str, &str)], message: &str| {
+        let mut map = HeaderMap::new();
+        for (name, value) in headers {
+            map.insert(
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                reqwest::header::HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        Answer {
+            status,
+            headers: map,
+            body: json!({"message": message}),
+        }
+    };
+
+    let retry_after = answer(
+        StatusCode::FORBIDDEN,
+        &[("retry-after", "60")],
+        "You have exceeded a secondary rate limit",
+    );
+    assert_eq!(
+        refusal(&retry_after, "the pull request").code,
+        ErrorCode::Unavailable
+    );
+
+    let words = answer(
+        StatusCode::FORBIDDEN,
+        &[],
+        "You have exceeded a secondary rate limit",
+    );
+    assert_eq!(
+        refusal(&words, "the pull request").code,
+        ErrorCode::Unavailable
+    );
+
+    let denied = answer(
+        StatusCode::FORBIDDEN,
+        &[],
+        "Resource not accessible by integration",
+    );
+    assert_eq!(
+        refusal(&denied, "the pull request").code,
+        ErrorCode::Forbidden
+    );
+}

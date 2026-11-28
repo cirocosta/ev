@@ -337,10 +337,19 @@ pub fn run(
     let (sender, receiver) = mpsc::sync_channel(64);
     let mut ui = Ui::new(app, client, session, args, prompt, sender.clone());
     let reader = Reader::start(sender, ui.painted_prompt.token.clone());
+    let session = &ui.session;
+    let location = match &session.pod {
+        Some(pod) => format!("pod: {}", pod.place()),
+        None => format!("cwd: {}", session.cwd),
+    };
+    let model = match (session.model.as_str(), session.effort.as_str()) {
+        ("", _) => "unknown".to_owned(),
+        (model, "") => model.to_owned(),
+        (model, effort) => format!("{model}#{effort}"),
+    };
     ui.print(&format!(
-        "ev session {} | {}\n/help lists commands; Ctrl-D detaches",
-        ui.session.id,
-        place(&ui.session)
+        "session: {}\n{location}\nmodel: {model}\n\n/help lists commands; Ctrl-D detaches",
+        session.id
     ))?;
     ui.follow();
     if app.local_client(&ui.client) {

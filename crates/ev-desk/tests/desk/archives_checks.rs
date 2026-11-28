@@ -258,16 +258,14 @@ fn archiving_a_session_keeps_the_tab_that_holds_an_unsent_message() {
         .field
         .set_text("half a thought");
     rig.desk().archive(&live);
-    rig.settle("the archive", |desk| {
-        desk.notice().is_some_and(|n| n.starts_with("Archived"))
+    rig.settle("the kept-draft notice", |desk| {
+        desk.notice() == Some("Tabs with unsent drafts stay open.")
     });
     assert_eq!(rig.desk().tabs().len(), 1, "the tab stays");
     assert_eq!(
         rig.desk().feed().expect("a tab").composer.field.text(),
         "half a thought"
     );
-    let notice = rig.desk().notice().expect("a notice").to_owned();
-    assert!(notice.contains("unsent message"), "{notice}");
 }
 
 /// Presses and releases at `at`, with `between` run after the press and
@@ -455,7 +453,7 @@ fn finish_archive_cleanup_is_offered_to_a_closed_session_only() {
         &[],
         "",
     ));
-    let (mut rig, _world) = rig(vec![
+    let (mut rig, world) = rig(vec![
         session("anchor", "Anchor", SessionStatus::Idle, 900),
         live,
         done,
@@ -474,6 +472,15 @@ fn finish_archive_cleanup_is_offered_to_a_closed_session_only() {
     });
     rig.pump();
     assert!(rig.rect_of("Finish archive cleanup").is_some());
+    assert!(rig.desk().tabs().is_empty());
+    rig.click_label("Finish archive cleanup");
+    rig.settle("cleanup completion without a tab", |desk| {
+        desk.notice() == Some("Archived done-one")
+    });
+    assert_eq!(
+        world.calls(),
+        ["archive done-one claim=false force=false owner=true"]
+    );
 }
 
 #[test]

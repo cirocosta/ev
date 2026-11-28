@@ -802,7 +802,7 @@ impl Desk {
         self.wiring.hub().archive_session(key, mode, move |report| {
             inbox.push(Mail::Archived(host, asked, report), &waker);
         });
-        self.notify(format!("Archiving {}...", key.id));
+        self.notify_at(host, archive_pending(key));
     }
 
     /// What keeps `key` from being archived now: an open file of it or of
@@ -836,7 +836,8 @@ impl Desk {
     pub(crate) fn archived(&mut self, host: NoticeHost, key: &SessionKey, report: &ArchiveReport) {
         self.again = true;
         let page = self.archives.take();
-        let mut held = 0;
+        let mut held_draft = false;
+        let mut closed_tab = false;
         for done in &report.archived {
             let at = self.tabs.iter().position(|t| t.key == *done);
             if let Some(at) = at {
@@ -846,19 +847,29 @@ impl Desk {
                     !t.data.composer.field.text().is_empty() || !t.data.composer.attach.is_empty()
                 });
                 if unsent {
-                    held += 1;
+                    held_draft = true;
                 } else {
                     self.close_tab(at);
+                    closed_tab = true;
                 }
             }
         }
         self.archives = page;
         let Some((stopped, error)) = &report.stopped else {
-            let mut note = format!("Archived {}", crate::archives::short(&key.id));
-            if held > 0 {
-                note.push_str(": its tab stays open, it holds an unsent message");
+            if held_draft {
+                self.notify_at(host, "Tabs with unsent drafts stay open.".into());
+            } else if !closed_tab {
+                self.notify_at(
+                    host,
+                    format!("Archived {}", crate::archives::short(&key.id)),
+                );
+            } else if self
+                .notice
+                .as_ref()
+                .is_some_and(|notice| notice.host == host && notice.text == archive_pending(key))
+            {
+                self.notice = None;
             }
-            self.notify_at(host, note);
             return;
         };
         match error {
@@ -893,6 +904,10 @@ impl Desk {
             }
         }
     }
+}
+
+fn archive_pending(key: &SessionKey) -> String {
+    format!("Archiving {}...", key.id)
 }
 
 /// What an open file says against archiving: `(session, unsaved edits,

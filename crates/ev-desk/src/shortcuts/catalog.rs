@@ -86,7 +86,7 @@ pub const CATALOG: &[Entry] = &[
     // `/timeline`; the button went with the title bar, and the command
     // takes its place with no default key
     unbound("app.timeline", "Toggle Timeline"),
-    app("app.file_preview", "Toggle File Preview", "cmd-shift-v"),
+    app("app.file_preview", "Open Preview", "cmd-shift-v"),
     composer("composer.edit", "Edit Message in Editor", "ctrl-g"),
     app("app.sidebar", "Toggle Sidebar", "cmd-b"),
     app("app.new_session", "New Session", "cmd-n"),

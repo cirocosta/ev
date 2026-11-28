@@ -421,11 +421,29 @@ pub(crate) fn image_type(bytes: &[u8]) -> Option<&'static str> {
 fn directory_flags() -> OFlags {
     OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
-fn open(root: &str, path: &str, directory: bool) -> Result<File, ServerError> {
-    let parts = safe_parts(path, directory)?;
-    let canonical = std::fs::canonicalize(root)?;
+/// Why opening a caller-named entry failed. `Refused` keeps the errno
+/// the fd-anchored walk produced, so a route can classify this one
+/// entry without looking at the joined path again.
+pub(crate) enum OpenError {
+    /// The anchored, nofollow walk refused the entry itself.
+    Refused(rustix::io::Errno),
+    /// The worktree anchor itself could not be opened.
+    Root(std::io::Error),
+    /// The caller's path was rejected before any open.
+    Path(ServerError),
+}
+pub(crate) fn open(root: &str, path: &str, directory: bool) -> Result<File, ServerError> {
+    open_entry(root, path, directory).map_err(|error| match error {
+        OpenError::Refused(errno) => ServerError::path(errno),
+        OpenError::Root(error) => error.into(),
+        OpenError::Path(error) => error,
+    })
+}
+pub(crate) fn open_entry(root: &str, path: &str, directory: bool) -> Result<File, OpenError> {
+    let parts = safe_parts(path, directory).map_err(OpenError::Path)?;
+    let canonical = std::fs::canonicalize(root).map_err(OpenError::Root)?;
     let root = rustix::fs::open(&canonical, directory_flags(), Mode::empty())
-        .map_err(std::io::Error::from)?;
+        .map_err(|errno| OpenError::Root(std::io::Error::from(errno)))?;
     let mut file = File::from(root);
     for (index, part) in parts.iter().enumerate() {
         let flags = if directory || index < parts.len() - 1 {
@@ -434,7 +452,7 @@ fn open(root: &str, path: &str, directory: bool) -> Result<File, ServerError> {
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK
         };
         let next =
-            rustix::fs::openat(&file, *part, flags, Mode::empty()).map_err(ServerError::path)?;
+            rustix::fs::openat(&file, *part, flags, Mode::empty()).map_err(OpenError::Refused)?;
         file = File::from(next);
     }
     Ok(file)

@@ -254,6 +254,50 @@ fn an_owner_that_has_not_bound_yet_is_waited_for() {
 }
 
 #[test]
+fn a_monitor_is_its_own_instance_per_target() {
+    let dir = scratch();
+    let workbench = identity(dir.path(), "home");
+    let target = |machine: &str, number: u64| {
+        crate::monitor::Monitor::new(machine, "/src/ev", "example/ev", number).expect("target")
+    };
+    let first = workbench.monitor(&target("", 42));
+    // the workbench keeps the instance key it always had.
+    assert_eq!(workbench.key().len(), 16);
+    assert_eq!(first.key().len(), 18);
+    assert_eq!(first.key(), workbench.monitor(&target("", 42)).key());
+    assert_ne!(first.key(), workbench.key(), "not the workbench's instance");
+    assert_ne!(
+        first.key(),
+        workbench.monitor(&target("", 43)).key(),
+        "another pull request is another window"
+    );
+    assert_ne!(
+        first.key(),
+        workbench.monitor(&target("ssh:beta", 42)).key(),
+        "another machine is another window"
+    );
+    let mut own = owner(&first);
+    let requests = own.requests().expect("requests");
+    // a repeat launch for the same target hands off to the window that has it.
+    other(&first)
+        .send(Request::Monitor {
+            machine: String::new(),
+            root: "/src/ev".into(),
+            owner: "example".into(),
+            name: "ev".into(),
+            number: 42,
+        })
+        .expect("send");
+    assert!(matches!(
+        recv(&requests),
+        Request::Monitor { number: 42, .. }
+    ));
+    // the other target and the workbench are owned at the same time.
+    let _second = owner(&workbench.monitor(&target("", 43)));
+    let _workbench = owner(&workbench);
+}
+
+#[test]
 fn identities_that_differ_are_independent() {
     let dir = scratch();
     let a = identity(dir.path(), "home-a");

@@ -1,42 +1,59 @@
-//! The read-only pull request mode of Changes.
+//! The compact pull request inbox of Changes.
+//!
+//! The list is only a list. Selecting a row opens one tab per pull request
+//! (see [`super::pull`]); this page owns the repository scope and the page
+//! reads, never a conversation.
+
 use std::{sync::Arc, time::Duration};
 
-use ev_live::{
-    RequestError,
-    github_pulls::{PageRequest, Reply, Request, Scope},
-};
-use ev_protocol::github_pulls::{Comment, PullConversation};
-use ev_ui::{Id, Sizing, Style, Ui};
+use ev_draw::color::Paint;
+use ev_live::github_pulls::{PageRequest, Reply, Request, Scope};
+use ev_ui::{Align, Id, Role, Sizing, Style, Ui};
 
-use super::page::{WIDE, bar, column, rule, state, text};
+use super::page::{state, text};
+use super::pull::state_label;
 use crate::{
     chrome::controls::{Button, Kind, button},
-    theme::{Styles, Type, role},
+    theme::{Styles, Type, radius, role, space},
 };
 
 #[derive(Default)]
 pub(super) struct Pulls {
     scope: Option<Scope>,
     pages: Vec<Arc<Reply>>,
-    detail: Option<Arc<Reply>>,
-    selected: Option<u64>,
     pending_page: Option<u64>,
-    pending_detail: Option<u64>,
     retry_at: Option<ev_host::Time>,
     retries: u32,
     page_error: Option<String>,
-    paging_conflict: bool,
-    detail_error: Option<String>,
+    /// The page the next read asks for. It stays set while that read is in
+    /// flight and after it fails, so a retry asks for the same page instead
+    /// of deriving one from rows that are still on screen.
     loading_page: Option<PageRequest>,
-    pub(super) start: Option<(Scope, u64)>,
+    /// Whether the read in flight is the repository resolution that comes
+    /// before a page.
+    resolving: bool,
+    /// An explicit refresh asks the checkout for its repository again, so a
+    /// changed origin starts a new scope instead of reading old pages.
+    revalidate: bool,
 }
 
 impl Pulls {
+    /// Keeps the list on screen and asks for its first page again. A reply
+    /// replaces the rows once it arrives.
     pub(super) fn refresh(&mut self) {
-        *self = Self {
-            loading_page: Some(PageRequest::First { revalidate: true }),
-            ..Self::default()
-        };
+        // a page read still in flight belongs to the old refresh: its answer
+        // is no longer the one this list waits for
+        self.pending_page = None;
+        self.page_error = None;
+        self.retries = 0;
+        self.retry_at = None;
+        self.loading_page = Some(PageRequest::First { revalidate: true });
+        self.resolving = false;
+        self.revalidate = true;
+    }
+
+    pub(super) fn scope(&self) -> Option<&Scope> {
+        self.scope.as_ref()
     }
 
     pub(super) fn request(&mut self, ui: &mut Ui, root: &str, ticket: u64) -> Option<Request> {
@@ -52,46 +69,48 @@ impl Pulls {
                 ui.request_frame_at(at);
             } else {
                 self.retry_at = None;
-                let request = match &self.scope {
-                    None => Some(Request::Resolve(root.to_owned())),
-                    Some(scope) => self
-                        .loading_page
-                        .take()
-                        .or_else(|| {
-                            self.pages
-                                .is_empty()
-                                .then_some(PageRequest::First { revalidate: false })
-                        })
-                        .map(|page| Request::Page(scope.clone(), page)),
-                };
-                if let Some(request) = request {
+                if std::mem::take(&mut self.revalidate) {
                     self.pending_page = Some(ticket);
-                    return Some(request);
+                    self.resolving = true;
+                    return Some(Request::Resolve(root.to_owned()));
+                }
+                let Some(scope) = self.scope.clone() else {
+                    self.pending_page = Some(ticket);
+                    self.resolving = true;
+                    return Some(Request::Resolve(root.to_owned()));
+                };
+                if self.loading_page.is_none() && self.pages.is_empty() {
+                    self.loading_page = Some(PageRequest::First { revalidate: false });
+                }
+                let page = self.loading_page.as_ref().map(|page| match page {
+                    PageRequest::First { revalidate } => PageRequest::First {
+                        revalidate: *revalidate,
+                    },
+                    PageRequest::More { page, paging } => PageRequest::More {
+                        page: *page,
+                        paging: paging.clone(),
+                    },
+                });
+                if let Some(page) = page {
+                    self.pending_page = Some(ticket);
+                    return Some(Request::Page(scope, page));
                 }
             }
         }
-        let scope = self.scope.as_ref()?;
-        let number = self.selected.filter(|_| {
-            self.pending_detail.is_none() && self.detail.is_none() && self.detail_error.is_none()
-        })?;
-        self.pending_detail = Some(ticket);
-        Some(Request::Conversation(scope.clone(), number))
+        None
     }
 
     pub(super) fn answer(
         &mut self,
         now: ev_host::Time,
         ticket: u64,
-        answer: Result<Arc<Reply>, RequestError>,
+        answer: crate::wiring::PullsAnswer,
     ) {
-        let page_lane = self.pending_page == Some(ticket);
-        if page_lane {
-            self.pending_page = None;
-        } else if self.pending_detail == Some(ticket) {
-            self.pending_detail = None;
-        } else {
+        if self.pending_page != Some(ticket) {
             return;
         }
+        self.pending_page = None;
+        let resolving = std::mem::take(&mut self.resolving);
         let valid = |repository: &str| {
             self.scope.as_ref().is_some_and(|scope| {
                 scope.route.is_current()
@@ -101,14 +120,30 @@ impl Pulls {
                     ))
             })
         };
-        match answer {
+        match answer.reply {
             Ok(answer) => match &*answer {
                 Reply::Resolved(scope) if scope.route.is_current() => {
+                    if self.scope.as_ref().is_some_and(|previous| {
+                        !previous
+                            .repository
+                            .owner
+                            .eq_ignore_ascii_case(&scope.repository.owner)
+                            || !previous
+                                .repository
+                                .name
+                                .eq_ignore_ascii_case(&scope.repository.name)
+                    }) {
+                        // the checkout now points at another repository: rows
+                        // from the old one are not this refresh's answer
+                        self.pages.clear();
+                    }
                     self.scope = Some(scope.clone());
                 }
-                Reply::PagingConflict(message) if page_lane => {
+                Reply::PagingConflict(message) => {
                     self.page_error = Some(message.clone());
-                    self.paging_conflict = true;
+                    // the page sequence is no longer the one this list was
+                    // reading: the retry starts the list again
+                    self.loading_page = Some(PageRequest::First { revalidate: true });
                 }
                 Reply::Page(page) if valid(&page.repository) => {
                     if page.source.as_deref() == Some("loading") {
@@ -117,51 +152,54 @@ impl Pulls {
                         } else {
                             self.retry_at = Some(now + Duration::from_millis(250 << self.retries));
                             self.retries += 1;
-                            self.loading_page = Some(PageRequest::First { revalidate: false });
+                            if self.loading_page.is_none() {
+                                self.loading_page = Some(PageRequest::First { revalidate: false });
+                            }
                         }
                         return;
                     }
                     self.retries = 0;
+                    self.loading_page = None;
                     if page.page.unwrap_or(1) == 1 {
                         self.pages.clear();
                     }
                     self.pages.push(answer);
                 }
-                Reply::Conversation(conversation)
-                    if valid(&conversation.repository)
-                        && self.selected == Some(conversation.item.summary.number) =>
-                {
-                    self.detail = Some(answer);
-                }
                 _ => {
-                    self.fail(
-                        page_lane,
-                        "The GitHub repository or selection changed. Refresh to try again.".into(),
-                    );
+                    self.page_error =
+                        Some("The GitHub repository changed. Refresh to try again.".into());
+                    // a page from a repository this list did not ask for is
+                    // not part of its sequence: resolve and start over
+                    self.revalidate = true;
+                    self.loading_page = Some(PageRequest::First { revalidate: true });
                 }
             },
-            Err(error) => self.fail(page_lane, error.to_string()),
+            Err(error) => {
+                self.page_error = Some(error.to_string());
+                if resolving {
+                    self.revalidate = true;
+                }
+                if self.loading_page.is_none() {
+                    self.loading_page = Some(PageRequest::First { revalidate: true });
+                }
+            }
         }
     }
 
-    fn fail(&mut self, page_lane: bool, message: String) {
-        if page_lane {
-            self.page_error = Some(message);
-        } else {
-            self.detail_error = Some(message);
-        }
-    }
-
-    #[allow(clippy::too_many_lines)] // list and detail share one selection for this frame
-    pub(super) fn show(&mut self, ui: &mut Ui, styles: &Styles, width: f32) {
+    /// Draws the inbox. Returns the selected row, which opens its own tab.
+    #[allow(clippy::too_many_lines)] // the list and its error lanes share one frame
+    pub(super) fn show(&mut self, ui: &mut Ui, styles: &Styles) -> Option<(u64, String)> {
         if self.pages.is_empty()
             && let Some(error) = &self.page_error
         {
             if retry(ui, styles, error, "Retry") {
-                *self = Self::default();
+                self.page_error = None;
+                if self.loading_page.is_none() {
+                    self.loading_page = Some(PageRequest::First { revalidate: true });
+                }
                 ui.request_frame();
             }
-            return;
+            return None;
         }
         if self
             .scope
@@ -169,7 +207,7 @@ impl Pulls {
             .is_some_and(|scope| !scope.route.is_current())
         {
             state(ui, styles, "The machine connection changed…");
-            return;
+            return None;
         }
         let shown = self.pages.last();
         let Some(Reply::Page(page)) = shown.map(AsRef::as_ref) else {
@@ -182,7 +220,7 @@ impl Pulls {
                     "Loading pull requests…"
                 },
             );
-            return;
+            return None;
         };
         let more = match page.has_more {
             Some(true) => Some(PageRequest::First { revalidate: true }),
@@ -197,272 +235,98 @@ impl Pulls {
         };
         if self.pages.len() == 1 && page.items.is_empty() && more.is_none() {
             state(ui, styles, "No open pull requests.");
-            return;
+            return None;
         }
-        let wide = width >= WIDE;
-        let expand = Style::column().size(Sizing::GROW, Sizing::GROW);
-        let mut picked = self.selected;
-        ui.container(
-            Id::new("pull-body"),
-            &Style::row().size(Sizing::GROW, Sizing::GROW),
-            |ui| {
-                if wide || picked.is_none() {
-                    ui.scroll(Id::new("pull-list"), &expand, |ui| {
-                        let mut seen = std::collections::HashSet::new();
-                        for row in self
-                            .pages
-                            .iter()
-                            .filter_map(|reply| match reply.as_ref() {
-                                Reply::Page(page) => Some(&page.items),
-                                _ => None,
-                            })
-                            .flatten()
-                            .filter(|row| seen.insert(row.number))
-                        {
-                            let label = format!("#{} {}", row.number, row.title);
-                            ui.container(Id::new("pull").with(row.number), &column(), |ui| {
-                                if button(
-                                    ui,
-                                    styles,
-                                    None,
-                                    Id::new("select"),
-                                    Button::new(Kind::Secondary, &label)
-                                        .truncate()
-                                        .on(picked == Some(row.number)),
-                                ) {
-                                    picked = Some(row.number);
-                                }
-                                let meta = format!(
-                                    "{} · {}",
-                                    row.author.login.as_deref().unwrap_or("Unknown author"),
-                                    row.state
-                                );
-                                text(ui, styles, "meta", &meta, Type::LABEL, role::TEXT_2, false);
-                            });
-                        }
-                        if let Some(error) = &self.page_error {
-                            if retry(ui, styles, error, "Retry list") {
-                                self.page_error = None;
-                                let restart = PageRequest::First { revalidate: true };
-                                self.loading_page =
-                                    Some(if std::mem::take(&mut self.paging_conflict) {
-                                        restart
-                                    } else {
-                                        more.unwrap_or(restart)
-                                    });
-                            }
-                        } else if let Some(next) = more
-                            && button(
-                                ui,
-                                styles,
-                                None,
-                                Id::new("more"),
-                                Button::new(Kind::Secondary, "Load More").enabled(
-                                    self.pending_page.is_none() && self.loading_page.is_none(),
-                                ),
-                            )
-                        {
-                            self.loading_page = Some(next);
-                        }
+        let mut open = None;
+        /// A compact inbox: the list keeps a readable column instead of
+        /// spanning a wide window edge to edge.
+        const WIDTH: f32 = 640.0;
+        let list = Style::column()
+            .size(Sizing::grow_between(0.0, WIDTH), Sizing::GROW)
+            .padding(ev_ui::Edges::xy(space::S8, space::S8));
+        let page = Style::column()
+            .size(Sizing::GROW, Sizing::GROW)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("pull-inbox"), &page, |ui| {
+            ui.scroll(Id::new("pull-list"), &list, |ui| {
+                let mut seen = std::collections::HashSet::new();
+                for row in self
+                    .pages
+                    .iter()
+                    .filter_map(|reply| match reply.as_ref() {
+                        Reply::Page(page) => Some(&page.items),
+                        _ => None,
+                    })
+                    .flatten()
+                    .filter(|row| seen.insert(row.number))
+                {
+                    let label = format!("#{} {}", row.number, row.title);
+                    let id = Id::new("pull").with(row.number);
+                    let style = Style::column()
+                        .size(Sizing::GROW, Sizing::FIT)
+                        .padding(ev_ui::Edges::xy(space::S12, space::S8))
+                        .gap(space::S2)
+                        .radius(radius::CONTROL);
+                    let style = if ui.hovered() == Some(ui.scoped(id)) {
+                        style.fill(Paint::indexed(role::FILL_1))
+                    } else {
+                        style
+                    };
+                    let response = ui.control(id, Role::Button, &label, &style, |ui, _| {
+                        text(ui, styles, "title", &label, Type::UI, role::TEXT, false);
+                        let meta = format!(
+                            "{} · {}",
+                            row.author.login.as_deref().unwrap_or("Unknown author"),
+                            state_label(&row.state)
+                        );
+                        text(ui, styles, "meta", &meta, Type::LABEL, role::TEXT_2, false);
                     });
+                    if response.clicked() {
+                        open = Some((row.number, row.title.clone()));
+                    }
                 }
-                if wide {
-                    rule(ui, "pull-divider", true);
+                if let Some(error) = &self.page_error {
+                    if retry(ui, styles, error, "Retry list") {
+                        self.page_error = None;
+                        // the failed read stays the next one: a refresh retries
+                        // its first page even though older rows still show
+                        if self.loading_page.is_none() {
+                            self.loading_page = Some(PageRequest::First { revalidate: true });
+                        }
+                    }
+                } else if let Some(next) = more
+                    && button(
+                        ui,
+                        styles,
+                        None,
+                        Id::new("more"),
+                        Button::new(Kind::Secondary, "Load More")
+                            .enabled(self.pending_page.is_none() && self.loading_page.is_none()),
+                    )
+                {
+                    self.loading_page = Some(next);
                 }
-                if wide || self.selected.is_some() {
-                    ui.container(Id::new("conversation"), &expand, |ui| {
-                        if !wide
-                            && button(
-                                ui,
-                                styles,
-                                None,
-                                Id::new("back"),
-                                Button::new(Kind::Secondary, "Back to pull requests"),
-                            )
-                        {
-                            picked = None;
-                        }
-                        if picked != self.selected {
-                            return;
-                        }
-                        if let Some(error) = &self.detail_error {
-                            if retry(ui, styles, error, "Retry conversation") {
-                                self.detail_error = None;
-                            }
-                            return;
-                        }
-                        match self.detail.as_deref() {
-                            Some(Reply::Conversation(detail)) => {
-                                if button(
-                                    ui,
-                                    styles,
-                                    None,
-                                    Id::new("start"),
-                                    Button::new(Kind::Primary, "Start session"),
-                                ) && let Some(scope) =
-                                    self.scope.as_ref().filter(|scope| scope.route.is_current())
-                                {
-                                    self.start = Some((scope.clone(), detail.item.summary.number));
-                                }
-                                ui.scroll(
-                                    Id::new("discussion").with(detail.item.summary.number),
-                                    &expand,
-                                    |ui| discussion(ui, styles, detail, self.scope.as_ref()),
-                                );
-                            }
-                            _ if self.selected.is_some() => {
-                                state(ui, styles, "Loading conversation…");
-                            }
-                            _ => state(
-                                ui,
-                                styles,
-                                "Select a pull request to read its conversation.",
-                            ),
-                        }
-                    });
-                }
-            },
-        );
-        if picked != self.selected {
-            self.selected = picked;
-            self.detail = None;
-            self.pending_detail = None;
-            self.detail_error = None;
-            ui.request_frame();
-        }
+            });
+        });
+        open
     }
 }
 
 fn retry(ui: &mut Ui, styles: &Styles, message: &str, label: &str) -> bool {
     let mut clicked = false;
-    ui.container(Id::new("pull-error"), &column(), |ui| {
-        text(ui, styles, "message", message, Type::UI, role::DANGER, true);
-        clicked = button(
-            ui,
-            styles,
-            None,
-            Id::new("retry"),
-            Button::new(Kind::Secondary, label),
-        );
-    });
-    clicked
-}
-
-fn discussion(ui: &mut Ui, styles: &Styles, detail: &PullConversation, scope: Option<&Scope>) {
-    let expected = scope.map(|scope| {
-        let repo = &scope.repository;
-        format!(
-            "{}/{}/{}/pull/{}",
-            repo.web_url, repo.owner, repo.name, detail.item.summary.number
-        )
-    });
-    ui.container(Id::new("description"), &column(), |ui| {
-        let title = format!(
-            "#{} {}",
-            detail.item.summary.number, detail.item.summary.title
-        );
-        text(ui, styles, "title", &title, Type::TITLE, role::TEXT, true);
-        let body = &detail.item.body;
-        text(
-            ui,
-            styles,
-            "body",
-            if body.is_empty() {
-                "No description."
-            } else {
-                body
-            },
-            Type::UI,
-            role::TEXT,
-            true,
-        );
-    });
-    if !detail.complete {
-        state(
-            ui,
-            styles,
-            "The server returned only part of this conversation.",
-        );
-    }
-    for (index, entry) in detail.comments.iter().chain(&detail.reviews).enumerate() {
-        ui.container(Id::new("entry").with(index as u64), &column(), |ui| {
-            comment(ui, styles, entry);
-        });
-    }
-    for (index, thread) in detail.threads.iter().enumerate() {
-        ui.container(Id::new("thread").with(index as u64), &column(), |ui| {
-            let status = match thread.resolved {
-                Some(true) => "Resolved",
-                Some(false) => "Unresolved",
-                None => "Resolution unknown",
-            };
-            let anchor = thread.line.or(thread.original_line).map_or_else(
-                || thread.path.clone(),
-                |line| format!("{}:{line}", thread.path),
-            );
-            let label = format!(
-                "{anchor} · {status}{}",
-                if thread.outdated { " · Outdated" } else { "" }
-            );
-            text(ui, styles, "anchor", &label, Type::LABEL, role::TEXT, true);
-            if let Some(url) = &thread.html_url
-                && expected
-                    .as_deref()
-                    .is_some_and(|expected| source_matches(url, expected))
-                && button(
-                    ui,
-                    styles,
-                    None,
-                    Id::new("source"),
-                    Button::new(Kind::Ghost, "Open on GitHub"),
-                )
-            {
-                crate::app::open_url(url);
-            }
-            for (index, entry) in thread.comments.iter().enumerate() {
-                ui.scope(Id::new("reply").with(index as u64), |ui| {
-                    comment(ui, styles, entry);
-                });
-            }
-        });
-    }
-}
-
-fn source_matches(raw: &str, expected: &str) -> bool {
-    let Some((mut url, _, _, _)) = ev_protocol::github_pull_url(raw) else {
-        return false;
-    };
-    url.set_fragment(None);
-    url.set_query(None);
-    url.username().is_empty()
-        && url.password().is_none()
-        && url.as_str().eq_ignore_ascii_case(expected)
-}
-
-fn comment(ui: &mut Ui, styles: &Styles, entry: &Comment) {
-    ui.container(Id::new("comment-header"), &bar(), |ui| {
-        text(
-            ui,
-            styles,
-            "author",
-            entry.author.login.as_deref().unwrap_or("Unknown author"),
-            Type::LABEL,
-            role::TEXT_2,
-            false,
-        );
-        if let Some(state) = &entry.state {
-            text(
+    ui.container(
+        Id::new("pull-error"),
+        &Style::column().gap(space::S8),
+        |ui| {
+            text(ui, styles, "message", message, Type::UI, role::DANGER, true);
+            clicked = button(
                 ui,
                 styles,
-                "review-state",
-                state,
-                Type::LABEL,
-                role::TEXT_2,
-                false,
+                None,
+                Id::new("retry"),
+                Button::new(Kind::Secondary, label),
             );
-        }
-    });
-    if !entry.body.is_empty() {
-        text(ui, styles, "body", &entry.body, Type::UI, role::TEXT, true);
-    }
+        },
+    );
+    clicked
 }

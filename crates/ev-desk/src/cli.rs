@@ -10,7 +10,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -28,6 +28,8 @@ pub enum Launch {
     /// Open the Settings page.
     Settings,
     Review(String),
+    /// Open the reader of one pull request in its own window.
+    Monitor(crate::monitor::Monitor),
 }
 
 /// Which session or file `dump` reads.
@@ -118,6 +120,8 @@ pub enum Error {
     Usage,
     /// A bad `dump`: print the message and [`DUMP_USAGE`], exit 2.
     Dump(String),
+    /// A bad `monitor`: print the message and [`USAGE`], exit 2.
+    Target(String),
 }
 
 impl fmt::Display for Error {
@@ -125,6 +129,7 @@ impl fmt::Display for Error {
         match self {
             Self::Usage => out.write_str(USAGE),
             Self::Dump(why) => write!(out, "{why}\n{DUMP_USAGE}"),
+            Self::Target(why) => write!(out, "{why}\n{USAGE}"),
         }
     }
 }
@@ -140,6 +145,8 @@ pub fn is_full_id(id: &str) -> bool {
 pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
     let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     match args.as_slice() {
+        // a monitoring window keeps no workbench, shared or isolated.
+        ["--isolated-workbench", "monitor", ..] => Err(Error::Usage),
         ["--isolated-workbench", rest @ ..] if !rest.contains(&"--isolated-workbench") => {
             match parse(rest)? {
                 Command::Window(launch) => Ok(Command::IsolatedWindow(launch)),
@@ -157,6 +164,7 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
         ["review", directory] if !directory.is_empty() => {
             Ok(Command::Window(Launch::Review((*directory).to_owned())))
         }
+        ["monitor", rest @ ..] => monitor(rest),
         ["settings"] => Ok(Command::Window(Launch::Settings)),
         ["sessions"] => Ok(Command::Sessions),
         ["showcase", rest @ ..] => showcase(rest),
@@ -171,6 +179,41 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
         ["dump", rest @ ..] => dump(rest),
         _ => Err(Error::Usage),
     }
+}
+
+/// `monitor` takes its target as `--flag VALUE` or `--flag=VALUE`, in any
+/// order, and each flag at most once. `--machine` is optional: empty is this
+/// machine.
+fn monitor(args: &[&str]) -> Result<Command, Error> {
+    let (mut machine, mut root, mut repository, mut number) = (None, None, None, None);
+    let mut words = args.iter().copied();
+    while let Some(word) = words.next() {
+        let (flag, inline) = match word.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (word, None),
+        };
+        let value = inline.or_else(|| words.next()).ok_or(Error::Usage)?;
+        let slot = match flag {
+            "--machine" => &mut machine,
+            "--root" => &mut root,
+            "--repo" => &mut repository,
+            "--number" => &mut number,
+            _ => return Err(Error::Usage),
+        };
+        if slot.replace(value).is_some() {
+            return Err(Error::Usage);
+        }
+    }
+    let root = root.ok_or(Error::Usage)?;
+    let repository = repository.ok_or(Error::Usage)?;
+    let number: u64 = number
+        .ok_or(Error::Usage)?
+        .parse()
+        .map_err(|_| Error::Usage)?;
+    let target =
+        crate::monitor::Monitor::new(machine.unwrap_or_default(), root, repository, number)
+            .map_err(Error::Target)?;
+    Ok(Command::Window(Launch::Monitor(target)))
 }
 
 /// `showcase` takes its numbers as `--flag N` or `--flag=N`.
@@ -297,6 +340,132 @@ mod tests {
             ok(&["open", "--local", ID]),
             Command::Window(Launch::Local(ID.into()))
         );
+    }
+
+    #[test]
+    fn a_monitor_names_its_pull_request() {
+        let target = crate::monitor::Monitor::new("", "/src/ev", "example/ev", 42).expect("target");
+        assert_eq!(
+            ok(&[
+                "monitor",
+                "--root",
+                "/src/ev",
+                "--repo",
+                "example/ev",
+                "--number",
+                "42"
+            ]),
+            Command::Window(Launch::Monitor(target))
+        );
+        // any order, and the `=` form; a remote root keeps its spelling.
+        let remote =
+            crate::monitor::Monitor::new("ssh:beta", "/srv/ev/", "Example/Ev", 7).expect("target");
+        assert_eq!(remote.root(), "/srv/ev");
+        assert_eq!(
+            ok(&[
+                "monitor",
+                "--number=7",
+                "--repo=Example/Ev",
+                "--machine=ssh:beta",
+                "--root=/srv/ev/"
+            ]),
+            Command::Window(Launch::Monitor(remote))
+        );
+    }
+
+    #[test]
+    fn a_monitor_refuses_an_incomplete_target() {
+        let check = |args: &[&str]| assert!(parse(args).is_err(), "{args:?}");
+        check(&["monitor"]);
+        check(&["monitor", "--root", "/src/ev"]);
+        check(&["monitor", "--root", "/src/ev", "--repo", "example/ev"]);
+        check(&[
+            "monitor",
+            "--root",
+            "/src/ev",
+            "--repo",
+            "example/ev",
+            "--number",
+        ]);
+        check(&[
+            "monitor",
+            "--root",
+            "/src/ev",
+            "--repo",
+            "example/ev",
+            "--number",
+            "x",
+        ]);
+        check(&[
+            "monitor",
+            "--root",
+            "/src/ev",
+            "--repo",
+            "example/ev",
+            "--number",
+            "0",
+        ]);
+        check(&[
+            "monitor",
+            "--root",
+            "src/ev",
+            "--repo",
+            "example/ev",
+            "--number",
+            "42",
+        ]);
+        // each part once, and no other flag.
+        check(&[
+            "monitor",
+            "--root",
+            "/src/ev",
+            "--repo",
+            "example/ev",
+            "--number",
+            "42",
+            "--root",
+            "/other",
+        ]);
+        check(&[
+            "monitor",
+            "--root",
+            "/src/ev",
+            "--repo",
+            "example/ev",
+            "--number",
+            "42",
+            "--name",
+            "x",
+        ]);
+        // a monitoring window keeps no workbench, isolated or not.
+        check(&[
+            "--isolated-workbench",
+            "monitor",
+            "--root",
+            "/src/ev",
+            "--repo",
+            "example/ev",
+            "--number",
+            "42",
+        ]);
+        // a refused target says why, then the usage.
+        let error = parse(&[
+            "monitor",
+            "--root",
+            "src/ev",
+            "--repo",
+            "example/ev",
+            "--number",
+            "42",
+        ])
+        .expect_err("relative root");
+        assert!(
+            error
+                .to_string()
+                .starts_with("the checkout root must be absolute"),
+            "{error}"
+        );
+        assert!(error.to_string().ends_with(USAGE), "{error}");
     }
 
     #[test]

@@ -621,3 +621,44 @@ impl Window for MacWindow {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FrameKind, FrameTime};
+
+    #[test]
+    fn live_resize_uses_the_delivered_frames_presentation_mode() {
+        // a detached layer, with frame delivery driven directly rather than
+        // by AppKit or a display link.
+        let shared = WindowShared::new(WindowId(1), CAMetalLayer::new());
+        let frame = |kind| FrameTime {
+            kind,
+            now: Time::default(),
+            target: Time::default(),
+            interval: 8_333_333,
+        };
+        let tx = || shared.layer.presentsWithTransaction();
+        let resize = frame(FrameKind::Resize);
+        shared.set_live_resize(true);
+        assert!(shared.begin_frame(resize));
+        assert!(tx(), "size changes present with the window edge");
+        shared.request_frame(|| false);
+        shared.end_frame();
+        assert!(tx(), "the AppKit transaction may still be open");
+
+        let held = frame(FrameKind::Clock);
+        assert!(shared.begin_frame(held));
+        assert!(!tx(), "held-size redraws present normally");
+        shared.end_frame();
+        assert!(!shared.begin_frame(held), "the request was consumed");
+
+        assert!(shared.begin_frame(resize));
+        assert!(tx(), "changing size again restores the transaction mode");
+        shared.end_frame();
+        assert!(!shared.begin_frame(held), "an idle hold does not draw");
+        assert!(tx(), "a rejected frame does not change the layer mode");
+        shared.set_live_resize(false);
+        assert!(!tx(), "release restores ordinary presentation");
+    }
+}

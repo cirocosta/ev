@@ -122,6 +122,12 @@ impl Desk {
             )
     }
 
+    pub(crate) fn dismiss_view_expansion(&mut self, serial: u64) {
+        if self.expansion.owner == Some(Resource::View(serial)) {
+            self.dismiss_expansion(false);
+        }
+    }
+
     pub(crate) fn dismiss_expansion(&mut self, restore: bool) {
         let Some(owner) = self.expansion.owner.take() else {
             return;
@@ -130,6 +136,7 @@ impl Desk {
             self.md_retirement.expanded(self.wiring.hub(), feed.view);
         }
         if let Resource::View(serial) = owner
+            && let Some(serial) = self.preview_file_serial(serial)
             && let Some(view) = self
                 .views
                 .file_mut(serial)
@@ -152,10 +159,11 @@ impl Desk {
             && (self.covered()
                 || !self.resource_visible(owner)
                 || !match owner {
-                    Resource::View(serial) => self.views.file(serial).is_some_and(|tab| {
-                        tab.mode.shows_preview()
-                            && tab.preview.as_ref().is_some_and(|p| p.expanded.is_some())
-                    }),
+                    Resource::View(serial) => self
+                        .preview_file_serial(serial)
+                        .and_then(|source| self.views.file(source))
+                        .and_then(|tab| tab.preview.as_ref())
+                        .is_some_and(|p| p.expanded.is_some()),
                     Resource::Session(serial) => self
                         .expansion
                         .feed
@@ -303,15 +311,17 @@ impl Desk {
             self.resource_visible(crate::panes::Resource::View(view.serial))
                 .then_some(view.serial)
                 .filter(|serial| {
-                    self.views.file(*serial).is_some_and(|tab| {
-                        tab.mode.shows_preview()
-                            && tab.preview.as_ref().is_some_and(|preview| {
-                                target.is_some() && target == preview.presented_node
-                            })
-                    })
+                    self.preview_file_serial(*serial)
+                        .and_then(|source| self.views.file(source))
+                        .and_then(|tab| tab.preview.as_ref())
+                        .is_some_and(|preview| target.is_some() && target == preview.presented_node)
                 })
         });
-        let Some(tab) = serial.and_then(|serial| self.views.file_mut(serial)) else {
+        let Some(serial) = serial else { return };
+        let Some(tab) = self
+            .preview_file_serial(serial)
+            .and_then(|source| self.views.file_mut(source))
+        else {
             return;
         };
         let Some(preview) = tab.preview.as_mut() else {
@@ -338,7 +348,6 @@ impl Desk {
             Some(crate::feed::hit::EXPAND)
                 if !preview.list().feed().sources().contains(&hit.id) =>
             {
-                let serial = tab.serial;
                 self.open_ready_expansion(serial, hit.id)
             }
             _ => false,
@@ -353,10 +362,12 @@ impl Desk {
     // input validates the presented hit first; synthetic poses share only
     // the accepted row's ready scene construction, never release capture.
     pub(crate) fn open_ready_expansion(&mut self, serial: u64, row: u64) -> bool {
+        let Some(source) = self.preview_file_serial(serial) else {
+            return false;
+        };
         let Some(preview) = self
             .views
-            .file_mut(serial)
-            .filter(|tab| tab.mode.shows_preview())
+            .file_mut(source)
             .and_then(|tab| tab.preview.as_mut())
         else {
             return false;
@@ -537,13 +548,15 @@ impl Desk {
     fn expanded_mut(&mut self) -> Option<&mut Expanded> {
         match self.expansion.owner? {
             Resource::Session(_) => Some(&mut self.expansion.feed.as_mut()?.view),
-            Resource::View(serial) => self
-                .views
-                .file_mut(serial)?
-                .preview
-                .as_mut()?
-                .expanded
-                .as_deref_mut(),
+            Resource::View(serial) => {
+                let source = self.preview_file_serial(serial)?;
+                self.views
+                    .file_mut(source)?
+                    .preview
+                    .as_mut()?
+                    .expanded
+                    .as_deref_mut()
+            }
         }
     }
 
@@ -646,6 +659,7 @@ impl Desk {
                 &self.md_retirement,
             );
         } else if let Some(Resource::View(serial)) = self.expansion.owner
+            && let Some(serial) = self.preview_file_serial(serial)
             && let Some(preview) = self
                 .views
                 .file_mut(serial)
@@ -657,9 +671,8 @@ impl Desk {
         {
             let node = match owner {
                 Resource::View(serial) => self
-                    .views
-                    .file(serial)
-                    .filter(|tab| tab.mode.shows_preview())
+                    .preview_file_serial(serial)
+                    .and_then(|source| self.views.file(source))
                     .and_then(|tab| tab.preview.as_ref())
                     .and_then(|preview| preview.presented_node),
                 Resource::Session(serial) => self
@@ -712,6 +725,9 @@ impl Desk {
         let Some(Resource::View(serial)) = self.expansion.owner else {
             return;
         };
+        let Some(serial) = self.preview_file_serial(serial) else {
+            return;
+        };
         let Some(preview) = self
             .views
             .file_mut(serial)
@@ -745,7 +761,9 @@ impl Desk {
         self.expansion
             .owner
             .and_then(|owner| match owner {
-                Resource::View(serial) => self.views.file(serial),
+                Resource::View(serial) => self
+                    .preview_file_serial(serial)
+                    .and_then(|source| self.views.file(source)),
                 Resource::Session(_) => None,
             })
             .and_then(|tab| tab.preview.as_ref())
