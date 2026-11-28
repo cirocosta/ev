@@ -47,26 +47,15 @@ func theDeviceModelPutsRunsIntoWords() async {
 /// would make them. Run by name; it measures, it asserts nothing.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["EV_ROWS_COST"] != nil), arguments: [5000, 20000])
 func whatProjectingALongHistoryCosts(records: Int) throws {
-    var t = Transcript()
-    var seq = 0
+    var history = try LongHistory(records)
     func apply(_ body: String) throws {
-        seq += 1
-        let time = String(format: "2026-11-22T%02d:%02d:%02dZ", seq / 3600 % 24, seq / 60 % 60, seq % 60)
-        try t.apply(JSONDecoder().decode(Event.self, from: Data(#"{"seq":\#(seq),"time":"\#(time)",\#(body)}"#.utf8)))
+        try history.apply(body)
     }
-    // turns of a message, a few calls with results, and an answer.
-    while seq < records {
-        let n = seq
-        try apply(#""type":"input","input":{"id":"i\#(n)","text":"Look at file \#(n)","mode":"queue"}"#)
-        try apply(#""type":"turn.start","turn_start":{"id":"t\#(n)"}"#)
-        for c in 0 ..< 3 {
-            let call = #"{"id":"c\#(n)-\#(c)","name":"read_file","arguments":{"path":"/a/f\#(n)-\#(c).swift"}}"#
-            try apply(#""type":"message","message":{"role":"assistant","text":"","tool_calls":[\#(call)]}"#)
-            try apply(#""type":"message","message":{"role":"tool","tool_call_id":"c\#(n)-\#(c)","text":"ok"}"#)
-        }
-        let answer = "File \(n) holds **three** types and a `main`.\\n\\n- one\\n- two\\n\\nThat is all of it."
-        try apply(#""type":"message","message":{"role":"assistant","text":"\#(answer)"}"#)
-        try apply(#""type":"turn.end","turn_end":{"id":"t\#(n)","status":"done"}"#)
+    var t: Transcript {
+        history.transcript
+    }
+    var seq: Int {
+        history.seq
     }
     let clock = ContinuousClock()
     // the first pass parses every answer; the ones after find them kept.
@@ -102,6 +91,80 @@ func whatProjectingALongHistoryCosts(records: Int) throws {
         appends += clock.measure { kept.update(now, touched: t.touched) }
     }
     print("ROWS \(seq) kept lines: \(appends / 10) per append")
+}
+
+/// A history of `records` records: turns of a message, a few calls with
+/// results, and an answer.
+private struct LongHistory {
+    var transcript = Transcript()
+    var seq = 0
+
+    init(_ records: Int) throws {
+        while seq < records {
+            let n = seq
+            try apply(#""type":"input","input":{"id":"i\#(n)","text":"Look at file \#(n)","mode":"queue"}"#)
+            try apply(#""type":"turn.start","turn_start":{"id":"t\#(n)"}"#)
+            for c in 0 ..< 3 {
+                let call = #"{"id":"c\#(n)-\#(c)","name":"read_file","arguments":{"path":"/a/f\#(n)-\#(c).swift"}}"#
+                try apply(#""type":"message","message":{"role":"assistant","text":"","tool_calls":[\#(call)]}"#)
+                try apply(#""type":"message","message":{"role":"tool","tool_call_id":"c\#(n)-\#(c)","text":"ok"}"#)
+            }
+            let answer = "File \(n) holds **three** types and a `main`.\\n\\n- one\\n- two\\n\\nThat is all of it."
+            try apply(#""type":"message","message":{"role":"assistant","text":"\#(answer)"}"#)
+            try apply(#""type":"turn.end","turn_end":{"id":"t\#(n)","status":"done"}"#)
+        }
+    }
+
+    mutating func apply(_ body: String) throws {
+        seq += 1
+        let time = String(format: "2026-11-22T%02d:%02d:%02dZ", seq / 3600 % 24, seq / 60 % 60, seq % 60)
+        let json = #"{"seq":\#(seq),"time":"\#(time)",\#(body)}"#
+        try transcript.apply(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
+    }
+}
+
+/// What `SessionModel.publish` costs for each streamed record of a turn
+/// on a long history, both ways on the same records: the blocks, then the
+/// lines made anew or kept. The published lines are held between records
+/// as the model holds them, so a kept remake pays for any copy of the
+/// shared buffer (#1892). Run by name; it measures, it asserts little.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["EV_ROWS_COST"] != nil), arguments: [5000, 20000])
+func whatPublishingAStreamedTurnCosts(records: Int) throws {
+    var history = try LongHistory(records)
+    var kept = FeedProjection()
+    kept.update(history.transcript.blocks, touched: nil)
+    var published = kept.lines
+    var shown = published
+    let clock = ContinuousClock()
+    var (anew, keeping): ([Duration], [Duration]) = ([], [])
+    var stream = [
+        #""type":"input","input":{"id":"s","text":"One more look","mode":"queue"}"#,
+        #""type":"turn.start","turn_start":{"id":"s"}"#,
+    ]
+    for c in 0 ..< 20 {
+        let call = #"{"id":"s-\#(c)","name":"read_file","arguments":{"path":"/a/s\#(c).swift"}}"#
+        stream.append(#""type":"message","message":{"role":"assistant","text":"","tool_calls":[\#(call)]}"#)
+        stream.append(#""type":"message","message":{"role":"tool","tool_call_id":"s-\#(c)","text":"ok"}"#)
+    }
+    stream.append(#""type":"message","message":{"role":"assistant","text":"Read them all."}"#)
+    stream.append(#""type":"turn.end","turn_end":{"id":"s","status":"done"}"#)
+    for record in stream {
+        try history.apply(record)
+        let (t, touched) = (history.transcript, history.transcript.touched)
+        anew.append(clock.measure { shown = FeedLine.lines(of: t.blocks) })
+        keeping.append(clock.measure {
+            kept.update(t.blocks, touched: touched)
+            published = kept.lines
+        })
+    }
+    func say(_ name: String, _ took: [Duration]) {
+        let sorted = took.sorted()
+        let p95 = sorted[min(sorted.count - 1, sorted.count * 95 / 100)]
+        print("ROWS \(records) publish \(name): p50 \(sorted[sorted.count / 2]) p95 \(p95) max \(sorted.last ?? .zero)")
+    }
+    say("anew", anew)
+    say("kept", keeping)
+    #expect(published.map(\.id) == shown.map(\.id))
 }
 
 /// What a keystroke in a long GitHub draft costs the main actor, printed
