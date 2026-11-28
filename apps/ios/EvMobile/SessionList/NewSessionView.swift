@@ -37,6 +37,9 @@ struct NewSessionView: View {
     /// The first message's photos, prepared and not yet uploaded (#1568).
     @State private var photos: [StartPhoto] = []
     @State private var preparingPhotos = 0
+    /// Pictures shared from another app are being taken in (#1777).
+    @State private var adoptingShares = false
+    @Environment(\.scenePhase) private var phase
     /// A session made whose photos did not reach it: Start tries the
     /// upload there again rather than making another.
     @State private var created: (session: SessionInfo, attempt: Attempt)?
@@ -143,7 +146,16 @@ struct NewSessionView: View {
             }
         }
         .animation(.smooth, value: progress)
-        .onAppear { showing.appear() }
+        .onAppear {
+            showing.appear()
+            adoptShares()
+        }
+        // a share made while this page was already in view.
+        .onChange(of: phase) { _, now in
+            if now == .active {
+                adoptShares()
+            }
+        }
         .onDisappear { showing.disappear() }
         .modifier(LiveEntry(
             request: liveRequest, machine: target.map { name(of: $0.id) }, pendingSession: waiting != nil,
@@ -656,6 +668,18 @@ private extension NewSessionView {
             photos.removeAll { photo in staged.contains(photo) }
         }
         open(landed)
+    }
+
+    /// Takes pictures shared from another app into the draft, unsent,
+    /// for the person to review; the inbox is read off the main actor.
+    func adoptShares() {
+        guard showing.visible, !adoptingShares, let inbox = ShareInbox(), !inbox.isEmpty else { return }
+        adoptingShares = true
+        Task {
+            let images = await Task.detached { inbox.adopt() }.value
+            adoptingShares = false
+            addPhotos(images.map { data in { data } })
+        }
     }
 
     /// Prepares picked or taken photos off the main actor, holding their
