@@ -27,7 +27,11 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
                 );
             }
             review["id"] = json!(17);
-            review["state"] = json!("APPROVED");
+            review["state"] = json!(match request.body["event"].as_str() {
+                Some("COMMENT") => "COMMENTED",
+                Some("REQUEST_CHANGES") => "CHANGES_REQUESTED",
+                _ => "APPROVED",
+            });
             review["user"] = json!({"id":42});
             review["pull_request_url"] = json!(format!("{url}{PULL}"));
             if world.extra["push"] == true {
@@ -123,6 +127,45 @@ fn draft() -> OperationRequest {
         "commit_id":HEAD, "event":"APPROVE", "review_login":"owner"}),
     )
     .unwrap()
+}
+
+#[test]
+fn each_disposition_applies_once_for_the_pinned_commit() {
+    for (event, state) in [
+        ("COMMENT", "COMMENTED"),
+        ("APPROVE", "APPROVED"),
+        ("REQUEST_CHANGES", "CHANGES_REQUESTED"),
+    ] {
+        let fixture = Fixture::start(route);
+        let home = home();
+        let owner = service(&fixture, home.path(), "t1");
+        let mut request = draft();
+        request.event = Some(event.into());
+        request.body = Some("summary".into());
+        let id = request.id.clone();
+        let status = run(owner.submit(OWNER, REPO, "ios", request.clone())).unwrap();
+        assert_eq!(status["phase"], "applied", "{event}: {status}");
+        {
+            let world = fixture.world.lock().unwrap();
+            assert_eq!(world.extra["sent"]["event"], event);
+            assert_eq!(world.extra["sent"]["commit_id"], HEAD);
+            assert_eq!(
+                world.extra["sent"]["body"],
+                format!("{}\n\nsummary", marker(&id))
+            );
+        }
+        for receipt in [
+            &status["receipt"],
+            &run(owner.operation(&id)).unwrap()["receipt"],
+            &run(owner.submit(OWNER, REPO, "ios", request.clone())).unwrap()["receipt"],
+        ] {
+            assert_eq!(receipt["id"], 17, "{event}");
+            assert_eq!(receipt["state"], state, "{event}");
+            assert_eq!(receipt["commit_id"], HEAD, "{event}");
+            assert_eq!(receipt["body"], "summary", "{event}");
+        }
+        assert_eq!(fixture.count("POST", REVIEWS), 1, "{event}");
+    }
 }
 
 #[test]
