@@ -320,6 +320,7 @@ impl Atlas {
                                         changed: false,
                                         implement: Some("Implement plan"),
                                     }),
+                                    voice: false,
                                 };
                                 let composer = &mut self.composers[at];
                                 let active = {

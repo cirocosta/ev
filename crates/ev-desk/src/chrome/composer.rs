@@ -490,6 +490,8 @@ pub struct View<'a> {
     pub keys: &'a Keys,
     /// The Plan line, when the session has Plan state.
     pub plan: Option<crate::chrome::plan::View<'a>>,
+    /// Live Voice can start here: the box shows its button.
+    pub voice: bool,
 }
 
 impl Composer {
@@ -1716,9 +1718,15 @@ pub struct Outcome {
     pub aim: Option<Aim>,
     /// Backspace in the empty box of a session in Plan mode.
     pub leave_plan: bool,
+    /// The box's voice button was clicked.
+    pub voice: bool,
     /// What the reader did to the chips.
     pub chips: crate::chrome::chips::Out,
 }
+
+/// How far the voice button sits inside the box's bottom and trailing
+/// edges: centered on a box of one line.
+const VOICE_INSET: f32 = 9.0;
 
 /// What a closed session says where the composer was.
 pub const CLOSED: &str = "This session is closed";
@@ -1760,6 +1768,9 @@ pub(crate) fn show(
     // in, so the edge never moves it: less that, the text is one reading
     // bleed inside the box, on the feed's column
     field_style.padding = Edges::all(bleed::READING - controls::EDGE);
+    if view.voice {
+        field_style.padding.right = VOICE_INSET + height::CONTROL + space::S4;
+    }
     // the session's own Plan mode takes over from the one asked for
     if composer.aim == Some(Aim::Plan) && view.mode == Mode::Plan {
         composer.aim = None;
@@ -2199,6 +2210,26 @@ pub(crate) fn show(
             } else {
                 ui.text_field(id, &mut composer.field, placeholder, &style)
             };
+            // the voice button floats inside the box's trailing edge,
+            // where the padding keeps text from running under it
+            if view.voice {
+                let anchor = ev_ui::Anchor::Inside {
+                    id,
+                    x: Align::End,
+                    y: Align::End,
+                    offset: ev_draw::geom::Point::new(-VOICE_INSET, -VOICE_INSET),
+                };
+                ui.floating(Id::new("voice-start"), anchor, &Style::row(), |ui| {
+                    out.voice = controls::icon_button(
+                        ui,
+                        marks,
+                        Id::new("button"),
+                        "Start Live Voice",
+                        Icon::Mic,
+                        controls::IconButton::CONTROL,
+                    );
+                });
+            }
             if field.changed
                 && !picked
                 && let Some(aim) = composer.take_aim()

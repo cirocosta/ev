@@ -812,6 +812,7 @@ impl Desk {
             .goal
             .as_ref()
             .map(|goal| crate::slash::Stand::of(goal, snap.running));
+        let state = self.voice.state();
         let view = View {
             mode: composer::Mode::of(planning, stand),
             machine: Some(&tab.key.machine),
@@ -823,8 +824,8 @@ impl Desk {
             waiting: &snap.pending,
             keys: &self.keys,
             plan: crate::plan_ops::line(&snap, self.plans.get(&tab.key)),
+            voice: cfg!(target_os = "macos") && !crate::voice_ops::live_here(&state, &tab.key),
         };
-        let state = self.voice.state();
         let mut voice_act = None;
         let key = tab.key.clone();
         let mut out = Outcome::default();
@@ -847,7 +848,6 @@ impl Desk {
                 voice_act = self.voice_ui.strip(
                     ui,
                     styles,
-                    marks,
                     &state,
                     &key,
                     self.window_active.then_some(&self.voice),
@@ -855,7 +855,7 @@ impl Desk {
             }
             out = show(ui, styles, composer, &view, marks, Some(slot));
         });
-        if let Some(action) = voice_act {
+        if let Some(action) = voice_act.or(out.voice.then_some(crate::voice_ops::Act::Start)) {
             self.voice_action(&key, action, None);
         }
         // a picker that opened asks for its lists in this frame
