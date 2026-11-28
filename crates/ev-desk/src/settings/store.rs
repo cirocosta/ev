@@ -2,9 +2,7 @@
 //! moves it): read as a form, written back with everything the form does
 //! not own left as it was on disk.
 //!
-//! These are the old viewer's rules and words
-//! (`144c5067:crates/ev-view/src/settings/store.rs`), because both
-//! viewers and the server read the same file:
+//! The viewer and server share this file:
 //!
 //! - a missing file is the defaults, and is not created by a read;
 //! - a malformed file is an error the reader sees, and a save never

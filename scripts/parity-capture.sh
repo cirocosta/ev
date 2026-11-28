@@ -8,8 +8,7 @@
 #                             [--no-motion] [--keep]
 #   scripts/parity-capture.sh --reference-only
 #
-# --reference-only builds (or reuses) the old viewer of the pin and exits;
-# scripts/desk-state-roundtrip.sh uses it.
+# --reference-only builds (or reuses) the old viewer of the pin and exits.
 #
 # The OLD viewer is the one at the commit pinned in docs/ev-desk/reference,
 # built once from `git archive` of that commit into

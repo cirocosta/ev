@@ -1,7 +1,7 @@
 //! `view-workbench/workbench.json`: tabs, columns, per-session folds and
 //! scroll anchors, and unsent drafts.
 //!
-//! Format, in the old viewer's envelope so that both can read the file:
+//! The current record format:
 //!
 //! ```json
 //! {"version":1,"content":{
@@ -16,8 +16,8 @@
 //!   "drafts":{"mac/0123":{"Inline":"unsent text"}}}}
 //! ```
 //!
-//! - `version` is the envelope's, 1, and stays 1 so the old viewer still
-//!   opens the file. Any other value is [`Loaded::Unusable`]: the caller
+//! - `version` is the envelope version, 1. Any other value is
+//!   [`Loaded::Unusable`]: the caller
 //!   must not overwrite it without [`set_aside`].
 //! - A tab is untagged, as the old viewer wrote it: a session is
 //!   `["machine","id"]`; `{"owner":KEY,"id":"..."}` is a terminal.

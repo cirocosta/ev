@@ -1,14 +1,13 @@
 //! `view-layout.json`: the widths and visibility of the side panes.
 //!
-//! The old viewer's layout still reads:
+//! Current pane layout:
 //!
 //! ```json
 //! {"sidebar":272.0,"sidebar_open":true,"inspector":280.0,
-//!  "inspector_open":true,"compact":false}
+//!  "inspector_open":true}
 //! ```
 //!
-//! Every field has a default, so a file from an older version reads. Widths
-//! are clamped when a [`Layout`] is read through [`Layout::clamped`], not
+//! Missing fields take their defaults. Widths are clamped when a [`Layout`] is read through [`Layout::clamped`], not
 //! when it is parsed, so a rewrite does not change what the file said.
 //! Unknown fields are kept in `extra` and written back.
 
@@ -124,7 +123,7 @@ mod tests {
     }
 
     #[test]
-    fn the_old_viewers_file_reads() {
+    fn current_layout_reads() {
         let layout = parse(
             r#"{"sidebar":300.5,"sidebar_open":false,"inspector":333.0,"inspector_open":true}"#,
         );
