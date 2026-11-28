@@ -40,6 +40,34 @@ pub fn toggle(rig: &mut Rig) {
 }
 
 #[test]
+fn a_companion_retries_the_source_read_without_losing_its_line() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Docs", &[("hi", "hello")]));
+    rig.desk().open_file_as("notes.md", 3, true);
+    rig.settle("source read", |_| bus.file_calls().len() == 1);
+    let companion = rig.desk().views().shown;
+    let count = rig.desk().views().len();
+    bus.answer_read(
+        0,
+        Err(ev_live::FileReadError::Failed(ev_live::RequestError::new(
+            "connection reset",
+        ))),
+    );
+    rig.settle("failed source read", |desk| desk.documents_consumed() > 0);
+    rig.pump();
+    rig.click_label("Retry");
+    rig.settle("retry read", |_| bus.file_calls().len() == 2);
+    let text = "# Notes\n\nParagraph.\n\n".to_owned() + &"More text.\n\n".repeat(80);
+    load(&mut rig, &bus, 1, &text);
+    rig.settle("preview ready at the linked line", |desk| {
+        desk.shown_preview()
+            .is_some_and(|p| p.drawn() && p.top_line() == Some(2))
+    });
+    assert_eq!(rig.desk().views().shown, companion);
+    assert_eq!(rig.desk().views().len(), count);
+    assert_eq!(bus.file_calls().len(), 2);
+}
+
+#[test]
 fn open_preview_creates_a_companion_that_follows_unsaved_text() {
     use ev_desk::views::Body;
     let (mut rig, bus) = with_file("notes.md", "A paragraph.\n");

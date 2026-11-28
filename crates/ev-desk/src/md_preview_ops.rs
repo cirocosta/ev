@@ -333,6 +333,19 @@ impl Desk {
         let Some(preview) = tab.preview.as_mut() else {
             let caption = ui.theme().caption;
             ui.label(Id::new("source-status"), &tab.page, &caption, true);
+            if matches!(tab.host.phase(), Phase::Failed(_))
+                && button(
+                    ui,
+                    &self.styles,
+                    None,
+                    Id::new("retry-source"),
+                    Button::new(Kind::Secondary, "Retry"),
+                )
+            {
+                tab.host.start();
+                tab.describe();
+                self.again = true;
+            }
             return;
         };
         let mut out = page(
