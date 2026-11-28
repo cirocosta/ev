@@ -222,6 +222,22 @@ fn the_pickers_rest_on_the_servers_defaults_and_start_sends_the_picks() {
 }
 
 #[test]
+fn after_a_pick_and_on_cmd_l_the_keyboard_is_in_homes_message_box() {
+    let (mut rig, _ledger) = rig();
+    rig.type_text("fix");
+    rig.click_label("gpt-a");
+    rig.click_label("gpt-b");
+    // before, the menu kept the keyboard and these words went nowhere
+    rig.type_text(" it");
+    assert_eq!(rig.desk().start_message(), Some("fix it"));
+    // a menu that is open has the keyboard; Cmd-L takes it to the box
+    rig.click_label("gpt-b");
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text(" now");
+    assert_eq!(rig.desk().start_message(), Some("fix it now"));
+}
+
+#[test]
 fn defaults_show_the_inherited_models_efforts_and_saved_selection() {
     let snapshot = serde_json::from_value(serde_json::json!({
         "revision":"fixture",

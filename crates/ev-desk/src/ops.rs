@@ -456,7 +456,11 @@ impl Desk {
             Action::ToggleFiles => self.toggle_files(),
             Action::ToggleFilePreview => self.switch_preview_tab(),
             Action::FocusComposer => {
-                if self.show_conversation_first() {
+                if let Some(start) = &mut self.start {
+                    // Home's message box is the box on screen
+                    start.focus = true;
+                    self.again = true;
+                } else if self.show_conversation_first() {
                     self.focus_composer();
                 }
             }
