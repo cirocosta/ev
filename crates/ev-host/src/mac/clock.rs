@@ -17,7 +17,7 @@
 //!   transaction as the window edge. Other external size changes wait for
 //!   the display link, so bursts cannot exhaust transaction drawables or
 //!   block the window manager inside a resize callback. During a live resize
-//!   the link's ticks deliver nothing; resize frames drive the window.
+//!   resize frames drive size changes; ticks can refine content between them.
 //! - A recent immediate frame suppresses a tick only when both target the
 //!   same refresh and no new request has arrived since.
 //!
@@ -282,8 +282,8 @@ impl WindowShared {
             return;
         }
         if clock.live_resize.get() {
-            // resize frames drive the window; the link resumes for what
-            // follows the resize.
+            // size changes draw synchronously; the link can refine rows
+            // when the window stays at the same size.
             self.resume();
             return;
         }
@@ -445,10 +445,7 @@ impl WindowShared {
                 self.layer.setPresentsWithTransaction(true);
             }
             FrameKind::Immediate if clock.deferred.get() == Some(Deferred::Resize) => return false,
-            FrameKind::Clock
-                if clock.live_resize.get()
-                    && matches!(clock.deferred.get(), Some(Deferred::Wheel { .. })) =>
-            {
+            FrameKind::Clock if clock.live_resize.get() && clock.deferred.get().is_some() => {
                 return false;
             }
             FrameKind::Immediate | FrameKind::Clock => {
@@ -502,9 +499,6 @@ impl WindowShared {
             clock.refresh.get().1
         };
         clock.refresh.set((target, interval));
-        if clock.live_resize.get() {
-            return;
-        }
         if !clock.requested.get() {
             self.pause();
             return;
@@ -513,6 +507,12 @@ impl WindowShared {
         if let Some(immediate) = clock.last_immediate.take()
             && suppress_after_immediate(now, target, immediate, interval, clock.fresh_request.get())
         {
+            return;
+        }
+        if clock.live_resize.get() {
+            if clock.deferred.get().is_none() {
+                self.deliver_clock(target, interval);
+            }
             return;
         }
         if !matches!(clock.deferred.get(), Some(Deferred::Wheel { .. }))
