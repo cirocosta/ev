@@ -75,9 +75,6 @@ fn snapshot(reply: &str) -> Value {
 }
 
 async fn admitted(server: &Server, listener: &UnixListener, base: &str) -> (Request, Value) {
-    let mut info = Request::next(listener, "GET", "/v1/info").await;
-    let reply = owner(server, "GET", "/v1/info", "", &[]).await;
-    info.stream.write_all(reply.as_bytes()).await.unwrap();
     let post = Request::next(listener, "POST", base).await;
     let result = snapshot(&owner(server, "POST", base, &post.attempt, &post.body).await);
     assert_eq!(result["attempt"], post.attempt);
