@@ -275,15 +275,19 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
 
 /// The person chose A; the read before the archive finds B under the same
 /// id, with a turn under way. That is a replacement, not a question about
-/// B's turn, and nothing is sent; a confirmation finds it the same way.
+/// B's turn, and nothing is sent. A confirmation names the life, and the
+/// server refuses B under its closing lock.
 @Test func aReplacementIsNeverAskedAboutOrArchived() async throws {
     let unprompted = ArchiveStub.client(.init(statuses: ["running"], incarnations: ["inc2"]))
     #expect(try await unprompted.archive("s1", stoppingTurn: false, incarnation: "inc1") == .replaced)
     #expect(ArchiveStub.requests(unprompted) == [read], "no PUT")
 
-    let confirmed = ArchiveStub.client(.init(statuses: ["running"], incarnations: ["inc2"]))
+    let confirmed = ArchiveStub.client(.init(
+        statuses: ["running"], archive: (409, #"{"error":"changed","code":"archive_incarnation_mismatch"}"#),
+        incarnations: ["inc2"]
+    ))
     #expect(try await confirmed.archive("s1", stoppingTurn: true, turn: "t7", incarnation: "inc1") == .replaced)
-    #expect(ArchiveStub.requests(confirmed) == [read], "no PUT")
+    #expect(ArchiveStub.requests(confirmed) == [archive], "the guarded PUT, refused")
 }
 
 /// The life chosen decides what a failed archive's read-back counts: its
