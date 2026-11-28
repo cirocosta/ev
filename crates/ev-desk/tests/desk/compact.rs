@@ -138,11 +138,11 @@ fn persisted_world(records: &Records, key: Option<ev_live::SessionKey>) -> Rig {
 }
 
 #[test]
-fn legacy_on_keeps_a_saved_expansion_even_if_the_tab_was_closed() {
+fn default_compact_keeps_a_saved_expansion_even_if_the_tab_was_closed() {
     let dir = tempfile::tempdir().unwrap();
     let records = Records::new(dir.path());
-    std::fs::write(records.layout(), r#"{"compact":true}"#).unwrap();
     let mut rig = persisted_world(&records, None);
+    assert!(rig.desk().compact());
     let key = key_of(&rig, 0);
     let (at, id) = groups(&mut rig)[0];
     rig.desk().toggle_fold(at);
@@ -197,6 +197,7 @@ fn compact_is_remembered_and_group_folds_of_the_other_setting_are_dropped() {
         firehose.pause_live();
         let mut rig = Rig::with_setup(setup, firehose);
         rig.ready();
+        rig.desk().set_compact(false);
         key = key_of(&rig, 0);
         let all = groups(&mut rig);
         group = all[0];
@@ -215,10 +216,12 @@ fn compact_is_remembered_and_group_folds_of_the_other_setting_are_dropped() {
         };
         rig.desk().toggle_fold(group.0);
         rig.desk().toggle_fold(tool.0);
+        assert!(folded(&mut rig, group.1));
+        rig.desk().close_tab(0);
+        // change the current preference without reopening the saved tab
+        rig.desk().set_compact(true);
         rig.desk().shutdown();
     }
-    // the file says Compact was off when those folds were chosen; now it is on
-    std::fs::write(dir.path().join("view-layout.json"), r#"{"compact":true}"#).expect("layout");
     let (persist, restored) = Persist::open(records).expect("reopen");
     assert!(restored.compact.on(), "Compact is remembered");
     let (mut setup, firehose) = showcase::setup(calm(), 0);
