@@ -11,7 +11,13 @@ struct EvMobileApp: App {
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
+            #if EV_DISCLOSURE_FIXTURE
+                if ProcessInfo.processInfo.arguments.contains("--github-comment-disclosure-performance") {
+                    GitHubGallery(part: .commentDisclosurePerformance)
+                } else {
+                    RootView().environment(model)
+                }
+            #elseif DEBUG
                 if ProcessInfo.processInfo.environment["EV_PREVIEW_RETRY_FIXTURE"] != nil {
                     PreviewRetryFixture()
                 } else if ProcessInfo.processInfo.environment["EV_QUESTION_FIXTURE"] != nil {
