@@ -1,89 +1,112 @@
 import EvKit
+import Synchronization
 import UIKit
 import UniformTypeIdentifiers
 
-/// ev in the share sheet (#1777): the pictures shared go to the app's
-/// New Session page, attached to a draft the person reviews. Nothing is
-/// sent from here.
+/// ev in the share sheet (#1777): the pictures shared are saved for the
+/// app, which offers them in an unsent New Session draft the next time
+/// it is opened. A share extension cannot open its app, so this says
+/// where they went. Nothing is sent from here.
 final class ShareViewController: UIViewController {
     private let status = UILabel()
+    private let done = UIButton(configuration: .borderedProminent())
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        status.text = "Opening ev…"
+        status.text = "Saving…"
         status.font = .preferredFont(forTextStyle: .headline)
+        status.adjustsFontForContentSizeCategory = true
         status.textAlignment = .center
         status.numberOfLines = 0
-        status.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(status)
+        done.configuration?.title = "Done"
+        done.isHidden = true
+        let finish = UIAction { [weak self] _ in self?.extensionContext?.completeRequest(returningItems: nil) }
+        done.addAction(finish, for: .primaryActionTriggered)
+        let stack = UIStackView(arrangedSubviews: [status, done])
+        stack.axis = .vertical
+        stack.spacing = 20
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
         NSLayoutConstraint.activate([
-            status.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            status.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            status.leadingAnchor.constraint(greaterThanOrEqualTo: view.layoutMarginsGuide.leadingAnchor),
+            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
         ])
-        Task { await hand() }
+        Task { await save() }
     }
 
-    /// Writes the shared images to the inbox, opens the app on it, and
-    /// lets the share sheet go.
-    private func hand() async {
+    /// Stages the shared pictures one file at a time, off the main actor,
+    /// and publishes them as one share.
+    private func save() async {
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
             .flatMap { $0.attachments ?? [] }
             .filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
-        var images: [Data] = []
-        for provider in providers.prefix(8) {
-            if let data = await Self.load(provider) {
-                images.append(data)
-            }
+        guard let inbox = ShareInbox(), let staging = try? inbox.stage() else {
+            return show("ev could not save these pictures.")
         }
-        guard !images.isEmpty, let inbox = ShareInbox() else {
-            return finish("ev could not read these pictures.")
+        let share = SharedStaging(staging)
+        var omitted = 0
+        for provider in providers {
+            let added = await Self.stage(provider, into: share)
+            omitted += added ? 0 : 1
         }
+        let saved = share.lock.withLock { $0.count }
         do {
-            try inbox.deliver(images)
+            try share.lock.withLock { try $0.publish() }
         } catch {
-            return finish("ev could not keep these pictures: \(error.localizedDescription)")
+            share.lock.withLock { $0.discard() }
+            return show("ev could not save these pictures.")
         }
-        // the app takes them whenever New Session next appears, so a
-        // failed open loses nothing.
-        if openApp(ShareInbox.link) {
-            extensionContext?.completeRequest(returningItems: nil)
-        } else {
-            finish("Open ev to start a session with them.")
-        }
+        show(Self.summary(saved: saved, omitted: omitted))
     }
 
-    /// Says what happened, then closes the sheet.
-    private func finish(_ message: String) {
-        status.text = message
-        Task {
-            try? await Task.sleep(for: .seconds(2))
-            extensionContext?.completeRequest(returningItems: nil)
-        }
-    }
-
-    private static func load(_ provider: NSItemProvider) async -> Data? {
-        await withCheckedContinuation { done in
-            _ = provider.loadDataRepresentation(for: .image) { data, _ in done.resume(returning: data) }
-        }
-    }
-
-    /// An extension may not call `UIApplication.open`; the application
-    /// is still in the responder chain, and answers the same message.
-    private func openApp(_ url: URL) -> Bool {
-        let selector = NSSelectorFromString("openURL:options:completionHandler:")
-        var responder: UIResponder? = self
-        while let current = responder {
-            if let app = current as? UIApplication, app.responds(to: selector) {
-                typealias Open = @convention(c) (
-                    AnyObject, Selector, URL, [UIApplication.OpenExternalURLOptionsKey: Any], ((Bool) -> Void)?
-                ) -> Void
-                unsafeBitCast(app.method(for: selector), to: Open.self)(app, selector, url, [:], nil)
-                return true
+    /// One picture, copied while the provider's file is still there.
+    private static func stage(_ provider: NSItemProvider, into share: SharedStaging) async -> Bool {
+        await withCheckedContinuation { finished in
+            _ = provider.loadFileRepresentation(for: .image, openInPlace: false) { url, _, _ in
+                // the file goes when this returns, so it is copied here,
+                // on the provider's queue rather than the main actor.
+                guard let url else { return finished.resume(returning: false) }
+                let added = share.lock.withLock { staging in
+                    do throws(ShareInbox.Staging.Omission) {
+                        try staging.add(fileAt: url)
+                        return true
+                    } catch {
+                        return false
+                    }
+                }
+                finished.resume(returning: added)
             }
-            responder = current.next
         }
-        return false
+    }
+
+    /// What the person is told, including any picture left out.
+    static func summary(saved: Int, omitted: Int) -> String {
+        guard saved > 0 else {
+            return omitted == 1 ? "ev could not save this picture." : "ev could not save these pictures."
+        }
+        let pictures = saved == 1 ? "the picture" : "\(saved) pictures"
+        var text = "Saved \(pictures) to ev. Open ev to review and start a session."
+        if omitted > 0 {
+            let left = omitted == 1 ? "1 picture was" : "\(omitted) pictures were"
+            text += "\n\n\(left) left out: too large or unreadable."
+        }
+        return text
+    }
+
+    private func show(_ message: String) {
+        status.text = message
+        done.isHidden = false
+    }
+}
+
+/// The share being staged, reached from each provider's queue in turn.
+final class SharedStaging: Sendable {
+    let lock: Mutex<ShareInbox.Staging>
+
+    init(_ staging: ShareInbox.Staging) {
+        lock = Mutex(staging)
     }
 }

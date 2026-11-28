@@ -2,37 +2,84 @@
 import Foundation
 import Testing
 
-/// Shared pictures reach the app once, whole and in order (#1777).
-@Test func sharesAreAdoptedOnceOldestFirstInOrder() throws {
+/// Shared pictures reach the app whole and in order, and go only when
+/// the app says they are safe (#1777).
+struct ShareInboxTests {
     let root = FileManager.default.temporaryDirectory.appending(path: "share-inbox-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
-    let inbox = ShareInbox(root: root)
-    #expect(inbox.isEmpty)
-    #expect(inbox.adopt().isEmpty)
+    let sources = FileManager.default.temporaryDirectory.appending(path: "share-sources-\(UUID().uuidString)")
 
-    let later = Date(timeIntervalSince1970: 2000)
-    let earlier = Date(timeIntervalSince1970: 1000)
-    try inbox.deliver([Data("c".utf8)], now: later)
-    let many = (0 ..< 12).map { Data("\($0)".utf8) }
-    try inbox.deliver(many, now: earlier)
-    #expect(!inbox.isEmpty)
+    /// A source file of `size` bytes, as a provider hands one over.
+    func source(_ name: String, size: Int = 3) throws -> URL {
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        let url = sources.appending(path: name)
+        try Data(repeating: 7, count: size).write(to: url)
+        return url
+    }
 
-    #expect(inbox.adopt() == many + [Data("c".utf8)])
-    #expect(inbox.isEmpty)
-    #expect(inbox.adopt().isEmpty, "a share is adopted once")
-}
+    @Test func aShareIsWaitingUntilAcknowledgedOldestFirst() throws {
+        let inbox = ShareInbox(root: root)
+        #expect(inbox.waiting().isEmpty)
+        var later = try inbox.stage(now: Date(timeIntervalSince1970: 2000))
+        try later.add(fileAt: source("c"))
+        var earlier = try inbox.stage(now: Date(timeIntervalSince1970: 1000))
+        for i in 0 ..< 3 {
+            try earlier.add(fileAt: source("e\(i)"))
+        }
+        // staged, not published: the app sees nothing yet.
+        #expect(inbox.waiting().isEmpty)
+        try later.publish()
+        try earlier.publish()
+        let waiting = inbox.waiting()
+        #expect(waiting.map(\.lastPathComponent) == ["00", "01", "02", "00"])
 
-@Test func anUnfinishedShareIsNotAdopted() throws {
-    let root = FileManager.default.temporaryDirectory.appending(path: "share-inbox-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
-    let half = root.appending(path: ".staging/0000000001000-x")
-    try FileManager.default.createDirectory(at: half, withIntermediateDirectories: true)
-    try Data("a".utf8).write(to: half.appending(path: "00"))
-    let inbox = ShareInbox(root: root)
-    #expect(inbox.isEmpty)
-    #expect(inbox.adopt().isEmpty)
-}
+        // reading takes nothing: a relaunch before acknowledgement still has them all.
+        #expect(ShareInbox(root: root).waiting() == waiting)
+        inbox.acknowledge([waiting[0]])
+        #expect(inbox.waiting() == Array(waiting.dropFirst()))
+        inbox.acknowledge(Array(waiting.dropFirst()))
+        #expect(inbox.waiting().isEmpty)
+        let left = try FileManager.default.contentsOfDirectory(atPath: root.path(percentEncoded: false))
+        #expect(left.filter { !$0.hasPrefix(".") }.isEmpty)
+    }
 
-@Test func theShareLinkOpensNewSession() {
-    #expect(Launch(link: ShareInbox.link) == .new(.typing))
+    /// A large set and a failing provider: what does not fit, or cannot
+    /// be read, is left out and said so; the rest is one share.
+    @Test func omittedPicturesAreNamedAndTheRestPublished() throws {
+        let inbox = ShareInbox(root: root)
+        var share = try inbox.stage(fileLimit: 10, shareLimit: 25)
+        var omitted: [ShareInbox.Staging.Omission] = []
+        let files = try [
+            source("a", size: 8), source("big", size: 11), source("b", size: 8), source("c", size: 8),
+            source("d", size: 8), sources.appending(path: "missing"),
+        ]
+        for file in files {
+            do throws(ShareInbox.Staging.Omission) {
+                try share.add(fileAt: file)
+            } catch {
+                omitted.append(error)
+            }
+        }
+        #expect(omitted == [.tooLarge, .overShare, .unreadable])
+        #expect(share.count == 3 && share.bytes == 24)
+        try share.publish()
+        #expect(inbox.waiting().count == 3)
+    }
+
+    @Test func anEmptyShareIsNotPublished() throws {
+        let inbox = ShareInbox(root: root)
+        let share = try inbox.stage()
+        #expect(try share.publish() == nil)
+        #expect(!FileManager.default.fileExists(atPath: share.folder.path(percentEncoded: false)))
+        #expect(inbox.waiting().isEmpty)
+    }
+
+    @Test func anAbandonedStagingIsClearedLater() throws {
+        let inbox = ShareInbox(root: root)
+        var old = try inbox.stage(now: .now.addingTimeInterval(-7200))
+        try old.add(fileAt: source("x"))
+        // created now on disk; the next stage an hour on clears it.
+        _ = try inbox.stage(now: .now.addingTimeInterval(7200))
+        #expect(!FileManager.default.fileExists(atPath: old.folder.path(percentEncoded: false)))
+        #expect(inbox.waiting().isEmpty)
+    }
 }

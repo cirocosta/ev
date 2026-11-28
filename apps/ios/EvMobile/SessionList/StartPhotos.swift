@@ -9,6 +9,9 @@ import SwiftUI
 struct StartPhoto: Identifiable, Equatable {
     let id = UUID()
     let photo: Composer.Photo
+    /// The shared file it came from (#1777), which leaves the inbox only
+    /// once the photo is kept by a start or removed.
+    var source: URL?
 
     var staged: StagedPhoto {
         StagedPhoto(bytes: photo.bytes, mime: photo.mime)
@@ -59,15 +62,16 @@ struct WaitingStart {
 /// The draft's photos, with a way to take each out, and places held for
 /// those still being prepared.
 struct StartPhotoStrip: View {
-    @Binding var photos: [StartPhoto]
+    let photos: [StartPhoto]
     let preparing: Int
+    let remove: (StartPhoto) -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(Array(photos.enumerated()), id: \.element.id) { i, item in
                     Thumbnail(image: item.photo.preview, identifier: "start-photo-\(i + 1)") {
-                        withAnimation(.snappy) { photos.removeAll { $0.id == item.id } }
+                        withAnimation(.snappy) { remove(item) }
                     }
                 }
                 ForEach(0 ..< preparing, id: \.self) { _ in

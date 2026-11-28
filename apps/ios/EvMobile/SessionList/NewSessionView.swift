@@ -35,10 +35,7 @@ struct NewSessionView: View {
     /// with the draft and photos it took.
     @State private var waiting: WaitingStart?
     /// The first message's photos, prepared and not yet uploaded (#1568).
-    @State private var photos: [StartPhoto] = []
-    @State private var preparingPhotos = 0
-    /// Pictures shared from another app are being taken in (#1777).
-    @State private var adoptingShares = false
+    @State private var photos = DraftPhotos()
     @Environment(\.scenePhase) private var phase
     /// A session made whose photos did not reach it: Start tries the
     /// upload there again rather than making another.
@@ -88,10 +85,11 @@ struct NewSessionView: View {
                         .foregroundStyle(Theme.inkDim)
                         .accessibilityIdentifier("issue-inputs")
                     }
-                    if !photos.isEmpty || preparingPhotos > 0 {
-                        StartPhotoStrip(photos: $photos, preparing: preparingPhotos)
+                    if !photos.isEmpty {
+                        StartPhotoStrip(photos: photos.items, preparing: photos.preparing, remove: photos.remove)
                             .padding(.top, Space.close)
                     }
+                    photoNotes
                     composer
                         // the page centers its lines; what is typed starts at the edge.
                         .multilineTextAlignment(.leading)
@@ -156,6 +154,12 @@ struct NewSessionView: View {
                 adoptShares()
             }
         }
+        // room made in the draft takes a shared picture that waited.
+        .onChange(of: photos.items.count) { before, now in
+            if now < before {
+                adoptShares()
+            }
+        }
         .onDisappear { showing.disappear() }
         .modifier(LiveEntry(
             request: liveRequest, machine: target.map { name(of: $0.id) }, pendingSession: waiting != nil,
@@ -173,7 +177,7 @@ struct NewSessionView: View {
                         if field.consume(waiting.draft) {
                             editorText = field.text
                         }
-                        photos.removeAll { waiting.photos.contains($0.id) }
+                        photos.taken(waiting.photos)
                         open(result)
                     }
                 }
@@ -251,13 +255,13 @@ struct NewSessionView: View {
     }
 
     private var canStart: Bool {
-        canBegin && target != nil && preparingPhotos == 0 && (resumes || !field.draft.message.isEmpty || sendsPhotos)
+        canBegin && target != nil && photos.preparing == 0 && (resumes || !field.draft.message.isEmpty || sendsPhotos)
     }
 
     /// Photos alone start a session; Goal mode has no first message to
     /// carry them, so its objective is still needed.
     private var sendsPhotos: Bool {
-        !photos.isEmpty && field.mode != .goal
+        !photos.items.isEmpty && field.mode != .goal
     }
 
     /// Only one completed start can be offered on return to this page.
@@ -313,7 +317,7 @@ struct NewSessionView: View {
         guard let target, canBegin, live ? catalog != nil || retries(live: true) : canStart else { return }
         // typing goes on while the session is made: only this draft is its.
         let draft = live ? nil : field.draft
-        let images = live || field.mode == .goal ? [] : photos
+        let images = live || field.mode == .goal ? [] : photos.items
         let asked = showing.current
         starting = true
         error = nil
@@ -351,9 +355,9 @@ private extension NewSessionView {
             text: $editorText, focused: $focused, glow: glow
         ) {
             StartPhotoMenu(
-                room: mode == .goal || !canBegin ? 0 : StartPhoto.limit - photos.count - preparingPhotos,
-                color: glow ?? Theme.inkDim, add: addPhotos
-            ) { error = $0 }
+                room: mode == .goal || !canBegin ? 0 : photos.room,
+                color: glow ?? Theme.inkDim, add: { photos.add($0) { error = $0 } }, refuse: { error = $0 }
+            )
             if let mode {
                 NewSessionModeMenu(mode: mode, color: glow ?? Theme.inkDim) { field.select($0) }
                     .transition(.opacity)
@@ -450,11 +454,7 @@ private extension NewSessionView {
         self.attempt = attempt
         let session: SessionInfo
         do {
-            if let recovered {
-                session = recovered
-            } else {
-                session = try await attempt.send(on: client, issues: issues) { progress = $0 }
-            }
+            session = try await send(attempt, on: client, recovered: recovered)
         } catch {
             let finished = await attempt.settle(after: error, usesIssueInputs: !issues.isEmpty) {
                 _ = try await client.session($0)
@@ -629,18 +629,7 @@ private extension NewSessionView {
         guard let written = await StartPairing.keep(
             message, photos: staged.map(\.staged), for: ref, after: done, current: current
         ) else { return error = StartPairing.replaced }
-        let attachments: [Attachment]
-        do {
-            attachments = try await StartPhoto.upload(staged, to: session.id, after: done, in: model) { progress = $0 }
-        } catch {
-            created = (session, done)
-            throw error
-        }
-        created = nil
-        if !attachments.isEmpty {
-            // kept by ref from here: a relaunch offers them without uploading again.
-            try? await FirstInputs.shared.attach(attachments, to: written.id, at: ref)
-        }
+        let attachments = try await upload(staged, kept: written, to: session, after: done)
         guard let landed = Started(
             ref: ref, message: message, input: written.id, attachments: attachments,
             planning: sent?.mode == .plan, live: live
@@ -665,46 +654,61 @@ private extension NewSessionView {
         }
         if written.kept {
             // only the photos it took: any added since stay.
-            photos.removeAll { photo in staged.contains(photo) }
+            photos.taken(staged.map(\.id))
         }
         open(landed)
     }
 
-    /// Takes pictures shared from another app into the draft, unsent,
-    /// for the person to review; the inbox is read off the main actor.
-    func adoptShares() {
-        guard showing.visible, !adoptingShares, let inbox = ShareInbox(), !inbox.isEmpty else { return }
-        adoptingShares = true
-        Task {
-            let images = await Task.detached { inbox.adopt() }.value
-            adoptingShares = false
-            addPhotos(images.map { data in { data } })
+    /// The start's message is kept: its shared files go, and its photos
+    /// go up to the session, through the pairing it was sent on. A
+    /// failed upload leaves the made session to resume.
+    func upload(
+        _ staged: [StartPhoto], kept written: (id: String, kept: Bool), to session: SessionInfo, after done: Attempt
+    ) async throws -> [Attachment] {
+        let ref = SessionRef(server: done.machine, id: session.id)
+        if written.kept {
+            // kept with the start now: shared files can go.
+            photos.kept(staged)
+        }
+        let attachments: [Attachment]
+        do {
+            attachments = try await StartPhoto.upload(staged, to: session.id, after: done, in: model) { progress = $0 }
+        } catch {
+            created = (session, done)
+            throw error
+        }
+        created = nil
+        if !attachments.isEmpty {
+            // kept by ref from here: a relaunch offers them without uploading again.
+            try? await FirstInputs.shared.attach(attachments, to: written.id, at: ref)
+        }
+        return attachments
+    }
+
+    /// One try of the request, unless the session was found already.
+    func send(
+        _ attempt: Attempt, on client: EvClient, recovered: SessionInfo?
+    ) async throws -> SessionInfo {
+        if let recovered {
+            return recovered
+        }
+        return try await attempt.send(on: client, issues: issues) { progress = $0 }
+    }
+
+    /// Shared pictures that wait for room.
+    @ViewBuilder var photoNotes: some View {
+        if photos.sharesWaiting > 0 {
+            let waiting = photos.sharesWaiting
+            Text("\(waiting) more shared picture\(waiting == 1 ? "" : "s") wait for room.")
+                .font(.footnote)
+                .foregroundStyle(Theme.inkDim)
+                .accessibilityIdentifier("shares-waiting")
         }
     }
 
-    /// Prepares picked or taken photos off the main actor, holding their
-    /// places first so quick picks never pass the limit between them.
-    func addPhotos(_ loads: [() async -> Data?]) {
-        let room = StartPhoto.limit - photos.count - preparingPhotos
-        let taken = min(loads.count, room)
-        if taken < loads.count {
-            error = "A message can have up to \(StartPhoto.limit) images."
-        }
-        preparingPhotos += taken
-        Task {
-            for load in loads.prefix(taken) {
-                defer { preparingPhotos -= 1 }
-                guard let data = await load() else {
-                    error = "This image could not be read."
-                    continue
-                }
-                do {
-                    let photo = try await Composer.prepare(data)
-                    withAnimation(.snappy) { photos.append(StartPhoto(photo: photo)) }
-                } catch {
-                    self.error = ErrorText(error)?.summary ?? error.localizedDescription
-                }
-            }
-        }
+    /// Takes pictures shared from another app while this page is on screen.
+    func adoptShares() {
+        guard showing.visible else { return }
+        photos.adoptShares { error = $0 }
     }
 }
