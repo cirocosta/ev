@@ -17,7 +17,10 @@ struct FeedRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("goal-continues")
             } else {
-                UserBubble(item: u, discard: { Task { await model.discard(u.input) } })
+                UserBubble(
+                    item: u, client: model.client, session: model.id,
+                    discard: { Task { await model.discard(u.input) } }
+                )
             }
         case let .assistant(text):
             // whole: the feed itself shows an answer block by block, as
@@ -105,6 +108,9 @@ struct SpokenRow: View {
 
 struct UserBubble: View {
     let item: UserItem
+    /// Where the images sent with it are read from.
+    let client: EvClient
+    let session: String
     let discard: () -> Void
     @Environment(\.forkFrom) private var fork
     var body: some View {
@@ -116,35 +122,31 @@ struct UserBubble: View {
                         .font(.caption2)
                         .foregroundStyle(Theme.inkDim)
                 }
-                // an image-only message has no words to show: no empty bubble.
-                if !item.input.text.isEmpty {
+                // an image sent alone has no words to put in a bubble.
+                if !item.input.text.isEmpty || item.input.attachments.isEmpty {
                     MessageBubble(text: item.input.text, withdrawn: isDiscarded)
-                        // any message a turn took is a place to branch from:
-                        // the fork holds the conversation through it.
-                        .contextMenu {
-                            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.input.text }
-                            forkButton
-                        }
+                        .contextMenu { menu }
                 }
                 if !item.input.attachments.isEmpty {
-                    Label(
-                        "\(item.input.attachments.count) image\(item.input.attachments.count == 1 ? "" : "s")",
-                        systemImage: "photo"
-                    )
-                    .font(.caption2)
-                    .foregroundStyle(Theme.inkDim)
-                    .contextMenu {
-                        if item.input.text.isEmpty {
-                            forkButton
+                    SentPhotos(client: client, session: session, attachments: item.input.attachments)
+                        .opacity(isDiscarded ? 0.4 : 1)
+                        .contextMenu {
+                            if item.input.text.isEmpty {
+                                menu
+                            }
                         }
-                    }
                 }
                 stateLabel
             }
         }
     }
 
-    @ViewBuilder private var forkButton: some View {
+    /// Any message a turn took is a place to branch from: the fork holds
+    /// the conversation through it.
+    @ViewBuilder private var menu: some View {
+        if !item.input.text.isEmpty {
+            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.input.text }
+        }
         if let fork, let seq = item.messageSeq {
             Button("Fork from Here", systemImage: "arrow.triangle.branch") { fork(seq) }
         }
