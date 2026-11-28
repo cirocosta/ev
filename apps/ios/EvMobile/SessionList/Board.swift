@@ -45,6 +45,8 @@ struct Started: Hashable {
     let message: String
     /// The id its message is kept under until the server has it.
     var input = ""
+    /// The message's images, already uploaded to the session (#1568).
+    var attachments: [Attachment] = []
     /// The starting server has already enabled Plan mode.
     var planning = false
     /// Started to talk to, with no message: its room starts as it opens.
@@ -117,7 +119,8 @@ struct Board: View {
                         let once = started.opening(on: client.endpoint)
                         SessionView(
                             client: client, id: started.ref.id, initial: model.session(started.ref),
-                            first: once.message, firstID: once.input, planning: once.planning, live: once.live,
+                            first: once.message, firstID: once.input, firstAttachments: once.attachments,
+                            planning: once.planning, live: once.live,
                             cachedPlanFeedback: { model.planFeedback(on: client.endpoint) }
                         )
                         .onAppear { opened(started.ref) }

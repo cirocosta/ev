@@ -155,6 +155,62 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: directory.path()))
     }
 
+    /// A file kept before images could be attached still reads (#1568).
+    @Test func aTextOnlyFileFromBeforeImagesStillDecodes() throws {
+        let legacy = #"{"server":"http://127.0.0.1:9","session":"s","input":{"id":"i","text":"old"},"at":0}"#
+        let kept = try JSONDecoder().decode(FirstInputs.Kept.self, from: Data(legacy.utf8))
+        #expect(kept.input == FirstInput(id: "i", text: "old"))
+        #expect(kept.input.attachments.isEmpty && kept.input.photos.isEmpty)
+    }
+
+    /// Photos alone are a message: kept by their bytes from the start,
+    /// then by their refs once uploaded, under the same id.
+    @Test func anImageOnlyStartIsKeptThenAttached() async throws {
+        let firsts = store()
+        let photo = StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")
+        let (id, kept) = await firsts.start("", photos: [photo], for: ref)
+        #expect(kept)
+        #expect(await firsts.pending(ref)?.input == FirstInput(id: id, text: "", photos: [photo]))
+
+        let image = EvKit.Attachment(ref: "blob1", name: "photo-1", mime: "image/png")
+        try await firsts.attach([image], to: "another", at: ref)
+        #expect(await firsts.pending(ref)?.input.photos == [photo], "only the input it holds")
+        try await firsts.attach([image], to: id, at: ref)
+        #expect(await firsts.pending(ref)?.input == FirstInput(id: id, text: "", attachments: [image]))
+    }
+
+    /// A start's photos go with its first message, with no words needed.
+    @Test func aStartedImageOnlyMessageSendsItsAttachments() async {
+        let image = EvKit.Attachment(ref: "blob1", name: "photo-1", mime: "image/png")
+        let receipts = Receipts()
+        let client = EvClient(endpoint: Endpoint(baseURL: ref.server, token: ""))
+        let started = SessionModel(
+            client: client, id: ref.id, info: nil, first: "", firstID: "i1", firstAttachments: [image],
+            firsts: store(), submit: receipts.submit
+        )
+        #expect(started.outgoing.map(\.attachments) == [[image]])
+        await post(started, receipts)
+        #expect(receipts.posted == ["i1"])
+        #expect(receipts.texts == [""] && receipts.images == [[image]])
+    }
+
+    /// Recovered after a relaunch, the message goes with the images it
+    /// was kept with, under its kept id, once the person sends it.
+    @Test func aRecoveredMessageSendsItsAttachments() async throws {
+        let image = EvKit.Attachment(ref: "blob1", name: "photo-1", mime: "image/jpeg")
+        let firsts = store()
+        try await firsts.keep(FirstInput(id: "i1", text: "", attachments: [image]), for: ref)
+        let receipts = Receipts()
+        let opened = model(nil, receipts, firsts, recovers: true)
+        try replay(opened)
+        await until { opened.recovered != nil }
+        #expect(opened.recovered?.summary == "1 image")
+        #expect(receipts.posted.isEmpty, "nothing sent on its own")
+        opened.sendRecovered()
+        await until { !receipts.posted.isEmpty }
+        #expect(receipts.posted == ["i1"] && receipts.images == [[image]])
+    }
+
     /// An offer the person has not answered goes once the journal shows
     /// the message arrived after all, as a late delivery would.
     @Test func anOfferGoesWhenItsInputArrives() async throws {

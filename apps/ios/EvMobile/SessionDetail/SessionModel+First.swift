@@ -1,3 +1,4 @@
+import EvKit
 import Foundation
 
 /// The first message of a session started here, kept on disk by
@@ -27,8 +28,36 @@ extension SessionModel {
     /// disk until the server has it.
     func sendRecovered() {
         guard let input = recovered else { return }
+        guard input.photos.isEmpty else {
+            Task { await uploadRecovered(input) }
+            return
+        }
         recovered = nil
         adopt(input)
+    }
+
+    /// Images the app ended before uploading go up now, as the person
+    /// sends them, and are kept by their refs before the message goes.
+    /// A failed upload leaves the message offered, photos and all.
+    private func uploadRecovered(_ input: FirstInput) async {
+        guard !uploadingRecovered else { return }
+        uploadingRecovered = true
+        defer { uploadingRecovered = false }
+        var attachments: [Attachment] = []
+        for (i, photo) in input.photos.enumerated() {
+            // `upload` says why it failed.
+            guard let attachment = await upload(photo.bytes, mime: photo.mime, name: "photo-\(i + 1)") else { return }
+            attachments.append(attachment)
+        }
+        do {
+            try await firsts.attach(attachments, to: input.id, at: ref)
+        } catch {
+            self.error = ErrorText(error)
+            return
+        }
+        guard recovered?.id == input.id else { return }
+        recovered = nil
+        adopt(FirstInput(id: input.id, text: input.text, attachments: attachments))
     }
 
     /// The person does not want the offered message: it is forgotten.

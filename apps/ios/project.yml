@@ -63,7 +63,7 @@ targets:
         # speaker through an app switch or a locked screen; nothing else
         # plays or records in the background.
         UIBackgroundModes: [audio]
-        NSCameraUsageDescription: ev reads the pairing code a machine shows.
+        NSCameraUsageDescription: ev reads the pairing code a machine shows, and takes the photos you attach to a new session.
         # ev://connect?url=…&token=… adds a machine: the link a server
         # shows as a QR code.
         CFBundleURLTypes:

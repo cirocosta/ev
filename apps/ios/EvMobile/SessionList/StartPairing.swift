@@ -18,11 +18,11 @@ enum StartPairing {
     /// it does not: nothing is left for a later recovery under the new
     /// pairing to offer, and the draft stays.
     @MainActor static func keep(
-        _ message: String, for ref: SessionRef, after done: Attempt, in store: FirstInputs = .shared,
-        current: () -> Endpoint?
+        _ message: String, photos: [StagedPhoto] = [], for ref: SessionRef, after done: Attempt,
+        in store: FirstInputs = .shared, current: () -> Endpoint?
     ) async -> (id: String, kept: Bool)? {
         guard let pairing = done.pairing, pairing == current() else { return nil }
-        let written = await store.start(message, for: ref)
+        let written = await store.start(message, photos: photos, for: ref)
         // paired again during the hop to the store: only this input goes.
         guard pairing == current() else {
             await store.settle(written.id, at: ref)

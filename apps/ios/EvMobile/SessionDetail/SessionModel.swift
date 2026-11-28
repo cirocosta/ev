@@ -175,12 +175,14 @@ final class SessionModel {
     @ObservationIgnored var tracked: String?
     @ObservationIgnored let recovers: Bool
     var recovered: FirstInput?
+    /// A recovered message's images are on their way up.
+    @ObservationIgnored var uploadingRecovered = false
 
     /// `first` shows at once and is sent once followed, using the id kept in
     /// `firsts`. `fresh` identifies a new session with no first message.
     init(
         client: EvClient, id: String, info: SessionInfo?, first: String? = nil, firstID: String? = nil,
-        planning: Bool = false, fresh: Bool = false, recovers: Bool = false,
+        firstAttachments: [Attachment] = [], planning: Bool = false, fresh: Bool = false, recovers: Bool = false,
         firsts: FirstInputs = .shared, submit: Submit? = nil
     ) {
         self.client = client
@@ -195,8 +197,11 @@ final class SessionModel {
         self.submitPlanningInput = submit ?? { try await client.command(id, $0) }
         // A new start has the server's Plan receipt before this follow begins.
         state.planning = planning
-        if let text = first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-            let item = Outgoing(id: firstID ?? EvID.make(), text: text, mode: .queue, attachments: [], turn: nil)
+        let text = first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !text.isEmpty || !firstAttachments.isEmpty {
+            let item = Outgoing(
+                id: firstID ?? EvID.make(), text: text, mode: .queue, attachments: firstAttachments, turn: nil
+            )
             self.first = item
             outgoing = [item]
             sent = Sent(id: item.id)
@@ -423,7 +428,7 @@ final class SessionModel {
 
     /// Sends the first message an earlier launch kept, as it was kept.
     func adopt(_ input: FirstInput) {
-        let item = Outgoing(id: input.id, text: input.text, mode: .queue, attachments: [], turn: nil)
+        let item = Outgoing(id: input.id, text: input.text, mode: .queue, attachments: input.attachments, turn: nil)
         (first, tracked) = (item, input.id)
         outgoing.append(item)
         Task { await deliver(item) }
