@@ -10,8 +10,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::app::Desk;
-use crate::chrome::controls::{self, IconButton};
-use crate::icons::{Icon, Mark};
+use crate::chrome::controls;
 use crate::slash::VoiceChoices;
 use crate::theme::{Styles, size, space};
 use crate::voice::{Phase, Sound, State, Voice};
@@ -124,7 +123,6 @@ impl VoiceUi {
         &self,
         ui: &mut Ui,
         styles: &Styles,
-        marks: &mut Vec<Mark>,
         state: &State,
         key: &SessionKey,
         meter_source: Option<&Voice>,
@@ -179,23 +177,11 @@ impl VoiceUi {
             );
             return action;
         }
-        let here = state.key.as_ref() == Some(key);
+        // with no voice here the strip is empty: the box offers the start
+        if !live_here(state, key) {
+            return None;
+        }
         ui.container(Id::new("live-voice"), &row, |ui| {
-            if !here || state.phase == Phase::Off {
-                if cfg!(target_os = "macos")
-                    && controls::icon_button(
-                        ui,
-                        marks,
-                        Id::new("start"),
-                        "Start Live Voice",
-                        Icon::Mic,
-                        IconButton::CONTROL,
-                    )
-                {
-                    action = Some(Act::Start);
-                }
-                return;
-            }
             ui.label(Id::new("state"), label(state.phase), &styles.label, false);
             if let Some(voice) = meter_source {
                 meter(ui, state, voice);
@@ -220,11 +206,16 @@ impl VoiceUi {
                 _ => None,
             };
         });
-        if here && !state.message.is_empty() {
+        if !state.message.is_empty() {
             detail(ui, styles, &state.message);
         }
         action
     }
+}
+
+/// Whether a voice room of this session is live in this window.
+pub(crate) fn live_here(state: &State, key: &SessionKey) -> bool {
+    state.key.as_ref() == Some(key) && state.phase != Phase::Off
 }
 
 /// The error detail under the strip, lined up with it rather than the pane edge.
