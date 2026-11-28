@@ -17,7 +17,8 @@ private func question(_ session: String, id: String) throws -> Notice {
 
 /// Two questions that arrived while the app was away come back in one
 /// snapshot, newest first: the banner is the newer one, unless its session
-/// is on screen; the same snapshot again raises nothing.
+/// is on screen, and the older one waits behind it; the same snapshot
+/// again raises nothing.
 @MainActor
 @Test
 func aReconnectBannersTheNewestUnseenQuestion() throws {
@@ -28,7 +29,9 @@ func aReconnectBannersTheNewestUnseenQuestion() throws {
     alerts.apply(.snapshot([]), from: server, stream: stream)
     alerts.apply(.snapshot([newer, older]), from: server, stream: stream)
     #expect(alerts.shown?.notice == newer)
-    alerts.dismiss()
+    alerts.dismissShown()
+    #expect(alerts.shown?.notice == older)
+    alerts.dismissShown()
     alerts.apply(.snapshot([newer, older]), from: server, stream: stream)
     #expect(alerts.shown == nil, "an identical reconnect banners neither again")
 
@@ -73,14 +76,15 @@ func aRetiredMachinesHeldFrameNeverRaises(repaired: Bool) throws {
     let (sa, sb) = (alerts.begin(oldA), alerts.begin(other))
     alerts.apply(.snapshot([]), from: server, stream: sa)
     alerts.apply(.snapshot([]), from: b, stream: sb)
-    alerts.apply(.upsert(qB), from: b, stream: sb)
     alerts.apply(.upsert(qA), from: server, stream: sa)
+    alerts.apply(.upsert(qB), from: b, stream: sb)
     #expect(alerts.shown?.notice == qA)
     alerts.ask(SessionLink(server: server, id: "s1", ask: .question("q1")))
 
     alerts.retain(repaired ? [newA, other] : [other])
-    #expect(alerts.shown == nil, "the retired machine's banner stayed")
+    #expect(alerts.shown?.notice == qB, "the retired machine's banner stayed, or B's waiting one went")
     #expect(alerts.asked == nil, "the retired machine's ask stayed")
+    alerts.dismissShown()
     // a frame of A's old stream, already on its way.
     try alerts.apply(.upsert(question("s2", id: "q2")), from: server, stream: sa)
     #expect(alerts.shown == nil, "a frame of the retired stream raised a banner")
@@ -91,7 +95,7 @@ func aRetiredMachinesHeldFrameNeverRaises(repaired: Bool) throws {
     let qB2 = try question("s8", id: "q8")
     alerts.apply(.upsert(qB2), from: b, stream: sb)
     #expect(alerts.shown?.notice == qB2)
-    alerts.dismiss()
+    alerts.dismissShown()
 
     guard repaired else { return }
     let fresh = alerts.begin(newA)
@@ -117,4 +121,81 @@ func retiringAMachineLeavesAnothersBannerAndAsk() throws {
     alerts.retain([endB])
     #expect(alerts.shown?.notice == qB, "B's banner went with A")
     #expect(alerts.asked?.server == b, "B's ask went with A")
+}
+
+extension Alerts {
+    func dismissShown() {
+        shown.map { dismiss($0.id) }
+    }
+}
+
+/// A banner VoiceOver may be on stays while another machine's question
+/// arrives (#1407): the newcomer waits behind it, not over it. Answered
+/// elsewhere, it goes from the queue and the first banner is untouched;
+/// left waiting, it shows once the first is put away or answered.
+@MainActor
+@Test(arguments: [false, true])
+func aShownBannerStaysWhileAnotherMachinesArrives(firstAnswered: Bool) throws {
+    let (endA, endB) = (Endpoint(baseURL: server, token: ""), Endpoint(baseURL: b, token: ""))
+    let (qA, qB) = try (question("s1", id: "q1"), question("s9", id: "q9"))
+    let alerts = Alerts()
+    let (sa, sb) = (alerts.begin(endA), alerts.begin(endB))
+    alerts.apply(.snapshot([]), from: server, stream: sa)
+    alerts.apply(.snapshot([]), from: b, stream: sb)
+    alerts.apply(.upsert(qA), from: server, stream: sa)
+    let first = try #require(alerts.shown)
+
+    alerts.apply(.upsert(qB), from: b, stream: sb)
+    #expect(alerts.shown == first, "B replaced the banner on screen")
+    alerts.apply(.remove(qB.id), from: b, stream: sb)
+    #expect(alerts.shown == first, "B answered elsewhere took A with it")
+
+    alerts.apply(.upsert(qB), from: b, stream: sb)
+    #expect(alerts.shown == first, "B raised again")
+    let qB2 = try question("s9", id: "q10")
+    alerts.apply(.upsert(qB2), from: b, stream: sb)
+    #expect(alerts.shown == first)
+    if firstAnswered {
+        alerts.apply(.remove(qA.id), from: server, stream: sa)
+    } else {
+        alerts.dismiss(first.id)
+    }
+    #expect(alerts.shown?.notice == qB2, "B's waiting question did not show after A")
+    alerts.dismissShown()
+    #expect(alerts.shown == nil, "B's older state outlived its newer one")
+}
+
+/// A dismissal of a banner already gone, as a late timer or a tap of the
+/// view going out, leaves the banner that took its place.
+@MainActor
+@Test
+func aLateDismissalLeavesTheNextBanner() throws {
+    let alerts = Alerts()
+    let stream = alerts.begin(Endpoint(baseURL: server, token: ""))
+    alerts.apply(.snapshot([]), from: server, stream: stream)
+    try alerts.apply(.upsert(question("s1", id: "q1")), from: server, stream: stream)
+    let first = try #require(alerts.shown)
+    let next = try question("s2", id: "q2")
+    alerts.apply(.upsert(next), from: server, stream: stream)
+    alerts.dismiss(first.id)
+    #expect(alerts.shown?.notice == next)
+    alerts.dismiss(first.id)
+    #expect(alerts.shown?.notice == next, "a late dismissal took the next banner")
+}
+
+/// Opening a session puts away its banner and its waiting one, and shows
+/// what still waits for another.
+@MainActor
+@Test
+func openingASessionDropsItsWaitingBanner() throws {
+    let alerts = Alerts()
+    let stream = alerts.begin(Endpoint(baseURL: server, token: ""))
+    alerts.apply(.snapshot([]), from: server, stream: stream)
+    let (q1, q2) = try (question("s1", id: "q1"), question("s2", id: "q2"))
+    alerts.apply(.upsert(q1), from: server, stream: stream)
+    alerts.apply(.upsert(q2), from: server, stream: stream)
+    alerts.appeared(SessionRef(server: server, id: "s2"))
+    #expect(alerts.shown?.notice == q1)
+    alerts.appeared(SessionRef(server: server, id: "s1"))
+    #expect(alerts.shown == nil, "s2's banner came back while s2 was not on screen")
 }

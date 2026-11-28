@@ -1,7 +1,7 @@
 import EvKit
 import SwiftUI
 
-/// The newest question or approval of another session, over the top of
+/// A question or approval of another session, over the top of
 /// whatever is on screen, as the system shows a notification: glass, a
 /// tap opens it, a flick up puts it away, and it leaves by itself.
 struct AlertBanner: View {
@@ -125,10 +125,10 @@ private struct AlertOverlay: ViewModifier {
                         alert: alert,
                         machine: machines.count > 1 ? machines.first { $0.id == alert.server }?.name : nil,
                         open: {
-                            alerts.dismiss()
+                            alerts.dismiss(alert.id)
                             open(alert.link)
                         },
-                        dismiss: { alerts.dismiss() }
+                        dismiss: { alerts.dismiss(alert.id) }
                     )
                     .id(alert.id)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
