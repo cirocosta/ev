@@ -92,18 +92,6 @@ struct BulkArchiveTests {
         #expect(model.failure == "2 archived · 1 became active · 1 replaced")
     }
 
-    /// A pick with no life to guard the archive by is never sent.
-    @Test func aPickWithNoLifeIsNotSent() async throws {
-        let model = try await model([Machine(guarded, [row("1", "idle"), row("2", "idle", life: "")])])
-        let sent = Sent()
-        let outcome = await model.archive(picked: [pick("1"), pick("2", "")]) { s in
-            sent.ids.append(s.id)
-            return .done
-        }
-        #expect(sent.ids == ["1"], "no write for a pick with no life")
-        #expect(outcome == BulkOutcome(archived: 1, unsupported: 1))
-    }
-
     /// A turn that started between the read and the archive is refused by
     /// the guarded server, under its lock: counted as changed, not closed.
     @Test func aTurnStartedAfterTheReadIsNotClosed() async throws {

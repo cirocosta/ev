@@ -176,20 +176,26 @@ func fold(_ name: String) throws -> Transcript {
 }
 
 @Test func shellVerbsClaimOnlyWhatTheResultShows() throws {
-    func tool(_ result: String?) throws -> ToolItem {
+    func tool(_ result: String?, _ recorded: ToolStatus? = nil) throws -> ToolItem {
         let call = try JSONDecoder().decode(
             ToolCall.self,
             from: Data(#"{"id":"c","name":"shell","arguments":{"command":"sleep 120"}}"#.utf8)
         )
         var t = ToolItem(call: call)
         t.result = result
+        t.recorded = recorded
         return t
     }
     // recorded when a turn was interrupted while `sleep 120` ran.
-    let started = try tool(#"{"exit_code":null,"id":"sh5","output":"","running":true}"#)
+    let started = try tool(
+        #"{"exit_code":null,"id":"sh5","output":"","running":true}"#, ToolStatus(exitCode: nil, isBackground: true)
+    )
     #expect(started.isBackground)
     #expect(ToolPresentation(started).verb == "Started")
-    #expect(try ToolPresentation(tool(#"{"exit_code":1,"id":"sh1","output":"x","running":false}"#)).verb == "Ran")
+    let ran = try tool(
+        #"{"exit_code":1,"id":"sh1","output":"x","running":false}"#, ToolStatus(exitCode: 1, isBackground: false)
+    )
+    #expect(ToolPresentation(ran).verb == "Ran")
     #expect(try ToolPresentation(tool("done")).verb == "Requested command")
     #expect(try ToolPresentation(tool(nil)).verb == "Running")
 }
@@ -404,10 +410,13 @@ private func ends(_ turn: String, _ status: String = "done") -> String {
     #expect(transcript.items.first { $0.id.hasPrefix("msg-") }?.seq == 4)
 }
 
-private func call(_ id: String, _ name: String, _ arguments: String, result: String? = "ok") throws -> ToolItem {
+private func call(
+    _ id: String, _ name: String, _ arguments: String, result: String? = "ok", exit: Int? = nil
+) throws -> ToolItem {
     let json = #"{"id":"\#(id)","name":"\#(name)","arguments":\#(arguments)}"#
     var tool = try ToolItem(call: JSONDecoder().decode(ToolCall.self, from: Data(json.utf8)))
     tool.result = result
+    tool.recorded = exit.map { ToolStatus(exitCode: $0, isBackground: false) }
     return tool
 }
 
@@ -422,14 +431,16 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
             "b",
             "shell",
             #"{"command":"make test | tail -3 || true && pwd; echo done"}"#,
-            result: #"{"exit_code":2,"id":"sh1","output":"x","running":false}"#
+            result: #"{"exit_code":2,"id":"sh1","output":"x","running":false}"#,
+            exit: 2
         ),
         call("c", "edit_file", #"{"path":"/work/ev/apps/ios/EvKit/Sources/EvKit/Client.swift"}"#),
         call(
             "d",
             "shell",
             #"{"command":"make test alpha beta gamma delta epsilon zeta"}"#,
-            result: #"{"exit_code":0,"id":"sh2","output":"","running":false}"#
+            result: #"{"exit_code":0,"id":"sh2","output":"","running":false}"#,
+            exit: 0
         ),
     ]
     let digest = try #require(ToolDigest(run, after: "The  client\nnow retries.", scope: "s"))

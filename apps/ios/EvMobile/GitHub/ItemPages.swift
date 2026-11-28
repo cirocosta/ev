@@ -517,7 +517,7 @@ private extension ItemPage {
                         if let commit = review.commitId, !commit.isEmpty {
                             reviewedCommit(commit, current: displayed.isCurrent ? detail?.headSha : nil)
                         }
-                        if !split, let body = review.visibleBody, !body.isEmpty {
+                        if !split, let body = review.body, !body.isEmpty {
                             let source = GitHubImageSource(.review, id: review.id)
                             gitHub.photos(body, source: source, revision: review.previewRevision) {
                                 MarkdownText(source: body, gitHub: gitHub)

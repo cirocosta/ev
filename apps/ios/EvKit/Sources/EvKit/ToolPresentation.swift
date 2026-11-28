@@ -219,10 +219,9 @@ public struct ToolOutcome: Sendable, Equatable {
 
 public extension ToolItem {
     /// How the call went, for its line: what the server recorded of it,
-    /// which reads nothing of the result; from a server that records
-    /// none, a bounded part of the result.
+    /// which reads nothing of the result.
     var status: ToolStatus {
-        recorded ?? ToolStatus(result)
+        recorded ?? .unknown
     }
 
     var isBackground: Bool {

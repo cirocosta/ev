@@ -53,15 +53,12 @@ struct BulkOutcome: Equatable {
     var replaced = 0
     /// Refused or not answered: its own reason was said for the last one.
     var failed = 0
-    /// Picked with no life to guard the archive by: never sent, as one
-    /// archived alone can be.
-    var unsupported = 0
     /// Archived, of them, with a problem cleaning up after: closed, not to
     /// be archived again, but said.
     var warned = 0
 
     var settled: Bool {
-        changed + replaced + failed + unsupported == 0
+        changed + replaced + failed == 0
     }
 
     /// "16 archived · 1 became active · 1 could not be archived".
@@ -72,7 +69,6 @@ struct BulkOutcome: Equatable {
             changed > 0 ? "\(changed) became active" : nil,
             replaced > 0 ? "\(replaced) replaced" : nil,
             failed > 0 ? "\(failed) could not be archived" : nil,
-            unsupported > 0 ? "\(unsupported) need archiving one at a time on an older ev" : nil,
         ].compactMap(\.self).joined(separator: " · ")
     }
 
@@ -93,8 +89,7 @@ extension SessionsModel {
     /// it is still idle, a few at a time, through the same rules as one
     /// row's archive. The server guards each by both the turn and the
     /// life under its closing lock, so nothing a read missed is closed.
-    /// A pick with no life is not sent, and is said to need archiving
-    /// one at a time. `failure` says how all of it went.
+    /// `failure` says how all of it went.
     ///
     /// `one` archives a single row; the row's own archive unless a test
     /// stands in for the server.
@@ -116,11 +111,7 @@ extension SessionsModel {
         var rows: [SessionInfo] = []
         for pick in picked {
             if let row = byPick[pick], row.pickable {
-                if pick.incarnation.isEmpty {
-                    outcome.unsupported += 1
-                } else {
-                    rows.append(row)
-                }
+                rows.append(row)
             } else if let life = lives[pick.ref], life != pick.incarnation {
                 outcome.replaced += 1
             } else {
