@@ -515,7 +515,7 @@ impl Service {
             &self.mutations,
             settings,
             Method::POST,
-            &graphql_path(settings),
+            graphql_path(settings),
             &[],
         );
         let (status, headers, bytes) = Self::send_github(request, Some(body)).await?;
@@ -953,24 +953,7 @@ impl Service {
         item["mergeable_state"] = pull.body["mergeable_state"].clone();
         let merged = item["state"] == "merged";
         item["actions"] = actions(&viewer, &item, merged);
-        let ready = if pull.body["state"] == "open"
-            && pull.body["draft"] == true
-            && let Some(node) = pull.body["node_id"].as_str()
-            && let Ok(observation) = self.ready_observation(&access, number).await
-        {
-            let target = &observation["repository"]["pullRequest"];
-            (target["id"].as_str() == Some(node)
-                && target["state"] == "OPEN"
-                && target["isDraft"] == true
-                && target["viewerCanUpdate"] == true)
-                .then(
-                    || json!({"pull_node_id": node, "viewer_node_id": observation["viewer"]["id"]}),
-                )
-        } else {
-            None
-        };
         Ok(json!({
-            "ready": ready,
             "repository": access.repository(),
             "viewer": viewer,
             "item": item,

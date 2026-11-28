@@ -22,11 +22,7 @@ fn upstream(world: &mut World, request: &Request, url: &str) -> Reply {
         {
             return Reply::Json(403, json!({}));
         }
-        let target = if world.job_status == "wrong_target" {
-            "other"
-        } else {
-            "pull"
-        };
+        world.seen.push(("QUERY".into(), "ready".into(), None));
         let can_update = world.job_status != "denied";
         let viewer = if world.job_status == "switch" {
             "other"
@@ -41,7 +37,7 @@ fn upstream(world: &mut World, request: &Request, url: &str) -> Reply {
         };
         return Reply::Json(
             200,
-            json!({"data":{"viewer":{"id":viewer},"repository":{"pullRequest":{"id":target,"state":state,"isDraft":world.next_id == 0,"viewerCanUpdate":can_update}}}}),
+            json!({"data":{"viewer":{"id":viewer},"repository":{"pullRequest":{"id":"pull","state":state,"isDraft":world.next_id == 0,"viewerCanUpdate":can_update}}}}),
         );
     }
     assert!(
@@ -180,19 +176,31 @@ fn missing_queued_and_interrupted_ready_status_do_not_dispatch() {
 }
 
 #[test]
-fn only_an_affirmatively_eligible_draft_detail_has_ready_target() {
+fn reading_a_draft_never_waits_on_ready_eligibility() {
     let fixture = Fixture::start(upstream);
     let home = home();
     let svc = service(&fixture, home.path(), "t1");
     fixture.world.lock().unwrap().next_id = 0;
     let detail = run(svc.pull(OWNER, REPO, 3)).unwrap();
     assert_eq!(detail["item"]["state"], "draft");
+    assert!(detail.get("ready").is_none());
+    assert_eq!(fixture.count("QUERY", "ready"), 0);
     assert_eq!(
-        detail["ready"],
-        json!({"pull_node_id":"pull","viewer_node_id":"viewer"})
+        run(svc.pull_ready(OWNER, REPO, 3)).unwrap(),
+        json!({"number": 3, "ready": {"pull_node_id":"pull","viewer_node_id":"viewer"}})
     );
-    for state in ["wrong_target", "denied"] {
+    assert_eq!(fixture.count("QUERY", "ready"), 1);
+    for state in ["denied", "closed", "merged"] {
         fixture.world.lock().unwrap().job_status = state;
-        assert!(run(svc.pull(OWNER, REPO, 3)).unwrap()["ready"].is_null());
+        assert!(run(svc.pull_ready(OWNER, REPO, 3)).unwrap()["ready"].is_null());
     }
+    fixture.world.lock().unwrap().job_status = "";
+    fixture.world.lock().unwrap().next_id = 1;
+    assert!(run(svc.pull_ready(OWNER, REPO, 3)).unwrap()["ready"].is_null());
+    fixture.world.lock().unwrap().job_status = "unavailable";
+    assert_eq!(
+        run(svc.pull_ready(OWNER, REPO, 3)).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    assert_eq!(fixture.count("POST", "/graphql"), 7);
 }
