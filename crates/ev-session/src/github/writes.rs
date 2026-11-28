@@ -543,10 +543,10 @@ impl Service {
                         );
                         return self.reject(record, &error).await;
                     }
-                    if record.request.kind == "review.create" {
-                        if let Err(error) = self.prepare_review(&access, &mut record).await {
-                            return self.reject(record, &error).await;
-                        }
+                    if record.request.kind == "review.create"
+                        && let Err(error) = self.prepare_review(&access, &mut record).await
+                    {
+                        return self.reject(record, &error).await;
                     }
                     record.phase = Phase::Claimed;
                     record.claimed = now();
