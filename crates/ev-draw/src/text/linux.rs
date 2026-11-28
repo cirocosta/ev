@@ -1,89 +1,17 @@
-//! Opt-in Linux probe shaper using the same bundled Plex fonts as Desk.
+//! Text shaping for the Linux preview, using Desk's bundled Plex fonts.
 //! Leaves fallback fonts, bidi/caret parity, color glyphs and native IME
 //! to later integration work. No filesystem scan or system font mutation.
 
 use rustybuzz::ttf_parser::{GlyphId, OutlineBuilder};
-use rustybuzz::{Direction, Face, GlyphBuffer, Script, ShapePlan, UnicodeBuffer};
-use std::cell::RefCell;
-use std::collections::VecDeque;
+use rustybuzz::{Face, UnicodeBuffer};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 use super::{FontError, FontId, FontMetrics, ShapedGlyph, Shaper, StyleRun};
 use crate::atlas::{Bitmap, GlyphKey};
 
-// Only immutable packaged faces, default OpenType features, and no
-// caller-provided shaping language. A plan is independent of pixel size.
-const PLANS: usize = 24;
-const RETAINED_INPUT_BYTES: usize = 4096;
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-struct PlanKey {
-    font: FontId,
-    direction: Direction,
-    script: Option<Script>,
-}
-
-#[derive(Default)]
-struct Scratch {
-    buffer: Option<UnicodeBuffer>,
-    plans: VecDeque<(PlanKey, ShapePlan)>,
-}
-
-thread_local! {
-    // No lock between prepare workers. A large one-off paragraph does
-    // not leave a large scratch buffer behind on each worker.
-    static SCRATCH: RefCell<Scratch> = const { RefCell::new(Scratch {
-        buffer: None,
-        plans: VecDeque::new(),
-    }) };
-}
-
-fn shape_span(face: &Face<'static>, font: FontId, span: &str, mut visit: impl FnMut(&GlyphBuffer)) {
-    SCRATCH.with(|cell| {
-        let Ok(mut scratch) = cell.try_borrow_mut() else {
-            let mut buffer = UnicodeBuffer::new();
-            buffer.push_str(span);
-            visit(&rustybuzz::shape(face, &[], buffer));
-            return;
-        };
-        let retain = span.len() <= RETAINED_INPUT_BYTES;
-        let mut buffer = if retain {
-            scratch.buffer.take().unwrap_or_default()
-        } else {
-            UnicodeBuffer::new()
-        };
-        buffer.push_str(span);
-        buffer.guess_segment_properties();
-        let script = buffer.script();
-        let key = PlanKey {
-            font,
-            direction: buffer.direction(),
-            script: (script != rustybuzz::script::UNKNOWN).then_some(script),
-        };
-        if let Some(at) = scratch.plans.iter().position(|(plan, _)| *plan == key) {
-            let matching = scratch.plans.remove(at).expect("matching shape plan");
-            scratch.plans.push_front(matching);
-        } else {
-            if scratch.plans.len() == PLANS {
-                scratch.plans.pop_back();
-            }
-            scratch.plans.push_front((
-                key,
-                ShapePlan::new(face, key.direction, key.script, None, &[]),
-            ));
-        }
-        let result = rustybuzz::shape_with_plan(face, &scratch.plans[0].1, buffer);
-        visit(&result);
-        if retain {
-            scratch.buffer = Some(result.clear());
-        }
-    });
-}
-
-/// Bundled text backend for Linux Desk's headless render bring-up.
+/// Bundled text backend for the Linux preview.
 pub struct LinuxShaper {
     faces: Vec<Face<'static>>,
-    reuse_shape_plans: bool,
 }
 
 impl Default for LinuxShaper {
@@ -96,19 +24,11 @@ impl LinuxShaper {
     /// Parses the internal bundled faces once; their IDs are fixed by order.
     pub fn new() -> Self {
         Self {
-            reuse_shape_plans: false,
             faces: ev_fonts::all()
                 .iter()
                 .map(|font| Face::from_slice(font.data, 0).expect("invalid bundled Plex face"))
                 .collect(),
         }
-    }
-
-    /// Opt in to the bounded per-thread shape plan/cache experiment.
-    #[must_use]
-    pub fn with_plan_reuse(mut self, enabled: bool) -> Self {
-        self.reuse_shape_plans = enabled;
-        self
     }
 
     fn face(&self, id: FontId) -> &Face<'static> {
@@ -172,35 +92,24 @@ impl Shaper for LinuxShaper {
             if !span.is_empty() {
                 let face = self.face(run.style.font);
                 let unit = run.style.size / face.units_per_em() as f32;
-                let font = if usize::from(run.style.font.0) < self.faces.len() {
-                    run.style.font
-                } else {
-                    FontId(0)
-                };
-                let mut append = |result: &GlyphBuffer| {
-                    out.extend(
-                        result
-                            .glyph_infos()
-                            .iter()
-                            .zip(result.glyph_positions())
-                            .map(|(glyph, pos)| ShapedGlyph {
-                                glyph: glyph.glyph_id,
-                                font: run.style.font,
-                                cluster: base + glyph.cluster,
-                                advance: pos.x_advance as f32 * unit,
-                                x_offset: pos.x_offset as f32 * unit,
-                                y_offset: -(pos.y_offset as f32) * unit,
-                                run: run_no,
-                            }),
-                    );
-                };
-                if self.reuse_shape_plans {
-                    shape_span(face, font, span, append);
-                } else {
-                    let mut buffer = UnicodeBuffer::new();
-                    buffer.push_str(span);
-                    append(&rustybuzz::shape(face, &[], buffer));
-                }
+                let mut buffer = UnicodeBuffer::new();
+                buffer.push_str(span);
+                let result = rustybuzz::shape(face, &[], buffer);
+                out.extend(
+                    result
+                        .glyph_infos()
+                        .iter()
+                        .zip(result.glyph_positions())
+                        .map(|(glyph, pos)| ShapedGlyph {
+                            glyph: glyph.glyph_id,
+                            font: run.style.font,
+                            cluster: base + glyph.cluster,
+                            advance: pos.x_advance as f32 * unit,
+                            x_offset: pos.x_offset as f32 * unit,
+                            y_offset: -(pos.y_offset as f32) * unit,
+                            run: run_no,
+                        }),
+                );
             }
             start = end;
         }
@@ -285,53 +194,6 @@ mod tests {
     use super::*;
     use crate::color::Rgba;
     use crate::text::TextStyle;
-
-    #[test]
-    fn reused_plan_matches_uncached_guessing_across_faces_and_scripts() {
-        fn tuple(buffer: &GlyphBuffer) -> Vec<(u32, u32, i32, i32, i32, i32)> {
-            buffer
-                .glyph_infos()
-                .iter()
-                .zip(buffer.glyph_positions())
-                .map(|(i, p)| {
-                    (
-                        i.glyph_id,
-                        i.cluster,
-                        p.x_advance,
-                        p.y_advance,
-                        p.x_offset,
-                        p.y_offset,
-                    )
-                })
-                .collect()
-        }
-
-        let shaper = LinuxShaper::new();
-        let spans = [
-            "office wide",
-            "e\u{301}clair",
-            "123 --",
-            "Καλημέρα",
-            "العربية",
-            "日本語",
-            "a\u{200d}b",
-            "🦊",
-        ];
-        for _ in 0..2 {
-            for (at, face) in shaper.faces.iter().enumerate() {
-                let font = FontId(u16::try_from(at).unwrap());
-                for span in spans {
-                    let mut original = UnicodeBuffer::new();
-                    original.push_str(span);
-                    let wanted = tuple(&rustybuzz::shape(face, &[], original));
-                    shape_span(face, font, span, |got| {
-                        assert_eq!(tuple(got), wanted, "{span:?}");
-                    });
-                }
-            }
-        }
-        SCRATCH.with(|s| assert_eq!(s.borrow().plans.len(), PLANS));
-    }
 
     #[test]
     fn plex_faces_keep_stable_metrics_clusters_and_real_masks() {

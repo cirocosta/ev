@@ -48,7 +48,7 @@ pub(super) fn run(script: &mut PreviewScript, window: WindowId) -> io::Result<()
             .handler()
             .presenter()
             .graphics
-            .window_event(timeout, false)
+            .window_event(timeout)
             .map_err(io::Error::other)?;
         let now = Instant::now();
         script.advance(now - last);
@@ -59,9 +59,8 @@ pub(super) fn run(script: &mut PreviewScript, window: WindowId) -> io::Result<()
                 SdlEvent::Reveal => {
                     visible = true;
                     script.send(window, Event::Visibility(true));
-                    if let Some(size) = script.handler().presenter().graphics.native_dimensions() {
-                        configure(script, window, size, true)?;
-                    }
+                    let size = script.handler().presenter().graphics.native_dimensions();
+                    configure(script, window, size, true)?;
                 }
                 SdlEvent::Hide => {
                     visible = false;

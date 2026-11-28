@@ -1,8 +1,7 @@
-//! Production Frame consumer, currently offscreen and single-mask-page.
+//! Retained Desk frame renderer on the X11 graphics thread.
 
 use super::glyph_pages::Pages;
 use super::image::{ImageWork, Images};
-use super::timer::Timer;
 use super::{
     RetainedBlocks,
     context::Gl,
@@ -14,11 +13,11 @@ use crate::color::{Palette, Rgba};
 use crate::frame::{Frame, Slot, SlotId, Span};
 use crate::image::ImageStore;
 use crate::instance::Instance;
+#[cfg(test)]
 use crate::render::RenderStats;
 use glow::HasContext;
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 const SSBO: u32 = glow::SHADER_STORAGE_BUFFER;
 const WORDS: usize = 4;
@@ -83,37 +82,19 @@ fn rgba(c: Rgba) -> [f32; 4] {
     [c.r, c.g, c.b, c.a].map(|x| f32::from(x) / 255.0)
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TimedFrame {
-    pub issue: Duration,
-    pub complete: Duration,
-    pub retained_upload: Duration,
-    pub atlas_upload: Duration,
-    pub frame_local_upload: Duration,
-    pub draw_flush: Duration,
-    pub retained_bytes: usize,
-    pub atlas_bytes: usize,
-    pub references_bytes: usize,
-    pub scope_bytes: usize,
-    pub transient_bytes: usize,
-    pub image_upload_bytes: usize,
-    pub image_upload_pending: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct FenceReport {
-    pub serial: u64,
-    /// The time of polling the signaled fence, not an exact GPU timestamp.
-    pub observed_after_issue_start: Duration,
-    /// Optional elapsed time between timestamp queries around the draw pass.
-    pub draw_clock_ns: Option<u64>,
+pub(super) struct DrawOutcome {
+    pub(super) image_upload_pending: bool,
+    #[cfg(test)]
+    image_upload_bytes: usize,
+    #[cfg(test)]
+    atlas_bytes: usize,
+    #[cfg(test)]
+    stats: RenderStats,
 }
 
 struct Flight {
     fence: glow::Fence,
-    timer: Option<Timer>,
     serial: u64,
-    start: Instant,
 }
 
 struct FrameBuffers {
@@ -129,10 +110,6 @@ impl FrameBuffers {
             refs: Buffer::new(gl)?,
             transient: Buffer::new(gl)?,
         })
-    }
-
-    fn bytes(&self) -> usize {
-        self.scopes.size + self.refs.size + self.transient.size
     }
 }
 
@@ -151,7 +128,7 @@ enum DrawGroup {
 
 /// Actual retained Frame to pixels. Diagnostic source only: the exposed
 /// completion is GL, not a compositor or display report.
-pub struct RetainedGl {
+pub(super) struct RetainedGl {
     context: Gl,
     width: i32,
     height: i32,
@@ -173,7 +150,6 @@ pub struct RetainedGl {
     glyph_buffer: Buffer,
     flight: Queue<Flight>,
     dynamic: [FrameBuffers; CAPACITY],
-    timers: [Option<Timer>; CAPACITY],
     block_buffers: Vec<Option<Buffer>>,
     scratch: Vec<Instance>,
     dirty_runs: Vec<(usize, Range<usize>)>,
@@ -184,77 +160,31 @@ pub struct RetainedGl {
     images: Option<Images>,
     transient: Vec<Instance>,
     palette: Option<Palette>,
-    adapter: String,
+    #[cfg(test)]
+    test_window: Option<super::sdl::Sdl>,
 }
 
 impl RetainedGl {
-    /// Opens a Mesa pbuffer for offscreen proof; no display needed.
-    pub fn new(
+    pub(super) fn swap_window(&self) -> Result<(), String> {
+        self.context.swap_window()
+    }
+
+    #[cfg(test)]
+    fn new(
         blocks: Arc<RetainedBlocks>,
         arena: Arena,
         atlas: Atlas,
         width: i32,
         height: i32,
     ) -> Result<Self, String> {
-        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
-            return Err("pbuffer dimensions out of range".into());
-        }
-        let context = Gl::new(width, height)?;
-        Self::with_context(context, blocks, arena, atlas, width, height)
+        // SAFETY: the ignored tests own SDL in a fresh serial test process.
+        let (window, checkout) =
+            unsafe { super::sdl::Sdl::new_x11_checkout(width, height, c"preview renderer test")? };
+        let mut renderer = Self::new_x11_worker(checkout, blocks, arena, atlas, width, height)?;
+        renderer.test_window = Some(window);
+        Ok(renderer)
     }
 
-    /// Opens an SDL drawable at the given device pixel size. This is
-    /// a diagnostic target; a swap is not presentation feedback.
-    #[cfg(feature = "linux-preview")]
-    pub fn new_sdl(
-        blocks: Arc<RetainedBlocks>,
-        arena: Arena,
-        atlas: Atlas,
-        width: i32,
-        height: i32,
-    ) -> Result<(Self, String), String> {
-        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
-            return Err("SDL target dimensions out of range".into());
-        }
-        let (context, driver) = Gl::window(width, height)?;
-        Ok((
-            Self::with_context(context, blocks, arena, atlas, width, height)?,
-            driver,
-        ))
-    }
-
-    /// Issues one swap. Call after draw (and any final readback).
-    #[cfg(feature = "linux-preview")]
-    pub fn swap_window(&self) -> Result<(), String> {
-        self.context.make_current()?;
-        self.context.swap_window()
-    }
-
-    #[cfg(feature = "linux-preview")]
-    pub fn enable_window_events(&mut self) -> Result<super::SdlWake, String> {
-        self.context.enable_events()
-    }
-
-    #[cfg(feature = "linux-preview")]
-    pub fn set_cursor(&self, cursor: super::SdlCursor) {
-        self.context.set_cursor(cursor);
-    }
-
-    #[cfg(feature = "linux-preview")]
-    pub fn publish_copy(&self, text: &str) -> Result<(), String> {
-        self.context.publish_copy(text)
-    }
-
-    #[cfg(feature = "linux-preview")]
-    pub fn window_event(
-        &self,
-        timeout_ms: i32,
-        measure: bool,
-    ) -> Result<Option<super::SdlStamped>, String> {
-        self.context.event(timeout_ms, measure)
-    }
-
-    #[cfg(feature = "linux-preview")]
     pub(super) fn new_x11_worker(
         checkout: super::sdl::DetachedGl,
         blocks: Arc<RetainedBlocks>,
@@ -282,7 +212,6 @@ impl RetainedGl {
         height: i32,
     ) -> Result<Self, String> {
         let gl = &context.gl;
-        let adapter = context.adapter();
         let program = program(gl, include_str!("quad.vert"), include_str!("quad.frag"))?;
         // SAFETY: setup owns all resources and GL context is current.
         #[allow(clippy::cast_precision_loss)] // the viewport shader uniform takes f32 dimensions
@@ -337,7 +266,6 @@ impl RetainedGl {
             glyph_buffer,
             flight: Queue::default(),
             dynamic,
-            timers: [None; CAPACITY],
             block_buffers: Vec::new(),
             scratch: Vec::new(),
             dirty_runs: Vec::new(),
@@ -348,7 +276,8 @@ impl RetainedGl {
             images: None,
             transient: Vec::new(),
             palette: None,
-            adapter,
+            #[cfg(test)]
+            test_window: None,
         })
     }
 
@@ -374,42 +303,16 @@ impl RetainedGl {
         Ok(())
     }
 
-    pub fn adapter(&self) -> &str {
-        &self.adapter
-    }
-
-    /// Storage requested from GL (not reported physical memory usage).
-    pub fn allocated_gl_bytes(&self) -> (usize, usize) {
-        let buffers = self
-            .block_buffers
-            .iter()
-            .flatten()
-            .map(|buffer| buffer.size)
-            .sum::<usize>()
-            + self.glyph_buffer.size
-            + self.dynamic.iter().map(FrameBuffers::bytes).sum::<usize>();
-        (buffers, self.glyph_pages.bytes())
-    }
-
-    pub(super) fn enable_draw_clock(&mut self) -> Result<(), String> {
-        self.context.make_current()?;
-        for slot in &mut self.timers {
-            if slot.is_none() {
-                *slot = Some(Timer::new(&self.context.gl)?);
-            }
-        }
-        Ok(())
-    }
-
     /// The same decoded-image source used by Desk. Do not attach a GPU
     /// texture factory; the current GL owner stages immutable CPU pixels.
     #[must_use]
-    pub fn with_images(mut self, store: ImageStore) -> Self {
+    pub(super) fn with_images(mut self, store: ImageStore) -> Self {
         self.image_store = Some(store);
         self
     }
 
-    pub fn allocated_image_bytes(&self) -> usize {
+    #[cfg(test)]
+    fn allocated_image_bytes(&self) -> usize {
         self.images.as_ref().map_or(0, Images::resident_bytes)
     }
 
@@ -569,28 +472,25 @@ impl RetainedGl {
         Ok(total)
     }
 
-    /// Runs the synchronous diagnostic control. Interactive clients
-    /// should use `try_draw` and `poll_fences` instead.
-    pub fn draw(
+    #[cfg(test)]
+    fn draw(
         &mut self,
         frame: &Frame,
         palette: &Palette,
-    ) -> Result<(RenderStats, TimedFrame), String> {
-        let start = Instant::now();
-        let (stats, mut timing) = self
+    ) -> Result<(RenderStats, DrawOutcome), String> {
+        let outcome = self
             .try_draw(frame, palette)?
-            .ok_or("synchronous control was saturated")?;
+            .ok_or("test draw was saturated")?;
         self.finish_pending()?;
-        timing.complete = start.elapsed();
-        Ok((stats, timing))
+        Ok((outcome.stats, outcome))
     }
 
-    pub fn in_flight(&self) -> usize {
+    fn in_flight(&self) -> usize {
         self.flight.len()
     }
 
     /// Observe completion, without requesting a wait. Reports are in order.
-    pub fn poll_fences(&mut self) -> Result<[Option<FenceReport>; CAPACITY], String> {
+    fn poll_fences(&mut self) -> Result<[Option<u64>; CAPACITY], String> {
         self.context.make_current()?;
         let mut reports = [None; CAPACITY];
         for report in &mut reports {
@@ -609,7 +509,7 @@ impl RetainedGl {
         Ok(reports)
     }
 
-    fn retire_front(&mut self) -> FenceReport {
+    fn retire_front(&mut self) -> u64 {
         let done = self.flight.pop().expect("checked front");
         let gl = &self.context.gl;
         // SAFETY: retire once, on the owning context after observing the signal.
@@ -620,35 +520,11 @@ impl RetainedGl {
         if let Some(images) = &mut self.images {
             images.complete(done.serial);
         }
-        FenceReport {
-            serial: done.serial,
-            observed_after_issue_start: done.start.elapsed(),
-            draw_clock_ns: done.timer.and_then(|timer| timer.try_result(gl)),
-        }
+        done.serial
     }
 
-    /// Wait for precisely the graphics worker's already-flushed fence,
-    /// not a full-context glFinish. This must never run on the UI thread.
-    pub(super) fn wait_worker_fence(&mut self) -> Result<FenceReport, String> {
-        self.context.make_current()?;
-        let fence = self.flight.front().ok_or("no submitted GL fence")?.fence;
-        // Positive waits are passed to the driver; no polling or syscalls
-        // on the foreground. Bound driver timeouts to two seconds.
-        for _ in 0..20 {
-            // SAFETY: live context/fence; the queue already called glFlush.
-            match unsafe { self.context.gl.client_wait_sync(fence, 0, 100_000_000) } {
-                glow::ALREADY_SIGNALED | glow::CONDITION_SATISFIED => {
-                    return Ok(self.retire_front());
-                }
-                glow::TIMEOUT_EXPIRED => (),
-                _ => return Err("graphics worker failed waiting for GL fence".into()),
-            }
-        }
-        Err("graphics worker GL fence did not retire within two seconds".into())
-    }
-
-    /// Used only by an explicit diagnostic barrier before readback/teardown.
-    pub fn finish_pending(&mut self) -> Result<[Option<FenceReport>; CAPACITY], String> {
+    /// Finish only on the graphics thread, before publishing the swap.
+    pub(super) fn finish_pending(&mut self) -> Result<[Option<u64>; CAPACITY], String> {
         self.context.make_current()?;
         // SAFETY: all pending commands belong to this current context.
         unsafe {
@@ -657,14 +533,12 @@ impl RetainedGl {
         self.poll_fences()
     }
 
-    /// Submits one production Frame if an independently buffered slot is
-    /// free. None does not touch uploads, draw serials or retained memory.
-    /// The caller preserves its latest dirty state and schedules a retry.
-    pub fn try_draw(
+    #[cfg(test)]
+    fn try_draw(
         &mut self,
         frame: &Frame,
         palette: &Palette,
-    ) -> Result<Option<(RenderStats, TimedFrame)>, String> {
+    ) -> Result<Option<DrawOutcome>, String> {
         self.try_draw_reserved(frame, palette, None)
     }
 
@@ -692,11 +566,10 @@ impl RetainedGl {
         frame: &Frame,
         palette: &Palette,
         serial: Option<u64>,
-    ) -> Result<Option<(RenderStats, TimedFrame)>, String> {
+    ) -> Result<Option<DrawOutcome>, String> {
         let Some(index) = self.flight.next_slot() else {
             return Ok(None);
         };
-        let start = Instant::now();
         let scale = frame.scale().0;
         let rect = frame.size();
         #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
@@ -704,7 +577,7 @@ impl RetainedGl {
         if (rect.w * scale).round() != self.width as f32
             || (rect.h * scale).round() != self.height as f32
         {
-            return Err("frame geometry does not match offscreen pbuffer".into());
+            return Err("frame geometry does not match the drawable".into());
         }
         self.context.make_current()?;
         self.references(frame)?;
@@ -724,11 +597,8 @@ impl RetainedGl {
                 .expect("image pipeline")
                 .resolve(self.image_store.as_ref(), frame)
         };
-        let before_retained = Instant::now();
-        let retained_bytes = self.sync_blocks()?;
-        let before_atlas = Instant::now();
-        let atlas_bytes = self.atlas(frame.atlas_slot_limit(), serial.is_some())?;
-        let before_frame_local = Instant::now();
+        self.sync_blocks()?;
+        let _atlas_bytes = self.atlas(frame.atlas_slot_limit(), serial.is_some())?;
         let gl = &self.context.gl;
         // SAFETY: arrays, Instance and Slot are repr(C) initialized records;
         // Slot.offset + clip + opacity + explicit pad total 32 bytes.
@@ -744,7 +614,6 @@ impl RetainedGl {
             buf.reserve(gl, bytes.len().max(16))?;
             buf.write(gl, 0, bytes);
         }
-        let before_draw = Instant::now();
         let serial = serial.unwrap_or_else(|| self.arena.begin_frame());
         if !frame.image_draws().is_empty()
             && let (Some(pass), Some(store)) = (&mut self.images, &self.image_store)
@@ -752,11 +621,8 @@ impl RetainedGl {
             pass.protect(store, serial);
         }
         let color = rgba(frame.clear());
+        #[cfg(test)]
         let mut calls = 0u32;
-        let timer = self.timers[index];
-        if let Some(timer) = timer {
-            timer.start(gl);
-        }
         // SAFETY: validated counts/scopes and initialized buffers with current GL context.
         unsafe {
             gl.use_program(Some(self.program));
@@ -780,6 +646,7 @@ impl RetainedGl {
             for group in &self.groups {
                 let group = match *group {
                     DrawGroup::Images(layer) => {
+                        #[cfg(test)]
                         let old_draws = images.draws;
                         self.images.as_mut().expect("image pipeline").draw_layer(
                             gl,
@@ -790,13 +657,19 @@ impl RetainedGl {
                             serial,
                             &mut images,
                         )?;
-                        calls += images.draws - old_draws;
+                        #[cfg(test)]
+                        {
+                            calls += images.draws - old_draws;
+                        }
                         gl.use_program(Some(self.program));
                         continue;
                     }
                     DrawGroup::Quads(group) => group,
                 };
-                calls += 1;
+                #[cfg(test)]
+                {
+                    calls += 1;
+                }
                 let buf = group.block.map_or(&dynamic.transient, |id| {
                     self.block_buffers[usize::from(id)]
                         .as_ref()
@@ -812,59 +685,43 @@ impl RetainedGl {
                 );
             }
         }
-        if let Some(timer) = timer {
-            timer.stop(gl);
-        }
         // SAFETY: submit a fence after this frame's buffer references. Earlier
         // contexts use separately owned buffers; the driver may still serialize
         // shared atlas/arena updates. No GL completion wait in this path.
         let fence = unsafe { gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0)? };
-        self.flight.push(Flight {
-            fence,
-            timer,
-            serial,
-            start,
-        });
+        self.flight.push(Flight { fence, serial });
         unsafe {
             gl.flush();
         }
-        let issue = start.elapsed();
         // SAFETY: read the status of this thread's current GL context.
         if unsafe { gl.get_error() } != glow::NO_ERROR {
             return Err("OpenGL reported a render error".into());
         }
+        #[cfg(test)]
         let as32 = |n: usize| n.try_into().unwrap_or(u32::MAX);
-        Ok(Some((
-            RenderStats {
+        Ok(Some(DrawOutcome {
+            image_upload_pending: images.pending,
+            #[cfg(test)]
+            image_upload_bytes: images.bytes,
+            #[cfg(test)]
+            atlas_bytes: _atlas_bytes,
+            #[cfg(test)]
+            stats: RenderStats {
                 draw_calls: calls,
                 images: images.draws,
                 images_missing: images.missing,
                 instances: as32(self.refs.len()),
                 index_bytes: as32(refs.len()),
                 slot_bytes: as32(scopes.len()),
-                atlas_bytes: as32(atlas_bytes),
+                atlas_bytes: as32(_atlas_bytes),
                 ..RenderStats::default()
             },
-            TimedFrame {
-                issue,
-                complete: Duration::ZERO,
-                retained_upload: before_atlas - before_retained,
-                atlas_upload: before_frame_local - before_atlas,
-                frame_local_upload: before_draw - before_frame_local,
-                draw_flush: before_draw.elapsed(),
-                retained_bytes,
-                atlas_bytes,
-                references_bytes: refs.len(),
-                scope_bytes: scopes.len(),
-                transient_bytes: transient.len(),
-                image_upload_bytes: images.bytes,
-                image_upload_pending: images.pending,
-            },
-        )))
+        }))
     }
 
-    /// Reads one final frame (bottom-up actual EGL RGBA).
-    pub fn read_rgba(&self, out: &mut [u8]) -> Result<(), String> {
+    /// Read the drawable before swapping in a native renderer test.
+    #[cfg(test)]
+    pub(super) fn read_rgba(&self, out: &mut [u8]) -> Result<(), String> {
         #[allow(clippy::cast_sign_loss)] // dimensions belong to an initialized drawable
         if out.len() != self.width as usize * self.height as usize * 4 {
             return Err("wrong readback length".into());
@@ -919,11 +776,13 @@ pub(super) fn program(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
     use crate::geom::{Point, Rect, Scale, Size};
     use crate::image::{ImageDraw, ImageKey};
 
     #[test]
-    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    #[ignore = "requires a private X11 display with SDL/OpenGL 4.3"]
     fn clipped_round_segments_match_point_distance_oracle() {
         let blocks = Arc::new(RetainedBlocks::default());
         let atlas = Atlas::default();
@@ -997,8 +856,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
-    fn saturated_pbuffer_submits_only_after_a_slot_retires() {
+    #[ignore = "requires a private X11 display with SDL/OpenGL 4.3"]
+    fn saturated_draw_submits_only_after_a_slot_retires() {
         let blocks = Arc::new(RetainedBlocks::default());
         let atlas = Atlas::default();
         let arena = Arena::new(blocks.clone(), 256);
@@ -1017,11 +876,11 @@ mod tests {
         }
         assert_eq!(renderer.in_flight(), 2);
         let reports = renderer.finish_pending().unwrap();
-        assert_eq!(reports.map(|r| r.map(|r| r.serial)), [Some(1), Some(2)]);
+        assert_eq!(reports, [Some(1), Some(2)]);
         assert_eq!(renderer.in_flight(), 0);
         assert!(renderer.try_draw(&frame, &palette).unwrap().is_some());
         let reports = renderer.finish_pending().unwrap();
-        assert_eq!(reports.map(|r| r.map(|r| r.serial)), [Some(3), None]);
+        assert_eq!(reports, [Some(3), None]);
         let mut pixels = [0u8; 16 * 16 * 4];
         renderer.read_rgba(&mut pixels).unwrap();
         assert!(
@@ -1034,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    #[ignore = "requires a private X11 display with SDL/OpenGL 4.3"]
     fn first_text_only_frame_releases_previous_oversize_attachment() {
         let blocks = Arc::new(RetainedBlocks::default());
         let arena = Arena::new(blocks.clone(), 256);
@@ -1080,7 +939,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    #[ignore = "requires a private X11 display with SDL/OpenGL 4.3"]
     #[allow(clippy::too_many_lines)] // upload, layering, and reuse checks share one renderer and its cache
     fn image_upload_is_bounded_preserves_layer_order_and_reuses_texture() {
         use crate::atlas::GlyphKey;
@@ -1243,7 +1102,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    #[ignore = "requires a private X11 display with SDL/OpenGL 4.3"]
     fn sliced_upload_preserves_thumbnail_across_layers() {
         for earlier_cold_draw in [true, false] {
             let (mut renderer, store) = warm_thumbnail_cache();
@@ -1283,7 +1142,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    #[ignore = "requires a private X11 display with SDL/OpenGL 4.3"]
     fn sliced_upload_waits_for_an_evictable_slot_without_retrying() {
         let (mut renderer, _) = warm_thumbnail_cache();
         let frame = |first_visible| {
@@ -1314,7 +1173,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    #[ignore = "requires a private X11 display with SDL/OpenGL 4.3"]
     fn only_current_needed_thumbnail_is_protected() {
         for primary_ready in [false, true] {
             let (mut renderer, store) = warm_thumbnail_cache();
@@ -1352,7 +1211,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    #[ignore = "requires a private X11 display with SDL/OpenGL 4.3"]
     fn unused_thumbnail_remains_evictable_in_the_store() {
         use crate::image::{Budgets, ImageState, Pixels};
 
@@ -1391,7 +1250,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    #[ignore = "requires a private X11 display with SDL/OpenGL 4.3"]
     fn mixed_atlas_pages_grow_without_reuploading_or_losing_old_pixels() {
         use crate::atlas::GlyphKey;
         let atlas = Atlas::with_page_limit(8, 3);
@@ -1466,54 +1325,20 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
-    fn draw_clock_uses_only_retired_slots() {
+    #[ignore = "requires a private X11 display with SDL/OpenGL 4.3"]
+    fn retired_draw_has_complete_pixels() {
         let atlas = Atlas::default();
         let blocks = Arc::new(RetainedBlocks::default());
         let arena = Arena::new(blocks.clone(), crate::arena::DEFAULT_BLOCK_CAPACITY);
         let mut renderer = RetainedGl::new(blocks, arena, atlas, 64, 48).unwrap();
-        renderer.enable_draw_clock().unwrap();
-        let mut frame = Frame::new();
-        frame.begin(Size::new(64., 48.), Scale(1.), Rgba::hex(0xeeee_eeff));
-        let palette = Palette::default();
-        let result = (0..2)
-            .map(|_| renderer.try_draw(&frame, &palette).unwrap().is_some())
-            .collect::<Vec<_>>();
-        assert_eq!(result, [true, true]);
-        assert!(renderer.try_draw(&frame, &palette).unwrap().is_none());
-        let finished = renderer.finish_pending().unwrap();
-        assert!(
-            finished
-                .iter()
-                .all(|p| p.is_some_and(|x| x.draw_clock_ns.is_some()))
-        );
-        assert!(finished[0].unwrap().serial < finished[1].unwrap().serial);
-        renderer.try_draw(&frame, &palette).unwrap().unwrap();
-        assert!(
-            renderer.finish_pending().unwrap()[0]
-                .unwrap()
-                .draw_clock_ns
-                .is_some()
-        );
-    }
-
-    #[test]
-    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
-    fn worker_fence_retires_the_draw_without_a_context_barrier() {
-        let atlas = Atlas::default();
-        let blocks = Arc::new(RetainedBlocks::default());
-        let arena = Arena::new(blocks.clone(), crate::arena::DEFAULT_BLOCK_CAPACITY);
-        let mut renderer = RetainedGl::new(blocks, arena, atlas, 64, 48).unwrap();
-        renderer.enable_draw_clock().unwrap();
         let mut frame = Frame::new();
         frame.begin(Size::new(64., 48.), Scale(1.), Rgba::hex(0x573d_25ff));
         renderer
             .try_draw(&frame, &Palette::default())
             .unwrap()
             .unwrap();
-        let result = renderer.wait_worker_fence().unwrap();
+        assert_eq!(renderer.finish_pending().unwrap(), [Some(1), None]);
         assert_eq!(renderer.in_flight(), 0);
-        assert!(result.draw_clock_ns.is_some());
         let mut pixels = [0u8; 64 * 48 * 4];
         renderer.read_rgba(&mut pixels).unwrap();
         assert!(

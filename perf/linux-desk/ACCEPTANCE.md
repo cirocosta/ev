@@ -16,7 +16,7 @@ SDL_VIDEODRIVER=x11 target/release/ev-view --linux-preview --demo
 ```
 
 For a headless run, set `DISPLAY` and `XAUTHORITY` for an isolated Xvfb
-instance started with a private cookie and `-nolisten tcp`. Set
+instance started with a private cookie and `-nolisten tcp -noreset`. Set
 `LIBGL_ALWAYS_SOFTWARE=1` to select Mesa software rendering. Do not send
 test input to the active desktop. Use an X11 test client to inspect the
 window and send input and a `WM_DELETE_WINDOW` request if the isolated

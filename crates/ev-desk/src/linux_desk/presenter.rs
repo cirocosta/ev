@@ -64,7 +64,7 @@ impl Presenter for Preview {
     ) -> RenderStats {
         let submitted = self
             .graphics
-            .try_submit(frame, palette, false)
+            .try_submit(frame, palette)
             .expect("submitted frame layout");
         self.retry = submitted.is_none();
         if let Some(serial) = submitted {

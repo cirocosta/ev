@@ -9,7 +9,7 @@ description = "ev-desk's drawing: text, display chunks, frames, renderers"
 doctest = false
 
 [features]
-linux-preview = ["dep:glow", "dep:ev-gauge", "dep:ev-fonts", "dep:rustybuzz", "dep:tiny-skia"]
+linux-preview = ["dep:glow", "dep:ev-fonts", "dep:rustybuzz", "dep:tiny-skia"]
 native-measure = ["objc2-quartz-core/CABase"]
 perf = ["dep:ev-gauge"]
 
