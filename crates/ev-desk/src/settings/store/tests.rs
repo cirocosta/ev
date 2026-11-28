@@ -27,24 +27,19 @@ fn a_malformed_file_is_an_error_that_a_save_cannot_paper_over() {
             .expect_err("malformed")
             .starts_with("Invalid settings object")
     );
-    for bad in [
-        r#"{"notification_sounds":"no"}"#,
-        r#"{"dictation":1}"#,
-        r#"{"routines":{"budget":"x"}}"#,
-        r#"{"model":3}"#,
-    ] {
+    for bad in [r#"{"notification_sounds":"no"}"#, r#"{"dictation":1}"#] {
         fs::write(&path, bad).expect("write");
         assert!(load(path.clone()).is_err(), "{bad}");
     }
-    assert_eq!(fs::read(&path).expect("read"), br#"{"model":3}"#);
+    assert_eq!(fs::read(&path).expect("read"), br#"{"dictation":1}"#);
 }
 
 #[test]
-fn a_save_keeps_unknown_fields_and_legacy_ones() {
+fn a_save_keeps_fields_outside_the_form_opaque() {
     let (_dir, path) = fixture();
     fs::write(
         &path,
-        br#"{"future":{"nested":42,"big":12345678901234567890},"model":"legacy","routines":{"budget":0,"off":true,"extra":[1]}}"#,
+        br#"{"future":{"nested":42,"big":12345678901234567890},"model":3,"effort":[4],"routines":false}"#,
     )
     .expect("write");
     let snapshot = load(path.clone()).expect("load");
@@ -59,9 +54,9 @@ fn a_save_keeps_unknown_fields_and_legacy_ones() {
         "12345678901234567890",
         "a number keeps its digits"
     );
-    assert_eq!(value["model"], "legacy");
-    assert_eq!(value["routines"]["budget"], 0);
-    assert_eq!(value["routines"]["extra"][0], 1);
+    assert_eq!(value["model"], 3);
+    assert_eq!(value["effort"][0], 4);
+    assert_eq!(value["routines"], false);
     assert_eq!(value["notification_sounds"], false);
 }
 

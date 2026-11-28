@@ -5,14 +5,11 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use rustix::fs::{Mode, OFlags, open, openat};
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::{Records, atomic, workbench::Draft};
 
 const LIMIT: u64 = 1024 * 1024;
-// Legacy payloads are JSON strings, which can expand up to sixfold.
-const LEGACY_LIMIT: u64 = 8 * LIMIT;
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -30,7 +27,7 @@ pub(crate) fn save(records: &Records, text: &str) -> io::Result<Draft> {
     Ok(Draft::Payload(id))
 }
 
-pub(crate) fn load(records: &Records, key: &str, draft: &Draft) -> io::Result<String> {
+pub(crate) fn load(records: &Records, draft: &Draft) -> io::Result<String> {
     match draft {
         Draft::Inline(text) => Ok(text.clone()),
         Draft::Payload(id) => {
@@ -42,40 +39,13 @@ pub(crate) fn load(records: &Records, key: &str, draft: &Draft) -> io::Result<St
                 return Err(io::Error::other("invalid draft payload identifier"));
             }
             let directory = records.workbench_directory().join("draft-payloads");
-            let bytes = read(&directory, Path::new(id), LIMIT)?;
+            let bytes = read(&directory, Path::new(id))?;
             if digest(&bytes) != *id {
                 return Err(io::Error::other("draft payload digest mismatch"));
             }
             String::from_utf8(bytes).map_err(io::Error::other)
         }
-        Draft::Recovery(path) => {
-            let directory = records.workbench_directory().join("recovery");
-            let parent = path
-                .parent()
-                .ok_or_else(|| io::Error::other("missing legacy draft directory"))?;
-            if parent != directory && parent.canonicalize()? != directory.canonicalize()? {
-                return Err(io::Error::other(
-                    "legacy draft is outside the recovery directory",
-                ));
-            }
-            let name = path
-                .file_name()
-                .ok_or_else(|| io::Error::other("missing legacy draft name"))?;
-            let payload: Legacy =
-                serde_json::from_slice(&read(&directory, Path::new(name), LEGACY_LIMIT)?)
-                    .map_err(io::Error::other)?;
-            if payload.session != key {
-                return Err(io::Error::other("legacy draft session mismatch"));
-            }
-            Ok(payload.text)
-        }
     }
-}
-
-#[derive(Deserialize)]
-struct Legacy {
-    session: String,
-    text: String,
 }
 
 fn require_directory(path: &Path) -> io::Result<()> {
@@ -85,7 +55,7 @@ fn require_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn read(directory: &Path, name: &Path, limit: u64) -> io::Result<Vec<u8>> {
+fn read(directory: &Path, name: &Path) -> io::Result<Vec<u8>> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let directory = open(directory, flags | OFlags::DIRECTORY, Mode::empty())?;
     let file = File::from(openat(
@@ -98,8 +68,8 @@ fn read(directory: &Path, name: &Path, limit: u64) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("draft payload is not a regular file"));
     }
     let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
         return Err(io::Error::other("draft payload exceeds its limit"));
     }
     Ok(bytes)
@@ -110,19 +80,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_relative_path_reads_only_the_expected_regular_file() {
-        let dir = tempfile::tempdir_in(".").expect("dir");
-        let records = Records::new(dir.path().canonicalize().expect("absolute state"));
-        let recovery = dir.path().join("view-workbench/recovery");
-        let path = recovery.join("old.json");
-        atomic::write(&path, br#"{"session":"alpha/s1","text":"old"}"#).expect("write legacy");
-        assert_eq!(
-            load(&records, "alpha/s1", &Draft::Recovery(path.clone())).unwrap(),
-            "old"
-        );
-        assert!(load(&records, "alpha/s2", &Draft::Recovery(path)).is_err());
-        let link = recovery.join("link.json");
-        std::os::unix::fs::symlink("old.json", &link).expect("symlink");
-        assert!(load(&records, "alpha/s1", &Draft::Recovery(link)).is_err());
+    fn payload_load_requires_a_regular_file_with_the_expected_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::new(dir.path());
+        let draft = save(&records, "draft").unwrap();
+        assert_eq!(load(&records, &draft).unwrap(), "draft");
+        assert!(load(&records, &Draft::Payload("../escape".into())).is_err());
+        let file = records
+            .workbench_directory()
+            .join("draft-payloads")
+            .join(digest(b"draft"));
+        fs::write(&file, "different text").unwrap();
+        assert!(load(&records, &draft).is_err());
+        fs::remove_file(&file).unwrap();
+        let other = dir.path().join("outside");
+        fs::write(&other, "draft").unwrap();
+        std::os::unix::fs::symlink(other, file).unwrap();
+        assert!(load(&records, &draft).is_err());
     }
 }

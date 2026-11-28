@@ -34,7 +34,7 @@ pub const SIDEBAR_RANGE: (f32, f32) = (200., 480.);
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compact {
     baseline: bool,
-    // zero marks a legacy baseline, not a deliberate open-all choice
+    // zero means no explicit choice
     epoch: u64,
 }
 
@@ -46,10 +46,6 @@ impl Compact {
     /// Whether groups start collapsed.
     pub fn on(self) -> bool {
         self.epoch == 0 || self.baseline
-    }
-
-    pub(crate) fn legacy(baseline: bool) -> Self {
-        Self { baseline, epoch: 0 }
     }
 
     pub(crate) fn toggled(self, on: bool) -> Self {
@@ -76,8 +72,6 @@ pub struct Layout {
     pub inspector: f32,
     /// Whether the inspector shows.
     pub inspector_open: bool,
-    /// The legacy activity group baseline, not the current preference.
-    pub compact: bool,
     /// Fields this version does not know, kept for a rewrite.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -90,7 +84,6 @@ impl Default for Layout {
             sidebar_open: false,
             inspector: INSPECTOR,
             inspector_open: true,
-            compact: false,
             extra: BTreeMap::new(),
         }
     }
@@ -133,12 +126,11 @@ mod tests {
     #[test]
     fn the_old_viewers_file_reads() {
         let layout = parse(
-            r#"{"sidebar":300.5,"sidebar_open":false,"inspector":333.0,"inspector_open":true,"compact":true}"#,
+            r#"{"sidebar":300.5,"sidebar_open":false,"inspector":333.0,"inspector_open":true}"#,
         );
         assert_eq!(layout.sidebar, 300.5);
         assert!(!layout.sidebar_open);
         assert_eq!(layout.inspector, 333.0);
-        assert!(layout.compact);
         assert!(layout.extra.is_empty());
     }
 
@@ -167,8 +159,7 @@ mod tests {
 
     #[test]
     fn only_an_explicit_toggle_persists_open_all() {
-        assert!(Compact::legacy(parse(r#"{"compact":false}"#).compact).on());
-        assert!(Compact::legacy(parse("{}").compact).on());
+        assert!(Compact::default().on());
         let explicit = Compact::default().toggled(false);
         let written = serde_json::to_string(&explicit).unwrap();
         let read: Compact = serde_json::from_str(&written).unwrap();

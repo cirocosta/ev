@@ -54,18 +54,6 @@ pub struct Form {
     pub ssh_workers: Vec<SshWorker>,
     /// Why the `ssh_workers` value cannot be shown, when it cannot.
     pub ssh_invalid: Option<String>,
-    // the old viewer's form also carried these: the server's defaults of
-    // an older version, kept so that a save leaves them as they are
-    /// `model`.
-    pub model: String,
-    /// `effort`.
-    pub effort: String,
-    /// `routines.model`.
-    pub routine_model: String,
-    /// `routines.budget`.
-    pub budget: String,
-    /// `routines.off`.
-    pub off: bool,
     /// The viewer's notification sounds are off (`"notification_sounds": false`).
     pub sounds_off: bool,
     /// Computer-wide dictation is on (`"dictation": true`); off by default.
@@ -85,18 +73,6 @@ pub struct Snapshot {
 
 fn object(bytes: &[u8]) -> Result<Object> {
     serde_json::from_slice(bytes).map_err(|e| format!("Invalid settings object: {e}"))
-}
-
-fn nested(root: &Object) -> Result<Object> {
-    root.get("routines")
-        .map_or_else(|| Ok(Object::new()), |v| object(v.get().as_bytes()))
-}
-
-fn text(root: &Object, key: &str) -> Result<String> {
-    root.get(key).map_or_else(
-        || Ok(String::new()),
-        |v| serde_json::from_str(v.get()).map_err(|_| format!("{key} must be a string")),
-    )
 }
 
 fn read(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -143,15 +119,6 @@ pub fn preview_limits(path: &Path) -> Result<ev_live::row::document::Limits> {
 
 fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
     let root = object(bytes.as_deref().unwrap_or(b"{}"))?;
-    let routines = nested(&root)?;
-    let off = routines.get("off").map_or(Ok(false), |v| {
-        serde_json::from_str(v.get()).map_err(|_| "routines.off must be boolean".to_string())
-    })?;
-    let budget = routines.get("budget").map_or(Ok(String::new()), |v| {
-        serde_json::from_str::<i64>(v.get())
-            .map(|n| n.to_string())
-            .map_err(|_| "routines.budget must be an integer".to_string())
-    })?;
     let sounds_off = root.get(SOUNDS).map_or(Ok(false), |v| {
         serde_json::from_str::<bool>(v.get())
             .map(|on| !on)
@@ -177,23 +144,8 @@ fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
         dictation_on,
         ssh_workers,
         ssh_invalid,
-        model: text(&root, "model")?,
-        effort: text(&root, "effort")?,
-        routine_model: text(&routines, "model")?,
-        budget,
-        off,
     };
     Ok(Snapshot { path, bytes, form })
-}
-
-fn set(map: &mut Object, key: &str, value: &str) {
-    if value.trim().is_empty() {
-        map.remove(key);
-    } else if let Ok(json) = serde_json::to_string(value.trim())
-        && let Ok(raw) = RawValue::from_string(json)
-    {
-        map.insert(key.into(), raw);
-    }
 }
 
 fn raw(json: String) -> Result<Box<RawValue>> {
@@ -251,58 +203,6 @@ pub fn validate_workers(workers: &[SshWorker]) -> Result<()> {
     Ok(())
 }
 
-fn validate(form: &Form) -> Result<()> {
-    if [&form.model, &form.effort, &form.routine_model]
-        .iter()
-        .any(|s| s.chars().any(char::is_control))
-    {
-        return Err("Use single-line model and effort values".into());
-    }
-    if !form.effort.trim().is_empty()
-        && !["minimal", "low", "medium", "high"].contains(&form.effort.trim())
-    {
-        return Err("Effort must be blank, minimal, low, medium, or high".into());
-    }
-    if !form.budget.trim().is_empty()
-        && form
-            .budget
-            .trim()
-            .parse::<i64>()
-            .ok()
-            .is_none_or(|n| n <= 0)
-    {
-        return Err("Hourly budget must be a positive integer or blank".into());
-    }
-    validate_workers(&form.ssh_workers)
-}
-
-/// Checks only what the edit changed: a value the form inherited from the
-/// file is not the reader's to fix here.
-fn validate_changes(original: &Form, form: &Form) -> Result<()> {
-    let changed = |before: &String, after: &String| {
-        if before == after {
-            String::new()
-        } else {
-            after.clone()
-        }
-    };
-    validate(&Form {
-        model: changed(&original.model, &form.model),
-        effort: changed(&original.effort, &form.effort),
-        routine_model: changed(&original.routine_model, &form.routine_model),
-        budget: changed(&original.budget, &form.budget),
-        off: form.off,
-        sounds_off: form.sounds_off,
-        dictation_on: form.dictation_on,
-        ssh_workers: if original.ssh_workers == form.ssh_workers {
-            Vec::new()
-        } else {
-            form.ssh_workers.clone()
-        },
-        ssh_invalid: None,
-    })
-}
-
 /// Writes `form` over the snapshot's file and returns the snapshot of
 /// what was written. Blocks on the disk: not for the UI thread.
 pub fn save(snapshot: &Snapshot, form: &Form) -> Result<Snapshot> {
@@ -314,50 +214,18 @@ fn save_with(
     form: &Form,
     commit: impl FnOnce(&Snapshot, &[u8]) -> Result<()>,
 ) -> Result<Snapshot> {
-    validate_changes(&snapshot.form, form)?;
     let mut root = object(snapshot.bytes.as_deref().unwrap_or(b"{}"))?;
-    let mut routines = nested(&root)?;
     let before = &snapshot.form;
     if form.ssh_workers != before.ssh_workers || form.ssh_invalid != before.ssh_invalid {
+        validate_workers(&form.ssh_workers)?;
         let json = serde_json::to_string(&form.ssh_workers).map_err(|e| e.to_string())?;
         root.insert("ssh_workers".into(), raw(json)?);
-    }
-    if form.model != before.model {
-        set(&mut root, "model", &form.model);
-    }
-    if form.effort != before.effort {
-        set(&mut root, "effort", &form.effort);
-    }
-    if form.routine_model != before.routine_model {
-        set(&mut routines, "model", &form.routine_model);
-    }
-    if form.budget != before.budget {
-        if form.budget.trim().is_empty() {
-            routines.remove("budget");
-        } else {
-            let n = form
-                .budget
-                .trim()
-                .parse::<i64>()
-                .map_err(|e| e.to_string())?;
-            routines.insert("budget".into(), raw(n.to_string())?);
-        }
-    }
-    if form.off != before.off {
-        routines.insert("off".into(), raw(form.off.to_string())?);
     }
     if form.sounds_off != before.sounds_off {
         root.insert(SOUNDS.into(), raw((!form.sounds_off).to_string())?);
     }
     if form.dictation_on != before.dictation_on {
         root.insert(DICTATION.into(), raw(form.dictation_on.to_string())?);
-    }
-    if form.routine_model != before.routine_model
-        || form.budget != before.budget
-        || form.off != before.off
-    {
-        let json = serde_json::to_string(&routines).map_err(|e| e.to_string())?;
-        root.insert("routines".into(), raw(json)?);
     }
     let bytes = serde_json::to_vec_pretty(&root).map_err(|e| e.to_string())?;
     commit(snapshot, &bytes)?;

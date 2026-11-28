@@ -20,9 +20,8 @@
 //!   opens the file. Any other value is [`Loaded::Unusable`]: the caller
 //!   must not overwrite it without [`set_aside`].
 //! - A tab is untagged, as the old viewer wrote it: a session is
-//!   `["machine","id"]`; `{"owner":KEY,"id":"..."}` is a terminal;
-//!   `{"owner":KEY}` is a legacy file marker; `{"changes":KEY}` is a changes
-//!   tab. Canonical files use `{"file":{machine,root,path}}`, and secondary
+//!   `["machine","id"]`; `{"owner":KEY,"id":"..."}` is a terminal.
+//!   Files use `{"file":{machine,root,path}}`, and secondary
 //!   views use `{"view":{kind,...}}`. These have no top-level `owner`, so
 //!   older ev-desk versions preserve them as opaque tabs. A shape this version
 //!   does not know is kept as [`Tab::Other`].
@@ -45,7 +44,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -86,17 +85,6 @@ pub enum Tab {
         /// The shell's id.
         id: String,
     },
-    /// The legacy marker for a session's workspace file. Its owner was a
-    /// session key, not a file path; canonical files use `FileReference`.
-    File {
-        /// The session whose workspace holds it.
-        owner: SessionKey,
-    },
-    /// A retired session changes tab. Kept readable for older records.
-    Changes {
-        /// The session.
-        changes: SessionKey,
-    },
     /// A canonical file, independent of the session that requested it.
     FileReference {
         file: FileReference,
@@ -131,9 +119,7 @@ impl Tab {
             (Self::Terminal { owner: a, id: ai }, Self::Terminal { owner: b, id: bi }) => {
                 a == b && ai == bi
             }
-            (Self::Session(a), Self::Session(b))
-            | (Self::File { owner: a }, Self::File { owner: b })
-            | (Self::Changes { changes: a }, Self::Changes { changes: b }) => a == b,
+            (Self::Session(a), Self::Session(b)) => a == b,
             (Self::FileReference { file: a, .. }, Self::FileReference { file: b, .. }) => {
                 let path = |file: &FileReference| crate::file_tabs::normalized(&file.path);
                 let root = |file: &FileReference| {
@@ -218,8 +204,7 @@ impl<'de> Deserialize<'de> for Tab {
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect()
             };
-            // reserved envelopes never fall back to a legacy owner marker,
-            // including unknown kinds and ambiguous file/view envelopes.
+            // keep unknown or ambiguous reference envelopes opaque.
             let reference = match (value.get("file"), value.get("view")) {
                 (Some(file), None) => {
                     serde_json::from_value(file.clone())
@@ -244,24 +229,16 @@ impl<'de> Deserialize<'de> for Tab {
         if let Ok(session) = serde_json::from_value::<SessionKey>(value.clone()) {
             return Ok(Self::Session(session));
         }
-        let key = |field: &str| {
-            value
-                .get(field)
-                .and_then(|key| serde_json::from_value::<SessionKey>(key.clone()).ok())
-        };
-        if let Some(owner) = key("owner") {
-            return Ok(match value.get("id").and_then(Value::as_str) {
-                Some(id) => Self::Terminal {
-                    owner,
-                    id: id.to_owned(),
-                },
-                None => Self::File { owner },
+        if let (Some(owner), Some(id)) =
+            (value.get("owner"), value.get("id").and_then(Value::as_str))
+            && let Ok(owner) = serde_json::from_value::<SessionKey>(owner.clone())
+        {
+            return Ok(Self::Terminal {
+                owner,
+                id: id.to_owned(),
             });
         }
-        Ok(match key("changes") {
-            Some(changes) => Self::Changes { changes },
-            None => Self::Other(value),
-        })
+        Ok(Self::Other(value))
     }
 }
 
@@ -723,8 +700,6 @@ impl Default for State {
 pub enum Draft {
     /// The text itself.
     Inline(String),
-    /// A recovery file the old viewer wrote for a large draft.
-    Recovery(PathBuf),
     /// SHA-256 name of an immutable UTF-8 payload in private draft storage.
     Payload(String),
 }
