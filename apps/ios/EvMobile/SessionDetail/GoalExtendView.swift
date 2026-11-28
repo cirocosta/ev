@@ -58,6 +58,14 @@ struct GoalExtendView: View {
     private func summary(_ offer: GoalExtension.Offer) -> some View {
         VStack(alignment: .leading, spacing: Space.block) {
             words(offer.limit, offer.limit + turns, used: offer.used)
+            // the owner's objective, not the feed's: what is confirmed is
+            // the Goal the owner will extend.
+            if !offer.objective.isEmpty {
+                Text(GoalBar.title(of: offer.objective))
+                    .font(.callout)
+                    .lineLimit(3)
+                    .accessibilityIdentifier("goal-extend-objective")
+            }
             Stepper(value: $turns, in: offer.turns) {
                 Text(turns == 1 ? "Add 1 turn" : "Add \(turns) turns")
                     .font(.body.weight(.medium))

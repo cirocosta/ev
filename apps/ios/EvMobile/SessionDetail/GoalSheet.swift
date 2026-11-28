@@ -77,11 +77,12 @@ struct GoalSheet: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { actions }
             .navigationDestination(isPresented: $confirming) { GoalExtendView(adding: adding) }
         }
-        // read again as the Goal stops: only the owner says whether more
-        // turns would help, never `.spent` alone.
-        .task(id: now.status) {
+        // read again as the Goal stops, or is another: only the owner says
+        // whether more turns would help, never `.spent` alone, and only
+        // for the Goal shown here.
+        .task(id: "\(now.status)\n\(now.id)") {
             if now.status == .spent {
-                await adding.load()
+                await adding.load(showing: now.id)
             }
         }
         // a request kept from a lost reply, whatever the Goal shows: if it
@@ -255,6 +256,8 @@ struct GoalSheet: View {
             note("Adding turns needs a newer ev on this machine.")
         case let .unavailable(reason) where now.status == .spent:
             note(GoalExtension.words(reason))
+        case .changed where now.status == .spent:
+            note("This Goal changed on the machine. Wait for the session to catch up, then look again.")
         case let .raised(limit):
             note("Turn limit raised to \(limit). The Goal continues.")
         case .uncertain:
