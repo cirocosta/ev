@@ -893,6 +893,162 @@ fn explicit_refresh_keeps_the_conversation_and_its_scroll() {
 }
 
 #[test]
+fn a_transient_refresh_failure_keeps_the_discussion_and_retry_recovers() {
+    let server = FakeServer::start("alpha");
+    repo(&server, "transient");
+    let (detail, other) = two_pulls(&server, "transient");
+    server.set_route(
+        "GET",
+        &other,
+        200,
+        conversation("transient", 41, "Other transient", "Other discussion", &[]),
+    );
+    let comments: Vec<String> = (0..40).map(|index| format!("Note {index}")).collect();
+    let comments: Vec<&str> = comments.iter().map(String::as_str).collect();
+    server.set_route(
+        "GET",
+        &detail,
+        200,
+        conversation(
+            "transient",
+            42,
+            "Fix transient",
+            "Discussion on transient",
+            &comments,
+        ),
+    );
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix transient");
+    click_row(&mut rig, "#42 Fix transient");
+    wait_label(&mut rig, "Note 0");
+    let pull = shown(&mut rig);
+    let anchor = rig
+        .rect_of("Discussion on transient")
+        .map(|(x, y, w, h)| (x + w / 2.0, y + h / 2.0))
+        .expect("body text is laid out");
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Moved,
+        (anchor.0, anchor.1),
+    )));
+    rig.pump();
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -4000.0), ScrollUnit::Pixels).with_position(anchor),
+    ));
+    rig.pump();
+    assert!(
+        rig.rect_of("Discussion on transient")
+            .is_some_and(|(_, y, _, _)| y < 0.0),
+        "the conversation is scrolled away from its top"
+    );
+
+    server.set_route(
+        "GET",
+        &detail,
+        503,
+        json!({"code":"unavailable","error":"Rate limit spent"}),
+    );
+    rig.click_label("Refresh");
+    wait_label(&mut rig, "Stale: showing the last read. Rate limit spent");
+    assert!(rig.center_of("Note 30").is_some(), "the rows stay readable");
+    assert!(
+        rig.rect_of("Discussion on transient")
+            .is_some_and(|(_, y, _, _)| y < 0.0),
+        "the last read keeps its scroll"
+    );
+    assert!(
+        rig.center_of("Start session").is_some(),
+        "a transient failure keeps the action"
+    );
+
+    let mut recovered = conversation(
+        "transient",
+        42,
+        "Fix transient",
+        "Discussion on transient",
+        &comments,
+    );
+    recovered["comments"]
+        .as_array_mut()
+        .expect("comments")
+        .push(json!({"author":{"login":"eli"},"body":"Recovered note"}));
+    server.set_route("GET", &detail, 200, recovered);
+    rig.click_label("Retry");
+    wait_label(&mut rig, "Recovered note");
+    assert!(
+        rig.center_of("Stale: showing the last read. Rate limit spent")
+            .is_none(),
+        "a successful retry removes the stale hint"
+    );
+    assert!(
+        rig.center_of("Start session").is_some(),
+        "the retry keeps the action"
+    );
+    show_view(&mut rig, pull);
+    assert!(rig.center_of("Recovered note").is_some());
+}
+
+#[test]
+fn a_confirmed_denial_clears_the_discussion_and_session_action() {
+    let server = FakeServer::start("alpha");
+    let pulls = repo(&server, "denied");
+    let detail = format!("{pulls}/42");
+    server.set_route(
+        "GET",
+        &detail,
+        200,
+        conversation(
+            "denied",
+            42,
+            "Fix denied",
+            "Body before the denial",
+            &["A readable note"],
+        ),
+    );
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix denied");
+    click_row(&mut rig, "#42 Fix denied");
+    wait_label(&mut rig, "Body before the denial");
+    assert!(rig.center_of("Start session").is_some());
+
+    server.set_route(
+        "GET",
+        &detail,
+        404,
+        json!({"code":"not_found","error":"GitHub no longer has this pull request"}),
+    );
+    rig.click_label("Refresh");
+    wait_label(&mut rig, "GitHub no longer has this pull request");
+    assert!(
+        rig.center_of("Body before the denial").is_none(),
+        "a confirmed miss clears the matching detail"
+    );
+    assert!(
+        rig.center_of("A readable note").is_none(),
+        "its discussion rows are gone too"
+    );
+    assert!(
+        rig.center_of("Start session").is_none(),
+        "a confirmed miss clears the session action"
+    );
+    assert!(rig.center_of("Retry").is_some(), "the reader offers Retry");
+
+    server.set_route(
+        "GET",
+        &detail,
+        403,
+        json!({"code":"forbidden","error":"The server's GitHub credential may not read this pull request"}),
+    );
+    rig.click_label("Retry");
+    wait_label(
+        &mut rig,
+        "The server's GitHub credential may not read this pull request",
+    );
+    assert!(rig.center_of("Body before the denial").is_none());
+    assert!(rig.center_of("Start session").is_none());
+    assert!(rig.center_of("Retry").is_some());
+}
+
+#[test]
 fn independent_pull_tabs_keep_their_own_replies() {
     let server = FakeServer::start("alpha");
     repo(&server, "held");
@@ -929,6 +1085,53 @@ fn independent_pull_tabs_keep_their_own_replies() {
     wait_label(&mut rig, "Body of the newer pull");
     assert_eq!(server.seen_where("GET", &held_detail).len(), 1);
     assert_eq!(server.seen_where("GET", &newer_detail).len(), 1);
+
+    // a late confirmed refusal for A must not clear B or change B's action,
+    // even though B is the tab on screen when the refusal arrives.
+    show_view(&mut rig, first);
+    wait_label(&mut rig, "Body of the held pull");
+    server.set_route(
+        "GET",
+        &held_detail,
+        404,
+        json!({"code":"not_found","error":"GitHub no longer has this pull request"}),
+    );
+    let mut late = server.hold_next_route(&held_detail);
+    rig.click_label("Refresh");
+    rig.settle("A's refusal is held", |_| late.entered.try_recv().is_ok());
+    show_view(&mut rig, second);
+    wait_label(&mut rig, "Body of the newer pull");
+    late.release.send(()).unwrap();
+    for _ in 0..50 {
+        rig.nudge();
+        if server.seen_where("GET", &held_detail).len() == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    wait_label(&mut rig, "Body of the newer pull");
+    assert!(
+        rig.center_of("Start session").is_some(),
+        "B keeps its session action"
+    );
+
+    // A clears only its own readable detail and action.
+    show_view(&mut rig, first);
+    wait_label(&mut rig, "GitHub no longer has this pull request");
+    assert!(
+        rig.center_of("Body of the held pull").is_none(),
+        "A's stale detail is cleared"
+    );
+    assert!(
+        rig.center_of("Start session").is_none(),
+        "A's session action is cleared"
+    );
+    show_view(&mut rig, second);
+    wait_label(&mut rig, "Body of the newer pull");
+    assert!(
+        rig.center_of("Start session").is_some(),
+        "the late refusal did not change B"
+    );
 }
 
 #[test]

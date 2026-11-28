@@ -1105,11 +1105,11 @@ pub(crate) fn check(answer: Answer, what: &str) -> Result<Answer> {
 
 pub(crate) fn refusal(answer: &Answer, what: &str) -> SessionError {
     let said = text(&answer.body, "message");
-    let limited = answer
-        .headers
-        .get("x-ratelimit-remaining")
-        .is_some_and(|value| value == "0")
-        || answer.status == StatusCode::TOO_MANY_REQUESTS;
+    let limited = rate_limited(answer)
+        || answer
+            .headers
+            .get("x-ratelimit-remaining")
+            .is_some_and(|value| value == "0");
     match answer.status.as_u16() {
         _ if limited => SessionError::unavailable(
             "GitHub's rate limit for this credential is spent; try again later",
@@ -1136,6 +1136,23 @@ pub(crate) fn refusal(answer: &Answer, what: &str) -> SessionError {
             answer.status.as_u16()
         )),
     }
+}
+
+/// Whether GitHub refused this answer for a rate limit rather than for what
+/// the request named. A secondary limit arrives as a 403 with `retry-after`
+/// or a rate-limit message, so it must be classified before the generic
+/// access denial of that status.
+pub(crate) fn rate_limited(answer: &Answer) -> bool {
+    answer.status == StatusCode::TOO_MANY_REQUESTS
+        || (answer.status == StatusCode::FORBIDDEN
+            && (answer
+                .headers
+                .get("x-ratelimit-remaining")
+                .is_some_and(|value| value == "0")
+                || answer.headers.contains_key("retry-after")
+                || text(&answer.body, "message")
+                    .to_ascii_lowercase()
+                    .contains("rate limit")))
 }
 
 #[allow(clippy::needless_pass_by_value)] // used as a `map_err` callback.

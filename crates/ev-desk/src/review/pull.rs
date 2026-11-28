@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use ev_live::{
-    github_pulls::{Reply, Request, Scope},
+    github_pulls::{ConversationFailure, Reply, Request, Scope},
     row::{
         RowBody, document,
         model::{BlockKind, TextBlock},
@@ -43,6 +43,9 @@ enum Lane {
     Read,
 }
 
+/// The comment shown over a conversation whose refresh did not finish.
+const STALE_HINT: &str = "Stale: showing the last read.";
+
 /// One pull request's conversation tab. The machine, root and number name
 /// it; the scope names the repository the conversation must come from.
 pub(super) struct Pull {
@@ -63,6 +66,9 @@ pub(super) struct Pull {
     /// pull request.
     revalidate: bool,
     error: Option<String>,
+    /// The comment above the conversation is a stale hint, not a fatal error:
+    /// the rows and their scroll stay readable behind it.
+    stale: bool,
     target_confirmed: bool,
     start: bool,
 }
@@ -84,6 +90,7 @@ impl Pull {
             refresh: true,
             revalidate: false,
             error: None,
+            stale: false,
             target_confirmed: false,
             start: false,
         }
@@ -170,6 +177,7 @@ impl Pull {
                                      Open the pull request again in Changes."
                                         .to_owned(),
                                 );
+                                self.stale = false;
                                 return true;
                             }
                         } else {
@@ -186,9 +194,10 @@ impl Pull {
                             "The server returned a different GitHub result. Refresh to try again."
                                 .to_owned(),
                         );
+                        self.stale = false;
                     }
                 },
-                Err(error) => self.error = Some(error.to_string()),
+                Err(error) => self.keep_last_read(error.to_string()),
             },
             Lane::Read => match reply {
                 Ok(reply) => match reply.as_ref() {
@@ -198,6 +207,7 @@ impl Pull {
                         self.prose = prose;
                         self.target_confirmed = true;
                         self.error = None;
+                        self.stale = false;
                     }
                     Reply::Conversation(_) => {
                         self.target_confirmed = false;
@@ -205,19 +215,54 @@ impl Pull {
                             "The pull request or repository changed. Refresh to try again."
                                 .to_owned(),
                         );
+                        self.stale = false;
                     }
+                    Reply::ConversationFailed(failure) => self.read_failed(failure),
                     _ => {
                         self.error = Some(
                             "The server returned a different GitHub result. Refresh to try again."
                                 .to_owned(),
                         );
+                        self.stale = false;
                     }
                 },
-                // content that already reads is not replaced by an error
-                Err(error) => self.error = Some(error.to_string()),
+                // a background read that did not finish keeps what reads and
+                // says that it is the last read, instead of hiding the failure
+                Err(error) => self.keep_last_read(error.to_string()),
             },
         }
         true
+    }
+
+    /// Keeps a readable conversation and says that it is the last read.
+    fn keep_last_read(&mut self, message: impl Into<String>) {
+        self.stale = self.detail.is_some();
+        let message = message.into();
+        self.error = Some(if self.stale {
+            format!("{STALE_HINT} {message}")
+        } else {
+            message
+        });
+    }
+
+    /// Adopts a conversation read that produced no conversation. A confirmed
+    /// denial clears only this tab's readable detail and its session action;
+    /// a timeout or rate limit keeps both and marks the content stale.
+    fn read_failed(&mut self, failure: &ConversationFailure) {
+        if failure.is_final() && self.target_is_current() {
+            let matching = self.detail.as_deref().is_some_and(|reply| {
+                matches!(reply, Reply::Conversation(conversation) if self.valid(conversation))
+            });
+            if matching {
+                self.detail = None;
+                self.prose.clear();
+            }
+            self.target_confirmed = false;
+            self.stale = false;
+            self.error = Some(failure.message.clone());
+            return;
+        }
+        self.keep_last_read(failure.message.clone());
     }
 
     /// The conversation is from this tab's pull request, its repository and
@@ -226,19 +271,28 @@ impl Pull {
         let Some(scope) = self.scope.as_ref() else {
             return false;
         };
-        scope.route.is_current()
+        self.target_is_current()
             && conversation.item.summary.number == self.number
             && repository_matches(&conversation.repository, &scope.repository)
-            && self
-                .expected
-                .as_ref()
-                .is_none_or(|expected| same_repository(expected, &scope.repository))
+    }
+
+    /// Whether this tab still holds the repository and route a reply was read
+    /// through, so a confirmed denial may clear its cached detail.
+    fn target_is_current(&self) -> bool {
+        self.scope.as_ref().is_some_and(|scope| {
+            scope.route.is_current()
+                && self
+                    .expected
+                    .as_ref()
+                    .is_none_or(|expected| same_repository(expected, &scope.repository))
+        })
     }
 
     /// Keeps the readable conversation on screen while the next read runs.
     fn request_refresh(&mut self) {
         if self.pending.is_none() {
             self.error = None;
+            self.stale = false;
             self.refresh = true;
             self.revalidate = true;
         }
@@ -305,7 +359,12 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
         });
         if let Some(error) = pull.error.clone() {
             ui.container(Id::new("pull-error"), &bar(), |ui| {
-                text(ui, styles, "message", &error, Type::UI, role::DANGER, true);
+                let ink = if pull.stale {
+                    role::TEXT_2
+                } else {
+                    role::DANGER
+                };
+                text(ui, styles, "message", &error, Type::UI, ink, true);
                 if button(
                     ui,
                     styles,
@@ -847,6 +906,99 @@ mod tests {
         assert!(docs[3].doc.is_some(), "the request for changes");
         assert!(docs[4].doc.is_some(), "the thread's first comment");
         assert!(docs[5].doc.is_some(), "the thread's reply");
+    }
+
+    fn pull() -> Pull {
+        let (route, _retire) = ev_live::DirectoryRoute::staged();
+        let repository = GitHubRepository {
+            web_url: "https://github.com".into(),
+            owner: "example".into(),
+            name: "ev".into(),
+        };
+        Pull::new(
+            PullTarget {
+                number: 42,
+                repository: Some(repository.clone()),
+            },
+            Some(Scope {
+                repository,
+                machine: Arc::from("alpha"),
+                route,
+            }),
+            None,
+        )
+    }
+
+    fn loaded() -> Pull {
+        let mut pull = pull();
+        let conversation: PullConversation =
+            serde_json::from_value(conversation_value()).expect("a conversation");
+        assert!(pull.request("root", 1).is_some(), "the first read asks");
+        assert!(pull.answer(
+            1,
+            PullsAnswer {
+                reply: Ok(Arc::new(Reply::Conversation(conversation))),
+                prose: Vec::new(),
+            }
+        ));
+        pull
+    }
+
+    fn failure(kind: ev_live::github_pulls::ConversationFailureKind, message: &str) -> PullsAnswer {
+        PullsAnswer {
+            reply: Ok(Arc::new(Reply::ConversationFailed(ConversationFailure {
+                kind,
+                message: message.into(),
+            }))),
+            prose: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_transient_refresh_failure_keeps_the_conversation_and_its_action() {
+        use ev_live::github_pulls::ConversationFailureKind::Transient;
+
+        let mut pull = loaded();
+        pull.refresh = true;
+        assert!(pull.request("root", 2).is_some());
+        assert!(pull.answer(2, failure(Transient, "slow down")));
+        assert!(pull.detail.is_some(), "the last read stays readable");
+        assert!(pull.stale, "the reader says the content is stale");
+        assert_eq!(
+            pull.error.as_deref(),
+            Some("Stale: showing the last read. slow down")
+        );
+        assert!(pull.start_scope().is_some(), "the action stays available");
+    }
+
+    #[test]
+    fn a_confirmed_denial_clears_only_this_tabs_detail_and_action() {
+        use ev_live::github_pulls::ConversationFailureKind::{Forbidden, Missing};
+
+        for kind in [Missing, Forbidden] {
+            let mut pull = loaded();
+            pull.refresh = true;
+            assert!(pull.request("root", 2).is_some());
+            assert!(pull.answer(2, failure(kind, "gone")));
+            assert!(pull.detail.is_none(), "{kind:?}: the detail is cleared");
+            assert!(pull.prose.is_empty(), "{kind:?}: the prose is cleared");
+            assert!(!pull.stale, "{kind:?}: a denial is not a stale hint");
+            assert!(pull.start_scope().is_none(), "{kind:?}: no session action");
+            assert_eq!(pull.error.as_deref(), Some("gone"));
+        }
+    }
+
+    #[test]
+    fn a_refusal_for_another_ticket_does_not_clear_the_conversation() {
+        use ev_live::github_pulls::ConversationFailureKind::Missing;
+
+        let mut pull = loaded();
+        pull.refresh = true;
+        assert!(pull.request("root", 2).is_some());
+        assert!(!pull.answer(1, failure(Missing, "gone")), "a late ticket");
+        assert!(pull.detail.is_some());
+        assert!(pull.start_scope().is_some());
+        assert!(pull.error.is_none());
     }
 
     #[test]

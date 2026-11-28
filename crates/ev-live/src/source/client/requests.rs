@@ -877,7 +877,7 @@ pub(super) async fn github_pulls(
     machine: Arc<str>,
     request: crate::github_pulls::Request,
 ) -> Result<crate::github_pulls::Reply, RequestError> {
-    use crate::github_pulls::{PageRequest, Reply, Request, Scope};
+    use crate::github_pulls::{ConversationFailure, PageRequest, Reply, Request, Scope};
     use ev_protocol::git_review::{Answer, Operation, Query};
 
     let moved = || RequestError::new("The machine connection changed. Refresh the repository.");
@@ -932,13 +932,18 @@ pub(super) async fn github_pulls(
         Request::Conversation(scope, number)
             if scope.machine == machine && scope.route == current =>
         {
-            Reply::Conversation(
-                route
-                    .transport
-                    .github_pull_conversation(&scope.repository, number)
-                    .await
-                    .map_err(client_error)?,
-            )
+            match route
+                .transport
+                .github_pull_conversation(&scope.repository, number)
+                .await
+            {
+                Ok(conversation) => Reply::Conversation(conversation),
+                // the typed outcome keeps a confirmed miss distinct from a
+                // rate limit or a lost connection, which may be retried.
+                Err(error) => {
+                    Reply::ConversationFailed(ConversationFailure::from_client_error(&error))
+                }
+            }
         }
         _ => return Err(moved()),
     };
