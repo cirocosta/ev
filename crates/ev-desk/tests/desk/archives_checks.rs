@@ -258,16 +258,14 @@ fn archiving_a_session_keeps_the_tab_that_holds_an_unsent_message() {
         .field
         .set_text("half a thought");
     rig.desk().archive(&live);
-    rig.settle("the archive", |desk| {
-        desk.notice().is_some_and(|n| n.starts_with("Archived"))
+    rig.settle("the kept-draft notice", |desk| {
+        desk.notice() == Some("Tabs with unsent drafts stay open.")
     });
     assert_eq!(rig.desk().tabs().len(), 1, "the tab stays");
     assert_eq!(
         rig.desk().feed().expect("a tab").composer.field.text(),
         "half a thought"
     );
-    let notice = rig.desk().notice().expect("a notice").to_owned();
-    assert!(notice.contains("unsent message"), "{notice}");
 }
 
 /// Presses and releases at `at`, with `between` run after the press and

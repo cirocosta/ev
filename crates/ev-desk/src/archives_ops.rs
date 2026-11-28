@@ -836,7 +836,7 @@ impl Desk {
     pub(crate) fn archived(&mut self, host: NoticeHost, key: &SessionKey, report: &ArchiveReport) {
         self.again = true;
         let page = self.archives.take();
-        let mut held = 0;
+        let mut held_draft = false;
         for done in &report.archived {
             let at = self.tabs.iter().position(|t| t.key == *done);
             if let Some(at) = at {
@@ -846,7 +846,7 @@ impl Desk {
                     !t.data.composer.field.text().is_empty() || !t.data.composer.attach.is_empty()
                 });
                 if unsent {
-                    held += 1;
+                    held_draft = true;
                 } else {
                     self.close_tab(at);
                 }
@@ -854,11 +854,9 @@ impl Desk {
         }
         self.archives = page;
         let Some((stopped, error)) = &report.stopped else {
-            let mut note = format!("Archived {}", crate::archives::short(&key.id));
-            if held > 0 {
-                note.push_str(": its tab stays open, it holds an unsent message");
+            if held_draft {
+                self.notify_at(host, "Tabs with unsent drafts stay open.".into());
             }
-            self.notify_at(host, note);
             return;
         };
         match error {
