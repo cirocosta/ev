@@ -63,7 +63,8 @@ pub(super) struct Pull {
     /// pull request.
     revalidate: bool,
     error: Option<String>,
-    start: Option<(Scope, u64)>,
+    target_confirmed: bool,
+    start: bool,
 }
 
 impl Pull {
@@ -83,7 +84,8 @@ impl Pull {
             refresh: true,
             revalidate: false,
             error: None,
-            start: None,
+            target_confirmed: false,
+            start: false,
         }
     }
 
@@ -107,7 +109,10 @@ impl Pull {
 
     /// Takes the session this tab asked to start, once its button was used.
     pub(super) fn take_start(&mut self) -> Option<(Scope, u64)> {
-        self.start.take()
+        if !std::mem::take(&mut self.start) {
+            return None;
+        }
+        Some((self.start_scope()?.clone(), self.number))
     }
 
     /// The one request the tab may have in flight. A refresh asks again;
@@ -122,6 +127,7 @@ impl Pull {
             .is_some_and(|scope| !scope.route.is_current())
         {
             self.scope = None;
+            self.target_confirmed = false;
         }
         let revalidate = std::mem::take(&mut self.revalidate);
         if self.scope.is_none() || revalidate {
@@ -157,6 +163,8 @@ impl Pull {
                     Reply::Resolved(scope) if scope.route.is_current() => {
                         if let Some(expected) = &self.expected {
                             if !same_repository(expected, &scope.repository) {
+                                self.target_confirmed = false;
+                                self.scope = None;
                                 self.error = Some(
                                     "This checkout now resolves to a different GitHub repository. \
                                      Open the pull request again in Changes."
@@ -188,9 +196,11 @@ impl Pull {
                         self.title = Some(conversation.item.summary.title.clone());
                         self.detail = Some(Arc::clone(&reply));
                         self.prose = prose;
+                        self.target_confirmed = true;
                         self.error = None;
                     }
                     Reply::Conversation(_) => {
+                        self.target_confirmed = false;
                         self.error = Some(
                             "The pull request or repository changed. Refresh to try again."
                                 .to_owned(),
@@ -234,10 +244,10 @@ impl Pull {
         }
     }
 
-    fn begin_start(&mut self) {
-        if let Some(scope) = self.scope.as_ref().filter(|scope| scope.route.is_current()) {
-            self.start = Some((scope.clone(), self.number));
-        }
+    fn start_scope(&self) -> Option<&Scope> {
+        self.scope
+            .as_ref()
+            .filter(|scope| self.target_confirmed && scope.route.is_current())
     }
 }
 
@@ -281,7 +291,7 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
                 pull.request_refresh();
             }
             ui.container(Id::new("spacer"), &Style::row().grow(), |_| {});
-            if pull.detail.is_some()
+            if pull.start_scope().is_some()
                 && button(
                     ui,
                     styles,
@@ -290,7 +300,7 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
                     Button::new(Kind::Primary, "Start session"),
                 )
             {
-                pull.begin_start();
+                pull.start = true;
             }
         });
         if let Some(error) = pull.error.clone() {

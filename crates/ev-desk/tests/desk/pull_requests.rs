@@ -997,6 +997,10 @@ fn a_refresh_refuses_a_checkout_that_now_points_elsewhere() {
         "the readable conversation is kept"
     );
     assert!(
+        rig.center_of("Start session").is_none(),
+        "a refused target cannot start a session"
+    );
+    assert!(
         server.seen_where("GET", other).is_empty(),
         "another repository's pull request is never read"
     );
