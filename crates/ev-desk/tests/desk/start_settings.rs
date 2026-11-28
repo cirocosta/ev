@@ -238,6 +238,46 @@ fn after_a_pick_and_on_cmd_l_the_keyboard_is_in_homes_message_box() {
 }
 
 #[test]
+fn a_long_reason_a_model_cannot_run_wraps_inside_the_menu() {
+    const WHY: &str = "connection claude has no API key; save one in the viewer's \
+                       settings or with PUT /v1/providers/claude/credentials, or set \
+                       CLAUDE_KEY in the server's environment";
+    let ledger = Ledger {
+        provider_settings: Some(Providers {
+            snapshot: Snapshot {
+                providers: vec![
+                    ProviderInfo {
+                        id: "codex".into(),
+                        name: "codex".into(),
+                        auth_configured: true,
+                        ..ProviderInfo::default()
+                    },
+                    ProviderInfo {
+                        id: "claude".into(),
+                        name: "claude".into(),
+                        problem: WHY.into(),
+                        ..ProviderInfo::default()
+                    },
+                ],
+                ..Snapshot::default()
+            },
+            local: true,
+        }),
+        ..Ledger::default()
+    };
+    let (mut rig, _ledger) = rig_with(ledger);
+    rig.settle("the reasons arrived", |desk| desk.start_lists_in());
+    rig.click_label("gpt-a");
+    rig.until_shown(WHY);
+    let (x, _, w, h) = rig.rect_of(WHY).expect("the reason");
+    let (width, _) = Rig::window_size();
+    // before, the one-line reason widened the menu to the window's edge
+    assert!(w <= 240.0, "the reason wraps: {w} wide");
+    assert!(h > 20.0, "on more than one line: {h} tall");
+    assert!(x + w < width, "inside the window: {x} + {w} of {width}");
+}
+
+#[test]
 fn defaults_show_the_inherited_models_efforts_and_saved_selection() {
     let snapshot = serde_json::from_value(serde_json::json!({
         "revision":"fixture",
