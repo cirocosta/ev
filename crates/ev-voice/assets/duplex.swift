@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import CoreAudio
 
 // all callback buffers are bounded; pipe writes happen on the capture worker.
 final class AudioState {
@@ -58,51 +59,122 @@ final class AudioState {
         else{throw NSError(domain:"audio command",code:1)}
     }
 }
+// the devices and formats a room joined with: hardware formats on both
+// sides and the format capture converts from. AVAudioEngine with voice
+// processing stays on the devices it started with, so a new system default
+// is a route change even when the engine posts nothing.
+struct Route: Equatable {
+    var input: AudioDeviceID, output: AudioDeviceID
+    var microphone: [Double], speaker: [Double], capture: [Double]
+    static func now() -> Route {
+        Route(input: device(kAudioHardwarePropertyDefaultInputDevice), output: device(kAudioHardwarePropertyDefaultOutputDevice),
+              microphone: shape(engine.inputNode.inputFormat(forBus: 0)), speaker: shape(engine.outputNode.outputFormat(forBus: 0)),
+              capture: shape(engine.inputNode.outputFormat(forBus: 0)))
+    }
+    var known: Bool { input != 0 && output != 0 && ![microphone, speaker, capture].joined().contains(0) }
+    static func device(_ selector: AudioObjectPropertySelector) -> AudioDeviceID {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var device = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        return AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr ? device : 0
+    }
+    static func shape(_ format: AVAudioFormat) -> [Double] { [format.sampleRate, Double(format.channelCount)] }
+}
 func exact(_ count:Int)->Data?{var bytes=Data();while bytes.count<count{let part=FileHandle.standardInput.readData(ofLength:count-bytes.count);if part.isEmpty{return nil};bytes.append(part)};return bytes}
 guard AVCaptureDevice.authorizationStatus(for:.audio) == .authorized else {FileHandle.standardError.write(Data("microphone permission is required in System Settings".utf8));exit(1)}
 let room = CommandLine.arguments.contains("--room")
 let state = AudioState()
 state.muted = room
 let engine = AVAudioEngine()
+guard let format=AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:24000,channels:1,interleaved:false) else{exit(2)}
+let output=AVAudioSourceNode(format:format){_,_,count,buffers in state.render(UnsafeMutableAudioBufferListPointer(buffers),Int(count));return noErr}
+// voice processing runs input and output through one I/O unit, which
+// takes its output format from the graph as it is when processing is
+// enabled. connect the speaker path first or start fails with -10875.
+engine.attach(output);engine.connect(output,to:engine.mainMixerNode,format:format)
 let input = engine.inputNode
 if room {
     do { try input.setVoiceProcessingEnabled(true) }
     catch { state.fail("voice processing is unavailable for these audio devices") }
 }
-let source = input.outputFormat(forBus: 0)
-guard source.sampleRate > 0, source.channelCount > 0 else { state.fail("no microphone available") }
-guard let pcm=AVAudioFormat(commonFormat:.pcmFormatInt16,sampleRate:24000,channels:1,interleaved:true),let converter=AVAudioConverter(from:source,to:pcm),let format=AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:24000,channels:1,interleaved:false) else{exit(2)}
-let output=AVAudioSourceNode(format:format){_,_,count,buffers in state.render(UnsafeMutableAudioBufferListPointer(buffers),Int(count));return noErr}
-engine.attach(output);engine.connect(output,to:engine.mainMixerNode,format:format)
-var convertedGeneration: UInt64?
-var scratch: AVAudioPCMBuffer?
-input.installTap(onBus:0,bufferSize:1024,format:source){buffer,when in
-    guard let generation = state.captureGeneration() else { return }
-    guard !room || when.isHostTimeValid else { return }
-    let began = room ? UInt64(AVAudioTime.seconds(forHostTime: when.hostTime) * 1_000_000_000) : 0
-    if convertedGeneration != generation {
-        converter.reset()
-        convertedGeneration = generation
-        // the first hardware buffer can straddle the unmute command.
-        if room { return }
+guard let pcm=AVAudioFormat(commonFormat:.pcmFormatInt16,sampleRate:24000,channels:1,interleaved:true) else{exit(2)}
+// installs the capture tap for the input node's current format. a room
+// reinstalls it when voice processing reconfigures the same devices.
+@Sendable @discardableResult func installCapture() -> [Double] {
+    let source = input.outputFormat(forBus: 0)
+    guard source.sampleRate > 0, source.channelCount > 0 else { state.fail("no microphone available") }
+    guard let converter=AVAudioConverter(from:source,to:pcm) else{exit(2)}
+    var convertedGeneration: UInt64?
+    var scratch: AVAudioPCMBuffer?
+    input.installTap(onBus:0,bufferSize:1024,format:source){buffer,when in
+        guard let generation = state.captureGeneration() else { return }
+        guard !room || when.isHostTimeValid else { return }
+        let began = room ? UInt64(AVAudioTime.seconds(forHostTime: when.hostTime) * 1_000_000_000) : 0
+        if convertedGeneration != generation {
+            converter.reset()
+            convertedGeneration = generation
+            // the first hardware buffer can straddle the unmute command.
+            if room { return }
+        }
+        let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 24000 / source.sampleRate) + 8)
+        if capacity > scratch?.frameCapacity ?? 0 {
+            scratch = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: capacity)
+        }
+        guard let converted = scratch else { return }
+        var supplied=false;var error:NSError?
+        let status=converter.convert(to:converted,error:&error){_,status in if supplied{status.pointee = .noDataNow;return nil};supplied=true;status.pointee = .haveData;return buffer}
+        if error != nil || status == .error{state.fail("voice microphone conversion failed")}
+        if let pointer=converted.int16ChannelData,converted.frameLength>0{state.captured(Data(bytes:pointer[0],count:Int(converted.frameLength)*2), generation: generation, began: began)}
     }
-    let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 24000 / source.sampleRate) + 8)
-    if capacity > scratch?.frameCapacity ?? 0 {
-        scratch = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: capacity)
+    return Route.shape(source)
+}
+var tapped = installCapture()
+// a room joins one hardware route; a new route needs another explicit join.
+// take the route once the duplex graph is configured and watch it from
+// before start, so a change during startup is caught, and send Ready only
+// after the started graph is checked against it. route work is serial.
+let routeQueue = DispatchQueue(label: "ev.voice.route")
+// the route now, with capture as the installed tap converts it.
+@Sendable func golden() -> Route { var route = Route.now(); route.capture = tapped; return route }
+var joined = golden()
+var started = false
+var rebuilds = 0
+func checkRoute() {
+    guard started else { return }
+    let now = Route.now()
+    guard now.known, now.input == joined.input, now.output == joined.output else { state.fail("Live Voice audio route changed") }
+    // voice processing posts a configuration change just after start while
+    // the engine keeps running on the same route; that needs nothing.
+    if engine.isRunning && now == joined { return }
+    // on the same devices it can also settle on another channel count just
+    // after start, which stops the engine or leaves the tap on the old
+    // format, mostly when the previous voice processing client has just
+    // closed. rebuild capture for the new format; no audio is captured
+    // while the tap is off.
+    rebuilds += 1
+    guard rebuilds <= 3 else { state.fail("Live Voice audio route changed") }
+    engine.stop()
+    input.removeTap(onBus: 0)
+    tapped = installCapture()
+    do { try engine.start() } catch { state.fail("voice audio devices failed; check System Settings") }
+    joined = golden()
+    guard joined.known, joined.input == now.input, joined.output == now.output else { state.fail("Live Voice audio route changed") }
+}
+if room {
+    guard joined.known else { state.fail("Live Voice could not identify its microphone and speakers") }
+    _ = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in routeQueue.async { checkRoute() } }
+    for selector in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice] {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, routeQueue) { _, _ in checkRoute() }
     }
-    guard let converted = scratch else { return }
-    var supplied=false;var error:NSError?
-    let status=converter.convert(to:converted,error:&error){_,status in if supplied{status.pointee = .noDataNow;return nil};supplied=true;status.pointee = .haveData;return buffer}
-    if error != nil || status == .error{state.fail("voice microphone conversion failed")}
-    if let pointer=converted.int16ChannelData,converted.frameLength>0{state.captured(Data(bytes:pointer[0],count:Int(converted.frameLength)*2), generation: generation, began: began)}
 }
 do{try engine.start()}catch{state.fail("voice audio devices failed; check System Settings")}
 if room {
-    // a new hardware route needs another explicit room join.
-    _ = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
-        state.fail("Live Voice audio route changed")
+    routeQueue.sync {
+        started = true
+        checkRoute()
+        FileHandle.standardOutput.write(Data([1]))
     }
-    FileHandle.standardOutput.write(Data([1]))
 }
 DispatchQueue.global().async{
     while let header=exact(5){let count=header[1...4].enumerated().reduce(0){$0|Int($1.element)<<($1.offset*8)};guard count<=960,let payload=exact(count)else{exit(1)};do{try state.accept(header[0],payload)}catch{exit(1)}}
