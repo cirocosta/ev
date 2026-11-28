@@ -302,6 +302,26 @@ func onlyTheEndOfADragReleasesTheHold() {
     #expect(!HeldPlace.releases(from: .interacting, to: .decelerating))
 }
 
+/// A drag that began on A's hold, with B sent before it settles, leaves
+/// B's hold; an ordinary drag, as one putting the keyboard away, releases
+/// the hold it began on; a resend of the same message is a new hold.
+@Test
+func aDragReleasesOnlyTheHoldItBeganOn() {
+    let a = HeldPlace.Ticket(id: "a", generation: 1)
+    let b = HeldPlace.Ticket(id: "b", generation: 2)
+    var grabbed = HeldPlace.grabbed(a, from: .idle, to: .interacting, was: nil)
+    #expect(grabbed == a)
+    grabbed = HeldPlace.grabbed(b, from: .interacting, to: .decelerating, was: grabbed)
+    #expect(!HeldPlace.releases(b, grabbed: grabbed, from: .decelerating, to: .idle), "A's drag released B")
+
+    grabbed = HeldPlace.grabbed(a, from: .idle, to: .interacting, was: nil)
+    #expect(HeldPlace.releases(a, grabbed: grabbed, from: .interacting, to: .idle))
+
+    let resent = HeldPlace.Ticket(id: "a", generation: 3)
+    #expect(!HeldPlace.releases(resent, grabbed: a, from: .interacting, to: .idle), "a resend lost its hold")
+    #expect(!HeldPlace.releases(nil, grabbed: a, from: .interacting, to: .idle))
+}
+
 /// An engine that answers when told, and records what it was asked.
 private actor Scripted: PhraseEngine {
     nonisolated let ready = true
