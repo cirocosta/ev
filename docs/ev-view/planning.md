@@ -15,9 +15,10 @@ any code changes. The smallest example, typed in the viewer's
 /plan Add a --dry-run flag to the export command.
 ```
 
-Typing `/plan` turns the message box into Plan mode: the command leaves
-the box, the box takes Plan mode's color, and the words after it stay as
-your next message.
+Typing `/plan` and a space turns the message box into Plan mode: the
+command leaves the box, the box takes Plan mode's color, and the words
+after it stay as your next message. A word such as `/planner` stays
+text.
 
 The model drafts the plan and presents it. When the line above the
 message field reads **Plan ready**, click **Implement until complete**.
@@ -84,9 +85,10 @@ material risks or assumptions.
 
 ## Draft and review
 
-1. Type `/plan`. The box takes Plan mode's color and asks you to
-   describe what to plan; entering the mode does not create a file. A
-   request that the server refuses says why and leaves your words.
+1. Type `/plan` and a space, or pick the `/plan` chip. The box takes
+   Plan mode's color and asks you to describe what to plan; entering the
+   mode does not create a file. A request that the server refuses says
+   why and leaves your words.
 2. Send your request. Answer the model's questions; it revises the draft
    as you go.
 3. Read the draft. The Plan line above the message field shows the
@@ -182,7 +184,7 @@ The viewer has no control for the turn budget. To raise it, send a
 `goal.edit` command with a `budget`; see
 [Session commands](../http-api-commands.md).
 
-A goal does not need Plan mode. Typing `/goal` turns the composer into
+A goal does not need Plan mode. Typing `/goal` and a space turns the composer into
 Goal mode; Enter sets its text as the objective and starts the goal
 directly, with the same tools, budget, and Goal section.
 [Goals](../goals.md) covers the model tools, budgets, and stop conditions.
