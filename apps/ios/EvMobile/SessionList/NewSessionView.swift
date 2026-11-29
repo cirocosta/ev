@@ -716,7 +716,8 @@ private extension NewSessionView {
                     try? await Task.sleep(for: .seconds(3600))
                 }
             #endif
-            await PendingStarts.shared.remove(server: done.machine, session: session.id)
+            // its photos are marked in the inbox before the record goes.
+            await PendingStarts.shared.retire(server: done.machine, session: session.id)
             resumeChoice = nil
         }
         #if DEBUG

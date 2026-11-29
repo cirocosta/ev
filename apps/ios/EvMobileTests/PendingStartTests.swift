@@ -156,6 +156,97 @@ struct PendingStartTests {
         #expect(await ShareIntake(inbox: inbox).available().isEmpty)
     }
 
+    /// An inbox with one share of two photos, and a start of the first,
+    /// handed off: its first message is kept by `FirstInputs`.
+    private struct HandedOff {
+        let root: URL
+        let inbox: ShareInbox
+        let photo: URL
+        let other: URL
+        let starts: PendingStarts
+        let firsts: FirstInputs
+        let attempt: Attempt
+    }
+
+    private func handedOff() async throws -> HandedOff {
+        let root = FileManager.default.temporaryDirectory.appending(path: "share-\(UUID().uuidString)")
+        let inbox = ShareInbox(root: root)
+        var share = try inbox.stage()
+        for name in ["a", "b"] {
+            let source = root.deletingLastPathComponent().appending(path: "src-\(name)-\(UUID().uuidString)")
+            try Data("picture \(name)".utf8).write(to: source)
+            try share.add(fileAt: source)
+        }
+        try share.publish()
+        let waiting = inbox.waiting()
+        var attempt = sent(photos: 1)
+        attempt.photos[0].source = waiting[0]
+        let starts = PendingStarts(directory: directory, inbox: inbox)
+        try await starts.save(#require(PendingStart(attempt, inbox: inbox)))
+        let firsts = FirstInputs(directory: firstsDirectory, starts: starts)
+        _ = await firsts.start(
+            "look",
+            id: attempt.firstInput,
+            pairing: pairing.pairing,
+            for: SessionRef(server: server, id: attempt.id)
+        )
+        return HandedOff(
+            root: root, inbox: inbox, photo: waiting[0], other: waiting[1], starts: starts, firsts: firsts,
+            attempt: attempt
+        )
+    }
+
+    /// [dot]'s case on #1941, the recovery path: the start's record goes
+    /// while its photo's cleanup is held, and the app is killed there. A
+    /// cold launch, with no claims in memory, reads the inbox from disk:
+    /// the handed-off photo stays hidden, the other is still offered, and
+    /// the first input is not replayed as a start.
+    @Test func aKillDuringARecoveredCleanupKeepsThePhotoHidden() async throws {
+        let s = try await handedOff()
+        let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
+        let held = Task {
+            await s.starts.offered(in: model, firsts: s.firsts, inbox: s.inbox) { files in
+                try? await Task.sleep(for: .seconds(3600)) // killed here
+                return files
+            }
+        }
+        for _ in 0 ..< 500 where await !s.starts.all().isEmpty {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(await s.starts.all().isEmpty)
+        let cold = ShareInbox(root: s.root)
+        #expect(cold.waiting() == [s.other], "the handed-off photo is offered again")
+        #expect(await PendingStarts(directory: directory, inbox: cold).offered(in: model, firsts: s.firsts) == nil)
+        held.cancel()
+    }
+
+    /// The other path: the session settles the first input, which settles
+    /// the start, and no cleanup ran at all before the app ended.
+    @Test func aSettledHandoffKeepsThePhotoHidden() async throws {
+        let s = try await handedOff()
+        await s.firsts.settle(s.attempt.firstInput, at: SessionRef(server: server, id: s.attempt.id))
+        #expect(await s.starts.all().isEmpty)
+        #expect(ShareInbox(root: s.root).waiting() == [s.other], "the handed-off photo is offered again")
+    }
+
+    /// Neither removed nor marked: the share's folder refuses unlinks and
+    /// the markers cannot be written. The start stays on disk for its
+    /// cleanup alone, and is never offered for its input again.
+    @Test func aCleanupThatCannotMarkKeepsACleanupOnlyStart() async throws {
+        let s = try await handedOff()
+        let folder = s.photo.deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path())
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path()) }
+        try Data().write(to: s.root.appending(path: ".acknowledged.d"))
+        await s.firsts.settle(s.attempt.firstInput, at: SessionRef(server: server, id: s.attempt.id))
+        let kept = await s.starts.all()
+        #expect(kept.count == 1, "the only record of the photo's cleanup went")
+        #expect(kept.first?.retiring == true)
+        let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
+        #expect(await s.starts.offered(in: model, firsts: s.firsts, inbox: s.inbox) { $0 } == nil)
+        #expect(ShareIntake.isClaimed(s.photo), "a photo no cleanup could retire was given back")
+    }
+
     /// Killed after the first message was kept and before the pending
     /// start went: the start defers to that message's recovery, and
     /// settling the message from the session settles the start too, so
