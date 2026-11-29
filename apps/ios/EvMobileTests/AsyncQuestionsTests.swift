@@ -163,6 +163,34 @@ struct AsyncQuestionsTests {
         #expect(m.phases[q] == .accepted(sent, from: .deliveryInterrupted))
     }
 
+    /// The #1890 acceptance in one sequence, against the stand-in owner:
+    /// Later folds the card, it is brought back and replied to, the reply
+    /// is lost, and the session reconnects. Recovery after catch-up sends
+    /// the same operation again; the owner sees one operation id, the
+    /// page one receipt, and a further reconnect or retry sends nothing.
+    @Test func laterThenALostReplyAndAReconnectGiveOneReceipt() async throws {
+        let owner = Owner()
+        owner.replies = [.failure(Self.lost)]
+        let store = AsyncOperations(directory: directory)
+        let m = model(owner, store: store)
+        m.putAway(q)
+        #expect(owner.sent.isEmpty)
+        m.bringBack(q)
+        try await m.reply(post, answers: [Reply(text: "release managers")])
+        let first = try #require(owner.sent.first)
+        #expect(m.phases[q] == .uncertain(first))
+
+        owner.status = "reply_queued"
+        await m.recover() // the session caught up after reconnecting.
+        #expect(owner.sent.count == 2 && owner.sent[1] == first)
+        #expect(m.phases[q] == .accepted(first, from: .open))
+        await m.recover()
+        await m.retry(q)
+        #expect(owner.sent.count == 2, "sent again after its receipt")
+        #expect(Set(owner.sent.map(\.operationID)).count == 1)
+        #expect(await store.pending(ref, pairing: "p1").isEmpty)
+    }
+
     @Test func laterFoldsTheCardAndSendsNothing() {
         let owner = Owner()
         let m = model(owner)
