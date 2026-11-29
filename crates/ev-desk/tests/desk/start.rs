@@ -958,3 +958,36 @@ fn sources_started_with_come_back_first_on_a_bare_at() {
     rig.enter(false);
     assert_eq!(rig.desk().start_message(), Some("now ev-fonts "));
 }
+
+#[test]
+fn a_pinned_commit_reaches_the_create_request_after_its_folder_is_renamed() {
+    let (mut rig, ledger) = rig();
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    rig.type_text(&format!(
+        "@git:https://github.com/acme/app.git#main#{commit} "
+    ));
+    // onto the pill, open its editor, rename the folder
+    rig.key(Key::Left, Modifiers::NONE, code::ARROW_LEFT);
+    rig.key(Key::Left, Modifiers::NONE, code::ARROW_LEFT);
+    rig.enter(false);
+    rig.pump();
+    rig.cmd('a', code::A);
+    rig.type_text("code");
+    rig.enter(false);
+    rig.pump();
+    rig.click_label("Start");
+    rig.settle("the inputs were sent", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    let volumes = ledger.volumes.lock().unwrap();
+    let input = &volumes[0].1.inputs[0];
+    assert_eq!(
+        (
+            input.name.as_str(),
+            input.repository.as_str(),
+            input.branch.as_str(),
+            input.commit.as_str()
+        ),
+        ("code", "https://github.com/acme/app.git", "main", commit)
+    );
+}
