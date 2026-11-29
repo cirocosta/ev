@@ -348,7 +348,7 @@ mod mac {
         /// The row of the screen whose text contains `needle`, from the
         /// bottom.
         fn find_row(&self, needle: &str) -> Option<usize> {
-            let lines = TermLines(&self.snap);
+            let lines = TermLines(&self.snap, None);
             let mut buf = LineBuf::default();
             (0..lines.len()).rev().find(|&i| {
                 buf.clear();
@@ -658,7 +658,7 @@ mod mac {
         /// Drags from the first cell of the box table to its middle, with
         /// the grid's own selection methods, and reads the copy.
         fn scripted_selection(&mut self, auto: &mut Auto) {
-            let lines = TermLines(&self.snap);
+            let lines = TermLines(&self.snap, None);
             if std::env::var_os("TERM_DEMO_DEBUG").is_some() {
                 for (n, l) in self.snap.live().iter().enumerate() {
                     eprintln!("live {n:>2}: {}", l.text.trim_end());
@@ -775,7 +775,7 @@ mod mac {
                 self.lag_now = Some(
                     u64::try_from(self.snap.published.elapsed().as_nanos()).unwrap_or(u64::MAX),
                 );
-                self.view.set_colors(grid_colors(&self.snap));
+                self.view.set_colors(grid_colors(&self.snap, None));
             }
             if let Some(mut auto) = self.auto.take() {
                 // the script runs on frames, so it keeps them coming
@@ -783,7 +783,7 @@ mod mac {
                 self.run_script(ui, &mut auto, sample.as_ref());
                 self.auto = Some(auto);
             }
-            let colors = grid_colors(&self.snap);
+            let colors = grid_colors(&self.snap, None);
             let pane = Paint::Literal(rgba(colors.background));
             let (title, caption) = (ui.theme().body, ui.theme().caption);
             let surface = ui.theme().surface;
@@ -806,7 +806,7 @@ mod mac {
                         ui.focus(Id::new("terminal"));
                         self.focused = true;
                     }
-                    let lines = TermLines(&self.snap);
+                    let lines = TermLines(&self.snap, None);
                     let r = self.view.declare(ui, &lines);
                     size = (r.cols, r.rows);
                 });
@@ -824,7 +824,7 @@ mod mac {
         }
 
         fn paint(&mut self, cx: &mut PaintCx) {
-            let lines = TermLines(&self.snap);
+            let lines = TermLines(&self.snap, None);
             self.view.paint(cx, &lines);
         }
 

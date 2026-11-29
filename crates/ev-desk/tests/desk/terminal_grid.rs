@@ -74,9 +74,9 @@ impl App for Term {
         if generation != self.seen {
             self.seen = generation;
             self.snap = self.handle.slot().load();
-            self.view.set_colors(grid_colors(&self.snap));
+            self.view.set_colors(grid_colors(&self.snap, None));
         }
-        let lines = TermLines(&self.snap);
+        let lines = TermLines(&self.snap, None);
         let r = self.view.declare(ui, &lines);
         for event in self.view.take_events() {
             let _ = match event {
@@ -97,7 +97,7 @@ impl App for Term {
     }
 
     fn paint(&mut self, cx: &mut PaintCx) {
-        let lines = TermLines(&self.snap);
+        let lines = TermLines(&self.snap, None);
         self.view.paint(cx, &lines);
         self.built_most = self.built_most.max(self.view.stats().built_last_frame);
         self.frames += 1;

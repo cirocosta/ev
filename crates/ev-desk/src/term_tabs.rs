@@ -25,14 +25,14 @@ use std::sync::Arc;
 
 use ev_draw::color::{Paint, Rgba};
 use ev_live::terminal::{
-    KeyName, Mods, Size, Status, TerminalHandle, TerminalOptions, TerminalSnap,
+    Colors, KeyName, Mods, Size, Status, TerminalHandle, TerminalOptions, TerminalSnap,
 };
 use ev_live::{Hub, SessionKey};
 use ev_ui::grid::{GridEvent, GridStyle, GridView};
 use ev_ui::{Align, Context, Edges, Id, PaintCx, Sizing, Style, Ui};
 
 use crate::chrome::controls::text_button;
-use crate::term_lines::{TermLines, grid_colors};
+use crate::term_lines::{Ground, TermLines, grid_colors, themed};
 use crate::theme::{MONO_FAMILY, Styles, Type, role, slots, space};
 use crate::views::{Body, View, Views};
 
@@ -77,6 +77,9 @@ pub struct TermTab {
     focused: bool,
     /// The snapshot's `style_revision` the grid's colors were set for.
     colors_for: u64,
+    /// The window's ground, and the snapshot's colors themed with it.
+    ground: Option<Ground>,
+    themed: Option<Colors>,
 }
 
 impl TermTab {
@@ -134,6 +137,35 @@ impl TermTab {
         self.focused
     }
 
+    /// Themes the snapshot's colors with the window's ground, when the
+    /// one or the other changed.
+    fn recolor(&mut self) {
+        self.themed = self
+            .ground
+            .zip(self.snap.colors.as_deref())
+            .map(|(ground, colors)| themed(colors, ground));
+        self.view
+            .set_colors(grid_colors(&self.snap, self.themed.as_ref()));
+    }
+
+    /// Takes the window's ground from its theme.
+    fn take_ground(&mut self, ui: &Ui) {
+        let palette = &ui.theme().palette;
+        let rgb = |slot: u8| {
+            let c = palette.get(ev_draw::color::PaletteIndex(slot));
+            u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)
+        };
+        let ground = Ground {
+            background: rgb(role::BG),
+            foreground: rgb(role::TEXT),
+            cursor: rgb(ev_ui::slot::ACCENT),
+        };
+        if self.ground != Some(ground) {
+            self.ground = Some(ground);
+            self.recolor();
+        }
+    }
+
     fn take(&mut self) {
         let generation = self.handle.slot().generation();
         if generation == self.seen {
@@ -149,7 +181,7 @@ impl TermTab {
         self.snap = next;
         if self.colors_for != self.snap.style_revision {
             self.colors_for = self.snap.style_revision;
-            self.view.set_colors(grid_colors(&self.snap));
+            self.recolor();
         }
         self.note = note_of(&self.snap);
     }
@@ -223,6 +255,8 @@ impl Views {
             handle,
             note: note_of(&snap),
             colors_for: snap.style_revision,
+            ground: None,
+            themed: None,
             snap,
             seen,
             view: GridView::from_context(Id::new("grid"), cx, style(cx)),
@@ -231,7 +265,7 @@ impl Views {
             focus: false,
             focused: false,
         };
-        tab.view.set_colors(grid_colors(&tab.snap));
+        tab.view.set_colors(grid_colors(&tab.snap, None));
         self.list.push(View {
             serial,
             owner: session.clone(),
@@ -421,6 +455,7 @@ impl Views {
         let Some(tab) = self.term_mut(serial) else {
             return page;
         };
+        tab.take_ground(ui);
         // use the window ground while there is no terminal screen yet;
         // once one arrives, fill the pane with the grid's resolved ground
         let ground = if tab.snap.is_empty() && tab.snap.colors.is_none() {
@@ -440,7 +475,7 @@ impl Views {
                     if std::mem::take(&mut tab.focus) {
                         ui.focus(Id::new("grid"));
                     }
-                    let lines = TermLines(&tab.snap);
+                    let lines = TermLines(&tab.snap, tab.themed.as_ref());
                     let response = tab.view.declare(ui, &lines);
                     tab.focused = response.focused;
                     tab.pump(&response);
@@ -456,7 +491,7 @@ impl Views {
         let Some(tab) = self.term_mut(serial) else {
             return false;
         };
-        let lines = TermLines(&tab.snap);
+        let lines = TermLines(&tab.snap, tab.themed.as_ref());
         tab.view.paint(cx, &lines);
         true
     }
