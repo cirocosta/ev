@@ -92,6 +92,8 @@ impl StartRequest {
 }
 
 /// The page that replaces the conversation.
+// independent switches of the page, not a state machine
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Start {
     pub kind: Kind,
     /// The Home box, and the first-message box while a session starts.
