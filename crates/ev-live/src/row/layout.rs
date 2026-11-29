@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use ev_protocol::{Item, Turn};
 
-use super::groups::{Agg, CALL, Contrib};
+use super::groups::{Agg, Contrib, Member};
 use super::items::Class;
 use super::model::{Fold, Row, RowBody};
 use super::{Piece, RowId};
@@ -88,7 +88,7 @@ impl Group {
     pub(super) fn add(&mut self, item: usize, contrib: &Contrib) {
         self.agg.add(contrib);
         self.last = item as u32;
-        if contrib.kind == CALL {
+        if contrib.kind == Member::Call {
             if self.first_call == NONE {
                 self.first_call = item as u32;
             }
