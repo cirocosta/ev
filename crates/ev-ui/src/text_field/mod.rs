@@ -1212,10 +1212,23 @@ impl Ui<'_> {
         // a pill reaches a little past its glyphs on each side, less than
         // the space between words
         let bleed = (style.text.size * 0.15).min(3.0);
+        // only the marks on the paragraphs in view cost geometry and an
+        // overlay, however long the draft
+        let paras = state.layout.paras();
+        let shown = match (
+            paras.get(visible.start),
+            paras.get(visible.end.saturating_sub(1)),
+        ) {
+            (Some(first), Some(last)) => first.start..last.start + last.len + 1,
+            _ => 0..0,
+        };
         for at in 0..state.marks.len() {
             let (mark, paint) = state.marks[at].clone();
             let end = mark.end.min(state.buf.len());
             let start = mark.start.min(end);
+            if start >= shown.end || end <= shown.start {
+                continue;
+            }
             state.layout.selection(
                 start..end,
                 visible.clone(),
@@ -1223,6 +1236,9 @@ impl Ui<'_> {
                 &mut state.scratch,
                 &mut state.line_rects,
             );
+            if state.scratch.is_empty() {
+                continue;
+            }
             let rects = &mut self.core.inter.overlay_rects;
             let from = u32::try_from(rects.len()).unwrap_or(u32::MAX);
             rects.extend(
