@@ -108,35 +108,21 @@ public final class EventLog: Sendable {
         }
     }
 
-    /// The kept records of a log after seq `after`, and the last of all
-    /// of them. A line that is not the record after the one before it ends
-    /// the log there: it is what a write cut short leaves, and the file is
-    /// cut back to match. A file that does not start at the first record
-    /// holds nothing.
+    /// A read of a log's kept records after seq `after`, and the last of
+    /// all of them, in slices (#1903): `open`, then `next` a bounded slice
+    /// at a time, the only read there is. A line that is not the record
+    /// after the one before it ends the log there: it is what a write cut
+    /// short leaves, and the file is cut back to match. A file that does
+    /// not start at the first record holds nothing.
     ///
     /// A view that comes back holds the records through `after` already.
     /// When the file is the one this launch read or wrote, to the byte,
     /// those lines are passed over undecoded: record n is line n. When it
     /// holds all of them and nothing more, the file is not read at all.
     ///
-    /// All at once: `open` and `next` read the same in bounded slices.
-    public func kept(_ key: String, after: UInt64 = 0) -> Kept {
-        var reading = open(key, after: after)
-        var data = Data()
-        var ranges: [Range<Int>] = []
-        while !reading.done {
-            let lines = next(key, &reading, records: .max, bytes: .max)
-            let base = data.count
-            data.append(lines.data)
-            ranges += lines.ranges.map { ($0.lowerBound + base) ..< ($0.upperBound + base) }
-        }
-        return Kept(
-            lines: Lines(data: data, ranges: ranges), cursor: reading.cursor, generation: reading.generation,
-            lineage: reading.cursor > 0 ? reading.lineage : nil, decoded: reading.decoded, passed: reading.passed
-        )
-    }
-
-    /// A read of one log in slices (#1903), pinned to the file and the
+    /// The read is pinned to the file and the
+    /// generation it began on: the per-file lock is held for one slice at
+    /// a time, never across whatever its reader awaits between them.
     /// generation it began on: the per-file lock is held for one slice at
     /// a time, never across whatever its reader awaits between them.
     public struct Reading: Sendable {
