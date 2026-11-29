@@ -28,6 +28,9 @@ enum Op {
     /// The answer was lost: Try again, or the session's next connection,
     /// sends it again.
     Uncertain(Box<Request>),
+    /// Answered: its file is being removed. The card starts nothing new
+    /// until it is, as a new operation is kept in the same file.
+    Settling,
 }
 
 #[derive(Default)]
@@ -83,7 +86,10 @@ pub enum Event {
         request: Box<Request>,
         saved: Result<(), String>,
     },
-    Settled,
+    Settled {
+        key: SessionKey,
+        question: Arc<str>,
+    },
 }
 
 const LOADING: &str = "Saved replies are still being read. Nothing was sent; try again.";
@@ -271,15 +277,28 @@ impl Desk {
         }
     }
 
-    fn settle_card(&mut self, machine: &str, request: Request) {
-        if let Some(dir) = self.questions.directory.clone() {
-            let machine = machine.to_owned();
-            let hold = self.questions.hold.clone();
-            self.question_worker(move || {
-                wait(hold.as_ref());
-                let _ = CardOperation::new(&machine, request).remove(&dir);
-                Event::Settled
-            });
+    /// Removes the file of an operation the owner answered; the card waits
+    /// for that before it keeps another.
+    fn settle_card(&mut self, key: &CardKey, request: Request) {
+        let Some(dir) = self.questions.directory.clone() else {
+            self.questions.ops.remove(key);
+            return;
+        };
+        let machine = key.0.machine.to_string();
+        let (session, question) = key.clone();
+        let hold = self.questions.hold.clone();
+        let started = self.question_worker(move || {
+            wait(hold.as_ref());
+            let _ = CardOperation::new(&machine, request).remove(&dir);
+            Event::Settled {
+                key: session,
+                question,
+            }
+        });
+        if started {
+            self.questions.ops.insert(key.clone(), Op::Settling);
+        } else {
+            self.questions.ops.remove(key);
         }
     }
 
@@ -343,7 +362,13 @@ impl Desk {
                     Err(_) => self.card_failed(&key, UNSAVED.into()),
                 }
             }
-            Event::Settled => {}
+            Event::Settled { key, question } => {
+                let key = (key, question);
+                if matches!(self.questions.ops.get(&key), Some(Op::Settling)) {
+                    self.questions.ops.remove(&key);
+                    self.refresh_cards(&key.0);
+                }
+            }
         }
     }
 
@@ -369,10 +394,7 @@ impl Desk {
         for (key, mut request, id, fate) in fates {
             self.wiring.hub().acknowledge(&key.0, id);
             match fate {
-                Ok(()) => {
-                    self.questions.ops.remove(&key);
-                    self.settle_card(&key.0.machine, *request);
-                }
+                Ok(()) => self.settle_card(&key, *request),
                 // nothing was admitted: the same operation goes again,
                 // taking control with itself alone, kept that way first
                 Err(Some(RequestError::NotController { .. })) if !request.take_control => {
@@ -381,9 +403,10 @@ impl Desk {
                     self.keep_card(&key, request);
                 }
                 Err(Some(error)) if !error.is_uncertain() => {
-                    self.settle_card(&key.0.machine, *request);
-                    self.card_failed(&key, error.to_string().into());
-                    continue;
+                    self.settle_card(&key, *request);
+                    self.questions
+                        .notices
+                        .insert(key.clone(), error.to_string().into());
                 }
                 Err(_) => {
                     self.questions

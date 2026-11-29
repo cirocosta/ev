@@ -472,3 +472,33 @@ fn a_reply_before_the_saved_operations_load_reuses_the_recovered_one() {
         "no new operation for the card"
     );
 }
+
+#[test]
+fn a_settled_reply_never_removes_a_newer_operation_of_its_card() {
+    let dir = tempfile::tempdir().expect("records");
+    let mut h = Cards::new(dir.path());
+    h.post();
+    let release = h.rig.desk().hold_question_files();
+    let (gate, first) = h.reply();
+    // accepted: its file is removed by a worker that the test holds
+    h.finish(gate, Ok(()));
+    // the card still reads open; another reply for it, if the card offers one
+    let row = h.row();
+    screen::reveal(&mut h.rig, row);
+    if screen::hit_point(&mut h.rig, row, Hit::Card(CardAct::Reply)).is_some() {
+        h.send_reply();
+        h.settle();
+    }
+    release.send(()).expect("settlement waits");
+    h.settle();
+    let outstanding: Vec<_> = std::iter::from_fn(|| h.entered.try_recv().ok())
+        .map(|gate| match gate.command {
+            Command::QuestionOperation(request) => *request,
+            other => panic!("not a card operation: {other:?}"),
+        })
+        .collect();
+    let on_disk: Vec<_> = kept(dir.path()).into_iter().map(|op| op.request).collect();
+    assert!(!on_disk.contains(&first), "the settled reply is removed");
+    // what is still on its way stays kept, so a restart can send it again
+    assert_eq!(on_disk, outstanding);
+}
