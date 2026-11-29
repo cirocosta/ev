@@ -155,7 +155,11 @@ impl Source for Starter {
             .unwrap()
             .push((machine.to_string(), create));
         let failure = self.0.failures.lock().unwrap().pop_front();
+        let ledger = Arc::clone(&self.0);
         Box::pin(async move {
+            while ledger.hold.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
             match failure {
                 Some(error) => Err(error),
                 None => Ok(SessionKey { machine, id }),
@@ -1016,4 +1020,41 @@ fn start_takes_a_last_reference_that_nothing_follows() {
         assert_eq!(inputs.len(), 1, "by mouse: {by_mouse}");
         assert_eq!(inputs[0].repository, "https://github.com/cirocosta/ev.git");
     }
+}
+
+#[test]
+fn a_source_typed_while_the_session_is_made_stays_words_of_the_message() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("@acme/app ");
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.click_label("Start");
+    rig.settle("the create is asked", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    // the request is fixed: what is typed now is the first message
+    rig.type_text("compare with @acme/lib please");
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("app compare with @acme/lib please"),
+        "no pill while the session is made"
+    );
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("the first message is sent", |_| {
+        !ledger.sent.lock().unwrap().is_empty()
+    });
+    let volumes = ledger.volumes.lock().unwrap();
+    assert_eq!(volumes.len(), 1);
+    let names: Vec<_> = volumes[0]
+        .1
+        .inputs
+        .iter()
+        .map(|i| i.name.as_str())
+        .collect();
+    assert_eq!(names, ["app"]);
+    let sent = ledger.sent.lock().unwrap();
+    assert!(
+        matches!(&sent[..], [(_, Command::Submit { text, .. })]
+            if text == "app compare with @acme/lib please"),
+        "{sent:?}"
+    );
 }
