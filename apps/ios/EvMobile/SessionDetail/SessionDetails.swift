@@ -82,7 +82,7 @@ struct SessionDetails: View {
                 }
             }
             Section {
-                Label(info.cwd, systemImage: "folder")
+                Label(Self.path(info.cwd), systemImage: "folder")
                 Label(
                     info.permissions.isEmpty ? "Permissions unknown" : info.permissions.sentenceCased,
                     systemImage: "lock.shield"
@@ -95,5 +95,13 @@ struct SessionDetails: View {
         Button("Copy Session ID", systemImage: "doc.on.doc") {
             UIPasteboard.general.string = model.id
         }
+    }
+
+    /// A path a menu can wrap at its separators. A menu typesets its
+    /// titles as words of a language, and a long path, one word to it,
+    /// was hyphenated: `/home/cirocosta/.lo-cal/state`. A break after
+    /// each `/` gives the line somewhere to end instead.
+    nonisolated static func path(_ path: String) -> String {
+        path.replacingOccurrences(of: "/", with: "/\u{200B}")
     }
 }
