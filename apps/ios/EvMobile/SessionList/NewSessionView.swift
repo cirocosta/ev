@@ -602,9 +602,12 @@ private extension NewSessionView {
         catalogRead = (key, loaded)
         guard let loaded else { return }
         let defaults = target.info?.defaults
-        let usual = ModelSelection(
-            choice: ModelChoice(provider: usualName, model: defaults?.model ?? loaded.models.first ?? ""),
-            effort: defaults?.effort ?? "medium"
+        let usual = loaded.usual(
+            ModelSelection(
+                choice: ModelChoice(provider: usualName, model: defaults?.model ?? loaded.models.first ?? ""),
+                effort: defaults?.effort ?? "medium"
+            ),
+            remembered: ModelMemory().recall(on: target.id, usual: usualName)
         )
         let before = selection
         selection = loaded.settled(before, usual: usual)
@@ -647,6 +650,10 @@ private extension NewSessionView {
     func land(_ session: SessionInfo, after done: Attempt, live: Bool, asked: Int) async throws {
         for repository in done.place.chosen.reversed() {
             remember(repository)
+        }
+        if let used = done.settings {
+            // the next start on this machine begins where this one did.
+            ModelMemory().remember(provider: used.provider, model: used.model, effort: used.effort, on: done.machine)
         }
         let (machine, sent) = (done.machine, done.prompt)
         let message = sent?.mode == .goal ? "" : sent?.message ?? ""
