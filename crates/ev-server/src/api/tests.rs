@@ -1293,7 +1293,10 @@ async fn confirmed_archive_retries_pending_workspace_cleanup_after_restart() {
     let git = Path::new(&intent.path).join(".git");
     fs::create_dir_all(git.join("objects")).unwrap();
     fs::create_dir_all(git.join("refs")).unwrap();
-    fs::write(git.join("ev-owner.json"), json!({"kind":"workspace", "id":id, "request":intent.request_hash, "endpoint":intent.endpoint, "commit":commit, "recipe":recipe}).to_string()).unwrap();
+    private_file(
+        &git.join("ev-owner.json"),
+        &json!({"kind":"workspace", "id":id, "request":intent.request_hash, "endpoint":intent.endpoint, "commit":commit, "recipe":recipe}),
+    );
     seed_preview_journal(
         &app,
         &id,
@@ -1322,8 +1325,9 @@ async fn confirmed_archive_retries_pending_workspace_cleanup_after_restart() {
     let blocker = managed.root().join("staging").join(format!("remove-{id}"));
     fs::write(&blocker, "unowned").unwrap();
     let refused = request(app.clone(), "PUT", &archive, &body).await;
-    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let refused_status = refused.status();
     let cleanup = value(refused).await;
+    assert_eq!(refused_status, StatusCode::BAD_REQUEST, "{cleanup}");
     assert_eq!(cleanup["code"], "invalid");
     assert_eq!(cleanup["reason"], "archive_closed");
     assert_eq!(
@@ -2561,12 +2565,10 @@ async fn github_label_catalog_route() {
     let api_url = format!("http://{}", listener.local_addr().unwrap());
     let upstream = tokio::spawn(async { axum::serve(listener, upstream).await.unwrap() });
     let (root, mut app) = fixture(false);
-    std::fs::create_dir_all(root.path().join("home")).unwrap();
-    std::fs::write(
-        root.path().join("home/github.json"),
-        json!({"api_url":api_url,"token":"fixture-token","repositories":["o/r"]}).to_string(),
-    )
-    .unwrap();
+    private_file(
+        &root.path().join("home/github.json"),
+        &json!({"api_url":api_url,"token":"fixture-token","repositories":["o/r"]}),
+    );
     let path = "/v1/github/repos/o/r/labels";
     assert_eq!(
         request(app.clone(), "GET", path, "").await.status(),
@@ -2603,15 +2605,12 @@ async fn github_pull_files_pages_and_bounds_patches() {
     let api_url = format!("http://{}", listener.local_addr().unwrap());
     let upstream = tokio::spawn(async { axum::serve(listener, upstream).await.unwrap() });
     let (root, mut app) = fixture(false);
-    std::fs::create_dir_all(root.path().join("home")).unwrap();
-    std::fs::write(
-        root.path().join("home/github.json"),
-        json!({
+    private_file(
+        &root.path().join("home/github.json"),
+        &json!({
             "api_url": api_url, "token": "fixture-token", "repositories": ["o/r"]
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }),
+    );
     let path = "/v1/github/repos/o/r/pulls/3/files";
     assert_eq!(
         request(app.clone(), "GET", path, "").await.status(),
