@@ -88,33 +88,39 @@ pub fn wanted(var: impl Fn(&str) -> Option<OsString>) -> bool {
 }
 
 /// Starts the server for the installed app, when this is its launch: the
-/// CLI runs and is waited for on a thread of its own, so neither the
-/// login shell nor the server's readiness holds the main thread. Its
-/// failures land in `log`, the viewer's log.
+/// CLI is found, run and waited for on a thread of its own, so neither
+/// the bundle's files, the login shell nor the server's readiness holds
+/// the main thread. Its failures land in `log`, the viewer's log.
 pub fn start(log: &Path) {
     let var = |key: &str| std::env::var_os(key);
     if !wanted(var) {
         return;
     }
-    let Some(cli) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| installed_cli(&exe))
-    else {
-        return;
-    };
+    // the bundle's resource and the log are read on the thread: the
+    // first window needs neither to paint
     let path = log.to_path_buf();
-    let log = crate::log::opened(log).map_or_else(|_| Stdio::null(), Stdio::from);
-    let mut command = command(&cli, var, log);
-    let note = path.clone();
     let spawned = std::thread::Builder::new()
         .name("ev server start".into())
-        .spawn(move || match command.status() {
-            Ok(status) if status.success() => {}
-            Ok(status) => {
-                crate::log::note(&note, &format!("{} {COMMAND}: {status}", cli.display()));
-            }
-            Err(error) => {
-                crate::log::note(&note, &format!("cannot run {}: {error}", cli.display()));
+        .spawn({
+            let path = path.clone();
+            move || {
+                let Some(cli) = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| installed_cli(&exe))
+                else {
+                    return;
+                };
+                let log = crate::log::opened(&path).map_or_else(|_| Stdio::null(), Stdio::from);
+                let var = |key: &str| std::env::var_os(key);
+                match command(&cli, var, log).status() {
+                    Ok(status) if status.success() => {}
+                    Ok(status) => {
+                        crate::log::note(&path, &format!("{} {COMMAND}: {status}", cli.display()));
+                    }
+                    Err(error) => {
+                        crate::log::note(&path, &format!("cannot run {}: {error}", cli.display()));
+                    }
+                }
             }
         });
     if let Err(error) = spawned {
