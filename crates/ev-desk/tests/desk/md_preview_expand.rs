@@ -513,6 +513,17 @@ fn the_picture_absorbs_a_press_and_only_a_primary_click_on_the_dim_dismisses() {
         rig.rect_of("Expanded diagram").is_some(),
         "released on the picture: kept"
     );
+    // a press on the dim that lost focus before its release owns no
+    // release: the stray up keeps it
+    pointer(&mut rig, PointerKind::Down, Button::Left, dim);
+    rig.send(Event::Focus(false));
+    rig.send(Event::Focus(true));
+    pointer(&mut rig, PointerKind::Up, Button::Left, dim);
+    rig.pump();
+    assert!(
+        rig.rect_of("Expanded diagram").is_some(),
+        "a release after focus loss: kept"
+    );
     // pressed and released on the dim: a click, which closes it
     pointer(&mut rig, PointerKind::Down, Button::Left, dim);
     pointer(&mut rig, PointerKind::Up, Button::Left, dim);
