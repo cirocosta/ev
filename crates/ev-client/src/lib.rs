@@ -542,7 +542,16 @@ impl Client {
 
     /// A bounded readiness probe; connection setup retains its own transport limit.
     pub fn info_with_timeout(&self, timeout: Duration) -> Result<Info, Error> {
-        self.get_json_with_timeout("/v1/info", timeout)
+        let response = http::request_with_deadline(
+            &self.endpoint,
+            "GET",
+            INFO,
+            &self.id,
+            None,
+            (timeout, timeout),
+            Some(timeout),
+        )?;
+        decode_info(&answer(response, INFO)?)
     }
 
     /// The server's timing histograms and counts since it started.
@@ -826,6 +835,64 @@ fn answer_status(response: http::Response, path: &str, expected: u16) -> Result<
 
 pub(crate) fn decode<T: DeserializeOwned>(path: &str, body: &[u8]) -> Result<T, Error> {
     serde_json::from_slice(body).map_err(|err| Error::Decode(format!("{path}: {err}")))
+}
+
+/// The path of the server's description.
+pub(crate) const INFO: &str = "/v1/info";
+
+/// Decodes `/v1/info`, reading its API and build first from the same
+/// body: a server of another API is told as that, whatever else of its
+/// answer this client cannot read, and a server of the same API whose
+/// answer does not decode is named by its build. Nothing of the body
+/// is repeated.
+pub(crate) fn decode_info(body: &[u8]) -> Result<Info, Error> {
+    decode_info_named(body).map_err(|failed| failed.error)
+}
+
+/// An answer of `/v1/info` that did not decode, with the server's name
+/// when the answer gave one, so the failure is told on that machine.
+#[derive(Debug)]
+pub struct InfoFailed {
+    pub error: Error,
+    pub name: Option<String>,
+}
+
+/// [`decode_info`], keeping the name the answer gave.
+pub(crate) fn decode_info_named(body: &[u8]) -> Result<Info, InfoFailed> {
+    #[derive(Deserialize)]
+    struct Probe {
+        api: Option<u32>,
+        #[serde(default)]
+        build: String,
+        #[serde(default)]
+        name: String,
+    }
+    let probe: Probe = decode(INFO, body).map_err(|error| InfoFailed { error, name: None })?;
+    let build = if probe.build.is_empty() {
+        String::new()
+    } else {
+        format!(" (build {})", probe.build)
+    };
+    let error = match probe.api {
+        Some(api) if api != ev_protocol::API => Error::Invalid(format!(
+            "the ev server speaks API {api}{build}, and this client speaks API {}; update one of them",
+            ev_protocol::API
+        )),
+        Some(api) => match serde_json::from_slice(body) {
+            Ok(info) => return Ok(info),
+            Err(err) => Error::Decode(format!(
+                "{INFO} of an ev server of the same API {api}{build} does not decode: {err}"
+            )),
+        },
+        None => match decode(INFO, body) {
+            Ok(info) => return Ok(info),
+            Err(error) => error,
+        },
+    };
+    Err(InfoFailed {
+        error,
+        name: (!probe.name.is_empty()).then_some(probe.name),
+    })
 }
 
 /// The error of a stream that ended, which only a lost connection does.

@@ -186,7 +186,7 @@ async fn transport_of(inner: &Inner, machine: &str) -> Result<Transport, Request
     inner
         .registry
         .transport(machine)
-        .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))
+        .ok_or_else(|| RequestError::new(&inner.registry.unknown(machine)))
 }
 
 impl Source for ClientSource {

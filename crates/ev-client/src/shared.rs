@@ -196,7 +196,21 @@ impl Transport {
 
     /// `GET /v1/info`.
     pub async fn info(&self) -> Result<Info, Error> {
-        self.get_json("/v1/info").await
+        self.info_named().await.map_err(|failed| failed.error)
+    }
+
+    /// `GET /v1/info`, with the server's name when an answer that does
+    /// not decode still gave one.
+    pub async fn info_named(&self) -> Result<Info, crate::InfoFailed> {
+        let failed = |error| crate::InfoFailed { error, name: None };
+        let reply = self
+            .exchange(self.request(reqwest::Method::GET, crate::INFO), 16 << 20)
+            .await
+            .map_err(failed)?;
+        if reply.status != 200 {
+            return Err(failed(refusal(reply.status, &reply.body)));
+        }
+        crate::decode_info_named(&reply.body)
     }
 
     /// `GET /v1/server/machine`: what runs under ev on the server's

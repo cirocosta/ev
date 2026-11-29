@@ -47,13 +47,22 @@ impl Inner {
             Ok(transport) => transport,
             Err(why) => return failure(why.to_string(), None),
         };
-        let info = match transport.info().await {
+        let info = match transport.info_named().await {
             Ok(info) => info,
-            Err(error) => {
+            Err(ev_client::InfoFailed {
+                error: error @ ev_client::Error::Io(_),
+                ..
+            }) => {
+                // nothing answered: start a server
                 return failure(
                     format!("local ev server: {error}; run ev or ev serve to start one"),
                     None,
                 );
+            }
+            // a server answered: what it said, which names its API and
+            // build, on the machine it named
+            Err(failed) => {
+                return failure(failed.error.to_string(), failed.name.map(Arc::from));
             }
         };
         let name: Arc<str> = if info.name.is_empty() {
