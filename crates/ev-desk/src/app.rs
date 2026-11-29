@@ -1098,6 +1098,14 @@ impl Desk {
         });
     }
 
+    /// Shows the Home layout prototypes at `variant`.
+    pub fn set_home_lab(&mut self, variant: usize) {
+        let mut gallery =
+            crate::chrome::gallery::Gallery::new(crate::chrome::gallery::Section::Home);
+        gallery.home.variant = variant;
+        self.gallery = Some(Box::new(gallery));
+    }
+
     /// Shows or hides the Settings page.
     pub fn set_settings_open(&mut self, open: bool) {
         self.settings.providers.cancel_recovery();
