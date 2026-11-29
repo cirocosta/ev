@@ -17,14 +17,17 @@
 use ev_draw::geom::{Point, Rect};
 use ev_draw::text::TextStyle;
 use ev_live::row::{
-    ApprovalRow, Decision, PlanRow, QueryRow, QuestionRow, QuestionState, StepStatus,
+    ApprovalRow, AsyncQuestionRow, Decision, PlanRow, QueryRow, QuestionRow, QuestionState,
+    StepStatus,
 };
+use ev_protocol::async_question::Status;
 use ev_ui::slot;
 
 use super::{Canvas, LABEL, LEVEL, lines_guess, tint};
+use crate::chrome::controls::look as look_of;
 use crate::chrome::controls::{Kind, Look, State, look};
-use crate::feed::hit::Hit;
-use crate::feed::model::FeedRow;
+use crate::feed::hit::{CardAct, Hit};
+use crate::feed::model::{Card, FeedRow, Phase};
 use crate::theme::{MONO_LINE, slots};
 
 /// The height of an approval's line, settled or waiting: one label line.
@@ -438,4 +441,162 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
         ) + 4.0;
     }
     y + 8.0
+}
+
+/// What the head of a card says of where it stands.
+fn card_state(q: &AsyncQuestionRow, look: &Card) -> &'static str {
+    match (q.status, look.phase) {
+        (_, Phase::Busy) => "Sending",
+        (_, Phase::Uncertain) => "Not confirmed",
+        (Status::Open, _) => "Waiting for your reply",
+        (Status::ReplyQueued, _) => "Reply queued",
+        (Status::Journaled, _) => "Answered",
+        (Status::DeliveryInterrupted, _) => "Delivery interrupted",
+        (Status::Closed, _) => "Closed",
+    }
+}
+
+/// Whether the card still asks something of the reader.
+fn card_waits(q: &AsyncQuestionRow) -> bool {
+    matches!(q.status, Status::Open | Status::DeliveryInterrupted)
+}
+
+/// The buttons of a card: what the reader can do from here.
+fn card_buttons(q: &AsyncQuestionRow, look: &Card) -> &'static [(&'static str, CardAct, Kind)] {
+    if look.phase == Phase::Uncertain {
+        return &[("Try again", CardAct::Retry, Kind::Attention)];
+    }
+    match q.status {
+        Status::Open => &[
+            ("Reply", CardAct::Reply, Kind::Attention),
+            ("Later", CardAct::Later, Kind::Secondary),
+        ],
+        // an answer whose turn ended without an outcome cannot be resumed
+        Status::DeliveryInterrupted if !q.delivery_uncertain => &[
+            ("Resume", CardAct::Resume, Kind::Attention),
+            ("Later", CardAct::Later, Kind::Secondary),
+        ],
+        _ => &[],
+    }
+}
+
+fn card_line(q: &AsyncQuestionRow) -> String {
+    let first = q.queries.first().map_or("", |query| query.question.trim());
+    format!("Question put away: {first}")
+}
+
+pub(crate) fn estimate_card(row: &FeedRow, q: &AsyncQuestionRow, width: f32) -> f32 {
+    let look = row.card().cloned().unwrap_or_default();
+    let w = width - INDENT;
+    if look.later && card_waits(q) {
+        return LINE;
+    }
+    let mut height = LINE;
+    for query in &q.queries {
+        height += crate::theme::space::S8 + lines_guess(query.question.trim(), w, 7.0) * 20.0;
+        if !query.answer.is_empty() {
+            height += lines_guess(&query.answer, w, 7.0) * 20.0;
+        } else if !query.options.is_empty() && card_waits(q) {
+            height += LABEL;
+        }
+    }
+    if !card_buttons(q, &look).is_empty() {
+        height += BUTTONS_GAP + BUTTON;
+    }
+    if let Some(notice) = &look.notice {
+        height += STEP + lines_guess(notice, w, 7.0) * LABEL;
+    }
+    height
+}
+
+/// A nonblocking question card: its queries, then Reply and Later while
+/// it is open. Later folds it to one line that unfolds it again; nothing
+/// here takes the keyboard.
+pub fn card(c: &mut Canvas, q: &AsyncQuestionRow) -> f32 {
+    let st = c.st;
+    let (x, w) = (c.left, c.w);
+    let first = x + INDENT;
+    let look = c.row.card().cloned().unwrap_or_default();
+    let waits = card_waits(q);
+    c.gutter_kind(
+        crate::icons::Icon::MessageSquareText,
+        if waits { slots::QUESTION } else { slots::FAINT },
+        x,
+        (0.0, LABEL),
+    );
+    if look.later && waits {
+        let line = card_line(q);
+        let line = c.fit(&line, st.small, w - INDENT);
+        c.label(&line, tint(st.small, slots::LINK), first, 0.0);
+        c.hit(Rect::new(x, 0.0, w, LINE), Hit::Card(CardAct::Show));
+        return LINE;
+    }
+    let used = c.label("Question", tint(st.row_title, slot::TEXT), first, 0.0);
+    let state = card_state(q, &look);
+    let ink = if waits { slots::QUESTION } else { slots::FAINT };
+    let state = c.fit(state, st.small, (w - INDENT - used - 8.0).max(0.0));
+    c.label(
+        &state,
+        tint(st.small, ink),
+        first + used + crate::theme::space::S8,
+        0.0,
+    );
+    let mut y = LINE;
+    for query in &q.queries {
+        y += crate::theme::space::S8;
+        y += c.put(
+            query.question.trim(),
+            st.body,
+            Point::new(first, y),
+            Some(w - INDENT),
+        );
+        if !query.answer.is_empty() {
+            y += c.put(
+                &query.answer,
+                st.muted,
+                Point::new(first, y),
+                Some(w - INDENT),
+            );
+        } else if !query.options.is_empty() && waits {
+            let titles: Vec<&str> = query.options.iter().map(|o| o.title.as_ref()).collect();
+            let titles = titles.join(" \u{b7} ");
+            let titles = c.fit(&titles, st.small, w - INDENT);
+            c.label(&titles, st.small, first, y);
+            y += LABEL;
+        }
+    }
+    let buttons = card_buttons(q, &look);
+    if !buttons.is_empty() {
+        y += BUTTONS_GAP;
+        let mut at = first;
+        for &(name, act, kind) in buttons {
+            let button = TextStyle {
+                line_height: LABEL,
+                ..crate::chrome::controls::label_style(kind, (st.row_title, st.row_title_new))
+            };
+            let busy = look.phase == Phase::Busy;
+            let Look { fill, ink } =
+                look_of(kind, if busy { State::Disabled } else { State::Rest });
+            let fill = fill.unwrap_or(ev_ui::slot::HOVER);
+            let width = c.width(name, button) + 2.0 * BUTTON_PAD;
+            let rect = Rect::new(at, y, width, BUTTON);
+            c.quad(rect, fill, crate::theme::radius::CONTROL);
+            c.label(
+                name,
+                tint(button, ink),
+                at + BUTTON_PAD,
+                y + (BUTTON - LABEL) / 2.0,
+            );
+            if !busy {
+                c.hit(rect, Hit::Card(act));
+            }
+            at += width + BUTTONS_APART;
+        }
+        y += BUTTON;
+    }
+    if let Some(notice) = &look.notice {
+        y += STEP;
+        y += c.put(notice, st.small, Point::new(first, y), Some(w - INDENT));
+    }
+    y
 }

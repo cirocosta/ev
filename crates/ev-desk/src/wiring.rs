@@ -99,6 +99,8 @@ pub type ShellCopy = Result<String, (NoticeHost, String)>;
 pub enum Mail {
     /// Fork outbox progress, independent of which pane is visible.
     Fork(crate::fork_ops::Event),
+    /// Nonblocking question card progress, whichever tab shows the card.
+    Question(crate::question_ops::Event),
     /// A bounded per-tab control channel has an event for the window.
     BrowserWake,
     /// A second launch asked for something.

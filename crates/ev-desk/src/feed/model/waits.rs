@@ -17,7 +17,34 @@ pub(crate) struct Waits {
     pub question: Option<RowId>,
     pub busy: Option<RowId>,
     pub note: Option<Arc<str>>,
+    /// What this window is doing about each nonblocking question card,
+    /// by the card's row. Shared until a card's state changes.
+    pub cards: Arc<Cards>,
     pub revision: u32,
+}
+
+/// The window's state of nonblocking question cards, by row id.
+pub(crate) type Cards = rustc_hash::FxHashMap<u64, Card>;
+
+/// What this window is doing about one card. Where the card stands is the
+/// journal's (its row's status); this is only what is on its way here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Card {
+    /// Put away with Later: folded to a line, never answered or closed.
+    pub later: bool,
+    pub phase: Phase,
+    /// Why the last attempt did not go through.
+    pub notice: Option<Arc<str>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Idle,
+    /// Reading the card, keeping the operation, or sending it.
+    Busy,
+    /// The answer was lost: Try again sends the same operation.
+    Uncertain,
 }
 
 impl Waits {
@@ -25,6 +52,7 @@ impl Waits {
         self.approval == other.approval
             && self.question == other.question
             && self.busy == other.busy
+            && Arc::ptr_eq(&self.cards, &other.cards)
             && match (&self.note, &other.note) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),

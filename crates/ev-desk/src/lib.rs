@@ -75,6 +75,7 @@ pub mod pictures;
 mod plan_ops;
 pub mod preview;
 mod project_ops;
+mod question_ops;
 pub mod record;
 pub mod ref_card;
 #[cfg(all(target_os = "macos", feature = "perf"))]

@@ -47,7 +47,7 @@ pub mod workbench;
 pub use layout::{Compact, Layout};
 pub use recorder::{Busy, DELAY, Failure, FlushError, Recorder};
 pub use seen::Seen;
-pub use small::{Drafts, ForkIntent, Placement};
+pub use small::{CardOperation, Drafts, ForkIntent, Placement};
 pub use workbench::WorkbenchFile;
 
 pub(crate) struct OpenWorkbench {
@@ -184,6 +184,11 @@ impl Records {
     /// `view-fork-intents/`.
     pub fn fork_intents(&self) -> PathBuf {
         self.state.join("view-fork-intents")
+    }
+
+    /// `view-question-operations/`: card operations on their way.
+    pub fn question_operations(&self) -> PathBuf {
+        self.state.join("view-question-operations")
     }
 
     /// `view-workbench/`.

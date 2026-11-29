@@ -29,6 +29,7 @@ mod archives_checks;
 mod archives_page;
 mod archives_running;
 mod archives_scale;
+mod async_cards;
 mod attachments;
 mod bubble_inset;
 mod button_states;

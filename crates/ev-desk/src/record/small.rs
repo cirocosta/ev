@@ -117,6 +117,82 @@ pub struct ForkIntent {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// An operation on a nonblocking question card on its way: written before
+/// the request leaves, and sent again exactly after a lost answer, a
+/// reconnect or a relaunch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CardOperation {
+    /// The format version, 1.
+    pub version: u32,
+    /// The machine of the card's session.
+    pub machine: String,
+    pub request: ev_protocol::async_question::Request,
+}
+
+impl CardOperation {
+    pub fn new(machine: &str, request: ev_protocol::async_question::Request) -> Self {
+        Self {
+            version: 1,
+            machine: machine.to_owned(),
+            request,
+        }
+    }
+
+    /// Checks the fields; `Err` names what is wrong.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let target = &self.request.target;
+        if self.version != 1 {
+            Err("unsupported card operation version")
+        } else if self.machine.is_empty()
+            || !is_id(&target.session)
+            || !is_id(&target.question)
+            || !is_id(&self.request.operation_id)
+        {
+            Err("card operation without its session, card or operation id")
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The file of this operation inside `directory`: one per card, so a
+    /// card never holds two operations at once.
+    pub fn path(&self, directory: &Path) -> PathBuf {
+        let target = &self.request.target;
+        directory.join(format!("{}-{}.json", target.session, target.question))
+    }
+
+    /// Writes the operation, durably, before the caller sends it.
+    pub fn save(&self, directory: &Path) -> io::Result<()> {
+        self.validate().map_err(io::Error::other)?;
+        atomic::write_json(&self.path(directory), self)
+    }
+
+    /// Removes the operation once the owner answered it.
+    pub fn remove(&self, directory: &Path) -> io::Result<()> {
+        match std::fs::remove_file(self.path(directory)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Every operation in `directory`; one that does not read or validate
+    /// is returned with the reason and left on disk.
+    pub fn load_all(directory: &Path) -> Vec<(PathBuf, Result<Self, String>)> {
+        atomic::json_files(directory)
+            .into_iter()
+            .map(|path| {
+                let result = atomic::read(&path)
+                    .ok_or_else(|| "unreadable".to_owned())
+                    .and_then(|bytes| {
+                        serde_json::from_slice::<Self>(&bytes).map_err(|e| e.to_string())
+                    })
+                    .and_then(|op| op.validate().map(|()| op).map_err(str::to_owned));
+                (path, result)
+            })
+            .collect()
+    }
+}
+
 fn is_id(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

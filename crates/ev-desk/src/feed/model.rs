@@ -35,7 +35,8 @@ mod waits;
 #[cfg(test)]
 mod waits_tests;
 use super::search::{Found, Look};
-pub(crate) use waits::{Action, Waits};
+pub(crate) use waits::{Action, Cards, Waits};
+pub use waits::{Card, Phase};
 
 /// Lines of an output chunk that can be followed by another: the
 /// preview's size (`ev_live::row::detail::PREVIEW_LINES`).
@@ -203,6 +204,8 @@ pub struct FeedRow {
     wait_revision: u32,
     /// How many times the row's pictures asked for it to paint again.
     bump: u32,
+    /// What the window is doing about the card of an `AsyncQuestion` row.
+    card: Option<Card>,
     /// The row shows its source instead of its drawing (a diagram).
     source: bool,
     /// The child session of a `Child` row is open in place.
@@ -291,6 +294,11 @@ impl FeedRow {
         self
     }
 
+    /// What the window is doing about this row's question card.
+    pub fn card(&self) -> Option<&Card> {
+        self.card.as_ref()
+    }
+
     /// whether this exact root wait offers its action to the reader.
     pub fn can_answer(&self) -> bool {
         self.action != Action::ReadOnly
@@ -339,6 +347,7 @@ impl FeedRow {
             note: None,
             action: Action::Ready,
             wait_revision: 0,
+            card: None,
             bump: 0,
             source: false,
             inline: false,
@@ -810,6 +819,8 @@ impl FeedList {
             _ => false,
         };
         let busy = allowed && self.waits.busy == Some(row.id);
+        let card = matches!(&*row.body, RowBody::AsyncQuestion(_))
+            .then(|| self.waits.cards.get(&row.id.0).cloned().unwrap_or_default());
         if let RowBody::Approval(a) = &*row.body
             && a.decision == ev_live::row::model::Decision::Pending
         {
@@ -846,7 +857,13 @@ impl FeedList {
             } else {
                 Action::Ready
             },
-            wait_revision: if allowed { self.waits.revision } else { 0 },
+            // a card paints again whenever the window's state of cards does
+            wait_revision: if allowed || card.is_some() {
+                self.waits.revision
+            } else {
+                0
+            },
+            card,
             bump: self.bumps.get(&row.id.0).copied().unwrap_or(0),
             source: self.sources.contains(&row.id.0),
             inline: self.inline.contains(&row.id.0),

@@ -861,13 +861,26 @@ impl FeedTab {
             question: self.snap.question_row,
             busy: self.list.waits().busy,
             note,
-            ..Waits::default()
+            cards: Arc::clone(&self.list.waits().cards),
+            revision: 0,
         });
     }
 
     pub(crate) fn set_waits(&mut self, waits: Waits) {
         let old = self.list.waits().targets();
         let next = waits.targets();
+        // the cards of either state: only those rows paint again
+        let cards: Vec<u64> = if Arc::ptr_eq(&self.list.waits().cards, &waits.cards) {
+            Vec::new()
+        } else {
+            self.list
+                .waits()
+                .cards
+                .keys()
+                .chain(waits.cards.keys())
+                .copied()
+                .collect()
+        };
         let Some(list) = self.list.with_waits(waits) else {
             return;
         };
@@ -875,7 +888,9 @@ impl FeedTab {
             .into_iter()
             .chain(next)
             .flatten()
-            .filter_map(|id| self.view.surface().row_index(id.0))
+            .map(|id| id.0)
+            .chain(cards)
+            .filter_map(|id| self.view.surface().row_index(id))
             .collect();
         indices.sort_unstable();
         indices.dedup();
