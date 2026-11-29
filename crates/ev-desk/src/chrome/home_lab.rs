@@ -651,7 +651,10 @@ mod tests {
 
     #[test]
     fn a_bare_at_lists_the_source_kinds_and_narrows() {
-        assert_eq!(read(""), Reading::Prefixes((0..SOURCE_KINDS).collect()));
+        let sources = (0..PREFIXES.len())
+            .filter(|&at| !PREFIXES[at].1.is_place())
+            .collect();
+        assert_eq!(read(""), Reading::Prefixes(sources));
         assert_eq!(read("gh"), Reading::Prefixes(vec![0, 1]));
         assert_eq!(read("p"), Reading::Prefixes(vec![4]));
         // a plain word is not an error: it may be an owner, or just text

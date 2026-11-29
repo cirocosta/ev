@@ -121,6 +121,8 @@ pub struct Recent {
 
 /// The source kinds the picker offers, with the words a query may start
 /// with to find each.
+/// The prefixes are [`crate::chrome::refs::source_prefixes`], in order;
+/// the picker adds its own words and the words a query may start with.
 const SOURCE_KINDS: [(&str, &str, &[&str]); 4] = [
     (
         "gh:",
@@ -417,6 +419,13 @@ fn offers_directory(query: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pickers_source_kinds_are_the_references_prefixes() {
+        let picker: Vec<&str> = SOURCE_KINDS.iter().map(|&(prefix, ..)| prefix).collect();
+        let refs: Vec<&str> = crate::chrome::refs::source_prefixes().collect();
+        assert_eq!(picker, refs);
+    }
 
     fn projects() -> Vec<(String, String)> {
         vec![
