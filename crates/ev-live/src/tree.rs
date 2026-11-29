@@ -136,25 +136,41 @@ impl<T> Clone for Kid<T> {
     }
 }
 
-/// A copy made to change a shared node (`Arc::make_mut`) has room for a
-/// full node: the change that copied it often grows it next, and an
-/// exactly sized copy would allocate again for that.
 impl<T: Clone> Clone for Node<T> {
     fn clone(&self) -> Self {
-        fn full<E: Clone>(from: &[E]) -> Vec<E> {
-            let mut copy = Vec::with_capacity(from.len().max(MAX));
-            copy.extend_from_slice(from);
-            copy
-        }
         match self {
-            Self::Leaf(items) => Self::Leaf(full(items)),
+            Self::Leaf(items) => Self::Leaf(items.clone()),
             Self::Branch(b) => Self::Branch(Branch {
                 height: b.height,
                 len: b.len,
-                kids: full(&b.kids),
+                kids: b.kids.clone(),
             }),
         }
     }
+}
+
+/// `node`, unshared, for an edit that adds up to `items` to a leaf or
+/// `kids` to a branch: a shared node is copied with room for them, so the
+/// edit does not allocate again right after the copy. An edit that only
+/// replaces (`set_node`) keeps `Arc::make_mut`'s exact copy.
+fn unshared_for<T: Clone>(node: &mut Arc<Node<T>>, items: usize, kids: usize) -> &mut Node<T> {
+    fn with_room<E: Clone>(from: &[E], extra: usize) -> Vec<E> {
+        let mut copy = Vec::with_capacity(from.len() + extra);
+        copy.extend_from_slice(from);
+        copy
+    }
+    if Arc::get_mut(node).is_none() {
+        let copy = match &**node {
+            Node::Leaf(have) => Node::Leaf(with_room(have, items)),
+            Node::Branch(b) => Node::Branch(Branch {
+                height: b.height,
+                len: b.len,
+                kids: with_room(&b.kids, kids),
+            }),
+        };
+        *node = Arc::new(copy);
+    }
+    Arc::get_mut(node).expect("the node was just made unshared")
 }
 
 impl<T> Node<T> {
@@ -565,7 +581,8 @@ fn fits_in_leaf<T>(node: &Node<T>, lo: usize, hi: usize, add: usize) -> bool {
 /// Makes the edit [`fits_in_leaf`] approved: the path to the leaf is
 /// copied where it is shared and edited in place where it is not.
 fn splice_in_leaf<T: Clone>(node: &mut Arc<Node<T>>, lo: usize, hi: usize, ins: &mut Vec<T>) {
-    match Arc::make_mut(node) {
+    // the leaf may grow; the branches on the way keep their kids
+    match unshared_for(node, ins.len().saturating_sub(hi - lo), 0) {
         Node::Leaf(items) => {
             items.splice(lo..hi, ins.drain(..));
         }
@@ -613,7 +630,8 @@ fn depth_bound(len: usize) -> usize {
 /// Appends to the rightmost path. A full node stays as it is and the
 /// returned sibling, a one-item chain, continues after it.
 fn push_node<T: Clone>(node: &mut Arc<Node<T>>, item: T) -> Option<Arc<Node<T>>> {
-    match Arc::make_mut(node) {
+    // a leaf takes the item, a branch may take a sibling of its last kid
+    match unshared_for(node, 1, 1) {
         Node::Leaf(items) => {
             if items.len() < MAX {
                 items.push(item);
