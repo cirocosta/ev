@@ -80,6 +80,14 @@ private let usual = ModelSelection(choice: ModelChoice(provider: "router", model
     ))
 }
 
+/// The session entry a server returns for a start on `provider`.
+private func started(_ provider: String, _ model: String, _ effort: String) throws -> SessionInfo {
+    try JSONDecoder().decode(SessionInfo.self, from: Data("""
+    {"id":"s","cwd":"/w","status":"idle","updated":"2026-10-18T18:00:00Z",
+     "provider":"\(provider)","model":"\(model)","effort":"\(effort)"}
+    """.utf8))
+}
+
 /// A machine starts the next session on the model its last one used,
 /// while it still offers it; another machine keeps its own.
 @Test func aMachineRemembersTheModelItLastStartedWith() throws {
@@ -89,22 +97,29 @@ private let usual = ModelSelection(choice: ModelChoice(provider: "router", model
     let memory = ModelMemory(defaults)
     let mac = try #require(URL(string: "http://127.0.0.1:7449"))
     let xps = try #require(URL(string: "http://127.0.0.1:7458"))
-    #expect(memory.recall(on: mac, usual: "router") == nil)
+    #expect(memory.recall(on: mac) == nil)
 
-    memory.remember(provider: "claude", model: "opus", effort: "high", on: mac)
-    // an empty provider is the server's usual one.
-    memory.remember(provider: "", model: "solo", effort: "low", on: xps)
+    try memory.remember(started("claude", "opus", "high"), on: mac)
+    try memory.remember(started("router", "solo", "low"), on: xps)
+    // a server that names no provider or model teaches nothing.
+    try memory.remember(started("", "solo", "low"), on: mac)
     let catalog = try overlapping()
     let opus = ModelSelection(choice: ModelChoice(provider: "claude", model: "opus"), effort: "high")
-    #expect(catalog.usual(usual, remembered: ModelMemory(defaults).recall(on: mac, usual: "router")) == opus)
+    #expect(catalog.usual(usual, remembered: ModelMemory(defaults).recall(on: mac)) == opus)
     let solo = ModelSelection(choice: ModelChoice(provider: "router", model: "solo"), effort: "low")
-    #expect(catalog.usual(usual, remembered: memory.recall(on: xps, usual: "router")) == solo)
+    #expect(catalog.usual(usual, remembered: memory.recall(on: xps)) == solo)
     // the remembered model is the usual one: nothing was picked by hand.
     let blank = ModelSelection(choice: ModelChoice(provider: "", model: ""), effort: "")
     #expect(catalog.settled(blank, usual: catalog.usual(usual, remembered: opus)) == opus)
     // another machine's usual, carried here, takes this one's effort too.
     let carried = ModelSelection(choice: ModelChoice(provider: "router", model: "shared"), effort: "low")
     #expect(catalog.settled(carried, usual: catalog.usual(usual, remembered: opus)) == opus)
+
+    // two providers offer `shared`: the one the session ran on is kept,
+    // whatever the server's default provider is now.
+    try memory.remember(started("claude", "shared", "max"), on: mac)
+    let shared = ModelSelection(choice: ModelChoice(provider: "claude", model: "shared"), effort: "max")
+    #expect(catalog.usual(usual, remembered: memory.recall(on: mac)) == shared)
 
     // a model the server stopped offering gives way to its default.
     let gone = ModelSelection(choice: ModelChoice(provider: "claude", model: "retired"), effort: "high")

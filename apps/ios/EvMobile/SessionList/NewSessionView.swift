@@ -607,7 +607,7 @@ private extension NewSessionView {
                 choice: ModelChoice(provider: usualName, model: defaults?.model ?? loaded.models.first ?? ""),
                 effort: defaults?.effort ?? "medium"
             ),
-            remembered: ModelMemory().recall(on: target.id, usual: usualName)
+            remembered: ModelMemory().recall(on: target.id)
         )
         let before = selection
         selection = loaded.settled(before, usual: usual)
@@ -651,10 +651,6 @@ private extension NewSessionView {
         for repository in done.place.chosen.reversed() {
             remember(repository)
         }
-        if let used = done.settings {
-            // the next start on this machine begins where this one did.
-            ModelMemory().remember(provider: used.provider, model: used.model, effort: used.effort, on: done.machine)
-        }
         let (machine, sent) = (done.machine, done.prompt)
         let message = sent?.mode == .goal ? "" : sent?.message ?? ""
         let staged = sent?.mode == .goal ? [] : done.photos
@@ -677,6 +673,10 @@ private extension NewSessionView {
         )
         .landing(after: done, current: current())
         else { return error = StartPairing.replaced }
+        // the next start on this machine begins where this one did, as
+        // the server recorded it, once the start is known to be of this
+        // pairing.
+        ModelMemory().remember(session, on: machine)
         guard showing.isOn(asked) else {
             // this page no longer owns the screen, or left it and
             // came back since the tap; it offers the session when it
