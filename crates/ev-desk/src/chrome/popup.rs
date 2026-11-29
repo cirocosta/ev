@@ -125,6 +125,10 @@ pub struct Item<'a> {
     /// What it says at the right: a shortcut or a detail, in the label
     /// role's faint ink. Empty for none.
     pub aside: &'a str,
+    /// The aside is prose, such as why a choice cannot run: it wraps in
+    /// a column of its own instead of widening the menu. A shortcut stays
+    /// one line.
+    pub prose: bool,
     /// It is the chosen one: a check at the right.
     pub checked: bool,
     /// It does something now: a disabled one is in the faint ink.
@@ -139,6 +143,7 @@ impl<'a> Item<'a> {
         Self {
             label,
             aside: "",
+            prose: false,
             checked: false,
             enabled: true,
             cursor: false,
@@ -150,7 +155,7 @@ impl<'a> Item<'a> {
 /// paints above the icons.
 const CHECK: &str = "\u{2713}";
 
-/// The widest a row's aside gets before it wraps.
+/// The widest a prose aside gets before it wraps.
 const ASIDE_MAX: f32 = 240.0;
 
 /// Declares a menu row; returns whether it was clicked.
@@ -179,13 +184,13 @@ pub fn item(ui: &mut Ui, styles: &Styles, popup: &Popup, id: Id, item: Item<'_>)
         ui.container(Id::new("text"), &room, |ui| {
             ui.label_truncated(Id::new("l"), item.label, &text);
         });
-        if !item.aside.is_empty() {
-            // a long aside, such as why a provider cannot run, wraps in its
-            // own column instead of widening the menu past the window
+        if item.prose {
             let column = Style::row().size(Sizing::fit(0.0, ASIDE_MAX), Sizing::FIT);
             ui.container(Id::new("aside"), &column, |ui| {
                 ui.label(Id::new("k"), item.aside, &aside, true);
             });
+        } else if !item.aside.is_empty() {
+            ui.label(Id::new("k"), item.aside, &aside, false);
         }
         if item.checked {
             ui.label(Id::new("check"), CHECK, &check, false);
