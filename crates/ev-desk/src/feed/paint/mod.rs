@@ -378,6 +378,17 @@ impl<'a, 'b> Canvas<'a, 'b> {
         align: Option<Align>,
     ) -> Placed {
         let shaped = self.shape(text, runs);
+        self.put_shaped(shaped, at, wrap, align)
+    }
+
+    /// [`Canvas::put_runs`] for a text already shaped.
+    pub fn put_shaped(
+        &mut self,
+        shaped: Arc<Shaped>,
+        at: Point,
+        wrap: Option<f32>,
+        align: Option<Align>,
+    ) -> Placed {
         let mut lines = Lines::default();
         shaped.wrap(wrap, &mut lines);
         if let (Some(align), Some(width)) = (align, wrap) {

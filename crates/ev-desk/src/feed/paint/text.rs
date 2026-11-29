@@ -187,16 +187,16 @@ fn inline_in(
             None => super::mark(runs, range.start, found),
         };
     }
+    let shaped = c.shape(text, &runs);
     let mut at = at;
     if hug {
-        // a text that fits on one line ends at the wrap's right edge; the
-        // shape is cached, so placing it below shapes nothing again
-        let natural = c.shape(text, &runs).width();
+        // a text that fits on one line ends at the wrap's right edge
+        let natural = shaped.width();
         if natural <= wrap {
             at.x += wrap - natural;
         }
     }
-    let placed = c.put_runs((text, &runs), at, Some(wrap), Some(align));
+    let placed = c.put_shaped(shaped, at, Some(wrap), Some(align));
     c.cx.builder
         .select_last_text(u32::try_from(range.start).unwrap_or(u32::MAX));
     let mut rects = Vec::new();
