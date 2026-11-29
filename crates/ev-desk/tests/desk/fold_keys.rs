@@ -198,3 +198,28 @@ fn a_heading_scrolled_out_of_view_lets_the_keyboard_go() {
         "Space did not fold an unseen row"
     );
 }
+
+#[test]
+fn enter_then_a_letter_in_one_frame_toggles_then_types() {
+    let (tab_key, enter) = ((Key::Tab, code::TAB), (Key::Enter, code::RETURN));
+    let mut rig = Rig::with_journal(&fixture("recall"));
+    rig.desk().focus_feed();
+    rig.nudge();
+    for (key, hardware) in [tab_key, tab_key] {
+        rig.send(press(key, hardware));
+    }
+    rig.pump();
+    rig.nudge();
+    assert_eq!(ring(&rig).as_deref(), Some("Recalled 1 memory, collapsed"));
+    // Enter on the recall, then `x`, before one frame: the toggle happens,
+    // then the box takes the keyboard and the letter
+    rig.send(press(Key::Enter, code::RETURN));
+    let mut x = ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::char('x')).with_code(code::X);
+    x.text = Some("x".into());
+    rig.send(ev_host::Event::Key(x));
+    rig.pump();
+    rig.nudge();
+    let memory = rows_where(&mut rig, |b| matches!(b, RowBody::Memory(_)))[0].0;
+    assert_eq!(rig.desk().feed().unwrap().fold_open(memory), Some(true));
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "x");
+}
