@@ -152,6 +152,10 @@ pub(crate) struct HomeOut {
     pub aim: Option<composer::Aim>,
     /// Backspace in the empty box left its mode.
     pub leave_aim: bool,
+    /// Where the message box and Start were in the frame on screen, for
+    /// the screen reader's elements.
+    pub field_rect: Option<ev_draw::geom::Rect>,
+    pub start_rect: Option<ev_draw::geom::Rect>,
 }
 
 /// The placeholder of Home's box.
@@ -260,6 +264,7 @@ pub(crate) fn home(
                 }
                 out.images = super::chips::show(ui, facts.images, |_| !facts.locked, thumbs, marks);
                 message_box(ui, facts, message, refs, focus, &mut out);
+                out.field_rect = ui.rect(Id::new("message"));
                 if std::mem::take(&mut refs.refocus) {
                     *focus = true;
                 }
@@ -494,6 +499,7 @@ fn footer(
             if !matches!(layout, Fit::Stacked { .. }) {
                 ui.spacer(Sizing::Fixed(metrics::PICKER_GAP), Sizing::Fixed(1.0));
                 out.start = start(ui, styles, marks, spec, &mut measured);
+                out.start_rect = ui.rect(Id::new("start"));
             }
         });
         if matches!(layout, Fit::Stacked { .. }) {
@@ -502,6 +508,7 @@ fn footer(
                 .align(Align::End, Align::Center);
             ui.container(Id::new("second"), &last, |ui| {
                 out.start = start(ui, styles, marks, spec, &mut measured);
+                out.start_rect = ui.rect(Id::new("start"));
             });
         }
     });

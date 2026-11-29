@@ -1817,6 +1817,14 @@ impl Desk {
                     || !images.is_empty()),
             aim: start.aim,
         };
+        let can_start = facts.can_start;
+        // a screen reader's action goes through the same operations as
+        // the composer's own controls, before the frame shows the draft
+        let home = start.kind == Kind::Home && !locked;
+        let press_start = home
+            && self
+                .home_semantics
+                .apply(&mut start.message, &mut start.refs, &mut start.focus);
         let mut out = empty::home(
             ui,
             &self.styles,
@@ -1829,6 +1837,7 @@ impl Desk {
             &mut self.marks,
             &mut self.home_thumbs,
         );
+        out.start |= press_start;
         let painted_revision = start.message.revision();
         if out.leave_aim {
             start.aim = None;
@@ -1884,12 +1893,27 @@ impl Desk {
         if !locked && ((out.submitted && !out.keys.take) || out.start) {
             start.refs.finish(&mut start.message, &|_| false);
             if let Some(first) = start.refs.unresolved_all(&start.message).first() {
+                if home {
+                    self.home_semantics.refused(&start.message, first.clone());
+                }
                 start.message.select(first.end, first.end);
                 start.focus = true;
                 out.submitted = false;
                 out.start = false;
                 self.again = true;
             }
+        }
+        if start.kind == Kind::Home {
+            self.home_semantics.publish(
+                ui,
+                &mut crate::home_semantics::Frame {
+                    message: &start.message,
+                    refs: &mut start.refs,
+                    can_start,
+                    field: out.field_rect,
+                    start: out.start_rect,
+                },
+            );
         }
         self.home_action(start, &out, start.can_retry())
     }

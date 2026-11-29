@@ -268,6 +268,8 @@ pub struct Desk {
     pub(crate) start_kept: (String, String),
     /// Home's pills, kept with its words while the page is away.
     pub(crate) home_refs_kept: crate::chrome::refs::Refs,
+    /// What a screen reader sees of Home's composer.
+    pub(crate) home_semantics: crate::home_semantics::HomeSemantics,
     pub(crate) home_images: crate::chrome::attach::Attachments,
     pub(crate) home_owner: u64,
     pub(crate) home_thumbs: Vec<crate::chrome::chips::Thumb>,
@@ -791,6 +793,7 @@ impl Desk {
             defaults_taken: 0,
             start_kept: (String::new(), String::new()),
             home_refs_kept: crate::chrome::refs::Refs::sources_only(),
+            home_semantics: crate::home_semantics::HomeSemantics::default(),
             home_images: crate::chrome::attach::Attachments::local(),
             home_owner: crate::attach_ops::home_owner(),
             home_thumbs: Vec::new(),
@@ -2125,6 +2128,7 @@ impl App for Desk {
         self.reconcile_canvas(ui);
         self.sync_voice();
         let blocked = self.expansion.begin_build();
+        self.home_semantics.begin();
         if self.expansion.take_preview_opened() {
             ui.without_input_replaying_edits(|ui| self.build_underlay(ui));
         } else if blocked {
@@ -2135,6 +2139,7 @@ impl App for Desk {
         } else {
             self.build_underlay(ui);
         }
+        self.home_semantics.end(ui);
         self.declare_preview(ui);
         self.declare_expansion(ui);
         self.declare_canvas(ui);
@@ -2368,6 +2373,11 @@ impl App for Desk {
         self.reach_host(cx);
         match event {
             Event::Browser(event) => self.browser_event(cx, event),
+            Event::Semantic { key, action } => {
+                // Home applies it in its next frame, as its own controls
+                self.home_semantics.asked(*key, *action);
+                cx.request_frame();
+            }
             Event::Appearance(appearance) => {
                 let dark = *appearance == ev_host::Appearance::Dark;
                 if self.forced.is_none() && dark != self.dark {

@@ -45,6 +45,7 @@ mod files_ops;
 mod fork_ops;
 mod history;
 mod home_ops;
+pub mod home_semantics;
 pub mod icons;
 pub mod inbox;
 pub mod instance;

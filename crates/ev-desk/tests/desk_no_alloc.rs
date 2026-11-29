@@ -1109,7 +1109,24 @@ fn home_ready_token() -> Rig {
     let mut rig = home();
     rig.type_text("look at @acme/app#dev");
     rig.pump();
-    assert!(rig.desk().home_strip().is_some_and(|s| s.contains("acme/app")));
+    assert!(
+        rig.desk()
+            .home_strip()
+            .is_some_and(|s| s.contains("acme/app"))
+    );
+    rig
+}
+
+/// Home with two sources attached and a reference that does not read:
+/// the screen reader's snapshot is published once and then left alone,
+/// so its idle frames build nothing.
+fn home_sources() -> Rig {
+    let mut rig = home();
+    rig.type_text("fix @gh:a/core and @gh:b/core then @gh:nope ok");
+    rig.pump();
+    let window = rig.script.window(rig.window).expect("window");
+    let snapshot = window.semantics().expect("Home published its snapshot");
+    assert_eq!(snapshot.nodes.len(), 6, "message, list, three items, Start");
     rig
 }
 
@@ -1454,6 +1471,7 @@ states! {
     home_allocates_nothing => home();
     home_with_a_chip_and_the_picker_open_allocates_nothing => home_picker();
     home_with_the_caret_in_a_ready_reference_allocates_nothing => home_ready_token();
+    home_with_sources_for_a_screen_reader_allocates_nothing => home_sources();
     home_with_the_permission_picker_open_allocates_nothing => home_permission_picker();
     home_after_a_refused_start_allocates_nothing => home_refused();
     a_goal_mode_footer_allocates_nothing => goal_mode();
