@@ -82,6 +82,47 @@ fn words_typed_while_the_feed_has_the_keyboard_start_a_message() {
     assert_eq!(composer_text(&mut rig), "draft now");
 }
 
+#[test]
+fn keys_queued_in_one_frame_hand_off_at_the_first_printable_key() {
+    let mut rig = Rig::new(calm(), 0);
+    rig.ready();
+    let a = key_of(&rig, 0);
+    rig.desk().open_session(&a);
+    rig.nudge();
+    rig.desk().focus_feed();
+    rig.nudge();
+    let press = |c: char, hardware: u16| {
+        ev_host::Event::Key(
+            ev_host::KeyEvent::new(
+                ev_host::KeyState::Down,
+                Key::Char {
+                    typed: c,
+                    base: c.to_ascii_lowercase(),
+                },
+            )
+            .with_code(hardware)
+            .with_text(&c.to_string()),
+        )
+    };
+    // one frame: a space before the first letter scrolls the feed; after
+    // it, a space and `/` are text in order
+    for (c, hardware) in [
+        (' ', code::SPACE),
+        ('a', code::A),
+        (' ', code::SPACE),
+        ('/', code::SLASH),
+        ('b', code::B),
+    ] {
+        rig.send(press(c, hardware));
+    }
+    rig.pump();
+    assert_eq!(composer_text(&mut rig), "a /b");
+    assert!(
+        !rig.desk().feed().expect("feed").searching(),
+        "the `/` after the handoff is text, not a search"
+    );
+}
+
 struct Starter;
 
 impl Source for Starter {

@@ -1202,6 +1202,16 @@ fn feed_input(ui: &Ui, feed: Id) -> FeedKeys {
                 let plain = !k.modifiers.contains(Modifiers::META)
                     && !k.modifiers.contains(Modifiers::CTRL)
                     && !k.modifiers.contains(Modifiers::ALT);
+                // after the handoff, a printable key or a space is text
+                if plain
+                    && !e.consumed()
+                    && let Some(typed) = keys.typed.as_mut()
+                    && let Some(text) = k.text.as_deref()
+                    && !text.chars().any(char::is_control)
+                {
+                    typed.push_str(text);
+                    continue;
+                }
                 match k.key {
                     Key::PageUp | Key::PageDown | Key::Up | Key::Down | Key::Home | Key::End => {
                         keys.moved = true;
@@ -1217,15 +1227,18 @@ fn feed_input(ui: &Ui, feed: Id) -> FeedKeys {
                     Key::Char { typed: 'N', .. } if plain => keys.previous = true,
                     _ => {}
                 }
-                // a space keeps scrolling the feed; printable words go on
+                // the first printable key hands the keyboard to the box: a
+                // space before it keeps scrolling the feed, and every key
+                // after it in the same frame is text, in order
                 if plain
                     && !e.consumed()
+                    && keys.typed.is_none()
                     && !matches!(k.key, Key::Char { typed: '/', .. })
                     && let Some(text) = k.text.as_deref()
                     && text.chars().any(|c| !c.is_whitespace())
                     && !text.chars().any(char::is_control)
                 {
-                    keys.typed.get_or_insert_with(String::new).push_str(text);
+                    keys.typed = Some(text.to_owned());
                 }
             }
             _ => {}
