@@ -269,6 +269,8 @@ pub struct TextFieldState {
     revision: u64,
     /// The revision the last redo made.
     redone_at: Option<u64>,
+    /// The revision the last undo made.
+    undone_at: Option<u64>,
     affinity: Affinity,
     preferred_x: Option<f32>,
     scroll: f32,
@@ -501,6 +503,12 @@ impl TextFieldState {
         self.redone_at == Some(self.revision)
     }
 
+    /// Whether the text is what an undo made, as [`Self::redone`] is for a
+    /// redo: an owner can tell a step taken back from an edit like it.
+    pub fn undone(&self) -> bool {
+        self.undone_at == Some(self.revision)
+    }
+
     /// The marked text of an input method, as byte offsets in `text`.
     pub fn composition(&self) -> Option<(usize, usize)> {
         self.buf.comp.as_ref().map(|c| (c.start, c.end))
@@ -515,6 +523,16 @@ impl TextFieldState {
     /// How many steps the undo history holds.
     pub fn undo_steps(&self) -> usize {
         self.history.steps()
+    }
+
+    /// Takes the last step back, as Cmd-Z does in the field.
+    pub fn undo_step(&mut self) {
+        self.undo(self.clock);
+    }
+
+    /// Does the step taken back last again, as Shift-Cmd-Z does.
+    pub fn redo_step(&mut self) {
+        self.redo(self.clock);
     }
 }
 

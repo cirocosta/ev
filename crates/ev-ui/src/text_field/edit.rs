@@ -403,6 +403,7 @@ impl TextFieldState {
         self.buf.splice(e.at..e.at + e.inserted.len(), &e.removed);
         let selection = e.before;
         self.restore(selection, now);
+        self.undone_at = Some(self.revision);
     }
 
     /// Does the step again that was undone last.

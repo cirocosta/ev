@@ -715,17 +715,21 @@ mod tests {
         assert!(draft.lift(region));
         assert_eq!(draft.message.text(), "go a b ");
         assert_eq!(machine(&draft), "b");
-        // undo brings the tokens back as words: no pill, the old target
-        draft.message.set_text("go @machine:a @machine:b ");
-        draft.refs.follow_edits(&draft.message);
+        // each pill was its own step: two undos bring both tokens back as
+        // words, no pill, the old target
+        for _ in 0..2 {
+            draft.message.undo_step();
+            draft.refs.follow_edits(&draft.message);
+        }
+        assert_eq!(draft.message.text(), "go @machine:a @machine:b ");
         assert!(draft.refs.pills.is_empty());
         assert_eq!(machine(&draft), "local");
-        // redo puts the pills' words back; typing a space attaches again
-        draft.message.set_text("go @machine:a @machine:b");
-        draft.refs.follow_edits(&draft.message);
-        draft.message.insert(" ");
-        let region = draft.refs.follow_edits(&draft.message).unwrap();
-        assert!(draft.lift(region));
+        // two redos put the pills back, with the target they named
+        for _ in 0..2 {
+            draft.message.redo_step();
+            draft.refs.follow_edits(&draft.message);
+        }
+        assert_eq!(draft.message.text(), "go a b ");
         assert_eq!(machine(&draft), "b");
     }
 
@@ -745,8 +749,9 @@ mod tests {
         let region = draft.refs.follow_edits(&draft.message).unwrap();
         assert!(draft.lift(region));
         assert_eq!(draft.message.text(), "see b ");
-        // the token coming back whole (as an undo brings it) stays text
-        draft.message.set_text("see @gh:a/b ");
+        // an undo brings the token back whole, and it stays text
+        draft.message.undo_step();
+        assert_eq!(draft.message.text(), "see @gh:a/b ");
         let region = draft.refs.follow_edits(&draft.message).unwrap();
         assert!(!draft.lift(region));
         assert!(draft.refs.pills.is_empty());
