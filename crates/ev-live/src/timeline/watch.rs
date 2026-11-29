@@ -131,12 +131,6 @@ impl TimelineWatch {
         });
     }
 
-    /// The same caller-drop overload fallback as `Hub::retire` applies;
-    /// a vanished hub also leaves disposal with the caller.
-    pub fn retire_graph(&self, old: Arc<GraphSnapshot>) {
-        self.hub.retire(crate::hub::Retired::TimelineGraph(old));
-    }
-
     #[cfg(feature = "probe")]
     pub fn graph_probe(&self) -> super::graph::GraphProbe {
         self.probe.graph.clone()
@@ -319,18 +313,6 @@ impl TimelineProbe {
     /// Last completed publication, including wake dispatch and old snapshot drop.
     pub fn generation(&self) -> u64 {
         self.published.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Waits for publication completion after `seen`.
-    pub async fn published_after(&self, seen: u64) {
-        loop {
-            let mut waiting = std::pin::pin!(self.notify.notified());
-            waiting.as_mut().enable();
-            if self.generation() > seen {
-                return;
-            }
-            waiting.await;
-        }
     }
 
     /// Waits until the dropped watch's owner and every waiter have ended.
