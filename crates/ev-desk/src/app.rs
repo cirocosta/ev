@@ -267,6 +267,8 @@ pub struct Desk {
     /// put away, for the page that opens next.
     pub(crate) start_kept: (String, String),
     pub(crate) home_sources_kept: crate::chrome::sources::Draft,
+    /// Home's pills, kept with its words while the page is away.
+    pub(crate) home_refs_kept: crate::chrome::refs::Refs,
     pub(crate) home_images: crate::chrome::attach::Attachments,
     pub(crate) home_owner: u64,
     pub(crate) home_thumbs: Vec<crate::chrome::chips::Thumb>,
@@ -774,6 +776,7 @@ impl Desk {
             defaults_taken: 0,
             start_kept: (String::new(), String::new()),
             home_sources_kept: crate::chrome::sources::Draft::default(),
+            home_refs_kept: crate::chrome::refs::Refs::sources_only(),
             home_images: crate::chrome::attach::Attachments::local(),
             home_owner: crate::attach_ops::home_owner(),
             home_thumbs: Vec::new(),

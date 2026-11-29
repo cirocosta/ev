@@ -97,6 +97,8 @@ pub(crate) struct Start {
     pub kind: Kind,
     /// The Home box, and the first-message box while a session starts.
     pub message: TextFieldState,
+    /// The sources typed into the box with @, as pills in its text.
+    pub(crate) refs: crate::chrome::refs::Refs,
     sources: sources::Draft,
     pull: Option<(ev_live::github_pulls::Scope, String)>,
     pub path: TextFieldState,
@@ -253,6 +255,7 @@ impl Start {
         Self {
             kind,
             message: TextFieldState::new(),
+            refs: crate::chrome::refs::Refs::sources_only(),
             sources: sources::Draft::default(),
             pull: None,
             path: TextFieldState::new(),
@@ -503,6 +506,11 @@ impl Desk {
         if let Some(start) = &mut self.start {
             start.mentions = taken;
             start.message.set_text(text);
+            // references in the text become pills, as typing them would
+            start.refs.reset(&start.message);
+            start
+                .refs
+                .lift(&mut start.message, 0..text.len(), &|_| false);
             start.changed_mentions();
             start.focus = true;
         }
@@ -599,6 +607,13 @@ impl Desk {
                 field.set_text(kept);
             }
             if kind == Kind::Home {
+                // the pills come back with their words; a text that changed
+                // since keeps only the pills it still holds
+                page.refs = std::mem::replace(
+                    &mut self.home_refs_kept,
+                    crate::chrome::refs::Refs::sources_only(),
+                );
+                page.refs.follow_edits(&page.message);
                 let (mentions, pinned) = &self.start_context_kept;
                 page.sources = std::mem::take(&mut self.home_sources_kept);
                 page.mentions.clone_from(mentions);
@@ -656,6 +671,7 @@ impl Desk {
         match start.kind {
             Kind::Home => {
                 start.message.text().clone_into(&mut self.start_kept.0);
+                self.home_refs_kept = std::mem::take(&mut start.refs);
                 if start.pull.is_none() {
                     start.sources.hide();
                     self.home_sources_kept = start.sources;
@@ -725,7 +741,10 @@ impl Desk {
             return;
         };
         let inputs = match start.sources.inputs(&start.mentions) {
-            Ok(inputs) => inputs,
+            Ok(mut inputs) => {
+                inputs.extend(start.refs.inputs());
+                inputs
+            }
             Err(error) => {
                 if let Some(start) = &mut self.start {
                     start.sources.refuse(error);
@@ -1608,16 +1627,24 @@ impl Desk {
             disabled: locked,
             truncate: false,
         };
-        let picker = start.picker.as_ref().map(|p| PickerView {
-            entries: &p.entries,
-            directory: p.directory_view(&start.browser, start.target.as_deref()),
-            target: start.target_rev,
-            route: start.browser.route_revision(),
-            at: p.at,
-            loading: p.loading,
-            failed: &p.failed,
-            listed: p.listed,
-        });
+        // a source token is the strip's, not the mention picker's; a
+        // reference that does not read keeps Start from sending
+        let in_source = start.refs.reading(&start.message).is_some();
+        let broken = !start.refs.unresolved_all(&start.message).is_empty();
+        let picker = start
+            .picker
+            .as_ref()
+            .filter(|_| !in_source)
+            .map(|p| PickerView {
+                entries: &p.entries,
+                directory: p.directory_view(&start.browser, start.target.as_deref()),
+                target: start.target_rev,
+                route: start.browser.route_revision(),
+                at: p.at,
+                loading: p.loading,
+                failed: &p.failed,
+                listed: p.listed,
+            });
         let retry = start.can_retry();
         let prep = start.prep.as_ref().map(|p| empty::HomePrep {
             status: &p.status,
@@ -1670,6 +1697,7 @@ impl Desk {
             show_line: !(busy || start.kind == Kind::Directory && prep.is_some()),
             locked,
             can_start: !busy
+                && !broken
                 && (prep.is_some_and(|p| p.retry)
                     || !start.message.text().trim().is_empty()
                     || !images.is_empty()
@@ -1684,6 +1712,7 @@ impl Desk {
             &picks,
             (&mut start.open, &mut start.focus_picker),
             &mut start.message,
+            &mut start.refs,
             &mut start.focus,
             (start.kind == Kind::Home).then_some(&mut start.sources),
             &mut self.marks,

@@ -46,25 +46,34 @@ fn home(width: f32) -> Rig {
 
 const PICKERS: [&str; 3] = ["synthetic", "medium", "Permissions: ask"];
 
-/// The right edge of the box's fill: the field bleeds 12 past its text.
+/// The right edge of the card's inside: the box pads its field by 4.
 fn edge(rig: &Rig) -> f32 {
     let b = message_box(rig);
-    b.x + b.w + 12.0
+    b.x + b.w + 4.0
 }
 
-/// The controls stay above the field and within its horizontal edges.
+/// In the card the line is above the field, and the pickers and Start
+/// under it, all within the card's edges.
 fn nothing_past_the_edge(rig: &Rig, width: f32) {
     let edge = edge(rig);
     let field = message_box(rig);
-    for label in PICKERS.iter().chain(&["Start", "Change directory"]) {
+    for label in PICKERS.iter().chain(&["Start"]) {
         let r = rect(rig, label);
-        assert!(r.y + r.h <= field.y, "{label} below the field at {width}");
+        assert!(
+            r.y >= field.y + field.h,
+            "{label} above the field at {width}"
+        );
         assert!(
             r.x + r.w <= edge + 0.5,
             "{label} ends at {} past {edge} at {width}",
             r.x + r.w
         );
     }
+    let line = rect(rig, "Change directory");
+    assert!(
+        line.y + line.h <= field.y,
+        "the line above the field at {width}"
+    );
     assert!(
         near(rect(rig, "Start").x + rect(rig, "Start").w, edge),
         "Start at the right"
@@ -72,7 +81,7 @@ fn nothing_past_the_edge(rig: &Rig, width: f32) {
 }
 
 #[test]
-fn with_less_room_the_line_and_start_share_the_row_under_the_pickers() {
+fn with_less_room_start_takes_the_row_under_the_pickers() {
     let rig = home(820.0);
     nothing_past_the_edge(&rig, 820.0);
     let (picker, start, line) = (
@@ -87,20 +96,16 @@ fn with_less_room_the_line_and_start_share_the_row_under_the_pickers() {
         );
     }
     assert!(start.y >= picker.y + picker.h, "Start under the pickers");
-    let middle = |r: Rect| r.y + r.h / 2.0;
+    // the line is the card's top row, over the box
     assert!(
-        near(middle(line), middle(start)),
-        "the line beside Start: {line:?} {start:?}"
-    );
-    assert!(
-        near(line.x, message_box(&rig).x),
-        "the line on the box's text edge"
+        line.y + line.h <= message_box(&rig).y,
+        "the line over the box"
     );
 }
 
 #[test]
 fn at_the_narrowest_each_control_takes_a_row_and_start_sits_at_the_right() {
-    // the pickers still fit side by side: the line, then Start
+    // the pickers still fit side by side, Start under them
     let rig = home(760.0);
     nothing_past_the_edge(&rig, 760.0);
     let (picker, line, start) = (
@@ -114,8 +119,11 @@ fn at_the_narrowest_each_control_takes_a_row_and_start_sits_at_the_right() {
             "{label} on the pickers' row"
         );
     }
-    assert!(line.y >= picker.y + picker.h, "the line under the pickers");
-    assert!(start.y >= line.y + line.h, "Start under the line");
+    assert!(
+        line.y + line.h <= message_box(&rig).y,
+        "the line over the box"
+    );
+    assert!(start.y >= picker.y + picker.h, "Start under the pickers");
     // they do not: each picker on a row of its own
     let rig = home(640.0);
     nothing_past_the_edge(&rig, 640.0);
@@ -126,12 +134,10 @@ fn at_the_narrowest_each_control_takes_a_row_and_start_sits_at_the_right() {
         below = r.y + r.h;
     }
     let start = rect(&rig, "Start");
+    let machine = rect(&rig, "Change machine");
     assert!(
-        rect(&rig, "Change machine").y >= below,
-        "the line under them"
+        machine.y + machine.h <= message_box(&rig).y,
+        "the line over the box"
     );
-    assert!(
-        start.y >= rect(&rig, "Change machine").y + 24.0,
-        "Start last"
-    );
+    assert!(start.y >= below, "Start last");
 }

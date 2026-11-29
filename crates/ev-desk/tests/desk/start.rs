@@ -1118,3 +1118,49 @@ fn backspace_in_homes_empty_box_leaves_its_mode() {
         "{sent:?}"
     );
 }
+
+#[test]
+fn sources_typed_into_the_box_become_pills_and_start_copies_them() {
+    let (mut rig, ledger) = rig();
+    // a repository and a pull request, typed where they are meant
+    rig.type_text("port the cache from @cirocosta/ev-fonts as in @cirocosta/ev#4127 please");
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("port the cache from ev-fonts as in ev#4127 please"),
+        "each finished reference became a pill in place"
+    );
+    rig.click_label("Start");
+    rig.settle("the copied inputs were sent", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    let sent = ledger.volumes.lock().unwrap();
+    let inputs = &sent[0].1.inputs;
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0].name, "ev-fonts");
+    assert_eq!(
+        inputs[0].repository,
+        "https://github.com/cirocosta/ev-fonts.git"
+    );
+    assert_eq!(inputs[1].name, "pr-4127");
+    assert_eq!(
+        inputs[1].pull_request,
+        "https://github.com/cirocosta/ev/pull/4127"
+    );
+}
+
+#[test]
+fn a_reference_that_does_not_read_keeps_home_from_starting() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("review @gh-pr:cirocosta/ev#tip now");
+    // the token stays as typed, Enter does not start
+    rig.enter(false);
+    rig.pump();
+    nothing_created(&ledger);
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("review @gh-pr:cirocosta/ev#tip now")
+    );
+    // places and plain words are still the picker's: @alpha is not refused
+    rig.type_text(" ");
+    assert!(rig.rect_of("Fix the red reference, or esc on it").is_none());
+}

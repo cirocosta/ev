@@ -683,8 +683,24 @@ fn with_nothing_to_take_tab_reaches_retry() {
     rig.type_text("@zzz");
     rig.pump();
     assert!(rig.center_of(BETA_FAILED).is_some());
-    // no row to take: Tab moves on to the link, and Return presses it
-    key(&mut rig, Key::Tab, code::TAB);
+    // no row to take: Tab moves on, past the card's controls, to the link,
+    // and Return presses it
+    for _ in 0..12 {
+        let focused = {
+            let driver = rig.script.handler();
+            driver.focused_node_id().and_then(|id| {
+                driver
+                    .geometry()
+                    .iter()
+                    .find(|n| n.id() == id)
+                    .map(|n| n.label().to_owned())
+            })
+        };
+        if focused.as_deref() == Some("Retry") {
+            break;
+        }
+        key(&mut rig, Key::Tab, code::TAB);
+    }
     key(&mut rig, Key::Enter, code::RETURN);
     rig.settle("Retry asked beta again", |_| asked_of(&ledger, "beta") == 2);
     assert!(created(&ledger).is_empty(), "nothing was sent");
@@ -1030,12 +1046,10 @@ fn first_enter_after_a_locked_start_fails_does_not_take_the_old_highlight() {
         .lock()
         .unwrap()
         .push_back("no session".into());
-    // Back through Sources and the context controls to Start, without an outside click.
-    for _ in 0..5 {
-        rig.key(Key::Tab, Modifiers::SHIFT, code::TAB);
-    }
+    // Start is in the card the picker hangs from: pressing it is not an
+    // outside click, so the picker is still there when it starts
     assert!(rig.desk().start_picker().is_some());
-    key_frame(&mut rig, &[enter()]);
+    rig.click_label("Start");
     rig.settle("Start is locked with its picker hidden", |desk| {
         created(&ledger).len() == 1 && desk.start_picker().is_none()
     });

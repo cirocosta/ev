@@ -863,6 +863,8 @@ enum HomeScene {
     PickerFailed,
     /// Two mentions taken, words after them, the line naming them.
     Chips,
+    /// Sources typed into the box: pills in the sentence.
+    Pills,
     /// Sent: the server prepares the session, the box takes more words.
     Preparing,
     /// The server refused: the words stay, a line says why, Retry.
@@ -2155,6 +2157,20 @@ static SHOTS: &[Shot] = &[
         (1200.0, 820.0),
     ),
     sized(
+        "190-home-pills-light",
+        CALM,
+        false,
+        Pose::Home(HomeScene::Pills),
+        WIDE,
+    ),
+    sized(
+        "191-home-pills-dark",
+        CALM,
+        true,
+        Pose::Home(HomeScene::Pills),
+        WIDE,
+    ),
+    sized(
         "195-home-empty-light",
         CALM,
         false,
@@ -2720,6 +2736,15 @@ impl Auto {
                         ],
                         "Fix the flaky upload test and show me the diff",
                     ),
+                    HomeScene::Pills => (
+                        vec![Mention::Project {
+                            id: "p-research".into(),
+                            name: "Research".into(),
+                        }],
+                        "In @cirocosta/ev find the issue that \
+                         @https://acme.atlassian.net/browse/EV-212 describes and fix it the way \
+                         @cirocosta/ev#4127 started ",
+                    ),
                     HomeScene::Preparing | HomeScene::Failed => (
                         vec![Mention::Project {
                             id: "p-research".into(),
@@ -2737,7 +2762,7 @@ impl Auto {
                     HomeScene::PickerFailed => {
                         desk.stage_catalog_failed("beta", "connection refused");
                     }
-                    HomeScene::Empty | HomeScene::Picker | HomeScene::Chips => {}
+                    HomeScene::Empty | HomeScene::Picker | HomeScene::Chips | HomeScene::Pills => {}
                 }
             }
             Pose::Details | Pose::Memory(_) => desk.show_details(),

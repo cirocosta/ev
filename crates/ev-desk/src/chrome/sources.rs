@@ -416,15 +416,20 @@ fn key_at(ui: &Ui, id: Id, key: Key) -> bool {
 }
 
 fn outline(ui: &mut Ui, styles: &Styles, id: Id, label: &str, arrow: &str, locked: bool) -> bool {
+    // a quiet word in the card: sources are mostly typed into the box,
+    // and this form is for what a reference cannot say
     let style = Style::row()
-        .padding(Edges::xy(space::S8, space::S4))
-        .gap(space::S8)
+        .padding(Edges::xy(space::S4, space::S2))
+        .gap(space::S4)
         .radius(radius::CONTROL)
-        .border(controls::EDGE, Paint::indexed(role::LINE_STRONG))
         .align(Align::Start, Align::Center);
+    let quiet = ev_draw::text::TextStyle {
+        paint: Paint::indexed(role::TEXT_3),
+        ..styles.small
+    };
     let draw = |ui: &mut Ui| {
-        ui.label(Id::new("text"), label, &styles.small, false);
-        ui.label(Id::new("arrow"), arrow, &styles.small, false);
+        ui.label(Id::new("text"), label, &quiet, false);
+        ui.label(Id::new("arrow"), arrow, &quiet, false);
     };
     if locked {
         ui.group(id, Role::Button, label, &style, draw);
