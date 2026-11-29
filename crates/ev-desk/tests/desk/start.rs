@@ -1291,6 +1291,25 @@ fn an_ordinary_edit_that_reads_like_a_redo_attaches_nothing() {
 }
 
 #[test]
+fn a_pill_follows_text_added_before_it_outside_the_field() {
+    let (mut rig, _ledger) = rig();
+    rig.type_text("see @acme/app ");
+    assert_eq!(rig.desk().start_message(), Some("see app "));
+    // the + adds an @ at the caret, outside the field's own typing
+    rig.key(Key::Home, Modifiers::NONE, code::HOME);
+    rig.click_label("Add context");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.pump();
+    assert_eq!(rig.desk().start_message(), Some("@see app "));
+    // Backspace right after the pill takes the pill, not its old place
+    rig.key(Key::End, Modifiers::NONE, code::END);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    rig.pump();
+    assert_eq!(rig.desk().start_message(), Some("@see "));
+}
+
+#[test]
 fn a_recent_source_pinned_otherwise_is_still_offered_beside_its_pill() {
     let (mut rig, ledger) = rig();
     rig.type_text("look at @acme/app#dev ");
