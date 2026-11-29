@@ -7,7 +7,7 @@ mod github_files;
 #[cfg(target_os = "linux")]
 mod target_dns;
 use axum::body::{Bytes, to_bytes};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use ev_protocol::Settings;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -3746,6 +3746,94 @@ async fn rejects_unknown_fields_and_tags_unchanged_listings() {
             .is_empty()
     );
 }
+#[tokio::test]
+async fn setup_failure_and_retry_change_session_etags() {
+    use std::{sync::mpsc, time::Duration};
+    use tokio_util::sync::CancellationToken;
+
+    let (root, app) = fixture(true);
+    let router = crate::router(app.clone());
+    let id = "c".repeat(32);
+    let row = format!("/v1/sessions/{id}");
+    let paths = [row.as_str(), "/v1/sessions"];
+    let source = root.path().join("input");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("file.txt"), "input").unwrap();
+    let setup = json!({"id":id,"inputs":[{"name":"input","directory":source}],
+        "settings":{"provider":"codex","model":"m","permissions":"ask"}});
+    let (copying, pending) = tokio::sync::oneshot::channel();
+    let (release, released) = mpsc::channel();
+    let cancel = CancellationToken::new();
+    let manager = app.sessions.clone();
+    let attempt = setup.clone();
+    let first = tokio::task::spawn_blocking(move || {
+        let gate = std::sync::Mutex::new(Some((copying, released)));
+        manager.create_volumes(attempt, Vec::new(), false, &cancel, &|_| {
+            if let Some((copying, released)) = gate.lock().unwrap().take() {
+                copying.send(()).unwrap();
+                if released.recv_timeout(Duration::from_secs(5)).is_ok() {
+                    cancel.cancel();
+                }
+            }
+        })
+    });
+    tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let poll = async |path: &str, tag: &HeaderValue| {
+        let request = Request::get(path)
+            .header("X-Ev-Client", "test")
+            .header(header::IF_NONE_MATCH, tag)
+            .body(Body::empty())
+            .unwrap();
+        router.clone().oneshot(request).await.unwrap()
+    };
+    let check = async |tags: &mut [HeaderValue; 2], state, expected_ready, expected_error| {
+        for (path, tag) in paths.into_iter().zip(tags) {
+            let response = poll(path, tag).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}: {state}");
+            let next = response.headers()[header::ETAG].clone();
+            assert_ne!(*tag, next);
+            *tag = next;
+            let body = value(response).await;
+            let shown = if path == row { &body } else { &body[0] };
+            assert_eq!(shown["id"], id);
+            assert_eq!(shown["status"], state);
+            assert_eq!(shown["provisioning"]["ready"], expected_ready);
+            assert_eq!(shown["provisioning"]["error"].is_object(), expected_error);
+            assert_eq!(poll(path, tag).await.status(), StatusCode::NOT_MODIFIED);
+        }
+    };
+    let mut tags = [
+        HeaderValue::from_static("\"cold\""),
+        HeaderValue::from_static("\"cold\""),
+    ];
+    check(&mut tags, "provisioning", false, false).await;
+
+    // Cancellation records a real workspace_error without a pod or KVM.
+    // A typed pool refusal uses the same journal append and cache invalidation.
+    release.send(()).unwrap();
+    assert!(first.await.unwrap().is_err());
+    check(&mut tags, "provisioning", false, true).await;
+
+    let response = request(
+        app.clone(),
+        "POST",
+        "/v1/volume-sessions",
+        &setup.to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let last = bytes.split(|b| *b == b'\n').rev().nth(1).unwrap();
+    let terminal: Value = serde_json::from_slice(last).unwrap();
+    assert_eq!(terminal["type"], "result", "{terminal}");
+    check(&mut tags, "idle", true, false).await;
+    app.sessions.shutdown().unwrap();
+}
+
 fn listing_fixture_with_pending_verdict(id: &str) -> (tempfile::TempDir, App) {
     const TURN: &str = "f1ca0000000040008000000000000000";
     let (root, mut app) = fixture(true);
