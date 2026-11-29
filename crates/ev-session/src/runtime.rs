@@ -786,7 +786,9 @@ impl Session {
         };
         let mut usage = Usage::default();
         let mut empty = 0;
-        // the last tool calls asked the user and the user replied.
+        // the last tool calls asked the user and the user replied. a batch
+        // with an answered ask counts, whatever its other calls did; a
+        // batch whose asks were all skipped, refused or failed does not.
         let mut answered = false;
         let mut commentary = 0;
         let mut failed_compaction = false;
