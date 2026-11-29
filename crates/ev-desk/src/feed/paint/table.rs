@@ -164,23 +164,35 @@ fn fit(natural: &[Natural], room: f32, growth_room: f32) -> Vec<f32> {
     let mut widths: Vec<f32> = natural.iter().map(|s| s.line.min(MAX_COLUMN)).collect();
     let total = widths.iter().sum::<f32>();
     if total <= room {
-        let mut spare = growth_room.min(room) - total;
         // a word past the cap (a path, an identifier) is kept whole when
-        // the spare room can hold it, shortest first: broken mid-token it
-        // reads worse than prose that wraps one more line beside it
+        // the table's room can hold it: broken mid-token it reads worse
+        // than prose that wraps one more line beside it. Like the table,
+        // it may run past the reading column. A column whose widest cell
+        // is the word alone (a column of paths) goes before one where the
+        // word sits in longer text, then the shortest first
+        let mut room_left = room - total;
         let mut tokens: Vec<usize> = (0..widths.len())
             .filter(|&n| natural[n].word > widths[n])
             .collect();
         tokens.sort_by(|&a, &b| {
-            (natural[a].word - widths[a]).total_cmp(&(natural[b].word - widths[b]))
+            let key = |n: usize| {
+                (
+                    natural[n].line > natural[n].word,
+                    natural[n].word - widths[n],
+                )
+            };
+            let ((prose_a, need_a), (prose_b, need_b)) = (key(a), key(b));
+            prose_a.cmp(&prose_b).then(need_a.total_cmp(&need_b))
         });
         for n in tokens {
             let need = natural[n].word - widths[n];
-            if need <= spare {
+            if need <= room_left {
                 widths[n] = natural[n].word;
-                spare -= need;
+                room_left -= need;
             }
         }
+        // prose grows only within the reading column
+        let spare = growth_room.min(room) - widths.iter().sum::<f32>();
         if spare > 0.0 {
             let demand = |size: &Natural, width: f32| (size.growth - width).max(0.0);
             let needed = natural
@@ -429,6 +441,26 @@ mod tests {
         assert_eq!(widths[0], sizes[0].word, "the path is whole: {widths:?}");
         assert!(widths[1] >= MIN_COLUMN, "the prose wraps beside it");
         assert!(widths.iter().sum::<f32>() <= 735.0);
+        // a path longer than the reading column's spare room stays whole
+        // too, running past the column within the table's measure
+        let path = "/Users/someone/dev/cirocosta/ev/crates/ev-desk/tests/desk/real_server.rs";
+        let s = parsed(&format!(
+            "| Full path | Role |\n|---|---|\n| `{path}` | {prose} |\n"
+        ));
+        let sizes = natural(&s, |t, _, h| measure(t, h));
+        let widths = fit(&sizes, 860.0, 640.0);
+        assert_eq!(widths[0], sizes[0].word, "{widths:?}");
+        assert!(widths.iter().sum::<f32>() <= 860.0, "{widths:?}");
+        // with room for one: the column of paths, not an identifier in
+        // the prose column, though the identifier is shorter
+        let ident = "a_settled_session_is_followed_without_loading_it_and_across_loads";
+        let s = parsed(&format!(
+            "| Full path | Role |\n|---|---|\n| `{path}` | `{ident}`, line 542. {prose} |\n| `{path}` | {prose} |\n"
+        ));
+        let sizes = natural(&s, |t, _, h| measure(t, h));
+        assert!(sizes[1].word - MAX_COLUMN < sizes[0].word - MAX_COLUMN);
+        let widths = fit(&sizes, 860.0, 640.0);
+        assert_eq!(widths[0], sizes[0].word, "{widths:?}");
     }
 
     #[test]
