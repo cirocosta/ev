@@ -560,11 +560,55 @@ fn a_creation_callback_for_a_closed_home_tab_preserves_local_images_without_uplo
     rig.pump();
     assert!(rig.desk().start_page().is_none());
     ledger.create_hold.store(false, Ordering::SeqCst);
-    rig.settle("the late answer is dropped", |d| {
-        d.start_page().is_none() && d.tabs().find(&second).is_some()
-    });
+    // the late answer itself, then the frame that takes it
+    let answer = take_answer(&mut rig, |mail| matches!(mail, Mail::Created(..)));
+    let waker = rig.script.host().waker();
+    rig.desk().inbox().push(answer, &waker);
+    rig.nudge();
+    assert!(rig.desk().inbox().pop().is_none(), "the answer was taken");
+    let made = SessionKey::new("alpha", "created");
+    assert!(rig.desk().tabs().find(&made).is_none(), "no tab opened");
+    assert!(rig.desk().start_page().is_none());
     assert!(ledger.uploads.lock().unwrap().is_empty());
     assert_eq!(submissions(&ledger), []);
     rig.cmd('n', code::N);
     assert_eq!(rig.desk().home_chips()[0].id, id);
+}
+
+#[test]
+fn a_late_creation_answer_does_not_take_a_reopened_homes_draft() {
+    use ev_desk::keys::Action;
+    let (mut rig, ledger) = rig();
+    rig.desk().open_session(&SessionKey::new("alpha", "first"));
+    rig.nudge();
+    rig.cmd('n', code::N);
+    paste(&mut rig);
+    ledger.create_hold.store(true, Ordering::SeqCst);
+    rig.enter(false);
+    rig.settle("create entered", |_| {
+        ledger.creates.lock().unwrap().len() == 1
+    });
+    rig.desk().run(Action::CloseTab);
+    rig.pump();
+    ledger.create_hold.store(false, Ordering::SeqCst);
+    let answer = take_answer(&mut rig, |mail| matches!(mail, Mail::Created(..)));
+    // a fresh Home with a new draft, before the old answer lands
+    rig.cmd('n', code::N);
+    rig.type_text("a new thought");
+    let waker = rig.script.host().waker();
+    rig.desk().inbox().push(answer, &waker);
+    rig.nudge();
+    assert!(rig.desk().inbox().pop().is_none(), "the answer was taken");
+    assert_eq!(rig.desk().start_page(), Some("home"));
+    assert!(
+        rig.desk()
+            .start_message()
+            .is_some_and(|m| m.ends_with("a new thought")),
+        "{:?}",
+        rig.desk().start_message()
+    );
+    let made = SessionKey::new("alpha", "created");
+    assert!(rig.desk().tabs().find(&made).is_none(), "no tab opened");
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert_eq!(submissions(&ledger), []);
 }
