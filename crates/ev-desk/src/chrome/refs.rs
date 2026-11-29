@@ -715,19 +715,19 @@ pub(crate) fn token_at(text: &str, caret: usize) -> Option<(usize, usize)> {
 }
 
 /// The reading of the token under the caret of `field`, unless Escape
-/// kept that token as plain text.
+/// kept that token as plain text: the token's range after `@`, and what
+/// it reads.
 fn reading_of(
     field: &TextFieldState,
     literal: &[Range<usize>],
     sources_only: bool,
-) -> Option<(String, Reading)> {
+) -> Option<(Range<usize>, Reading)> {
     let text = field.text();
     let (start, end) = token_at(text, field.selection().1)?;
-    let token = &text[start + 1..end];
     if kept_at(literal, start, end) {
         return None;
     }
-    read_in(token, sources_only).map(|reading| (token.to_owned(), reading))
+    read_in(&text[start + 1..end], sources_only).map(|reading| (start + 1..end, reading))
 }
 
 /// Whether Escape kept the token at `start..end` as text: that one
@@ -820,7 +820,7 @@ pub(crate) struct Asked {
 /// prefix list, Tab and Enter insert the lit prefix or attach a ready
 /// token, and Escape keeps the token as plain text.
 pub(crate) struct StripKeys<'a> {
-    pills: Vec<Range<usize>>,
+    pills: &'a [Pill],
     literal: &'a [Range<usize>],
     sources_only: bool,
     pick: &'a mut usize,
@@ -829,18 +829,16 @@ pub(crate) struct StripKeys<'a> {
 }
 
 impl StripKeys<'_> {
+    fn ranges(&self) -> impl Iterator<Item = &Range<usize>> {
+        self.pills.iter().map(|p| &p.range)
+    }
+
     fn behind(&self, at: usize) -> Option<Range<usize>> {
-        self.pills
-            .iter()
-            .find(|r| r.start < at && at <= r.end)
-            .cloned()
+        self.ranges().find(|r| r.start < at && at <= r.end).cloned()
     }
 
     fn ahead(&self, at: usize) -> Option<Range<usize>> {
-        self.pills
-            .iter()
-            .find(|r| r.start <= at && at < r.end)
-            .cloned()
+        self.ranges().find(|r| r.start <= at && at < r.end).cloned()
     }
 
     fn pill_keys(&mut self, key: &ev_host::KeyEvent, state: &mut TextFieldState) -> bool {
@@ -848,8 +846,7 @@ impl StripKeys<'_> {
         let (anchor, head) = state.selection();
         let (lo, hi) = (anchor.min(head), anchor.max(head));
         let whole = self
-            .pills
-            .iter()
+            .ranges()
             .find(|r| r.start == lo && r.end == hi)
             .cloned();
         if let Some(r) = whole
@@ -920,8 +917,10 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
         let Some((token, reading)) = reading_of(state, self.literal, self.sources_only) else {
             return false;
         };
+        let token = &state.text()[token];
         if token != *self.pick_for {
-            self.pick_for.clone_from(&token);
+            self.pick_for.clear();
+            self.pick_for.push_str(token);
             *self.pick = 0;
         }
         match (key.key, &reading) {
@@ -1038,6 +1037,10 @@ pub(crate) fn tokens(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
 /// they were found for.
 type Scan = ((u64, usize), Vec<Range<usize>>);
 
+/// The reading under the caret, keyed by the text revision, the caret
+/// and the kept-text count it was read for.
+type CaretRead = ((u64, usize, usize), Option<(Range<usize>, Reading)>);
+
 /// The pills of one message field, and what its strip and editor keep.
 #[derive(Default)]
 pub(crate) struct Refs {
@@ -1052,6 +1055,10 @@ pub(crate) struct Refs {
     pub(crate) pick: usize,
     pick_for: String,
     scan: Option<Scan>,
+    caret_read: Option<CaretRead>,
+    /// The marks [`Refs::paint_marks`] hands the field, kept so a frame
+    /// does not allocate them.
+    painted: Vec<(Range<usize>, Paint)>,
     /// Folder and branch edits, for [`Refs::revision`].
     edits: u64,
     /// The pill whose editor is open, and its fields.
@@ -1434,38 +1441,58 @@ impl Refs {
 
     /// What Start refuses: every token that does not read, wherever the
     /// caret is, in the draft as it is now.
-    pub(crate) fn unresolved_all(&mut self, message: &TextFieldState) -> Vec<Range<usize>> {
-        self.broken(message).to_vec()
+    pub(crate) fn unresolved_all(&mut self, message: &TextFieldState) -> &[Range<usize>] {
+        self.broken(message)
     }
 
     /// The tokens drawn red: those that do not read, leaving out the one
     /// being typed.
-    pub(crate) fn unresolved(&mut self, message: &TextFieldState) -> Vec<Range<usize>> {
+    pub(crate) fn unresolved(
+        &mut self,
+        message: &TextFieldState,
+    ) -> impl Iterator<Item = &Range<usize>> {
         let caret = message.selection().1;
         self.broken(message)
             .iter()
-            .filter(|r| !(r.start < caret && caret <= r.end))
-            .cloned()
-            .collect()
+            .filter(move |r| !(r.start < caret && caret <= r.end))
     }
 
     /// The reading of the token under the caret, if it is one this field
-    /// reads.
-    pub(crate) fn reading(&self, message: &TextFieldState) -> Option<(String, Reading)> {
-        reading_of(message, &self.literal, self.sources_only)
+    /// reads, with the token after `@`. Read once per text revision and
+    /// caret, not on every frame.
+    pub(crate) fn reading<'m>(
+        &mut self,
+        message: &'m TextFieldState,
+    ) -> Option<(&'m str, &Reading)> {
+        let key = (message.revision(), message.selection().1, self.literal.len());
+        if self.caret_read.as_ref().is_none_or(|(at, _)| *at != key) {
+            let read = reading_of(message, &self.literal, self.sources_only);
+            self.caret_read = Some((key, read));
+        }
+        let (_, read) = self.caret_read.as_ref()?;
+        let (range, reading) = read.as_ref()?;
+        Some((&message.text()[range.clone()], reading))
     }
 
     /// Draws the pills in a quiet link tint and the tokens that do not
     /// read in the danger tint, under their words.
     pub(crate) fn paint_marks(&mut self, message: &mut TextFieldState) {
-        let mut painted: Vec<(Range<usize>, Paint)> = self
-            .pills
-            .iter()
-            .map(|p| (p.range.clone(), tint(role::BLUE, 48)))
-            .collect();
-        let broken = self.unresolved(message);
-        painted.extend(broken.into_iter().map(|r| (r, tint(role::DANGER, 48))));
-        message.set_marks(&painted, radius::SMALL);
+        let caret = message.selection().1;
+        self.broken(message);
+        let broken = self.scan.as_ref().map_or(&[][..], |(_, found)| found);
+        self.painted.clear();
+        self.painted.extend(
+            self.pills
+                .iter()
+                .map(|p| (p.range.clone(), tint(role::BLUE, 48))),
+        );
+        self.painted.extend(
+            broken
+                .iter()
+                .filter(|r| !(r.start < caret && caret <= r.end))
+                .map(|r| (r.clone(), tint(role::DANGER, 48))),
+        );
+        message.set_marks(&self.painted, radius::SMALL);
     }
 
     /// The keys hook for the message's field, before it is declared.
@@ -1473,11 +1500,12 @@ impl Refs {
         if let Some((token, _)) = self.reading(message)
             && token != self.pick_for
         {
-            self.pick_for = token;
+            self.pick_for.clear();
+            self.pick_for.push_str(token);
             self.pick = 0;
         }
         StripKeys {
-            pills: self.pills.iter().map(|p| p.range.clone()).collect(),
+            pills: &self.pills,
             literal: &self.literal,
             sources_only: self.sources_only,
             pick: &mut self.pick,
@@ -1735,10 +1763,11 @@ pub(crate) fn strip(
     refs: &mut Refs,
     message: &mut TextFieldState,
 ) {
+    let pick = refs.pick;
     let Some((token, reading)) = refs.reading(message) else {
         return;
     };
-    let edge = match &reading {
+    let edge = match reading {
         Reading::Wrong(_) => role::DANGER,
         Reading::Ready { .. } => role::BLUE,
         _ => role::LINE_STRONG,
@@ -1772,7 +1801,7 @@ pub(crate) fn strip(
                 });
                 for (row_at, &at) in fits.iter().enumerate() {
                     let (prefix, kind, what, example) = PREFIXES[at];
-                    let lit = row_at == refs.pick;
+                    let lit = row_at == pick;
                     let id = Id::new("prefix").with(at as u64);
                     let node = ui.scoped(id);
                     let mut look = Style::row()
