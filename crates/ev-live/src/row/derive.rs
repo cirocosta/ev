@@ -476,9 +476,14 @@ impl Deriver<'_> {
         }
         let Entry::Turn(turn) = current else {
             let cwd = &transcript.state.session.cwd;
-            if let Some(body) =
-                entries::entry_body(transcript, entry, cwd, self.index.edit_run.as_ref())
-            {
+            let body = entries::entry_body(transcript, entry, cwd, self.index.edit_run.as_ref());
+            // an entry that gained or lost its row (a note popped and
+            // another pushed in its place) is derived again from there
+            if body.is_some() != (self.index.entries[entry].len == 1) {
+                self.replace_entry(entry);
+                return;
+            }
+            if let Some(body) = body {
                 let at = self.index.entries[entry].start;
                 if self.rows.get(at).is_some_and(|old| *old.body == body) {
                     return;

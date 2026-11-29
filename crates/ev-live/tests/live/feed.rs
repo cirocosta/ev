@@ -1714,3 +1714,31 @@ fn edit_runs_read_the_same_however_the_events_are_batched() {
         assert_eq!(rows_of(&mut split), want, "split at {cut}");
     }
 }
+
+#[test]
+fn a_note_popped_and_an_edit_in_its_place_read_the_same_warm_or_cold() {
+    let save = |seq: u64| {
+        event(
+            seq,
+            "file.edit",
+            json!({"client": "ev-desk-1-2", "edit": {"path": "/work/p.md", "added": 1, "removed": 0,
+                "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}),
+        )
+    };
+    let events = vec![
+        event(1, "session", json!({"id": "s", "cwd": "/work"})),
+        save(2),
+        event(3, "voice", json!({"action": "end", "by": "me"})),
+        // a voice that starts again drops the end note; the next save, which
+        // continues the first save's run, takes its place in the same batch
+        event(4, "voice", json!({"action": "start", "by": "me"})),
+        save(5),
+    ];
+    let mut cold = Folder::new(Arc::from("s"));
+    cold.apply(events.clone());
+    let mut warm = Folder::new(Arc::from("s"));
+    warm.apply(events[..3].to_vec());
+    let _ = warm.snapshot(Duration::ZERO);
+    warm.apply(events[3..].to_vec());
+    assert_eq!(rows_of(&mut warm), rows_of(&mut cold));
+}
