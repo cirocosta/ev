@@ -127,24 +127,27 @@ impl FeedTab {
         if open != self.fold_focus.open {
             self.label_heading(index);
         }
+        use ev_ui::surface::{Row as _, RowList as _};
         let surface = self.view.surface();
-        let mut rect = surface.row_rect(id)?;
         // an open turn draws no header, only the space above its prompt:
-        // the ring takes in the prompt, the row that starts the turn
+        // the ring goes around the prompt, the row that starts the turn
         let open_turn = open
             && self
                 .list
                 .rows()
                 .get(index)
                 .is_some_and(|row| matches!(&*row.body, ev_live::RowBody::Turn(_)));
-        if open_turn
-            && let Some(prompt) = surface
-                .shown_below(index)
-                .and_then(|at| self.list.rows().get(at))
-                .and_then(|row| surface.row_rect(row.id.0))
-        {
-            rect.h = prompt.y + prompt.h - rect.y;
-        }
+        let ringed = if open_turn {
+            surface.shown_below(index).unwrap_or(index)
+        } else {
+            index
+        };
+        let row = self.list.get(ringed)?;
+        let mut rect = surface.row_rect(if ringed == index { id } else { row.id() })?;
+        // the ring holds what the row draws, not the gap above it
+        let gap = crate::feed::paint::gap_above(&row).min(rect.h);
+        rect.y += gap;
+        rect.h -= gap;
         Some((rect, &self.fold_focus.label))
     }
 
