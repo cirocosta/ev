@@ -383,75 +383,40 @@ fn a_subagent_row_says_what_was_delegated_and_how_it_stands() {
 }
 
 #[test]
-fn recalled_memories_show_the_facts_the_model_was_shown() {
+fn recalled_memories_take_one_closed_line_that_opens_to_the_facts() {
     let mut rig = Rig::with_journal(&fixture("recall"));
-    let memory = rows_where(&mut rig, |b| matches!(b, RowBody::Memory(_)))[0].1;
-    let row = painted(&mut rig, memory);
+    let memory = rows_where(&mut rig, |b| matches!(b, RowBody::Memory(_)))[0];
+    let row = painted(&mut rig, memory.1);
     assert_eq!(row.texts[0].text, "Recalled 1 memory", "{}", row.line());
     let fact = rows_where(&mut rig, |b| matches!(b, RowBody::MemoryFact(_)))[0].1;
+    assert!(
+        screen::row(&mut rig, fact).is_none(),
+        "a recall starts closed"
+    );
+    rig.desk().toggle_fold(memory.0).expect("open the recall");
     let row = painted(&mut rig, fact);
     assert!(row.has("project"), "the fact's level: {}", row.line());
     assert!(row.has("Tests require UTC"), "the fact: {}", row.line());
-    assert!(rig.rect_of("View more (1)").is_none());
 }
 
 #[test]
-fn recall_disclosure_follows_the_last_visible_fact() {
+fn recall_folds_are_independent_and_preserve_historical_text() {
     use ev_desk::staged_feed::{FeedWorld, journal};
-
-    let journal = journal(FeedWorld::Recalls).text();
-    let short = journal
-        .lines()
-        .map(|line| {
-            let mut event: serde_json::Value = serde_json::from_str(line).unwrap();
-            if let Some(facts) = event
-                .pointer_mut("/message/memory/facts")
-                .and_then(serde_json::Value::as_array_mut)
-            {
-                facts.truncate(4);
-            }
-            event.to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut rig = Rig::with_journal(&short);
-    let control = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryMore(_)))[0];
-    let facts = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryFact(_)));
-    screen::reveal(&mut rig, control.1);
-    let third = screen::row(&mut rig, facts[2].1).unwrap().rect;
-    let more = rig.rect_of("View more (1)").unwrap();
-    assert!(more.1 >= third.y + third.h);
-    rig.click(more.0 + more.2 / 2.0, more.1 + more.3 / 2.0);
-    let fourth = screen::row(&mut rig, facts[3].1).unwrap();
-    let text = fourth.text("Recorded test note 4.").unwrap();
-    let bottom_line = text.y + text.rows.last().unwrap().0;
-    let less = rig.rect_of("View less").unwrap();
-    assert!(less.1 > bottom_line, "{less:?} precedes {text:?}");
-}
-
-#[test]
-fn recall_disclosures_are_independent_and_preserve_historical_text() {
-    use ev_desk::staged_feed::{FeedWorld, journal};
-    use ev_host::{Key, Modifiers};
 
     let (mut rig, bus) = Rig::with_bus(&journal(FeedWorld::Recalls).text());
     let heads = rows_where(&mut rig, |body| matches!(body, RowBody::Memory(_)));
-    let controls = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryMore(_)));
     let facts = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryFact(_)));
     assert_eq!(heads.len(), 2);
-    assert_eq!(controls.len(), 2);
-    let first_hidden = facts[3];
     let last_first = facts
         .iter()
         .take_while(|(at, _)| *at < heads[1].0)
         .last()
         .unwrap();
     let head = painted(&mut rig, heads[0].1);
-    assert!(head.has("Recalled 256 memories"));
-    assert!(head.has("13 other memories available"));
-    assert!(screen::row(&mut rig, first_hidden.1).is_none());
+    assert!(head.has("Recalled 256 memories"), "{}", head.line());
+    assert!(head.has("13 other memories available"), "{}", head.line());
+    assert!(screen::row(&mut rig, facts[0].1).is_none());
 
-    screen::reveal(&mut rig, controls[0].1);
     let prepares = |rig: &mut Rig| {
         rig.desk()
             .feed()
@@ -462,25 +427,14 @@ fn recall_disclosures_are_independent_and_preserve_historical_text() {
             .prepares_inline
     };
     let baseline = prepares(&mut rig);
-    let before = rig
-        .rect_of("View more (253)")
-        .expect("disclosure is a button");
-    rig.click(before.0 + before.2 / 2.0, before.1 + before.3 / 2.0);
-    assert_eq!(
-        rig.desk().feed().unwrap().fold_open(controls[0].0),
-        Some(true)
-    );
-    assert_eq!(
-        rig.desk().feed().unwrap().fold_open(controls[1].0),
-        Some(false)
-    );
+    let rect = screen::row(&mut rig, heads[0].1).unwrap().rect;
+    rig.click(rect.x + rect.w / 2.0, rect.y + rect.h - 6.0);
+    let open = |rig: &mut Rig, at| rig.desk().feed().unwrap().fold_open(at);
+    assert_eq!(open(&mut rig, heads[0].0), Some(true));
+    assert_eq!(open(&mut rig, heads[1].0), Some(false));
     assert!(screen::row_with(&mut rig, "Recorded test note 4.").is_some());
     let added = prepares(&mut rig) - baseline;
     assert!(added < 64, "opening prepared {added} rows on the UI thread");
-    assert!(
-        screen::row(&mut rig, last_first.1).is_none(),
-        "the long tail stays out of view"
-    );
     rig.desk()
         .feed()
         .unwrap()
@@ -500,85 +454,8 @@ fn recall_disclosures_are_independent_and_preserve_historical_text() {
     rig.settle("the next turn arrives", |desk| {
         desk.feed().is_some_and(|feed| feed.snapshot().seq >= 8)
     });
-    assert_eq!(
-        rig.desk().feed().unwrap().fold_open(controls[0].0),
-        Some(true)
-    );
-    assert_eq!(
-        rig.desk().feed().unwrap().fold_open(controls[1].0),
-        Some(false)
-    );
-
-    screen::reveal(&mut rig, last_first.1);
-    let button = rig.rect_of("View less").expect("expanded disclosure");
-    rig.click(button.0 + button.2 / 2.0, button.1 + button.3 / 2.0);
-    rig.rect_of("View more (253)")
-        .expect("collapse keeps the preview button visible");
-    // Keyboard activation works without tabbing back to the preview control.
-    rig.key(Key::Enter, Modifiers::NONE, 0);
-    assert_eq!(
-        rig.desk().feed().unwrap().fold_open(controls[0].0),
-        Some(true)
-    );
-
-    screen::reveal(&mut rig, last_first.1);
-    let before = rig.rect_of("View less").expect("expanded disclosure");
-    rig.click(before.0 + before.2 / 2.0, before.1 + before.3 / 2.0);
-    assert!(screen::row(&mut rig, first_hidden.1).is_none());
-    rig.rect_of("View more (253)")
-        .expect("collapse keeps the button visible");
-}
-
-#[test]
-fn a_delayed_recall_collapse_does_not_steal_composer_focus() {
-    use ev_desk::staged_feed::{FeedWorld, journal};
-    use ev_host::{Button, Event, Pointer, PointerKind};
-
-    let mut rig = Rig::with_journal(&journal(FeedWorld::Recalls).text());
-    let control = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryMore(_)))[0];
-    let turn = rows_where(&mut rig, |body| matches!(body, RowBody::Turn(_)))[0];
-    let second = rows_where(&mut rig, |body| matches!(body, RowBody::Memory(_)))[1].0;
-    let last = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryFact(_)))
-        .into_iter()
-        .take_while(|(at, _)| *at < second)
-        .last()
-        .unwrap();
-    rig.desk().toggle_fold(control.0).unwrap();
-    rig.desk()
-        .feed()
-        .unwrap()
-        .view()
-        .surface_mut()
-        .scroll_to(ev_ui::surface::Anchor::Row {
-            id: last.1,
-            offset: 0.0,
-        });
-    rig.nudge();
-    let (x, y, w, h) = rig.rect_of("View less").unwrap();
-    let point = (x + w / 2.0, y + h / 2.0);
-    rig.send(Event::Pointer(
-        Pointer::new(PointerKind::Down, point)
-            .with_button(Button::Left)
-            .with_clicks(1),
-    ));
-    rig.pump();
-    rig.send(Event::Pointer(
-        Pointer::new(PointerKind::Up, point)
-            .with_button(Button::Left)
-            .with_clicks(1),
-    ));
-    rig.script.frame_now(rig.window);
-    assert_eq!(rig.desk().feed().unwrap().fold_open(control.0), Some(false));
-    // Clip the preview before its control can be declared again.
-    rig.desk().toggle_fold(turn.0).unwrap();
-    rig.nudge();
-    assert!(rig.rect_of("View more (253)").is_none());
-    let composer = rig.composer_rect();
-    rig.click(composer.x + composer.w / 2.0, composer.y + composer.h / 2.0);
-    let focus = rig.script.handler().focused_node_id().unwrap();
-    screen::reveal(&mut rig, control.1);
-    assert!(rig.rect_of("View more (253)").is_some());
-    assert_eq!(rig.script.handler().focused_node_id(), Some(focus));
+    assert_eq!(open(&mut rig, heads[0].0), Some(true));
+    assert_eq!(open(&mut rig, heads[1].0), Some(false));
 }
 
 #[test]
@@ -587,7 +464,7 @@ fn visible_recalled_facts_copy_and_hidden_selection_cannot_be_reused() {
     use ev_host::{Event, Pointer, PointerKind, code};
 
     let mut rig = Rig::with_journal(&journal(FeedWorld::Recalls).text());
-    let control = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryMore(_)))[0];
+    let control = rows_where(&mut rig, |body| matches!(body, RowBody::Memory(_)))[0];
     let first_hidden = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryFact(_)))[3];
     rig.desk()
         .toggle_fold(control.0)
@@ -654,6 +531,10 @@ fn recall_drag_copy_keeps_a_grapheme_at_a_piece_boundary() {
 
     let mut rig = Rig::with_journal(&journal.text());
     rig.resize(1400.0, 1200.0);
+    let head = rows_where(&mut rig, |body| matches!(body, RowBody::Memory(_)))[0];
+    rig.desk().toggle_fold(head.0).expect("open the recall");
+    rig.nudge();
+    assert_eq!(rig.desk().feed().unwrap().fold_open(head.0), Some(true));
     let pieces = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryFact(_)));
     assert_eq!(pieces.len(), 2);
     rig.settle("both pieces are painted", |desk| {
@@ -709,14 +590,14 @@ fn an_open_recall_restores_by_its_recorded_row_id() {
     };
     let id = {
         let mut rig = open();
-        let first = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryMore(_)))[0];
+        let first = rows_where(&mut rig, |body| matches!(body, RowBody::Memory(_)))[0];
         assert_eq!(rig.desk().toggle_fold(first.0), Some((first.1, true)));
         rig.nudge();
         rig.desk().shutdown();
         first.1
     };
     let mut rig = open();
-    let controls = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryMore(_)));
+    let controls = rows_where(&mut rig, |body| matches!(body, RowBody::Memory(_)));
     assert_eq!(controls[0].1, id);
     assert_eq!(
         rig.desk().feed().unwrap().fold_open(controls[0].0),

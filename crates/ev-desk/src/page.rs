@@ -579,7 +579,6 @@ impl Desk {
         };
         let (mut click, mut jump) = (None, false);
         let mut feed_node = None;
-        let mut recall = None;
         let mut keys = FeedKeys::default();
         let command = self
             .tabs
@@ -685,7 +684,6 @@ impl Desk {
                 }
                 tab.data.diagram_header_controls(ui, self.workbench.transcript_width(serial), self.md_retirement.tiles(self.wiring.hub()));
                 tab.data.pan_controls(ui, &mut self.float_marks, self.md_retirement.tiles(self.wiring.hub()));
-                recall = tab.data.recall_controls(ui, &self.styles);
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
                     jump = jump_to_latest(ui, area, &mut self.float_marks);
                 }
@@ -697,9 +695,6 @@ impl Desk {
         }
         if jump && let Some(tab) = self.tabs.get_mut(index) {
             tab.data.jump_to_latest(ui);
-        }
-        if let Some(recall) = recall {
-            self.toggle_fold_at(index, recall);
         }
         if let Some(click) = click {
             self.feed_click_at(index, &click);

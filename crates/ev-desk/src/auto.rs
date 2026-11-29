@@ -2904,7 +2904,7 @@ impl Auto {
                         .snapshot()
                         .rows
                         .iter()
-                        .position(|r| matches!(&*r.body, RowBody::MemoryMore(_)));
+                        .position(|r| matches!(&*r.body, RowBody::Memory(_)));
                     if let Some(at) = first {
                         feed.toggle(at);
                     }
