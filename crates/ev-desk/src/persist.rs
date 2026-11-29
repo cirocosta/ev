@@ -167,6 +167,9 @@ impl Restored {
 #[derive(Clone, Default)]
 struct PerSession {
     anchor: Option<(u64, f32)>,
+    /// The reader follows the end of the feed: an intent, apart from
+    /// where the view is.
+    follow: bool,
     folds: Option<SavedFolds>,
     /// The draft was set this run: the record follows it, an empty one
     /// removing the entry.
@@ -548,20 +551,21 @@ impl Persist {
     /// Remembers where `key`'s feed is scrolled to (`None`: the tail).
     /// It does not wait for the writer: it returns false when the model
     /// is busy, and the caller tries again with the next frame.
-    pub fn anchor(&self, key: &SessionKey, anchor: Option<(u64, f32)>) -> bool {
+    pub fn anchor(&self, key: &SessionKey, anchor: Option<(u64, f32)>, follow: bool) -> bool {
         let mut model = match self.shared.model.try_lock() {
             Ok(model) => model,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => return false,
         };
         match model.sessions.get_mut(key) {
-            Some(entry) if entry.anchor == anchor => return true,
-            Some(entry) => entry.anchor = anchor,
+            Some(entry) if entry.anchor == anchor && entry.follow == follow => return true,
+            Some(entry) => (entry.anchor, entry.follow) = (anchor, follow),
             None => {
                 model.sessions.insert(
                     key.clone(),
                     PerSession {
                         anchor,
+                        follow,
                         ..PerSession::default()
                     },
                 );
@@ -1076,7 +1080,7 @@ fn merged(model: &Model) -> WorkbenchFile {
     for (key, entry) in &model.sessions {
         let state: &mut SessionState = state.sessions.entry(&record_key(key));
         state.anchor = entry.anchor.map(|(row, offset)| Anchor { row, offset });
-        state.tail = entry.anchor.is_none();
+        state.tail = entry.follow;
         if let Some(chips) = &entry.chips {
             state.attachments.clone_from(chips);
         }
@@ -1390,8 +1394,6 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
                     .filter(|s| !s.tail)
                     .and_then(|s| s.anchor.as_ref())
                     .map(|a| (a.row, a.offset)),
-                // the tail is saved only while the reader follows it: an
-                // anchor at the end that no follow holds becomes a row
                 follow: state.is_some_and(|s| s.tail),
                 attachments: state.map(|s| s.attachments.clone()).unwrap_or_default(),
                 ..restore_folds(state)
@@ -1552,7 +1554,7 @@ mod tests {
     /// `false` while the writer holds the model, and the caller offers
     /// the same value again with its next frame.
     fn anchored(persist: &Persist, key: &SessionKey, anchor: Option<(u64, f32)>) {
-        while !persist.anchor(key, anchor) {
+        while !persist.anchor(key, anchor, false) {
             std::thread::yield_now();
         }
     }
@@ -2794,6 +2796,28 @@ mod tests {
     }
 
     #[test]
+    fn following_is_kept_apart_from_where_the_view_is() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        {
+            let (persist, _) = Persist::open(records.clone()).expect("open");
+            persist.tabs([key(1), key(2)].iter(), Some(0));
+            // an empty feed that never followed is at its end, not following
+            while !persist.anchor(&key(1), None, false) {
+                std::thread::yield_now();
+            }
+            while !persist.anchor(&key(2), None, true) {
+                std::thread::yield_now();
+            }
+            persist.flush().expect("flush");
+        }
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        let (untouched, followed) = (restored.session(&key(1)), restored.session(&key(2)));
+        assert!(!untouched.follow && untouched.anchor.is_none());
+        assert!(followed.follow && followed.anchor.is_none());
+    }
+
+    #[test]
     fn an_anchor_offered_while_the_model_is_busy_is_not_taken() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
@@ -2804,7 +2828,7 @@ mod tests {
             // the writer holds the model: the tail is not taken, and the
             // anchor stays where it was until it is offered again
             let busy = lock(&persist.shared.model);
-            assert!(!persist.anchor(&key(1), None));
+            assert!(!persist.anchor(&key(1), None, false));
             drop(busy);
             let handle = persist.flush_handle();
             let (old, saved) = handle.flush_generation();
