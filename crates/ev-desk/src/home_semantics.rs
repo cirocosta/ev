@@ -92,6 +92,9 @@ pub(crate) struct HomeSemantics {
     published: Option<Signature>,
     /// The newest pill the last snapshot listed, to say a new one once.
     newest: Option<u64>,
+    /// The next snapshot is Home's first since it was shown again: its
+    /// pills are known, not new, though a fresh draft counts from zero.
+    returning: bool,
     /// Said with the next snapshot: why Start refused.
     announce: Option<String>,
     /// A reader's action, for Home's next frame.
@@ -110,10 +113,16 @@ impl HomeSemantics {
             // an action asked of a Home no longer shown is stale
             self.pending = None;
             if self.published.take().is_some() {
-                self.newest = None;
+                self.returning = true;
                 ui.set_semantics(None);
             }
         }
+    }
+
+    /// Home cannot take actions now (a start is in flight): one asked
+    /// meanwhile is dropped, not applied once Home unlocks.
+    pub(crate) fn locked(&mut self) {
+        self.pending = None;
     }
 
     /// A reader asked `key` for `action`; Home applies it next frame.
@@ -207,7 +216,8 @@ impl HomeSemantics {
         let newest = frame.refs.pills.iter().map(|p| p.id).max();
         if let Some(why) = self.announce.take() {
             semantics.announcement = why;
-        } else if newest > self.newest
+        } else if !std::mem::take(&mut self.returning)
+            && newest > self.newest
             && let Some(pill) = frame.refs.pills.iter().find(|p| Some(p.id) == newest)
         {
             semantics.announcement = format!("Attached {}", pill.source.label);
