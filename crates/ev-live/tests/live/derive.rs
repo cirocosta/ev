@@ -607,3 +607,76 @@ fn a_question_names_its_ask_call() {
     let call = question.call.expect("the call is in the turn");
     assert!(shown.rows.iter().all(|r| r.id != call));
 }
+
+/// A recall message of facts `ids`, as the server records before a step.
+fn recall(ids: &[&str], more: usize) -> Value {
+    let facts: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({"id":id,"level":"project","text":format!("fact {id}")}))
+        .collect();
+    json!({"role":"user","text":"[ev memory] notes","memory":{"facts":facts,"more":more}})
+}
+
+fn shell_step(call: &str) -> [(&'static str, Value); 2] {
+    [
+        (
+            "message",
+            json!({"role":"assistant","tool_calls":[{"id":call,"name":"shell","arguments":{"action":"run","command":"ls"}}]}),
+        ),
+        (
+            "message",
+            json!({"role":"tool","text":"ok","tool_call_id":call}),
+        ),
+    ]
+}
+
+#[test]
+fn a_turn_shows_one_recall_line_with_the_union_of_its_facts() {
+    let mut events = vec![
+        ("session", json!({"id":"s","cwd":"/tmp"})),
+        ("turn.start", json!({"id":"t1"})),
+        ("message", recall(&["a", "b"], 0)),
+        ("message", json!({"role":"user","text":"go"})),
+    ];
+    events.extend(shell_step("c1"));
+    events.push(("message", recall(&["b", "c"], 0)));
+    events.extend(shell_step("c2"));
+    events.push(("message", recall(&["a"], 2)));
+    events.extend(shell_step("c3"));
+    events.push(("turn.end", json!({"id":"t1","status":"done"})));
+    let events = number(events);
+    let whole = same_every_way("recalls", &events);
+    let mut dump = String::new();
+    ev_live::row::dump(&whole.rows, &mut dump);
+    let heads: Vec<_> = whole
+        .rows
+        .iter()
+        .filter_map(|r| match &*r.body {
+            RowBody::Memory(m) => Some((r.id, m.label.to_string(), m.available.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heads.len(), 1, "{dump}");
+    assert_eq!(heads[0].1, "Recalled 3 memories");
+    assert_eq!(heads[0].2.as_deref(), Some("2 other memories available"));
+    let facts: Vec<String> = whole
+        .rows
+        .iter()
+        .filter_map(|r| match &*r.body {
+            RowBody::MemoryFact(f) => Some(f.source[f.range.clone()].to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(facts, ["fact a", "fact b", "fact c"]);
+    // a hidden recall does not split the turn's calls into groups.
+    let groups = whole
+        .rows
+        .iter()
+        .filter(|r| matches!(&*r.body, RowBody::Group(_)))
+        .count();
+    assert_eq!(groups, 1, "{dump}");
+    // every recall's "in this session" names the one line.
+    let places = &whole.facts.memory_rows;
+    assert!(!places.is_empty(), "{dump}");
+    assert!(places.iter().all(|p| *p == Some(heads[0].0)), "{places:?}");
+}

@@ -226,6 +226,15 @@ impl Deriver<'_> {
             for item in from..turn.items.len() {
                 self.rebuild_approved_call(entry, item);
             }
+            // a new recall adds its facts to the turn's first recall line.
+            if let Some(first) = items::first_memory(turn)
+                && first < from
+                && turn.items[from..]
+                    .iter()
+                    .any(|item| matches!(item, Item::Memory { .. }))
+            {
+                self.rebuild_item(entry, first);
+            }
         }
     }
 
