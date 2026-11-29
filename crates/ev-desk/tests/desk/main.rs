@@ -82,6 +82,7 @@ mod feed_mcp_scenes;
 mod feed_pan;
 mod feed_place_replay;
 mod feed_questions;
+mod feed_restore;
 mod feed_scale;
 mod feed_shell;
 mod feed_shell_bounds;
