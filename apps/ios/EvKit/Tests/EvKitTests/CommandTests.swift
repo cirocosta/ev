@@ -63,6 +63,24 @@ func json(_ c: Command) throws -> [String: JSONValue] {
     #expect(!s.archived)
 }
 
+@Test func sessionEntryNeedsReviewOfAPresentedPlan() throws {
+    let entry = { (status: String, extra: String) in
+        try JSONDecoder().decode(SessionInfo.self, from: Data("""
+        {"id":"s","cwd":"/w","status":"\(status)","updated":"2026-10-18T18:00:00Z"\(extra)}
+        """.utf8))
+    }
+    let ready = try entry("idle", #","proposal":{"version":"v1"}"#)
+    #expect(ready.proposal == "v1")
+    #expect(ready.planReady)
+    #expect(ready.needsAttention)
+    let plain = try entry("idle", "")
+    #expect(!plain.planReady)
+    #expect(!plain.needsAttention)
+    // a malformed field is no plan, and does not lose the entry.
+    #expect(try !entry("idle", #","proposal":"v1""#).planReady)
+    #expect(try !entry("running", #","proposal":{"version":"v1"}"#).planReady)
+}
+
 @Test func serverInfoReadsTheMachine() throws {
     let info = try JSONDecoder().decode(ServerInfo.self, from: Data(#"""
     {"api":9,"build":"b","name":"","host":{"os":"macos","arch":"aarch64","cpus":12,"load1":6.0,

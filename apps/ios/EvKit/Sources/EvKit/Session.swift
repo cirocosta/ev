@@ -34,6 +34,10 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public var archived: Bool
     public var approval: Approval?
     public var question: Question?
+    /// The revision of a plan presented in Plan mode that waits for
+    /// review; empty when none does. The server lists it only while no
+    /// turn runs.
+    public var proposal: String
     /// The inputs of a session that works in a volume of its own, by the
     /// directory each has there; empty for a session in a plain directory.
     public var inputs: [String]
@@ -168,6 +172,8 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         archived = (try? c.decodeNil(forKey: .archive)) == false
         approval = c.lenient(.approval, nil)
         question = c.lenient(.question, nil)
+        struct Proposal: Decodable { var version: String }
+        proposal = c.lenient(.proposal, Proposal?.none)?.version ?? ""
         projectID = c.lenient(.projectID, "")
         general = c.lenient(.general, false)
         goal = c.lenient(.goal, Standing()).status ?? ""
@@ -190,6 +196,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, cwd, title, status, created, updated, controller, repo, provider, model, effort
         case permissions, turn, activity, queued, meta, label, parent, archive, approval, question
+        case proposal
         case general, volume, provisioning, ended, goal, incarnation
         case lastSeq = "last_seq"
         case projectID = "project_id"
@@ -223,7 +230,12 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     }
 
     public var needsAttention: Bool {
-        status == "approval" || status == "question"
+        status == "approval" || status == "question" || planReady
+    }
+
+    /// A presented plan waits for the person to review it.
+    public var planReady: Bool {
+        status == "idle" && !proposal.isEmpty
     }
 
     /// Whether the session is busy: running a turn, or preparing its
