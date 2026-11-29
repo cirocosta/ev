@@ -254,8 +254,7 @@ means the latest session of the current directory. Without `--id`,
 error as `ev: session ID`. Plain `ev ask` also shows live status, such as
 MicroVM wake progress, when standard error is a terminal. This status
 never goes to standard output and is omitted with `--json` or redirected
-standard error. A prompt that starts with `/plan` and whitespace turns
-[Plan mode](ev-view/planning.md) on and sends only the words after it.
+standard error.
 
 ## Read the result as JSON
 
