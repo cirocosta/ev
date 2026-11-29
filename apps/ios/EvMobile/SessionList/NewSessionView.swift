@@ -49,6 +49,8 @@ struct NewSessionView: View {
     @AppStorage("repositories") private var savedRepositories = ""
     @State private var started = 0
     @State private var focused = false
+    /// The viewport has shown the composer for this focus already.
+    @State private var revealed = false
     @State private var scrollPosition = ScrollPosition()
 
     init(
@@ -130,10 +132,14 @@ struct NewSessionView: View {
             .onChange(of: height) { previous, current in
                 // the editing viewport opens with the action in view: held
                 // sideways, or at large text, where the composer and Start
-                // otherwise sat under the keyboard.
-                guard focused, current < previous else { return }
+                // otherwise sat under the keyboard. once per focus: a drag
+                // that starts to put the keyboard away and comes back keeps
+                // the place the person scrolled to.
+                guard focused, !revealed, current < previous else { return }
+                revealed = true
                 scrollPosition.scrollTo(edge: .bottom)
             }
+            .onChange(of: focused) { revealed = false }
             .accessibilityIdentifier("new-session-page")
         }
         .background { Theme.background.ignoresSafeArea() }
