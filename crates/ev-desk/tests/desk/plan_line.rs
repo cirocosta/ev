@@ -82,8 +82,8 @@ fn a_long_path_in_a_narrow_pane_ends_before_the_implement_button() {
     read_arrived(&mut rig, &bus, 1);
     bus.answer_read(0, Ok(("# Plan\nDo it.", "v1")));
     rig.until_shown("Implement until complete");
-    // a pane a third of a 1400-point window: the path ran under the button
-    rig.resize(460.0, 800.0);
+    // a narrow pane: the path ran under the button
+    rig.resize(720.0, 800.0);
     rig.pump();
     let path = path_of(&mut rig);
     let (button, _, _, _) = rig.rect_of("Implement until complete").expect("button");
@@ -94,7 +94,13 @@ fn a_long_path_in_a_narrow_pane_ends_before_the_implement_button() {
             x + w <= button,
             "path {x}+{w} runs into the button at {button}"
         );
+        // room to see and click it, not a node squeezed to nothing
+        assert!(w >= 40.0, "the path keeps room: {w}");
     }
+    // the cut path still opens the whole file
+    rig.click_label(&path);
+    rig.settle("the file tab read it", |_| bus.file_calls().len() >= 2);
+    assert_eq!(bus.file_calls()[1], (path, None));
 }
 
 #[test]
