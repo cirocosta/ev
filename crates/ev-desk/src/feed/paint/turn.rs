@@ -112,7 +112,13 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         // (`144c5067:crates/ev-view/src/session/credentials.rs:65`).
         top = rect.y + rect.h + ACTION_GAP;
     }
-    let mut at = x + c.label(&end.label, st.small, x, top) + 12.0;
+    // "Prompt" ends the line and opens what the model received: its room
+    // is taken first, and the rest is cut to what is left
+    let prompt = c.width("Prompt", st.small);
+    let prompt_x = right - prompt;
+    let right = prompt_x - GAP;
+    let label = c.fit(&end.label, st.small, (right - x).max(0.0));
+    let mut at = x + c.label(&label, st.small, x, top) + 12.0;
     let mut meta = String::new();
     if end.missing_key.is_some() || end.input_tokens > 0 || end.output_tokens > 0 {
         let _ = write!(
@@ -128,22 +134,23 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         }
         meta.push_str(&fmt::cost(cost));
     }
-    at += c.label(&meta, st.small, at, top) + 12.0;
-    // the error ends the line, one line cut to the room left
+    if at < right {
+        let meta = c.fit(&meta, st.small, right - at);
+        at += c.label(&meta, st.small, at, top) + 12.0;
+    }
+    // the error follows, one line cut to the room left
     // (`144c5067:crates/ev-view/src/cards.rs:285`)
-    // "Prompt" ends the line and opens what the model received
-    let prompt = c.width("Prompt", st.small);
-    let prompt_x = right - prompt;
+    if let Some(error) = end.error.as_deref().filter(|e| !e.is_empty())
+        && at < right
+    {
+        let shown = c.fit(error, st.error, right - at);
+        c.label(&shown, st.error, at, top);
+    }
     c.label("Prompt", st.small, prompt_x, top);
     c.hit(
         Rect::new(prompt_x - 4.0, top, prompt + 4.0, END_LINE),
         Hit::Prompt,
     );
-    let right = prompt_x - GAP;
-    if let Some(error) = end.error.as_deref().filter(|e| !e.is_empty()) {
-        let shown = c.fit(error, st.error, (right - at).max(0.0));
-        c.label(&shown, st.error, at, top);
-    }
     top + END_LINE
 }
 

@@ -2753,3 +2753,27 @@ fn the_approval_cards_buttons_are_the_components_at_rest() {
         assert!((quad.corner_radius() - radius::CONTROL).abs() < 0.01);
     }
 }
+
+#[test]
+fn a_narrow_turn_end_cuts_its_words_before_prompt() {
+    let bench = Bench::new();
+    let row = find(|r| matches!(r.body(), RowBody::TurnEnd(e) if e.error.is_some()));
+    for width in [300.0, 360.0, 480.0] {
+        let painted = bench.paint(&row, width, 1.0);
+        let texts = painted.texts();
+        let placed = painted.chunk.texts();
+        let prompt = texts
+            .iter()
+            .position(|t| t == "Prompt")
+            .expect("Prompt is always there");
+        let prompt_x = placed[prompt].origin.x;
+        for (text, place) in texts.iter().zip(placed) {
+            if text != "Prompt" {
+                assert!(
+                    place.origin.x + place.lines.size.w <= prompt_x + 0.5,
+                    "{text:?} runs into Prompt at {width}"
+                );
+            }
+        }
+    }
+}
