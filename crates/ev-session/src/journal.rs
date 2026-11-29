@@ -537,6 +537,10 @@ impl Journal {
 /// Write `lines` in order with as few system calls as the storage takes:
 /// one for a group of lines, unless the storage writes part of it.
 fn write_lines(storage: &mut dyn Storage, lines: &[Bytes]) -> std::io::Result<()> {
+    // most appends are one record: written whole, with no slice list
+    if let [line] = lines {
+        return storage.write_all(line);
+    }
     let mut slices: Vec<_> = lines
         .iter()
         .map(|line| std::io::IoSlice::new(line))
