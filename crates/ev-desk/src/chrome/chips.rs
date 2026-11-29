@@ -44,21 +44,12 @@ pub struct Thumb {
     pub dim: bool,
 }
 
-/// A preview button bound to the chip version it presented.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct PreviewButton {
-    pub node: Id,
-    pub chip: u64,
-    pub ticket: u64,
-}
-
 /// What the reader did to the chips.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Out {
     pub retry: Option<u64>,
     pub remove: Option<u64>,
     pub annotate: Option<u64>,
-    pub preview: Option<(u64, u64)>,
 }
 
 /// Declares the chips; `thumbs` is rebuilt for the paint pass.
@@ -68,14 +59,10 @@ pub(crate) fn show(
     ui: &mut Ui,
     chips: &Attachments,
     editable: impl Fn(u64) -> bool,
-    mut previews: Option<&mut Vec<PreviewButton>>,
     thumbs: &mut Vec<Thumb>,
     marks: &mut Vec<Mark>,
 ) -> Out {
     thumbs.clear();
-    if let Some(buttons) = previews.as_mut() {
-        buttons.clear();
-    }
     let mut out = Out::default();
     if chips.is_empty() {
         return out;
