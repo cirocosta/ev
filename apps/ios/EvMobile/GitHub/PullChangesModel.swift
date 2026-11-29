@@ -253,15 +253,18 @@ final class PullChangesModel {
     /// leaves the page as it was.
     private func failed(_ error: any Error, asked: Int) {
         guard asked == generation, let text = ErrorText(error) else { return }
-        if disclosed < asked, preparing != nil {
+        if (error as? EvError)?.status == 409 {
+            // the server refused the newest read: the pair on screen, and
+            // any older page still being prepared, are gone. The rows stay
+            // readable; nothing more is read or written against them until
+            // a page of the new pair commits.
+            preparing?.cancel()
+            preparing = nil
+            disclosed = asked
+            stale = true
+        } else if disclosed < asked, preparing != nil {
             // an older page still being prepared commits after this.
             placing = disclosed
-        }
-        if (error as? EvError)?.status == 409 {
-            // the pair on screen is gone: it stays readable, and nothing
-            // more is read or written against it until a page of the new
-            // pair commits.
-            stale = true
         }
         self.error = text
         loaded = true
