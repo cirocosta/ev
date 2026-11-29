@@ -3,7 +3,7 @@
 
 v [turn] Turn 1  done  18:09:01  "Run `nproc` on this machine and report the output. Do not change files."
     [user p] Run `nproc` on this machine and report the output. Do not change files.
-  v [group] 3 commands
+  v [group] Ran 3 commands
     > [tool] Ran nproc  1 lines  [Completed]
         [cmd 1+1 preview] nproc
         [term 1+1 preview] 16

@@ -25,7 +25,7 @@ v [turn] Turn 1  done  12:00:00  "Synthetic terminal study — replay recorded s
     [end] done  Worked for 0.0s  0 in / 0 out
 v [turn] Turn 2  done  12:00:00  "Continue following that same process. This is a second synthetic turn."
     [user p] Continue following that same process. This is a second synthetic turn.
-  v [group] 3 commands  27 tests, 1 failed  2 calls failed
+  v [group] Ran 3 commands  27 tests, 1 failed  2 calls failed
     > [tool] Ran printf "Independent synthetic process\n"  1 lines  [Completed]
         [cmd 1+1 preview] printf "Independent synthetic process\\n"
         [term 1+1 preview] Independent synthetic process

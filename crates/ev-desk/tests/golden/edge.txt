@@ -4,7 +4,7 @@ c3a1ab727d78  first task
 v [turn] Turn 1  failed  10:00:03  "first task"
     [user p] first task
     [ans p] Running two tools.
-  v [group] 2 tool calls  1 command · 1 subagent  1 call failed
+  v [group] Ran a command, used an agent  1 call failed
       [tool] Attempted to start false  (failed: exit status 1)
     > [tool] Waited for xps · agent 5d78c9487205
     [note Compact] Earlier messages compacted for the model

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use ev_protocol::Time;
 
 use super::model::{Fold, GroupHead};
-use super::tools::{count_tests, noun, plural};
+use super::tools::{count_tests, plural};
 
 /// How many nouns activity counts tell apart.
 const NOUNS: usize = 14;
@@ -240,75 +240,52 @@ impl Agg {
         self.calls + self.thoughts
     }
 
-    /// "3 commands", "5 tool calls", "2 thoughts".
+    /// One sentence for the run, as the iOS app's `ToolSummary` says it:
+    /// "Ran 3 commands, read 2 files", or "2 thoughts" for a run with no
+    /// calls. Past three kinds the rest are summed: "Ran 3 commands, read
+    /// 2 files, 4 other calls".
     fn label(&self) -> String {
         if self.calls == 0 {
             return plural(self.thoughts, "thought", "thoughts");
         }
-        let (one, many) = if self.non_memory == 0 {
-            ("memory action", "memory actions")
-        } else if self.non_shell == 0 {
-            ("command", "commands")
+        let mut list: Vec<String> = Vec::new();
+        if self.non_memory == 0 {
+            for ((verb, _), count) in ACTIONS.iter().zip(self.actions) {
+                if count > 0 {
+                    list.push(memory_phrase(verb, count));
+                }
+            }
+            let ran = self.other - self.other_skipped;
+            if ran > 0 {
+                list.push(memory_phrase("", ran));
+            }
+            if self.other_skipped > 0 {
+                list.push(format!(
+                    "skipped {}",
+                    plural(self.other_skipped, "call", "calls")
+                ));
+            }
         } else {
-            ("tool call", "tool calls")
-        };
-        plural(self.calls, one, many)
+            for &n in &self.order {
+                let count = self.nouns[n as usize];
+                if count > 0 {
+                    list.push(phrase(NOUN_NAMES[n as usize], count));
+                }
+            }
+            if self.skipped > 0 {
+                list.push(format!("skipped {}", plural(self.skipped, "call", "calls")));
+            }
+        }
+        sentence(&bounded(&list))
     }
 
-    /// A short tally of the calls and their test results; empty when it
-    /// would only repeat the label.
-    fn tally(&self, label: &str) -> String {
-        if self.calls == 0 {
+    /// The test results of the run's commands, once none runs; empty
+    /// when it ran no tests.
+    fn tally(&self) -> String {
+        if self.calls == 0 || self.tests.0 == 0 {
             return String::new();
         }
-        let mut parts: Vec<String> = Vec::new();
-        if self.non_shell == 0 {
-            // commands have no tally, but their tests do.
-        } else if self.non_memory == 0 {
-            for ((_, word), count) in ACTIONS.iter().zip(self.actions) {
-                if count > 0 {
-                    parts.push(format!("{count} {word}"));
-                }
-            }
-            if self.other > 0 {
-                let mut other = Vec::new();
-                let ran = self.other - self.other_skipped;
-                if ran > 0 {
-                    other.push(plural(ran, "memory action", "memory actions"));
-                }
-                if self.other_skipped > 0 {
-                    other.push(format!(
-                        "{} skipped",
-                        plural(self.other_skipped, "call", "calls")
-                    ));
-                }
-                parts.push(bounded(&other));
-            }
-        } else {
-            let mut list: Vec<String> = self
-                .order
-                .iter()
-                .map(|&n| {
-                    let (one, many) = noun(NOUN_NAMES[n as usize]);
-                    plural(self.nouns[n as usize], one, many)
-                })
-                .collect();
-            if self.skipped > 0 {
-                list.push(format!("{} skipped", plural(self.skipped, "call", "calls")));
-            }
-            parts.push(bounded(&list));
-        }
-        let mut tally = parts.join(" · ");
-        if tally == label {
-            tally.clear();
-        }
-        if self.tests.0 > 0 {
-            if !tally.is_empty() {
-                tally.push_str(" · ");
-            }
-            tally.push_str(&count_tests(self.tests.0, self.tests.1));
-        }
-        tally
+        count_tests(self.tests.0, self.tests.1)
     }
 
     /// The head row. `preview` is the last call's hint while it runs.
@@ -322,7 +299,7 @@ impl Agg {
         let tally = if preview.is_some() {
             String::new()
         } else {
-            self.tally(&label)
+            self.tally()
         };
         GroupHead {
             label: label.into(),
@@ -344,15 +321,72 @@ impl Agg {
     }
 }
 
-/// The first parts of a tally, with the rest summed: `A · B · 3 other
+/// The first parts of a sentence, with the rest summed: `A, B, 3 other
 /// calls`.
 fn bounded(list: &[String]) -> String {
     if list.len() <= PARTS {
-        return list.join(" · ");
+        return list.join(", ");
     }
+    // every phrase holds its count as its only number, or none for one
     let other: usize = list[2..]
         .iter()
-        .filter_map(|part| part.split_once(' ')?.0.parse::<usize>().ok())
+        .map(|part| {
+            part.split(' ')
+                .find_map(|word| word.parse::<usize>().ok())
+                .unwrap_or(1)
+        })
         .sum();
-    format!("{} · {} · {other} other calls", list[0], list[1])
+    format!("{}, {}, {other} other calls", list[0], list[1])
+}
+
+/// `text` with its first letter in upper case.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// What `count` calls of the tool `name` did: "ran a command", "read 2
+/// files". The iOS app says the same for the tools it names.
+fn phrase(name: &str, count: u32) -> String {
+    let (one, many) = match name {
+        "shell" => ("ran a command", "ran {} commands"),
+        "read_file" => ("read a file", "read {} files"),
+        "edit_file" => ("edited a file", "edited {} files"),
+        "machines" => ("looked up machines", "looked up machines {} times"),
+        "grep_files" => ("searched once", "searched {} times"),
+        "subagent" => ("used an agent", "used {} agents"),
+        "codemode" => ("ran a program", "ran {} programs"),
+        "skill" => ("loaded a skill", "loaded {} skills"),
+        "memory" => ("used memory", "used memory {} times"),
+        "browser" => ("used the browser", "used the browser {} times"),
+        "mcp_search" => ("searched for tools", "searched for tools {} times"),
+        "mcp_select_tool" => ("selected a tool", "selected {} tools"),
+        n if n.starts_with("mcp__") => ("called an MCP tool", "called {} MCP tools"),
+        _ => ("used a tool", "used {} tools"),
+    };
+    if count == 1 {
+        one.to_owned()
+    } else {
+        many.replace("{}", &count.to_string())
+    }
+}
+
+/// What `count` memory actions of the kind `verb` did; an empty `verb`
+/// is any other action.
+fn memory_phrase(verb: &str, count: u32) -> String {
+    let (one, many) = match verb {
+        "add" => ("added a memory", "added {} memories"),
+        "update" => ("updated a memory", "updated {} memories"),
+        "forget" => ("forgot a memory", "forgot {} memories"),
+        "search" => ("searched memory", "searched memory {} times"),
+        _ => ("used memory", "used memory {} times"),
+    };
+    if count == 1 {
+        one.to_owned()
+    } else {
+        many.replace("{}", &count.to_string())
+    }
 }

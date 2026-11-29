@@ -3,7 +3,7 @@
 
 v [turn] Turn 1  done  18:08:57  "Pick the idle machine of my tailnet with the most CPUs, other than this one, and run 'nproc' there with a subagent. Tell me which machine you picked and why, in..."
     [user p] Pick the idle machine of my tailnet with the most CPUs, other than this one, and run 'nproc' there with a subagent. Tell me which machine you picked and why, in one line.
-  v [group] 2 tool calls  1 machine lookup · 1 subagent
+  v [group] Looked up machines, used an agent
     > [tool] Listed machines   8 lines
         [out 1+8 preview] ciros-macbook-air (this machine) ...
     > [tool] Scheduled agent xps · Run `nproc` on this machine and report the output. Do not change files.  5 lines

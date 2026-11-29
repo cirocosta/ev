@@ -606,7 +606,7 @@ fn groups_form_grow_and_end() {
     let head = group(&two, 2);
     assert_eq!(
         (&*head.label, head.calls, head.running),
-        ("2 commands", 2, true)
+        ("Ran 2 commands", 2, true)
     );
     assert_eq!(
         head.preview.as_deref(),
@@ -635,7 +635,7 @@ fn groups_form_grow_and_end() {
         "the first call is untouched"
     );
     assert!(rows(&done)[4].same(rows(&three)[4]));
-    assert_eq!(group(&three, 2).label.as_ref(), "3 commands");
+    assert_eq!(group(&three, 2).label.as_ref(), "Ran 3 commands");
 
     // streaming text does not touch the group: the product has no rule
     // that holds a group open for it, and Compact folds groups of a
@@ -702,7 +702,7 @@ fn a_run_needs_two_items_and_an_answer_or_a_message_ends_it() {
             _ => None,
         })
         .collect();
-    assert_eq!(heads, ["2 commands", "2 commands"]);
+    assert_eq!(heads, ["Ran 2 commands", "Ran 2 commands"]);
 }
 
 #[test]
@@ -742,7 +742,7 @@ fn approvals_questions_notes_session_send_and_plans_end_a_run() {
     // predecessor.
     assert_eq!(
         labels,
-        ["2 commands@1", "3 commands@1", "2 commands@1"],
+        ["Ran 2 commands@1", "Ran 3 commands@1", "Ran 2 commands@1"],
         "{}",
         shape(&snap)
     );
@@ -824,7 +824,7 @@ fn thoughts_count_in_a_group_and_a_group_can_be_only_thoughts() {
     let head = group(&snap, 2);
     assert_eq!(
         (&*head.label, head.thoughts, head.calls),
-        ("1 command", 2, 1)
+        ("Ran a command", 2, 1)
     );
     // a segment that still receives text is live.
     feed.push(
@@ -848,14 +848,15 @@ fn group_labels_name_memory_actions_and_mixed_calls() {
     }
     let snap = feed.snap();
     let head = group(&snap, 2);
-    assert_eq!(head.label.as_ref(), "2 memory actions");
-    assert_eq!(head.tally.as_ref(), "1 added · 1 searched");
+    // one sentence, as the iOS app says a run of tools
+    assert_eq!(head.label.as_ref(), "Added a memory, searched memory");
+    assert_eq!(head.tally.as_ref(), "");
     feed.call("r1", "read_file", json!({"path": "/work/a"}));
     feed.result("r1", "x");
     let snap = feed.snap();
     let head = group(&snap, 2);
-    assert_eq!(head.label.as_ref(), "3 tool calls");
-    assert_eq!(head.tally.as_ref(), "2 memory actions · 1 file read");
+    assert_eq!(head.label.as_ref(), "Used memory 2 times, read a file");
+    assert_eq!(head.tally.as_ref(), "");
 }
 
 /// A finished command, with the server's measure of its run unless `run`
@@ -926,8 +927,8 @@ fn a_group_counts_failures_changes_and_elapsed_time() {
         Some(10_500),
         "from the first start to the last end"
     );
-    assert_eq!(head.label.as_ref(), "2 tool calls");
-    assert_eq!(head.tally.as_ref(), "1 edit · 1 command");
+    assert_eq!(head.label.as_ref(), "Edited a file, ran a command");
+    assert_eq!(head.tally.as_ref(), "");
 }
 
 /// A feed whose answer text is streamed in frames of `sizes` and then

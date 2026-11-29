@@ -3,7 +3,7 @@ ae8643d375ae  Create hello.txt with two lines (hello, world). Then edit the seco
 
 v [turn] Turn 1  done  21:41:58  "Create hello.txt with two lines (hello, world). Then edit the second line to say 'there'. Then read it back, grep for 'hello' in the directory, and run `wc -l h..."
     [user p] Create hello.txt with two lines (hello, world). Then edit the second line to say 'there'. Then read it back, grep for 'hello' in the directory, and run `wc -l hello.txt`. Be brief.
-  v [group] 6 tool calls  2 edits · 2 files read · 2 other calls  +3 -1
+  v [group] Edited 2 files, read 2 files, 2 other calls  +3 -1
     > [tool] Created ./hello.txt  +2 -0  1 lines
     > [tool] Read ./hello.txt  2 lines
     v [tool] Edited ./hello.txt  +1 -1

@@ -3,7 +3,7 @@
 
 v [turn] Turn 1  done  22:02:47  "Run these three shell commands one at a time: 'uname -a', 'sleep 2 && date', and 'ls -la /tmp/ev-tl'. Then use one subagent (on this machine) to count the lines..."
     [user p] Run these three shell commands one at a time: 'uname -a', 'sleep 2 && date', and 'ls -la /tmp/ev-tl'. Then use one subagent (on this machine) to count the lines of /etc/hosts with wc and report back. Then answer in one short sentence.
-  v [group] 4 tool calls  3 commands · 1 subagent  11s
+  v [group] Ran 3 commands, used an agent  11s
     > [tool] Ran uname -a  0.0s  1 lines  [Completed]
         [cmd 1+1 preview] uname -a
         [term 1+1 preview] Darwin Ciros-MacBook-Air.local 24.6.0 Darwin Kernel Version 24.6.0: Mon Jul 14 11:30:51 PDT 2025; root:xnu-11417.140.69~1/RELEASE_ARM64_T8112 arm64

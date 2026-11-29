@@ -1,6 +1,6 @@
 v [turn] Turn 1  done  22:21:56  "Run the tests in this module and tell me which cases fail and why. Do not change any file yet."
     [user p] Run the tests in this module and tell me which cases fail and why. Do not change any file yet.
-  v [group] 2 commands  1 call failed
+  v [group] Ran 2 commands  1 call failed
     > [tool] Ran pwd; ls -la; find . -maxdepth 2 -type f \( -name 'package.json' -o -name 'pyproject.toml' -o - …  9 lines  [Completed]
         [cmd 1+1 preview] pwd; ls -la; find . -maxdepth 2 -type f \\( -name 'package.json' -o -name 'pyproject.toml' -o -name 'go.mod' -o -name 'README*' -o -name 'Makefile' \\)
         [term 1+9 preview] /private/tmp/ev-df-work ...
@@ -25,7 +25,7 @@ v [turn] Turn 1  done  22:21:56  "Run the tests in this module and tell me which
     [end] done  Worked for 12s  6.0k in / 337 out
 v [turn] Turn 2  done  22:22:09  "Now fix Count so every case passes, with the smallest change. Use edit_file, then run the tests again."
     [user p] Now fix Count so every case passes, with the smallest change. Use edit_file, then run the tests again.
-  v [group] 2 tool calls  1 edit · 1 command  +1 -1
+  v [group] Edited a file, ran a command  +1 -1
     v [tool] Edited ./wordcount.go  +1 -1
         [diff] 2 lines +1 -1 words 2  0/0-return len(strings.Split(text, " "))  0/0+return len(strings.Fields(text))
     > [tool] Ran go test -v ./...; git diff -- wordcount.go  19 lines  [Completed]
@@ -39,7 +39,7 @@ v [turn] Turn 2  done  22:22:09  "Now fix Count so every case passes, with the s
     [end] done  Worked for 6.7s  7.3k in / 163 out
 v [turn] Turn 3  done  22:22:17  "Top breaks ties by map order, which is random. Make it return the word that reached the highest count first, add a test for a tie, and run the tests."
     [user p] Top breaks ties by map order, which is random. Make it return the word that reached the highest count first, add a test for a tie, and run the tests.
-  v [group] 2 tool calls  2 files read
+  v [group] Read 2 files
     > [tool] Read ./wordcount.go  25 lines
         [out 1+15 preview] 1: // Package wordcount counts words in text. ...
         [out 16+10 more] 16: 	counts := map[string]int{} ...
@@ -47,7 +47,7 @@ v [turn] Turn 3  done  22:22:17  "Top breaks ties by map order, which is random.
         [out 1+15 preview] 1: package wordcount ...
         [out 16+8 more] 16: 	} ...
     [ans p] `Top` already processes words in input order and updates the winner only for a strictly higher count, so ties are deterministic—not based on map iteration. I’ll document that behavior and add a regression test where the word that reaches the highest count first is not the first word in the input.
-  v [group] 3 tool calls  2 edits · 1 command  +8 -0
+  v [group] Edited 2 files, ran a command  +8 -0
     v [tool] Edited ./wordcount.go  +1 -0
         [diff] 2 lines +1 -0  0/0 // Top returns the most frequent word, or "" for empty text.  0/0+// Ties favor the word that reached the highest count first.
     v [tool] Edited ./wordcount_test.go  +7 -0
