@@ -80,6 +80,46 @@ private func keptBytes(_ dir: URL) -> Int {
     #expect(slices.flatMap(\.self) == Array(1 ... 5000))
 }
 
+/// A stopped reader holds the disk read back too (#1903): of a kept log
+/// of 5,000 or 20,000 records of mixed sizes, only a bounded slice is
+/// read ahead while the reader holds still, and each slice is charged
+/// its bytes in the handoff. Resumed, the reader gets every record, in
+/// order, then the stream connects.
+@Test(arguments: [5000, 20000])
+func aStoppedReaderHoldsTheDiskReadBack(count: Int) async throws {
+    let dir = scratch()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let seed = EventLog(directory: dir)
+    let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
+    let sizes = [40, 400, 4096]
+    let lines = (1 ... UInt64(count)).map { ($0, Data(big($0, size: sizes[Int($0) % 3]).utf8)) }
+    seed.keep(key, lines, in: seed.kept(key).generation)
+
+    let log = EventLog(directory: dir)
+    let client = ServerStub.client(log: log) { _, _ in .lines([live]) }
+    let handoff = Handoff()
+    var seqs: [UInt64] = []
+    var checkedWhileStopped = 0
+    for await element in client.follow("s", after: 0, lineage: nil, handoff: handoff) {
+        if case let .events(events) = element {
+            if seqs.isEmpty {
+                try await Task.sleep(for: .milliseconds(300))
+                checkedWhileStopped = log.checked.withLock(\.self)
+            }
+            seqs += events.map(\.seq)
+        }
+        if case .connected = element {
+            break
+        }
+    }
+    // the slice taken, the one waiting in the handoff, and the one its
+    // producer read before it waited.
+    #expect(checkedWhileStopped <= 4 * EvClient.keptSlice, "read ahead: \(checkedWhileStopped) lines")
+    #expect(handoff.held.peakBytes > 0, "disk slices charged no bytes")
+    #expect(handoff.held.peakBytes <= handoff.limits.bytes + 4096 + 200)
+    #expect(seqs == Array(1 ... UInt64(count)))
+}
+
 /// A kept line that is valid JSON with the next seq, but no record this
 /// app can decode: the records before it are handed over, and the
 /// server is asked from the last of them, not from the end of the file.

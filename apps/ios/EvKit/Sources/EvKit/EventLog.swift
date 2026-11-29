@@ -38,6 +38,9 @@ public final class EventLog: Sendable {
     private let entries = OSAllocatedUnfairLock(initialState: [String: Entry]())
     /// A look for room is due at launch.
     private let growth = OSAllocatedUnfairLock(initialState: Growth(pruning: true))
+    /// How many lines reads have checked, for tests of how far a read
+    /// runs ahead of its reader.
+    let checked = OSAllocatedUnfairLock(initialState: 0)
     /// Runs a look for room away from whoever is writing: on a utility
     /// task, or when a test says.
     private let background: @Sendable (@escaping @Sendable () -> Void) -> Void
@@ -121,8 +124,7 @@ public final class EventLog: Sendable {
         public var lineage: String?
         /// How many lines were decoded to give this, and how many bytes
         /// were passed over undecoded, for tests.
-        var decoded = 0
-        var passed = 0
+        var decoded = 0, passed = 0
 
         /// Every record, decoded at once: for a short log, or a test.
         public var events: [Event] {
@@ -133,13 +135,8 @@ public final class EventLog: Sendable {
     /// Kept lines, a copy of their bytes with where each line is, which a
     /// change to the file after the read cannot touch.
     public struct Lines: Sendable {
-        let data: Data
-        let ranges: [Range<Int>]
-
-        init(data: Data = Data(), ranges: [Range<Int>] = []) {
-            self.data = data
-            self.ranges = ranges
-        }
+        var data = Data()
+        var ranges: [Range<Int>] = []
 
         public var count: Int {
             ranges.count
@@ -169,49 +166,117 @@ public final class EventLog: Sendable {
     /// When the file is the one this launch read or wrote, to the byte,
     /// those lines are passed over undecoded: record n is line n. When it
     /// holds all of them and nothing more, the file is not read at all.
+    ///
+    /// All at once: `open` and `next` read the same in bounded slices.
     public func kept(_ key: String, after: UInt64 = 0) -> Kept {
+        var reading = open(key, after: after)
+        var data = Data()
+        var ranges: [Range<Int>] = []
+        while !reading.done {
+            let lines = next(key, &reading, records: .max, bytes: .max)
+            let base = data.count
+            data.append(lines.data)
+            ranges += lines.ranges.map { ($0.lowerBound + base) ..< ($0.upperBound + base) }
+        }
+        return Kept(
+            lines: Lines(data: data, ranges: ranges), cursor: reading.cursor, generation: reading.generation,
+            lineage: reading.cursor > 0 ? reading.lineage : nil, decoded: reading.decoded, passed: reading.passed
+        )
+    }
+
+    /// A read of one log in slices (#1903), pinned to the file and the
+    /// generation it began on: the per-file lock is held for one slice at
+    /// a time, never across whatever its reader awaits between them.
+    public struct Reading: Sendable {
+        /// The last record checked so far; once `done`, the last of all.
+        public internal(set) var cursor: UInt64 = 0
+        public let generation: UInt64
+        /// The life the file's records are of, if it was named for them.
+        public let lineage: String?
+        /// Whether the file may hold records: known before they are read.
+        public let holdsRecords: Bool
+        public internal(set) var done = false
+        /// The file was replaced or deleted under the read, which ended
+        /// there: what was handed over is all this read gives.
+        public internal(set) var lost = false
+        let file: UInt64?
+        let after: UInt64
+        var verified: Bool
+        /// Bytes from the start of the file checked good so far.
+        var offset = 0
+        /// The last record handed over: a check started anew hands none twice.
+        var handed: UInt64 = 0
+        var decoded = 0, passed = 0
+    }
+
+    /// Starts a read of `key`'s records after `after`, reading none yet.
+    public func open(_ key: String, after: UInt64 = 0) -> Reading {
         let url = file(key)
         return entry(key).state.withLock { state in
-            let handle = try? FileHandle(forUpdating: url)
+            let handle = try? FileHandle(forReadingFrom: url)
             defer { try? handle?.close() }
-            let identity = handle.flatMap(Self.identity)
-            if let identity, after > 0, state.held == Held(cursor: after, bytes: identity.bytes, file: identity.file) {
-                // opened now: the last to be deleted for room.
-                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-                return Kept(cursor: after, generation: state.generation, lineage: state.lineage)
-            }
-            guard let handle, let identity, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+            guard let identity = handle.flatMap(Self.identity) else {
                 if state.held?.file != nil || state.held == nil {
                     state.generation += 1
                 }
                 (state.held, state.lineage) = (Held(), nil)
-                return Kept(cursor: 0, generation: state.generation)
-            }
-            let known = Held(cursor: state.held?.cursor ?? 0, bytes: UInt64(data.count), file: identity.file)
-            let verified = after > 0 && after <= known.cursor && state.held == known && identity.bytes == known.bytes
-            var read = Self.read(data, after: after, verified: verified)
-            if verified, read.good != data.count {
-                // anything short of the whole file read well is checked anew.
-                let (decoded, passed) = (read.decoded, read.passed)
-                read = Self.read(data, after: after, verified: false)
-                (read.decoded, read.passed) = (read.decoded + decoded, passed)
-            }
-            if read.good < data.count {
-                try? handle.truncate(atOffset: UInt64(read.good))
+                return Reading(
+                    generation: state.generation, lineage: nil, holdsRecords: false, done: true,
+                    file: nil, after: after, verified: false
+                )
             }
             // opened now: the last to be deleted for room.
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+            if after > 0, state.held == Held(cursor: after, bytes: identity.bytes, file: identity.file) {
+                return Reading(
+                    cursor: after, generation: state.generation, lineage: state.lineage, holdsRecords: true,
+                    done: true, file: identity.file, after: after, verified: true
+                )
+            }
+            let known = Held(cursor: state.held?.cursor ?? 0, bytes: identity.bytes, file: identity.file)
+            let verified = after > 0 && after <= known.cursor && state.held == known
             if state.held?.file != identity.file {
                 // not the file the followers so far were adding to.
                 state.generation += 1
             }
-            state.held = Held(cursor: read.cursor, bytes: UInt64(read.good), file: identity.file)
-            state.lineage = read.cursor > 0 ? lineage(key, of: identity.file) : nil
-            return Kept(
-                lines: read.lines(of: data), cursor: read.cursor, generation: state.generation,
-                lineage: state.lineage, decoded: read.decoded, passed: read.passed
+            return Reading(
+                generation: state.generation, lineage: lineage(key, of: identity.file),
+                holdsRecords: identity.bytes > 0, file: identity.file, after: after, verified: verified
             )
         }
+    }
+
+    /// The next slice of a read: at most `records` lines and about
+    /// `bytes`, at least one when there is one. Empty, and `done`, at the
+    /// end; there the file is cut back to its good records, as `kept`
+    /// does, and what it holds is noted for the followers adding to it.
+    public func next(_ key: String, _ reading: inout Reading, records: Int, bytes: Int) -> Lines {
+        guard !reading.done else { return Lines() }
+        let url = file(key)
+        let before = reading
+        let (lines, after) = entry(key).state.withLock { state -> (Lines, Reading) in
+            var reading = before
+            guard state.generation == reading.generation, let handle = try? FileHandle(forUpdating: url),
+                  let identity = Self.identity(handle), identity.file == reading.file,
+                  let data = try? Data(contentsOf: url, options: .mappedIfSafe)
+            else {
+                (reading.done, reading.lost) = (true, true)
+                return (Lines(), reading)
+            }
+            defer { try? handle.close() }
+            let read = Self.read(data, from: &reading, records: records, bytes: bytes)
+            if reading.done {
+                if reading.offset < data.count {
+                    try? handle.truncate(atOffset: UInt64(reading.offset))
+                }
+                state.held = Held(cursor: reading.cursor, bytes: UInt64(reading.offset), file: identity.file)
+                state.lineage = reading.cursor > 0 ? reading.lineage : nil
+            }
+            return (read.lines(of: data), reading)
+        }
+        checked.withLock { $0 += after.decoded - before.decoded }
+        reading = after
+        return lines
     }
 
     /// Adds records to the log read as `generation`: each with its seq, in
@@ -381,10 +446,6 @@ private extension EventLog {
     struct Read {
         /// Where each record after the seq asked for is in the file.
         var records: [Range<Int>] = []
-        var cursor: UInt64 = 0
-        var good = 0
-        var decoded = 0
-        var passed = 0
 
         /// The records' lines, copied out of `data`, which may be the
         /// file mapped and so change under a later reader.
@@ -401,41 +462,64 @@ private extension EventLog {
         var seq: UInt64 = 0
     }
 
-    /// Reads the records of `data`, giving those after `after`. Each line
-    /// is decoded to see that it is the record after the one before it,
-    /// unless the file is `verified` to be what was read or written
-    /// before: its first `after` lines are then those records, as the
-    /// journal numbers them from 1 with none left out.
-    static func read(_ data: Data, after: UInt64, verified: Bool) -> Read {
-        data.withUnsafeBytes { bytes in
+    /// Reads on from where `reading` stands in `data`, giving at most
+    /// `records` of the records after its `after`, and about `bytes` of
+    /// them. Each line is decoded to see that it is the record after the
+    /// one before it, unless the file is `verified` to be what was read
+    /// or written before: its first `after` lines are then those records,
+    /// as the journal numbers them from 1 with none left out. A verified
+    /// read that does not reach the end of the file well is checked anew
+    /// from the start, handing over none of its records twice.
+    static func read(_ data: Data, from reading: inout Reading, records: Int, bytes: Int) -> Read {
+        data.withUnsafeBytes { raw in
             var read = Read()
-            guard let base = bytes.baseAddress else { return read }
+            guard let base = raw.baseAddress else {
+                reading.done = true
+                return read
+            }
             func newline(from offset: Int) -> Int? {
-                guard offset < bytes.count,
-                      let end = memchr(base + offset, 0x0A, bytes.count - offset) else { return nil }
+                guard offset < raw.count,
+                      let end = memchr(base + offset, 0x0A, raw.count - offset) else { return nil }
                 return base.distance(to: end)
             }
 
-            if verified {
-                for _ in 0 ..< after {
-                    guard let end = newline(from: read.good) else { return Read() }
-                    read.good = end + 1
+            if reading.verified, reading.offset == 0, reading.cursor == 0 {
+                // record n is line n: the first `after` pass undecoded.
+                var good: Int? = 0
+                for _ in 0 ..< reading.after {
+                    good = good.flatMap(newline(from:)).map { $0 + 1 }
                 }
-                read.cursor = after
-                read.passed = read.good
+                reading.verified = good != nil
+                (reading.offset, reading.cursor, reading.passed) = good.map { ($0, reading.after, $0) } ?? (0, 0, 0)
             }
             let decoder = JSONDecoder()
-            while let end = newline(from: read.good) {
-                read.decoded += 1
-                let line = data[(data.startIndex + read.good) ..< (data.startIndex + end)]
-                guard let record = try? decoder.decode(Numbered.self, from: line),
-                      record.seq == read.cursor + 1 else { break }
-                if record.seq > after {
-                    read.records.append(read.good ..< end)
+            var taken = 0
+            while true {
+                if !read.records.isEmpty, read.records.count >= records || taken >= bytes {
+                    return read
                 }
-                read.cursor = record.seq
-                read.good = end + 1
+                guard let end = newline(from: reading.offset) else { break }
+                reading.decoded += 1
+                let line = data[(data.startIndex + reading.offset) ..< (data.startIndex + end)]
+                guard let record = try? decoder.decode(Numbered.self, from: line),
+                      record.seq == reading.cursor + 1 else { break }
+                if record.seq > max(reading.after, reading.handed) {
+                    read.records.append(reading.offset ..< end)
+                    reading.handed = record.seq
+                    taken += end - reading.offset
+                }
+                reading.cursor = record.seq
+                reading.offset = end + 1
             }
+            if reading.verified, reading.offset != raw.count {
+                // anything short of the whole file read well is checked anew.
+                reading.verified = false
+                (reading.offset, reading.cursor) = (0, 0)
+                let more = Self.read(data, from: &reading, records: records - read.records.count, bytes: bytes - taken)
+                read.records += more.records
+                return read
+            }
+            reading.done = true
             return read
         }
     }
