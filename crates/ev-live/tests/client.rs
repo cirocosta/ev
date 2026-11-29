@@ -1287,7 +1287,7 @@ fn an_api_mismatch_is_the_local_machines_lost_reason() {
     alpha.set_api(ev_protocol::API + 1);
     let rig = rig(config(&alpha));
     let want = format!(
-        "the local ev server speaks API {}, and this client speaks API {}; update one of them",
+        "the ev server speaks API {} (build fake), and this client speaks API {}; update one of them",
         ev_protocol::API + 1,
         ev_protocol::API
     );
@@ -1620,9 +1620,13 @@ async fn a_follow_of_an_unknown_machine_says_so_after_ten_seconds_and_keeps_wait
     assert!(rx.try_recv().is_err(), "nothing before ten seconds");
     tokio::time::sleep(Duration::from_secs(2)).await;
     let batch = rx.try_recv().expect("the report");
-    assert_eq!(
-        batch.signals,
-        [ev_live::Signal::Lost("machine ghost is not known".into())]
+    // the discovery's own failure, not "machine ghost is not known": the
+    // follow and the directory give the reader the same reason
+    assert!(
+        matches!(&batch.signals[..], [ev_live::Signal::Lost(why)]
+            if why.contains("run ev or ev serve to start one")),
+        "{:?}",
+        batch.signals
     );
     // it keeps waiting, and says it only once.
     tokio::time::sleep(Duration::from_secs(30)).await;

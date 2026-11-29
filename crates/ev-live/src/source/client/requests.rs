@@ -246,7 +246,7 @@ async fn client_of(inner: &Inner, machine: &str) -> Result<ev_client::Client, Re
     inner
         .registry
         .client(machine)
-        .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))
+        .ok_or_else(|| RequestError::new(&inner.registry.unknown(&machine)))
 }
 
 pub(super) async fn phone_pairing(
@@ -290,7 +290,7 @@ pub(super) async fn refresh_machine(
     let target = inner
         .registry
         .target(&machine)
-        .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))?;
+        .ok_or_else(|| RequestError::new(&inner.registry.unknown(&machine)))?;
     if target.missing_since.is_some() {
         return Err(RequestError::new(&format!(
             "{machine}: not found on the tailnet"
@@ -977,7 +977,7 @@ pub(super) async fn open_file(
     session: SessionKey,
     path: String,
 ) -> crate::OpenFile {
-    let unknown = || RequestError::new(&format!("machine {} is not known", session.machine));
+    let unknown = || RequestError::new(&inner.registry.unknown(&session.machine));
     let route = if let Some(route) = inner.registry.routed(&session.machine) {
         route
     } else {
@@ -1145,7 +1145,7 @@ pub(super) async fn bind_memory(
     let route = inner
         .registry
         .routed(&machine)
-        .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))?;
+        .ok_or_else(|| RequestError::new(&inner.registry.unknown(&machine)))?;
     let origin = Arc::as_ptr(&inner) as usize;
     Ok(Arc::new(crate::MemoryConnection::bound(
         origin,

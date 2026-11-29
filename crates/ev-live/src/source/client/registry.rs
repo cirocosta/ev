@@ -286,6 +286,16 @@ impl Registry {
         self.state.lock().discovery_error.clone()
     }
 
+    /// Why `machine` has no route: the discovery's own failure when it
+    /// failed, so a command says what the restored tab says, else that
+    /// the machine is not known.
+    pub(super) fn unknown(&self, machine: &str) -> String {
+        self.discovery_error().map_or_else(
+            || format!("machine {machine} is not known"),
+            |why| why.to_string(),
+        )
+    }
+
     /// The local machine's name, `local` before discovery gave one.
     pub(super) fn local_name(&self) -> Arc<str> {
         self.state

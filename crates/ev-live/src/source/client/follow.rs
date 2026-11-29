@@ -52,7 +52,7 @@ impl Inner {
             }
             if !said && started.elapsed() >= UNKNOWN_AFTER {
                 said = true;
-                let lost = Signal::Lost(format!("machine {machine} is not known").into());
+                let lost = Signal::Lost(self.registry.unknown(machine).into());
                 let sent = tokio::select! {
                     () = cancel.cancelled() => false,
                     sent = out.send(Batch::now(vec![lost])) => sent.is_ok(),

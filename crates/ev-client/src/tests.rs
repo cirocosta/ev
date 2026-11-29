@@ -5,6 +5,32 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 #[test]
+fn info_tells_another_api_apart_from_an_unreadable_answer() {
+    let api = ev_protocol::API;
+    let other = api + 1;
+    // another API: told as that, with its build, even when the rest of
+    // the answer is not this client's shape
+    let body = format!(r#"{{"api":{other},"build":"abd9a26","host":7}}"#);
+    let error = decode_info(body.as_bytes()).unwrap_err().to_string();
+    assert!(
+        error.contains(&format!("speaks API {other} (build abd9a26)")) && error.contains("update"),
+        "{error}"
+    );
+    // the same API with a field this client cannot read: named by its
+    // build, and the body is not echoed
+    let body = format!(r#"{{"api":{api},"build":"b1","host":7}}"#);
+    let error = decode_info(body.as_bytes()).unwrap_err().to_string();
+    assert!(
+        error.contains(&format!("same API {api} (build b1) does not decode")),
+        "{error}"
+    );
+    let info = decode_info(format!(r#"{{"api":{api},"build":"b1"}}"#).as_bytes()).unwrap();
+    assert_eq!(info.build, "b1");
+    // not an ev server's answer at all
+    assert!(matches!(decode_info(b"<html>"), Err(Error::Decode(_))));
+}
+
+#[test]
 fn host_disk_is_optional_for_older_servers_and_decodes_byte_capacity() {
     for body in [r#"{"api":9}"#, r#"{"api":9,"host":{}}"#] {
         let info: Info = serde_json::from_str(body).unwrap();
