@@ -752,7 +752,7 @@ mod tests {
         assert!(draft.refs.pills.is_empty());
         // escape keeps a token as text, a space after it too
         let mut draft = Draft::new("ping @types/node");
-        draft.refs.literal.push("types/node".into());
+        draft.refs.literal.push(5..16);
         draft.message.insert(" ");
         let region = draft.refs.follow_edits(&draft.message).unwrap();
         assert!(!draft.lift(region));

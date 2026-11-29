@@ -692,16 +692,22 @@ pub(crate) fn token_at(text: &str, caret: usize) -> Option<(usize, usize)> {
 /// kept that token as plain text.
 fn reading_of(
     field: &TextFieldState,
-    literal: &[String],
+    literal: &[Range<usize>],
     sources_only: bool,
 ) -> Option<(String, Reading)> {
     let text = field.text();
     let (start, end) = token_at(text, field.selection().1)?;
     let token = &text[start + 1..end];
-    if literal.iter().any(|kept| kept == token) {
+    if kept_at(literal, start, end) {
         return None;
     }
     read_in(token, sources_only).map(|reading| (token.to_owned(), reading))
+}
+
+/// Whether Escape kept the token at `start..end` as text: that one
+/// occurrence, not the same words elsewhere.
+fn kept_at(literal: &[Range<usize>], start: usize, end: usize) -> bool {
+    literal.iter().any(|r| r.start == start && r.end == end)
 }
 
 /// Whether `token` (the text after `@`) is plainly a source: a URL, a
@@ -778,7 +784,7 @@ pub(crate) struct Asked {
     /// Enter or Space on a selected pill: open its editor.
     pub(crate) open: Option<Range<usize>>,
     /// Escape on a token: keep it as plain text.
-    pub(crate) kept: Option<String>,
+    pub(crate) kept: Option<Range<usize>>,
 }
 
 /// The keys of the message, taken in order before the field sees them,
@@ -789,7 +795,7 @@ pub(crate) struct Asked {
 /// token, and Escape keeps the token as plain text.
 pub(crate) struct StripKeys<'a> {
     pills: Vec<Range<usize>>,
-    literal: &'a [String],
+    literal: &'a [Range<usize>],
     sources_only: bool,
     pick: &'a mut usize,
     pick_for: &'a mut String,
@@ -904,7 +910,9 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
                 end_token(state);
                 self.asked.attached = true;
             }
-            (Key::Escape, _) => self.asked.kept = Some(token),
+            (Key::Escape, _) => {
+                self.asked.kept = token_at(state.text(), state.selection().1).map(|(s, e)| s..e);
+            }
             _ => return false,
         }
         true
@@ -940,6 +948,21 @@ pub(crate) fn shift(pills: &mut Vec<Pill>, from: usize, old_end: usize, new_len:
         if pill.range.start >= old_end {
             pill.range = pill.range.start + new_len - (old_end - from)
                 ..pill.range.end + new_len - (old_end - from);
+            return true;
+        }
+        false
+    });
+}
+
+/// [`shift`] for bare ranges: those after the edit move, those it
+/// touched are dropped.
+fn shift_ranges(ranges: &mut Vec<Range<usize>>, from: usize, old_end: usize, new_len: usize) {
+    ranges.retain_mut(|r| {
+        if r.end <= from {
+            return true;
+        }
+        if r.start >= old_end {
+            *r = r.start + new_len - (old_end - from)..r.end + new_len - (old_end - from);
             return true;
         }
         false
@@ -994,8 +1017,9 @@ pub(crate) struct Refs {
     next_id: u64,
     /// The message as the pills last knew it.
     known: String,
-    /// Tokens Escape kept as plain text.
-    pub(crate) literal: Vec<String>,
+    /// The tokens Escape kept as plain text, where they are: they move
+    /// with edits as pills do, and an edit inside one reads it again.
+    pub(crate) literal: Vec<Range<usize>>,
     /// The highlighted row of the prefix list, for the token `pick_for`.
     pub(crate) pick: usize,
     pick_for: String,
@@ -1032,6 +1056,7 @@ impl Refs {
     pub(crate) fn reset(&mut self, message: &TextFieldState) {
         self.pills.clear();
         self.undone.clear();
+        self.literal.clear();
         self.open = None;
         self.scan = None;
         message.text().clone_into(&mut self.known);
@@ -1051,6 +1076,7 @@ impl Refs {
         message.select(range.start, range.end);
         message.insert(with);
         shift(&mut self.pills, range.start, range.end, with.len());
+        shift_ranges(&mut self.literal, range.start, range.end, with.len());
         message.text().clone_into(&mut self.known);
     }
 
@@ -1063,6 +1089,7 @@ impl Refs {
         }
         let (from, old_end, new_len) = edit_between(&self.known, new);
         shift(&mut self.pills, from, old_end, new_len);
+        shift_ranges(&mut self.literal, from, old_end, new_len);
         // a pill that became the tail of an @ word (an undo bringing its
         // token back) is that token again; it is kept for a redo
         let mut undone = Vec::new();
@@ -1289,7 +1316,7 @@ impl Refs {
         let caret = message.selection().1;
         let mut found: Vec<(usize, usize, Source)> = tokens(&text)
             .filter(|&(_, end)| ends(&text, end))
-            .filter(|&(start, end)| !self.literal.iter().any(|k| *k == text[start + 1..end]))
+            .filter(|&(start, end)| !kept_at(&self.literal, start, end))
             .filter_map(
                 |(start, end)| match read_in(&text[start + 1..end], self.sources_only) {
                     Some(Reading::Ready { source, .. }) => Some((start, end, source)),
@@ -1337,7 +1364,7 @@ impl Refs {
         if self.scan.as_ref().is_none_or(|(at, _)| *at != key) {
             let text = message.text();
             let found = tokens(text)
-                .filter(|&(start, end)| !self.literal.iter().any(|k| *k == text[start + 1..end]))
+                .filter(|&(start, end)| !kept_at(&self.literal, start, end))
                 .filter(|&(start, end)| {
                     matches!(
                         read_in(&text[start + 1..end], self.sources_only),
@@ -1410,8 +1437,8 @@ impl Refs {
     /// What the keys asked, after the field took its events: a kept
     /// token, a pill to open.
     pub(crate) fn asked(&mut self, asked: &Asked) {
-        if let Some(token) = &asked.kept {
-            self.literal.push(token.clone());
+        if let Some(range) = &asked.kept {
+            self.literal.push(range.clone());
         }
         if let Some(range) = &asked.open
             && let Some(id) = self.pills.iter().find(|p| p.range == *range).map(|p| p.id)
