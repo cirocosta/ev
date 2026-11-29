@@ -406,6 +406,16 @@ impl Finished {
         self.notes_from = at + 1;
     }
 
+    /// Moves the cursor past the note at entry `at`, keeping a checkpoint
+    /// of the notes' edits a stride past the last one.
+    fn pass_note(&mut self, at: usize) {
+        self.cursor = at + 1;
+        let last = self.checkpoints.last().map_or(self.notes_from, |c| c.0);
+        if self.cursor - last >= NOTE_STRIDE {
+            self.checkpoints.push((self.cursor, self.notes));
+        }
+    }
+
     /// Walks the notes again from the checkpoint at or before entry `at`,
     /// which changed.
     fn rewind_notes(&mut self, at: usize) {
@@ -529,6 +539,10 @@ impl Summarizer {
         if !due {
             return Arc::clone(&self.shown);
         }
+        #[cfg(test)]
+        {
+            self.walked += t.entries.len().saturating_sub(self.memo.cursor);
+        }
         let summary = self.summarize(t, now);
         self.computed_at = events;
         self.computed_turns = t.turn_count();
@@ -553,17 +567,6 @@ impl Summarizer {
         // saves after the finished turns are kept as walked, and the cursor
         // passes them: a long run of saves is walked once
         for (at, entry) in t.entries.iter().enumerate().skip(self.memo.cursor) {
-            #[cfg(test)]
-            {
-                self.walked += 1;
-            }
-            if finishing
-                && at > self.memo.notes_from
-                && at - self.memo.checkpoints.last().map_or(self.memo.notes_from, |c| c.0)
-                    >= NOTE_STRIDE
-            {
-                self.memo.checkpoints.push((at, self.memo.notes));
-            }
             if let Entry::Note(ev_protocol::Note::FileEdit { edit, .. }) = entry
                 && in_workspace(&edit.edit.path, cwd)
             {
@@ -575,7 +578,9 @@ impl Summarizer {
                 sink.take(edit.edit.added, edit.edit.removed);
             }
             let Entry::Turn(turn) = entry else {
-                self.memo.cursor = if finishing { at + 1 } else { self.memo.cursor };
+                if finishing {
+                    self.memo.pass_note(at);
+                }
                 continue;
             };
             number += 1;
