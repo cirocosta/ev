@@ -22,6 +22,16 @@ text. Home's box does the same: the new session asks for Plan mode
 before it receives the words. `/goal` on Home starts the session with
 the words as its goal.
 
+From a script, `ev ask --plan -- "Add a --dry-run flag"` turns Plan mode
+on just before it sends the prompt, in a new session or in an idle one
+named with `--id`. With `--input`, `--id` names a session to create or
+retry rather than only one to continue. Without `--plan`, a prompt that
+starts with `/plan` is sent as written, from arguments or stdin. Plan
+mode stays on after the turn. If the server refuses the switch or its
+answer is lost, ev sends no prompt and fails, as one object with
+`--json`. Native plan presentation depends on the provider; pods and
+Claude connections get the planning guidance without `present_plan`.
+
 The model drafts the plan and presents it. When the line above the
 message field reads **Plan ready**, click **Implement until complete**.
 

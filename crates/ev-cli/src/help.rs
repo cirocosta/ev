@@ -72,7 +72,7 @@ pub(super) fn print(args: &[String]) -> Result<()> {
     let examples = match topic {
         Some("show") => "  ev show --answer last\n  ev show --transcript --last 3 --json last",
         Some("ask") => {
-            "  ev ask --json \"explain this repository\"\n  ev ask --id last \"summarize the changes\"\n  git diff --stat | ev ask --stdin \"summarize this diff\""
+            "  ev ask --json \"explain this repository\"\n  ev ask --id last \"summarize the changes\"\n  git diff --stat | ev ask --stdin \"summarize this diff\"\n  ev ask --plan -- \"add a --dry-run flag\""
         }
         Some("sessions") => {
             "  ev sessions --last 5\n  ev sessions --status running\n  ev sessions --search \"release notes\""
