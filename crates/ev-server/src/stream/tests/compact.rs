@@ -349,6 +349,24 @@ fn compact_replay_reads_only_records_with_a_replay_or_an_edit() {
         project_lines(plain, EventView::Compact, &matchers).unwrap(),
         None
     );
+    // each ordinary record is skipped without decoding, also beside one
+    // that is projected in the same piece
+    let ordinary = br#"{"type":"message","seq":5,"message":{"role":"assistant","text":"done"}}"#;
+    assert!(!matchers.may_project(ordinary, EventView::Compact));
+    let edit =
+        br#"{"type":"message","seq":6,"message":{"facts":{"edit":{"path":"a","before":"x"}}}}"#;
+    let mut mixed = ordinary.to_vec();
+    mixed.push(b'\n');
+    mixed.extend_from_slice(edit);
+    mixed.push(b'\n');
+    assert!(matchers.may_project(&mixed, EventView::Compact));
+    let projected = project_lines(&mixed, EventView::Compact, &matchers)
+        .unwrap()
+        .expect("the edit is projected");
+    assert!(
+        projected.starts_with(ordinary),
+        "the ordinary record passes through as logged"
+    );
     // an edit's contents are dropped, its path kept, also when the key is
     // spelled with an escape
     for record in [
