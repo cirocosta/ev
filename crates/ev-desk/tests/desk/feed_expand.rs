@@ -175,7 +175,11 @@ fn inline_diagram_header_is_keyboard_accessible() {
     );
     rig.key(Key::Escape, ev_host::Modifiers::NONE, 0);
     assert!(rig.rect_of("Expanded diagram").is_none());
-    assert_eq!(focused(&mut rig), Some(expand), "Escape returns to the opener");
+    assert_eq!(
+        focused(&mut rig),
+        Some(expand),
+        "Escape returns to the opener"
+    );
 
     for key in [Key::Enter, Key::Escape] {
         rig.send(Event::Key(KeyEvent::new(KeyState::Down, key)));
