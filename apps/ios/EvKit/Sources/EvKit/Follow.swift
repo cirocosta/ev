@@ -83,6 +83,8 @@ public extension EvClient {
     /// How many kept records go in one element: the reader folds them in
     /// slices anyway, and a long kept log is not handed over at once.
     internal static let keptSlice = 128
+    /// About how many bytes of kept lines are read for one element.
+    internal static let keptBytes = 64 << 10
 
     /// Where a follower holding records through `after`, of `lineage`,
     /// stands once it read what `log` kept, which it hands over first.
@@ -95,44 +97,59 @@ public extension EvClient {
         // the stream goes on from where the kept log ends, so the log stays
         // whole. when that is before `after`, the records between come
         // again and are passed over by whoever holds them.
-        var kept = log.kept(key, after: after)
-        if after > 0, kept.cursor > 0, kept.lineage != lineage {
+        var reading = log.open(key, after: after)
+        var callerHeld = after
+        if after > 0, reading.holdsRecords, reading.lineage != lineage {
             // what the caller holds and the kept log are not known to be one
             // journal's: the caller starts over from the kept log, which is
             // left as it is.
             await send(.reset, 1, 0)
-            kept = log.kept(key)
-            position.held = 0
+            reading = log.open(key)
+            callerHeld = 0
         }
-        let callerHeld = position.held
-        position.cursor = kept.cursor
-        position.held = max(position.held, kept.cursor)
-        position.generation = kept.generation
-        if kept.cursor > 0 {
-            position.lineage = kept.lineage
-        }
-        if let lineage = position.lineage, kept.cursor > 0 {
-            // named before its records, so a caller that folds them and goes
-            // away before the server answers comes back as of their life.
-            await send(.named(lineage), 1, 0)
-        }
-        // decoded and handed over a slice at a time, each waiting for room
-        // in the handoff: the log is never held whole as events.
-        let lines = kept.lines
-        for start in stride(from: 0, to: lines.count, by: keptSlice) {
-            let wanted = start ..< min(start + keptSlice, lines.count)
-            let slice = lines.events(wanted)
-            if !slice.isEmpty {
-                await send(.events(slice), slice.count, 0)
+        position.generation = reading.generation
+        if reading.holdsRecords {
+            position.lineage = reading.lineage
+            if let lineage = reading.lineage {
+                // named before its records, so a caller that folds them and
+                // goes away before the server answers comes back as of
+                // their life.
+                await send(.named(lineage), 1, 0)
             }
-            if slice.count < wanted.count {
-                // a line checked but not decodable: the view holds what
-                // came before it, and the server is asked from there.
-                let last = kept.cursor - UInt64(lines.count - start - slice.count)
-                position.cursor = last
-                position.held = max(callerHeld, last)
+        }
+        // read, decoded and handed over a slice at a time, each after the
+        // handoff made room for the one before: a reader that holds still
+        // holds the disk read back, and the log is never held whole (#1903).
+        var handed: UInt64?
+        var whole = true
+        while !reading.done {
+            guard !Task.isCancelled else {
+                whole = false
                 break
             }
+            let lines = log.next(key, &reading, records: keptSlice, bytes: keptBytes)
+            let slice = lines.events(0 ..< lines.count)
+            if let last = slice.last {
+                await send(.events(slice), slice.count, lines.data.count)
+                handed = last.seq
+            }
+            if slice.count < lines.count {
+                // a line checked but not decodable: the rest is read to note
+                // where the log ends, and handed over no further.
+                whole = false
+                while !reading.done {
+                    _ = log.next(key, &reading, records: .max, bytes: .max)
+                }
+            }
+        }
+        // the stream goes on from where the kept log ends, so the log stays
+        // whole. when that is before `after`, the records between come
+        // again and are passed over by whoever holds them.
+        let through = whole && !reading.lost ? reading.cursor : handed ?? min(callerHeld, reading.cursor)
+        position.cursor = through
+        position.held = max(callerHeld, through)
+        if through == 0 {
+            position.lineage = lineage
         }
         return position
     }
