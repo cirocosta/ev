@@ -1,0 +1,1661 @@
+//! Inline references in a message: `@` tokens read as they are typed,
+//! a strip that says what each means, and the pills a finished one
+//! becomes, in place, so the sentence stays whole. Home's composer and
+//! the showcase's prototype share it.
+//!
+//! The grammar of a token, after `@`:
+//!
+//! ```text
+//! [name=]git:URL[#branch[#commit]]   any Git URL: https, ssh, or a path
+//! [name=]gh:OWNER/REPO[#branch]      a GitHub repository; OWNER/REPO too
+//! [name=]gh-pr:OWNER/REPO#N          a GitHub pull request; OWNER/REPO#N too
+//! [name=]jira:KEY-N                  a Jira ticket, by its browse URL on Home
+//! dir:PATH  project:NAME  machine:NAME   where the session runs
+//! ```
+//!
+//! [`Refs`] holds the pills of one message field and keeps them in step
+//! with its text; the field stays the owner's. A pill is one unit for
+//! the caret and deletion, and undo turns it back into its token. On
+//! Home only plain sources are read ([`is_source_token`]); places and
+//! plain words stay the mention picker's.
+
+use std::ops::Range;
+
+use ev_draw::color::{Paint, PaletteIndex};
+use ev_draw::text::TextStyle;
+use ev_host::{Event, Key, KeyState};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
+
+use super::controls::{Button, Kind as ButtonKind, button, field_edge};
+use crate::icons::{self, Icon, Mark};
+use crate::theme::{Styles, height, icon, radius, role, space};
+
+fn ink(base: &TextStyle, slot: u8) -> TextStyle {
+    TextStyle {
+        paint: Paint::indexed(slot),
+        ..*base
+    }
+}
+
+pub(crate) fn tint(slot: u8, alpha: u8) -> Paint {
+    Paint::Indexed {
+        index: PaletteIndex(slot),
+        alpha,
+    }
+}
+
+fn small_field(ui: &Ui, styles: &Styles) -> TextFieldStyle {
+    let mut style = TextFieldStyle::from_theme(ui.theme()).single_line();
+    field_edge(&mut style);
+    style.radius = radius::CONTROL;
+    style.padding = Edges::xy(space::S8, space::S4);
+    style.text = styles.ui;
+    style.placeholder = ink(&styles.ui, role::TEXT_3);
+    style
+}
+
+/// Where the showcase's `jira:KEY-N` points without a host.
+const JIRA_SITE: &str = "acme.atlassian.net";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    Machine,
+    Project,
+    Directory,
+    Git,
+    Pull,
+    Jira,
+}
+
+impl Kind {
+    pub(crate) fn icon(self) -> Icon {
+        match self {
+            Kind::Machine => Icon::Server,
+            Kind::Project | Kind::Directory => Icon::Folder,
+            Kind::Git => Icon::GitFork,
+            Kind::Pull => Icon::FilePen,
+            Kind::Jira => Icon::Bookmark,
+        }
+    }
+
+    /// Where the session runs, one of each; the rest are copied sources.
+    pub(crate) fn is_place(self) -> bool {
+        matches!(self, Kind::Machine | Kind::Project | Kind::Directory)
+    }
+}
+
+/// The prefixes, with what they are and an example, for the menu a bare
+/// `@` opens.
+pub(crate) const PREFIXES: [(&str, Kind, &str, &str); 7] = [
+    (
+        "gh:",
+        Kind::Git,
+        "GitHub repository, or just OWNER/REPO",
+        "@cirocosta/ev-fonts",
+    ),
+    (
+        "gh-pr:",
+        Kind::Pull,
+        "GitHub pull request, or OWNER/REPO#123",
+        "@cirocosta/ev#123",
+    ),
+    (
+        "jira:",
+        Kind::Jira,
+        "Jira ticket, with its description and comments",
+        "@jira:EV-212",
+    ),
+    (
+        "git:",
+        Kind::Git,
+        "Any Git repository: https, ssh or a path",
+        "@git:git@host:team/repo",
+    ),
+    (
+        "project:",
+        Kind::Project,
+        "Run in a configured project",
+        "@project:ev",
+    ),
+    (
+        "dir:",
+        Kind::Directory,
+        "Run in a directory of the machine",
+        "@dir:~/dev/ev",
+    ),
+    (
+        "machine:",
+        Kind::Machine,
+        "Run on another machine",
+        "@machine:xps",
+    ),
+];
+
+/// How many prefixes a bare `@` lists: the sources. The places follow
+/// once their first letter is typed.
+pub(crate) const SOURCE_KINDS: usize = 4;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Source {
+    pub(crate) kind: Kind,
+    /// The folder the session sees it under, or the place's name.
+    pub(crate) name: String,
+    /// Where it comes from, short.
+    pub(crate) detail: String,
+    /// The branch of a repository; empty means the remote's default.
+    pub(crate) branch: String,
+    /// What a pill says in the text: the repository, `repo#123`, the key.
+    pub(crate) label: String,
+    /// What the server copies: the Git endpoint, the pull request's or the
+    /// ticket's web address. Empty for a place, and for a Jira key whose
+    /// site this viewer does not know.
+    pub(crate) url: String,
+}
+
+impl Source {
+    pub(crate) fn new(kind: Kind, name: &str, detail: &str, branch: &str) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+            detail: detail.into(),
+            branch: branch.into(),
+            label: name.into(),
+            url: String::new(),
+        }
+    }
+
+    fn at(self, url: String) -> Self {
+        Self { url, ..self }
+    }
+
+    /// The input the server copies into the session, for a source.
+    pub(crate) fn input(&self) -> Option<ev_protocol::VolumeInput> {
+        let mut input = ev_protocol::VolumeInput {
+            name: self.name.clone(),
+            ..ev_protocol::VolumeInput::default()
+        };
+        match self.kind {
+            Kind::Git => {
+                input.repository.clone_from(&self.url);
+                input.branch.clone_from(&self.branch);
+            }
+            Kind::Pull => input.pull_request.clone_from(&self.url),
+            Kind::Jira if !self.url.is_empty() => input.jira.clone_from(&self.url),
+            _ => return None,
+        }
+        Some(input)
+    }
+
+    pub(crate) fn labeled(self, label: &str) -> Self {
+        Self {
+            label: label.into(),
+            ..self
+        }
+    }
+
+    /// The same thing referenced twice is one source.
+    pub(crate) fn same_as(&self, other: &Source) -> bool {
+        self.kind == other.kind && self.detail == other.detail && self.branch == other.branch
+    }
+
+    pub(crate) fn removable(&self) -> bool {
+        self.kind != Kind::Machine
+    }
+}
+
+/// What a token means, as far as it is typed.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Reading {
+    /// A bare `@` or the start of a prefix: the prefixes that fit.
+    Prefixes(Vec<usize>),
+    /// A known prefix whose body is not complete yet.
+    Partial {
+        kind: Kind,
+        what: &'static str,
+        expect: &'static str,
+    },
+    /// A token that reads.
+    Ready {
+        source: Source,
+        /// "GitHub pull request #123".
+        title: String,
+        /// "of github.com/cirocosta/ev".
+        detail: String,
+        /// Short facts: transport, branch, the folder.
+        facts: Vec<(&'static str, String)>,
+    },
+    /// A token that cannot be read, and why.
+    Wrong(String),
+}
+
+fn split_repo(body: &str) -> Option<(&str, &str)> {
+    let (owner, repo) = body.split_once('/')?;
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    (ok(owner) && ok(repo)).then_some((owner, repo))
+}
+
+pub(crate) fn valid_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// The repository part of a Git URL: its transport, host/path for
+/// display, and the folder it would be cloned as.
+fn git_url(url: &str) -> Option<(&'static str, String, String)> {
+    let (transport, rest) = if let Some(rest) = url.strip_prefix("https://") {
+        ("https", rest.to_owned())
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        ("http", rest.to_owned())
+    } else if let Some(rest) = url.strip_prefix("ssh://") {
+        ("ssh", rest.trim_start_matches("git@").to_owned())
+    } else if url.starts_with('/') || url.starts_with("~/") {
+        ("local path", url.to_owned())
+    } else if let Some((user_host, path)) = url.split_once(':')
+        && user_host.contains('@')
+        && !path.is_empty()
+    {
+        let host = user_host.rsplit('@').next().unwrap_or(user_host);
+        ("ssh", format!("{host}/{path}"))
+    } else {
+        return None;
+    };
+    let shown = rest
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .to_owned();
+    let folder = shown.rsplit('/').next()?.to_owned();
+    (!folder.is_empty() && shown.contains('/') || transport == "local path")
+        .then_some((transport, shown, folder))
+}
+
+/// Reads `token`, the text after `@` up to the next space.
+#[allow(clippy::too_many_lines)] // one grammar, one kind per arm
+pub(crate) fn read(token: &str) -> Reading {
+    // `name=` names the folder; the name comes before the prefix
+    let (name, spec) = match token.split_once('=') {
+        Some((name, spec)) if !name.contains(':') => (Some(name), spec),
+        _ => (None, token),
+    };
+    if let Some(name) = name
+        && !valid_name(name)
+    {
+        return Reading::Wrong(format!(
+            "\u{201c}{name}\u{201d} is not a folder name: use letters, digits, dots, \
+             underscores or hyphens"
+        ));
+    }
+    let named = |rest: String| {
+        read(&format!(
+            "{}{rest}",
+            name.map_or_else(String::new, |n| format!("{n}="))
+        ))
+    };
+    // a URL after @ says what it is by its shape
+    if spec.starts_with("https://") || spec.starts_with("http://") || spec.starts_with("git@") {
+        return if spec.contains("github.com/") && spec.contains("/pull/") {
+            named(format!("gh-pr:{spec}"))
+        } else if spec.contains("/browse/") {
+            named(format!("jira:{spec}"))
+        } else {
+            named(format!("git:{spec}"))
+        };
+    }
+    // OWNER/REPO is GitHub; OWNER/REPO#123 one of its pull requests
+    if !spec.contains(':') && spec.contains('/') {
+        return named(format!("gh:{spec}"));
+    }
+    let Some((prefix, body)) = spec.split_once(':') else {
+        let fits: Vec<usize> = PREFIXES
+            .iter()
+            .enumerate()
+            .filter(|(at, (p, ..))| p.starts_with(spec) && (!spec.is_empty() || *at < SOURCE_KINDS))
+            .map(|(at, _)| at)
+            .collect();
+        // a word that is no kind may be a GitHub owner, or just a word
+        return if fits.is_empty() {
+            Reading::Partial {
+                kind: Kind::Git,
+                what: "GitHub repository",
+                expect: "OWNER/REPO \u{b7} esc keeps it as text",
+            }
+        } else {
+            Reading::Prefixes(fits)
+        };
+    };
+    let folder = |inferred: &str| name.unwrap_or(inferred).to_owned();
+    match prefix {
+        "git" => {
+            let mut parts = body.splitn(3, '#');
+            let url = parts.next().unwrap_or_default();
+            let branch = parts.next().unwrap_or_default();
+            let commit = parts.next().unwrap_or_default();
+            let partial = Reading::Partial {
+                kind: Kind::Git,
+                what: "Git repository",
+                expect: "a URL: https://host/owner/repo, git@host:owner/repo or /path",
+            };
+            if url.is_empty() || url == "https://" || url == "git@" {
+                return partial;
+            }
+            // OWNER/REPO alone is on GitHub, almost always the case
+            let github = split_repo(url).filter(|_| !url.contains(':'));
+            let found = github.map_or_else(
+                || git_url(url),
+                |(owner, repo)| {
+                    let repo = repo.trim_end_matches(".git");
+                    Some((
+                        "https",
+                        format!("github.com/{owner}/{repo}"),
+                        repo.to_owned(),
+                    ))
+                },
+            );
+            // an owner, or an owner and its slash, is GitHub still being typed
+            let typing = !url.contains(':')
+                && !url.contains('.')
+                && (url.ends_with('/') || !url.contains('/'));
+            let Some((transport, shown, inferred)) = found else {
+                return if typing || "https://".starts_with(url) || "ssh://".starts_with(url) {
+                    partial
+                } else {
+                    Reading::Wrong(format!(
+                        "\u{201c}{url}\u{201d} is not a Git URL: use OWNER/REPO for GitHub, \
+                         https://, ssh:// or git@host:path"
+                    ))
+                };
+            };
+            if !commit.is_empty()
+                && (commit.len() != 40 || !commit.chars().all(|c| c.is_ascii_hexdigit()))
+            {
+                return Reading::Wrong("A commit is its full 40-character hash".into());
+            }
+            let folder = folder(&inferred);
+            let mut facts = vec![(
+                "transport",
+                if github.is_some() {
+                    "https \u{b7} GitHub by default".to_owned()
+                } else {
+                    transport.to_owned()
+                },
+            )];
+            facts.push((
+                "branch",
+                if branch.is_empty() {
+                    "default".into()
+                } else {
+                    branch.into()
+                },
+            ));
+            if !commit.is_empty() {
+                facts.push(("commit", commit[..12].to_owned()));
+            }
+            facts.push(("folder", format!("./{folder}")));
+            let endpoint = if github.is_some() {
+                format!("https://{shown}.git")
+            } else {
+                url.to_owned()
+            };
+            Reading::Ready {
+                source: Source::new(Kind::Git, &folder, &shown, branch)
+                    .labeled(&inferred)
+                    .at(endpoint),
+                title: "Git repository".into(),
+                detail: shown,
+                facts,
+            }
+        }
+        "gh" | "repo" => {
+            let body = body.strip_prefix("https://github.com/").unwrap_or(body);
+            let (repo, branch) = body.split_once('#').unwrap_or((body, ""));
+            if !branch.is_empty() && branch.chars().all(|c| c.is_ascii_digit()) {
+                return named(format!("gh-pr:{body}"));
+            }
+            match split_repo(repo.trim_end_matches('/')) {
+                Some((owner, repo_name)) => {
+                    let repo_name = repo_name.trim_end_matches(".git");
+                    let shown = format!("github.com/{owner}/{repo_name}");
+                    let folder = folder(repo_name);
+                    Reading::Ready {
+                        source: Source::new(Kind::Git, &folder, &shown, branch)
+                            .labeled(repo_name)
+                            .at(format!("https://{shown}.git")),
+                        title: "GitHub repository".into(),
+                        detail: shown,
+                        facts: vec![
+                            ("transport", "https".into()),
+                            (
+                                "branch",
+                                if branch.is_empty() {
+                                    "default".into()
+                                } else {
+                                    branch.into()
+                                },
+                            ),
+                            ("folder", format!("./{folder}")),
+                        ],
+                    }
+                }
+                None => Reading::Partial {
+                    kind: Kind::Git,
+                    what: "GitHub repository",
+                    expect: "OWNER/REPO, then #branch if not the default",
+                },
+            }
+        }
+        "gh-pr" => {
+            let body = body
+                .strip_prefix("https://github.com/")
+                .map_or_else(|| body.to_owned(), |rest| rest.replacen("/pull/", "#", 1));
+            let partial = Reading::Partial {
+                kind: Kind::Pull,
+                what: "GitHub pull request",
+                expect: "OWNER/REPO#NUMBER or the pull request's URL",
+            };
+            let Some((repo, number)) = body.split_once('#') else {
+                return partial;
+            };
+            let Some((owner, repo_name)) = split_repo(repo) else {
+                return partial;
+            };
+            if number.is_empty() {
+                return Reading::Partial {
+                    kind: Kind::Pull,
+                    what: "GitHub pull request",
+                    expect: "the pull request's number after #",
+                };
+            }
+            if !number.chars().all(|c| c.is_ascii_digit()) {
+                return Reading::Wrong(format!(
+                    "\u{201c}{number}\u{201d} is not a pull request number"
+                ));
+            }
+            let folder = folder(&format!("pr-{number}"));
+            let shown = format!("github.com/{owner}/{repo_name}");
+            Reading::Ready {
+                source: Source::new(
+                    Kind::Pull,
+                    &folder,
+                    &format!("{owner}/{repo_name} #{number}"),
+                    "",
+                )
+                .labeled(&format!("{repo_name}#{number}"))
+                .at(format!("https://{shown}/pull/{number}")),
+                title: format!("GitHub pull request #{number}"),
+                detail: format!("of {shown}"),
+                facts: vec![
+                    ("checkout", "head of the PR".into()),
+                    ("folder", format!("./{folder}")),
+                ],
+            }
+        }
+        "jira" => {
+            let (site, key) = match body.split_once("/browse/") {
+                Some((site, key)) => (
+                    site.trim_start_matches("https://").to_owned(),
+                    key.to_owned(),
+                ),
+                None => (String::new(), body.to_owned()),
+            };
+            let key = key.to_ascii_uppercase();
+            let well_formed = key.split_once('-').is_some_and(|(project, n)| {
+                !project.is_empty()
+                    && project
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                    && !n.is_empty()
+                    && n.chars().all(|c| c.is_ascii_digit())
+            });
+            if !well_formed {
+                return Reading::Partial {
+                    kind: Kind::Jira,
+                    what: "Jira ticket",
+                    expect: "a key like EV-212, or the ticket's browse URL",
+                };
+            }
+            let folder = folder(&key);
+            let (shown, url) = if site.is_empty() {
+                (JIRA_SITE.to_owned(), String::new())
+            } else {
+                (site.clone(), format!("https://{site}/browse/{key}"))
+            };
+            Reading::Ready {
+                source: Source::new(Kind::Jira, &folder, &shown, "").at(url),
+                title: format!("Jira ticket {key}"),
+                detail: format!("on {shown}"),
+                facts: vec![("folder", format!("./{folder}"))],
+            }
+        }
+        "project" | "dir" | "machine" => {
+            let kind = match prefix {
+                "project" => Kind::Project,
+                "dir" => Kind::Directory,
+                _ => Kind::Machine,
+            };
+            if body.is_empty() {
+                return Reading::Partial {
+                    kind,
+                    what: match kind {
+                        Kind::Project => "Project",
+                        Kind::Directory => "Directory",
+                        _ => "Machine",
+                    },
+                    expect: "its name; matches are listed as you type",
+                };
+            }
+            let what = match kind {
+                Kind::Project => "Runs in project",
+                Kind::Directory => "Runs in directory",
+                _ => "Runs on machine",
+            };
+            Reading::Ready {
+                source: Source::new(kind, body, body, ""),
+                title: format!("{what} {body}"),
+                detail: "replaces the current one".into(),
+                facts: Vec::new(),
+            }
+        }
+        other => Reading::Wrong(format!(
+            "\u{201c}{other}:\u{201d} is not a kind: try git:, gh:, gh-pr: or jira:"
+        )),
+    }
+}
+
+/// The `@` token the caret is in: its byte range, `@` included.
+pub(crate) fn token_at(text: &str, caret: usize) -> Option<(usize, usize)> {
+    let caret = caret.min(text.len());
+    let start = text[..caret].rfind(char::is_whitespace).map_or(0, |at| {
+        at + text[at..].chars().next().map_or(1, char::len_utf8)
+    });
+    let end = text[caret..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |at| caret + at);
+    text[start..].starts_with('@').then_some((start, end))
+}
+
+/// The reading of the token under the caret of `field`, unless Escape
+/// kept that token as plain text.
+fn reading_of(
+    field: &TextFieldState,
+    literal: &[String],
+    sources_only: bool,
+) -> Option<(String, Reading)> {
+    let text = field.text();
+    let (start, end) = token_at(text, field.selection().1)?;
+    let token = &text[start + 1..end];
+    if literal.iter().any(|kept| kept == token) {
+        return None;
+    }
+    read_in(token, sources_only).map(|reading| (token.to_owned(), reading))
+}
+
+/// Whether `token` (the text after `@`) is plainly a source: a URL, a
+/// source kind, or OWNER/REPO. Places, `repo:` and plain words are the
+/// mention picker's on Home.
+pub(crate) fn is_source_token(token: &str) -> bool {
+    let spec = match token.split_once('=') {
+        Some((name, spec)) if !name.contains(':') => spec,
+        _ => token,
+    };
+    let kind = [
+        "gh:", "gh-pr:", "git:", "jira:", "https://", "http://", "git@",
+    ];
+    if kind.iter().any(|prefix| spec.starts_with(prefix)) {
+        return true;
+    }
+    !spec.contains(':') && spec.contains('/') && !spec.starts_with('/') && !spec.starts_with('~')
+}
+
+/// What `token` means where only sources are read: `None` for one that is
+/// the mention picker's, and a Jira key without its site still needing
+/// the address the server copies from.
+pub(crate) fn read_in(token: &str, sources_only: bool) -> Option<Reading> {
+    if !sources_only {
+        return Some(read(token));
+    }
+    if !is_source_token(token) {
+        return None;
+    }
+    Some(match read(token) {
+        Reading::Ready { source, .. } if source.kind == Kind::Jira && source.url.is_empty() => {
+            Reading::Partial {
+                kind: Kind::Jira,
+                what: "Jira ticket",
+                expect: "the ticket's browse URL",
+            }
+        }
+        other => other,
+    })
+}
+
+/// Puts prefix `at` in the token under the caret, keeping a `name=`, as
+/// one edit that undo takes back.
+pub(crate) fn complete_in(field: &mut TextFieldState, at: usize) {
+    let text = field.text().to_owned();
+    let Some((start, end)) = token_at(&text, field.selection().1) else {
+        return;
+    };
+    let token = &text[start + 1..end];
+    let name = token.split_once('=').map(|(n, _)| n);
+    let mut with = String::from("@");
+    if let Some(name) = name {
+        with.push_str(name);
+        with.push('=');
+    }
+    with.push_str(PREFIXES[at].0);
+    field.select(start, end);
+    field.insert(&with);
+}
+
+/// Ends the token under the caret with a space, which attaches it.
+fn end_token(field: &mut TextFieldState) {
+    if let Some((_, end)) = token_at(field.text(), field.selection().1) {
+        field.select(end, end);
+        field.insert(" ");
+    }
+}
+
+/// What the keys asked of the draft beyond the text.
+#[derive(Default)]
+pub(crate) struct Asked {
+    /// Tab or Enter attached a ready token.
+    pub(crate) attached: bool,
+    /// Enter or Space on a selected pill: open its editor.
+    pub(crate) open: Option<Range<usize>>,
+    /// Escape on a token: keep it as plain text.
+    pub(crate) kept: Option<String>,
+}
+
+/// The keys of the message, taken in order before the field sees them,
+/// so focus stays in the field. A pill is one unit: an arrow onto it
+/// selects it, Enter or Space then opens it, Backspace and Delete take it
+/// whole, Shift extends over it. In a token, Up and Down move through the
+/// prefix list, Tab and Enter insert the lit prefix or attach a ready
+/// token, and Escape keeps the token as plain text.
+pub(crate) struct StripKeys<'a> {
+    pills: Vec<Range<usize>>,
+    literal: &'a [String],
+    sources_only: bool,
+    pick: &'a mut usize,
+    pick_for: &'a mut String,
+    pub(crate) asked: Asked,
+}
+
+impl StripKeys<'_> {
+    fn behind(&self, at: usize) -> Option<Range<usize>> {
+        self.pills
+            .iter()
+            .find(|r| r.start < at && at <= r.end)
+            .cloned()
+    }
+
+    fn ahead(&self, at: usize) -> Option<Range<usize>> {
+        self.pills
+            .iter()
+            .find(|r| r.start <= at && at < r.end)
+            .cloned()
+    }
+
+    fn pill_keys(&mut self, key: &ev_host::KeyEvent, state: &mut TextFieldState) -> bool {
+        let m = key.modifiers;
+        let (anchor, head) = state.selection();
+        let (lo, hi) = (anchor.min(head), anchor.max(head));
+        let whole = self
+            .pills
+            .iter()
+            .find(|r| r.start == lo && r.end == hi)
+            .cloned();
+        if let Some(r) = whole
+            && !m.shift()
+        {
+            match key.key {
+                Key::Left => state.select(r.start, r.start),
+                Key::Right | Key::Escape => state.select(r.end, r.end),
+                Key::Enter | Key::Space => self.asked.open = Some(r),
+                Key::Backspace | Key::Delete => state.insert(""),
+                _ => return false,
+            }
+            return true;
+        }
+        let collapsed = anchor == head;
+        match key.key {
+            Key::Backspace if collapsed && !m.shift() => match self.behind(head) {
+                Some(r) => {
+                    state.select(r.start, r.end);
+                    state.insert("");
+                }
+                None => return false,
+            },
+            Key::Delete if collapsed && !m.shift() => match self.ahead(head) {
+                Some(r) => {
+                    state.select(r.start, r.end);
+                    state.insert("");
+                }
+                None => return false,
+            },
+            // Shift extends the selection over the pill whole
+            Key::Left if m.shift() => match self.behind(head) {
+                Some(r) => state.select(anchor, r.start),
+                None => return false,
+            },
+            Key::Right if m.shift() => match self.ahead(head) {
+                Some(r) => state.select(anchor, r.end),
+                None => return false,
+            },
+            // an arrow onto a pill, by letter or by word, selects it
+            Key::Left if collapsed => match self.behind(head) {
+                Some(r) => state.select(r.end, r.start),
+                None => return false,
+            },
+            Key::Right if collapsed => match self.ahead(head) {
+                Some(r) => state.select(r.start, r.end),
+                None => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+}
+
+impl ev_ui::TextFieldHook for StripKeys<'_> {
+    fn event(&mut self, _: usize, event: &Event, state: &mut TextFieldState) -> bool {
+        let Event::Key(key) = event else { return false };
+        let m = key.modifiers;
+        if key.state != KeyState::Down || m.ctrl() || m.meta() {
+            return false;
+        }
+        if self.pill_keys(key, state) {
+            return true;
+        }
+        if m.alt() || m.shift() {
+            return false;
+        }
+        let Some((token, reading)) = reading_of(state, self.literal, self.sources_only) else {
+            return false;
+        };
+        if token != *self.pick_for {
+            self.pick_for.clone_from(&token);
+            *self.pick = 0;
+        }
+        match (key.key, &reading) {
+            (Key::Up, Reading::Prefixes(fits)) => {
+                *self.pick = (*self.pick + fits.len() - 1) % fits.len();
+            }
+            (Key::Down, Reading::Prefixes(fits)) => *self.pick = (*self.pick + 1) % fits.len(),
+            (Key::Tab | Key::Enter, Reading::Prefixes(fits)) => {
+                complete_in(state, fits[(*self.pick).min(fits.len() - 1)]);
+            }
+            (Key::Tab | Key::Enter, Reading::Ready { .. }) => {
+                end_token(state);
+                self.asked.attached = true;
+            }
+            (Key::Escape, _) => self.asked.kept = Some(token),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Tab belongs to the field only while it means insert or attach;
+    /// asked after the frame's events, so a token typed this frame counts.
+    fn wants_tabs(&mut self, state: &TextFieldState, _: bool) -> bool {
+        matches!(
+            reading_of(state, self.literal, self.sources_only),
+            Some((_, Reading::Prefixes(_) | Reading::Ready { .. }))
+        )
+    }
+}
+
+/// A source referenced inline: its label stands in the text, drawn as a
+/// pill, at `range`. The id keeps an open editor on its pill while others
+/// come and go.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Pill {
+    pub(crate) id: u64,
+    pub(crate) range: Range<usize>,
+    pub(crate) source: Source,
+}
+
+/// Moves `pills` for one edit that replaced `old[from..old_end]` with
+/// `new_len` bytes: those after it shift, those it touched are dropped.
+pub(crate) fn shift(pills: &mut Vec<Pill>, from: usize, old_end: usize, new_len: usize) {
+    pills.retain_mut(|pill| {
+        if pill.range.end <= from {
+            return true;
+        }
+        if pill.range.start >= old_end {
+            pill.range = pill.range.start + new_len - (old_end - from)
+                ..pill.range.end + new_len - (old_end - from);
+            return true;
+        }
+        false
+    });
+}
+
+/// The one edit between `old` and `new`: where it starts, where it ends
+/// in `old`, and how many bytes it put there.
+pub(crate) fn edit_between(old: &str, new: &str) -> (usize, usize, usize) {
+    let mut start = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
+        start -= 1;
+    }
+    let room = old.len().min(new.len()) - start;
+    let mut end = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - end) || !new.is_char_boundary(new.len() - end) {
+        end -= 1;
+    }
+    (start, old.len() - end, new.len() - end - start)
+}
+
+/// The `@` words of `text` and where each is: (start, end).
+pub(crate) fn tokens(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut at = 0;
+    text.split_inclusive(char::is_whitespace)
+        .filter_map(move |word| {
+            let start = at;
+            at += word.len();
+            let bare = word.trim_end();
+            (bare.len() > 1 && bare.starts_with('@')).then_some((start, start + bare.len()))
+        })
+}
+
+/// Broken tokens, keyed by the text revision and the kept-text count
+/// they were found for.
+type Scan = ((u64, usize), Vec<Range<usize>>);
+
+/// The pills of one message field, and what its strip and editor keep.
+#[derive(Default)]
+pub(crate) struct Refs {
+    pub(crate) pills: Vec<Pill>,
+    next_id: u64,
+    /// The message as the pills last knew it.
+    known: String,
+    /// Tokens Escape kept as plain text.
+    pub(crate) literal: Vec<String>,
+    /// The highlighted row of the prefix list, for the token `pick_for`.
+    pub(crate) pick: usize,
+    pick_for: String,
+    scan: Option<Scan>,
+    /// The pill whose editor is open, and its fields.
+    pub(crate) open: Option<u64>,
+    pub(crate) name: TextFieldState,
+    pub(crate) branch: TextFieldState,
+    pub(crate) name_error: Option<String>,
+    pub(crate) focus_editor: bool,
+    /// The message wants the keyboard back (an editor closed).
+    pub(crate) refocus: bool,
+    /// Only plain sources are read: Home, where the mention picker has the
+    /// places and plain words.
+    pub(crate) sources_only: bool,
+}
+
+impl Refs {
+    /// Pills that read sources only, for Home.
+    pub(crate) fn sources_only() -> Self {
+        Self {
+            sources_only: true,
+            ..Self::default()
+        }
+    }
+
+    /// Takes `message` as it is, with no pills: a text set from outside.
+    pub(crate) fn reset(&mut self, message: &TextFieldState) {
+        self.pills.clear();
+        self.open = None;
+        message.text().clone_into(&mut self.known);
+    }
+
+    /// Replaces `range` of the message with `with` as one edit that undo
+    /// takes back, moving the pills after it.
+    fn replace(&mut self, message: &mut TextFieldState, range: Range<usize>, with: &str) {
+        message.select(range.start, range.end);
+        message.insert(with);
+        shift(&mut self.pills, range.start, range.end, with.len());
+        message.text().clone_into(&mut self.known);
+    }
+
+    /// Moves the pills for what the field did to the text since, and
+    /// returns where the new bytes are.
+    pub(crate) fn follow_edits(&mut self, message: &TextFieldState) -> Option<Range<usize>> {
+        let new = message.text();
+        if new == self.known {
+            return None;
+        }
+        let (from, old_end, new_len) = edit_between(&self.known, new);
+        shift(&mut self.pills, from, old_end, new_len);
+        // a pill that became the tail of an @ word (an undo bringing its
+        // token back) is that token again
+        self.pills.retain(|pill| {
+            let word = new[..pill.range.start]
+                .rfind(char::is_whitespace)
+                .map_or(0, |at| at + 1);
+            !(word < pill.range.start && new[word..].starts_with('@'))
+        });
+        if self
+            .open
+            .is_some_and(|id| !self.pills.iter().any(|p| p.id == id))
+        {
+            self.open = None;
+        }
+        new.clone_into(&mut self.known);
+        Some(from..from + new_len)
+    }
+
+    pub(crate) fn pill(&self, id: u64) -> Option<&Pill> {
+        self.pills.iter().find(|p| p.id == id)
+    }
+
+    pub(crate) fn open_pill(&mut self, id: u64) {
+        let Some(pill) = self.pill(id) else { return };
+        let (name, branch) = (pill.source.name.clone(), pill.source.branch.clone());
+        self.open = Some(id);
+        self.name.set_text(&name);
+        self.branch.set_text(&branch);
+        self.name_error = None;
+        self.focus_editor = true;
+    }
+
+    pub(crate) fn close_editor(&mut self) {
+        self.open = None;
+        self.name_error = None;
+        self.refocus = true;
+    }
+
+    /// Takes the editor's name and branch for its pill, and for every
+    /// pill of the same source; refuses a bad or taken folder name.
+    /// `taken` names folders that are not pills' (a project's).
+    pub(crate) fn apply(&mut self, taken: &dyn Fn(&str) -> bool) -> bool {
+        let Some(id) = self.open else {
+            return true;
+        };
+        let Some(source) = self.pill(id).map(|p| p.source.clone()) else {
+            return true;
+        };
+        if source.kind.is_place() {
+            self.close_editor();
+            return true;
+        }
+        let name = self.name.text().trim().to_owned();
+        if !valid_name(&name) {
+            self.name_error = Some(
+                "A folder name is 1 to 64 letters, digits, dots, underscores or hyphens".into(),
+            );
+            return false;
+        }
+        if self.taken(&name, &source, &[], taken) {
+            self.name_error = Some(format!("Another source is already ./{name}"));
+            return false;
+        }
+        let branch = self.branch.text().trim().to_owned();
+        for pill in &mut self.pills {
+            if pill.source.same_as(&source) {
+                pill.source.name.clone_from(&name);
+                if pill.source.kind == Kind::Git {
+                    pill.source.branch.clone_from(&branch);
+                }
+            }
+        }
+        self.close_editor();
+        true
+    }
+
+    /// Whether folder `name` belongs to a source other than `source`,
+    /// among the pills, the sources about to be, and `taken`.
+    fn taken(
+        &self,
+        name: &str,
+        source: &Source,
+        pending: &[Source],
+        taken: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        self.pills
+            .iter()
+            .filter(|p| !p.source.kind.is_place())
+            .map(|p| &p.source)
+            .chain(pending)
+            .any(|s| s.name == name && !s.same_as(source))
+            || taken(name)
+    }
+
+    /// The folder for a new `source`: the one its earlier reference has,
+    /// else its own name, made unique with its owner or a number.
+    fn folder_for(
+        &self,
+        source: &Source,
+        pending: &[Source],
+        taken: &dyn Fn(&str) -> bool,
+    ) -> String {
+        let earlier = self
+            .pills
+            .iter()
+            .map(|p| &p.source)
+            .filter(|s| !s.kind.is_place())
+            .chain(pending)
+            .find(|s| s.same_as(source));
+        if let Some(same) = earlier {
+            return same.name.clone();
+        }
+        let free = |name: &str| !self.taken(name, source, pending, taken);
+        if free(&source.name) {
+            return source.name.clone();
+        }
+        let owner = source.detail.rsplit('/').nth(1).unwrap_or("src");
+        let with_owner = format!("{owner}-{}", source.name);
+        if free(&with_owner) {
+            return with_owner;
+        }
+        // there are far fewer sources than numbers to try
+        (2..1000)
+            .map(|n| format!("{}-{n}", source.name))
+            .find(|name| free(name))
+            .unwrap_or_default()
+    }
+
+    /// Removes the pill with the open editor, its words, and one space.
+    pub(crate) fn remove_open(&mut self, message: &mut TextFieldState) {
+        let Some(range) = self
+            .open
+            .and_then(|id| self.pill(id))
+            .map(|p| p.range.clone())
+        else {
+            return;
+        };
+        let end = if message.text()[range.end..].starts_with(' ') {
+            range.end + 1
+        } else {
+            range.end
+        };
+        self.replace(message, range.start..end, "");
+        self.close_editor();
+    }
+
+    /// A token finished by a space typed or pasted in `region` becomes a
+    /// pill in place, its label in the text. Tokens that do not read, that
+    /// Escape kept, or whose space was not just typed (as after an undo)
+    /// stay as they are. Each change is its own edit, so undo turns a pill
+    /// back into its token.
+    pub(crate) fn lift(
+        &mut self,
+        message: &mut TextFieldState,
+        region: Range<usize>,
+        taken: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        let text = message.text().to_owned();
+        let caret = message.selection().1;
+        let mut found: Vec<(usize, usize, Source)> = tokens(&text)
+            .filter(|&(_, end)| {
+                text[end..].starts_with(char::is_whitespace)
+                    && region.start <= end
+                    && end < region.end
+            })
+            .filter(|&(start, end)| !self.literal.iter().any(|k| *k == text[start + 1..end]))
+            .filter_map(
+                |(start, end)| match read_in(&text[start + 1..end], self.sources_only) {
+                    Some(Reading::Ready { source, .. }) => Some((start, end, source)),
+                    _ => None,
+                },
+            )
+            .collect();
+        if found.is_empty() {
+            return false;
+        }
+        // folders are given in reading order, so the first reference to a
+        // name keeps it
+        let mut pending: Vec<Source> = Vec::new();
+        for (_, _, source) in &mut found {
+            if !source.kind.is_place() {
+                source.name = self.folder_for(source, &pending, taken);
+                pending.push(source.clone());
+            }
+        }
+        let mut caret_after = caret;
+        // from the last, so the earlier ranges still hold
+        for (start, end, source) in found.into_iter().rev() {
+            let label = source.label.clone();
+            if end <= caret {
+                caret_after = caret_after + label.len() - (end - start);
+            }
+            self.replace(message, start..end, &label);
+            self.pills.push(Pill {
+                id: self.next_id,
+                range: start..start + label.len(),
+                source,
+            });
+            self.next_id += 1;
+        }
+        self.pills.sort_by_key(|p| p.range.start);
+        let len = message.text().len();
+        message.select(caret_after.min(len), caret_after.min(len));
+        true
+    }
+
+    /// The `@` words that do not read, scanned once per text revision
+    /// and kept-as-text set, not on every frame.
+    fn broken(&mut self, message: &TextFieldState) -> &[Range<usize>] {
+        let key = (message.revision(), self.literal.len());
+        if self.scan.as_ref().is_none_or(|(at, _)| *at != key) {
+            let text = message.text();
+            let found = tokens(text)
+                .filter(|&(start, end)| !self.literal.iter().any(|k| *k == text[start + 1..end]))
+                .filter(|&(start, end)| {
+                    matches!(
+                        read_in(&text[start + 1..end], self.sources_only),
+                        Some(Reading::Partial { .. } | Reading::Wrong(_) | Reading::Prefixes(_))
+                    )
+                })
+                .map(|(start, end)| start..end)
+                .collect();
+            self.scan = Some((key, found));
+        }
+        self.scan
+            .as_ref()
+            .map_or(&[], |(_, found)| found.as_slice())
+    }
+
+    /// What Start refuses: every token that does not read, wherever the
+    /// caret is, in the draft as it is now.
+    pub(crate) fn unresolved_all(&mut self, message: &TextFieldState) -> Vec<Range<usize>> {
+        self.broken(message).to_vec()
+    }
+
+    /// The tokens drawn red: those that do not read, leaving out the one
+    /// being typed.
+    pub(crate) fn unresolved(&mut self, message: &TextFieldState) -> Vec<Range<usize>> {
+        let caret = message.selection().1;
+        self.broken(message)
+            .iter()
+            .filter(|r| !(r.start < caret && caret <= r.end))
+            .cloned()
+            .collect()
+    }
+
+    /// The reading of the token under the caret, if it is one this field
+    /// reads.
+    pub(crate) fn reading(&self, message: &TextFieldState) -> Option<(String, Reading)> {
+        reading_of(message, &self.literal, self.sources_only)
+    }
+
+    /// Draws the pills in a quiet link tint and the tokens that do not
+    /// read in the danger tint, under their words.
+    pub(crate) fn paint_marks(&mut self, message: &mut TextFieldState) {
+        let mut painted: Vec<(Range<usize>, Paint)> = self
+            .pills
+            .iter()
+            .map(|p| (p.range.clone(), tint(role::BLUE, 48)))
+            .collect();
+        let broken = self.unresolved(message);
+        painted.extend(broken.into_iter().map(|r| (r, tint(role::DANGER, 48))));
+        message.set_marks(&painted, radius::SMALL);
+    }
+
+    /// The keys hook for the message's field, before it is declared.
+    pub(crate) fn keys(&mut self, message: &TextFieldState) -> StripKeys<'_> {
+        if let Some((token, _)) = self.reading(message)
+            && token != self.pick_for
+        {
+            self.pick_for = token;
+            self.pick = 0;
+        }
+        StripKeys {
+            pills: self.pills.iter().map(|p| p.range.clone()).collect(),
+            literal: &self.literal,
+            sources_only: self.sources_only,
+            pick: &mut self.pick,
+            pick_for: &mut self.pick_for,
+            asked: Asked::default(),
+        }
+    }
+
+    /// What the keys asked, after the field took its events: a kept
+    /// token, a pill to open.
+    pub(crate) fn asked(&mut self, asked: &Asked) {
+        if let Some(token) = &asked.kept {
+            self.literal.push(token.clone());
+        }
+        if let Some(range) = &asked.open
+            && let Some(id) = self.pills.iter().find(|p| p.range == *range).map(|p| p.id)
+        {
+            self.open_pill(id);
+        }
+    }
+
+    /// A click inside a pill selects it and opens its editor; true when
+    /// one did.
+    pub(crate) fn clicked_inside(&mut self, message: &mut TextFieldState) -> bool {
+        let (anchor, caret) = message.selection();
+        if anchor != caret {
+            return false;
+        }
+        let Some(pill) = self
+            .pills
+            .iter()
+            .find(|p| p.range.start < caret && caret < p.range.end)
+            .cloned()
+        else {
+            return false;
+        };
+        message.select(pill.range.start, pill.range.end);
+        self.open_pill(pill.id);
+        true
+    }
+
+    /// The inputs the pills' sources become, each source once.
+    pub(crate) fn inputs(&self) -> Vec<ev_protocol::VolumeInput> {
+        let mut seen: Vec<&Source> = Vec::new();
+        let mut inputs = Vec::new();
+        for pill in &self.pills {
+            if seen.iter().any(|s| s.same_as(&pill.source)) {
+                continue;
+            }
+            if let Some(input) = pill.source.input() {
+                seen.push(&pill.source);
+                inputs.push(input);
+            }
+        }
+        inputs
+    }
+}
+
+/// The editor of the open pill, under the message: where the source
+/// comes from, its folder name, a repository's branch, Done and Remove.
+/// It takes focus; Enter applies, Escape closes, both return to the text.
+pub(crate) fn editor(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    refs: &mut Refs,
+    message: &mut TextFieldState,
+    taken: &dyn Fn(&str) -> bool,
+) {
+    let Some(source) = refs
+        .open
+        .and_then(|id| refs.pill(id))
+        .map(|p| p.source.clone())
+    else {
+        return;
+    };
+    let panel = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::all(space::S8))
+        .gap(space::S4)
+        .radius(radius::BLOCK)
+        .fill(Paint::indexed(role::FILL_1));
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S8)
+        .align(Align::Start, Align::Center);
+    let field = small_field(ui, styles);
+    let mut done = false;
+    let mut remove = false;
+    let mut close = false;
+    let focus = std::mem::take(&mut refs.focus_editor) && ui.focus_requests_allowed();
+    ui.container(Id::new("editor"), &panel, |ui| {
+        ui.container(Id::new("row"), &row, |ui| {
+            icons::declare(
+                ui,
+                marks,
+                Id::new("i"),
+                source.kind.icon(),
+                icon::ROW,
+                role::BLUE,
+            );
+            ui.label(Id::new("label"), &source.label, &styles.ui_medium, false);
+            ui.label(
+                Id::new("from"),
+                &source.detail,
+                &ink(&styles.label, role::TEXT_2),
+                false,
+            );
+            ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
+            let w = Style::row().size(Sizing::Fixed(140.0), Sizing::FIT);
+            if !source.kind.is_place() {
+                ui.container(Id::new("name-box"), &w, |ui| {
+                    if focus {
+                        ui.focus(Id::new("name"));
+                    }
+                    let r = ui.text_field(Id::new("name"), &mut refs.name, "folder", &field);
+                    done |= r.submitted;
+                    close |= r.escaped;
+                });
+            }
+            if source.kind == Kind::Git {
+                ui.container(Id::new("branch-box"), &w, |ui| {
+                    let r = ui.text_field(
+                        Id::new("branch"),
+                        &mut refs.branch,
+                        "default branch",
+                        &field,
+                    );
+                    done |= r.submitted;
+                    close |= r.escaped;
+                });
+            }
+            done |= button(
+                ui,
+                styles,
+                None,
+                Id::new("done"),
+                Button::new(ButtonKind::Secondary, "Done"),
+            );
+            remove = button(
+                ui,
+                styles,
+                None,
+                Id::new("remove"),
+                Button::new(ButtonKind::Ghost, "Remove"),
+            );
+        });
+        if let Some(why) = &refs.name_error {
+            let line = Style::row().size(Sizing::GROW, Sizing::FIT).padding(Edges {
+                left: icon::ROW + space::S8,
+                right: 0.0,
+                top: 0.0,
+                bottom: 0.0,
+            });
+            ui.container(Id::new("error"), &line, |ui| {
+                ui.label(Id::new("l"), why, &ink(&styles.label, role::DANGER), true);
+            });
+        }
+    });
+    if remove {
+        refs.remove_open(message);
+    } else if done {
+        refs.apply(taken);
+    } else if close {
+        refs.close_editor();
+    }
+}
+
+/// A small fact: its label faint, its value in the second ink.
+fn fact(ui: &mut Ui, styles: &Styles, id: Id, label: &str, value: &str) {
+    let style = Style::row()
+        .size(Sizing::FIT, Sizing::Fixed(height::INLINE))
+        .padding(Edges::xy(space::S8, 0.0))
+        .gap(space::S4)
+        .radius(radius::SMALL)
+        .fill(Paint::indexed(role::FILL_1))
+        .align(Align::Start, Align::Center);
+    ui.container(id, &style, |ui| {
+        ui.label(
+            Id::new("k"),
+            label,
+            &ink(&styles.caption, role::TEXT_3),
+            false,
+        );
+        ui.label(
+            Id::new("v"),
+            value,
+            &ink(&styles.label, role::TEXT_2),
+            false,
+        );
+    });
+}
+
+/// Keys and what they do, at the right of the strip: each key in a
+/// small cap, its word after it.
+fn keycaps(ui: &mut Ui, styles: &Styles, keys: &[(&str, &str)]) {
+    ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
+    let row = Style::row()
+        .size(Sizing::FIT, Sizing::FIT)
+        .gap(space::S8)
+        .align(Align::Start, Align::Center);
+    ui.container(Id::new("keys"), &row, |ui| {
+        for (at, (key, word)) in keys.iter().enumerate() {
+            let pair = Style::row()
+                .size(Sizing::FIT, Sizing::FIT)
+                .gap(space::S4)
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("k").with(at as u64), &pair, |ui| {
+                let cap = Style::row()
+                    .size(Sizing::FIT, Sizing::Fixed(16.0))
+                    .padding(Edges::xy(space::S4, 0.0))
+                    .radius(radius::SMALL)
+                    .border(1.0, Paint::indexed(role::LINE_STRONG))
+                    .align(Align::Center, Align::Center);
+                ui.container(Id::new("cap"), &cap, |ui| {
+                    ui.label(
+                        Id::new("l"),
+                        key,
+                        &ink(&styles.caption, role::TEXT_2),
+                        false,
+                    );
+                });
+                ui.label(
+                    Id::new("w"),
+                    word,
+                    &ink(&styles.caption, role::TEXT_3),
+                    false,
+                );
+            });
+        }
+    });
+}
+
+/// What the token under the caret means, said under the message.
+#[allow(clippy::too_many_lines)] // one declaration, top to bottom
+pub(crate) fn strip(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    refs: &mut Refs,
+    message: &mut TextFieldState,
+) {
+    let Some((token, reading)) = refs.reading(message) else {
+        return;
+    };
+    let edge = match &reading {
+        Reading::Wrong(_) => role::DANGER,
+        Reading::Ready { .. } => role::BLUE,
+        _ => role::LINE_STRONG,
+    };
+    let panel = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(space::S12, space::S8))
+        .gap(space::S4)
+        .radius(radius::BLOCK)
+        .fill(Paint::indexed(role::FILL_1))
+        .border(1.0, tint(edge, 120));
+    let mut picked = None;
+    let mut hovered = None;
+    ui.container(Id::new("strip"), &panel, |ui| {
+        let row = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .gap(space::S8)
+            .align(Align::Start, Align::Center);
+        match &reading {
+            Reading::Prefixes(fits) => {
+                ui.container(Id::new("head"), &row, |ui| {
+                    keycaps(
+                        ui,
+                        styles,
+                        &[
+                            ("\u{2191}\u{2193}", "choose"),
+                            ("tab \u{21b5}", "insert"),
+                            ("esc", "keep as text"),
+                        ],
+                    );
+                });
+                for (row_at, &at) in fits.iter().enumerate() {
+                    let (prefix, kind, what, example) = PREFIXES[at];
+                    let lit = row_at == refs.pick;
+                    let id = Id::new("prefix").with(at as u64);
+                    let node = ui.scoped(id);
+                    let mut look = Style::row()
+                        .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+                        .padding(Edges::xy(space::S8, 0.0))
+                        .gap(space::S8)
+                        .radius(radius::CONTROL)
+                        .align(Align::Start, Align::Center);
+                    if ui.hovered() == Some(node) && !lit {
+                        hovered = Some(row_at);
+                    }
+                    if lit {
+                        look = look.fill(Paint::indexed(role::FILL_2));
+                    }
+                    let mono = ink(&styles.mono, if lit { role::TEXT } else { role::TEXT_2 });
+                    if ui
+                        .clickable(id, Role::MenuItem, prefix, &look, |ui, _| {
+                            icons::declare(
+                                ui,
+                                marks,
+                                Id::new("i"),
+                                kind.icon(),
+                                icon::SMALL,
+                                role::TEXT_2,
+                            );
+                            let w = Style::row().size(Sizing::Fixed(72.0), Sizing::FIT);
+                            ui.container(Id::new("p"), &w, |ui| {
+                                ui.label(Id::new("l"), prefix, &mono, false);
+                            });
+                            ui.label(Id::new("w"), what, &styles.ui, false);
+                            ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
+                            ui.label(
+                                Id::new("e"),
+                                example,
+                                &ink(&styles.mono, role::TEXT_3),
+                                false,
+                            );
+                        })
+                        .clicked()
+                    {
+                        picked = Some(at);
+                    }
+                }
+                if token.is_empty() {
+                    let line = Style::row()
+                        .size(Sizing::GROW, Sizing::FIT)
+                        .padding(Edges::xy(space::S8, space::S2));
+                    ui.container(Id::new("places"), &line, |ui| {
+                        ui.label(
+                            Id::new("l"),
+                            "project:, dir: and machine: change where it runs",
+                            &ink(&styles.caption, role::TEXT_3),
+                            false,
+                        );
+                    });
+                }
+            }
+            Reading::Partial { kind, what, expect } => {
+                ui.container(Id::new("head"), &row, |ui| {
+                    icons::declare(
+                        ui,
+                        marks,
+                        Id::new("i"),
+                        kind.icon(),
+                        icon::ROW,
+                        role::TEXT_2,
+                    );
+                    ui.label(Id::new("t"), what, &styles.ui_medium, false);
+                    ui.label(
+                        Id::new("x"),
+                        &format!("\u{2014} needs {expect}"),
+                        &ink(&styles.label, role::TEXT_2),
+                        false,
+                    );
+                    keycaps(ui, styles, &[("esc", "keep as text")]);
+                });
+            }
+            Reading::Ready {
+                source,
+                title,
+                detail,
+                facts,
+            } => {
+                ui.container(Id::new("head"), &row, |ui| {
+                    icons::declare(
+                        ui,
+                        marks,
+                        Id::new("i"),
+                        source.kind.icon(),
+                        icon::ROW,
+                        role::BLUE,
+                    );
+                    ui.label(Id::new("t"), title, &styles.ui_medium, false);
+                    ui.label(Id::new("d"), detail, &ink(&styles.ui, role::TEXT_2), false);
+                    keycaps(
+                        ui,
+                        styles,
+                        &[("space tab \u{21b5}", "attach"), ("esc", "keep as text")],
+                    );
+                });
+                if !facts.is_empty() {
+                    let line = Style::row()
+                        .size(Sizing::GROW, Sizing::FIT)
+                        .padding(Edges {
+                            left: icon::ROW + space::S8,
+                            right: 0.0,
+                            top: 0.0,
+                            bottom: 0.0,
+                        })
+                        .gap(space::S4)
+                        .align(Align::Start, Align::Center);
+                    ui.container(Id::new("facts"), &line, |ui| {
+                        for (at, (label, value)) in facts.iter().enumerate() {
+                            fact(ui, styles, Id::new("f").with(at as u64), label, value);
+                        }
+                    });
+                }
+            }
+            Reading::Wrong(why) => {
+                ui.container(Id::new("head"), &row, |ui| {
+                    icons::declare(
+                        ui,
+                        marks,
+                        Id::new("i"),
+                        Icon::CircleAlert,
+                        icon::ROW,
+                        role::DANGER,
+                    );
+                    ui.label(
+                        Id::new("t"),
+                        &format!("@{token}"),
+                        &ink(&styles.mono, role::TEXT),
+                        false,
+                    );
+                    ui.label(Id::new("w"), why, &ink(&styles.label, role::DANGER), true);
+                    keycaps(ui, styles, &[("esc", "keep as text")]);
+                });
+            }
+        }
+    });
+    // the pointer lights the row it is over, as the arrows would
+    if let Some(row) = hovered {
+        refs.pick = row;
+        ui.request_frame();
+    }
+    if let Some(at) = picked {
+        complete_in(message, at);
+        refs.refocus = true;
+    }
+}
+
+/// Two hooks on one field, in order: the first takes a key before the
+/// second sees it, and the field keeps Tab when either wants it.
+pub(crate) struct Both<'a, A, B>(pub &'a mut A, pub &'a mut B);
+
+impl<A: ev_ui::TextFieldHook, B: ev_ui::TextFieldHook> ev_ui::TextFieldHook for Both<'_, A, B> {
+    fn event(&mut self, at: usize, event: &Event, state: &mut TextFieldState) -> bool {
+        self.0.event(at, event, state) || self.1.event(at, event, state)
+    }
+
+    fn wants_tabs(&mut self, state: &TextFieldState, style: bool) -> bool {
+        let first = self.0.wants_tabs(state, false);
+        let second = self.1.wants_tabs(state, style);
+        first || second
+    }
+}

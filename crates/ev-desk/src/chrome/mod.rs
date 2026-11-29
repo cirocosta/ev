@@ -27,6 +27,7 @@ pub mod plan;
 pub mod popup;
 pub mod project;
 pub mod prompt;
+pub(crate) mod refs;
 pub mod rowmenu;
 pub mod search;
 pub mod sections;
