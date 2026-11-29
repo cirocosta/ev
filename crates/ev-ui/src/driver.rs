@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 use ev_draw::arena::Arena;
 use ev_draw::atlas::Atlas;
 use ev_draw::frame::Frame;
-use ev_draw::geom::{Point, Scale, Size};
+use ev_draw::geom::{Scale, Size};
 use ev_draw::render::RenderStats;
 use ev_draw::text::{Lines, Shaped, Shaper};
 use ev_host::{
@@ -607,11 +607,6 @@ impl<A: App, P: Presenter> Driver<A, P> {
         self.core.theme = theme;
     }
 
-    /// The window the driver opened.
-    pub fn window_id(&self) -> Option<WindowId> {
-        self.window
-    }
-
     /// Asks the host for a frame; `cause` is kept when it is the first
     /// since the frame before.
     fn want(&mut self, host: &mut dyn Host, cause: Cause) {
@@ -970,7 +965,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             {
                 self.core.inter.primary_click(
                     target,
-                    position(p.position),
+                    crate::interact::point(p.position),
                     self.core.theme.drag_threshold,
                 )
             }
@@ -1025,15 +1020,16 @@ impl<A: App, P: Presenter> Driver<A, P> {
             let input = &mut self.core.input;
             match event {
                 Event::Pointer(p) => {
-                    input.pointer = (p.kind != PointerKind::Left).then(|| position(p.position));
+                    input.pointer =
+                        (p.kind != PointerKind::Left).then(|| crate::interact::point(p.position));
                     input.modifiers = p.modifiers;
                 }
                 Event::Scroll(s) => {
-                    input.pointer = Some(position(s.position));
+                    input.pointer = Some(crate::interact::point(s.position));
                     input.modifiers = s.modifiers;
                 }
                 Event::Magnify(m) => {
-                    input.pointer = Some(position(m.position));
+                    input.pointer = Some(crate::interact::point(m.position));
                     input.modifiers = m.modifiers;
                 }
                 Event::Key(k) => input.modifiers = k.modifiers,
@@ -1065,7 +1061,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
 
     /// Where a position falls, for events that carry one.
     fn target_at(&self, (x, y): (f32, f32)) -> Option<Id> {
-        Interaction::target(&self.core.prev, position((x, y)))
+        Interaction::target(&self.core.prev, crate::interact::point((x, y)))
     }
 
     // the phases of a frame read best in one place, in order.
@@ -1656,7 +1652,7 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
 /// Where a pinch goes: where the wheel would, the node under the pointer
 /// that wants the wheel, else what is under it. The pointer moves there.
 fn magnify_target(core: &mut Core, m: &ev_host::Magnify) -> Option<Id> {
-    let at = ev_draw::geom::Point::new(m.position.0, m.position.1);
+    let at = crate::interact::point(m.position);
     core.input.pointer = Some(at);
     core.input.modifiers = m.modifiers;
     core.prev
@@ -1664,13 +1660,4 @@ fn magnify_target(core: &mut Core, m: &ev_host::Magnify) -> Option<Id> {
         .filter(|&i| core.prev.has(i, crate::node::flag::WHEEL))
         .map(|i| core.prev.id(i))
         .or_else(|| Interaction::target(&core.prev, at))
-}
-
-// keep malformed host coordinates out of presented hit tests and passive input.
-fn position((x, y): (f32, f32)) -> Point {
-    if x.is_finite() && y.is_finite() {
-        Point::new(x, y)
-    } else {
-        Point::new(f32::MIN, f32::MIN)
-    }
 }

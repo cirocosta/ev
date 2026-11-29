@@ -125,8 +125,9 @@ pub(crate) struct Interaction {
     suspended: Vec<(Id, Option<Id>)>,
 }
 
-fn point((x, y): (f32, f32)) -> Point {
-    // a NaN or infinite position from a broken host would poison hit tests
+/// A host's pointer position as a point; a NaN or infinite one, from a
+/// broken host, would poison hit tests and lands nowhere instead.
+pub(crate) fn point((x, y): (f32, f32)) -> Point {
     if x.is_finite() && y.is_finite() {
         Point::new(x, y)
     } else {

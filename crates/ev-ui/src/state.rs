@@ -89,16 +89,6 @@ impl StateStore {
         }
     }
 
-    /// Marks the entries of node `id`, whatever their type, as used.
-    pub fn keep(&mut self, id: Id) {
-        let epoch = self.epoch;
-        for ((i, _), e) in &mut self.map {
-            if *i == id {
-                e.seen = epoch;
-            }
-        }
-    }
-
     /// Keeps the entries created under `scope` alive this frame.
     pub fn retain(&mut self, scope: Id) {
         if !self.retained.contains(&scope) {
@@ -189,19 +179,8 @@ mod tests {
     }
 
     #[test]
-    fn keep_touches_without_reading_and_the_table_is_bounded() {
+    fn the_table_follows_the_live_set() {
         let mut s = StateStore::new();
-        let id = Id::new("k");
-        s.begin();
-        *s.get::<u32>(&[], id) = 3;
-        s.sweep();
-        for _ in 0..10 {
-            s.begin();
-            s.keep(id);
-            s.sweep();
-        }
-        s.begin();
-        assert_eq!(*s.get::<u32>(&[], id), 3);
         // transient ids come and go: the table follows the live set
         for frame in 0..100u64 {
             s.begin();
