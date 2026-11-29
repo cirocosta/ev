@@ -199,7 +199,8 @@ final class GitHubTests: XCTestCase {
         let composerFrame = field.frame
         let keyboardFrame = keyboard.frame
         for (command, heading) in [("/plan", "What are we planning for?"), ("/goal", "What are we achieving?")] {
-            field.typeText(command)
+            // a command counts once its separator follows.
+            field.typeText(command + " ")
             XCTAssertTrue(app.staticTexts[heading].waitForExistence(timeout: 5))
             XCTAssertFalse((field.value as? String ?? "").contains(command))
             XCTAssertTrue(keyboard.exists)
@@ -471,6 +472,22 @@ extension GitHubTests {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typed + 1))
             app.buttons["Plan mode"].firstMatch.tap()
             app.buttons["Message"].firstMatch.tap()
+        }
+    }
+
+    /// A word that starts like a command, typed a key at a time, stays
+    /// text: `/planner notes` is not Plan mode and `ner notes`.
+    func testTypingAWordLikeACommandStaysText() throws {
+        let app = try launch("EV_GITHUB_FIXTURE", name: "fixture")
+        let field = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        for literal in ["/planner notes", "/goalkeeper notes"] {
+            field.typeText(literal)
+            XCTAssertEqual(field.value as? String, literal)
+            XCTAssertTrue(app.staticTexts["What would you like to do?"].exists, "no mode")
+            let typed = (field.value as? String ?? "").count
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typed))
         }
     }
 }

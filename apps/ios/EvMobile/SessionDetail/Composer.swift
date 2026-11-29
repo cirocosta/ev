@@ -20,7 +20,6 @@ struct Composer: View {
     @Binding var planDraft: PlanDraft?
     @Binding var aim: UUID?
     @Binding var planRequest: UUID?
-    @State private var awaitingSeparator = false
     @State private var revision = 0
     @State private var settingGoal = false
     @State private var menuReceipt: SessionModel.PlanningReceipt?
@@ -93,12 +92,10 @@ struct Composer: View {
         guard planRequest == nil, !settingGoal, planDraft == nil || canCancelPlanDraft else { return }
         menuFailure = nil
         if enabled {
-            awaitingSeparator = false
             requestPlan()
             return
         }
         planRequest = UUID()
-        awaitingSeparator = false
         aim = nil
         let lineage = model.lineage
         Task {
@@ -182,13 +179,11 @@ struct Composer: View {
         })
     }
 
+    /// A command counts once whitespace follows it: a bare `/plan` sends
+    /// nothing, so `/planner` typed a key at a time stays text.
     private func rewrite(_ raw: String, caret: Int) -> (String, Int)? {
-        let swallow = Self.isShortcutSeparator(raw, afterBareShortcut: awaitingSeparator && draft.isEmpty)
-        awaitingSeparator = false
-        if swallow { return ("", 0) }
         if case let .unknown(generation) = planDraft, !model.planningFeedReplayed(after: generation) { return nil }
-        guard planRequest == nil, !settingGoal, let parsed = Draft.Mode.parse(raw) else { return nil }
-        awaitingSeparator = raw == parsed.mode.rawValue
+        guard planRequest == nil, !settingGoal, let parsed = Draft.Mode.typed(raw) else { return nil }
         switch parsed.mode {
         case .plan: requestPlan()
         case .goal:
@@ -197,10 +192,6 @@ struct Composer: View {
         }
         let removed = raw.utf16.count - parsed.text.utf16.count
         return (parsed.text, max(0, min(parsed.text.utf16.count, caret - removed)))
-    }
-
-    nonisolated static func isShortcutSeparator(_ text: String, afterBareShortcut: Bool) -> Bool {
-        afterBareShortcut && text.count == 1 && text.first?.isWhitespace == true
     }
 
     /// The draft's images; the session view owns them, so a refused
@@ -361,21 +352,19 @@ struct Composer: View {
                     planRequest = nil
                 }
             } else if aim != nil {
-                Button("Cancel Goal", systemImage: "flag.slash") { awaitingSeparator = false; aim = nil }
+                Button("Cancel Goal", systemImage: "flag.slash") { aim = nil }
             } else if planDraft != nil {
                 if canRetryPlan {
                     Button("Retry Plan", systemImage: "arrow.clockwise", action: requestPlan)
                 }
                 Button(cancelPlanTitle, systemImage: "xmark") {
                     guard canCancelPlanDraft else { return }
-                    awaitingSeparator = false
                     planDraft = nil
                 }
                 .disabled(!canCancelPlanDraft)
             } else {
                 Button("Goal", systemImage: "flag") {
                     guard canChooseGoal else { return }
-                    awaitingSeparator = false
                     aim = UUID()
                     focused = true
                 }

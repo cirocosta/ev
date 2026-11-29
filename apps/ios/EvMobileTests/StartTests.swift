@@ -23,10 +23,12 @@ import Testing
     var field = DraftField()
     field.edit("/planner")
     #expect(field.mode == nil)
+    // the command waits for its separator, which goes with it.
     field.edit("/plan")
+    #expect(field.mode == nil)
+    #expect(field.text == "/plan")
+    field.edit("/plan ")
     #expect(field.mode == .plan)
-    #expect(field.text.isEmpty)
-    field.edit(" ")
     #expect(field.text.isEmpty)
     field.edit("Address the issue.")
     #expect(field.draft.message == "Address the issue.")
@@ -69,6 +71,34 @@ import Testing
     #expect(rewritten?.0 == "Verify it." && rewritten?.1 == 10)
     #expect(pasted.mode == .goal)
     #expect(pasted.rewrite("plain", caret: 5) == nil)
+}
+
+/// A word that starts like a command stays text, typed a key at a time
+/// or pasted whole: `/planner notes` is not Plan mode and `ner notes`.
+@Test func aWordThatStartsLikeACommandStaysText() {
+    for literal in ["/planner notes", "/goalkeeper notes", "/plan/notes"] {
+        var typed = DraftField()
+        var shown = ""
+        for key in literal {
+            let raw = shown + String(key)
+            if let (text, _) = typed.rewrite(raw, caret: raw.utf16.count) {
+                shown = text
+            } else {
+                shown = raw
+                typed.edit(shown)
+            }
+        }
+        #expect(typed.mode == nil, "\(literal) typed")
+        #expect(typed.draft.message == literal)
+        var pasted = DraftField()
+        #expect(pasted.rewrite(literal, caret: literal.utf16.count) == nil)
+        pasted.edit(literal)
+        #expect(pasted.mode == nil, "\(literal) pasted")
+        #expect(pasted.draft.message == literal)
+    }
+    #expect(Draft.Mode.typed("/plan") == nil)
+    #expect(Draft.Mode.typed("/plan Fix issue")?.text == "Fix issue")
+    #expect(Draft.Mode.typed("/goal\nVerify")?.mode == .goal)
 }
 
 private let ev = EvClient.Repository(url: "https://github.com/cirocosta/ev", branch: "main")

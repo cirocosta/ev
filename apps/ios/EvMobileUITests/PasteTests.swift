@@ -35,6 +35,29 @@ final class PasteTests: XCTestCase {
         XCTAssertFalse(app.buttons["Send"].exists)
     }
 
+    /// Typed a key at a time, a word that starts like a command stays
+    /// text and asks for no mode: `/plan` alone waits for its separator.
+    func testATypedWordLikeACommandStaysText() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {
+            throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_OPEN to run against a server")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_OPEN": session]
+        app.launch()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        composer.tap()
+        for literal in ["/planner notes", "/goalkeeper notes"] {
+            composer.typeText(literal)
+            XCTAssertEqual(composer.value as? String, literal)
+            XCTAssertFalse(app.buttons["Set Goal"].exists)
+            XCTAssertFalse(app.descendants(matching: .any)["composer-mode-status"].exists, "no mode was asked for")
+            let typed = (composer.value as? String ?? "").count
+            composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typed))
+        }
+    }
+
     func testPastingLiteralSlashPathIntoEmptyComposerFromEditMenu() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {
