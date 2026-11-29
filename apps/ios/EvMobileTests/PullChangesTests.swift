@@ -772,4 +772,141 @@ struct PullChangesTests {
         }
         #expect(!model.refreshing)
     }
+
+    private func gated(_ server: Server, _ gate: PrepareGate) -> PullChangesModel {
+        PullChangesModel(
+            page: { try await server.page($0) },
+            detail: { try await server.read() },
+            prepare: { files in
+                await gate.pass()
+                return files.compactMap { file in file.patch.map { (file.id, Diff.rows($0)) } }
+            }
+        )
+    }
+
+    /// One path across three revisions (#1905). A is read and a line on
+    /// it chosen. B's first page, at another head, waits for its parse:
+    /// A's rows stay readable, but no line of A takes a comment now that
+    /// another pair is known. C's page arrives: B's parse is asked to
+    /// stop, C commits its files and rows together, and B, finishing
+    /// late as a parse that ignores cancellation would, replaces nothing.
+    @Test func aRefreshKeepsTheReadableDiffUntilTheNextIsPrepared() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1"))
+        try server.discussion(detail(head: "h1"))
+        let gate = PrepareGate()
+        let model = gated(server, gate)
+        await model.load()
+        let rowsA = try #require(model.rows["a.swift"])
+        let line = try #require(rowsA.first { $0.kind == .added })
+        let anchorA = try #require(model.anchor(for: line, path: "a.swift"))
+
+        try server.answer(1, files(["a.swift"], head: "h2"))
+        try server.discussion(detail(head: "h2"))
+        gate.hold(2)
+        let refreshB = Task { await model.load() }
+        #expect(await eventually { gate.waiting(2) })
+        #expect(model.files.map(\.path) == ["a.swift"])
+        #expect(model.rows["a.swift"] != nil, "A's rows were cleared before B's were ready")
+        #expect(model.first?.headSha == "h1")
+        #expect(model.anchor(for: line, path: "a.swift") == nil, "a line of A takes a comment after B is known")
+        #expect(!model.holds(anchorA))
+
+        try server.answer(1, files(["a.swift"], head: "h3"))
+        try server.discussion(detail(head: "h3"))
+        await model.load()
+        #expect(gate.cancelled(2), "B's parse was not asked to stop")
+        #expect(model.first?.headSha == "h3")
+        #expect(model.rows["a.swift"] != nil)
+        #expect(model.anchor(for: line, path: "a.swift")?.commit == "h3")
+
+        gate.release(2)
+        await refreshB.value
+        #expect(model.first?.headSha == "h3", "B's late parse replaced C")
+        #expect(model.anchor(for: line, path: "a.swift")?.commit == "h3")
+    }
+
+    /// The negative control: B discloses another pair and waits for its
+    /// parse, then C fails. A stays readable, and its lines still take no
+    /// comment: the newest read failing is no proof A is current. B, once
+    /// prepared, commits and restores line comments at its own pair.
+    @Test func aFailedRefreshAfterAnotherPairKeepsWritesOff() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1"))
+        try server.discussion(detail(head: "h1"))
+        let gate = PrepareGate()
+        let model = gated(server, gate)
+        await model.load()
+        let line = try #require(model.rows["a.swift"]?.first { $0.kind == .added })
+
+        try server.answer(1, files(["a.swift"], head: "h2"))
+        try server.discussion(detail(head: "h2"))
+        gate.hold(2)
+        let refreshB = Task { await model.load() }
+        #expect(await eventually { gate.waiting(2) })
+        server.refuse(1, status: 502)
+        await model.load()
+        #expect(model.first?.headSha == "h1")
+        #expect(model.rows["a.swift"] != nil)
+        #expect(model.anchor(for: line, path: "a.swift") == nil)
+
+        gate.release(2)
+        await refreshB.value
+        #expect(model.first?.headSha == "h2")
+        #expect(model.anchor(for: line, path: "a.swift")?.commit == "h2")
+    }
+}
+
+/// Holds the n-th parse, counted from 1, until released, and records
+/// which were asked to stop. A held parse ignores that ask, as a parse
+/// that checks for it too late would.
+private final class PrepareGate: Sendable {
+    private struct State {
+        var calls = 0
+        var held: Set<Int> = []
+        var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
+        var cancelled: Set<Int> = []
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func hold(_ n: Int) {
+        state.withLock { _ = $0.held.insert(n) }
+    }
+
+    func waiting(_ n: Int) -> Bool {
+        state.withLock { $0.waiting[n] != nil }
+    }
+
+    func cancelled(_ n: Int) -> Bool {
+        state.withLock { $0.cancelled.contains(n) }
+    }
+
+    func release(_ n: Int) {
+        state.withLock { s -> CheckedContinuation<Void, Never>? in
+            s.held.remove(n)
+            return s.waiting.removeValue(forKey: n)
+        }?.resume()
+    }
+
+    func pass() async {
+        let n = state.withLock { s in
+            s.calls += 1
+            return s.calls
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { c in
+                let now = state.withLock { s -> Bool in
+                    guard s.held.contains(n) else { return true }
+                    s.waiting[n] = c
+                    return false
+                }
+                if now {
+                    c.resume()
+                }
+            }
+        } onCancel: {
+            state.withLock { _ = $0.cancelled.insert(n) }
+        }
+    }
 }
