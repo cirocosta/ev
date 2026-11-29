@@ -991,3 +991,29 @@ fn a_pinned_commit_reaches_the_create_request_after_its_folder_is_renamed() {
         ("code", "https://github.com/acme/app.git", "main", commit)
     );
 }
+
+#[test]
+fn start_takes_a_last_reference_that_nothing_follows() {
+    for by_mouse in [true, false] {
+        let (mut rig, ledger) = rig();
+        rig.type_text("review @cirocosta/ev");
+        nothing_created(&ledger);
+        if by_mouse {
+            // the button sends what the text says, the last reference too
+            rig.click_label("Start");
+        } else {
+            // Enter in the reference attaches it first, in sight
+            rig.enter(false);
+            assert_eq!(rig.desk().start_message(), Some("review ev "));
+            assert!(ledger.volumes.lock().unwrap().is_empty());
+            rig.enter(false);
+        }
+        rig.settle("the inputs were sent", |_| {
+            !ledger.volumes.lock().unwrap().is_empty()
+        });
+        let volumes = ledger.volumes.lock().unwrap();
+        let inputs = &volumes[0].1.inputs;
+        assert_eq!(inputs.len(), 1, "by mouse: {by_mouse}");
+        assert_eq!(inputs[0].repository, "https://github.com/cirocosta/ev.git");
+    }
+}

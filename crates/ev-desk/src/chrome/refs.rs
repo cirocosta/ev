@@ -1224,14 +1224,27 @@ impl Refs {
         region: Range<usize>,
         taken: &dyn Fn(&str) -> bool,
     ) -> bool {
+        self.lift_where(message, taken, &|text, end| {
+            text[end..].starts_with(char::is_whitespace) && region.start <= end && end < region.end
+        })
+    }
+
+    /// Makes a pill of every reference that reads, the last one too
+    /// though nothing follows it: what a message says when it is sent.
+    pub(crate) fn finish(&mut self, message: &mut TextFieldState, taken: &dyn Fn(&str) -> bool) {
+        self.lift_where(message, taken, &|_, _| true);
+    }
+
+    fn lift_where(
+        &mut self,
+        message: &mut TextFieldState,
+        taken: &dyn Fn(&str) -> bool,
+        ends: &dyn Fn(&str, usize) -> bool,
+    ) -> bool {
         let text = message.text().to_owned();
         let caret = message.selection().1;
         let mut found: Vec<(usize, usize, Source)> = tokens(&text)
-            .filter(|&(_, end)| {
-                text[end..].starts_with(char::is_whitespace)
-                    && region.start <= end
-                    && end < region.end
-            })
+            .filter(|&(_, end)| ends(&text, end))
             .filter(|&(start, end)| !self.literal.iter().any(|k| *k == text[start + 1..end]))
             .filter_map(
                 |(start, end)| match read_in(&text[start + 1..end], self.sources_only) {

@@ -1832,6 +1832,19 @@ impl Desk {
             start.retry = false;
             self.again = true;
         }
+        // one check of what is sent, after this frame's edits, for Enter
+        // and the button alike: a last reference with nothing after it
+        // becomes a pill, and one that does not read keeps Start back
+        if !locked && ((out.submitted && !out.keys.take) || out.start) {
+            start.refs.finish(&mut start.message, &|_| false);
+            if let Some(first) = start.refs.unresolved_all(&start.message).first() {
+                start.message.select(first.end, first.end);
+                start.focus = true;
+                out.submitted = false;
+                out.start = false;
+                self.again = true;
+            }
+        }
         self.home_action(start, &out, start.can_retry())
     }
 
