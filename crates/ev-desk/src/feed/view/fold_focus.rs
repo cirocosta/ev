@@ -132,13 +132,13 @@ impl FeedTab {
     /// Where the keyboard's heading is on screen and what it says, when
     /// it is in view; its words change only when its fold does.
     pub fn fold_focus_ring(&mut self) -> Option<(Rect, &str)> {
+        use ev_ui::surface::{Row as _, RowList as _};
         let index = self.fold_focus_index()?;
         let id = self.fold_focus.id?;
         let open = self.list.fold_at(index).is_some_and(|fold| fold.open);
         if open != self.fold_focus.open {
             self.label_heading(index);
         }
-        use ev_ui::surface::{Row as _, RowList as _};
         let surface = self.view.surface();
         // an open turn draws no header, only the space above its prompt:
         // the ring goes around the prompt, the row that starts the turn
