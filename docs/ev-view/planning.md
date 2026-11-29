@@ -140,8 +140,6 @@ review and present it again`.
 | --- | --- |
 | Plan that can be presented | Nonempty UTF-8 text of at most 256 KiB |
 | Plan that can be implemented | At most 16 KiB |
-| Default turn budget | 8 by default |
-| Largest turn budget | 100 |
 
 The full text of the accepted plan becomes the goal's objective. Nothing
 summarizes or shortens it; a plan over 16 KiB is refused with `plan
@@ -163,11 +161,12 @@ retry.
 
 The working model checks each requirement against the accepted plan and
 calls `update_goal` when it verifies completion. If no update arrives, ev
-continues while the goal is working and its budgets permit it. A stopped
-or failed turn or a restart pauses the goal.
+continues while the goal is working and its optional token budget permits
+it. The handoff starts without a token cap. A stopped or failed turn or a
+restart pauses the goal.
 
 The inspector's **Goal** section shows **Working**, **Paused**, **Blocked**,
-**Budget reached**, or **Complete**, plus turn usage and the objective.
+**Budget reached**, or **Complete**, plus the token budget and the objective.
 Historical goals may show **Verified**. Resuming preserves usage.
 Editing first puts `/goal edit OBJECTIVE` in an empty
 composer; an existing composer draft stays intact.
@@ -180,14 +179,13 @@ viewer does not show a separate accepted-plan reader. The timeline stays
 available. The composer keeps its goal color and indicator when the
 inspector is folded or hidden.
 
-The viewer has no control for the turn budget. To raise it, send a
-`goal.edit` command with a `budget`; see
-[Session commands](../http-api-commands.md).
+To set, raise or remove a token cap, send `goal.edit` with `token_budget`
+through the [session API](../http-api-commands.md#goals).
 
 A goal does not need Plan mode. Typing `/goal` and a space turns the composer into
 Goal mode; Enter sets its text as the objective and starts the goal
-directly, with the same tools, budget, and Goal section.
-[Goals](../goals.md) covers the model tools, budgets, and stop conditions.
+directly, with the same tools and Goal section.
+[Goals](../goals.md) covers the token budget and stop conditions.
 
 ## Mode changes in the feed
 

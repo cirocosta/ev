@@ -320,12 +320,6 @@ public final class EvClient: Sendable {
     public struct CommandReceipt: Decodable, Sendable {
         public let seq: UInt64?
         public let lineage: String?
-        public let goalExtension: GoalExtensionReceipt?
-
-        enum CodingKeys: String, CodingKey {
-            case seq, lineage
-            case goalExtension = "goal_extension"
-        }
     }
 
     func commandReceipt(_ session: String, _ command: Command) async throws -> CommandReceipt {
@@ -352,7 +346,7 @@ public final class EvClient: Sendable {
         do {
             return try await commandReceipt(session, command)
         } catch let e as EvError where e.status == 409 && e.code == "not_controller" {
-            if command.takesControl || command.isGoalExtension {
+            if command.takesControl {
                 throw e
             }
             if let guarded = command.takingControl {

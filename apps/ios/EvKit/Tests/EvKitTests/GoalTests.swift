@@ -11,15 +11,12 @@ private func audit(_ verdict: String, _ reason: String) -> String {
 }
 
 @Test func aGoalIsFoldedAsTheServerFoldsIt() throws {
-    let set = goal(#""action":"set","objective":"ship the flag","budget":3"#)
+    let set = goal(#""action":"set","objective":"ship the flag""#)
     var t = try folded([set])
-    #expect(t.goal?.objective == "ship the flag" && t.goal?.status == .working && t.goal?.budget == 3)
-    // a check that finds more to do uses a turn and keeps it working.
-    t = try folded([set, audit("not_done", "tests fail")])
-    #expect(t.goal?.status == .working && t.goal?.used == 1 && t.goal?.reason == "tests fail")
-    // out of turns, it pauses and says so.
-    t = try folded([set, audit("not_done", "a"), audit("not_done", "b"), audit("not_done", "still failing")])
-    #expect(t.goal?.status == .paused && t.goal?.reason == "Used its 3 turns. still failing")
+    #expect(t.goal?.objective == "ship the flag" && t.goal?.status == .working)
+    // an audit that finds more work does not spend a turn allowance.
+    t = try folded([set] + Array(repeating: audit("not_done", "tests fail"), count: 12))
+    #expect(t.goal?.status == .working)
     t = try folded([set, audit("verified", "all green")])
     #expect(t.goal?.status == .done)
     // a check that could not tell pauses it.
@@ -30,7 +27,7 @@ private func audit(_ verdict: String, _ reason: String) -> String {
 @Test func aGoalIsPausedResumedEditedAndCleared() throws {
     let set = goal(#""action":"set","objective":"one""#)
     var t = try folded([set, goal(#""action":"pause","reason":"You paused it""#)])
-    #expect(t.goal?.status == .paused && t.goal?.budget == Goal.turns)
+    #expect(t.goal?.status == .paused)
     t = try folded([set, goal(#""action":"pause","reason":"x""#), goal(#""action":"resume""#)])
     #expect(t.goal?.status == .working && t.goal?.reason == "")
     t = try folded([set, goal(#""action":"edit","objective":"two""#)])
@@ -47,12 +44,7 @@ private func audit(_ verdict: String, _ reason: String) -> String {
     t = try folded([set, goal(#""action":"block","reason":"needs a token""#)])
     #expect(t.goal?.status == .blocked && t.goal?.reason == "needs a token")
     t = try folded([set, goal(#""action":"limit","origin":"server","reason":"Used its 20000-token budget""#)])
-    #expect(t.goal?.status == .spent)
-    // each turn of goal work uses one of its turns.
-    let worked = #""type":"turn.end","turn_end":{"id":"t1","status":"done","goal":"g1"}"#
-    let other = #""type":"turn.end","turn_end":{"id":"t2","status":"done"}"#
-    t = try folded([set, worked, other, worked])
-    #expect(t.goal?.used == 2)
+    #expect(t.goal?.status == .spent && t.goal?.reason == "Used its 20000-token budget")
     // an action from a later server leaves the goal as it is.
     t = try folded([set, goal(#""action":"mystery""#)])
     #expect(t.goal?.status == .working)
@@ -75,30 +67,6 @@ private func audit(_ verdict: String, _ reason: String) -> String {
     #expect(try json(.pauseGoal) == #"{"type":"goal.pause"}"#)
     #expect(try json(.resumeGoal) == #"{"type":"goal.resume"}"#)
     #expect(try json(.clearGoal) == #"{"type":"goal.clear"}"#)
-    #expect(try json(.extendGoal(goalID: "g1", revision: 4, additionalTurns: 4, operationID: "key")) ==
-        #"{"additional_turns":4,"goal_id":"g1","operation_id":"key","revision":4,"type":"goal.extend"}"#)
-}
-
-@Test func goalExtensionWireAndTranscript() throws {
-    let decoder = JSONDecoder()
-    let ready = #"{"goal_id":"g1","revision":9,"objective":"ship it","turn_limit":8,"turns_used":8,"min_additional_turns":1,"max_additional_turns":92}"#
-    let offer = try decoder.decode(GoalExtensionPreview.self, from: Data(ready.utf8))
-    #expect(offer.goalID == "g1" && offer.revision == 9 && offer.additionalTurns == (1 ... 92))
-    let unknown = #"{"reason":"future_reason","min_additional_turns":1,"max_additional_turns":92}"#
-    #expect(try decoder.decode(GoalExtensionPreview.self, from: Data(unknown.utf8)).additionalTurns == nil)
-    let response = #"{"seq":10,"goal_extension":{"operation_id":"key","goal_id":"g1","turn_limit":12}}"#
-    let receipt = try decoder.decode(EvClient.CommandReceipt.self, from: Data(response.utf8))
-    #expect(receipt.seq == 10 && receipt.goalExtension?.operationID == "key" && receipt.goalExtension?.turnLimit == 12)
-
-    let set = goal(#""action":"set","objective":"ship it""#)
-    let worked = #""type":"turn.end","turn_end":{"id":"t1","status":"done","goal":"g1"}"#
-    let limit = goal(#""action":"limit","limit":"turns""#)
-    let input = #""type":"input","input":{"id":"key","mode":"queue","from":"goal","text":"Continue","goal_extension":{"goal_id":"g1","revision":9,"additional_turns":4,"turn_limit":12}}"#
-    let spent = [set] + Array(repeating: worked, count: 8) + [limit, input]
-    var t = try folded(spent)
-    #expect(t.goal?.status == .working && t.goal?.budget == 12 && t.goal?.used == 8)
-    t = try folded(spent + [goal(#""action":"milestone","reason":"verified a batch""#)])
-    #expect(t.goal?.budget == 12 && t.goal?.used == 0 && t.goal?.milestones == 1)
 }
 
 // MARK: plan mode
@@ -242,7 +210,7 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
 }
 
 /// A milestone is progress: the goal keeps working, counts it, keeps its
-/// words, starts its turns again, and the feed shows it where it happened.
+/// words, and the feed shows it where it happened.
 @Test func aMilestoneKeepsTheGoalWorkingAndShowsInTheFeed() throws {
     func event(_ s: String) throws -> Event {
         try JSONDecoder().decode(Event.self, from: Data(s.utf8))
@@ -250,13 +218,12 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
     var t = Transcript()
     try t.apply(event(
         #"{"seq":1,"time":"2026-11-23T10:00:00Z","type":"goal","#
-            + #""goal":{"id":"g","action":"set","objective":"Triage until none is left","budget":4}}"#
+            + #""goal":{"id":"g","action":"set","objective":"Triage until none is left"}}"#
     ))
     try t.apply(event(#"{"seq":2,"time":"2026-11-23T10:00:01Z","type":"turn.start","turn_start":{"id":"t1"}}"#))
     try t.apply(event(
         #"{"seq":3,"time":"2026-11-23T10:05:00Z","type":"turn.end","turn_end":{"id":"t1","status":"done","goal":"g"}}"#
     ))
-    #expect(t.goal?.used == 1)
     let rows = t.items.count
     let change = try t.apply(event(
         #"{"seq":4,"time":"2026-11-23T10:06:00Z","type":"goal","#
@@ -277,7 +244,6 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
     ))
     let goal = try #require(t.goal)
     #expect(goal.status == .working && goal.milestones == 1 && goal.milestone == "Triaged 12 issues")
-    #expect(goal.used == 0, "its turns are counted anew")
     #expect(t.milestones.map(\.text) == ["Triaged 12 issues"])
     guard case let .milestone(text)? = t.items.last?.kind else {
         Issue.record("the feed has no milestone row")

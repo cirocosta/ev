@@ -1,80 +1,5 @@
 import Foundation
 
-public enum GoalExtendReason: String, Sendable {
-    case stale = "goal_extend_stale"
-    case tokenCeiling = "goal_extend_token_ceiling"
-    case maxBudget = "goal_extend_max_budget"
-    case busy = "goal_extend_busy"
-    case notTurnLimited = "goal_extend_not_turn_limited"
-    case planMode = "goal_extend_plan_mode"
-    case unsupportedProvider = "goal_extend_unsupported_provider"
-    case operationReused = "goal_extend_operation_reused"
-    case turnsOutOfRange = "goal_extend_turns_out_of_range"
-    case noGoal = "goal_extend_no_goal"
-}
-
-public struct GoalExtensionPreview: Decodable, Sendable {
-    public let goalID: String?
-    public let revision: UInt64?
-    public let objective: String?
-    public let turnLimit: UInt32?
-    public let turnsUsed: UInt32?
-    public let minAdditionalTurns: UInt32?
-    public let maxAdditionalTurns: UInt32?
-    public let reason: String?
-
-    public var refusal: GoalExtendReason? { reason.flatMap(GoalExtendReason.init(rawValue:)) }
-
-    public var additionalTurns: ClosedRange<UInt32>? {
-        guard reason == nil, let minAdditionalTurns, let maxAdditionalTurns,
-              minAdditionalTurns > 0, minAdditionalTurns <= maxAdditionalTurns else { return nil }
-        return minAdditionalTurns ... maxAdditionalTurns
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case goalID = "goal_id"
-        case revision, objective, reason
-        case turnLimit = "turn_limit"
-        case turnsUsed = "turns_used"
-        case minAdditionalTurns = "min_additional_turns"
-        case maxAdditionalTurns = "max_additional_turns"
-    }
-}
-
-public struct GoalExtensionReceipt: Decodable, Sendable {
-    public let operationID: String
-    public let goalID: String
-    public let turnLimit: UInt32
-
-    enum CodingKeys: String, CodingKey {
-        case operationID = "operation_id"
-        case goalID = "goal_id"
-        case turnLimit = "turn_limit"
-    }
-}
-
-extension EvError {
-    public var goalExtendRefusal: GoalExtendReason? {
-        guard status == 409, code == "conflict" else { return nil }
-        return reason.flatMap(GoalExtendReason.init(rawValue:))
-    }
-}
-
-extension EvClient {
-    public func goalExtensionPreview(_ session: String) async throws -> GoalExtensionPreview {
-        try await send(request("/v1/sessions/\(session)/goal/extension"), as: GoalExtensionPreview.self)
-    }
-
-    /// Retain all four fields on an uncertain reply. A receipt proves admission, not execution.
-    public func extendGoal(
-        _ session: String, goalID: String, revision: UInt64, additionalTurns: UInt32, operationID: String
-    ) async throws -> CommandReceipt {
-        try await commandReceipt(session, .extendGoal(
-            goalID: goalID, revision: revision, additionalTurns: additionalTurns, operationID: operationID
-        ))
-    }
-}
-
 /// A change to a session's goal, as the journal records it: an objective
 /// the session keeps working toward, turn after turn, until it is done.
 public struct GoalChange: Decodable, Sendable {
@@ -84,8 +9,6 @@ public struct GoalChange: Decodable, Sendable {
     /// `block`).
     public var action: String
     public var objective: String
-    /// Turns it may take; zero when the record does not say.
-    public var budget: Int
     public var reason: String
     /// What a check of the last turn found, on an `audit`.
     public var verdict: Verdict?
@@ -109,12 +32,11 @@ public struct GoalChange: Decodable, Sendable {
         id = c.lenient(.id, "")
         action = c.lenient(.action, "")
         objective = c.lenient(.objective, "")
-        budget = c.lenient(.budget, 0)
         reason = c.lenient(.reason, "")
         verdict = c.lenient(.verdict, nil)
     }
 
-    enum CodingKeys: String, CodingKey { case id, action, objective, budget, reason, verdict }
+    enum CodingKeys: String, CodingKey { case id, action, objective, reason, verdict }
 }
 
 /// A part of a goal that was finished, as the working model recorded it.
@@ -183,7 +105,7 @@ public struct Goal: Equatable, Sendable {
         case paused
         /// The work cannot go on without the person; `reason` says why.
         case blocked
-        /// It used the turns or tokens it was given.
+        /// It used its token budget.
         case spent
     }
 
@@ -192,17 +114,11 @@ public struct Goal: Equatable, Sendable {
     public var id = ""
     public var objective: String
     public var status: Status
-    /// Turns used, of `budget`.
-    public var used = 0
-    public var budget = Goal.turns
     /// Why it stands as it does, when something said so.
     public var reason = ""
     /// How many milestones it reached, and what the latest one was.
     public var milestones = 0
     public var milestone = ""
-
-    /// The turns a goal gets when none are asked for.
-    public static let turns = 8
 
     /// Takes one change. Nil when the change clears the goal; a change
     /// this app does not know leaves the goal as it is.
@@ -211,7 +127,6 @@ public struct Goal: Equatable, Sendable {
         switch change.action {
         case "edit":
             next.objective = change.objective.isEmpty ? objective : change.objective
-            next.budget = change.budget > 0 ? change.budget : budget
         case "pause": (next.status, next.reason) = (.paused, change.reason)
         case "resume": (next.status, next.reason) = (.working, "")
         case "clear": return nil
@@ -219,30 +134,18 @@ public struct Goal: Equatable, Sendable {
         case "block": (next.status, next.reason) = (.blocked, change.reason)
         case "limit": (next.status, next.reason) = (.spent, change.reason)
         case "milestone":
-            // progress, not an end: it keeps working, and its turns, a
-            // limit on work that gets nowhere, are counted anew.
+            // progress, not an end: it keeps working.
             next.milestones += 1
             next.milestone = change.reason
-            next.used = 0
         case "audit":
             guard let verdict = change.verdict else { return next }
-            next.used += 1
             switch verdict.verdict {
             case "verified": (next.status, next.reason) = (.done, verdict.reason)
-            case "not_done" where next.used >= next.budget:
-                (next.status, next.reason) = (.paused, "Used its \(next.budget) turns. \(verdict.reason)")
-            case "not_done": next.reason = verdict.reason
+            case "not_done": (next.status, next.reason) = (.working, "")
             default: (next.status, next.reason) = (.paused, verdict.reason)
             }
         default: break
         }
-        return next
-    }
-
-    /// A turn of goal work ended: one more of its turns is used.
-    public func afterTurn() -> Goal {
-        var next = self
-        next.used += 1
         return next
     }
 
@@ -259,7 +162,6 @@ public struct Goal: Equatable, Sendable {
         id = change.id
         objective = change.objective
         status = .working
-        budget = change.budget > 0 ? change.budget : Goal.turns
     }
 }
 
