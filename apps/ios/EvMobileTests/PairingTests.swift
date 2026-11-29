@@ -288,7 +288,7 @@ func repairedPairings(token: String) async throws -> (first: String, second: Str
 /// Pairing a machine again at the same address, with the same token or
 /// none, is a new pairing; a relaunch keeps the pairing it had. What one
 /// pairing kept is not the next's: a first message, a saved photo start
-/// (`PendingStartTests`) or a Goal extension (`GoalExtensionTests`).
+/// (`PendingStartTests`).
 @MainActor
 @Test(arguments: ["", "token-a"])
 func pairingAgainAtTheSameAddressIsANewPairing(token: String) async throws {

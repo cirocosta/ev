@@ -132,7 +132,6 @@ never echoes a credential.
 | `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |
 | `GET /v1/sessions/{id}/events` | client | NDJSON event stream. `after=N` is the cursor; `view=compact` opts into [smaller message records](http-api.md#event-streams). |
 | `POST /v1/sessions/{id}/commands` | client | Runs one [session command](http-api-commands.md). For question cards and typed actions, see the separate [async question routes](http-api-questions.md). |
-| `GET /v1/sessions/{id}/goal/extension` | client | Reads the owner's typed [Goal extension eligibility](http-api-goal-extension.md). |
 | `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`, [`expected_turn`, `expected_incarnation`, and `stop_children`](http-api.md#conditional-archive). A repeat without a precondition succeeds if the archive decisions agree and cleanup completes. |
 | `DELETE /v1/sessions/{id}/archive/workspace` | client | Confirms removal of an archived session's workspace, as the archive decided. |
 | `POST /v1/sessions/{id}/forks` | client | Creates session `id` (body) as a fork of this one at record `seq` (body, at least 1). A repeat with the same body returns the fork. |

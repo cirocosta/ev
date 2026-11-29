@@ -296,11 +296,6 @@ public struct Transcript: Sendable {
     public static let room = (opened: "Live voice", closed: "Live voice ended")
 
     private mutating func queue(_ e: Event, _ input: Input) {
-        if let extensionRecord = input.goalExtension, input.from == "goal", goal?.status == .spent {
-            goal?.budget = extensionRecord.turnLimit
-            goal?.status = .working
-            goal?.reason = ""
-        }
         if let accepted = input.accepted {
             // the plan was accepted: plan mode ends. As in the server's
             // fold, the plan is the goal only when the handoff says so and
@@ -384,10 +379,6 @@ public struct Transcript: Sendable {
     private mutating func endTurn(_ e: Event, _ t: TurnEnd) {
         if t.status != "done" {
             plan.proposal = nil
-        }
-        // a server without a judge says which turns were goal work.
-        if !t.goal.isEmpty {
-            goal = goal?.afterTurn()
         }
         (runningTurn, preamble) = (nil, nil)
         endedTurns += 1

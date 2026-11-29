@@ -14,15 +14,6 @@ struct GoalSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Every milestone is listed, not only the latest few.
     @State private var all = false
-    /// Adding turns to a Goal its turn limit stopped, as the owner allows.
-    @State private var adding: GoalExtension
-    @State private var confirming = false
-
-    init(goal: Goal, model: SessionModel) {
-        self.goal = goal
-        self.model = model
-        _adding = State(initialValue: GoalExtension(client: model.client, session: model.id))
-    }
 
     private var now: Goal {
         model.state.goal ?? goal
@@ -33,7 +24,6 @@ struct GoalSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.passage) {
                     standing
-                    extensionNote
                     if now.status == .working, let step = model.state.checklist?.current {
                         part("Now") {
                             Text(inlineMarkdown(step.text)).font(.callout)
@@ -48,6 +38,11 @@ struct GoalSheet: View {
                                 .font(.callout)
                                 .textSelection(.enabled)
                         }
+                    }
+                    if now.status == .spent {
+                        Text("Raise or remove the token budget through the EV API, then resume the Goal.")
+                            .font(.callout)
+                            .foregroundStyle(Theme.inkDim)
                     }
                     part("Objective") {
                         MarkdownText(source: now.objective)
@@ -75,26 +70,12 @@ struct GoalSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { actions }
-            .navigationDestination(isPresented: $confirming) { GoalExtendView(adding: adding) }
         }
-        // read again as the Goal stops, or is another: only the owner says
-        // whether more turns would help, never `.spent` alone, and only
-        // for the Goal shown here.
-        .task(id: "\(now.status)\n\(now.id)") {
-            if now.status == .spent {
-                await adding.load(showing: now.id)
-            }
-        }
-        // a request kept from a lost reply, whatever the Goal shows: if it
-        // went through, the Goal is no longer spent.
-        .task { await adding.recover() }
         .tint(Theme.goalMode)
         .presentationDetents([.medium, .large])
     }
 
-    /// How it stands, what it has reached, and what a goal does, said
-    /// once. No count of turns: the turns a goal may take are a limit on
-    /// work that gets nowhere, not a distance to its end.
+    /// How it stands and what it has reached.
     private var standing: some View {
         let statusLine = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.tight))
@@ -116,7 +97,7 @@ struct GoalSheet: View {
                 }
             }
             if now.status == .working {
-                Text("The session works on by itself, a turn after another, until the goal is met.")
+                Text("The session works on by itself, a turn after another, until the goal is met or work stops.")
                     .font(.meta)
                     .foregroundStyle(Theme.inkDim)
             }
@@ -195,15 +176,6 @@ struct GoalSheet: View {
                 .frame(height: Space.passage)
                 .allowsHitTesting(false)
             VStack(spacing: Space.close) {
-                // apart from offering new turns, and whatever the Goal
-                // shows: checking sends the saved operation, never a new one.
-                if case .uncertain = adding.phase {
-                    Button { confirming = true } label: {
-                        wide("Check Saved Request…").foregroundStyle(Theme.onAccent)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .accessibilityIdentifier("goal-check-saved")
-                }
                 switch now.status {
                 case .working:
                     // quiet: the goal is going well, and pausing is there
@@ -216,13 +188,7 @@ struct GoalSheet: View {
                         wide("Resume Goal").foregroundStyle(Theme.onAccent)
                     }
                     .buttonStyle(.glassProminent)
-                case .spent:
-                    VStack(spacing: Space.close) {
-                        extendAction
-                        Button { act(.clearGoal) } label: { wide("Dismiss Goal") }
-                            .buttonStyle(.glass)
-                    }
-                case .done:
+                case .spent, .done:
                     Button { act(.clearGoal) } label: { wide("Dismiss Goal") }
                         .buttonStyle(.glass)
                 }
@@ -231,47 +197,6 @@ struct GoalSheet: View {
             .padding(.bottom, Space.close)
             .background(Theme.background)
         }
-    }
-
-    /// Add Turns when the owner's snapshot allows it.
-    @ViewBuilder
-    private var extendAction: some View {
-        switch adding.phase {
-        case .offer:
-            Button { confirming = true } label: {
-                wide("Add Turns…").foregroundStyle(Theme.onAccent)
-            }
-            .buttonStyle(.glassProminent)
-            .accessibilityIdentifier("goal-add-turns")
-        default:
-            EmptyView()
-        }
-    }
-
-    /// Why more turns are not offered, or what the last try did.
-    @ViewBuilder
-    private var extensionNote: some View {
-        switch adding.phase {
-        case let .unavailable(reason) where now.status == .spent:
-            note(GoalExtension.words(reason))
-        case .changed where now.status == .spent:
-            note("This Goal changed on the machine. Wait for the session to catch up, then look again.")
-        case let .raised(limit):
-            note("Turn limit raised to \(limit). The Goal continues.")
-        case .uncertain:
-            note(adding.notice ?? GoalExtension.unconfirmed)
-        case .offer where adding.notice != nil:
-            note(adding.notice ?? "")
-        default:
-            EmptyView()
-        }
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .font(.callout)
-            .foregroundStyle(Theme.inkDim)
-            .accessibilityIdentifier("goal-extend-note")
     }
 
     private func wide(_ title: String) -> some View {

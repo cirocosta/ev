@@ -214,7 +214,7 @@ func aDelayedRoomCannotRetireAnotherRoomsIdenticalLine(sameRoom: Bool) throws {
     // the step it is on, when the session keeps a plan; never a count
     // of turns, which says how many it may take and not how far it is.
     #expect(GoalBar.standing(working) == "Working toward it")
-    #expect(GoalBar.standing(working.afterTurn(), step: "Run the tests") == "Working · Run the tests")
+    #expect(GoalBar.standing(working, step: "Run the tests") == "Working · Run the tests")
     // once it reached one, the latest milestone says most.
     var reached = working
     (reached.milestones, reached.milestone) = (3, "Triaged 12 issues")
