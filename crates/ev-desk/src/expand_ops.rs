@@ -30,6 +30,7 @@ pub(crate) struct Input {
     release: bool,
     /// The primary press began on the dim around the picture: a release
     /// there too closes the view, as a click on any modal's backdrop does.
+    /// Only while that press still owns its release (`release`).
     dim_pressed: bool,
     barrier: bool,
     restore: Option<Resource>,
@@ -641,9 +642,10 @@ impl Desk {
                         cx.request_frame();
                     }
                     PointerKind::Up => {
-                        self.expansion.release = false;
-                        // pressed and released on the dim: a click on it
-                        if std::mem::take(&mut self.expansion.dim_pressed) && on_dim {
+                        // pressed and released on the dim: a click on it,
+                        // unless focus loss or a cancel took the press
+                        let owned = std::mem::take(&mut self.expansion.release);
+                        if std::mem::take(&mut self.expansion.dim_pressed) && owned && on_dim {
                             self.dismiss_expansion(true);
                         }
                         // commit the transition barrier even when its owner vanished.
