@@ -942,7 +942,7 @@ fn message_box(
                 ui.label(Id::new("suffix"), suffix, &ink, false);
             });
         }
-        out.pasted = ui.take_pasted_image();
+        out.pasted = ui.take_pasted_image_for(full);
         // a send in order with the text: an Enter on a query is the picker's
         let using_directory = held_send
             || message.composition().is_some()

@@ -917,12 +917,15 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     // for it in the frame (`Ui::take_pasted_image`)
                     // and only while the widget that takes it has the keyboard:
                     // reading costs the UI thread, and nobody else wants it
-                    let wanted =
-                        core.inter.focus.is_some() && core.inter.focus == core.clipboard.accepts;
-                    core.clipboard.image = if text.is_none() && wanted {
-                        host.clipboard_image()
-                    } else {
-                        None
+                    let taker = core
+                        .inter
+                        .focus
+                        .filter(|focus| core.clipboard.accepted.contains(focus));
+                    core.clipboard.image = match taker {
+                        Some(field) if text.is_none() => {
+                            host.clipboard_image().map(|image| (field, image))
+                        }
+                        _ => None,
                     };
                     core.clipboard.pastes.push((order, text));
                 }
@@ -1406,8 +1409,11 @@ impl<A: App, P: Presenter> Driver<A, P> {
         }
         core.clipboard.pastes.clear();
         // the paste that read an image was handled in this frame or by
-        // no one
+        // no one; what this frame declared takes the next paste
         core.clipboard.image = None;
+        let clipboard = &mut core.clipboard;
+        std::mem::swap(&mut clipboard.accepted, &mut clipboard.accepting);
+        clipboard.accepting.clear();
         let local_rect = core
             .prev
             .text_claim

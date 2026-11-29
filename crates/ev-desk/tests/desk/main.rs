@@ -208,6 +208,7 @@ mod sidebar_scale;
 mod slash;
 mod slash_chips;
 mod split_fit;
+mod split_paste;
 mod start;
 mod start_images;
 mod start_mentions;
