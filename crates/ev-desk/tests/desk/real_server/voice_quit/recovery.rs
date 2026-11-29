@@ -7,7 +7,7 @@ use ev_live::{
     Batch, BoxFuture, DirectoryRoute, DirectoryUpdate, SessionSnap, Signal, Source, Status,
 };
 use ev_protocol::voice_room::{PCM_BYTES, Packet};
-use futures_util::SinkExt as _;
+use futures_util::{SinkExt as _, StreamExt as _, stream::SplitSink};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
@@ -133,11 +133,7 @@ async fn reply(mut request: Request, status: &str, body: &str) {
 async fn preflight(owner: &UnixListener) -> Request {
     Request::next(owner, "GET", BASE).await
 }
-async fn post(
-    owner: &UnixListener,
-    checked: &str,
-    text: &str,
-) -> (Value, WebSocketStream<UnixStream>) {
+async fn post(owner: &UnixListener, checked: &str, text: &str) -> (Value, Uplink) {
     let request = Request::next(owner, "POST", BASE).await;
     assert_eq!(
         request.attempt, checked,
@@ -151,12 +147,16 @@ async fn post(
     let snapshot = json!({"attempt":checked,"room":"r","generation":5,"epoch":2,"capture_epoch":1,"state":"speaking","muted":false,"transcripts":lines,"revision":1});
     reply(request, "200 OK", &snapshot.to_string()).await;
     let (socket, _) = owner.accept().await.unwrap();
-    (
-        snapshot,
-        tokio_tungstenite::accept_async(socket).await.unwrap(),
-    )
+    let (uplink, mut capture) = tokio_tungstenite::accept_async(socket)
+        .await
+        .unwrap()
+        .split();
+    // Drain capture frames as a real owner does; a full socket stalls the call.
+    tokio::spawn(async move { while capture.next().await.is_some() {} });
+    (snapshot, uplink)
 }
-async fn pcm(media: &mut WebSocketStream<UnixStream>, sequence: u64, marker: u8) {
+type Uplink = SplitSink<WebSocketStream<UnixStream>, Message>;
+async fn pcm(media: &mut Uplink, sequence: u64, marker: u8) {
     let frame = Packet {
         sequence,
         epoch: 2,
