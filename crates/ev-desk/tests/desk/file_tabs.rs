@@ -217,3 +217,53 @@ fn split_panes_move_and_merge_a_dirty_file_without_reloading_it() {
     assert_eq!(bus.file_calls().len(), 1, "moves do not reopen the file");
     assert_eq!(rig.desk().panes().panes().len(), 1);
 }
+
+/// Each tab's close button whose glyph is not drawn, as its rectangle:
+/// a glyph counts when its center lies in the button and in its clip.
+fn bare_close_buttons(rig: &Rig) -> Vec<Rect> {
+    let geometry = rig.script.handler().geometry();
+    let buttons = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .filter(|n| n.role() == ev_ui::Role::Button && n.label() == "Close Tab")
+        .map(|n| n.rect())
+        .collect::<Vec<_>>();
+    let glyphs = rig
+        .script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .filter(|(instance, _)| instance.glyph_slot().is_some())
+        .map(|(instance, slot)| {
+            let center = ev_draw::geom::Point::new(
+                instance.rect[0] + slot.offset[0] + instance.rect[2] / 2.0,
+                instance.rect[1] + slot.offset[1] + instance.rect[3] / 2.0,
+            );
+            let clip = slot.clip;
+            let seen = clip == [0.0; 4]
+                || Rect::new(clip[0], clip[1], clip[2], clip[3]).contains(center);
+            (center, seen)
+        })
+        .collect::<Vec<_>>();
+    buttons
+        .into_iter()
+        .filter(|b| !glyphs.iter().any(|&(c, seen)| seen && b.contains(c)))
+        .collect()
+}
+
+#[test]
+fn a_file_tab_beside_the_files_view_draws_its_close_glyph() {
+    use ev_desk::keys::{Action, PaneAction};
+    let (mut rig, bus) = with_tree(&["notes.txt"]);
+    open(&mut rig, &bus, "notes.txt", 1);
+    answer(&mut rig, &bus, 0, "original\n", "v1");
+    rig.desk().run(Action::Pane(PaneAction::Beside));
+    rig.nudge();
+    rig.pump();
+    assert!(rig.desk().panes().panes().len() > 1, "the file has a pane of its own");
+    assert_eq!(
+        bare_close_buttons(&rig),
+        [] as [Rect; 0],
+        "every shown close button draws its x"
+    );
+}

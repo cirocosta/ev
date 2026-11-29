@@ -151,7 +151,7 @@ impl Desk {
             self.again = true;
         }
         if let Some((from, area)) = out.marks {
-            self.mark_clips.push((from, usize::MAX, area));
+            self.mark_clips.push((from, self.marks.len(), area));
         }
         let owner = out
             .memory

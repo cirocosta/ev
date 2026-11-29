@@ -141,7 +141,7 @@ impl Desk {
         });
         view.sync_label_visibility();
         if let Some((from, area)) = out.marks {
-            self.mark_clips.push((from, usize::MAX, area));
+            self.mark_clips.push((from, self.marks.len(), area));
         }
         if let Some(row) = out.jump {
             // the conversation shows first and the feed jumps in the frame
