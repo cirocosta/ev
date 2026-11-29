@@ -1,5 +1,5 @@
 use super::*;
-use crate::github::tests::{Fixture, Reply, Request, World, home, run};
+use crate::github::tests::{Fixture, Reply, Request, World, home, run, write_settings};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -122,8 +122,10 @@ fn lists(_: &mut World, request: &Request, _: &str) -> Reply {
 fn background_budget_reaches_cold_repositories_next_window() {
     let fixture = Fixture::start(lists);
     let home = home();
-    let path = home.path().join(super::super::SETTINGS_FILE);
-    std::fs::write(&path, json!({"api_url":fixture.url,"token":"fixture", "repositories":["o/a","o/b","o/c"], "warm_pull_requests_per_hour":3}).to_string()).unwrap();
+    let path = write_settings(
+        home.path(),
+        &json!({"api_url":fixture.url,"token":"fixture", "repositories":["o/a","o/b","o/c"], "warm_pull_requests_per_hour":3}),
+    );
     let service = Arc::new(Service::new(path, home.path().join("state")));
     run(async {
         service.warm_pull_pass().await;
@@ -157,8 +159,10 @@ fn background_budget_reaches_cold_repositories_next_window() {
 fn refusing_an_attempt_does_not_age_a_checked_page() {
     let fixture = Fixture::start(lists);
     let home = home();
-    let path = home.path().join(super::super::SETTINGS_FILE);
-    std::fs::write(&path, json!({"api_url":fixture.url,"token":"fixture", "repositories":["o/a"], "warm_pull_requests_per_hour":1}).to_string()).unwrap();
+    let path = write_settings(
+        home.path(),
+        &json!({"api_url":fixture.url,"token":"fixture", "repositories":["o/a"], "warm_pull_requests_per_hour":1}),
+    );
     let service = Arc::new(Service::new(path, home.path().join("state")));
     run(async {
         service.warm_pull_pass().await;
@@ -187,13 +191,10 @@ pub(super) fn hold_projection(repo: &str) {
 fn warm_hit_completes_while_another_repository_projects_a_maximal_page() {
     let fixture = Fixture::start(lists);
     let home = home();
-    let path = home.path().join(super::super::SETTINGS_FILE);
-    std::fs::write(
-        &path,
-        json!({"api_url":fixture.url,"token":"fixture", "repositories":["o/ready","o/maximal"]})
-            .to_string(),
-    )
-    .unwrap();
+    let path = write_settings(
+        home.path(),
+        &json!({"api_url":fixture.url,"token":"fixture", "repositories":["o/ready","o/maximal"]}),
+    );
     let service = Arc::new(Service::new(path, home.path().join("state")));
     run(async {
         service

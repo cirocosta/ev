@@ -431,13 +431,17 @@ pub(crate) fn service(fixture: &Fixture, home: &std::path::Path, token: &str) ->
 
 /// Writes the operator's file, as an operator editing it would.
 fn configure(home: &std::path::Path, api_url: &str, token: &str, repositories: &[&str]) {
-    ev_store::fs::replace(
-        &home.join(SETTINGS_FILE),
-        json!({"token": token, "repositories": repositories, "api_url": api_url})
-            .to_string()
-            .as_bytes(),
-    )
-    .unwrap();
+    write_settings(
+        home,
+        &json!({"token": token, "repositories": repositories, "api_url": api_url}),
+    );
+}
+
+/// Writes `settings` as the private file the service accepts, whatever the umask.
+pub(crate) fn write_settings(home: &std::path::Path, settings: &Value) -> PathBuf {
+    let path = home.join(SETTINGS_FILE);
+    ev_store::fs::replace(&path, settings.to_string().as_bytes()).unwrap();
+    path
 }
 
 pub(crate) fn run<F: std::future::Future>(future: F) -> F::Output {
