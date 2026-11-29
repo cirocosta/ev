@@ -289,12 +289,9 @@ fn split_repo(body: &str) -> Option<(&str, &str)> {
     (ok(owner) && ok(repo)).then_some((owner, repo))
 }
 
+/// Whether the server takes `name` as an input's folder.
 pub(crate) fn valid_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    ev_protocol::valid_input_name(name, false)
 }
 
 /// The repository part of a Git URL: its transport, host/path for
@@ -373,9 +370,24 @@ fn pull_url(body: &str, name: Option<&str>) -> Option<Reading> {
     })
 }
 
-/// Reads `token`, the text after `@` up to the next space.
-#[allow(clippy::too_many_lines)] // one grammar, one kind per arm
+/// Reads `token`, the text after `@` up to the next space. A source
+/// whose folder, named or inferred, the server would refuse does not
+/// read: `@git:/` infers no folder at all.
 pub(crate) fn read(token: &str) -> Reading {
+    match read_grammar(token) {
+        Reading::Ready { source, .. } if !source.kind.is_place() && !valid_name(&source.name) => {
+            Reading::Wrong(format!(
+                "\u{201c}{}\u{201d} is not a folder name: write NAME= before the source",
+                source.name
+            ))
+        }
+        reading => reading,
+    }
+}
+
+/// [`read`]'s grammar, before the folder is checked.
+#[allow(clippy::too_many_lines)] // one grammar, one kind per arm
+fn read_grammar(token: &str) -> Reading {
     // `name=` names the folder; the name comes before the prefix
     let (name, spec) = match token.split_once('=') {
         Some((name, spec)) if !name.contains(':') => (Some(name), spec),
@@ -1899,6 +1911,16 @@ impl<A: ev_ui::TextFieldHook, B: ev_ui::TextFieldHook> ev_ui::TextFieldHook for 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_whose_folder_the_server_refuses_does_not_read() {
+        // a bare root path infers no folder; a name fixes it
+        assert!(matches!(read("git:/"), Reading::Wrong(_)));
+        assert!(matches!(read("root=git:/"), Reading::Ready { .. }));
+        let long = format!("gh:acme/{}", "r".repeat(65));
+        assert!(matches!(read(&long), Reading::Wrong(_)));
+        assert!(matches!(read("gh:acme/app"), Reading::Ready { .. }));
+    }
 
     #[test]
     fn a_pill_after_a_wide_space_follows_edits_without_panicking() {
