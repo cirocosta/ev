@@ -8,11 +8,10 @@ use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::image::{ImageDraw, ImageKey, ImageState, RetiredImage};
-use ev_draw::text::TextStyle;
 use ev_live::row::document::Document;
 use ev_raster::diagram::Diagram;
 use ev_ui::surface::{Change, Surface};
-use ev_ui::{Align, Anchor, Context, Edges, Id, PaintCx, Role, Sizing, Style, SurfaceView, Ui};
+use ev_ui::{Align, Anchor, Context, Id, PaintCx, Role, Sizing, Style, SurfaceView, Ui};
 
 use super::{Retirement, TileRetirement};
 use crate::pictures::Pictures;
@@ -43,9 +42,6 @@ pub(crate) struct Expanded {
     pub(crate) drawn: Option<Rect>,
     window: Rect,
     canvas: Option<Id>,
-    fit_button: Option<Id>,
-    fit_rect: Option<Rect>,
-    fit_pressed: bool,
     clip: Rect,
     layout: Option<ev_ui::surface::SurfaceLayout>,
     viewport: viewport::Viewport,
@@ -54,7 +50,6 @@ pub(crate) struct Expanded {
     inline: Vec<ImageDraw>,
     waker: ev_host::Waker,
     focus: bool,
-    styles: Styles,
     closed: bool,
     #[cfg(all(test, feature = "probe"))]
     dropped: tests::DropNote,
@@ -123,9 +118,6 @@ impl Expanded {
             drawn: None,
             window: Rect::default(),
             canvas: None,
-            fit_button: None,
-            fit_rect: None,
-            fit_pressed: false,
             clip: Rect::default(),
             layout: None,
             viewport: viewport::Viewport::default(),
@@ -134,7 +126,6 @@ impl Expanded {
             inline: Vec::new(),
             waker: cx.waker.clone(),
             focus: true,
-            styles: *styles,
             closed: false,
             #[cfg(all(test, feature = "probe"))]
             dropped: tests::DropNote::default(),
@@ -145,11 +136,9 @@ impl Expanded {
         self.inline = inline;
     }
 
-    pub(crate) fn routes_key(&self, target: Option<Id>, key: ev_host::Key) -> bool {
+    pub(crate) fn routes_key(&self, _target: Option<Id>, key: ev_host::Key) -> bool {
         use ev_host::Key;
-        self.drawn.is_some()
-            && (key == Key::Tab
-                || (matches!(key, Key::Enter | Key::Space) && target == self.fit_button))
+        self.drawn.is_some() && key == Key::Tab
     }
 
     pub(crate) fn input(&mut self, event: &ev_host::Event) -> bool {
@@ -190,23 +179,7 @@ impl Expanded {
                     self.viewport.scroll((s.delta.0 * unit, s.delta.1 * unit));
                 }
             }
-            Event::Pointer(p)
-                if p.button
-                    .is_none_or(|button| button == ev_host::Button::Left) =>
-            {
-                let inside = self
-                    .fit_rect
-                    .is_some_and(|r| r.contains(Point::new(p.position.0, p.position.1)));
-                match p.kind {
-                    ev_host::PointerKind::Down => self.fit_pressed = inside,
-                    ev_host::PointerKind::Up if std::mem::take(&mut self.fit_pressed) && inside => {
-                        self.viewport.fit();
-                    }
-                    _ => {}
-                }
-            }
             Event::Focus(false) => {
-                self.fit_pressed = false;
                 self.scroll_canvas = None;
             }
             Event::Key(k) if k.state == ev_host::KeyState::Down && k.key == ev_host::Key::Home => {
@@ -219,7 +192,7 @@ impl Expanded {
 
     #[cfg(feature = "linux-preview")]
     pub(crate) fn cancel_primary(&mut self) -> bool {
-        std::mem::take(&mut self.fit_pressed)
+        false
     }
 
     pub(crate) fn close(&mut self) {
@@ -269,8 +242,10 @@ impl Expanded {
             if let Some(keys) = self.observer.advance(self.row.epoch) {
                 retirement.keys(hub, keys);
             }
-            let (_, _, fit) = fitted(self.scene.diagram.size(), (size.w, size.h - 32.0));
-            self.row.height = (size.h - 128.0).max(1.0);
+            // the picture fits inside `fitted`'s margin, and pans over the
+            // whole window
+            let (_, _, fit) = fitted(self.scene.diagram.size(), (size.w, size.h));
+            self.row.height = size.h.max(1.0);
             self.row.fit = fit;
             self.row.dark = self.scene.pictures.dark();
             self.changed();
@@ -292,10 +267,9 @@ impl Expanded {
             },
             &cover,
             |ui| {
-                // no panel: the picture alone over the dimmed window
-                let panel = Style::column()
-                    .size(Sizing::Fixed((size.w - 64.0).max(1.0)), Sizing::FIT)
-                    .padding(Edges::all(16.0));
+                // no panel: the picture alone over the dimmed window, which
+                // it may cover whole; Home fits it again
+                let panel = Style::column().size(Sizing::Fixed(size.w), Sizing::Fixed(size.h));
                 let response = ui.control(
                     Id::new("panel"),
                     Role::Group,
@@ -304,24 +278,6 @@ impl Expanded {
                     |ui, _| {
                         if self.focus {
                             ui.focus(Id::new("expanded-canvas"));
-                        }
-                        self.fit_button = Some(ui.scoped(Id::new("fit")));
-                        let fit = ui.clickable(
-                            Id::new("fit"),
-                            Role::Button,
-                            "Fit",
-                            &Style::row().size(Sizing::Fixed(48.0), Sizing::Fixed(32.0)),
-                            |ui, _| {
-                                // light on the dark backdrop, in either theme
-                                let ink = TextStyle {
-                                    paint: Paint::Literal(Rgba::new(255, 255, 255, 200)),
-                                    ..self.styles.caption
-                                };
-                                ui.label(Id::new("label"), "Fit", &ink, false);
-                            },
-                        );
-                        if fit.clicked() {
-                            self.viewport.fit();
                         }
                         self.canvas = Some(ui.scoped(Id::new("expanded-canvas")));
                         ui.reserve_with(
@@ -350,9 +306,9 @@ impl Expanded {
         if self.declared != Some(float) {
             return false;
         }
+        // until the picture is placed, the whole panel holds the pointer
         self.drawn = self.panel.and_then(|id| cx.rect(id));
         cx.frame().layer();
-        self.fit_rect = self.fit_button.and_then(|id| cx.rect(id));
         let Some(rect) = self.canvas.and_then(|id| cx.rect(id)) else {
             self.refinement.clear(retirement);
             return true;
@@ -381,6 +337,9 @@ impl Expanded {
             Size::new(rect.w, rect.h),
             Size::new(w * self.row.fit, h * self.row.fit),
         );
+        // a press on the dim around the picture closes, as Escape does
+        let picture = self.viewport.content();
+        self.drawn = Some(picture.translate(rect.x, rect.y).intersect(rect));
         let slot = cx.frame().slot(Slot::new(rect.min(), self.clip, 1.0));
         let overview_ready = self.view.surface().shown_rows().any(|row| {
             row.chunk.is_some_and(|chunk| {

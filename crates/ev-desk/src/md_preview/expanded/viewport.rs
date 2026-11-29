@@ -104,6 +104,15 @@ impl Viewport {
         self.pan.y = self.pan.y.clamp(-y, y);
     }
 
+    /// Where the whole picture lies in the viewport, as drawn now.
+    pub fn content(&self) -> Rect {
+        self.refinement(ImageDraw::new(
+            Rect::new(0.0, 0.0, self.overview.w, self.overview.h),
+            ev_draw::image::ImageKey(0),
+        ))
+        .rect
+    }
+
     pub fn clip(&self) -> Rect {
         Rect::new(0.0, 0.0, self.size.w, self.size.h)
     }

@@ -42,7 +42,7 @@ pub fn cold_right_edge(rig: &mut TimelineRig, point: Point) {
         .resolved_all()
         .into_iter()
         .filter_map(|draw| match draw {
-            ev_draw::render::Drawn::Image(image, slot, _) if slot.clip[0] == 48.0 => {
+            ev_draw::render::Drawn::Image(image, slot, _) if slot.clip[0] == 0.0 => {
                 Some((image, slot))
             }
             _ => None,
@@ -59,11 +59,22 @@ pub fn cold_right_edge(rig: &mut TimelineRig, point: Point) {
         .iter()
         .map(|(image, _)| image.rect.x + image.rect.w)
         .fold(0.0f32, f32::max);
+    // the canvas is the whole window; the picture fits inside its margin
     let width = modal[0].1.clip[2];
-    assert_eq!(width, 1104.0, "wide diagram fits the modal canvas");
+    assert_eq!(width, 1200.0, "the modal canvas is the window's width");
+    let left = modal
+        .iter()
+        .map(|(image, _)| image.rect.x)
+        .fold(f32::INFINITY, f32::min);
+    // the retained pixels sit where the fitted picture does: inside the
+    // margin, centered on the canvas
     assert!(
-        (right - width).abs() <= 1.0,
-        "fallback right edge {right} instead of {width}"
+        left >= 48.0 - 1.0 && right <= width - 48.0 + 1.0,
+        "fallback spans {left}..{right} in a {width} canvas"
+    );
+    assert!(
+        (left.midpoint(right) - width / 2.0).abs() <= 1.0,
+        "fallback centered: {left}..{right}"
     );
 }
 
@@ -183,7 +194,7 @@ pub fn cold_open(rig: &mut TimelineRig, point: Point) {
             .resolved_all()
             .into_iter()
             .filter_map(|draw| match draw {
-                Drawn::Image(image, slot, _) if slot.clip[0] == 48.0 => Some((image, slot)),
+                Drawn::Image(image, slot, _) if slot.clip[0] == 0.0 => Some((image, slot)),
                 _ => None,
             })
             .collect::<Vec<_>>()

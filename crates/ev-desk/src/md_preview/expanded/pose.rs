@@ -50,27 +50,28 @@ impl Expanded {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn check_pose(&self) -> Result<(), String> {
-        let panel = self.drawn.ok_or("expanded panel has not been painted")?;
+        // the canvas covers the window; the picture sits fitted at its middle
+        let panel = self.drawn.ok_or("expanded picture has not been painted")?;
         let view = self.view.surface().shown_viewport();
-        let (width, height, fit) = super::fitted(self.scene.diagram.size(), (640.0, 768.0));
+        let (width, height, fit) = super::fitted(self.scene.diagram.size(), (640.0, 800.0));
         let near = |a: f32, b: f32| (a - b).abs() <= 0.5;
         if self.window.w.to_bits() != 640.0f32.to_bits()
             || self.window.h.to_bits() != 800.0f32.to_bits()
             || self
                 .geometry
                 .is_none_or(|(_, _, scale, _)| scale != 2.0f32.to_bits())
-            || !near(panel.x, 32.0)
-            || !near(panel.w, 576.0)
-            || !near(panel.h, 736.0)
-            || !near(panel.y, (800.0 - panel.h) / 2.0)
-            || !near(view.x, 48.0)
-            || !near(view.w, 544.0)
-            || !near(view.y, panel.y + 48.0)
-            || !near(view.h, 672.0)
+            || !near(view.x, 0.0)
+            || !near(view.y, 0.0)
+            || !near(view.w, 640.0)
+            || !near(view.h, 800.0)
+            || !near(panel.w, width)
+            || !near(panel.h, height)
+            || !near(panel.x, (640.0 - width) / 2.0)
+            || !near(panel.y, (800.0 - height) / 2.0)
             || !(fit > 0.0 && fit <= 1.0 && width <= 544.5 && height <= 704.5)
         {
             return Err(format!(
-                "expanded geometry: panel={panel:?}, canvas={view:?}, fit={fit}, scene={:?}",
+                "expanded geometry: picture={panel:?}, canvas={view:?}, fit={fit}, scene={:?}",
                 self.scene.diagram.size()
             ));
         }
