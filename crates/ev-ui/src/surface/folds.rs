@@ -72,6 +72,24 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.index.above(index)
     }
 
+    /// The row shown directly below the shown row at `index`: the next
+    /// row, or the first after a closed fold's rows. A row a closed fold
+    /// hides is skipped with the fold, never read one by one.
+    pub fn shown_below(&self, index: usize) -> Option<usize> {
+        let row = self.index.get(index)?;
+        let next = if self.folded.contains(&row.id) {
+            self.index.next_shallow(index, row.depth)
+        } else {
+            index + 1
+        };
+        (next < self.index.len()).then_some(next)
+    }
+
+    /// Whether a closed fold hides the row at `index`.
+    pub fn is_hidden(&self, index: usize) -> bool {
+        self.index.get(index).is_some_and(|row| row.hidden)
+    }
+
     /// True when the row is folded, whether or not it is in the list.
     pub fn is_folded(&self, id: u64) -> bool {
         self.folded.contains(&id)

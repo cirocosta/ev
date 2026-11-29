@@ -639,9 +639,21 @@ impl Desk {
                     self.focused.feed = Some(response.response.id());
                 }
                 click.clone_from(&response.click);
-                keys = feed_input(ui, response.response.id(), tab.data.searching());
+                let feed_id = response.response.id();
+                keys = feed_input(ui, feed_id, tab.data.searching(), tab.data.has_fold_focus());
                 if keys.moved || response.selection_dragging {
                     tab.data.reader_scrolled();
+                }
+                // the feed steps through its fold headings with Tab and
+                // hands the keyboard on past the last one
+                if ui.focused() == Some(feed_id) {
+                    ui.keep_tabs(feed_id);
+                    if ui.focus_visible()
+                        && let Some((rect, label)) = tab.data.fold_focus_ring()
+                        && let Some(area) = ui.rect(Id::new("feed"))
+                    {
+                        fold_ring(ui, area, rect, label);
+                    }
                 }
                 // a click belongs to the message that owned the control
                 // on screen, even if later input moved the pointer away
@@ -1224,10 +1236,41 @@ pub(crate) struct FeedKeys {
     /// The words typed with no command modifier, which belong in the
     /// message box unless a search takes them.
     pub(crate) typed: Option<String>,
+    /// Tab (`1`) and Shift-Tab (`-1`), the net of the frame's presses:
+    /// the keyboard steps through the fold headings in view.
+    pub(crate) fold_step: isize,
+    /// Enter or Space on the fold heading the keyboard is on.
+    pub(crate) fold_toggle: bool,
+}
+
+/// The keyboard's fold heading, ringed like a focused button around the
+/// reading column (the row spans the feed), clipped to the feed. The ring
+/// takes no input, and its label tells a screen reader the heading's
+/// words and whether it is open.
+fn fold_ring(ui: &mut Ui, area: ev_draw::geom::Rect, row: ev_draw::geom::Rect, label: &str) {
+    const PAD: f32 = 6.0;
+    let (left, width) = crate::feed::paint::column(row.w);
+    let ring = ev_draw::geom::Rect::new(row.x + left - PAD, row.y, width + 2.0 * PAD, row.h);
+    let shown = ring.intersect(area);
+    if shown.is_empty() {
+        return;
+    }
+    let style = Style::row()
+        .size(Sizing::Fixed(shown.w), Sizing::Fixed(shown.h))
+        .radius(6.0)
+        .border(2.0, Paint::indexed(ev_ui::slot::FOCUS));
+    ui.floating_decoration(
+        Id::new("fold-focus"),
+        Float::Point(Point::new(shown.x, shown.y)),
+        &Style::row(),
+        |ui| ui.group(Id::new("ring"), Role::Group, label, &style, |_| {}),
+    );
 }
 
 /// What the reader did with the wheel or the keys while the feed had them.
-fn feed_input(ui: &Ui, feed: Id, searching: bool) -> FeedKeys {
+/// With the keyboard on a fold heading (`fold_focus`), Enter and Space
+/// toggle it.
+fn feed_input(ui: &Ui, feed: Id, searching: bool, fold_focus: bool) -> FeedKeys {
     use ev_host::{Event, Key, KeyState, Modifiers, ScrollPhase};
     let mut keys = FeedKeys::default();
     for e in ui.events().filter(|e| e.target == Some(feed)) {
@@ -1252,6 +1295,19 @@ fn feed_input(ui: &Ui, feed: Id, searching: bool) -> FeedKeys {
                         keys.moved = true;
                     }
                     Key::Escape => keys.escape = true,
+                    Key::Tab if plain => {
+                        keys.fold_step += if k.modifiers.contains(Modifiers::SHIFT) {
+                            -1
+                        } else {
+                            1
+                        };
+                    }
+                    Key::Enter | Key::Space | Key::Char { typed: ' ', .. }
+                        if plain && fold_focus && keys.typed.is_none() && !k.repeat =>
+                    {
+                        keys.fold_toggle = true;
+                        continue;
+                    }
                     Key::Char { base: 'c', .. }
                         if k.modifiers.contains(Modifiers::META) && !e.consumed() =>
                     {

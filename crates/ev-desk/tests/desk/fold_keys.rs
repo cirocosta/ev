@@ -1,0 +1,129 @@
+//! The feed's fold headings by keyboard (#1932): with the feed holding
+//! the keyboard, Tab steps through the headings in view, Enter and Space
+//! open and close the one it is on, and focus stays on the feed; past the
+//! last heading, Tab hands the keyboard on.
+
+use crate::common;
+
+use common::Rig;
+use common::screen::{self, rows_where};
+use ev_host::{Key, Modifiers, code};
+use ev_live::RowBody;
+
+fn fixture(name: &str) -> String {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
+    std::fs::read_to_string(format!("{dir}/{name}.jsonl")).expect("fixture")
+}
+
+/// The label of the ring around the keyboard's heading, if one shows.
+fn ring(rig: &Rig) -> Option<String> {
+    let geometry = rig.script.handler().geometry();
+    (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .map(|n| n.label().to_owned())
+        .find(|label| label.ends_with(", collapsed") || label.ends_with(", expanded"))
+}
+
+fn tab(rig: &mut Rig, back: bool) {
+    let modifiers = if back {
+        Modifiers::SHIFT
+    } else {
+        Modifiers::NONE
+    };
+    rig.key(Key::Tab, modifiers, code::TAB);
+}
+
+fn feed_node(rig: &mut Rig) -> Option<ev_ui::Id> {
+    rig.script.handler().focused_node_id()
+}
+
+#[test]
+fn tab_reaches_a_recall_and_enter_opens_it_with_focus_kept() {
+    let mut rig = Rig::with_journal(&fixture("recall"));
+    let fact = rows_where(&mut rig, |b| matches!(b, RowBody::MemoryFact(_)))[0].1;
+    rig.desk().focus_feed();
+    rig.nudge();
+    let feed = feed_node(&mut rig).expect("the feed is on screen");
+    assert_eq!(rig.script.handler().focused_node_id(), Some(feed));
+    assert_eq!(ring(&rig), None, "no heading has the keyboard yet");
+
+    // the turn's prompt folds its turn: the first stop
+    tab(&mut rig, false);
+    assert_eq!(ring(&rig).as_deref(), Some("Run the tests., expanded"));
+    tab(&mut rig, false);
+    assert_eq!(ring(&rig).as_deref(), Some("Recalled 1 memory, collapsed"));
+    assert_eq!(rig.script.handler().focused_node_id(), Some(feed));
+
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    rig.nudge();
+    assert!(
+        screen::row(&mut rig, fact).is_some(),
+        "Enter opened the recall"
+    );
+    assert_eq!(ring(&rig).as_deref(), Some("Recalled 1 memory, expanded"));
+    assert_eq!(rig.script.handler().focused_node_id(), Some(feed));
+
+    rig.key(Key::Space, Modifiers::NONE, code::SPACE);
+    rig.nudge();
+    assert!(screen::row(&mut rig, fact).is_none(), "Space closed it");
+    assert_eq!(ring(&rig).as_deref(), Some("Recalled 1 memory, collapsed"));
+    assert!(
+        rig.desk().feed().unwrap().composer.field.text().is_empty(),
+        "the keys did not reach the message box"
+    );
+
+    // the next stop is another heading of the feed, not the recall
+    tab(&mut rig, false);
+    let next = ring(&rig).expect("the group or a call is the next heading");
+    assert!(!next.starts_with("Recalled"), "{next}");
+    // Shift-Tab comes back, and past the first heading leaves the feed
+    tab(&mut rig, true);
+    assert_eq!(ring(&rig).as_deref(), Some("Recalled 1 memory, collapsed"));
+    tab(&mut rig, true);
+    tab(&mut rig, true);
+    rig.nudge();
+    assert_eq!(ring(&rig), None);
+    assert_ne!(rig.script.handler().focused_node_id(), Some(feed));
+}
+
+#[test]
+fn a_heading_a_closed_fold_hides_hands_the_keyboard_to_that_fold() {
+    let mut rig = Rig::with_journal(&fixture("recall"));
+    let group = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[0];
+    rig.desk().focus_feed();
+    rig.nudge();
+    // the prompt, the recall, the group (opened), then its first call
+    for _ in 0..3 {
+        tab(&mut rig, false);
+    }
+    let head = ring(&rig).expect("the group has the keyboard");
+    if head.ends_with(", collapsed") {
+        rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+        rig.nudge();
+    }
+    tab(&mut rig, false);
+    let call = ring(&rig).unwrap_or_else(|| panic!("a call after {head:?}"));
+    assert!(call.starts_with("Ran pwd"), "{call}");
+    rig.desk().toggle_fold(group.0).expect("close the group");
+    rig.nudge();
+    let now = ring(&rig).expect("the group has the keyboard");
+    assert!(
+        now.starts_with("Ran 2 commands") && now.ends_with(", collapsed"),
+        "{now}"
+    );
+}
+
+#[test]
+fn escape_takes_the_keyboard_off_the_heading_back_to_the_feed() {
+    let mut rig = Rig::with_journal(&fixture("recall"));
+    rig.desk().focus_feed();
+    rig.nudge();
+    let feed = feed_node(&mut rig).expect("the feed is on screen");
+    tab(&mut rig, false);
+    assert!(ring(&rig).is_some());
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.nudge();
+    assert_eq!(ring(&rig), None);
+    assert_eq!(rig.script.handler().focused_node_id(), Some(feed));
+    assert!(!rig.desk().feed().unwrap().has_fold_focus());
+}
