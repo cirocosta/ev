@@ -1117,24 +1117,49 @@ impl Refs {
             return None;
         }
         let (from, old_end, new_len) = edit_between(&self.known, new);
-        shift(&mut self.pills, pill_range, (from, old_end, new_len));
-        shift(&mut self.literal, bare, (from, old_end, new_len));
-        // a pill that became the tail of an @ word (an undo bringing its
-        // token back) is that token again; it is kept for a redo
+        // an undo that brings a pill's token back makes it that token again,
+        // kept for a redo: the pill the edit covered, or the one left as the
+        // tail of the @ word the edit restored before it. any other edit
+        // leaves a pill a pill, an @ typed before it included
         let mut undone = Vec::new();
-        self.pills.retain(|pill| {
-            let word = word_start(new, pill.range.start);
-            let back = word < pill.range.start && new[word..].starts_with('@');
-            if back {
+        if message.undone() {
+            let token = |at: usize| {
+                let word = word_start(new, at);
                 let end = new[word..]
                     .find(char::is_whitespace)
-                    .map_or(new.len(), |at| word + at);
-                let mut pill = pill.clone();
-                pill.range = word..end;
-                undone.push((new[word..end].to_owned(), pill));
+                    .map_or(new.len(), |end| word + end);
+                new[word..].starts_with('@').then_some(word..end)
+            };
+            for pill in &self.pills {
+                let covered = pill.range.start < old_end && pill.range.end > from;
+                if covered && let Some(word) = token(from) {
+                    undone.push((
+                        new[word.clone()].to_owned(),
+                        Pill {
+                            range: word,
+                            ..pill.clone()
+                        },
+                    ));
+                }
             }
-            !back
-        });
+            shift(&mut self.pills, pill_range, (from, old_end, new_len));
+            self.pills.retain(|pill| match token(pill.range.start) {
+                Some(word) if word.start < pill.range.start => {
+                    undone.push((
+                        new[word.clone()].to_owned(),
+                        Pill {
+                            range: word,
+                            ..pill.clone()
+                        },
+                    ));
+                    false
+                }
+                _ => true,
+            });
+        } else {
+            shift(&mut self.pills, pill_range, (from, old_end, new_len));
+        }
+        shift(&mut self.literal, bare, (from, old_end, new_len));
         // a redo: a token kept above is its label again, in its place;
         // an ordinary edit that reads the same is only words
         let redone = message.redone();
@@ -1920,6 +1945,47 @@ impl<A: ev_ui::TextFieldHook, B: ev_ui::TextFieldHook> ev_ui::TextFieldHook for 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A field with `text` typed and its references lifted, as Home's box.
+    fn typed(text: &str) -> (Refs, TextFieldState) {
+        let mut refs = Refs::sources_only();
+        let mut message = TextFieldState::default();
+        message.insert(text);
+        let region = refs.follow_edits(&message).expect("an edit");
+        refs.lift(&mut message, region, &|_| false);
+        (refs, message)
+    }
+
+    #[test]
+    fn undo_and_redo_keep_a_pill_whose_label_is_not_its_tokens_tail() {
+        for (token, label) in [
+            ("@cirocosta/ev#main", "ev"),
+            ("@https://github.com/o/r/pull/12", "r#12"),
+            ("@fonts=git:https://example.com/f.git#v2", "f"),
+        ] {
+            let (mut refs, mut message) = typed(&format!("see {token} "));
+            assert_eq!(message.text(), format!("see {label} "), "{token}");
+            assert_eq!(refs.pills.len(), 1, "{token}");
+            message.undo_step();
+            refs.follow_edits(&message);
+            assert_eq!(message.text(), format!("see {token} "), "{token}");
+            assert!(refs.pills.is_empty(), "{token}: the token is words again");
+            message.redo_step();
+            refs.follow_edits(&message);
+            assert_eq!(refs.pills.len(), 1, "{token}: the redo brings the pill");
+            assert_eq!(refs.pills[0].source.label, label);
+        }
+    }
+
+    #[test]
+    fn an_at_typed_before_a_pill_leaves_it_a_pill() {
+        let (mut refs, mut message) = typed("see @acme/app ");
+        assert_eq!(message.text(), "see app ");
+        message.select(4, 4);
+        message.insert("@");
+        refs.follow_edits(&message);
+        assert_eq!(refs.pills.len(), 1, "an @ is no undo");
+    }
 
     #[test]
     fn a_pasted_pull_request_url_reads_past_its_number() {
