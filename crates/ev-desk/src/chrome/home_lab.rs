@@ -545,13 +545,14 @@ fn card(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, draft: &mut Draft) 
         // Start and Enter check the draft as it is after this frame's edits,
         // every token wherever the caret is
         let blocked_at = draft.refs.unresolved_all(&draft.message);
+        let (blocked, first_end) = (blocked_at.len(), blocked_at.first().map(|r| r.end));
         let mut start = false;
         if response.submitted {
             // Enter with nothing to complete: Start, unless a token does not
             // read, which the caret then goes to
-            match blocked_at.first() {
-                Some(r) => {
-                    draft.message.select(r.end, r.end);
+            match first_end {
+                Some(end) => {
+                    draft.message.select(end, end);
                     draft.focus = true;
                 }
                 None => start = true,
@@ -572,7 +573,6 @@ fn card(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, draft: &mut Draft) 
             .size(Sizing::GROW, Sizing::FIT)
             .gap(space::S8)
             .align(Align::Start, Align::Center);
-        let blocked = blocked_at.len();
         let empty = draft.message.text().trim().is_empty();
         ui.container(Id::new("footer"), &footer, |ui| {
             let (hint, slot) = match blocked {
@@ -695,7 +695,7 @@ mod tests {
         // an unfinished or unreadable one stays as typed
         let mut draft = Draft::new("Review @gh-pr:cirocosta/ev#tip and @gh:a/b");
         assert!(draft.refs.pills.is_empty());
-        assert_eq!(draft.refs.unresolved(&draft.message), vec![7..30]);
+        assert!(draft.refs.unresolved(&draft.message).eq([7..30].iter()));
         // a place is a pill too, and sets where the session runs
         let draft = Draft::new("@project:agi fix it");
         assert_eq!(draft.message.text(), "agi fix it");
@@ -737,8 +737,8 @@ mod tests {
     fn start_checks_every_token_wherever_the_caret_is() {
         let mut draft = Draft::new("Review @gh-pr:a/b#tip");
         // the caret is in the broken token: not drawn red, still refused
-        assert!(draft.refs.unresolved(&draft.message).is_empty());
-        assert_eq!(draft.refs.unresolved_all(&draft.message), vec![7..21]);
+        assert_eq!(draft.refs.unresolved(&draft.message).count(), 0);
+        assert_eq!(draft.refs.unresolved_all(&draft.message), [7..21]);
     }
 
     #[test]
@@ -761,7 +761,7 @@ mod tests {
         draft.message.insert(" ");
         let region = draft.refs.follow_edits(&draft.message).unwrap();
         assert!(!draft.lift(region));
-        assert!(draft.refs.unresolved(&draft.message).is_empty());
+        assert_eq!(draft.refs.unresolved(&draft.message).count(), 0);
     }
 
     #[test]

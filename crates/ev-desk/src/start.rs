@@ -500,9 +500,9 @@ impl Desk {
 
     /// What Home's strip says about the token under the caret, in a line:
     /// for tests and walkthroughs.
-    pub fn home_strip(&self) -> Option<String> {
+    pub fn home_strip(&mut self) -> Option<String> {
         use crate::chrome::refs::{PREFIXES, Reading};
-        let start = self.start.as_ref()?;
+        let start = self.start.as_mut()?;
         let (token, reading) = start.refs.reading(&start.message)?;
         Some(match reading {
             Reading::Prefixes(fits) => format!(
@@ -525,7 +525,7 @@ impl Desk {
         };
         (
             start.refs.unresolved_all(&start.message).len(),
-            start.refs.unresolved(&start.message).len(),
+            start.refs.unresolved(&start.message).count(),
         )
     }
 

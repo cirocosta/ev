@@ -267,7 +267,7 @@ pub(crate) fn home(
                 super::refs::strip(ui, styles, marks, refs, message);
                 // red once the caret has left a broken token; Start refuses
                 // every one, which `can_start` already says
-                let broken = refs.unresolved(message).len();
+                let broken = refs.unresolved(message).count();
                 footer(ui, styles, facts, picks, pickers, broken, marks, &mut out);
             });
             let painted = if out.changed
