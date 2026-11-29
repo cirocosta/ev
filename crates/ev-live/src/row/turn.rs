@@ -19,6 +19,8 @@ use super::model::{Fold, Row};
 use super::{Kind, Piece, RowId};
 
 impl Deriver<'_> {
+    /// The rows of a whole turn and where they are. `old` holds the rows
+    /// and layout the turn had, whose equal rows are kept.
     #[allow(clippy::too_many_lines)] // one pass that lays out the whole turn
     pub(super) fn layout_turn(
         &mut self,
@@ -184,7 +186,8 @@ impl Deriver<'_> {
         self.replace(entry, start..start + len, new);
     }
 
-    /// Drops the rows of entries the transcript no longer has.
+    /// Moves the offsets of the items after `item`, and the turn's row
+    /// count, by `delta` rows.
     fn shift(st: &mut TurnRows, item: usize, delta: isize) {
         for later in &mut st.items[item + 1..] {
             later.off = later.off.saturating_add_signed(delta as i32);
