@@ -247,6 +247,32 @@ struct PendingStartTests {
         #expect(ShareIntake.isClaimed(s.photo), "a photo no cleanup could retire was given back")
     }
 
+    /// [dot]'s case on #1941: no marker can be written and the start's
+    /// directory refuses the cleanup-only record too. Settling the input
+    /// then keeps the first input on disk, as the start was not retired:
+    /// reopened from disk, the start is not offered for a new attempt,
+    /// and its photo is taken by the recovery, not by a page.
+    @Test func aRetirementThatCannotCommitKeepsTheFirstInput() async throws {
+        let s = try await handedOff()
+        let folder = s.photo.deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path())
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path()) }
+        try Data().write(to: s.root.appending(path: ".acknowledged.d"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path())
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path()) }
+
+        let ref = SessionRef(server: server, id: s.attempt.id)
+        await s.firsts.settle(s.attempt.firstInput, at: ref)
+        #expect(await s.starts.all().first?.retiring != true)
+
+        let starts = PendingStarts(directory: directory, inbox: s.inbox)
+        let firsts = FirstInputs(directory: firstsDirectory, starts: starts)
+        #expect(await firsts.pending(ref, pairing: pairing.pairing) != nil, "the first input went before the start")
+        let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
+        #expect(await starts.offered(in: model, firsts: firsts, inbox: s.inbox) { $0 } == nil, "offered as a new start")
+        #expect(await !ShareIntake(inbox: s.inbox).available().contains(s.photo), "a page can claim the photo again")
+    }
+
     /// Killed after the first message was kept and before the pending
     /// start went: the start defers to that message's recovery, and
     /// settling the message from the session settles the start too, so

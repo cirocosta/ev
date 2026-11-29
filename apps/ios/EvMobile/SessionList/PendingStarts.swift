@@ -142,38 +142,47 @@ actor PendingStarts {
 
     /// The first message `input` of the session reached the server, or
     /// the person discarded it: the start that handed it off is done.
-    func settle(server: URL, session: String, input: String) {
+    /// False when the start could not be retired: the caller keeps its
+    /// own record of the input, or the two would disagree after a
+    /// relaunch and the start be offered again (#1893).
+    func settle(server: URL, session: String, input: String) -> Bool {
         let url = file(server, session)
         guard let data = try? Data(contentsOf: url),
               let start = try? JSONDecoder().decode(PendingStart.self, from: data), start.firstInput == input
-        else { return }
-        retire(server: server, session: session)
+        else { return true }
+        return retire(server: server, session: session) != nil
     }
 
     /// The start's first message was handed off, and its shared photos
-    /// are safe elsewhere. They are marked in the inbox, which hides them
-    /// across launches, before the record goes: until then it is the only
-    /// durable record of them (#1893). Photos no marker could be written
-    /// for keep the record, as a start for their cleanup only. Gives the
-    /// photos' files, for a caller that also unlinks them.
+    /// are safe elsewhere. The record is first rewritten as a start for
+    /// their cleanup only, which is never offered for its input: that
+    /// receipt is what makes the retirement authoritative. Then the
+    /// photos are marked in the inbox, which hides them across launches,
+    /// and the record goes; one no marker could be written for keeps it
+    /// (#1893). Gives the photos' files, for a caller that also unlinks
+    /// them; nil when the receipt could not be written, and the start is
+    /// left as it was.
     @discardableResult
-    func retire(server: URL, session: String) -> [URL] {
+    func retire(server: URL, session: String) -> [URL]? {
         let url = file(server, session)
         guard let data = try? Data(contentsOf: url), var start = try? JSONDecoder().decode(
             PendingStart.self,
             from: data
         )
         else { return [] }
-        guard let inbox else {
+        let files = inbox.map { inbox in start.sources.compactMap(\.self).map(inbox.file(named:)) } ?? []
+        guard let inbox, !files.isEmpty else {
             try? FileManager.default.removeItem(at: url)
             return []
         }
-        let files = start.sources.compactMap(\.self).map(inbox.file(named:))
+        if start.retiring != true {
+            start.retiring = true
+            guard (try? save(start)) != nil else { return nil }
+        }
         let unmarked = Set(inbox.mark(files).compactMap(inbox.name(of:)))
         if unmarked.isEmpty {
             try? FileManager.default.removeItem(at: url)
         } else {
-            start.retiring = true
             start.sources = start.sources.map { $0.flatMap { unmarked.contains($0) ? $0 : nil } }
             try? save(start)
         }

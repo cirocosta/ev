@@ -148,7 +148,11 @@ actor FirstInputs {
     func settle(_ id: String, at ref: SessionRef) async {
         // a photo start handed off as this input is done with as well:
         // after a relaunch it is not offered again under the same id.
-        await starts?.settle(server: ref.server, session: ref.id, input: id)
+        // a start that could not be retired keeps this input on disk as
+        // well, so the two agree after a relaunch (#1893).
+        if let starts, await !starts.settle(server: ref.server, session: ref.id, input: id) {
+            return
+        }
         guard let data = try? Data(contentsOf: file(for: ref)),
               let kept = try? JSONDecoder().decode(Kept.self, from: data), kept.input.id == id
         else { return }
