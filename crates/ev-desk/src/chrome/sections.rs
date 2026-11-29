@@ -1216,13 +1216,15 @@ fn goal(
 /// A section with nothing in it: its words in the faint ink and its action
 /// as a ghost button on the same line.
 fn empty_line(ui: &mut Ui, look: &Look, text: &str, label: &str, on: impl FnOnce()) {
+    // a column at its least width cannot hold the words and the button on
+    // one line: the words wrap, so the button stays inside the column
     let row = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(24.0))
+        .size(Sizing::GROW, Sizing::fit(24.0, f32::INFINITY))
         .padding(Edges::xy(8.0, 0.0))
         .align(Align::Start, Align::Center);
     let mut clicked = false;
     ui.container(Id::new("empty-line"), &row, |ui| {
-        ui.label(Id::new("none"), text, &look.muted, false);
+        ui.label(Id::new("none"), text, &look.muted, true);
         ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
         clicked = action(ui, look, "set", label, true, false);
     });
