@@ -10,6 +10,10 @@ public struct FeedItem: Identifiable, Sendable {
     /// Prose shown as the label of the run after it: see `ToolItem.preamble`.
     public var isPreamble = false
 
+    public init(id: String, seq: UInt64, time: String, kind: Kind, isPreamble: Bool = false) {
+        (self.id, self.seq, self.time, self.kind, self.isPreamble) = (id, seq, time, kind, isPreamble)
+    }
+
     public enum Kind: Sendable {
         case user(UserItem)
         case assistant(String)
@@ -48,6 +52,10 @@ public struct UserItem: Sendable {
     /// The record that delivered it to a turn: where a fork taken from
     /// this message is cut. Nil until it is delivered.
     public var messageSeq: UInt64?
+
+    public init(input: Input, state: State, messageSeq: UInt64? = nil) {
+        (self.input, self.state, self.messageSeq) = (input, state, messageSeq)
+    }
 
     public enum State: Sendable {
         /// Waits in the queue for the running turn to end.
