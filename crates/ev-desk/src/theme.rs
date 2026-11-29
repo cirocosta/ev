@@ -23,7 +23,8 @@ pub mod slots {
     /// The edge of an input and of the jump button: stronger than the
     /// border.
     pub const LINE_STRONG: u8 = 42;
-    /// A prompt's cool tint distinguishes it from neutral code and output.
+    /// A prompt's bubble: the text color at 10 to 11 percent, as the iOS
+    /// app's `FillStrong`; its place at the right sets it apart from code.
     pub const BUBBLE: u8 = 59;
     /// The selected tab in the pane that receives commands.
     pub const ACTIVE_TAB: u8 = 60;
@@ -196,7 +197,7 @@ const COLORS: &[(u8, u32, u32)] = &[
     (slot::FOCUS, 0x8ab4_f8ff, 0x3567_adff),
     (slots::FAINT, 0x8d90_9bff, 0x737984ff),
     (slots::FILL_1, 0xeeee_f112, 0x2426_2d0f),
-    (slots::BUBBLE, 0x929f_c52b, 0x5d77_b21a),
+    (slots::BUBBLE, 0xeeee_f11c, 0x2426_2d1a),
     (slots::ACTIVE_TAB, 0x3a3c_45ff, 0xd2db_eaff),
     (slots::RUNNING, 0x86c7_9aff, 0x287a_45ff),
     (slots::WAITING, 0xdca5_5cff, 0x975f_17ff),

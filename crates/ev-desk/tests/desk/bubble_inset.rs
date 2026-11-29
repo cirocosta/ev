@@ -63,11 +63,11 @@ fn a_wrapped_prompt_has_the_bleed_before_the_bubbles_right_edge() {
     // the text starts one bleed inside the bubble's left edge and ends at
     // least that far before its right edge
     assert!(
-        (left - bubble.x - 12.0).abs() < 0.01,
+        (left - bubble.x - 14.0).abs() < 0.01,
         "{left} in {bubble:?}"
     );
     assert!(
-        bubble.x + bubble.w - right >= 12.0 - 0.01,
+        bubble.x + bubble.w - right >= 14.0 - 0.01,
         "the text ends at {right}, the bubble at {}",
         bubble.x + bubble.w
     );

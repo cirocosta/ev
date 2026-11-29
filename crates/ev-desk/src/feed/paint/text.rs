@@ -38,20 +38,23 @@ use crate::feed::search::Found;
 use crate::text::run;
 use crate::theme::{CODE_LINE, Styles, role, slots, space};
 
-/// Space inside a user's bubble, left and right: the reading bleed, so
-/// the text lands on the column's edge and the box reaches past it.
-const BUBBLE_PAD: f32 = crate::theme::bleed::READING;
-/// How much of the column a prompt's bubble may take: the old viewer's
-/// `max_w(relative(0.9))`.
-const BUBBLE_REACH: f32 = 0.9;
-/// The space inside a bubble above its first line and below its last,
-/// and between two blocks of one message: the 12 between paragraphs, as
-/// 8 below the first block and 4 above the second.
-const BUBBLE_PAD_Y: f32 = space::S12;
+/// A prompt's bubble sits at the column's right edge, as the iOS app's
+/// `MessageBubble` does: 14 inside it left and right, 10 above its first
+/// line and below its last, corners of 20, and at least 48 of the column
+/// left free beside it.
+const BUBBLE_PAD: f32 = 14.0;
+const BUBBLE_PAD_Y: f32 = 10.0;
+const BUBBLE_SPACER: f32 = 48.0;
+const BUBBLE_RADIUS: f32 = 20.0;
+/// Between two blocks of one message: the 12 between paragraphs, as 8
+/// below the first block and 4 above the second.
 const JOIN_BELOW: f32 = space::S8;
 const JOIN_ABOVE: f32 = space::S4;
-/// A bubble's corner radius, as the old viewer's `rounded_lg`.
-const BUBBLE_RADIUS: f32 = 8.0;
+
+/// The widest a prompt's bubble gets in a column `width` wide.
+fn bubble_reach(width: f32) -> f32 {
+    (width - BUBBLE_SPACER).max(width * 0.6)
+}
 /// Indentation of a nested list item: one level.
 const LIST_INDENT: f32 = super::LEVEL;
 /// The width of a list marker's column: the marker hangs in the gutter.
@@ -159,7 +162,7 @@ pub(super) fn inline(
     wrap: f32,
     align: TextAlign,
 ) -> f32 {
-    inline_in(c, block, base, range, (at, wrap, align), None).0
+    inline_in(c, block, base, range, (at, wrap, align), None, false).0
 }
 
 /// [`inline`] for a block whose text lost its code delimiters: `ticks`
@@ -171,6 +174,7 @@ fn inline_in(
     range: Range<usize>,
     (at, wrap, align): (Point, f32, TextAlign),
     ticks: Option<&Ticks>,
+    hug: bool,
 ) -> (f32, f32, usize) {
     let text = &block.text[range.clone()];
     if text.is_empty() {
@@ -182,6 +186,15 @@ fn inline_in(
             Some(ticks) => super::mark_ranges(runs, range.start, &ticks.matches(found)),
             None => super::mark(runs, range.start, found),
         };
+    }
+    let mut at = at;
+    if hug {
+        // a text that fits on one line ends at the wrap's right edge; the
+        // shape is cached, so placing it below shapes nothing again
+        let natural = c.shape(text, &runs).width();
+        if natural <= wrap {
+            at.x += wrap - natural;
+        }
     }
     let placed = c.put_runs((text, &runs), at, Some(wrap), Some(align));
     c.cx.builder
@@ -365,7 +378,7 @@ pub fn estimate(
 ) -> f32 {
     let user = b.role == Role::User;
     let w = (if user {
-        width * BUBBLE_REACH - 2.0 * BUBBLE_PAD
+        bubble_reach(width) - 2.0 * BUBBLE_PAD
     } else {
         width
     })
@@ -571,11 +584,11 @@ pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32
     let bubble = b.role == Role::User;
     let (first, last) = (!c.row.prev_user(), c.row.next() != Next::User);
     let inset = if bubble { BUBBLE_PAD } else { 0.0 };
-    let reach = if bubble { c.w * BUBBLE_REACH } else { c.w };
-    // the text is on the column's edge and the bubble reaches one bleed
-    // beyond it; the box ends where its reach does, and a wrapped line
-    // keeps the same bleed before that end as the text has before it
-    let (x, w) = (c.left, reach - 2.0 * inset);
+    let reach = if bubble { bubble_reach(c.w) } else { c.w };
+    // a bubble ends at the column's right edge; its text starts one pad
+    // inside it
+    let left = if bubble { c.right() - reach } else { c.left };
+    let (x, w) = (left + inset, reach - 2.0 * inset);
     let base = base_style(&st, b.role);
     let top_edge = 0.0;
     // the old viewer keeps a prompt's blank line as a line of its own,
@@ -592,6 +605,7 @@ pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32
         w,
         y,
         bubble,
+        hug: bubble && first && last && control(c.row).is_none(),
         end: shown_end(c.row, b),
         fit: None,
     };
@@ -660,10 +674,10 @@ pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32
         // a bubble of one line hugs it; a wrapped or stacked one takes
         // the whole reach, as the old flex box does
         let width = match body.fit {
-            Some((natural, 1)) if first && last => (natural + 2.0 * inset).min(reach),
+            Some((natural, 1)) if body.hug => (natural + 2.0 * inset).min(reach),
             _ => reach,
         };
-        let rect = Rect::new(c.left - inset, top_edge, width, bottom - top_edge);
+        let rect = Rect::new(c.right() - width, top_edge, width, bottom - top_edge);
         c.block_bg_under(mark, rect, slots::BUBBLE, BUBBLE_RADIUS, (first, last));
     }
     c.flush();
@@ -677,6 +691,9 @@ struct Body {
     w: f32,
     y: f32,
     bubble: bool,
+    /// Whether a paragraph that fits on one line moves to the right edge
+    /// of its room: the only block of a prompt, whose bubble hugs it.
+    hug: bool,
     /// The bytes of a paragraph that show: a cut prompt shows its first
     /// lines.
     end: usize,
@@ -699,9 +716,17 @@ fn paragraph(c: &mut Canvas, b: &TextBlock, base: TextStyle, body: &mut Body) ->
             spans: ticks.spans.as_slice().into(),
             ..b.clone()
         };
-        inline_in(c, &shown, base, 0..shown.text.len(), place, Some(&ticks))
+        inline_in(
+            c,
+            &shown,
+            base,
+            0..shown.text.len(),
+            place,
+            Some(&ticks),
+            body.hug,
+        )
     } else {
-        inline_in(c, b, base, 0..body.end, place, None)
+        inline_in(c, b, base, 0..body.end, place, None, body.hug)
     };
     body.fit = Some((natural, lines));
     h
