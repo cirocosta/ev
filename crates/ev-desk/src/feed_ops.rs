@@ -149,16 +149,10 @@ impl Desk {
                 }
             }
             Hit::Prompt => {
-                // "Prompt" ends a turn's last line; the turn's own row is
-                // the nearest header above it
-                if matches!(&*row.body, RowBody::TurnEnd(_))
-                    && let Some(turn) = (0..index)
-                        .rev()
-                        .filter_map(|at| tab.data.row(at))
-                        .find(|r| matches!(&*r.body, RowBody::Turn(_)))
-                {
+                // "Prompt" ends a turn's last line, which names its turn
+                if let RowBody::TurnEnd(end) = &*row.body {
                     let key = tab.key.clone();
-                    self.open_prompt(&key, turn.id.0);
+                    self.open_prompt(&key, end.turn.0);
                 }
             }
             Hit::Composer => self.resume_question_at(tab_index, click, &row),

@@ -320,7 +320,7 @@ pub(super) fn end_state(status: &str) -> TurnState {
 }
 
 /// The end row of a turn that ended.
-pub fn turn_end(turn: &Turn, machine: &Arc<str>) -> Option<RowBody> {
+pub fn turn_end(turn: &Turn, key: u64, machine: &Arc<str>) -> Option<RowBody> {
     let (time, end) = turn.end.as_ref()?;
     let worked = (*time - turn.start).num_milliseconds();
     let missing = (end.reason == EndReason::Credentials && !end.connection.is_empty())
@@ -338,6 +338,7 @@ pub fn turn_end(turn: &Turn, machine: &Arc<str>) -> Option<RowBody> {
     let error = (!end.error.is_empty() && end.reason != EndReason::Compaction && missing.is_none())
         .then_some(end.error.as_str());
     Some(RowBody::TurnEnd(TurnEndRow {
+        turn: super::RowId::of(super::Kind::TurnStart, key),
         state: end_state(&end.status),
         label,
         worked_ms: worked,
