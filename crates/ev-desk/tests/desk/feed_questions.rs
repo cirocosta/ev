@@ -73,9 +73,10 @@ fn answered_and_withdrawn_questions_start_open_and_fold_away_on_a_click() {
             h.rig.desk().feed().expect("feed").fold_open(index),
             Some(true)
         );
+        // the summary reads like an activity group's line
         assert_eq!(
             shown.text("Asked 2 questions").expect("question count").ink,
-            Some(role::TEXT_2)
+            Some(role::TEXT)
         );
         assert!(shown.has(query));
         // a click folds it to its one line, and another opens it again
