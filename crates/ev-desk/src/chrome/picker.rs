@@ -100,6 +100,30 @@ impl Staged {
     }
 }
 
+impl Staged {
+    /// Drops a pick that `models` no longer offers: a model no provider
+    /// lists clears the model and its effort, and an effort the model no
+    /// longer takes clears the effort, so the server's default applies.
+    pub fn reconcile(&mut self, models: &Models) {
+        if !self.model.is_empty() {
+            let listed = models.providers.iter().any(|p| {
+                (self.provider.is_empty() || p.name == self.provider)
+                    && p.models.iter().any(|m| *m == self.model)
+            });
+            if !listed {
+                *self = Self::default();
+                return;
+            }
+        }
+        if !self.effort.is_empty() && !self.model.is_empty() {
+            let efforts = models.efforts_for(&self.provider, &self.model);
+            if !efforts.is_empty() && !efforts.iter().any(|e| *e == self.effort) {
+                self.effort.clear();
+            }
+        }
+    }
+}
+
 /// The provider whose models list `model`, or Codex when the lists name
 /// none (an older server's historical empty name).
 pub fn provider_of(models: Option<&Models>, model: &str) -> String {
@@ -496,6 +520,25 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn restored_picks_drop_what_the_machine_no_longer_offers() {
+        let pick = |provider: &str, model: &str, effort: &str| Staged {
+            provider: provider.into(),
+            model: model.into(),
+            effort: effort.into(),
+        };
+        let mut gone = pick("codex", "gpt-gone", "high");
+        gone.reconcile(&models());
+        assert!(gone.is_empty(), "{gone:?}");
+        let mut kept = pick("codex", "gpt-b", "high");
+        kept.reconcile(&models());
+        assert_eq!(kept, pick("codex", "gpt-b", "high"));
+        // the model stays; an effort it no longer takes goes
+        let mut effort = pick("claude", "opus", "minimal");
+        effort.reconcile(&models());
+        assert_eq!(effort, pick("claude", "opus", ""));
     }
 
     #[test]
