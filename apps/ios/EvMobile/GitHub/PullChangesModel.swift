@@ -80,6 +80,10 @@ final class PullChangesModel {
     /// while an older one's page was still being prepared, which then
     /// commits and is the newest on screen (#1905).
     @ObservationIgnored private var placing = 0
+    /// The load whose page is on screen, which a failed refresh hands
+    /// placement back to: not the last load tried, which may still be
+    /// waiting for its first page (#1905 review).
+    @ObservationIgnored private var committed = 0
     /// A refresh's first page is on its way: the next page waits, as the
     /// one shown may be about to go.
     private(set) var refreshing = false
@@ -183,8 +187,6 @@ final class PullChangesModel {
     private func loadChanges(refreshDiscussion: Bool) async -> Task<Void, Never>? {
         generation += 1
         let asked = generation
-        // the page shown keeps its placement if this load fails.
-        let retained = placing
         placing = asked
         refreshing = true
         defer {
@@ -214,6 +216,7 @@ final class PullChangesModel {
                 previewRead = 0
             }
             snapshot += 1
+            committed = asked
             first = got
             loaded = true
             files = got.items
@@ -246,19 +249,18 @@ final class PullChangesModel {
             }
         } catch {
             discussion.cancel()
-            failed(error, asked: asked, retained: retained)
+            failed(error, asked: asked)
             return nil
         }
     }
 
     /// A first page that failed. A load given up on says nothing, and
-    /// leaves the page as it was, its placement included: `retained` is
-    /// the load whose threads the page shown may place.
-    private func failed(_ error: any Error, asked: Int, retained: Int) {
+    /// leaves the page as it was, its placement included.
+    private func failed(_ error: any Error, asked: Int) {
         guard asked == generation else { return }
         // an older page still being prepared commits after this; else the
-        // page shown is still the one placed (#1905 review).
-        let placeable = disclosed < asked && preparing != nil ? disclosed : retained
+        // page shown keeps its placement (#1905 review).
+        let placeable = disclosed < asked && preparing != nil ? disclosed : committed
         guard let text = ErrorText(error) else {
             placing = placeable
             return

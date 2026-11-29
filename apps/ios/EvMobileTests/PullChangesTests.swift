@@ -315,6 +315,45 @@ struct PullChangesTests {
         #expect(model.structuralPlacementTicket == placement, "placement never came back after a failed refresh")
     }
 
+    /// [dot]'s case on #1941: A is placed; B's first page is held before
+    /// it arrives; C fails with a 502. The page shown is still A, so A's
+    /// ticket comes back, and stays when B's page, older than C, lands
+    /// and is dropped.
+    @Test func aFailedRefreshBehindAHeldOneKeepsTheShownPagesPlacement() async throws {
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let (held, release) = AsyncStream<Void>.makeStream()
+        let model = PullChangesModel(
+            page: { _ in
+                let n = calls.withLock { n in
+                    n += 1
+                    return n
+                }
+                if n == 2 {
+                    for await _ in held {
+                        break
+                    }
+                    return try files(["a.swift"], head: "h1")
+                }
+                if n == 3 {
+                    throw EvError(status: 502, code: "", message: "bad gateway")
+                }
+                return try files(["a.swift"], head: "h1")
+            },
+            detail: { try detail(head: "h1") }
+        )
+        model.shared = PullDiscussion(fetch: { try detail(head: "h1") }, isOwner: { true })
+        await model.open()
+        let placement = try #require(model.structuralPlacementTicket)
+
+        let refreshB = Task { await model.load(refreshDiscussion: false) }
+        #expect(await eventually { calls.withLock(\.self) == 2 })
+        await model.load(refreshDiscussion: false) // C, refused
+        #expect(model.structuralPlacementTicket == placement, "A's placement went with C's failure")
+        release.yield()
+        await refreshB.value
+        #expect(model.structuralPlacementTicket == placement, "A's placement went after B was dropped")
+    }
+
     @Test func explicitReloadRetriesDiscussionAndRecoversAtTheNewPair() async throws {
         let server = Server()
         try server.answer(1, files(["a.swift"], head: "h2"))
