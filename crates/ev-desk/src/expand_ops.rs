@@ -337,7 +337,7 @@ impl Desk {
             return;
         }
         let opened = match hit.hit {
-            Some(crate::md_preview::images::OPEN_IMAGE) => {
+            Some(crate::feed::hit::IMAGE_OPEN) => {
                 let Some((key, name)) = preview.ready_image(hit.index, hit.id) else {
                     return;
                 };

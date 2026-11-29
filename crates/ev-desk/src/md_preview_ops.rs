@@ -204,7 +204,7 @@ pub(crate) fn page(
         && let Some(hit) = click.hit.hit
     {
         let index = click.hit.index;
-        if hit == crate::md_preview::images::RETRY {
+        if hit == crate::feed::hit::IMAGE_RETRY {
             if preview.view.surface().hit_is_current(&click.hit)
                 && preview.retry_image(click.hit.id)
             {

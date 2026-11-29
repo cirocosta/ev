@@ -25,9 +25,7 @@ const MAX_COMPONENT: usize = 255;
 const MAX_PATH: usize = 4096;
 const IMAGE_HEIGHT: f32 = 400.0;
 
-// clear of `Hit::Fit` (15): a ready diagram in the same preview has a Fit place
-pub(crate) const RETRY: u64 = ev_ui::LINK | (19 << 32);
-pub(crate) const OPEN_IMAGE: u64 = ev_ui::LINK | (17 << 32);
+use crate::feed::hit::{IMAGE_OPEN, IMAGE_RETRY};
 
 #[derive(Clone)]
 pub(super) struct Source {
@@ -456,7 +454,7 @@ impl PreviewPrepare {
                                 Placed::Failed(why) => Some(why),
                                 placed => {
                                     if placed == Placed::Ready {
-                                        cx.builder.hit(rect, OPEN_IMAGE);
+                                        cx.builder.hit(rect, IMAGE_OPEN);
                                     }
                                     return Self::finish(cx, h + 2.0 * space::S8);
                                 }
@@ -491,7 +489,7 @@ impl PreviewPrepare {
                 Type::UI.line + space::S8,
             );
             self.put(cx, label, retry, Point::new(left, y + space::S4));
-            cx.builder.hit(hit, RETRY);
+            cx.builder.hit(hit, IMAGE_RETRY);
             y += hit.h;
         }
         Self::finish(cx, y + space::S8)
