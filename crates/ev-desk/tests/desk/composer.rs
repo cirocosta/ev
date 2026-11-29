@@ -708,6 +708,18 @@ fn letters_pick_options_and_left_goes_back() {
 }
 
 #[test]
+fn a_letter_then_enter_keeps_the_pick_and_goes_on() {
+    let (mut rig, _bus) = Rig::with_bus(&head("question", 6));
+    rig.key(Key::char('b'), Modifiers::NONE, 0);
+    // before, the keyboard stayed on the first option, so Enter picked
+    // it in place of B
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    let (step, first, _) = form_of(&mut rig);
+    assert_eq!(step, 1, "Enter goes on to the next query");
+    assert_eq!(first, [1], "B is still the answer");
+}
+
+#[test]
 fn back_returns_to_the_first_query_with_its_pick_and_words() {
     let (mut rig, bus) = Rig::with_bus(&head("question", 6));
     assert!(rig.center_of("Back").is_none(), "nothing before the first");

@@ -14,8 +14,9 @@
 //! submission loses nothing.
 //!
 //! Keys, while an option or button has focus: a letter picks the option,
-//! Left goes back. In the field: Enter goes on, Esc returns focus to the
-//! options.
+//! Left goes back. A single-choice letter pick gives Next (or Send) the
+//! keyboard, so Enter then goes on. In the field: Enter goes on, Esc
+//! returns focus to the options.
 
 use ev_draw::color::{Paint, PaletteIndex};
 use ev_draw::text::TextStyle;
@@ -56,6 +57,10 @@ pub struct Form {
     pub message_mode: bool,
     /// Give the first option the keyboard at the next frame.
     focus_options: OptionFocus,
+    /// A single-choice letter pick hands the keyboard to Next or Send,
+    /// so Enter goes on with it instead of picking the option that had
+    /// focus.
+    focus_next: bool,
     /// The header's words for the step and count they were made for.
     head: (usize, usize, String),
     /// The titles of the suggested options, with their suffix, by step
@@ -139,6 +144,15 @@ impl Form {
         }
     }
 
+    /// Picks as [`Form::pick`] does, for a letter key: a single-choice
+    /// query then gives Next or Send the keyboard.
+    pub fn pick_by_key(&mut self, query: &Query, option: usize) {
+        self.pick(query, option);
+        if !query.multiple && self.picked(self.step).contains(&option) {
+            self.focus_next = true;
+        }
+    }
+
     /// Moves `delta` queries on or back, saving the words of the one on
     /// screen. Past the last query it returns the replies to send.
     pub fn go(&mut self, delta: isize, count: usize) -> Option<Vec<Reply>> {
@@ -187,6 +201,8 @@ fn letter_option(typed: char) -> Option<usize> {
 pub struct Out {
     /// An option was clicked or its letter pressed.
     pub option: Option<usize>,
+    /// The option came from its letter key.
+    pub keyed: bool,
     /// Next (`1`) or Back (`-1`).
     pub step: Option<isize>,
     /// "Message mode" was clicked.
@@ -413,6 +429,7 @@ fn keys_on(ui: &Ui, id: Id, options: usize, out: &mut Out) {
                     && at < options
                 {
                     out.option = Some(at);
+                    out.keyed = true;
                 }
             }
             _ => {}
@@ -499,7 +516,7 @@ fn option_row(
 fn actions(
     ui: &mut Ui,
     styles: &Styles,
-    form: &Form,
+    form: &mut Form,
     view: &View,
     faint: &TextStyle,
     out: &mut Out,
@@ -561,6 +578,10 @@ fn actions(
         } else {
             "Next question"
         };
+        if form.focus_next && ui.focus_requests_allowed() {
+            form.focus_next = false;
+            ui.focus(Id::new("next"));
+        }
         if controls::button(
             ui,
             styles,

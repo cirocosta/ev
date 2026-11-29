@@ -435,7 +435,11 @@ impl Desk {
         if let Some(question) = question {
             let at = composer.form.step();
             if let (Some(index), Some(query)) = (out.answer.option, question.questions.get(at)) {
-                composer.form.pick(query, index);
+                if out.answer.keyed {
+                    composer.form.pick_by_key(query, index);
+                } else {
+                    composer.form.pick(query, index);
+                }
             }
             if let Some(delta) = out.answer.step
                 && let Some(replies) = composer.form.go(delta, question.questions.len())
