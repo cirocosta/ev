@@ -48,7 +48,7 @@ struct NewSessionView: View {
     /// Repositories started from before, one `url#branch` a line.
     @AppStorage("repositories") private var savedRepositories = ""
     @State private var started = 0
-    @FocusState private var focused: Bool
+    @State private var focused = false
     @Environment(\.verticalSizeClass) private var heightClass
     @State private var scrollPosition = ScrollPosition()
 
@@ -376,7 +376,11 @@ private extension NewSessionView {
         }
         return ComposerCard(
             placeholder: (Dictation.shared.owner != nil) ? "Listening" : "Describe the task",
-            text: $editorText, focused: $focused, glow: glow
+            text: $editorText,
+            // the native field rewrites a typed command with its caret, so
+            // the keys typed while it does land in order (#1914).
+            native: (focus: $focused, rewrite: { raw, caret in field.rewrite(raw, caret: caret) }),
+            glow: glow
         ) {
             StartPhotoMenu(
                 room: mode == .goal || !canBegin ? 0 : photos.room,
