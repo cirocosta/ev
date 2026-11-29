@@ -231,12 +231,8 @@ impl Desk {
             }
             Event::Key(key) if key.state == KeyState::Down => {
                 if key.key == Key::Escape {
-                    if !key.repeat
-                        && !canvas.close_brush_menu()
-                        && !canvas.cancel_gesture()
-                        && !canvas.clear_selection()
-                    {
-                        canvas.cancel = true;
+                    if !key.repeat {
+                        canvas.escape();
                     }
                     cx.handled();
                     cx.request_frame();

@@ -265,6 +265,23 @@ impl Layout {
     }
 }
 
+/// What `source` covers wrapped at `width` as [`Layout::new`] wraps it,
+/// at least one line tall: the label editor's box before the label is
+/// placed, so the draft needs none of a layout's limits.
+pub(super) fn extent(shaper: &dyn Shaper, style: TextStyle, source: &str, width: f32) -> Size {
+    let line = Size::new(0.0, style.line_height);
+    let Ok(len) = u32::try_from(source.len()) else {
+        return line;
+    };
+    if len == 0 {
+        return line;
+    }
+    let run = shape(shaper, source, &[StyleRun { len, style }]);
+    let mut wrapped = Lines::default();
+    run.wrap(Some(width.max(1.0)), &mut wrapped);
+    Size::new(wrapped.size.w, wrapped.size.h.max(line.h))
+}
+
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to the key's range
 fn size_q(pixels: f32) -> u16 {
     (pixels * 4.0).round().clamp(1.0, f32::from(u16::MAX)) as u16

@@ -63,14 +63,21 @@ weight while a mark is selected restyles that mark.
 ## Labels
 
 Press `t` or choose **Text**, then click the image and type or paste.
-New labels use the current ink and text size. Enter inserts a line break.
-Click **Done** or press Cmd-Enter to place the label. Escape or **Discard
-label** closes the field and keeps the drawing as it was.
+The text appears where you clicked, in a box drawn in the label's own
+ink, size and font at the image's zoom; near the right or bottom edge the
+box moves in, as the placed label will. New labels use the current ink
+and text size, and choosing another ink or size while you type restyles
+the label. Shift-Enter inserts a line break.
 
-With **Text** active, click a label to edit it. To move it, switch to
-**Select** and drag. To remove it, select it and press Delete. After you
-finish editing, each label addition, move, or edit is one undo step.
-Labels can contain up to 512 UTF-8 bytes and fit up to 12 lines.
+Enter or Cmd-Enter places the label, and so does a click elsewhere on the
+image or choosing another tool. Escape discards it and keeps the drawing
+as it was. A label with no text leaves no mark.
+
+With **Text** active, click a label to edit it in place. To move it,
+switch to **Select** and drag. To remove it, select it and press Delete,
+or edit it and delete its text. After you finish editing, each label
+addition, move, or edit is one undo step. Labels can contain up to 512
+UTF-8 bytes and fit up to 12 lines.
 
 ## Keys and gestures
 
@@ -85,8 +92,11 @@ Labels can contain up to 512 UTF-8 bytes and fit up to 12 lines.
 | Esc | See below |
 
 Esc backs out one level at a time. It discards a label edit,
-else abandons a stroke or drag in progress, else clears the selection,
-else closes the canvas like **Cancel**.
+else closes the brush menu, else abandons a stroke or drag in progress,
+else clears the selection, else closes the canvas like **Cancel**. A
+click on the dimmed window around the canvas does the same as Esc. A
+press that starts on the canvas and ends on the dimmed window is not a
+click.
 
 The canvas takes every key while it is open, so viewer shortcuts do not
 fire behind it.
