@@ -244,19 +244,19 @@ async fn the_creator_and_the_controller_choose_the_colors_and_an_old_client_gets
         .unwrap();
     // the shell asked before anything could change the appearance.
     let viewer = client.attach_terminal(&id, Light).unwrap();
-    until_text(&viewer, "GOT:]11;rgb:f7f7/f6f6/f2f2").await;
+    until_text(&viewer, "GOT:]11;rgb:fafa/fbfb/fcfc").await;
     drop(viewer);
     let viewer = client.attach_terminal(&id, Light).unwrap();
     let colors = until_colors(&viewer).await.colors;
-    assert_eq!(colors[..3], [0x002a_2926, 0x00f7_f6f2, 0x00b0_7426]);
+    assert_eq!(colors[..3], [0x0024_262d, 0x00fa_fbfc, 0x0097_5f17]);
     // a live change through the server's agreement reaches the owner.
     viewer.input.send(Input::Appearance(Dark)).unwrap();
     let change = until_colors(&viewer).await;
-    assert_eq!(change.colors[..3], [0x00e8_e6e1, 0x001b_1a19, 0x00e0_ac69]);
+    assert_eq!(change.colors[..3], [0x00ee_eef1, 0x0018_191c, 0x00dc_a55c]);
     assert!(change.base != 0 && change.rows.is_empty());
     // a takeover in light shows light at once.
     let taken = client.attach_terminal(&id, Light).unwrap();
-    assert_eq!(until_colors(&taken).await.colors[1], 0x00f7_f6f2);
+    assert_eq!(until_colors(&taken).await.colors[1], 0x00fa_fbfc);
     drop((viewer, taken));
 
     // an older client names no appearance.
@@ -270,7 +270,7 @@ async fn the_creator_and_the_controller_choose_the_colors_and_an_old_client_gets
     .unwrap()
     .unwrap();
     let viewer = client.attach_terminal(&old, Dark).unwrap();
-    until_text(&viewer, "GOT:]11;rgb:1b1b/1a1a/1919").await;
+    until_text(&viewer, "GOT:]11;rgb:1818/1919/1c1c").await;
     drop(viewer);
     stop(app, [server]).await;
 }

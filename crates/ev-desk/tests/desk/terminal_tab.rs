@@ -851,6 +851,8 @@ fn pane_repairs_secondary_grid_click_keeps_the_composer_command_owner() {
 
 #[test]
 fn a_terminal_takes_the_windows_ground_text_and_accent() {
+    // the server's default colors are the desk theme's: an uncolored
+    // terminal reads as part of the window
     let (mut rig, _source) = rig();
     open_terminal(&mut rig);
     live(&mut rig);
@@ -867,7 +869,6 @@ fn a_terminal_takes_the_windows_ground_text_and_accent() {
         .expect("a terminal")
         .view()
         .colors();
-    // the server's warm default ground, text and caret are the window's
     assert_eq!(colors.background, rgb(ev_desk::theme::role::BG));
     assert_eq!(colors.foreground, rgb(ev_desk::theme::role::TEXT));
     assert_eq!(colors.cursor, rgb(ev_ui::slot::ACCENT));

@@ -335,17 +335,18 @@ fn packed(c: fux_vt::Rgb) -> u32 {
     u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)
 }
 /// The dynamic color `number` (10 foreground, 11 background, 12 cursor) of
-/// `appearance` while the program has not set it. The default grounds
-/// match the viewer's light and dark background.
+/// `appearance` while the program has not set it: the desk theme's
+/// background, text and accent (`ev-desk` `theme::palette`), so a
+/// terminal reads as part of the window. A color the program sets is
+/// sent as it is.
 pub(super) fn default_color(appearance: wire::Appearance, number: u8) -> u32 {
     match (appearance, number) {
-        (wire::Appearance::Dark, 11) => 0x001b_1a19,
-        (wire::Appearance::Dark, 12) => 0x00e0_ac69,
-        (wire::Appearance::Dark, 14 | 17 | 19) => 0x0019_1919,
-        (wire::Appearance::Dark, _) => 0x00e8_e6e1,
-        (wire::Appearance::Light, 11 | 14 | 17 | 19) => 0x00f7_f6f2,
-        (wire::Appearance::Light, 12) => 0x00b0_7426,
-        (wire::Appearance::Light, _) => 0x002a_2926,
+        (wire::Appearance::Dark, 11 | 14 | 17 | 19) => 0x0018_191c,
+        (wire::Appearance::Dark, 12) => 0x00dc_a55c,
+        (wire::Appearance::Dark, _) => 0x00ee_eef1,
+        (wire::Appearance::Light, 11 | 14 | 17 | 19) => 0x00fa_fbfc,
+        (wire::Appearance::Light, 12) => 0x0097_5f17,
+        (wire::Appearance::Light, _) => 0x0024_262d,
     }
 }
 const DARK: [u32; 16] = [
