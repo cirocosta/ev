@@ -37,9 +37,6 @@ pub enum Hit {
     /// Switches the diagram or picture of the row between its drawing and
     /// its source.
     Source,
-    /// Scrolls a diagram wider than its column sideways: `false` left,
-    /// `true` right.
-    Pan(bool),
     /// Restores the ready inline Mermaid overview.
     Fit,
     /// "Approve" (`true`) or "Deny" (`false`) on an approval that waits.
@@ -72,7 +69,6 @@ impl Hit {
             Self::Clip => (8, 0),
             Self::Preview(index) => (9, u64::from(index)),
             Self::Source => (10, 0),
-            Self::Pan(right) => (11, u64::from(right)),
             Self::Decide(approved) => (12, u64::from(approved)),
             Self::Prompt => (13, 0),
             Self::VoiceTurn => (18, 0),
@@ -99,7 +95,6 @@ impl Hit {
             8 => Self::Clip,
             9 => Self::Preview(u32::try_from(payload).ok()?),
             10 => Self::Source,
-            11 => Self::Pan(payload != 0),
             12 => Self::Decide(payload != 0),
             13 => Self::Prompt,
             18 if payload == 0 => Self::VoiceTurn,
@@ -129,8 +124,6 @@ mod tests {
             Hit::Preview(0),
             Hit::Preview(3),
             Hit::Source,
-            Hit::Pan(false),
-            Hit::Pan(true),
             Hit::Decide(false),
             Hit::Decide(true),
             Hit::Prompt,

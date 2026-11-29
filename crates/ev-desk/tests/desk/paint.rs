@@ -2151,6 +2151,35 @@ fn ready_feed_mermaid_chrome_is_quiet_and_keeps_controls_separate() {
 }
 
 #[test]
+fn a_ready_preview_diagram_is_as_quiet_as_the_feeds() {
+    const EXPAND: u64 = ev_ui::LINK | (16 << 32);
+
+    let mut bench = Bench::new();
+    let row = only(&markdown(WIDE, Role::Answer));
+    let feed = settled(&bench, &row, 420.0);
+    bench.prepare.document = true;
+    let preview = settled(&bench, &row, 420.0);
+    for words in ["mermaid", "Source", "\u{2039}", "\u{203A}"] {
+        assert!(!preview.has_text(words), "{words}");
+    }
+    assert!(!preview.back.iter().any(|i| i.border_width() > 0.0));
+    assert_eq!(preview.back.len(), feed.back.len(), "no filled panel");
+    for id in [Hit::Fit.id(), Hit::Source.id(), EXPAND] {
+        assert_eq!(preview.chunk.hit_rect(id), feed.chunk.hit_rect(id));
+    }
+    assert_eq!(preview.height, feed.height);
+    // whole tiles: presentation moves them under the body's clip
+    assert_eq!(preview.chunk.images().len(), feed.chunk.images().len());
+    assert!(
+        preview
+            .chunk
+            .images()
+            .iter()
+            .all(|tile| tile.src == ev_draw::geom::Rect::new(0.0, 0.0, 1.0, 1.0))
+    );
+}
+
+#[test]
 fn a_wide_diagram_scales_to_three_quarters_then_scrolls_sideways() {
     let bench = Bench::new();
     let row = only(&markdown(WIDE, Role::Answer));

@@ -701,7 +701,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         }
     }
 
-    fn note_selection_scene(&mut self, cx: &mut PaintCx) {
+    /// Notes the presented selection for scene proofs, after a custom
+    /// [`Self::paint_with_layout_width`] as [`Self::paint`] does.
+    pub fn note_selection_scene(&mut self, cx: &mut PaintCx) {
         use crate::surface::scene::SelectionScene;
 
         if cx.scene.is_none() {

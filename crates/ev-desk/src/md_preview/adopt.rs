@@ -359,9 +359,19 @@ impl MdPreview {
             theme: self.theme_epoch,
         };
         if self.declared_content {
-            self.view.paint(cx);
+            self.poses.paint(
+                &mut self.view,
+                cx,
+                (None, false),
+                &self.prepare.feed.pictures,
+                &self.waker,
+                retirement.tiles(hub),
+            );
+            self.poses_painted = true;
+            self.view.note_selection_scene(cx);
             let surface = self.view.surface();
-            if self.code_headers.track(surface, surface.shown_viewport()) {
+            let headers = self.poses.track_headers(surface, cx.scale());
+            if self.code_headers.track(surface, surface.shown_viewport()) || headers {
                 cx.request_frame();
             }
         }

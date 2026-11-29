@@ -18,9 +18,6 @@ use crate::feed::hit::Hit;
 use crate::feed::search::Back;
 use crate::ops::find;
 
-/// How far one click of an arrow scrolls a wide diagram, in points.
-const PAN_STEP: f32 = 240.0;
-
 impl Desk {
     /// Carries out a click on the active feed.
     pub fn feed_click(&mut self, click: &Click) {
@@ -127,11 +124,6 @@ impl Desk {
                 .data
                 .fit_diagram(index, self.md_retirement.tiles(self.wiring.hub())),
             Hit::Source => tab.data.toggle_source(index),
-            Hit::Pan(right) => tab.data.pan(
-                index,
-                if right { PAN_STEP } else { -PAN_STEP },
-                self.md_retirement.tiles(self.wiring.hub()),
-            ),
             Hit::OpenSettings => self.recover_credential_at(tab_index, click, &row),
             Hit::Decide(approved) => {
                 if click.hit.present

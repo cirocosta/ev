@@ -156,17 +156,3 @@ fn old_source_release_does_not_switch_the_replacement_diagram() {
             .is_empty()
     );
 }
-
-#[test]
-fn old_pan_release_does_not_pan_the_replacement_diagram() {
-    let mut rig = replace_between_down_and_up(&diagram("A"), &diagram("B"), Hit::Pan(true), false);
-    assert!(
-        rig.desk()
-            .shown_preview()
-            .expect("preview")
-            .list()
-            .feed()
-            .pans()
-            .is_empty()
-    );
-}

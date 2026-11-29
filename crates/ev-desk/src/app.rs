@@ -496,6 +496,12 @@ impl Desk {
                     any |= self.tabs.get_mut(index).unwrap().data.refinement_changed();
                 }
             }
+            // only a preview the last paint presented asks
+            for tab in self.views.file_iter_mut() {
+                if let Some(preview) = tab.preview.as_deref_mut() {
+                    any |= preview.refinement_changed();
+                }
+            }
         }
         if !changed.is_empty() {
             for tab in self.tabs.iter_mut() {
@@ -536,6 +542,13 @@ impl Desk {
                 {
                     self.refinement_owners.push(serial);
                 }
+            }
+        }
+        // a preview that the last paint did not present lets its detail go
+        let retirement = self.md_retirement.tiles(self.wiring.hub());
+        for tab in self.views.file_iter_mut() {
+            if let Some(preview) = tab.preview.as_deref_mut() {
+                preview.reconcile_refinement(retirement);
             }
         }
     }

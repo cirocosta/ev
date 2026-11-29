@@ -136,6 +136,17 @@ impl Row for PreviewRow {
     }
 }
 
+impl crate::feed::pose::PoseRow for PreviewRow {
+    fn diagram_rev(&self) -> Option<u32> {
+        match self {
+            PreviewRow::Feed(row, _) => {
+                crate::feed::pose::PoseRow::diagram_rev(row).map(|_| self.rev())
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The syntax spans drawn in a code row and their paint revision.
 #[derive(Clone)]
 pub struct CodePaint {
@@ -619,6 +630,12 @@ pub struct MdPreview {
     pub view: SurfaceView<PreviewList, PreviewPrepare>,
     list: PreviewList,
     code_headers: crate::feed::copy::CodeHeaders,
+    /// The ready diagrams' poses and headers.
+    poses: crate::feed::pose::Poses,
+    /// The last paint presented the poses; a preview off screen lets
+    /// their detail go.
+    poses_painted: bool,
+    waker: ev_host::Waker,
     diagram_keys: Arc<DiagramKeys>,
     pub(crate) expanded: Option<Box<expanded::Expanded>>,
     pub(crate) presented_node: Option<Id>,
@@ -700,6 +717,9 @@ impl MdPreview {
             view,
             list,
             code_headers: crate::feed::copy::CodeHeaders::default(),
+            poses: crate::feed::pose::Poses::default(),
+            poses_painted: false,
+            waker: cx.waker.clone(),
             diagram_keys: Arc::default(),
             expanded: None,
             presented_node: None,
@@ -864,21 +884,84 @@ impl MdPreview {
         self.refresh(feed, &[index]);
     }
 
-    /// Scrolls the wide diagram of the piece at `index` sideways by `by`.
-    pub(crate) fn pan(&mut self, index: usize, by: f32) {
-        let Some(row) = self
-            .list
-            .feed_index(index)
-            .and_then(|at| self.list.feed().rows().get(at))
-        else {
-            return;
-        };
-        let id = row.id.0;
-        let mut pans = (**self.list.feed().pans()).clone();
-        let now = pans.get(&id).copied().unwrap_or(0.0);
-        pans.insert(id, (now + by).max(0.0));
-        let feed = self.list.feed().with_pans(Arc::new(pans));
-        self.refresh(feed, &[index]);
+    /// Declares the quiet headers of the ready drawings on screen; returns
+    /// the piece and action the reader pressed.
+    pub(crate) fn diagram_header_controls(
+        &self,
+        ui: &mut ev_ui::Ui,
+        styles: &Styles,
+    ) -> Option<(usize, crate::feed::pose::Action)> {
+        // the expanded drawing covers the page and owns its own actions
+        if self.expanded.is_some() {
+            return None;
+        }
+        let (row, action) =
+            self.poses
+                .declare_headers(ui, styles, (&self.view, Id::new("md-preview")), None)?;
+        Some((self.view.surface().row_index(row)?, action))
+    }
+
+    /// How many drawings have a pose, and how many of those are on screen.
+    #[cfg(feature = "probe")]
+    pub fn diagram_pose_counts(&self) -> (usize, usize) {
+        self.poses.counts()
+    }
+
+    /// The ready drawing whose body is under `point`.
+    pub(crate) fn diagram_at(&self, point: Point) -> Option<crate::feed::pose::Scene> {
+        crate::feed::pose::Poses::diagram_at(&self.view, point)
+    }
+
+    /// The drawing under `point` when it is wider than its body now.
+    pub(crate) fn pan_at(&self, point: Point) -> Option<crate::feed::pose::Scene> {
+        self.poses.pan_at(&self.view, point)
+    }
+
+    /// Whether `scene` is still the presented drawing of its row.
+    pub(crate) fn scene_current(&self, scene: crate::feed::pose::Scene) -> bool {
+        crate::feed::pose::scene(&self.view, scene.row) == Some(scene)
+    }
+
+    /// Moves a ready drawing sideways under its body; returns whether it moved.
+    pub(crate) fn pan_scene_by(
+        &mut self,
+        scene: crate::feed::pose::Scene,
+        by: f32,
+        retirement: TileRetirement<'_>,
+    ) -> bool {
+        self.poses.pan_by(&self.view, scene, by, retirement)
+    }
+
+    /// Zooms a ready drawing about `point`; returns whether it changed.
+    pub(crate) fn magnify_scene(
+        &mut self,
+        scene: crate::feed::pose::Scene,
+        amount: f32,
+        point: Point,
+        retirement: TileRetirement<'_>,
+    ) -> bool {
+        self.poses
+            .magnify(&self.view, scene, amount, point, retirement)
+    }
+
+    /// Restores the overview of the drawing in the piece at `index`.
+    pub(crate) fn fit_diagram(&mut self, index: usize, retirement: TileRetirement<'_>) {
+        if let Some(&id) = self.document().ids.get(index) {
+            self.poses.fit(&self.view, id, retirement);
+        }
+    }
+
+    /// Lets go of detail tiles while the preview is not on screen. A
+    /// preview that painted since the last call keeps them.
+    pub(crate) fn reconcile_refinement(&mut self, retirement: TileRetirement<'_>) {
+        if !std::mem::take(&mut self.poses_painted) {
+            self.poses.retire(retirement);
+        }
+    }
+
+    /// Whether a tile the last paint presented, or a detail tile, changed.
+    pub(crate) fn refinement_changed(&mut self) -> bool {
+        self.poses_painted && self.poses.changed(&self.prepare.feed.pictures)
     }
 
     /// The store reported pictures of rows: the preview's rows among them
