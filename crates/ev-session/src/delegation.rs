@@ -90,106 +90,125 @@ impl Manager {
         let launches = self.launches.clone();
         thread::Builder::new()
             .name("remote-launch-refill".into())
-            .spawn(move || {
-                let mut offset = 0usize;
-                while let Some(generation) = launches.generation() {
-                    let Some(manager) = manager.upgrade() else {
-                        break;
-                    };
-                    let mut sessions: Vec<_> = lock(&manager.sessions).values().cloned().collect();
-                    if !sessions.is_empty() {
-                        let len = sessions.len();
-                        sessions.rotate_left(offset % len);
-                        offset = offset.wrapping_add(1);
-                    }
-                    drop(manager);
-                    let mut retry = None::<Instant>;
-                    let mut deferred = |session: &Session, delay: bool| {
-                        let mut deadline = lock(&session.remote_retry);
-                        let now = Instant::now();
-                        if delay {
-                            *deadline = Some(now + Duration::from_millis(100));
-                        }
-                        if let Some(at) = *deadline
-                            && at > now
-                        {
-                            retry = Some(retry.map_or(at, |old| old.min(at)));
-                            true
-                        } else {
-                            *deadline = None;
-                            false
-                        }
-                    };
-                    let mut jobs = std::mem::take(&mut *lock(&launches.ready));
-                    for session in sessions {
-                        if !deferred(&session, false)
-                            && session.refill_remote_launches(&launches, &mut jobs)
-                        {
-                            deferred(&session, true);
-                        }
-                    }
-                    let mut waiting = Vec::new();
-                    for job in jobs {
-                        let Some(session) = job.session.upgrade() else {
-                            continue;
-                        };
-                        if deferred(&session, false) {
-                            if job.claim.waiting() {
-                                waiting.push(job);
-                            } else {
-                                session.remote_refill.store(true, Ordering::Release);
-                            }
-                            continue;
-                        }
-                        let valid = match session.inner.try_lock() {
-                            Ok(owner) => Some(
-                                !owner.ending()
-                                    && !owner.unloaded
-                                    && owner.state.view.delegations().iter().any(|d| {
-                                        d.child == text(&job.intent, "child") && !d.terminal()
-                                    }),
-                            ),
-                            Err(_) => None,
-                        };
-                        // a contended owner can refill from its journal; do not
-                        // park a run claim behind its lock.
-                        if valid != Some(true) {
-                            if valid.is_none() {
-                                if job.claim.waiting() {
-                                    waiting.push(job);
-                                } else {
-                                    session.remote_refill.store(true, Ordering::Release);
-                                }
-                                deferred(&session, true);
-                            }
-                            continue;
-                        }
-                        if !job.claim.try_run() {
-                            waiting.push(job);
-                        } else if session
-                            .follow_remote(&launches, job.intent, job.stopped, job.claim)
-                            .is_err()
-                        {
-                            session.remote_refill.store(true, Ordering::Release);
-                            deferred(&session, true);
-                        }
-                    }
-                    {
-                        let mut ready = lock(&launches.ready);
-                        if launches.generation().is_some() {
-                            waiting.append(&mut ready);
-                            *ready = waiting;
-                        }
-                    }
-                    launches.wait(
-                        generation,
-                        retry.map(|at| at.saturating_duration_since(Instant::now())),
-                    );
-                }
-            })?;
+            .spawn(move || run_remote_refill(&manager, &launches))?;
         *started = true;
         Ok(())
     }
+}
+
+fn run_remote_refill(manager: &Weak<crate::ManagerState>, launches: &Arc<launch::Launches>) {
+    let mut offset = 0usize;
+    while let Some(generation) = launches.generation() {
+        let Some(manager) = manager.upgrade() else {
+            break;
+        };
+        let mut sessions: Vec<_> = lock(&manager.sessions).values().cloned().collect();
+        if !sessions.is_empty() {
+            let len = sessions.len();
+            sessions.rotate_left(offset % len);
+            offset = offset.wrapping_add(1);
+        }
+        drop(manager);
+        let mut retry = None::<Instant>;
+        let mut deferred = |session: &Session, delay: bool| {
+            let mut deadline = lock(&session.remote_retry);
+            let now = Instant::now();
+            if delay {
+                *deadline = Some(now + Duration::from_millis(100));
+            }
+            if let Some(at) = *deadline
+                && at > now
+            {
+                retry = Some(retry.map_or(at, |old| old.min(at)));
+                true
+            } else {
+                *deadline = None;
+                false
+            }
+        };
+        let mut jobs = std::mem::take(&mut *lock(&launches.ready));
+        for session in sessions {
+            if !deferred(&session, false) && session.refill_remote_launches(launches, &mut jobs) {
+                deferred(&session, true);
+            }
+        }
+        let mut waiting = Vec::new();
+        for job in jobs {
+            let Some(session) = job.session.upgrade() else {
+                continue;
+            };
+            if deferred(&session, false) {
+                if job.claim.waiting() {
+                    waiting.push(job);
+                } else {
+                    session.remote_refill.store(true, Ordering::Release);
+                }
+                continue;
+            }
+            let valid = match session.inner.try_lock() {
+                Ok(owner) => Some(
+                    !owner.ending()
+                        && !owner.unloaded
+                        && owner
+                            .state
+                            .view
+                            .delegations()
+                            .iter()
+                            .any(|d| d.child == text(&job.intent, "child") && !d.terminal()),
+                ),
+                Err(_) => None,
+            };
+            // a contended owner can refill from its journal; do not
+            // park a run claim behind its lock.
+            if valid != Some(true) {
+                if valid.is_none() {
+                    if job.claim.waiting() {
+                        waiting.push(job);
+                    } else {
+                        session.remote_refill.store(true, Ordering::Release);
+                    }
+                    deferred(&session, true);
+                }
+                continue;
+            }
+            if !job.claim.try_run() {
+                waiting.push(job);
+            } else if session
+                .follow_remote(
+                    #[cfg(test)]
+                    launches,
+                    job.intent,
+                    job.stopped,
+                    job.claim,
+                )
+                .is_err()
+            {
+                session.remote_refill.store(true, Ordering::Release);
+                deferred(&session, true);
+            }
+        }
+        {
+            let mut ready = lock(&launches.ready);
+            if launches.generation().is_some() {
+                waiting.append(&mut ready);
+                *ready = waiting;
+            }
+        }
+        launches.wait(
+            generation,
+            retry.map(|at| at.saturating_duration_since(Instant::now())),
+        );
+    }
+}
+
+struct StopDelivery<'a> {
+    place: usize,
+    machine: &'a str,
+    record_error: Option<&'a SessionError>,
+    generation: u64,
+    until: Instant,
+    deadline: Option<Instant>,
+    now: bool,
 }
 
 impl Session {
@@ -538,32 +557,7 @@ impl Session {
             }
             let machine = delegation.machine.clone();
             if !machine.is_empty() {
-                let needle = format!("\"{child}\"");
-                let intent = owner
-                    .journal
-                    .mentioning(&needle)
-                    .find_map(|record| {
-                        let d = &record["delegation"];
-                        (text(&record, "type") == "delegation"
-                            && text(d, "action") == "start"
-                            && text(d, "child") == child)
-                            .then(|| d.clone())
-                    })
-                    .ok_or_else(|| {
-                        SessionError::unavailable("remote child has no durable start intent")
-                    })?;
-                let binding = json!({"session":owner.state.session["id"],"call":intent["call"],"machine":intent["source_machine"]});
-                let input = Input {
-                    id: derive(&format!("{child}/task")),
-                    text: text(&intent, "task").into(),
-                    mode: "queue".into(),
-                    ..Default::default()
-                };
-                retired = self.remote_children()?.bind_stop_task(
-                    &remote_handle(&machine, child),
-                    &binding,
-                    &input,
-                )?;
+                retired = self.bind_remote_stop(&owner, child, &machine)?;
             }
             let record = if machine.is_empty() {
                 !now
@@ -605,12 +599,73 @@ impl Session {
             )
         };
         drop(retired);
+        self.deliver_stop(
+            child,
+            cancel,
+            clock,
+            &StopDelivery {
+                place,
+                machine: &machine,
+                record_error: record_error.as_ref(),
+                generation,
+                until,
+                deadline,
+                now,
+            },
+        )
+    }
+
+    fn bind_remote_stop(
+        &self,
+        owner: &Inner,
+        child: &str,
+        machine: &str,
+    ) -> Result<Option<crate::remote_children::RetiredObservation>> {
+        let needle = format!("\"{child}\"");
+        let intent = owner
+            .journal
+            .mentioning(&needle)
+            .find_map(|record| {
+                let d = &record["delegation"];
+                (text(&record, "type") == "delegation"
+                    && text(d, "action") == "start"
+                    && text(d, "child") == child)
+                    .then(|| d.clone())
+            })
+            .ok_or_else(|| SessionError::unavailable("remote child has no durable start intent"))?;
+        let binding = json!({"session":owner.state.session["id"],"call":intent["call"],"machine":intent["source_machine"]});
+        let input = Input {
+            id: derive(&format!("{child}/task")),
+            text: text(&intent, "task").into(),
+            mode: "queue".into(),
+            ..Default::default()
+        };
+        self.remote_children()?
+            .bind_stop_task(&remote_handle(machine, child), &binding, &input)
+    }
+
+    fn deliver_stop(
+        self: &Arc<Self>,
+        child: &str,
+        cancel: &AtomicBool,
+        clock: &dyn Fn() -> Instant,
+        stop: &StopDelivery<'_>,
+    ) -> Result<ev_tools::ToolResult> {
+        let StopDelivery {
+            place,
+            machine,
+            record_error,
+            generation,
+            until,
+            deadline,
+            now,
+        } = *stop;
         // the turn's flag may be set by now, or while the request is sent,
         // and the transport sends nothing under a set flag: the interrupt
         // goes under the session's, which only a close or unload sets.
         let lasting = self.observer_cancel.flag();
         let interrupted = |how: &str| match self
-            .interrupt_child(&machine, child, lasting, deadline, generation)?
+            .interrupt_child(machine, child, lasting, deadline, generation)?
         {
             // the task's turn ended before the stop reached it, though this
             // session has not recorded that yet: nothing was interrupted.
@@ -621,7 +676,7 @@ impl Session {
             )),
             None => Ok(delegation_result(child, "interrupted", how)),
         };
-        if let Some(error) = record_error.as_ref().filter(|_| !machine.is_empty()) {
+        if let Some(error) = record_error.filter(|_| !machine.is_empty()) {
             return interrupted(&format!(
                 "interrupted at once; unable to record the stop for reconnect: {error}"
             ));
@@ -629,7 +684,7 @@ impl Session {
         if now || record_error.is_some() {
             return interrupted("interrupted at once");
         }
-        let asked = self.ask_to_stop(&machine, child, cancel, generation);
+        let asked = self.ask_to_stop(machine, child, cancel, generation);
         let reported = match &asked {
             Ok(Some(turn)) => {
                 let local = machine.is_empty().then_some(turn.as_str());
@@ -1272,7 +1327,7 @@ impl Session {
     )]
     fn follow_remote(
         self: &Arc<Self>,
-        launches: &launch::Launches,
+        #[cfg(test)] launches: &launch::Launches,
         intent: Value,
         stopped: bool,
         claim: launch::Claim,
@@ -1280,7 +1335,7 @@ impl Session {
         let weak = Arc::downgrade(self);
         let remote = self.config.remote_children.clone();
         let cancel = self.observer_cancel.clone();
-        launches.spawn(move || {
+        let work = move || {
             let Some(session) = weak.upgrade() else {
                 return;
             };
@@ -1490,11 +1545,30 @@ impl Session {
             while !cancel.is_set() {
                 let current = |owner: &Inner| {
                     (!owner.ending() && !owner.unloaded && owner.broken.is_none())
-                        .then(|| owner.state.view.delegations().iter().find(|d| d.child == id && !d.terminal()).map(|d| (d.stop_requested, owner.remote_stop_generations.get(&id).copied().unwrap_or_default())))
+                        .then(|| {
+                            owner
+                                .state
+                                .view
+                                .delegations()
+                                .iter()
+                                .find(|d| d.child == id && !d.terminal())
+                                .map(|d| {
+                                    (
+                                        d.stop_requested,
+                                        owner
+                                            .remote_stop_generations
+                                            .get(&id)
+                                            .copied()
+                                            .unwrap_or_default(),
+                                    )
+                                })
+                        })
                         .flatten()
                 };
                 let generation = {
-                    let Some(session) = weak.upgrade() else { return };
+                    let Some(session) = weak.upgrade() else {
+                        return;
+                    };
                     let owner = lock(&session.inner);
                     if owner.broken.is_some() && !owner.ending() && !owner.unloaded {
                         // retain the observing claim so repair cannot redispatch this child.
@@ -1504,14 +1578,20 @@ impl Session {
                         }
                         drop(owner);
                         drop(session);
-                        if cancel.wait(REMOTE_OBSERVE_EVERY) { return; }
+                        if cancel.wait(REMOTE_OBSERVE_EVERY) {
+                            return;
+                        }
                         continue;
                     }
-                    let Some(generation) = current(&owner) else { return };
+                    let Some(generation) = current(&owner) else {
+                        return;
+                    };
                     generation
                 };
                 let fence = |action: &mut dyn FnMut()| {
-                    let Some(session) = weak.upgrade() else { return false };
+                    let Some(session) = weak.upgrade() else {
+                        return false;
+                    };
                     let owner = lock(&session.inner);
                     if current(&owner) != Some(generation) || cancel.is_set() {
                         return false;
@@ -1520,13 +1600,22 @@ impl Session {
                     true
                 };
                 if let Some(mut evidence) = remote.observe_bound(
-                    &handle, &description["parent"], &input, observe_stopped, cancel.flag(), &fence,
+                    &handle,
+                    &description["parent"],
+                    &input,
+                    observe_stopped,
+                    cancel.flag(),
+                    &fence,
                 ) {
-                    let recovered_fence = |action: &mut dyn FnMut()| fence(&mut || {
-                        if weak.upgrade().is_some_and(|session| lock(&session.recovered_remote_stops).contains(&id)) {
-                            action();
-                        }
-                    });
+                    let recovered_fence = |action: &mut dyn FnMut()| {
+                        fence(&mut || {
+                            if weak.upgrade().is_some_and(|session| {
+                                lock(&session.recovered_remote_stops).contains(&id)
+                            }) {
+                                action();
+                            }
+                        })
+                    };
                     if finish_stop && generation.0 {
                         #[cfg(test)]
                         let gate = lock(&RECOVERED_STOP_GATE).remove(&id);
@@ -1535,16 +1624,23 @@ impl Session {
                             entered.send(()).unwrap();
                             release.recv_timeout(Duration::from_secs(5)).unwrap();
                         }
-                        let sent = matches!(evidence.interrupt(&handle, &recovered_fence), Ok(true));
+                        let sent =
+                            matches!(evidence.interrupt(&handle, &recovered_fence), Ok(true));
                         #[cfg(test)]
                         if let Some((_, _, done)) = gate {
                             done.send(sent).unwrap();
                         }
                         #[cfg(test)]
-                        let sent = sent || matches!(remote.interrupt_fixture(&handle, cancel.flag(), &recovered_fence), Ok(true));
+                        let sent = sent
+                            || matches!(
+                                remote.interrupt_fixture(&handle, cancel.flag(), &recovered_fence),
+                                Ok(true)
+                            );
                         finish_stop = !sent;
                     }
-                    let Some(session) = weak.upgrade() else { return };
+                    let Some(session) = weak.upgrade() else {
+                        return;
+                    };
                     let mut owner = lock(&session.inner);
                     let mut updated = false;
                     let mut terminal = false;
@@ -1585,7 +1681,9 @@ impl Session {
                     drop(owner);
                     if updated {
                         session.start_turn();
-                        if terminal { return }
+                        if terminal {
+                            return;
+                        }
                     }
                 }
                 // a close, unload, or shutdown sets the flag and wakes this.
@@ -1593,7 +1691,12 @@ impl Session {
                     return;
                 }
             }
-        })
+        };
+        launch::Launches::spawn(
+            #[cfg(test)]
+            launches,
+            work,
+        )
     }
     fn child_activity(&self, child: &str, machine: &str, mut activity: Value) {
         let mut owner = lock(&self.inner);
