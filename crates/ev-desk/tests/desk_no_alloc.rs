@@ -678,9 +678,9 @@ fn click_prompt(rig: &mut Rig) {
         let at = (0..rows.len())
             .find(|&i| {
                 rows.get(i)
-                    .is_some_and(|r| matches!(&*r.body, RowBody::Turn(_)))
+                    .is_some_and(|r| matches!(&*r.body, RowBody::TurnEnd(_)))
             })
-            .expect("a turn row");
+            .expect("a turn end, whose line holds Prompt");
         (at, rows.get(at).expect("row").id.0)
     };
     let click = Click {
@@ -1009,7 +1009,8 @@ fn draft_editor_closed() -> Rig {
 }
 
 fn prompt_page() -> Rig {
-    let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
+    // the whole first turn: Prompt is on its last line
+    let mut rig = warmed(Rig::with_journal_at(&head("idle", 17), NOW_MS));
     click_prompt(&mut rig);
     // the page's blocks come from the data plane
     rig.settle("the page has its blocks", |desk| desk.prompt_loaded());
