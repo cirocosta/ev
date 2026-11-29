@@ -19,6 +19,8 @@ pub enum Section {
     Buttons,
     Composers,
     Changes,
+    /// Three takes on Home's new-session page.
+    Home,
 }
 
 /// Retained widget state; normal application windows do not allocate it.
@@ -30,6 +32,7 @@ pub struct Gallery {
     choice: usize,
     focus_field: bool,
     review: Option<crate::review::gallery::Gallery>,
+    pub(crate) home: super::home_lab::Lab,
 }
 
 impl Gallery {
@@ -42,6 +45,7 @@ impl Gallery {
             icon_on: false,
             choice: 0,
             review: None,
+            home: super::home_lab::Lab::new(),
         }
     }
 
@@ -103,6 +107,7 @@ impl Gallery {
                         );
                     }
                     Section::Composers => self.composers.show(ui, styles, keys, marks),
+                    Section::Home => self.home.show(ui, styles, marks),
                     Section::Changes => {}
                 },
             );
@@ -145,6 +150,7 @@ impl Gallery {
                         (0, Section::Composers, "Composers"),
                         (1, Section::Buttons, "Controls"),
                         (2, Section::Changes, "Changes"),
+                        (3, Section::Home, "Home"),
                     ] {
                         if button(
                             ui,
@@ -180,6 +186,7 @@ impl Gallery {
                         self.icon_on = false;
                         self.choice = 0;
                         self.review = None;
+                        self.home = super::home_lab::Lab::new();
                     }
                 });
             });

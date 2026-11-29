@@ -12,13 +12,17 @@ use ev_ui::{Id, Role};
 use std::sync::Arc;
 
 fn gallery() -> (Rig, Bus) {
+    gallery_at(Section::Composers)
+}
+
+fn gallery_at(section: Section) -> (Rig, Bus) {
     let source = Listed::new(
         vec![summary("fixture", None, 0)],
         &common::journal(&[("hi", "hello")]),
     );
     let bus = source.bus();
     let mut setup = Setup::new(Arc::new(source));
-    setup.gallery = Some(Section::Composers);
+    setup.gallery = Some(section);
     // a real selected session must remain covered by the gallery.
     setup.open = vec![SessionKey::new("alpha", "fixture")];
     let firehose = Arc::new(Firehose::new(calm()));
@@ -681,4 +685,40 @@ fn keyboard_file_jump_keeps_the_commit_reader_navigable() {
 
     rig.key(Key::Home, Modifiers::NONE, code::HOME);
     assert_eq!(intro(&rig), initial, "Home still reaches the commit reader");
+}
+
+#[test]
+fn the_home_prefix_list_keeps_focus_in_the_message() {
+    use ev_host::{Key, Modifiers};
+
+    let (mut rig, _) = gallery_at(Section::Home);
+    rig.pump();
+    // into the message, right of its text: the caret at its end
+    let chips = rig.rect_of("Add context").expect("the + of the chips");
+    rig.click(chips.0 + 500.0, chips.1 + 44.0);
+    assert!(
+        rig.rect_of("gh-pr:").is_some(),
+        "a bare @ lists the prefixes"
+    );
+    // down lights gh-pr:, tab inserts it without leaving the field
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    assert!(
+        rig.rect_of("GitHub pull request").is_some(),
+        "tab inserted the lit prefix"
+    );
+    rig.type_text("cirocosta/ev#5");
+    assert!(rig.rect_of("GitHub pull request #5").is_some());
+    // tab attaches it: it becomes a pill in the text and the strip closes
+    rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    assert!(
+        rig.rect_of("GitHub pull request #5").is_none(),
+        "tab attaches a ready token"
+    );
+    // undo turns the pill back into the token it was, which reads again
+    rig.cmd('z', code::Z);
+    assert!(
+        rig.rect_of("GitHub pull request #5").is_some(),
+        "undo brings the token back"
+    );
 }
