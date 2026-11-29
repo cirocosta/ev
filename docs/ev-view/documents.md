@@ -30,10 +30,15 @@ session's workspace. The viewer never opens a path on your Mac.
 | YAML front matter at the top of a file | A metadata block (file preview only) |
 | `![alt](source)` | The image in the file preview; its alt text in a feed message |
 
-Diagrams and pictures sit on a panel with a label (`mermaid` or `svg`) and
-a **Source** switch that shows the fence's text; **Diagram** switches
-back. Click a diagram to expand it over the window, and press Esc or click
-outside to close it. A picture shows at most 600 points tall.
+A ready Mermaid diagram has no frame. Its `mermaid` label and its **Fit**,
+**Source** and **Expand** actions show above it only while the pointer is on
+the diagram, or while Tab has moved focus to one of the actions; their space
+stays reserved, so nothing moves. Scroll sideways or pinch on a diagram, in
+an answer or in the file preview, to pan and zoom it; **Fit** restores the
+whole drawing. **Source** shows the fence's text and **Diagram** switches
+back. Click a diagram or press **Expand** to expand it over the window, and
+press Esc or click outside to close it. A picture sits on a panel with its
+`svg` label and a **Source** switch, and shows at most 600 points tall.
 
 While an answer streams, a `mermaid` or `svg` fence stays a code block
 until its closing fence arrives. A Mermaid fence that does not parse shows
