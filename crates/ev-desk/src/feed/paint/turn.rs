@@ -9,7 +9,8 @@
 //! tokens and the cost, then the error of a failed turn in the failure
 //! color, cut to the line as the old viewer cuts it; for a connection
 //! without an API key, a button to its settings. What the model received
-//! opens from the prompt's own controls, not from here.
+//! opens from the prompt's own controls; a turn with no prompt bubble
+//! keeps "Prompt" at the end line's right.
 
 use std::fmt::Write as _;
 
@@ -111,6 +112,11 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         // (`144c5067:crates/ev-view/src/session/credentials.rs:65`).
         top = rect.y + rect.h + ACTION_GAP;
     }
+    // a turn with no prompt bubble keeps its Prompt here, at the right;
+    // its room is taken first
+    let prompt = end.prompt_here.then(|| c.width("Prompt", st.small));
+    let prompt_x = prompt.map_or(right, |w| right - w);
+    let right = prompt.map_or(right, |_| prompt_x - GAP);
     let label = c.fit(&end.label, st.small, (right - x).max(0.0));
     let mut at = x + c.label(&label, st.small, x, top) + 12.0;
     let mut meta = String::new();
@@ -139,6 +145,13 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
     {
         let shown = c.fit(error, st.error, right - at);
         c.label(&shown, st.error, at, top);
+    }
+    if let Some(width) = prompt {
+        c.label("Prompt", st.small, prompt_x, top);
+        c.hit(
+            Rect::new(prompt_x - 4.0, top, width + 4.0, END_LINE),
+            Hit::Prompt,
+        );
     }
     top + END_LINE
 }

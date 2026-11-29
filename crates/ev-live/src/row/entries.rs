@@ -348,6 +348,10 @@ pub fn turn_end(turn: &Turn, key: u64, machine: &Arc<str>) -> Option<RowBody> {
         missing_key: missing.map(Into::into),
         missing_key_machine: missing
             .and_then(|_| (!machine.is_empty()).then(|| Arc::clone(machine))),
+        prompt_here: !matches!(
+            turn.items.first(),
+            Some(Item::User { text, .. }) if !text.trim().is_empty()
+        ),
     }))
 }
 

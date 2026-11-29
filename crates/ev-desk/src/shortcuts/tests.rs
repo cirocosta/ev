@@ -40,6 +40,7 @@ const DOCUMENTED: &[(&str, &str)] = &[
     // the desk's own too: the old title bar's timeline button
     ("app.timeline", ""),
     ("app.focus_composer", ""),
+    ("app.turn_prompt", ""),
     ("composer.edit", "Ctrl-G"),
 ];
 
