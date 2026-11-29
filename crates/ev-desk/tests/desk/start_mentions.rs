@@ -1413,4 +1413,31 @@ fn tab_takes_a_picker_row_while_a_repository_mention_hides_directories() {
         "{:?}",
         rig.desk().start_mentions()
     );
+    // the picker is gone: in a later frame, Tab leaves the message box
+    rig.pump();
+    assert_eq!(rig.desk().start_picker(), None);
+    let focused = |rig: &Rig| {
+        let driver = rig.script.handler();
+        driver.focused_node_id().and_then(|id| {
+            driver
+                .geometry()
+                .iter()
+                .find(|n| n.id() == id)
+                .map(|n| n.label().to_owned())
+        })
+    };
+    let before = focused(&rig);
+    assert_eq!(
+        before.as_deref(),
+        Some("Send a message. Type @ to add context"),
+        "the message box kept the keyboard"
+    );
+    key(&mut rig, Key::Tab, code::TAB);
+    rig.pump();
+    assert_ne!(focused(&rig), before, "the next Tab moves focus on");
+    assert_eq!(
+        rig.desk().start_mentions().len(),
+        2,
+        "and takes nothing more"
+    );
 }
