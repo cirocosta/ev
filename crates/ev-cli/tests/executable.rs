@@ -2972,6 +2972,7 @@ fn fixture_server(
     let info = json!({"api": ev_protocol::API, "build": build}).to_string();
     let sessions = json!([{
         "id": session, "cwd": "/", "status": "idle", "updated": "2026-11-13T00:00:00Z",
+        "permissions": "full-access",
     }])
     .to_string();
     (listener, info, sessions)
@@ -3859,7 +3860,7 @@ fn a_failed_peer_is_named_while_a_newer_catalog_is_still_held() {
     let stdout = root.join("stdout");
     let stderr = root.join("stderr");
     let header = "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS\n";
-    let local_row = "older\tlocal\t-\tidle\t11-13 00:00\t/\t\t-\n";
+    let local_row = "older\tlocal\t-\tidle\t11-13 00:00\t/\t\tfull-access\n";
     let peer_row = "newest\tssh:held\t-\trunning\t11-14 00:00\t/other\twork\treadonly\n";
     for (args, early, final_rows) in [
         (
@@ -4027,7 +4028,12 @@ fn replaying_server(
     events: String,
 ) -> Arc<Mutex<Vec<String>>> {
     let (listener, info, sessions) = fixture_server(root, session);
-    let route = format!("GET /v1/sessions/{session}/events?");
+    let exact = format!("GET /v1/sessions/{session}");
+    let row = serde_json::from_str::<Vec<Value>>(&sessions)
+        .unwrap()
+        .remove(0)
+        .to_string();
+    let route = format!("{exact}/events?");
     let asked = Arc::new(Mutex::new(Vec::new()));
     let requests = asked.clone();
     std::thread::spawn(move || {
@@ -4040,6 +4046,7 @@ fn replaying_server(
             let (status, body) = match request {
                 "GET /v1/info" => ("200 OK", info.as_str()),
                 "GET /v1/sessions" => ("200 OK", sessions.as_str()),
+                request if request == exact => ("200 OK", row.as_str()),
                 request if request.starts_with(&route) => (status, events.as_str()),
                 _ => (
                     "404 Not Found",
@@ -4073,8 +4080,7 @@ fn show_only_reads_the_events() {
         *asked.lock().unwrap(),
         [
             "GET /v1/info".to_owned(),
-            format!("GET /v1/sessions/{id}"), // 404 on this older fixture
-            "GET /v1/sessions".to_owned(),
+            format!("GET /v1/sessions/{id}"),
             format!("GET /v1/sessions/{id}/events?after=0"),
         ]
     );
