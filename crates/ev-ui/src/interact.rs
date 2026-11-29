@@ -91,6 +91,9 @@ pub(crate) enum Routed {
 /// Hover, press, focus, drag, and the clicks since the last frame.
 pub(crate) struct Interaction {
     pub hover: Option<Id>,
+    /// What the last pointer or wheel event was over, pressed or not: the
+    /// driver queues the event to it without hit-testing again.
+    pub under: Option<Id>,
     pub pressed: Option<Id>,
     pub focus: Option<Id>,
     /// Focus last moved or acted by key, not by pointer: the focus ring
@@ -143,6 +146,7 @@ impl Interaction {
     pub fn new() -> Self {
         Self {
             hover: None,
+            under: None,
             pressed: None,
             focus: None,
             focus_visible: false,
@@ -189,6 +193,7 @@ impl Interaction {
 
     /// Hover follows the pointer, except that a pressed node captures it.
     fn retarget(&mut self, under: Option<Id>) {
+        self.under = under;
         self.hover = match self.pressed {
             Some(p) => (under == Some(p)).then_some(p),
             None => under,

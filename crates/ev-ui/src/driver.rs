@@ -886,10 +886,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 let routed =
                     core.inter
                         .scroll(&core.prev, &mut core.states, &mut core.input, s, line);
-                let target = core
-                    .input
-                    .pointer
-                    .and_then(|at| Interaction::target(&core.prev, at));
+                // the scroll hit-tested where the wheel is
+                let target = core.inter.under;
                 match routed {
                     Routed::Consumed { changed } => {
                         self.queue(event, target, true);
