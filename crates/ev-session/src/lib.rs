@@ -1486,6 +1486,9 @@ pub struct Session {
     /// Whether the pod may hold work its volume lacks: a tool ran there, or
     /// a command kept running, since the last copy.
     pod_pending: AtomicBool,
+    /// An `ask` of the turn's last tool calls came back with the user's
+    /// reply: set where the reply is recorded, taken by the run loop.
+    ask_answered: AtomicBool,
     /// Whether an idle pod was deleted after its last copy, so starting it
     /// again loses nothing.
     pod_freed: AtomicBool,
@@ -1735,6 +1738,7 @@ impl Session {
             blob_lock: Mutex::new(()),
             checkpoint: Mutex::new(()),
             pod_pending: AtomicBool::new(false),
+            ask_answered: AtomicBool::new(false),
             pod_freed: AtomicBool::new(false),
             pod_freeing: std::sync::RwLock::new(()),
             memory_edits: Mutex::new(()),
