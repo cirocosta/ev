@@ -886,7 +886,7 @@ fn message_box(
         {
             ui.request_frame();
         }
-        if refs.clicked_inside(message) {
+        if response.response.clicked && refs.open_clicked_pill(message) {
             ui.request_frame();
         }
         // as in a session's box: `/plan` or `/goal` and a space leave the

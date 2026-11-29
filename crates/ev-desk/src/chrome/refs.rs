@@ -1163,10 +1163,12 @@ impl Refs {
     }
 
     /// Moves the pills for what the field did to the text since, and
-    /// returns where the new bytes are.
+    /// returns where the new bytes are. Nothing moves while an input
+    /// method composes: its marked text is not the message yet, and the
+    /// commit is followed as one edit with what came before it.
     pub(crate) fn follow_edits(&mut self, message: &TextFieldState) -> Option<Range<usize>> {
         let new = message.text();
-        if new == self.known {
+        if new == self.known || message.composition().is_some() {
             return None;
         }
         let (from, old_end, new_len) = edit_between(&self.known, new);
@@ -1252,7 +1254,9 @@ impl Refs {
             self.pills.sort_by_key(|p| p.range.start);
         }
         self.undone.extend(undone);
-        self.undone.truncate(32);
+        // keep the newest: the next redo wants the last undo's pills
+        let over = self.undone.len().saturating_sub(32);
+        self.undone.drain(..over);
         if self
             .open
             .is_some_and(|id| !self.pills.iter().any(|p| p.id == id))
@@ -1590,9 +1594,10 @@ impl Refs {
         }
     }
 
-    /// A click inside a pill selects it and opens its editor; true when
-    /// one did.
-    pub(crate) fn clicked_inside(&mut self, message: &mut TextFieldState) -> bool {
+    /// After a click on the message, a caret inside a pill selects the
+    /// pill and opens its editor; true when it did. The caller says it was
+    /// a click: an arrow key can leave the caret there too.
+    pub(crate) fn open_clicked_pill(&mut self, message: &mut TextFieldState) -> bool {
         let (anchor, caret) = message.selection();
         if anchor != caret {
             return false;
