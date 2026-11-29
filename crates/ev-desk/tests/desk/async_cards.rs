@@ -273,16 +273,30 @@ impl Cards {
     /// Opens the reply panel from the card, picks the second option and
     /// sends: the request the source holds.
     fn reply(&mut self) -> (Gate, ev_protocol::async_question::Request) {
-        let row = self.row();
-        screen::click_on(&mut self.rig, row, Hit::Card(CardAct::Reply));
-        self.rig.click_label("Maintainers");
-        self.rig.click_label("Send answers");
+        self.send_reply();
         let gate = self.next();
         let Command::QuestionOperation(request) = &gate.command else {
             panic!("not a card operation: {:?}", gate.command);
         };
         let request = (**request).clone();
         (gate, request)
+    }
+
+    /// Opens the reply panel from the card, picks the second option and
+    /// sends, without waiting for what the window does with it.
+    fn send_reply(&mut self) {
+        let row = self.row();
+        screen::click_on(&mut self.rig, row, Hit::Card(CardAct::Reply));
+        self.rig.click_label("Maintainers");
+        self.rig.click_label("Send answers");
+    }
+
+    /// Draws for a while, so work the window started can come back.
+    fn settle(&mut self) {
+        for _ in 0..40 {
+            self.rig.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Finishes `gate` with `result`, then draws until the window has taken
@@ -418,4 +432,43 @@ fn a_lost_reply_goes_again_with_its_operation_id_after_a_reconnect() {
     h.finish(gate, Ok(()));
     assert_eq!(kept(dir.path()).len(), 0, "settled");
     assert!(h.entered.try_recv().is_err(), "no other operation was sent");
+}
+
+#[test]
+fn a_reply_before_the_saved_operations_load_reuses_the_recovered_one() {
+    let dir = tempfile::tempdir().expect("records");
+    let mut h = Cards::new(dir.path());
+    h.post();
+    // a past launch left a reply whose outcome is unknown
+    let recovered = ev_protocol::async_question::Request {
+        target: detail(Status::Open).target,
+        operation_id: "abababababababababababababababab".into(),
+        action: Action::Reply {
+            answers: vec![ev_protocol::Reply {
+                options: vec![0],
+                text: String::new(),
+            }],
+        },
+        take_control: false,
+    };
+    ev_desk::record::CardOperation::new("alpha", recovered.clone())
+        .save(&dir.path().join("view-question-operations"))
+        .expect("saved");
+    let release = h.rig.desk().hold_question_files();
+    h.rig.desk().reload_questions();
+    // the reader replies while the saved operations are still being read
+    h.send_reply();
+    h.settle();
+    release.send(()).expect("load waits");
+    let gate = h.next();
+    let Command::QuestionOperation(sent) = &gate.command else {
+        panic!("not a card operation: {:?}", gate.command);
+    };
+    assert_eq!(**sent, recovered, "the recovered operation, not a new id");
+    h.finish(gate, Ok(()));
+    h.settle();
+    assert!(
+        h.entered.try_recv().is_err(),
+        "no new operation for the card"
+    );
 }
