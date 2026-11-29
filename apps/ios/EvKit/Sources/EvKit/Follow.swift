@@ -11,62 +11,85 @@ public extension EvClient {
     ///
     /// `lineage` is the life of the journal the records through `after`
     /// are of, as a `.named` element last said; nil when none was (#1562).
-    func follow(_ session: String, after: UInt64 = 0, lineage: String? = nil) -> AsyncStream<StreamElement> {
-        AsyncStream { continuation in
-            let task = Task {
-                let key = EventLog.key(base: endpoint.baseURL, pairing: endpoint.pairing, session: session)
-                var position = Self.resume(key, after: after, lineage: lineage, from: log) { continuation.yield($0) }
-                var backoff = Backoff()
-                var attempt = 0
-                while !Task.isCancelled {
-                    if attempt > 0 {
-                        continuation.yield(.disconnected)
-                        await pause(backoff.next())
+    ///
+    /// What was read waits in a bounded handoff until the reader takes
+    /// it: a reader that is busy holds the reads back, nothing is
+    /// dropped (#1903). Records a follower decoded but its reader never
+    /// took go with the follower; the next one asks after what the
+    /// reader folded, its `after`, not after what this one decoded.
+    func follow(_ session: String, after: UInt64 = 0, lineage: String? = nil) -> FollowStream {
+        follow(session, after: after, lineage: lineage, handoff: Handoff())
+    }
+
+    internal func follow(_ session: String, after: UInt64, lineage: String?, handoff: Handoff) -> FollowStream {
+        let (base, continuation) = AsyncStream<FollowStream.Charged>.makeStream()
+        // hands one element over once there is room for it.
+        @Sendable func send(_ element: StreamElement, records: Int = 1, bytes: Int = 0) async {
+            await handoff.reserve(records: records, bytes: bytes)
+            continuation.yield(FollowStream.Charged(element: element, records: records, bytes: bytes))
+        }
+        let task = Task {
+            let key = EventLog.key(base: endpoint.baseURL, pairing: endpoint.pairing, session: session)
+            var position = await Self.resume(key, after: after, lineage: lineage, from: log, send: send)
+            var backoff = Backoff()
+            var attempt = 0
+            while !Task.isCancelled {
+                if attempt > 0 {
+                    await send(.disconnected)
+                    await pause(backoff.next())
+                }
+                attempt += 1
+                do {
+                    try await stream(session, key: key, from: &position) { element, bytes in
+                        // an answer of 200 is not a stream that works: a
+                        // proxy can give one and close it, over and over.
+                        // only the end of the replay shows the server
+                        // was there and had the session.
+                        if case let .event(e) = element, case .live = e.payload {
+                            backoff = Backoff()
+                        }
+                        await send(element, bytes: bytes)
                     }
-                    attempt += 1
-                    do {
-                        try await stream(session, key: key, from: &position) {
-                            // an answer of 200 is not a stream that works: a
-                            // proxy can give one and close it, over and over.
-                            // only the end of the replay shows the server
-                            // was there and had the session.
-                            if case let .event(e) = $0, case .live = e.payload {
-                                backoff = Backoff()
-                            }
-                            continuation.yield($0)
-                        }
-                    } catch let e as EvError where e.code == "undecodable" && position.undecodable >= 3 {
-                        // the same line again after reconnecting: report it
-                        // instead of following a feed with a hole in it.
-                        continuation.yield(.failed(e))
+                } catch let e as EvError where e.code == "undecodable" && position.undecodable >= 3 {
+                    // the same line again after reconnecting: report it
+                    // instead of following a feed with a hole in it.
+                    await send(.failed(e))
+                    break
+                } catch let e as EvError where e.code == "cursor" {
+                    (position.cursor, position.held, position.lineage) = (0, 0, nil)
+                    // the log that starts now is this follower's to
+                    // keep, unless another started it over first: then
+                    // the view starts over, and the log is that one's.
+                    position.generation = log?.forget(key, from: position.generation) ?? position.generation
+                    await send(.reset)
+                } catch let e as EvError where [401, 403, 404].contains(e.status) {
+                    await send(.failed(e))
+                    break
+                } catch {
+                    if Task.isCancelled {
                         break
-                    } catch let e as EvError where e.code == "cursor" {
-                        (position.cursor, position.held, position.lineage) = (0, 0, nil)
-                        // the log that starts now is this follower's to
-                        // keep, unless another started it over first: then
-                        // the view starts over, and the log is that one's.
-                        position.generation = log?.forget(key, from: position.generation) ?? position.generation
-                        continuation.yield(.reset)
-                    } catch let e as EvError where [401, 403, 404].contains(e.status) {
-                        continuation.yield(.failed(e))
-                        break
-                    } catch {
-                        if Task.isCancelled {
-                            break
-                        }
                     }
                 }
-                continuation.finish()
             }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.finish()
         }
+        continuation.onTermination = { _ in
+            task.cancel()
+            handoff.close()
+        }
+        return FollowStream(base: base, handoff: handoff)
     }
+
+    /// How many kept records go in one element: the reader folds them in
+    /// slices anyway, and a long kept log is not handed over at once.
+    internal static let keptSlice = 128
 
     /// Where a follower holding records through `after`, of `lineage`,
     /// stands once it read what `log` kept, which it hands over first.
     private static func resume(
-        _ key: String, after: UInt64, lineage: String?, from log: EventLog?, yield: (StreamElement) -> Void
-    ) -> Position {
+        _ key: String, after: UInt64, lineage: String?, from log: EventLog?,
+        send: (StreamElement, Int, Int) async -> Void
+    ) async -> Position {
         var position = Position(cursor: after, held: after, lineage: lineage)
         guard let log else { return position }
         // the stream goes on from where the kept log ends, so the log stays
@@ -77,7 +100,7 @@ public extension EvClient {
             // what the caller holds and the kept log are not known to be one
             // journal's: the caller starts over from the kept log, which is
             // left as it is.
-            yield(.reset)
+            await send(.reset, 1, 0)
             kept = log.kept(key)
             position.held = 0
         }
@@ -90,12 +113,12 @@ public extension EvClient {
         if let lineage = position.lineage, kept.cursor > 0 {
             // named before its records, so a caller that folds them and goes
             // away before the server answers comes back as of their life.
-            yield(.named(lineage))
+            await send(.named(lineage), 1, 0)
         }
-        // one element, not batches queued for a busy reader: the reader
-        // folds it in slices, its actor free between.
-        if !kept.events.isEmpty {
-            yield(.events(kept.events))
+        // in slices, each waiting for room in the handoff.
+        for start in stride(from: 0, to: kept.events.count, by: keptSlice) {
+            let slice = Array(kept.events[start ..< min(start + keptSlice, kept.events.count)])
+            await send(.events(slice), slice.count, 0)
         }
         return position
     }
@@ -141,7 +164,7 @@ public extension EvClient {
         _ session: String,
         key: String,
         from position: inout Position,
-        yield: (StreamElement) -> Void
+        yield: (StreamElement, _ bytes: Int) async -> Void
     ) async throws {
         var r = request(
             "/v1/sessions/\(session)/events",
@@ -168,8 +191,8 @@ public extension EvClient {
         // the journal's life is named before its replay: records it does not
         // continue are never read into what is held (#1562).
         try position.admit((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Ev-Lineage"))
-        yield(.connected)
-        yield(.named(position.lineage))
+        await yield(.connected, 0)
+        await yield(.named(position.lineage), 0)
         // records wait here to be kept: written a batch at a time, and
         // whenever the stream pauses at a line that is not a record.
         var unkept: [(seq: UInt64, line: Data)] = []
@@ -204,7 +227,7 @@ public extension EvClient {
                 unkept = []
                 unkeptBytes = 0
             }
-            yield(.event(event))
+            await yield(.event(event), encoded.count)
         }
     }
 

@@ -1,0 +1,134 @@
+@testable import EvKit
+import Foundation
+import Testing
+
+private let live = #"{"type":"live","live":{}}"#
+
+/// A record of about `size` bytes, as an input with long text.
+private func big(_ seq: UInt64, size: Int = 4096) -> String {
+    #"{"seq":\#(seq),"type":"input","input":{"id":"i\#(seq)","text":"\#(String(repeating: "x", count: size))"}}"#
+}
+
+private func scratch() -> URL {
+    FileManager.default.temporaryDirectory.appending(path: "handoff-\(UUID().uuidString)")
+}
+
+/// The bytes of every kept log in `dir`.
+private func keptBytes(_ dir: URL) -> Int {
+    let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey])) ??
+        []
+    return files.filter { $0.pathExtension == "ndjson" }
+        .compactMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }.reduce(0, +)
+}
+
+/// A reader that holds still mid-replay holds the follower back: a
+/// replay of 2,000 records of 4 KiB is not read ahead into memory, nor
+/// kept on disk, past a bounded handoff. Once the reader goes on, it
+/// gets every record in order and the live marker (#1903).
+@Test func aPausedReaderHoldsTheReplayBack() async throws {
+    let dir = scratch()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let count: UInt64 = 2000
+    let client = ServerStub.client(log: EventLog(directory: dir)) { n, _ in
+        n == 0 ? .lines((1 ... count).map { big($0) } + [live]) : ServerStub.Answer()
+    }
+    var seqs: [UInt64] = []
+    var paused = false
+    var keptWhilePaused = 0
+    for await element in client.follow("s") {
+        guard case let .event(e) = element else { continue }
+        if case .live = e.payload {
+            break
+        }
+        seqs.append(e.seq)
+        if !paused {
+            paused = true
+            // the reader is busy: the follower has all the time it needs
+            // to read the rest of the answer.
+            try await Task.sleep(for: .milliseconds(500))
+            keptWhilePaused = keptBytes(dir)
+        }
+    }
+    #expect(keptWhilePaused < 1 << 20, "read ahead: \(keptWhilePaused) bytes kept")
+    #expect(seqs == Array(1 ... count))
+}
+
+/// The mixed replay of the issue: every thousand records end with six of
+/// 96 KiB, the rest are 400 B or 4 KiB, and one record is larger than
+/// the whole byte budget. With the reader taking one element per turn,
+/// what waits in the handoff stays under its record and byte limits; the
+/// oversized record goes alone. Every record arrives, in order (#1903).
+@Test func theHandoffStaysBoundedInRecordsAndBytes() async {
+    let count: UInt64 = 5000
+    let oversized: UInt64 = 2500
+    func line(_ seq: UInt64) -> String {
+        if seq == oversized {
+            return big(seq, size: 400 << 10)
+        }
+        if seq % 1000 >= 994 || seq % 1000 == 0 {
+            return big(seq, size: 96 << 10)
+        }
+        return big(seq, size: seq.isMultiple(of: 2) ? 400 : 4096)
+    }
+    let client = ServerStub.client { n, _ in
+        n == 0 ? .lines((1 ... count).map(line) + [live]) : ServerStub.Answer()
+    }
+    let handoff = Handoff()
+    var seqs: [UInt64] = []
+    for await element in client.follow("s", after: 0, lineage: nil, handoff: handoff) {
+        guard case let .event(e) = element else { continue }
+        if case .live = e.payload {
+            break
+        }
+        seqs.append(e.seq)
+        await Task.yield()
+    }
+    let held = handoff.held
+    #expect(seqs == Array(1 ... count))
+    #expect(held.peakRecords <= handoff.limits.records)
+    // the oversized record exceeds the budget, so it went alone.
+    #expect(held.peakBytes <= max(handoff.limits.bytes, line(oversized).utf8.count))
+    #expect(held.peakBytes > 0)
+}
+
+/// A reader that leaves mid-replay, holding records the follower decoded
+/// but it never took, and a new follower from what it folded: the folded
+/// sequence is the same as one uninterrupted follow, with no record lost
+/// or folded twice. The first follower stops once its reader is gone
+/// (#1903).
+@Test func aFollowerLeftMidReplayResumesFromWhatWasFolded() async {
+    let count: UInt64 = 3000
+    let lines = (1 ... count).map { big($0, size: 1024) } + [live]
+    let first = ServerStub.client { _, _ in .lines(lines) }
+    var transcript = Transcript()
+    var folded: [UInt64] = []
+    for await element in first.follow("s") {
+        guard case let .event(e) = element else { continue }
+        transcript.apply(e)
+        folded.append(e.seq)
+        if folded.count == 700 {
+            break
+        }
+    }
+    let asked = ServerStub.requests(of: first).count
+    for _ in 0 ..< 200 {
+        await Task.yield()
+    }
+    #expect(ServerStub.requests(of: first).count == asked, "the first follower stopped")
+
+    let second = ServerStub.client { _, request in
+        let query = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems
+        let after = query?.first { $0.name == "after" }?.value.flatMap { Int($0) } ?? 0
+        return .lines(Array(lines[after...]))
+    }
+    for await element in second.follow("s", after: transcript.cursor) {
+        guard case let .event(e) = element else { continue }
+        if case .live = e.payload {
+            break
+        }
+        transcript.apply(e)
+        folded.append(e.seq)
+    }
+    #expect(folded == Array(1 ... count))
+    #expect(transcript.cursor == count)
+}
