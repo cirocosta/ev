@@ -452,3 +452,25 @@ private func assertLastCommentClearsToolbar(in app: XCUIApplication) {
     XCTAssertFalse(comment.frame.isEmpty)
     XCTAssertLessThanOrEqual(comment.frame.maxY, toolbar.frame.minY, "The last comment clears the toolbar")
 }
+
+extension GitHubTests {
+    /// Typed straight on, the words after a command keep every letter in
+    /// order: the rewrite of `/plan` once left the caret before the last
+    /// key, so "Implement" became "Imlement…p" (#1914).
+    func testTypingOnAfterASlashCommandKeepsEveryLetter() throws {
+        let app = try launch("EV_GITHUB_FIXTURE", name: "fixture")
+        let field = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        let words = "Implement the wake-status part of issue #1444 in cirocosta/ev; read the issue first."
+        for _ in 0 ..< 3 {
+            field.typeText("/plan " + words)
+            XCTAssertTrue(app.staticTexts["What are we planning for?"].waitForExistence(timeout: 5))
+            XCTAssertEqual(field.value as? String, words)
+            let typed = (field.value as? String ?? "").count
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typed + 1))
+            app.buttons["Plan mode"].firstMatch.tap()
+            app.buttons["Message"].firstMatch.tap()
+        }
+    }
+}

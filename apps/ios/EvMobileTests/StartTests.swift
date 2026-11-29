@@ -41,6 +41,36 @@ import Testing
     #expect(prefilling.text == "Verify the result.")
 }
 
+/// Typed one key at a time, `/plan Implement` keeps every letter in
+/// order: the command's rewrite leaves the caret after the text, and the
+/// space after a bare command is swallowed (#1914).
+@Test func aTypedCommandKeepsTheCaretAfterTheText() {
+    var field = DraftField()
+    var shown = ""
+    var caret = 0
+    for key in "/plan Implement" {
+        let raw = shown + String(key)
+        if let (text, at) = field.rewrite(raw, caret: raw.utf16.count) {
+            shown = text
+            caret = at
+        } else {
+            shown = raw
+            caret = raw.utf16.count
+            field.edit(shown)
+        }
+        #expect(caret == shown.utf16.count)
+    }
+    #expect(field.mode == .plan)
+    #expect(field.text == "Implement")
+    // a pasted command with words keeps the caret after the words.
+    var pasted = DraftField()
+    let raw = "/goal Verify it."
+    let rewritten = pasted.rewrite(raw, caret: raw.utf16.count)
+    #expect(rewritten?.0 == "Verify it." && rewritten?.1 == 10)
+    #expect(pasted.mode == .goal)
+    #expect(pasted.rewrite("plain", caret: 5) == nil)
+}
+
 private let ev = EvClient.Repository(url: "https://github.com/cirocosta/ev", branch: "main")
 private let a = URL(string: "http://a:7448")!
 private let b = URL(string: "http://b:7448")!

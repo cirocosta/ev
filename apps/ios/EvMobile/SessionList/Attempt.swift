@@ -291,6 +291,23 @@ struct DraftField: Equatable {
         update(text: String(new.drop(while: \.isWhitespace)), mode: mode)
     }
 
+    /// Applies a keystroke the field is about to take, with its caret, when
+    /// it types a command: the command becomes the mode and the caret
+    /// stays after what follows it. Typing on after `/plan` must land
+    /// where it was typed, not before the last letter (#1914). Nil lets
+    /// the field take the keystroke as it is.
+    mutating func rewrite(_ raw: String, caret: Int) -> (String, Int)? {
+        if commandJustTyped, text.isEmpty, raw.count == 1, raw.first?.isWhitespace == true {
+            commandJustTyped = false
+            return ("", 0)
+        }
+        guard let parsed = Draft.Mode.parse(raw) else { return nil }
+        commandJustTyped = raw == parsed.mode.rawValue
+        update(text: parsed.text, mode: parsed.mode)
+        let removed = raw.utf16.count - parsed.text.utf16.count
+        return (parsed.text, max(0, min(parsed.text.utf16.count, caret - removed)))
+    }
+
     mutating func select(_ new: Draft.Mode?) {
         commandJustTyped = false
         update(text: text, mode: new)
