@@ -1081,7 +1081,9 @@ impl Refs {
             }
             !back
         });
-        // a redo: a token kept above is its label again, in its place
+        // a redo: a token kept above is its label again, in its place;
+        // an ordinary edit that reads the same is only words
+        let redone = message.redone();
         let mut restored = false;
         self.undone.retain(|(token, pill)| {
             let at = pill.range.start;
@@ -1093,7 +1095,7 @@ impl Refs {
             let ends = at + label.len();
             let is = new.get(at..ends) == Some(label.as_str())
                 && new[ends..].chars().next().is_none_or(char::is_whitespace);
-            if was && is && (at..at + token.len()).contains(&from) {
+            if redone && was && is && (at..at + token.len()).contains(&from) {
                 let mut back = pill.clone();
                 back.range = at..ends;
                 self.pills.push(back);

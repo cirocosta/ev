@@ -1136,3 +1136,23 @@ fn two_sources_with_one_short_name_get_two_folders_and_a_rename_cannot_collide()
         ]
     );
 }
+
+#[test]
+fn an_ordinary_edit_that_reads_like_a_redo_attaches_nothing() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("review @cirocosta/ev ");
+    rig.cmd('z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some("review @cirocosta/ev "));
+    // the words typed over the token, not a redo
+    rig.cmd('a', code::A);
+    rig.type_text("review ev ");
+    assert_eq!(rig.desk().start_message(), Some("review ev "));
+    rig.click_label("Start");
+    rig.settle("the session is asked for", |_| {
+        !ledger.created.lock().unwrap().is_empty() || !ledger.volumes.lock().unwrap().is_empty()
+    });
+    assert!(
+        ledger.volumes.lock().unwrap().is_empty(),
+        "no repository is copied"
+    );
+}
