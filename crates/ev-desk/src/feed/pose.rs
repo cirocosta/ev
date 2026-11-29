@@ -71,12 +71,17 @@ impl Pose {
     fn new(scene: Scene) -> Self {
         Self {
             scene,
-            viewport: Viewport::inline(
-                Size::new(scene.area.w, scene.area.h),
-                Size::new(scene.width, scene.area.h),
-            ),
+            viewport: Self::fitted(scene),
             refinement: Refinement::default(),
         }
+    }
+
+    /// The view of `scene` before anyone moved it.
+    fn fitted(scene: Scene) -> Viewport {
+        Viewport::inline(
+            Size::new(scene.area.w, scene.area.h),
+            Size::new(scene.width, scene.area.h),
+        )
     }
 
     fn fit(&mut self, retirement: TileRetirement<'_>) {
@@ -228,10 +233,20 @@ impl Poses {
         if !by.0.is_finite() || !by.1.is_finite() || self::scene(view, scene.row) != Some(scene) {
             return false;
         }
-        let pose = self.pose(scene, retirement);
-        let before = pose.viewport;
-        pose.viewport.scroll((-by.0, -by.1));
-        before != pose.viewport
+        // moved on a copy first: a pan that changes nothing (an arrow at
+        // an edge) makes no pose
+        let before = self
+            .pans
+            .get(&scene.row)
+            .filter(|pose| pose.scene == scene)
+            .map_or_else(|| Pose::fitted(scene), |pose| pose.viewport);
+        let mut after = before;
+        after.scroll((-by.0, -by.1));
+        if after == before {
+            return false;
+        }
+        self.pose(scene, retirement).viewport = after;
+        true
     }
 
     /// Pans the drawing whose header action `focused` has keyboard focus

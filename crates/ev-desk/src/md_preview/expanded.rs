@@ -136,7 +136,7 @@ impl Expanded {
         self.inline = inline;
     }
 
-    pub(crate) fn routes_key(&self, _target: Option<Id>, key: ev_host::Key) -> bool {
+    pub(crate) fn routes_key(&self, key: ev_host::Key) -> bool {
         use ev_host::Key;
         self.drawn.is_some() && key == Key::Tab
     }

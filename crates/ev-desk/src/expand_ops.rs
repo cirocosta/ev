@@ -255,7 +255,7 @@ impl Desk {
             if let Event::Key(key) = event
                 && self
                     .expanded_mut()
-                    .is_some_and(|view| view.routes_key(target, key.key))
+                    .is_some_and(|view| view.routes_key(key.key))
             {
                 self.expansion.events_owned = true;
                 return true;
