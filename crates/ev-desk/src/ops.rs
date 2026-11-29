@@ -415,26 +415,19 @@ impl Desk {
         let workbench = &self.workbench;
         let voice = self.voice.state();
         for tab in self.tabs.iter_mut() {
-            let feed = !covered
-                && workbench
-                    .visible
-                    .contains(&crate::panes::Resource::Session(tab.serial));
+            let feed =
+                !covered && workbench.is_visible(crate::panes::Resource::Session(tab.serial));
             let facts = !covered && crate::pane_ops::facts_visible(workbench, &tab.key);
             tab.data.set_watched(
                 feed || facts || tab.data.untitled() || voice.key.as_ref() == Some(&tab.key),
             );
         }
         self.views.sync_term_watches(|serial| {
-            !covered
-                && workbench
-                    .visible
-                    .contains(&crate::panes::Resource::View(serial))
+            !covered && workbench.is_visible(crate::panes::Resource::View(serial))
         });
         for view in &mut self.views.list {
-            let visible = !covered
-                && workbench
-                    .visible
-                    .contains(&crate::panes::Resource::View(view.serial));
+            let visible =
+                !covered && workbench.is_visible(crate::panes::Resource::View(view.serial));
             if let crate::views::Body::Timeline(timeline) = &mut view.body {
                 timeline.set_watched(visible);
             }
