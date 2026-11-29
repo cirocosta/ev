@@ -41,8 +41,8 @@ pub enum Hit {
     Fit,
     /// "Approve" (`true`) or "Deny" (`false`) on an approval that waits.
     Decide(bool),
-    /// The turn header's "Prompt": opens the turn's whole prompt in the
-    /// right panel.
+    /// "Prompt" at a turn's end line, for a turn with no prompt bubble to
+    /// carry the button: opens the Prompt view of that turn.
     Prompt,
     /// Jumps to the turn that received a delegated voice input.
     VoiceTurn,
