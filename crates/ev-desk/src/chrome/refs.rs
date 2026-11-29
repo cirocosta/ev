@@ -384,10 +384,16 @@ pub(crate) fn read(token: &str) -> Reading {
             let url = parts.next().unwrap_or_default();
             let branch = parts.next().unwrap_or_default();
             let commit = parts.next().unwrap_or_default();
+            // an owner and its slash is a GitHub repository half typed
+            let owner_only = !url.contains(':') && !url.contains('.') && url.ends_with('/');
             let partial = Reading::Partial {
                 kind: Kind::Git,
                 what: "Git repository",
-                expect: "a URL: https://host/owner/repo, git@host:owner/repo or /path",
+                expect: if owner_only {
+                    "the repository's name after the owner"
+                } else {
+                    "OWNER/REPO, or a URL: https://\u{2026}, git@host:\u{2026} or /path"
+                },
             };
             if url.is_empty() || url == "https://" || url == "git@" {
                 return partial;

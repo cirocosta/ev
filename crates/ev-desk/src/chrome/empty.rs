@@ -265,7 +265,9 @@ pub(crate) fn home(
                 }
                 super::refs::editor(ui, styles, marks, refs, message, &|_| false);
                 super::refs::strip(ui, styles, marks, refs, message);
-                let broken = refs.unresolved_all(message).len();
+                // red once the caret has left a broken token; Start refuses
+                // every one, which `can_start` already says
+                let broken = refs.unresolved(message).len();
                 footer(ui, styles, facts, picks, pickers, broken, marks, &mut out);
             });
             let painted = if out.changed
