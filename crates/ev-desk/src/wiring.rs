@@ -168,8 +168,9 @@ pub enum Mail {
     Archives(u64, crate::archives_ops::Answer),
     /// How many targets of the deletion with this ticket were dealt with.
     ArchivesStep(u64, usize),
-    /// How an archive of a session ended.
-    Archived(NoticeHost, SessionKey, ev_live::ArchiveReport),
+    /// How an archive of a session ended, with the session's name as the
+    /// notices say it.
+    Archived(NoticeHost, SessionKey, String, ev_live::ArchiveReport),
     /// A machine's providers, for Home's model picker to tell which can
     /// run a turn: the machine, the providers or why there are none.
     Credentials(String, Result<Arc<ev_live::Providers>, String>),

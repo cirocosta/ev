@@ -475,7 +475,7 @@ fn finish_archive_cleanup_is_offered_to_a_closed_session_only() {
     assert!(rig.desk().tabs().is_empty());
     rig.click_label("Finish archive cleanup");
     rig.settle("cleanup completion without a tab", |desk| {
-        desk.notice() == Some("Archived done-one")
+        desk.notice() == Some("Archived \u{201c}Finished\u{201d}")
     });
     assert_eq!(
         world.calls(),

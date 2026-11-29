@@ -799,10 +799,26 @@ impl Desk {
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
         let asked = key.clone();
         let host = self.notice_host();
+        let name = self.archive_name(key);
+        self.notify_at(host, archive_pending(&name));
         self.wiring.hub().archive_session(key, mode, move |report| {
-            inbox.push(Mail::Archived(host, asked, report), &waker);
+            inbox.push(Mail::Archived(host, asked, name, report), &waker);
         });
-        self.notify_at(host, archive_pending(key));
+    }
+
+    /// What the notices call a session being archived: its title, as the
+    /// reader knows it, else the start of its id.
+    fn archive_name(&self, key: &SessionKey) -> String {
+        self.wiring
+            .directory()
+            .load()
+            .session(key)
+            .map(|s| s.title.trim().to_owned())
+            .filter(|title| !title.is_empty())
+            .map_or_else(
+                || crate::archives::short(&key.id),
+                |title| format!("\u{201c}{title}\u{201d}"),
+            )
     }
 
     /// What keeps `key` from being archived now: an open file of it or of
@@ -833,7 +849,13 @@ impl Desk {
 
     /// How an archive ended: the sessions it closed leave their tabs, and
     /// a step that stopped says why in the old viewer's words.
-    pub(crate) fn archived(&mut self, host: NoticeHost, key: &SessionKey, report: &ArchiveReport) {
+    pub(crate) fn archived(
+        &mut self,
+        host: NoticeHost,
+        key: &SessionKey,
+        name: &str,
+        report: &ArchiveReport,
+    ) {
         self.again = true;
         let page = self.archives.take();
         let mut held_draft = false;
@@ -859,14 +881,11 @@ impl Desk {
             if held_draft {
                 self.notify_at(host, "Tabs with unsent drafts stay open.".into());
             } else if !closed_tab {
-                self.notify_at(
-                    host,
-                    format!("Archived {}", crate::archives::short(&key.id)),
-                );
+                self.notify_at(host, format!("Archived {name}"));
             } else if self
                 .notice
                 .as_ref()
-                .is_some_and(|notice| notice.host == host && notice.text == archive_pending(key))
+                .is_some_and(|notice| notice.host == host && notice.text == archive_pending(name))
             {
                 self.notice = None;
             }
@@ -906,8 +925,8 @@ impl Desk {
     }
 }
 
-fn archive_pending(key: &SessionKey) -> String {
-    format!("Archiving {}...", key.id)
+fn archive_pending(name: &str) -> String {
+    format!("Archiving {name}...")
 }
 
 /// What an open file says against archiving: `(session, unsaved edits,
