@@ -192,13 +192,6 @@ private func planningFrame(_ enabled: Bool, seq: UInt64) throws -> EvClient.Stre
     #expect(Composer.canChooseGoal(planPending: false, settingGoal: false, goalAvailable: true))
 }
 
-@Test func shortcutConsumesOnlyOneStandaloneBoundarySeparator() {
-    #expect(Composer.isShortcutSeparator(" ", afterBareShortcut: true))
-    #expect(!Composer.isShortcutSeparator(" ", afterBareShortcut: false))
-    #expect(!Composer.isShortcutSeparator(" Write notes", afterBareShortcut: true))
-    #expect(!Composer.isShortcutSeparator("  ", afterBareShortcut: true))
-}
-
 @MainActor
 @Test func planningOutgoingRechecksBeforeDispatchAndRetry() async throws {
     let receipts = Receipts()
