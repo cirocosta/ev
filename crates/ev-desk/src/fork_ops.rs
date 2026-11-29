@@ -45,6 +45,8 @@ pub enum Event {
     Prepared(Result<(ForkIntent, ForkRequest), String>),
     Sent(Result<Forked, RequestError>),
     Removed(Result<(), String>),
+    /// Where a message's Fork button cuts its session.
+    Point(SessionKey, Result<u64, String>),
 }
 
 fn source_of(intent: &ForkIntent) -> SessionKey {
@@ -135,19 +137,49 @@ impl Desk {
 
     // keep validation and capture ordered before starting work
     #[allow(clippy::too_many_lines)]
+    /// `/fork`: forks after the latest message, with the composer's
+    /// prompt and images as the fork's first input.
     pub(crate) fn start_fork(&mut self, index: usize, text: &str, revision: u64) {
         let Some(prompt) = crate::slash::fork_prompt(text) else {
             return;
         };
+        let prompt = prompt.to_owned();
+        self.begin_fork(index, &prompt, None, Some(revision));
+    }
+
+    /// A message's Fork button: asks where the message cuts the session,
+    /// then forks there with no first input; the composer is left alone.
+    pub(crate) fn fork_message(&mut self, index: usize, row: u64) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let key = tab.key.clone();
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let reply = key.clone();
+        self.wiring
+            .hub()
+            .fork_point(&key, ev_live::RowId(row), move |answer| {
+                let answer = answer.map_err(|e| e.to_string());
+                inbox.push(Mail::Fork(Event::Point(reply, answer)), &waker);
+            });
+    }
+
+    /// Forks the session of tab `index` after message `at`, or after
+    /// its latest message. `draft` is the composer's revision when the
+    /// composer's text and images are the fork's input.
+    #[allow(clippy::too_many_lines)] // one fork's checks and its preparation
+    fn begin_fork(&mut self, index: usize, prompt: &str, at: Option<u64>, draft: Option<u64>) {
         let directory = self.forks.directory.clone();
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
         let source = tab.key.clone();
         let serial = tab.serial;
-        let seq = tab.data.facts().fork_seq();
+        let seq = at.or(tab.data.facts().fork_seq());
         let composer = &mut tab.data.composer;
-        composer.cancel_initial();
+        if draft.is_some() {
+            composer.cancel_initial();
+        }
         let Some(dir) = directory else {
             composer.say("Forking needs a writable viewer state directory.");
             return;
@@ -165,7 +197,7 @@ impl Desk {
             composer.say("Use Retry saved fork to resume the existing request.");
             return;
         }
-        if composer.sending() {
+        if draft.is_some() && composer.sending() {
             composer.say("Wait for the current send to finish before forking.");
             return;
         }
@@ -177,19 +209,24 @@ impl Desk {
             composer.say("The fork prompt exceeds the input limit.");
             return;
         }
-        let attachments = match composer.attach.ready() {
-            Ok(attachments) => attachments,
-            Err(why) => {
-                composer.say(why);
-                return;
-            }
+        let (attachments, images) = if draft.is_some() {
+            let attachments = match composer.attach.ready() {
+                Ok(attachments) => attachments,
+                Err(why) => {
+                    composer.say(why);
+                    return;
+                }
+            };
+            let images = composer
+                .attach
+                .ready_ids()
+                .into_iter()
+                .filter_map(|id| composer.attach.ready_image(id).map(|(_, image)| image))
+                .collect();
+            (attachments, images)
+        } else {
+            (Vec::new(), Vec::new())
         };
-        let images = composer
-            .attach
-            .ready_ids()
-            .into_iter()
-            .filter_map(|id| composer.attach.ready_image(id).map(|(_, image)| image))
-            .collect();
         let target = ev_client::new_input_id();
         let input = (!prompt.is_empty() || !attachments.is_empty()).then(ev_client::new_input_id);
         let mut intent = ForkIntent::new(
@@ -254,14 +291,16 @@ impl Desk {
         });
         match result {
             Ok(()) => {
-                self.forks.captures.push((
-                    target.clone(),
-                    Capture {
-                        serial,
-                        revision,
-                        images,
-                    },
-                ));
+                if let Some(revision) = draft {
+                    self.forks.captures.push((
+                        target.clone(),
+                        Capture {
+                            serial,
+                            revision,
+                            images,
+                        },
+                    ));
+                }
                 self.forks.active = Some(Attempt { source, target });
             }
             Err(error) => self.fork_notice(&source, format!("Could not prepare fork: {error}")),
@@ -362,6 +401,14 @@ impl Desk {
             }
             return;
         }
+        if let Event::Point(source, answer) = event {
+            match (answer, self.tabs.find(&source)) {
+                (Ok(seq), Some(index)) => self.begin_fork(index, "", Some(seq), None),
+                (Ok(_), None) => {}
+                (Err(error), _) => self.fork_notice(&source, format!("Could not fork: {error}")),
+            }
+            return;
+        }
         let Some(active) = &self.forks.active else {
             return;
         };
@@ -373,7 +420,7 @@ impl Desk {
             .clone()
             .expect("active fork has an outbox directory");
         let fail = match event {
-            Event::Loaded(..) => unreachable!(),
+            Event::Loaded(..) | Event::Point(..) => unreachable!(),
             Event::Prepared(Ok((intent, mut request))) => {
                 self.forks.saved.retain(|old| old.target != target);
                 let created = intent.created;
@@ -474,6 +521,12 @@ impl Desk {
         }
         self.forks.active = None;
         self.fork_notice(&source, fail);
+    }
+
+    /// Whether a fork is being prepared, created or finished: another
+    /// waits for it.
+    pub fn fork_busy(&self) -> bool {
+        self.forks.active.is_some()
     }
 
     pub(crate) fn place_completed_fork(&mut self) {

@@ -4,8 +4,8 @@
 //! them, else in the 16 points above the message's first line, aligned
 //! to the column's right edge. A message's rows know nothing of them.
 //!
-//! Fork starts a conversation from the message; forks do not exist in
-//! ev-desk yet, so its control is shown and cannot be clicked. A prompt
+//! Fork starts a conversation from the message, as `/fork` does from the
+//! latest one: after an answer, or after a prompt's turn. A prompt
 //! also carries its turn's actions, since an open turn has no header:
 //! Prompt opens what the model received, and Collapse folds the turn to
 //! its line. Both work while the turn runs.
@@ -27,6 +27,16 @@ fn copy_id(head: u64) -> Id {
 /// Activation of the copy button for the message on screen.
 pub fn copy_order(ui: &Ui, head: u64) -> Option<usize> {
     ui.last_click_order(full_copy_id(ui, head))
+}
+
+fn fork_id(head: u64) -> Id {
+    Id::new("fork").with(head)
+}
+
+/// Activation of the fork button for the message on screen.
+pub fn fork_clicked(ui: &Ui, head: u64) -> bool {
+    ui.last_click_order(Id::within(ui.scoped(Id::new(CONTROLS)), fork_id(head)))
+        .is_some()
 }
 
 /// What a prompt's turn actions asked for.
@@ -140,10 +150,14 @@ pub fn controls(
         icon_button(
             ui,
             marks.marks(),
-            Id::new("fork"),
-            "Fork",
+            fork_id(head),
+            if answer {
+                "Fork from this answer"
+            } else {
+                "Fork from this turn"
+            },
             Icon::GitFork,
-            ACTION.enabled(false),
+            ACTION,
         );
         if !answer {
             icon_button(
