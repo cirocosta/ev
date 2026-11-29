@@ -54,6 +54,7 @@ in the shortcuts file. These bindings work wherever the focus is.
 | Merge Pane (Keep Tabs) | Cmd-Alt-W | `app.close_column` |
 | Start or End Voice | none | `app.voice` |
 | Focus Message Box | none | `app.focus_composer` |
+| Show Turn Prompt | none | `app.turn_prompt` |
 
 These toggles act on the session in focus:
 

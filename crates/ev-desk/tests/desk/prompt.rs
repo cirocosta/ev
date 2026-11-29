@@ -284,3 +284,48 @@ fn a_running_turns_prompt_carries_its_prompt_and_collapse_actions() {
     rig.nudge();
     await_label(&mut rig, "System instructions");
 }
+
+#[test]
+fn the_show_turn_prompt_command_opens_the_latest_turns_prompt() {
+    let mut rig = Rig::with_journal(&journal());
+    rig.settle("the turn is shown", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot()
+                .rows
+                .iter()
+                .any(|row| matches!(&*row.body, RowBody::TurnEnd(_)))
+        })
+    });
+    // the keyboard's way to it: no hover, no click
+    rig.desk().run(ev_desk::keys::Action::TurnPrompt);
+    await_label(&mut rig, "System instructions");
+    // the fixture has two turns: the latest is the second
+    assert!(rig.center_of("Turn 2").is_some());
+}
+
+#[test]
+fn a_turn_with_no_prompt_bubble_keeps_prompt_on_its_end_line() {
+    // a turn the reader typed nothing for: no bubble carries its controls
+    let journal = [
+        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m","permissions":"ask"}}}"#,
+        r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#,
+        r#"{"seq":3,"time":"2026-10-18T10:00:32Z","type":"message","message":{"role":"assistant","text":"Tests pass."}}"#,
+        r#"{"seq":4,"time":"2026-10-18T10:00:32Z","type":"turn.end","turn_end":{"id":"t1","status":"done","usage":{"input_tokens":100,"output_tokens":10}}}"#,
+    ]
+    .join("\n");
+    let mut rig = Rig::with_journal(&journal);
+    click_prompt(&mut rig);
+    await_label(&mut rig, "System instructions");
+    let end = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .snapshot()
+        .rows
+        .iter()
+        .find_map(|row| match &*row.body {
+            RowBody::TurnEnd(end) => Some(end.prompt_here),
+            _ => None,
+        });
+    assert_eq!(end, Some(true));
+}

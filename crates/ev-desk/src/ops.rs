@@ -495,6 +495,24 @@ impl Desk {
             Action::NextNeeding => self.open_next_needing(),
             Action::ToggleFiles => self.toggle_files(),
             Action::ToggleFilePreview => self.switch_preview_tab(),
+            Action::TurnPrompt => {
+                // the latest turn of the conversation on screen
+                let latest = self
+                    .tabs
+                    .active()
+                    .and_then(|at| self.tabs.get(at))
+                    .and_then(|tab| {
+                        let rows = &tab.data.snapshot().rows;
+                        let turn = (0..rows.len()).rev().find_map(|at| {
+                            rows.get(at)
+                                .filter(|r| matches!(&*r.body, ev_live::RowBody::Turn(_)))
+                        })?;
+                        Some((tab.key.clone(), turn.id.0))
+                    });
+                if let Some((key, turn)) = latest {
+                    self.open_prompt(&key, turn);
+                }
+            }
             Action::FocusComposer => {
                 if let Some(start) = &mut self.start {
                     // Home's message box is the box on screen

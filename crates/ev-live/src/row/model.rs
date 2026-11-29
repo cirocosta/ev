@@ -838,7 +838,7 @@ pub struct NoteRow {
 
 #[derive(Debug, PartialEq)]
 pub struct TurnEndRow {
-    /// The turn's own row: what the end's Prompt control opens.
+    /// The turn's own row: what a Prompt control opens.
     pub turn: super::RowId,
     pub state: TurnState,
     /// "Worked for 2m 5s", including when recovery guidance precedes it.
@@ -853,4 +853,7 @@ pub struct TurnEndRow {
     pub missing_key: Option<Arc<str>>,
     /// The known source machine of this credential end, including inline children.
     pub missing_key_machine: Option<Arc<str>>,
+    /// The turn has no prompt bubble to carry its Prompt button (it began
+    /// with no words of the reader's): the end line carries it instead.
+    pub prompt_here: bool,
 }
