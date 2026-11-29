@@ -447,7 +447,7 @@ impl Painter {
             }
             let slot = self.slots[unit];
             for r in &inter.overlay_rects[o.rects.start as usize..o.rects.end as usize] {
-                frame.mid(Instance::quad(*r, o.selection), slot);
+                frame.mid(Instance::quad(*r, o.selection).radius(o.radius), slot);
                 self.emitted += 1;
             }
             if let Some(c) = o.caret {

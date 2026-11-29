@@ -294,9 +294,24 @@ pub struct TextFieldState {
     secret: bool,
     /// A secret's real glyphs are drawn: see [`TextFieldState::set_revealed`].
     revealed: bool,
+    /// Byte ranges drawn as rounded fills under their text: the owner's
+    /// inline references. Kept by the owner across edits.
+    marks: Vec<(std::ops::Range<usize>, Paint)>,
+    /// The marks' corner radius.
+    mark_radius: f32,
 }
 
 impl TextFieldState {
+    /// Sets the ranges drawn as rounded fills of corner `radius` under
+    /// their text, each in its paint, replacing the previous ones. The
+    /// field does not move them as the text changes; the owner sets them
+    /// again.
+    pub fn set_marks(&mut self, marks: &[(std::ops::Range<usize>, Paint)], radius: f32) {
+        self.marks.clear();
+        self.marks.extend_from_slice(marks);
+        self.mark_radius = radius;
+    }
+
     /// An empty field state.
     pub fn new() -> Self {
         Self::default()
@@ -1189,15 +1204,50 @@ impl Ui<'_> {
         height: f32,
     ) {
         let single = style.single_line;
+        let visible = if single {
+            0..1.min(state.layout.paras().len())
+        } else {
+            state.layout.visible(state.scroll, height)
+        };
+        // a pill reaches a little past its glyphs on each side, less than
+        // the space between words
+        let bleed = (style.text.size * 0.15).min(3.0);
+        for at in 0..state.marks.len() {
+            let (mark, paint) = state.marks[at].clone();
+            let end = mark.end.min(state.buf.len());
+            let start = mark.start.min(end);
+            state.layout.selection(
+                start..end,
+                visible.clone(),
+                0.0,
+                &mut state.scratch,
+                &mut state.line_rects,
+            );
+            let rects = &mut self.core.inter.overlay_rects;
+            let from = u32::try_from(rects.len()).unwrap_or(u32::MAX);
+            rects.extend(
+                state
+                    .scratch
+                    .iter()
+                    .map(|r| Rect::new(r.x - bleed, r.y + 1.0, r.w + 2.0 * bleed, r.h - 2.0)),
+            );
+            let to = u32::try_from(rects.len()).unwrap_or(u32::MAX);
+            self.push_overlay(FieldOverlay {
+                viewport,
+                rects: from..to,
+                caret: None,
+                selection: paint,
+                caret_paint: paint,
+                wrapped_to,
+                wraps: !single,
+                radius: state.mark_radius,
+                marks: true,
+            });
+        }
         let range = state.buf.range();
         let rects = &mut self.core.inter.overlay_rects;
         let from = u32::try_from(rects.len()).unwrap_or(u32::MAX);
         if !range.is_empty() {
-            let visible = if single {
-                0..1.min(state.layout.paras().len())
-            } else {
-                state.layout.visible(state.scroll, height)
-            };
             state.layout.selection(
                 range,
                 visible,
@@ -1221,7 +1271,7 @@ impl Ui<'_> {
                 *at = Some((next, std::panic::Location::caller()));
             }
         }
-        self.core.inter.overlays.push(FieldOverlay {
+        self.push_overlay(FieldOverlay {
             viewport,
             rects: from..to,
             caret,
@@ -1229,7 +1279,15 @@ impl Ui<'_> {
             caret_paint: style.caret,
             wrapped_to,
             wraps: !single,
+            radius: 0.0,
+            marks: false,
         });
+    }
+
+    /// Notes a field's overlay for the paint, and for the logical flow's
+    /// copy of it when the field lives in one.
+    fn push_overlay(&mut self, overlay: FieldOverlay) {
+        self.core.inter.overlays.push(overlay);
         if self.core.in_flow() {
             let mut overlay = self
                 .core
