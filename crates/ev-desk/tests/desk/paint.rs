@@ -1375,16 +1375,12 @@ fn a_cut_answer_says_view_more_under_the_cut_row_and_view_less_under_the_last() 
 }
 
 #[test]
-fn a_turn_end_has_a_prompt_control_at_its_right_edge() {
+fn a_turn_end_has_no_prompt_control_the_prompts_bar_has_it() {
     let bench = Bench::new();
     let row = find(|r| matches!(r.body(), RowBody::TurnEnd(_)));
     let painted = bench.paint(&row, 780.0, 1.0);
-    assert!(painted.has_text("Prompt"), "{:?}", painted.texts());
-    let column_right = 780.0 - ev_desk::theme::size::INSET;
-    let y = painted.height - 9.0;
-    let at = |x: f32| painted.chunk.hit(Point::new(x, y));
-    assert_eq!(at(column_right - 20.0), Some(Hit::Prompt.id()));
-    assert_eq!(at(column_right - 300.0), None);
+    assert!(!painted.has_text("Prompt"), "{:?}", painted.texts());
+    assert!(!painted.can_hit(Hit::Prompt));
 }
 
 #[test]
@@ -2755,25 +2751,17 @@ fn the_approval_cards_buttons_are_the_components_at_rest() {
 }
 
 #[test]
-fn a_narrow_turn_end_cuts_its_words_before_prompt() {
+fn a_narrow_turn_end_cuts_its_words_to_the_column() {
     let bench = Bench::new();
     let row = find(|r| matches!(r.body(), RowBody::TurnEnd(e) if e.error.is_some()));
     for width in [300.0, 360.0, 480.0] {
         let painted = bench.paint(&row, width, 1.0);
-        let texts = painted.texts();
-        let placed = painted.chunk.texts();
-        let prompt = texts
-            .iter()
-            .position(|t| t == "Prompt")
-            .expect("Prompt is always there");
-        let prompt_x = placed[prompt].origin.x;
-        for (text, place) in texts.iter().zip(placed) {
-            if text != "Prompt" {
-                assert!(
-                    place.origin.x + place.lines.size.w <= prompt_x + 0.5,
-                    "{text:?} runs into Prompt at {width}"
-                );
-            }
+        let right = width - ev_desk::theme::size::INSET;
+        for (text, place) in painted.texts().iter().zip(painted.chunk.texts()) {
+            assert!(
+                place.origin.x + place.lines.size.w <= right + 0.5,
+                "{text:?} runs past the column at {width}"
+            );
         }
     }
 }

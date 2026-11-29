@@ -7,10 +7,9 @@
 //! offset the event was recorded in, so a row paints the same anywhere);
 //! a click unfolds it. The end is a quiet line: "Worked for 2m 5s", the
 //! tokens and the cost, then the error of a failed turn in the failure
-//! color, cut to the line as the old viewer cuts it, and "Prompt" at its
-//! right, which opens the instructions and the prompt the model
-//! received; for a connection without an API key, a button to its
-//! settings.
+//! color, cut to the line as the old viewer cuts it; for a connection
+//! without an API key, a button to its settings. What the model received
+//! opens from the prompt's own controls, not from here.
 
 use std::fmt::Write as _;
 
@@ -112,11 +111,6 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         // (`144c5067:crates/ev-view/src/session/credentials.rs:65`).
         top = rect.y + rect.h + ACTION_GAP;
     }
-    // "Prompt" ends the line and opens what the model received: its room
-    // is taken first, and the rest is cut to what is left
-    let prompt = c.width("Prompt", st.small);
-    let prompt_x = right - prompt;
-    let right = prompt_x - GAP;
     let label = c.fit(&end.label, st.small, (right - x).max(0.0));
     let mut at = x + c.label(&label, st.small, x, top) + 12.0;
     let mut meta = String::new();
@@ -146,11 +140,6 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         let shown = c.fit(error, st.error, right - at);
         c.label(&shown, st.error, at, top);
     }
-    c.label("Prompt", st.small, prompt_x, top);
-    c.hit(
-        Rect::new(prompt_x - 4.0, top, prompt + 4.0, END_LINE),
-        Hit::Prompt,
-    );
     top + END_LINE
 }
 
