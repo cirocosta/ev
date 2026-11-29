@@ -52,6 +52,10 @@ pub enum Hit {
 pub(crate) const EXPAND: u64 = LINK | (14 << 32);
 // explicit feed header action, separate from the canvas geometry used by gestures.
 pub(crate) const EXPAND_CONTROL: u64 = LINK | (16 << 32);
+// a preview image's Retry and its open action: kinds no `Hit` uses, as a
+// ready diagram's `Hit` places share the same preview chunk
+pub(crate) const IMAGE_RETRY: u64 = LINK | (19 << 32);
+pub(crate) const IMAGE_OPEN: u64 = LINK | (20 << 32);
 
 const KIND_SHIFT: u32 = 32;
 
@@ -136,5 +140,34 @@ mod tests {
         }
         assert_eq!(Hit::decode(5), None);
         assert_eq!(Hit::decode(LINK | (99 << 32)), None);
+    }
+
+    #[test]
+    fn every_region_id_is_distinct() {
+        let mut ids: Vec<u64> = [
+            Hit::Fold,
+            Hit::Link(0),
+            Hit::ShowMore,
+            Hit::OpenChild,
+            Hit::OpenFile,
+            Hit::OpenSettings,
+            Hit::Composer,
+            Hit::Clip,
+            Hit::Preview(0),
+            Hit::Source,
+            Hit::Decide(false),
+            Hit::Decide(true),
+            Hit::Prompt,
+            Hit::VoiceTurn,
+            Hit::Fit,
+            Hit::ExpandSvg,
+        ]
+        .map(Hit::id)
+        .to_vec();
+        ids.extend([EXPAND, EXPAND_CONTROL, IMAGE_RETRY, IMAGE_OPEN]);
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "two regions share an id");
     }
 }
