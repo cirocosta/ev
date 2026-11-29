@@ -1303,7 +1303,8 @@ fn feed_input(ui: &Ui, feed: Id, searching: bool, fold_focus: bool) -> FeedKeys 
                         keys.moved = true;
                     }
                     Key::Escape => keys.escape = true,
-                    Key::Tab if plain => {
+                    // after the handoff to the box, a Tab is the box's
+                    Key::Tab if plain && keys.typed.is_none() => {
                         let forward = !k.modifiers.contains(Modifiers::SHIFT);
                         keys.fold.push(FoldKey::Step { forward });
                     }

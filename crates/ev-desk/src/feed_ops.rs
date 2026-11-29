@@ -714,34 +714,11 @@ impl Desk {
         };
         let mut opened = false;
         let mut close = false;
-        // words typed while the feed has the keyboard are the start of a
-        // message, not dropped: the box takes the keyboard and them. A
-        // search keeps its own keys (`n`, `N`)
-        if !keys.slash
-            && !tab.data.searching()
-            && let Some(text) = keys.typed.as_deref()
-        {
-            tab.data.composer.field.insert(text);
-            tab.data.composer.focus();
-            self.again = true;
-            return;
-        }
-        if keys.slash {
-            let back = feed.map_or(Back::Composer, Back::Node);
-            tab.data.start_search(&waker, back);
-        } else if tab.data.searching() {
-            if keys.next || keys.previous {
-                opened = tab.data.search_step(keys.next, ui);
-            } else if keys.escape {
-                close = true;
-            }
-        } else if keys.escape {
-            tab.data.clear_fold_focus();
-        }
         // Tab steps through the fold headings in view; past the last (or
         // before the first) the keyboard leaves the feed as Tab would
         // and the keys after that handoff are not the feed's. Enter and
-        // Space toggle the heading the keys before them reached.
+        // Space toggle the heading the keys before them reached. They were
+        // all pressed before any words below, so they act first.
         let mut toggled = false;
         for key in &keys.fold {
             match *key {
@@ -765,6 +742,33 @@ impl Desk {
         if toggled {
             self.again = true;
             self.remember_folds_at(tab_index);
+        }
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
+            return;
+        };
+        // words typed while the feed has the keyboard are the start of a
+        // message, not dropped: the box takes the keyboard and them. A
+        // search keeps its own keys (`n`, `N`)
+        if !keys.slash
+            && !tab.data.searching()
+            && let Some(text) = keys.typed.as_deref()
+        {
+            tab.data.composer.field.insert(text);
+            tab.data.composer.focus();
+            self.again = true;
+            return;
+        }
+        if keys.slash {
+            let back = feed.map_or(Back::Composer, Back::Node);
+            tab.data.start_search(&waker, back);
+        } else if tab.data.searching() {
+            if keys.next || keys.previous {
+                opened = tab.data.search_step(keys.next, ui);
+            } else if keys.escape {
+                close = true;
+            }
+        } else if keys.escape {
+            tab.data.clear_fold_focus();
         }
         if opened {
             self.remember_folds_at(tab_index);
