@@ -373,6 +373,19 @@ impl FeedRow {
         self.source
     }
 
+    /// A mermaid block's text, while it shows as a diagram and not as its
+    /// source: what a pose and the expanded view are made from.
+    pub(crate) fn mermaid_text(&self) -> Option<&std::sync::Arc<str>> {
+        let ev_live::RowBody::Text(block) = self.body() else {
+            return None;
+        };
+        let mermaid = matches!(
+            &block.kind,
+            ev_live::row::model::BlockKind::Diagram { lang } if &**lang == "mermaid"
+        );
+        (mermaid && !self.source()).then_some(&block.text)
+    }
+
     /// A row with search matches, for painters' tests.
     #[must_use]
     pub fn found_in(mut self, look: &Look) -> Self {

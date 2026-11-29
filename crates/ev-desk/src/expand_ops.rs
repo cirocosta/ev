@@ -434,16 +434,7 @@ impl Desk {
         let tab = self.tabs.get_mut(self.tabs.find_serial(serial)?)?;
         let surface = tab.data.view().surface();
         let index = surface.row_index(row)?;
-        let row = surface.row_at(index)?;
-        if row.source() {
-            return None;
-        }
-        match row.body() {
-            ev_live::RowBody::Text(block) if matches!(&block.kind, ev_live::row::model::BlockKind::Diagram { lang } if &**lang == "mermaid") => {
-                Some(Arc::clone(&block.text))
-            }
-            _ => None,
-        }
+        surface.row_at(index)?.mermaid_text().cloned()
     }
 
     fn expand_from_key(&mut self, geometry: ev_ui::Geometry<'_>, opener: Id) -> bool {
