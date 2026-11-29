@@ -421,7 +421,8 @@ pub fn stand(status: &str, _running: bool) -> (&'static str, u8, bool, bool) {
         ev_protocol::GOAL_WORKING => ("Working", slot::TEXT_DIM, true, false),
         ev_protocol::GOAL_COMPLETED => ("Complete", slots::RUNNING, false, false),
         ev_protocol::GOAL_BLOCKED => ("Blocked", slots::WAITING, false, true),
-        ev_protocol::GOAL_BUDGET_LIMITED => ("Budget reached", slots::WAITING, false, true),
+        // a spent budget does not resume: the iOS app offers only Clear
+        ev_protocol::GOAL_BUDGET_LIMITED => ("Budget reached", slots::WAITING, false, false),
         ev_protocol::GOAL_VERIFIED => ("Verified", slots::RUNNING, false, false),
         ev_protocol::GOAL_PAUSED => ("Paused", slots::WAITING, false, true),
         _ => ("Cleared", slot::TEXT_DIM, false, false),
@@ -1774,5 +1775,9 @@ mod tests {
         );
         assert_eq!(stand("paused", false).0, "Paused");
         assert!(stand("working", true).2 && !stand("verified", false).2);
+        // blocked resumes; a spent budget neither resumes nor pauses
+        assert!(stand(ev_protocol::GOAL_BLOCKED, false).3);
+        let spent = stand(ev_protocol::GOAL_BUDGET_LIMITED, false);
+        assert!(!spent.2 && !spent.3, "{spent:?}");
     }
 }
