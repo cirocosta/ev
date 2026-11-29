@@ -901,10 +901,9 @@ struct PullChangesTests {
     /// The reviewer's sequence (#1905): A shows, B's parse is held, then
     /// a newer refresh's first page is refused with 409. B is retired:
     /// released late, it commits nothing, A stays readable and its lines
-    /// take no comment. With a 502 instead, B still commits, as a
-    /// transient failure says nothing of the pair.
-    @Test(arguments: [409, 502])
-    func aConflictWhileAPageIsPreparedRetiresIt(status: Int) async throws {
+    /// take no comment, before and after B's release. The same schedule
+    /// with a 502 is `aFailedRefreshAfterAnotherPairKeepsWritesOff`.
+    @Test func aConflictWhileAPageIsPreparedRetiresIt() async throws {
         let server = Server()
         try server.answer(1, files(["a.swift"], head: "h1"))
         try server.discussion(detail(head: "h1"))
@@ -918,20 +917,16 @@ struct PullChangesTests {
         gate.hold(2)
         let refreshB = Task { await model.load() }
         #expect(await eventually { gate.waiting(2) })
-        server.refuse(1, status: status)
+        server.refuse(1, status: 409)
         await model.load()
+        #expect(model.stale && model.anchor(for: line, path: "a.swift") == nil, "writes on while B is held")
         gate.release(2)
         await refreshB.value
 
-        if status == 409 {
-            #expect(model.first?.headSha == "h1", "B committed after the newer read was refused")
-            #expect(model.stale)
-            #expect(model.rows["a.swift"] != nil)
-            #expect(model.anchor(for: line, path: "a.swift") == nil)
-        } else {
-            #expect(model.first?.headSha == "h2")
-            #expect(!model.stale && model.anchor(for: line, path: "a.swift")?.commit == "h2")
-        }
+        #expect(model.first?.headSha == "h1", "B committed after the newer read was refused")
+        #expect(model.stale)
+        #expect(model.rows["a.swift"] != nil)
+        #expect(model.anchor(for: line, path: "a.swift") == nil)
     }
 
     /// The control: a 502 alone on a fresh A is no proof the pair moved.
