@@ -93,7 +93,7 @@ remain. Some tools have their own cards:
 | --- | --- |
 | `edit_file`, `write_file` | A diff with old and new line numbers. It is open by default when the file is inside the session's directory. A diff longer than 11 lines shows 10 and **Show N more lines**. The file name opens the file (tooltip **Open in editor**). |
 | `shell`, `experiment` | One output surface per process; see [Shell output](#shell-output). A test run adds a line such as **Ran 12 tests** (an example) with one row per test file and case; failed ones start open. |
-| `plan` | The turn's progress checklist, at the turn's first `plan` call. Later calls update that row in place. It is open while the turn runs and folds when the turn ends. |
+| `plan` | The turn's progress checklist, at the turn's first `plan` call. Later calls update that row in place. It stays open after the turn ends; a click folds it. |
 | `subagent` | The child session's steps, under the call, when you open it. See [Subagents](../subagents.md). |
 | `ask` | The question row; see [Approvals and questions](#approvals-and-questions). |
 | `skill` | A link that opens the skill file instead of a copy of its text. |

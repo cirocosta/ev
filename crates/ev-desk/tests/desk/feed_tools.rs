@@ -317,7 +317,7 @@ fn a_test_run_shows_its_count_a_row_per_file_and_case_and_the_failure_open() {
 }
 
 #[test]
-fn the_plan_is_a_checklist_open_while_the_turn_runs_and_folded_after() {
+fn the_plan_is_a_checklist_that_stays_open_after_its_turn() {
     let all = fixture("plan");
     // the turn as it runs: up to the first plan's result
     let running: String = all.lines().take(6).collect::<Vec<_>>().join("\n");
@@ -332,15 +332,15 @@ fn the_plan_is_a_checklist_open_while_the_turn_runs_and_folded_after() {
             row.line()
         );
     }
-    // the whole turn: the same row, updated, folded to its title
+    // the whole turn: the same row, updated, still listing its steps
     let mut rig = Rig::with_journal(&all);
     let plans = rows_where(&mut rig, |b| matches!(b, RowBody::Plan(_)));
     assert_eq!(plans.len(), 1, "one row for every plan call");
     let row = painted(&mut rig, plans[0].1);
     assert!(row.has("Go module") && row.has("3/3"), "{}", row.line());
-    assert!(!row.has("write test"), "folded after: {}", row.line());
+    assert!(row.has("write test"), "open after: {}", row.line());
     click_on(&mut rig, plans[0].1, Hit::Fold);
-    assert!(painted(&mut rig, plans[0].1).has("write test"));
+    assert!(!painted(&mut rig, plans[0].1).has("write test"));
 }
 
 #[test]

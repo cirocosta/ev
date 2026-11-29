@@ -789,8 +789,8 @@ fn a_plan_row_stands_for_the_first_plan_call_and_updates_in_place() {
     let ended = feed.snap();
     assert_eq!(
         rows(&ended)[2].fold,
-        Fold::Closed,
-        "folds when the turn ends"
+        Fold::Open,
+        "stays open when the turn ends"
     );
 }
 
@@ -1413,7 +1413,7 @@ fn a_plan_call_with_no_recorded_plan_is_no_row_and_ends_no_run() {
     feed.push("turn.end", json!({"id": "t1", "status": "done"}));
     let ended = feed.snap();
     assert_eq!(rows(&ended)[4].id, rows(&snap)[4].id);
-    assert_eq!(rows(&ended)[4].fold, Fold::Closed, "folds with the turn");
+    assert_eq!(rows(&ended)[4].fold, Fold::Open, "stays open after the turn");
 }
 
 #[test]
