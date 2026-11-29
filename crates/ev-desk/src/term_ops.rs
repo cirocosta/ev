@@ -218,10 +218,7 @@ impl Desk {
         let covered = self.covered();
         let workbench = &self.workbench;
         self.views.sync_term_watches(|serial| {
-            !covered
-                && workbench
-                    .visible
-                    .contains(&crate::panes::Resource::View(serial))
+            !covered && workbench.is_visible(crate::panes::Resource::View(serial))
         });
     }
 
