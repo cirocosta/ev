@@ -222,6 +222,15 @@ func aDelayedRoomCannotRetireAnotherRoomsIdenticalLine(sameRoom: Bool) throws {
     #expect(GoalSheet.reached(1) == "1 milestone")
 }
 
+/// The menu's folder may wrap after each separator, and its text is
+/// otherwise the path.
+@Test func aFolderPathBreaksAtItsSeparators() {
+    let path = "/home/cirocosta/.local/state/ev"
+    let shown = SessionDetails.path(path)
+    #expect(shown == "/\u{200B}home/\u{200B}cirocosta/\u{200B}.local/\u{200B}state/\u{200B}ev")
+    #expect(shown.replacingOccurrences(of: "\u{200B}", with: "") == path)
+}
+
 /// A goal that is done keeps one line above the composer, not the two
 /// and the room of one at work; its reason waits in the goal it opens.
 @Test func aDoneGoalTakesOneLine() {
