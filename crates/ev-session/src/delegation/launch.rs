@@ -138,9 +138,12 @@ impl Launches {
         lock(&self.spawn_failure).push(failed);
     }
 
-    pub(super) fn spawn(&self, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    pub(super) fn spawn(
+        #[cfg(test)] launches: &Self,
+        work: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<()> {
         #[cfg(test)]
-        if let Some(failed) = lock(&self.spawn_failure).pop() {
+        if let Some(failed) = lock(&launches.spawn_failure).pop() {
             drop(work);
             let _ = failed.send(std::time::Instant::now());
             return Err(std::io::Error::other(
