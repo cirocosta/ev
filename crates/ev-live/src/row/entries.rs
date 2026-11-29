@@ -410,9 +410,8 @@ fn viewer(client: &str) -> bool {
 pub fn plain_entry(entry: &Entry, cwd: &str) -> Option<RowBody> {
     match entry {
         Entry::Setup(setup) => Some(setup_line(setup)),
-        Entry::Note(Note::AsyncQuestion { .. }) => None,
+        Entry::Note(Note::AsyncQuestion { .. }) | Entry::Turn(_) => None,
         Entry::Note(n) => Some(RowBody::Note(note_row(n, None, cwd))),
-        Entry::Turn(_) => None,
     }
 }
 
