@@ -25,6 +25,7 @@ import XCTest
 ///     wait STATES    wait until session-state starts with one of the
 ///                    `|`-separated STATES (up to 10 minutes)
 ///     texts          the visible static texts, one per line
+///     tree           the whole accessibility tree, as XCUITest sees it
 ///     frames TEXT    the composer's and keyboard's tops, the feed's last
 ///                    text bottom and its gap to the composer, and the top
 ///                    of the first text containing TEXT
@@ -136,6 +137,7 @@ final class DriverTests: XCTestCase {
         case "pinch": pinch(app, Double(arg) ?? 2)
         case "wait": wait(app, for: arg)
         case "texts": texts(app)
+        case "tree": app.debugDescription + "\n"
         case "frames": frames(app, arg)
         case "drag": drag(app, arg)
         case "state": state(app) + "\n"
