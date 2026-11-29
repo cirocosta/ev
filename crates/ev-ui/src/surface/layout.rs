@@ -60,6 +60,12 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         let scroll = self.prepare_visible(scroll, budget);
         let (visible, placeholders, unready) = self.survey();
         self.present();
+        // the sweep judges chunks against the window of this layout: after a
+        // snapshot that moved rows, the window of the last one is off by
+        // as many rows as moved. it runs before the scheduler, so the chunks
+        // it releases go to the pool in the scheduler's batch
+        self.plan_sweep();
+        self.sweep_step();
         #[cfg(feature = "perf")]
         let started = std::time::Instant::now();
         self.schedule(0);
@@ -68,12 +74,6 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             self.schedule_time = started.elapsed();
         }
         self.warm_dirty = false;
-        // the sweep judges chunks against the window of this layout: after a
-        // snapshot that moved rows, the window of the last one is off by
-        // as many rows as moved
-        self.plan_sweep();
-        self.sweep_step();
-        self.free_spent();
         #[allow(clippy::cast_possible_truncation)] // the lossy f32 values are documented
         let layout = SurfaceLayout {
             needs_frame: unready > 0,
@@ -89,10 +89,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         layout
     }
 
-    /// Hands the chunks the sweep released to the pool to free, now: the
-    /// scheduler's batch went out before the sweep ran, and a frame with
-    /// nothing to schedule sends none. Only spent chunks go this way; jobs
-    /// and cancels wait for the scheduler, which reads their answers.
+    /// Hands the chunks a quiet frame's sweep released to the pool in the
+    /// same frame: such a frame schedules nothing, so no other batch would
+    /// carry them. Only spent chunks go this way; jobs and cancels wait for
+    /// the scheduler, which reads their answers.
     fn free_spent(&mut self) {
         let batch = &self.batch;
         if !batch.spent.is_empty() && batch.jobs.is_empty() && batch.cancels.is_empty() {

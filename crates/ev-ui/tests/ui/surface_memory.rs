@@ -68,10 +68,12 @@ fn chunks_beyond_the_retention_window_are_dropped_and_rebuilt() {
     assert_eq!(surface.row_top(100), Some(0.0));
 }
 
-/// The sweep's released chunks reach the pool on the frame that released
-/// them, scrolled or still: a quiet frame must not hold them back.
+/// The sweep's released chunks are handed to the pool on the frame that
+/// released them, scrolled or still: in the scheduler's batch on a frame
+/// that lays out, on their own on a quiet one. (The pool's worker frees
+/// them later; this checks the handoff.)
 #[test]
-fn chunks_the_sweep_releases_are_freed_on_quiet_frames_too() {
+fn chunks_the_sweep_releases_reach_the_pool_on_the_same_frame() {
     let mut rig = Rig::new();
     let pool = rig.inline_pool();
     let mut surface = rig.surface(&pool);
