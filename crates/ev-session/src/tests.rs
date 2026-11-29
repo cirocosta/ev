@@ -1919,6 +1919,44 @@ fn an_empty_response_after_an_answered_question_ends_the_turn() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn an_empty_response_after_an_ask_with_no_reply_is_retried() {
+    let empty = || Message {
+        role: "assistant".into(),
+        ..Default::default()
+    };
+    // an ask the tool refuses asks no one, so no reply came
+    let script = Script::new(vec![
+        Message {
+            role: "assistant".into(),
+            tool_calls: vec![ToolCall {
+                id: "question-call".into(),
+                name: "ask".into(),
+                arguments: json!({"questions":[]}),
+            }],
+            ..Default::default()
+        },
+        empty(),
+        empty(),
+        empty(),
+    ]);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("ask me and stop")).unwrap();
+    done(&session);
+    let end = session
+        .events()
+        .into_iter()
+        .rfind(|event| text(event, "type") == "turn.end")
+        .unwrap();
+    assert_eq!(
+        end["turn_end"]["error"], "the model returned empty responses",
+        "{end}"
+    );
+    assert_eq!(lock(&script.requests).len(), 4, "the silence was retried");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[derive(Clone)]
 struct FailingRecordProvider {
     session: Arc<Mutex<std::sync::Weak<Session>>>,

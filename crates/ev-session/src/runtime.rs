@@ -786,7 +786,7 @@ impl Session {
         };
         let mut usage = Usage::default();
         let mut empty = 0;
-        // the last tool calls asked the user, and ask returns only with a reply.
+        // the last tool calls asked the user and the user replied.
         let mut answered = false;
         let mut commentary = 0;
         let mut failed_compaction = false;
@@ -997,6 +997,7 @@ impl Session {
             if !message.tool_calls.is_empty() {
                 commentary = 0;
                 let tools_regime = timing::enter(Regime::Tools);
+                self.ask_answered.store(false, Ordering::Relaxed);
                 let called = self.calls(
                     &tools,
                     &message.tool_calls,
@@ -1008,7 +1009,8 @@ impl Session {
                 if let Err(error) = called {
                     return (usage, Some(error.to_string()));
                 }
-                answered = message.tool_calls.iter().any(|call| call.name == "ask");
+                // a skipped, refused or failed ask is no reply
+                answered = self.ask_answered.swap(false, Ordering::Relaxed);
                 continue;
             }
             if message.phase == "commentary" && commentary < 3 {
@@ -1518,7 +1520,11 @@ impl Session {
         }
         let mut publication = None;
         let result = if call.name == "ask" {
-            self.ask(call, cancel)?
+            let result = self.ask(call, cancel)?;
+            if !result.failed {
+                self.ask_answered.store(true, Ordering::Relaxed);
+            }
+            result
         } else if call.name == ev_protocol::async_question::TOOL {
             self.ask_async(call, cancel)?
         } else if matches!(call.name.as_str(), "get_goal" | "update_goal") {
