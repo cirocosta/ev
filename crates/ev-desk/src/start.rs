@@ -370,7 +370,6 @@ pub fn check_path(path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The last part of a path, for a title.
 /// The token a recent puts back: a repository's mended if it was saved
 /// before short tokens were checked.
 fn recent_token(recent: &crate::record::workbench::RecentSource) -> std::borrow::Cow<'_, str> {
@@ -381,6 +380,7 @@ fn recent_token(recent: &crate::record::workbench::RecentSource) -> std::borrow:
     }
 }
 
+/// The last part of a path, for a title.
 fn base_name(path: &str) -> &str {
     let trimmed = path.trim_end_matches('/');
     trimmed
@@ -1637,14 +1637,11 @@ impl Desk {
                 };
                 let home = start.kind == Kind::Home;
                 let aim = start.aim;
-                if home {
-                    let kept = std::mem::take(&mut self.start);
-                    if let Some(started) = &kept {
-                        self.remember_sources(started);
-                    }
-                    self.start = kept;
+                if let Some(started) = self.start.take()
+                    && home
+                {
+                    self.remember_sources(&started);
                 }
-                self.start = None;
                 self.open_started(&key);
                 let mut images = if home {
                     self.home_owner = crate::attach_ops::home_owner();
