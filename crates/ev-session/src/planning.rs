@@ -667,7 +667,7 @@ mod tests {
         let goal = owner.state.view.goal.as_ref().unwrap();
         assert_eq!(goal.id, input.id);
         assert_eq!(goal.since, before + 1);
-        assert_eq!(goal.budget, ev_protocol::DEFAULT_GOAL_BUDGET);
+        assert_eq!(goal.token_budget, None);
         assert_eq!(
             goal.objective,
             input.implementation.as_ref().unwrap().content

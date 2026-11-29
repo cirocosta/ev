@@ -503,20 +503,15 @@ impl Journal {
     /// A change of the goal, as the server records it.
     fn goal(&mut self, goal: GoalCommand, out: &mut Vec<Signal>) -> Result<(), String> {
         let change = match goal {
-            GoalCommand::Set {
-                id,
-                objective,
-                budget,
-            } => {
+            GoalCommand::Set { id, objective } => {
                 self.goal = Some(id.clone());
-                json!({"id": id, "action": "set", "objective": objective, "budget": budget})
+                json!({"id": id, "action": "set", "objective": objective})
             }
             other => {
                 let id = self.goal.clone().ok_or("no goal is set")?;
                 match other {
-                    GoalCommand::Edit { objective, budget } => {
-                        json!({"id": id, "action": "edit", "objective": objective,
-                            "budget": budget})
+                    GoalCommand::Edit { objective } => {
+                        json!({"id": id, "action": "edit", "objective": objective})
                     }
                     GoalCommand::Pause => json!({"id": id, "action": "pause"}),
                     GoalCommand::Resume => json!({"id": id, "action": "resume"}),

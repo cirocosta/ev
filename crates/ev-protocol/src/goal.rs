@@ -40,94 +40,6 @@ pub const VERDICT_UNCERTAIN: &str = "uncertain";
 pub const VERDICT_CHECKING: &str = "checking";
 pub const VERDICT_UNAVAILABLE: &str = "unavailable";
 
-/// How many turns a goal takes when its setter names none.
-pub const DEFAULT_GOAL_BUDGET: u32 = 8;
-pub const MAX_GOAL_BUDGET: u32 = 100;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GoalLimit {
-    Turns,
-    Tokens,
-}
-
-/// Owner-authored metadata on the input that extends and continues a goal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GoalExtension {
-    pub goal_id: String,
-    pub revision: u64,
-    pub additional_turns: u32,
-    pub turn_limit: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GoalExtendReason {
-    GoalExtendStale,
-    GoalExtendTokenCeiling,
-    GoalExtendMaxBudget,
-    GoalExtendBusy,
-    GoalExtendNotTurnLimited,
-    GoalExtendPlanMode,
-    GoalExtendUnsupportedProvider,
-    GoalExtendOperationReused,
-    GoalExtendTurnsOutOfRange,
-    GoalExtendNoGoal,
-}
-
-impl GoalExtendReason {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::GoalExtendStale => "goal_extend_stale",
-            Self::GoalExtendTokenCeiling => "goal_extend_token_ceiling",
-            Self::GoalExtendMaxBudget => "goal_extend_max_budget",
-            Self::GoalExtendBusy => "goal_extend_busy",
-            Self::GoalExtendNotTurnLimited => "goal_extend_not_turn_limited",
-            Self::GoalExtendPlanMode => "goal_extend_plan_mode",
-            Self::GoalExtendUnsupportedProvider => "goal_extend_unsupported_provider",
-            Self::GoalExtendOperationReused => "goal_extend_operation_reused",
-            Self::GoalExtendTurnsOutOfRange => "goal_extend_turns_out_of_range",
-            Self::GoalExtendNoGoal => "goal_extend_no_goal",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GoalExtensionReceipt {
-    pub operation_id: String,
-    pub goal_id: String,
-    pub turn_limit: u32,
-}
-
-/// A locked preview; not a guarantee that the next command can still run.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GoalExtensionPreview {
-    #[serde(flatten, skip_serializing_if = "Option::is_none")]
-    pub target: Option<GoalExtensionTarget>,
-    #[serde(flatten)]
-    pub eligibility: GoalExtensionEligibility,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GoalExtensionTarget {
-    pub goal_id: String,
-    pub revision: u64,
-    pub objective: String,
-    pub turn_limit: u32,
-    pub turns_used: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum GoalExtensionEligibility {
-    Refused {
-        reason: GoalExtendReason,
-    },
-    Eligible {
-        min_additional_turns: u32,
-        max_additional_turns: u32,
-    },
-}
 const GOAL_AUDITS: usize = 20;
 
 /// What Jev decided about one finished turn.
@@ -182,8 +94,6 @@ pub struct GoalChange {
     pub action: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub objective: String,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub budget: u32,
     /// Zero removes the token limit in an edit; absent leaves it unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_budget: Option<u64>,
@@ -193,8 +103,6 @@ pub struct GoalChange {
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit: Option<GoalLimit>,
 }
 
 /// A session's goal, as the fold keeps it and listings show it.
@@ -206,8 +114,6 @@ pub struct Goal {
     /// `working`, `complete`, `blocked`, `paused`, `budget_limited`, or
     /// `cleared`. Historical audit records can still produce `verified`.
     pub status: String,
-    pub used: u32,
-    pub budget: u32,
     pub reason: String,
     pub since: u64,
     pub audits: Vec<Verdict>,
@@ -221,9 +127,6 @@ pub struct Goal {
     /// What the latest milestone achieved, in the model's words.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub milestone: String,
-    /// The typed cause of a budget stop; absent in older journals.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit: Option<GoalLimit>,
 }
 
 impl Goal {
@@ -238,11 +141,6 @@ impl Goal {
             id: change.id.clone(),
             objective: change.objective.clone(),
             status: GOAL_WORKING.into(),
-            budget: if change.budget == 0 {
-                DEFAULT_GOAL_BUDGET
-            } else {
-                change.budget
-            },
             since: seq,
             token_budget: change.token_budget.filter(|&n| n != 0),
             ..Self::default()
@@ -256,9 +154,6 @@ impl Goal {
                 if !change.objective.is_empty() {
                     self.objective.clone_from(&change.objective);
                 }
-                if change.budget > 0 {
-                    self.budget = change.budget;
-                }
                 if let Some(tokens) = change.token_budget {
                     self.token_budget = Some(tokens).filter(|&n| n != 0);
                 }
@@ -268,17 +163,11 @@ impl Goal {
             GOAL_CLEAR => self.move_to(GOAL_CLEARED, ""),
             GOAL_COMPLETE => self.move_to(GOAL_COMPLETED, &change.reason),
             GOAL_BLOCK => self.move_to(GOAL_BLOCKED, &change.reason),
-            GOAL_LIMIT => {
-                self.move_to(GOAL_BUDGET_LIMITED, &change.reason);
-                self.limit = change.limit;
-            }
-            // progress, not an end: the status stays. the turn budget
-            // guards against work that gets nowhere, so a milestone
-            // starts its count again; the token budget is not touched.
+            GOAL_LIMIT => self.move_to(GOAL_BUDGET_LIMITED, &change.reason),
+            // progress, not an end: status and token usage stay unchanged.
             GOAL_MILESTONE => {
                 self.milestones = self.milestones.saturating_add(1);
                 self.milestone.clone_from(&change.reason);
-                self.used = 0;
             }
             GOAL_AUDIT => {
                 let v = change
@@ -292,32 +181,15 @@ impl Goal {
         Ok(())
     }
 
-    /// Change the limit without changing objective, usage, or history.
-    pub fn extend(&mut self, turn_limit: u32) {
-        self.budget = turn_limit;
-        self.move_to(GOAL_WORKING, "");
-    }
-
-    pub fn tokens_exhausted(&self) -> bool {
-        self.token_budget
-            .is_some_and(|limit| self.tokens_used >= limit)
-    }
-
     fn move_to(&mut self, status: &str, reason: &str) {
-        self.limit = None;
         self.status = status.into();
         self.reason = reason.into();
     }
 
     fn audit(&mut self, v: Verdict) {
-        self.used += 1;
         let reason = v.reason.clone();
         match v.verdict.as_str() {
             VERDICT_VERIFIED => self.move_to(GOAL_VERIFIED, &reason),
-            VERDICT_NOT_DONE if self.used >= self.budget => {
-                let reason = format!("Used its {} turns; Jev: {}", self.budget, lower(&reason));
-                self.move_to(GOAL_PAUSED, &reason);
-            }
             VERDICT_NOT_DONE => self.move_to(GOAL_WORKING, ""),
             _ => self.move_to(GOAL_PAUSED, &reason),
         }
@@ -331,14 +203,6 @@ impl Goal {
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes the field by reference.
 fn is_zero_tokens(n: &u64) -> bool {
     *n == 0
-}
-
-fn lower(text: &str) -> String {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map(|c| c.to_lowercase().chain(chars).collect())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -364,15 +228,16 @@ mod tests {
             id: "g".into(),
             action: "set".into(),
             objective: "Ship".into(),
-            budget: 2,
             ..GoalChange::default()
         };
         let mut g = Goal::set(&set, 3);
         g.apply(&audit("not_done")).unwrap();
-        assert_eq!((g.status.as_str(), g.used), ("working", 1));
+        assert_eq!(g.status, "working");
         g.apply(&audit("not_done")).unwrap();
+        assert_eq!(g.status, "working");
+        g.apply(&audit("uncertain")).unwrap();
         assert_eq!(g.status, "paused");
-        assert_eq!(g.reason, "Used its 2 turns; Jev: tests did not run");
+        assert_eq!(g.reason, "Tests did not run");
         g.apply(&GoalChange {
             action: "resume".into(),
             ..GoalChange::default()
@@ -385,72 +250,15 @@ mod tests {
     }
 
     #[test]
-    fn goal_extension_folds_atomically_in_owned_and_borrowed_transcripts() {
-        use crate::{Entry, Event, ModeTransition, Note, Transcript};
-        use serde_json::json;
-
-        let mut owned = Transcript::default();
-        let mut borrowed = Transcript::default();
-        let event = |seq, mut row: serde_json::Value| -> Event {
-            row["time"] = json!("2026-11-23T10:00:00Z");
-            row["seq"] = json!(seq);
-            serde_json::from_value(row).unwrap()
-        };
-        for (index, row) in [
-            json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}),
-            json!({"type":"goal","goal":{"action":"set","id":"g","objective":"Ship","budget":1}}),
-            json!({"type":"turn.start","turn_start":{"id":"t"}}),
-            json!({"type":"turn.end","turn_end":{"id":"t","status":"done","goal":"g"}}),
-            json!({"type":"goal","goal":{"action":"limit","id":"g","limit":"turns"}}),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let e = event(index + 1, row);
-            owned.push_owned(Box::new(e.clone()));
-            borrowed.push(&e);
-        }
-        let row = |revision| {
-            json!({"type":"input","input":{
-                "id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mode":"queue","from":"goal","text":"Continue",
-                "goal_extension":{"goal_id":"g","revision":revision,"additional_turns":2,"turn_limit":3}
-            }})
-        };
-        let invalid = event(6, row(2));
-        let before = owned.state.clone();
-        assert!(owned.state.apply(&invalid).is_err());
-        assert_eq!(owned.state, before);
-        let accepted = event(6, row(5));
-        owned.push_owned(Box::new(accepted.clone()));
-        borrowed.push(&accepted);
-        assert_eq!(owned, borrowed);
-        let goal = owned.state.goal.as_ref().unwrap();
-        assert_eq!(
-            (goal.status.as_str(), goal.budget, goal.used),
-            (GOAL_WORKING, 3, 1)
-        );
-        assert_eq!(owned.state.goal_revision(), 6);
-        assert_eq!(owned.state.queue().len(), 1);
-        assert!(owned.entries.iter().any(|entry| matches!(
-            entry,
-            Entry::Note(Note::ModeTransition {
-                transition: ModeTransition::GoalResumed,
-                ..
-            })
-        )));
-    }
-
-    #[test]
-    fn a_milestone_keeps_the_goal_working_and_renews_its_turns() {
+    fn a_milestone_keeps_the_goal_working_without_resetting_tokens() {
         let set = GoalChange {
             id: "g".into(),
             action: "set".into(),
             objective: "Triage until none is left".into(),
-            budget: 2,
+            token_budget: Some(2000),
             ..GoalChange::default()
         };
         let mut g = Goal::set(&set, 3);
-        g.used = 1;
         g.tokens_used = 500;
         let batch = |text: &str| GoalChange {
             id: "g".into(),
@@ -460,7 +268,8 @@ mod tests {
             ..GoalChange::default()
         };
         g.apply(&batch("Triaged 12 issues")).unwrap();
-        assert_eq!((g.status.as_str(), g.used, g.milestones), ("working", 0, 1));
+        assert_eq!((g.status.as_str(), g.milestones), ("working", 1));
+        assert_eq!(g.token_budget, Some(2000));
         assert_eq!(
             (g.milestone.as_str(), g.tokens_used),
             ("Triaged 12 issues", 500)

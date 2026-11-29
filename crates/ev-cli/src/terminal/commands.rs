@@ -735,7 +735,6 @@ impl Ui<'_> {
             _ => Command::GoalSet(command::GoalSet {
                 id: ev_client::new_input_id(),
                 objective: objective.to_owned(),
-                budget: 0,
                 token_budget: None,
             }),
         };

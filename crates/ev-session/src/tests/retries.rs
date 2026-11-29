@@ -358,10 +358,10 @@ fn a_repeated_goal_set_starts_one_goal() {
 #[test]
 fn a_goal_retry_compares_the_original_objective_and_budget() {
     let (root, manager, session) = goal_fixture();
-    let set = json!({"action":"set","id":new_id(),"objective":"Run the check","budget":2});
+    let set = json!({"action":"set","id":new_id(),"objective":"Run the check","token_budget":20});
     session.goal("client", set.clone()).unwrap();
     let mut other = set.clone();
-    other["budget"] = json!(3);
+    other["token_budget"] = json!(30);
     assert_eq!(
         session.goal("client", other).unwrap_err().code,
         ErrorCode::Conflict
@@ -369,7 +369,7 @@ fn a_goal_retry_compares_the_original_objective_and_budget() {
     session
         .goal(
             "client",
-            json!({"action":"edit","objective":"Run the next check","budget":4}),
+            json!({"action":"edit","objective":"Run the next check","token_budget":40}),
         )
         .unwrap();
     session.goal("client", set.clone()).unwrap();

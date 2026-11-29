@@ -1301,8 +1301,7 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
     };
     let goal = Command::GoalEdit(command::GoalEdit {
         objective: "ship it".into(),
-        budget: 3,
-        token_budget: None,
+        token_budget: Some(3000),
     });
     let s = "a/b c";
 
@@ -1341,7 +1340,7 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
     );
     assert_eq!(
         asynchronous[1].1,
-        serde_json::json!({"type":"goal.edit","objective":"ship it","budget":3})
+        serde_json::json!({"type":"goal.edit","objective":"ship it","token_budget":3000})
     );
     assert_eq!(asynchronous[2].1, serde_json::Value::Null, "no body");
     assert_eq!((accepted_async.seq, accepted.seq), (5, 5));

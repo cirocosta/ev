@@ -169,7 +169,7 @@ fn unavailable_can_hide_a_guarded_title_save() {
 #[test]
 fn every_goal_change_is_its_own_command() {
     let (server, hub, key) = rig();
-    let set = GoalCommand::set("ship it", 4);
+    let set = GoalCommand::set("ship it");
     let GoalCommand::Set { id: goal_id, .. } = set.clone() else {
         panic!("a new goal");
     };
@@ -178,7 +178,6 @@ fn every_goal_change_is_its_own_command() {
         set,
         GoalCommand::Edit {
             objective: "ship it now".into(),
-            budget: 0,
         },
         GoalCommand::Pause,
         GoalCommand::Resume,
@@ -191,7 +190,7 @@ fn every_goal_change_is_its_own_command() {
     assert_eq!(
         server.commands("s1"),
         [
-            json!({"type": "goal.set", "id": goal_id, "objective": "ship it", "budget": 4}),
+            json!({"type": "goal.set", "id": goal_id, "objective": "ship it"}),
             json!({"type": "goal.edit", "objective": "ship it now"}),
             json!({"type": "goal.pause"}),
             json!({"type": "goal.resume"}),
@@ -200,7 +199,7 @@ fn every_goal_change_is_its_own_command() {
     );
     // two new goals do not share an id.
     let (GoalCommand::Set { id: a, .. }, GoalCommand::Set { id: b, .. }) =
-        (GoalCommand::set("x", 0), GoalCommand::set("x", 0))
+        (GoalCommand::set("x"), GoalCommand::set("x"))
     else {
         panic!("new goals");
     };

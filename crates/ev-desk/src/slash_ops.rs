@@ -192,7 +192,7 @@ impl Desk {
                 }
                 (Command::Goal, Some(objective)) => {
                     composer.claim_if_needed(hub, &key);
-                    let id = hub.request(&key, Cmd::Goal(GoalCommand::set(objective, 0)));
+                    let id = hub.request(&key, Cmd::Goal(GoalCommand::set(objective)));
                     composer.aim_request(id, "change the goal", Aim::Goal);
                 }
                 // `/plan` enters Plan mode; the Plan line's Leave sends "off"
