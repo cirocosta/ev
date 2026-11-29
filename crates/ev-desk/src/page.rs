@@ -739,6 +739,11 @@ impl Desk {
         if let Some(click) = click {
             self.feed_click_at(index, &click);
         }
+        // opening a linked session can evict an earlier registry entry:
+        // the actions below find this tab again
+        let Some(index) = self.tabs.find_serial(serial) else {
+            return;
+        };
         if let Some(head) = fork_at {
             self.fork_message(index, head);
         }
