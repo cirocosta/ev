@@ -322,7 +322,8 @@ fn question_header(c: &mut Canvas, q: &QuestionRow, state: &str, pending: bool) 
         c.gutter_chevron(c.row.open(), x, (0.0, LABEL));
     }
     let first = x + INDENT;
-    let used = c.label(&asked_count(q), st.small, first, 0.0);
+    // the summary line reads like an activity group's: one type and ink
+    let used = c.label(&asked_count(q), tint(st.row_title, slot::TEXT), first, 0.0);
     if state.is_empty() {
         return LINE;
     }

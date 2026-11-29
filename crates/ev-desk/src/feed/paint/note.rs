@@ -182,7 +182,8 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
         c.label("\u{25CF}", tint(st.small, slot::TEXT_DIM), at, 0.0);
         at += 15.0;
     }
-    at += c.label(&t.label, tint(st.row_title, slot::TEXT_DIM), at, 0.0) + 8.0;
+    // the summary line reads like an activity group's: one type and ink
+    at += c.label(&t.label, tint(st.row_title, slot::TEXT), at, 0.0) + 8.0;
     if t.truncated {
         c.label("(capture limit reached)", st.small, at, 0.0);
     }
