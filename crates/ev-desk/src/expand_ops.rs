@@ -397,33 +397,19 @@ impl Desk {
         }) {
             return false;
         }
-        let Some(chunk) = shown.chunk else {
+        let Some(expanded) = shown.chunk.and_then(|chunk| {
+            let document = Some(Arc::clone(preview.document()));
+            expanded_of(
+                chunk,
+                Some(key),
+                serial,
+                document,
+                (&self.cx, &self.styles, &self.pictures),
+            )
+        }) else {
             return false;
         };
-        let Some(diagram) = chunk
-            .image_content()
-            .filter(|content| content.key == key)
-            .and_then(ev_draw::chunk::ImageContent::layout::<Diagram>)
-        else {
-            return false;
-        };
-        let (width, height) = diagram.size();
-        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
-            return false;
-        }
-        // preview tiles, like the feed's, retain their full, unpanned geometry.
-        let inline = inline_images(chunk, height, &self.pictures);
-        let mut expanded = Expanded::new(
-            &self.cx,
-            &self.styles,
-            &self.pictures,
-            serial,
-            key,
-            diagram,
-            Arc::clone(preview.document()),
-        );
-        expanded.retain_inline(inline);
-        preview.expanded = Some(Box::new(expanded));
+        preview.expanded = Some(expanded);
         self.expansion.capture_focus = true;
         self.expansion.owner = Some(Resource::View(serial));
         self.expansion.barrier = true;
@@ -521,29 +507,15 @@ impl Desk {
         else {
             return false;
         };
-        let Some(content) = chunk.image_content() else {
-            return false;
-        };
-        let Some(diagram) = content.layout::<Diagram>() else {
-            return false;
-        };
-        let key = content.key;
-        let (w, h) = diagram.size();
-        if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
-            return false;
-        }
-        // feed tiles retain their full, unpanned geometry.
-        let inline = inline_images(chunk, h, &self.pictures);
-        let mut view = Box::new(Expanded::new(
-            &self.cx,
-            &self.styles,
-            &self.pictures,
-            serial,
-            key,
-            diagram,
+        let Some(view) = expanded_of(
+            chunk,
             None,
-        ));
-        view.retain_inline(inline);
+            serial,
+            None,
+            (&self.cx, &self.styles, &self.pictures),
+        ) else {
+            return false;
+        };
         self.expansion.capture_focus = true;
         self.expansion.feed = Some(FeedExpansion {
             serial,
@@ -790,6 +762,44 @@ impl Desk {
 }
 
 // preserve clipped source fractions, but put inline destinations in diagram units.
+/// The expanded view of the ready diagram drawn in `chunk`, for `owner`:
+/// none when the chunk holds no diagram with a finite, positive size, or
+/// holds another than `key`. It keeps the inline tiles, which retain the
+/// full, unpanned geometry in the feed and the preview alike, until its
+/// own are ready.
+fn expanded_of(
+    chunk: &Chunk,
+    key: Option<ev_draw::image::ImageKey>,
+    owner: u64,
+    document: Option<Arc<ev_live::row::document::Document>>,
+    (cx, styles, pictures): (
+        &ev_ui::Context,
+        &crate::theme::Styles,
+        &Arc<crate::pictures::Pictures>,
+    ),
+) -> Option<Box<Expanded>> {
+    let content = chunk
+        .image_content()
+        .filter(|content| key.is_none_or(|key| content.key == key))?;
+    let diagram = content.layout::<Diagram>()?;
+    let (width, height) = diagram.size();
+    if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+        return None;
+    }
+    let inline = inline_images(chunk, height, pictures);
+    let mut view = Box::new(Expanded::new(
+        cx,
+        styles,
+        pictures,
+        owner,
+        content.key,
+        diagram,
+        document,
+    ));
+    view.retain_inline(inline);
+    Some(view)
+}
+
 fn inline_images(
     chunk: &Chunk,
     height: f32,
