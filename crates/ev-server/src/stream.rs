@@ -85,16 +85,17 @@ fn project_replay(
     attached: &mut ev_session::Attached,
     view: EventView,
 ) -> Result<(), serde_json::Error> {
+    let matchers = Matchers::new();
     match attached {
         ev_session::Attached::Live(subscription) => {
             for piece in &mut subscription.replay {
-                if let Some(bytes) = project_lines(piece, view)? {
+                if let Some(bytes) = project_lines(piece, view, &matchers)? {
                     *piece = Bytes::from(bytes);
                 }
             }
         }
         ev_session::Attached::Dormant(dormant) => {
-            if let Some(bytes) = project_lines(&dormant.replay, view)? {
+            if let Some(bytes) = project_lines(&dormant.replay, view, &matchers)? {
                 dormant.replay = bytes;
             }
         }
@@ -102,25 +103,57 @@ fn project_replay(
     Ok(())
 }
 
+/// The substrings that say a logged record may need projecting, built
+/// once per stream rather than once per replayed record. Escaped keys are
+/// recognized too, including in journals written by older versions.
+struct Matchers {
+    replay: memchr::memmem::Finder<'static>,
+    escaped: memchr::memmem::Finder<'static>,
+    reasoning: memchr::memmem::Finder<'static>,
+    encrypted: memchr::memmem::Finder<'static>,
+    checkpoint: memchr::memmem::Finder<'static>,
+    edit: memchr::memmem::Finder<'static>,
+}
+
+impl Matchers {
+    fn new() -> Self {
+        let find = |needle: &'static [u8]| memchr::memmem::Finder::new(needle);
+        Self {
+            replay: find(b"\"replay\""),
+            escaped: find(br"\u00"),
+            reasoning: find(b"\"reasoning\""),
+            encrypted: find(b"\"encrypted_content\""),
+            checkpoint: find(b"\"compaction"),
+            edit: find(b"\"edit\""),
+        }
+    }
+
+    /// Whether `bytes` may hold a record `view` changes. Most full replay
+    /// pieces cannot contain a private field; the compact view changes
+    /// only a record with a replay or an edit (see `needs_projection`).
+    fn may_project(&self, bytes: &[u8], view: EventView) -> bool {
+        let has = |finder: &memchr::memmem::Finder<'_>| finder.find(bytes).is_some();
+        if has(&self.escaped) {
+            return true;
+        }
+        match view {
+            EventView::Compact => has(&self.replay) || has(&self.edit),
+            _ => {
+                has(&self.replay)
+                    && (has(&self.reasoning) || has(&self.encrypted) || has(&self.checkpoint))
+            }
+        }
+    }
+}
+
 /// Build a new piece only when a record changes. The logged bytes of
 /// unaffected records, including their field order and escaping, pass through.
-fn project_lines(piece: &[u8], view: EventView) -> Result<Option<Vec<u8>>, serde_json::Error> {
-    // most full replay pieces cannot contain a private field. recognize
-    // escaped keys too, including in journals written by older versions.
-    let find = |needle| memchr::memmem::Finder::new(needle);
-    let replay = find(b"\"replay\"".as_slice());
-    let escaped = find(br"\u00".as_slice());
-    let reasoning = find(b"\"reasoning\"".as_slice());
-    let encrypted = find(b"\"encrypted_content\"".as_slice());
-    let checkpoint = find(b"\"compaction".as_slice());
-    let may_project = |bytes: &[u8]| {
-        matches!(view, EventView::Compact)
-            || escaped.find(bytes).is_some()
-            || (replay.find(bytes).is_some()
-                && (reasoning.find(bytes).is_some()
-                    || encrypted.find(bytes).is_some()
-                    || checkpoint.find(bytes).is_some()))
-    };
+fn project_lines(
+    piece: &[u8],
+    view: EventView,
+    matchers: &Matchers,
+) -> Result<Option<Vec<u8>>, serde_json::Error> {
+    let may_project = |bytes: &[u8]| matchers.may_project(bytes, view);
     if !may_project(piece) {
         return Ok(None);
     }

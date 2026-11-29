@@ -327,12 +327,43 @@ fn replay_omits_encrypted_checkpoints_without_changing_other_lines() {
 { "type": "meta", "seq": 3 }
 "#;
     for view in [EventView::Full, EventView::Compact] {
-        let projected = project_lines(record, view).unwrap().unwrap();
+        let projected = project_lines(record, view, &Matchers::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(
             records(&projected).next().unwrap(),
             json!({"type":"compact","seq":2,"compact":{"start":1}})
         );
         assert!(projected.ends_with(b"{ \"type\": \"meta\", \"seq\": 3 }\n"));
+    }
+}
+
+#[test]
+fn compact_replay_reads_only_records_with_a_replay_or_an_edit() {
+    let matchers = Matchers::new();
+    // nothing the compact view changes: the piece passes through as logged
+    let plain = br#"{"type":"message","seq":4,"message":{"role":"assistant","text":"done"}}
+{"type":"meta","seq":5,"meta":{"title":"t"}}
+"#;
+    assert_eq!(
+        project_lines(plain, EventView::Compact, &matchers).unwrap(),
+        None
+    );
+    // an edit's contents are dropped, its path kept, also when the key is
+    // spelled with an escape
+    for record in [
+        br#"{"type":"message","seq":6,"message":{"facts":{"edit":{"path":"a","before":"x"}}}}"#
+            .as_slice(),
+        br#"{"type":"message","seq":6,"message":{"facts":{"\u0065dit":{"path":"a","before":"x"}}}}"#
+            .as_slice(),
+    ] {
+        let mut line = record.to_vec();
+        line.push(b'\n');
+        let projected = project_lines(&line, EventView::Compact, &matchers)
+            .unwrap()
+            .expect("the edit is projected");
+        let event = records(&projected).next().unwrap();
+        assert_eq!(event["message"]["facts"]["edit"], json!({"path": "a"}));
     }
 }
 
