@@ -676,12 +676,18 @@ pub(crate) fn read(token: &str) -> Reading {
     }
 }
 
+/// Where the word that ends at or runs through `at` starts: just past the
+/// whitespace before it, which may be wider than a byte (NBSP, U+3000).
+fn word_start(text: &str, at: usize) -> usize {
+    text[..at].rfind(char::is_whitespace).map_or(0, |space| {
+        space + text[space..].chars().next().map_or(1, char::len_utf8)
+    })
+}
+
 /// The `@` token the caret is in: its byte range, `@` included.
 pub(crate) fn token_at(text: &str, caret: usize) -> Option<(usize, usize)> {
     let caret = caret.min(text.len());
-    let start = text[..caret].rfind(char::is_whitespace).map_or(0, |at| {
-        at + text[at..].chars().next().map_or(1, char::len_utf8)
-    });
+    let start = word_start(text, caret);
     let end = text[caret..]
         .find(char::is_whitespace)
         .map_or(text.len(), |at| caret + at);
@@ -1094,9 +1100,7 @@ impl Refs {
         // token back) is that token again; it is kept for a redo
         let mut undone = Vec::new();
         self.pills.retain(|pill| {
-            let word = new[..pill.range.start]
-                .rfind(char::is_whitespace)
-                .map_or(0, |at| at + 1);
+            let word = word_start(new, pill.range.start);
             let back = word < pill.range.start && new[word..].starts_with('@');
             if back {
                 let end = new[word..]
@@ -1885,5 +1889,31 @@ impl<A: ev_ui::TextFieldHook, B: ev_ui::TextFieldHook> ev_ui::TextFieldHook for 
         let first = self.0.wants_tabs(state, false);
         let second = self.1.wants_tabs(state, style);
         first || second
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pill_after_a_wide_space_follows_edits_without_panicking() {
+        for space in ['\u{a0}', '\u{3000}'] {
+            let mut refs = Refs::sources_only();
+            let mut message = TextFieldState::default();
+            message.set_text(&format!("see{space}@acme/app "));
+            let region = refs.follow_edits(&message).expect("an edit");
+            assert!(refs.lift(&mut message, region, &|_| false));
+            assert_eq!(message.text(), format!("see{space}app "));
+            // an edit before the pill walks back over the wide space
+            message.select(0, 0);
+            message.insert("x");
+            refs.follow_edits(&message);
+            assert_eq!(refs.pills.len(), 1, "{space:?}");
+            assert_eq!(
+                word_start(message.text(), refs.pills[0].range.start),
+                refs.pills[0].range.start
+            );
+        }
     }
 }
