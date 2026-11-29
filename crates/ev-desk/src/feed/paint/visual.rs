@@ -8,9 +8,10 @@
 //! The drawing is tiles in the colors of the theme on screen: a theme
 //! switch rasterizes the tiles again and the other theme's tiles stay
 //! until the new ones are ready. A diagram wider than the column is
-//! scaled down to no less than 75 percent; past that, the panel clips it
-//! and conventional pan controls below the drawing scroll it sideways.
-//! Ready feed bodies also
+//! scaled down to no less than 75 percent; past that, the panel clips it.
+//! A ready drawing has no frame and no footer: its `mermaid` label and its
+//! Fit, Source and Expand actions show only while the pointer is on it or
+//! an action has keyboard focus. Ready feed bodies
 //! accept horizontal gestures and pointer-anchored pinch; retained full tiles
 //! move under a fixed body clip without preparing the row again. Fit restores
 //! the overview, and bounded visible detail overlays it when ready. A diagram that does
@@ -219,23 +220,17 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
             } else {
                 0.0
             };
-            // wrap controls before the label competes with their full hit targets.
-            let header = if !c.document && inner < 280.0 {
-                2.0 * HEADER
-            } else {
+            let header = if c.document {
                 HEADER
-            };
-            let footer = if wide && !c.document {
-                height::SMALL
             } else {
-                0.0
+                header_height(inner)
             };
-            let height = header + dh * fit + PAD + footer;
+            let height = header + dh * fit + PAD;
             let panel = Rect::new(x, top, w, height);
             if c.document {
                 chrome(c, panel, "mermaid", Some("Source"), slot::BORDER);
             } else {
-                inline_chrome(c, panel, header, dh * fit, wide);
+                inline_chrome(c, panel, header);
             }
             if wide && c.document {
                 arrows(c, panel, (pan > 0.5, pan < shown - inner - 0.5));
@@ -255,10 +250,40 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
     }
 }
 
-/// Ready feed drawings use whitespace, not the source panel's filled frame.
-fn inline_chrome(c: &mut Canvas, panel: Rect, header: f32, body_height: f32, wide: bool) {
-    let style = tint(c.st.small, role::TEXT_2);
-    c.label("mermaid", style, panel.x + PAD, panel.y + space::S4);
+/// The header a ready drawing reserves above its body `inner` wide: the
+/// actions wrap below the label before they compete with its room.
+fn header_height(inner: f32) -> f32 {
+    if inner < 280.0 { 2.0 * HEADER } else { HEADER }
+}
+
+/// The quiet words of a ready drawing's header, as the floating labels
+/// draw them.
+pub(crate) fn header_style(st: &crate::theme::Styles) -> ev_draw::text::TextStyle {
+    lined(tint(st.small, role::TEXT_2), super::LABEL)
+}
+
+/// The panel of a ready drawing whose body is `body`, and where its
+/// `mermaid` label starts, both in the row's coordinates.
+pub(crate) fn header_of(body: Rect) -> (Rect, ev_draw::geom::Point) {
+    let header = header_height(body.w);
+    let panel = Rect::new(
+        body.x - PAD,
+        body.y - header,
+        body.w + 2.0 * PAD,
+        header + body.h + PAD,
+    );
+    (
+        panel,
+        ev_draw::geom::Point::new(body.x, panel.y + space::S4),
+    )
+}
+
+/// Ready drawings use whitespace, not the source panel's filled frame.
+/// The chunk keeps only the actions' places: their words float over them
+/// while the reader is on the drawing (`FeedTab::diagram_header_controls`),
+/// so hovering never prepares the row again.
+fn inline_chrome(c: &mut Canvas, panel: Rect, header: f32) {
+    let style = header_style(&c.st);
     let actions_y = panel.y + header - HEADER;
     let mut right = panel.x + panel.w - PAD;
     for (words, id) in [
@@ -266,22 +291,12 @@ fn inline_chrome(c: &mut Canvas, panel: Rect, header: f32, body_height: f32, wid
         ("Source", Hit::Source.id()),
         ("Fit", Hit::Fit.id()),
     ] {
-        let width = c.label_right(words, style, right - space::S4, actions_y + space::S4);
-        let target = (width + space::S8).max(height::SMALL);
+        let target = (c.width(words, style) + space::S8).max(height::SMALL);
         c.cx.builder.hit(
             Rect::new(right - target, actions_y, target, height::SMALL),
             id,
         );
         right -= target + space::S4;
-    }
-    if wide {
-        let y = panel.y + header + body_height + space::S4;
-        c.label("Scroll sideways", style, panel.x + PAD, y + space::S4);
-        // real focusable buttons occupy these retained geometry markers.
-        for (n, hit) in [Hit::Pan(false), Hit::Pan(true)].into_iter().enumerate() {
-            let x = panel.x + panel.w - PAD - 2.0 * height::SMALL + n as f32 * height::SMALL;
-            c.hit(Rect::new(x, y, height::SMALL, height::SMALL), hit);
-        }
     }
 }
 

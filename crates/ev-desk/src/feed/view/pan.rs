@@ -23,6 +23,9 @@ pub(super) struct Header {
     width: f32,
     scale: ev_draw::geom::Scale,
     buttons: [Option<Rect>; 3],
+    /// A ready drawing's panel and label origin: its words show only
+    /// while the reader is on it.
+    quiet: Option<(Rect, Point)>,
 }
 
 const HEADER_LABELS: [&str; 3] = ["Fit", "Source", "Expand"];
@@ -170,75 +173,39 @@ impl FeedTab {
         pose
     }
 
-    fn pan_control_rect(&self, id: u64, chunk: &ev_draw::chunk::Chunk) -> Option<Rect> {
-        if let Some(rect) = chunk.hit_rect(crate::feed::hit::Hit::Pan(false).id()) {
-            return Some(rect);
-        }
-        let pose = self.pans.get(&id)?;
-        let scene = self.pan_scene(id)?;
-        let size = crate::theme::height::SMALL;
-        let area = scene.area;
-        if pose.scene != scene
-            || scene.width * pose.viewport.zoom <= area.w + 0.5
-            || area.w < 2.0 * size
-            || area.h < size
-        {
-            return None;
-        }
-        // pinch-created overflow has no footer; overlay controls without relayout.
-        Some(Rect::new(
-            area.x + area.w - 2.0 * size,
-            area.y + area.h - size,
-            size,
-            size,
-        ))
-    }
-
-    pub(super) fn track_pan_controls(&mut self, scale: ev_draw::geom::Scale) -> bool {
-        let (mut count, mut headers) = (0, 0);
+    pub(super) fn track_diagram_headers(&mut self, scale: ev_draw::geom::Scale) -> bool {
+        let mut headers = 0;
         let mut changed = false;
         for row in self.view.surface().shown_rows() {
             let Some(chunk) = row.chunk else {
                 continue;
             };
-            if let Some(source) = chunk.hit_rect(Hit::Source.id()) {
-                let header = Header {
-                    id: row.id,
-                    index: row.index,
-                    origin: Point::new(row.rect.x, row.rect.y),
-                    width: chunk.size().w,
-                    scale,
-                    buttons: [
-                        chunk.hit_rect(Hit::Fit.id()),
-                        Some(source),
-                        chunk.hit_rect(EXPAND_CONTROL),
-                    ],
-                };
-                if let Some(previous) = self.diagram_headers.get_mut(headers) {
-                    changed |= *previous != header;
-                    *previous = header;
-                } else {
-                    self.diagram_headers.push(header);
-                    changed = true;
-                }
-                headers += 1;
-            }
-            let Some(local) = self.pan_control_rect(row.id, chunk) else {
+            let Some(source) = chunk.hit_rect(Hit::Source.id()) else {
                 continue;
             };
-            let shown = (row.id, local.translate(row.rect.x, row.rect.y));
-            if let Some(previous) = self.pan_controls.get_mut(count) {
-                changed |= *previous != shown;
-                *previous = shown;
+            let expand = chunk.hit_rect(EXPAND_CONTROL);
+            let header = Header {
+                id: row.id,
+                index: row.index,
+                origin: Point::new(row.rect.x, row.rect.y),
+                width: chunk.size().w,
+                scale,
+                buttons: [chunk.hit_rect(Hit::Fit.id()), Some(source), expand],
+                quiet: expand
+                    .and(chunk.hit_rect(crate::feed::hit::EXPAND))
+                    .map(crate::feed::paint::visual::header_of),
+            };
+            if let Some(previous) = self.diagram_headers.get_mut(headers) {
+                changed |= *previous != header;
+                *previous = header;
             } else {
-                self.pan_controls.push(shown);
+                self.diagram_headers.push(header);
                 changed = true;
             }
-            count += 1;
+            headers += 1;
         }
-        changed |= self.diagram_headers.len() != headers || self.pan_controls.len() != count;
+        changed |= self.diagram_headers.len() != headers;
         self.diagram_headers.truncate(headers);
-        self.pan_controls.truncate(count);
         changed
     }
 
@@ -251,6 +218,7 @@ impl FeedTab {
     pub(crate) fn diagram_header_controls(
         &mut self,
         ui: &mut ev_ui::Ui,
+        styles: &crate::theme::Styles,
         layout_width: Option<f32>,
         retirement: TileRetirement<'_>,
     ) {
@@ -271,7 +239,9 @@ impl FeedTab {
             let Some(area) = ui.rect(feed) else {
                 continue;
             };
+            let at = |rect: Rect| Point::new(rect.x, row.y - area.y + rect.y);
             let mut activated = None;
+            let mut focused = false;
             for (action, local) in header.buttons.into_iter().enumerate() {
                 let Some(rect) = local else { continue };
                 let id = Id::new("diagram-header")
@@ -286,17 +256,30 @@ impl FeedTab {
                     id: feed,
                     x: Align::Start,
                     y: Align::Start,
-                    offset: Point::new(rect.x, row.y - area.y + rect.y),
+                    offset: at(rect),
                 };
                 let style = Style::row().size(Sizing::Fixed(rect.w), Sizing::Fixed(rect.h));
                 let width_guard = layout_width.is_none().then_some(header.width);
                 let response = ui.painted_button(id, label, anchor, (feed, width_guard), &style);
+                focused |= ui.focused() == Some(response.id());
                 // Expand establishes the modal barrier in pre-input, like the canvas press.
                 if action < 2
                     && response.clicked()
                     && self.header_is_current(ui, header, rect, response.id())
                 {
                     activated = Some(action);
+                }
+            }
+            if let Some((panel, label)) = header.quiet {
+                let panel = panel.translate(area.x, row.y).intersect(area);
+                // keyboard users reach the actions without hovering
+                if ui
+                    .input()
+                    .pointer
+                    .is_some_and(|point| panel.contains(point))
+                    || (focused && ui.focus_visible())
+                {
+                    quiet_words(ui, styles, header, area, (&at, label));
                 }
             }
             if let Some(action) = activated
@@ -334,83 +317,6 @@ impl FeedTab {
                     hit: None,
                     local: Point::default(),
                 })
-    }
-
-    pub(crate) fn pan_controls(
-        &mut self,
-        ui: &mut ev_ui::Ui,
-        marks: &mut crate::icons::FloatMarks,
-        retirement: TileRetirement<'_>,
-    ) {
-        use crate::chrome::controls::{IconButton, icon_button};
-        use crate::icons::Icon;
-        use ev_ui::{Align, Anchor, Id, Sizing, Style};
-
-        let feed = Id::new("feed");
-        let Some(area) = ui.rect(feed) else {
-            return;
-        };
-        // declare only the controls of currently presented, ready rows.
-        for n in 0..self.pan_controls.len() {
-            let (id, _) = self.pan_controls[n];
-            let Some(scene) = self.pan_scene(id) else {
-                continue;
-            };
-            let surface = self.view.surface();
-            let Some(row) = surface.row_rect(id) else {
-                continue;
-            };
-            let Some(local) = surface
-                .shown_rows()
-                .find(|row| row.id == id)
-                .and_then(|row| row.chunk)
-                .and_then(|chunk| self.pan_control_rect(id, chunk))
-            else {
-                continue;
-            };
-            let rect = local.translate(row.x, row.y);
-            if rect.x < area.x
-                || rect.y < area.y
-                || rect.x + 2.0 * rect.w > area.x + area.w
-                || rect.y + rect.h > area.y + area.h
-            {
-                continue;
-            }
-            let float = Id::new("diagram-pan").with(id);
-            let full = ui.scoped(float);
-            let anchor = Anchor::Inside {
-                id: feed,
-                x: Align::Start,
-                y: Align::Start,
-                offset: Point::new(rect.x - area.x, rect.y - area.y),
-            };
-            let style = Style::row().size(Sizing::Fixed(2.0 * rect.w), Sizing::Fixed(rect.h));
-            let mut by = None;
-            ui.floating_control(float, anchor, feed, &style, |ui| {
-                for (name, label, icon, step) in [
-                    ("left", "Scroll diagram left", Icon::ArrowLeft, -240.0),
-                    ("right", "Scroll diagram right", Icon::ArrowRight, 240.0),
-                ] {
-                    if icon_button(
-                        ui,
-                        marks.marks(),
-                        Id::new(name),
-                        label,
-                        icon,
-                        IconButton {
-                            size: (rect.w, rect.h),
-                            ..IconButton::INLINE
-                        },
-                    ) {
-                        by = Some(step);
-                    }
-                }
-            });
-            marks.seal(full);
-            if let Some(by) = by {
-                self.pan_scene_by(scene, by, retirement);
-            }
-        }
     }
 
     pub(crate) fn pan_scene_by(
@@ -647,6 +553,67 @@ impl FeedTab {
                 ));
             }
         }
+    }
+}
+
+/// The words of a ready drawing's header, over the places its chunk
+/// keeps. Decorations let the pointer reach the chunk's own hits; they
+/// show only while their whole place is in the feed, because they are
+/// not clipped to it.
+fn quiet_words(
+    ui: &mut ev_ui::Ui,
+    styles: &crate::theme::Styles,
+    header: Header,
+    area: Rect,
+    (at, label): (&dyn Fn(Rect) -> Point, Point),
+) {
+    use crate::theme::space;
+    use ev_ui::{Align, Anchor, Edges, Sizing, Style};
+
+    let text = crate::feed::paint::visual::header_style(styles);
+    let feed = Id::new("feed");
+    let name = Rect::new(label.x, label.y, 0.0, text.line_height);
+    let words = header
+        .buttons
+        .into_iter()
+        .zip(HEADER_LABELS)
+        .filter_map(|(rect, words)| Some((rect?, words)))
+        .chain(std::iter::once((name, "mermaid")));
+    for (n, (rect, words)) in words.enumerate() {
+        let offset = at(rect);
+        let shown = Rect::new(area.x + offset.x, area.y + offset.y, rect.w, rect.h);
+        let inside = shown.x >= area.x - 0.5
+            && shown.y >= area.y - 0.5
+            && shown.x + shown.w <= area.x + area.w + 0.5
+            && shown.y + shown.h <= area.y + area.h + 0.5;
+        if !inside {
+            continue;
+        }
+        let anchor = Anchor::Inside {
+            id: feed,
+            x: Align::Start,
+            y: Align::Start,
+            offset,
+        };
+        // an action's words end one inset before its place's edge, as the
+        // retained geometry measured them
+        let style = if rect.w > 0.0 {
+            Style::row()
+                .size(Sizing::Fixed(rect.w), Sizing::Fixed(rect.h))
+                .padding(Edges {
+                    left: 0.0,
+                    right: space::S4,
+                    top: space::S4,
+                    bottom: 0.0,
+                })
+                .align(Align::End, Align::Start)
+        } else {
+            Style::row()
+        };
+        let id = Id::new("diagram-words").with(header.id).with(n as u64);
+        ui.floating_decoration(id, anchor, &style, |ui| {
+            ui.label(Id::new("l"), words, &text, false);
+        });
     }
 }
 

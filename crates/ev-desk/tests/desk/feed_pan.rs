@@ -19,7 +19,7 @@ fn canvas(rig: &mut Rig) -> (u64, Rect, usize, u32) {
         })
         .unwrap();
     let chunk = row.chunk.unwrap();
-    let area = chunk.hit_rect(ev_ui::LINK | (14 << 32)).unwrap();
+    let area = chunk.hit_rect(BODY).unwrap();
     let (id, rect, pointer, index) = (
         row.id,
         Rect::new(row.rect.x + area.x, row.rect.y + area.y, area.w, area.h),
@@ -27,6 +27,17 @@ fn canvas(rig: &mut Rig) -> (u64, Rect, usize, u32) {
         row.index,
     );
     (id, rect, pointer, feed.row_rev(index).unwrap())
+}
+
+/// The diagram body's hit marker.
+const BODY: u64 = ev_ui::LINK | (14 << 32);
+
+/// A presented chunk holds a ready diagram wider than its body.
+pub(crate) fn ready_wide(chunk: &ev_draw::chunk::Chunk) -> bool {
+    chunk
+        .hit_rect(BODY)
+        .zip(chunk.image_content())
+        .is_some_and(|(body, content)| content.size.w > body.w + 0.5)
 }
 
 fn images(rig: &Rig, area: Rect) -> Vec<(ImageDraw, Slot)> {
@@ -185,10 +196,10 @@ fn busy_layout_cache_preserves_transformed_inline_overview() {
     rig.resize(700.0, 700.0);
     rig.settle("ready wide diagram", |desk| {
         desk.feed().is_some_and(|f| {
-            f.view().surface().shown_rows().any(|r| {
-                r.chunk
-                    .is_some_and(|c| c.hit_rect(Hit::Pan(true).id()).is_some())
-            })
+            f.view()
+                .surface()
+                .shown_rows()
+                .any(|r| r.chunk.is_some_and(ready_wide))
         })
     });
     assert!(rig.images.wait_idle(Duration::from_secs(20)));
@@ -229,10 +240,10 @@ fn busy_layout_cache_first_pinch_refines_without_more_input() {
     rig.resize(700.0, 700.0);
     rig.settle("ready wide diagram", |desk| {
         desk.feed().is_some_and(|f| {
-            f.view().surface().shown_rows().any(|r| {
-                r.chunk
-                    .is_some_and(|c| c.hit_rect(Hit::Pan(true).id()).is_some())
-            })
+            f.view()
+                .surface()
+                .shown_rows()
+                .any(|r| r.chunk.is_some_and(ready_wide))
         })
     });
     assert!(rig.images.wait_idle(Duration::from_secs(20)));
@@ -289,10 +300,10 @@ fn busy_layout_cache_preserves_ready_inline_detail() {
     rig.resize(700.0, 700.0);
     rig.settle("ready wide diagram", |desk| {
         desk.feed().is_some_and(|f| {
-            f.view().surface().shown_rows().any(|r| {
-                r.chunk
-                    .is_some_and(|c| c.hit_rect(Hit::Pan(true).id()).is_some())
-            })
+            f.view()
+                .surface()
+                .shown_rows()
+                .any(|r| r.chunk.is_some_and(ready_wide))
         })
     });
     assert!(rig.images.wait_idle(Duration::from_secs(20)));
@@ -336,10 +347,10 @@ fn inline_pinch_keeps_pointer_clip_chunk_and_reading_anchor_then_fit_restores_ov
     rig.resize(700.0, 700.0);
     rig.settle("ready wide diagram", |desk| {
         desk.feed().is_some_and(|f| {
-            f.view().surface().shown_rows().any(|r| {
-                r.chunk
-                    .is_some_and(|c| c.hit_rect(Hit::Pan(true).id()).is_some())
-            })
+            f.view()
+                .surface()
+                .shown_rows()
+                .any(|r| r.chunk.is_some_and(ready_wide))
         })
     });
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
@@ -440,82 +451,95 @@ fn inline_pinch_keeps_pointer_clip_chunk_and_reading_anchor_then_fit_restores_ov
 }
 
 #[test]
-fn inline_overflow_buttons_are_keyboard_accessible_without_hover() {
+fn diagram_header_shows_on_hover_or_keyboard_focus_without_rebuilding_the_row() {
+    use crate::common::ink::glyphs_in;
     use ev_host::{Key, KeyEvent, KeyState, Pointer, PointerKind};
 
     let mut rig = Rig::with_journal(&journal(&[("draw it", WIDE)]));
     rig.resize(700.0, 700.0);
     rig.settle("ready wide diagram", |desk| {
         desk.feed().is_some_and(|f| {
-            f.view().surface().shown_rows().any(|r| {
-                r.chunk
-                    .is_some_and(|c| c.hit_rect(Hit::Pan(true).id()).is_some())
-            })
+            f.view()
+                .surface()
+                .shown_rows()
+                .any(|r| r.chunk.is_some_and(ready_wide))
         })
     });
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
     rig.send(Event::Visibility(true));
     rig.pump();
     let before = canvas(&mut rig);
-    let anchor = rig.desk().feed().unwrap().view().surface().anchor();
     let overview = images(&rig, before.1);
-    assert_ne!(
-        overview,
-        [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
-    );
-    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, (0.0, 0.0))));
+    let rect = |rig: &Rig, label: &str| {
+        let (x, y, w, h) = rig.rect_of(label).expect(label);
+        Rect::new(x, y, w, h)
+    };
+    let actions = ["Fit", "Source", "Expand"].map(|label| rect(&rig, label));
+    // the label sits above the body's left edge, in the reserved header
+    let name = Rect::new(before.1.x, before.1.y - 24.0, 60.0, 24.0);
+    let words = |rig: &Rig| {
+        actions
+            .iter()
+            .chain([&name])
+            .map(|r| glyphs_in(rig, *r).len())
+            .collect::<Vec<_>>()
+    };
+    let away = |rig: &mut Rig| {
+        rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, (0.0, 0.0))));
+        rig.pump();
+    };
+    away(&mut rig);
+    assert_eq!(words(&rig), [0, 0, 0, 0], "quiet without the reader");
+    for action in &actions {
+        assert!(action.w >= 24.0 && action.h >= 24.0, "{action:?}");
+    }
+    let body = (before.1.x + 40.0, before.1.y + 20.0);
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, body)));
     rig.pump();
-    let right = rig
-        .rect_of("Scroll diagram right")
-        .expect("focusable right pan");
-    let left = rig
-        .rect_of("Scroll diagram left")
-        .expect("focusable left pan");
-    let right = Rect::new(right.0, right.1, right.2, right.3);
-    let left = Rect::new(left.0, left.1, left.2, left.3);
-    assert!(right.w >= 24.0 && right.h >= 24.0);
-    // find the control through ordinary Tab traversal, with the pointer outside the feed.
+    assert!(
+        words(&rig).iter().all(|&n| n > 0),
+        "hover shows every word: {:?}",
+        words(&rig)
+    );
+    assert_eq!(
+        actions,
+        ["Fit", "Source", "Expand"].map(|label| rect(&rig, label)),
+        "the reserved places do not move"
+    );
+    assert_eq!(canvas(&mut rig), before, "hover keeps the retained row");
+    away(&mut rig);
+    assert_eq!(words(&rig), [0, 0, 0, 0]);
+    assert_eq!(canvas(&mut rig), before);
+    assert_rests(&mut rig, "quiet diagram header");
+
+    // pan, then reach Fit through ordinary Tab traversal with the pointer away.
+    wheel(&mut rig, before.1, (-200.0, 0.0), Phase::None);
+    assert_ne!(images(&rig, before.1), overview, "the wheel pans");
+    away(&mut rig);
     let focus = ev_live::Slot::new(std::sync::Arc::new(None), &ev_live::Wakes::new(|| {}));
     rig.desk().set_script(Box::new(PanFocus(focus.clone())));
     for _ in 0..100 {
         rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Tab)));
         rig.pump();
-        if *focus.load() == Some(right) {
+        if *focus.load() == Some(actions[0]) {
             break;
         }
     }
-    assert_eq!(*focus.load(), Some(right));
+    assert_eq!(*focus.load(), Some(actions[0]));
+    assert!(
+        words(&rig).iter().all(|&n| n > 0),
+        "keyboard focus shows the words: {:?}",
+        words(&rig)
+    );
     rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Enter)));
-    rig.pump();
-    let moved = images(&rig, before.1);
-    assert_ne!(moved, overview, "keyboard reveals off-screen pixels");
-    assert_eq!(canvas(&mut rig), before, "no retained row rebuild");
-    assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
-    for _ in 0..100 {
-        rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Tab)));
-        rig.pump();
-        if *focus.load() == Some(left) {
-            break;
-        }
-    }
-    assert_eq!(*focus.load(), Some(left));
-    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Space)));
     rig.pump();
     assert_eq!(
         images(&rig, before.1),
         overview,
-        "Space pans back to the overview"
+        "Fit restores the overview"
     );
-    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Space)));
-    rig.pump();
-    assert_eq!(images(&rig, before.1), overview, "left edge is clamped");
-    assert_rests(&mut rig, "keyboard inline pan");
-    let index = rig.desk().feed().unwrap().index_of(before.0).unwrap();
-    rig.desk().feed().unwrap().toggle_source(index);
-    rig.send(Event::Visibility(true));
-    rig.pump();
-    assert!(rig.rect_of("Scroll diagram right").is_none());
-    assert!(rig.rect_of("Scroll diagram left").is_none());
+    assert_eq!(canvas(&mut rig), before, "no retained row rebuild");
+    assert_rests(&mut rig, "keyboard diagram header");
 }
 
 struct PanFocus(ev_live::Slot<Option<Rect>>);
@@ -537,10 +561,10 @@ fn visible_refinement_does_not_walk_historical_diagram_poses() {
     rig.resize(700.0, 700.0);
     rig.settle("ready diagram", |desk| {
         desk.feed().is_some_and(|f| {
-            f.view().surface().shown_rows().any(|r| {
-                r.chunk
-                    .is_some_and(|c| c.hit_rect(Hit::Pan(true).id()).is_some())
-            })
+            f.view()
+                .surface()
+                .shown_rows()
+                .any(|r| r.chunk.is_some_and(ready_wide))
         })
     });
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
@@ -609,8 +633,7 @@ fn fitted_inline_diagram_pinches_without_overflow_and_unowned_tail_cannot_acquir
 }
 
 #[test]
-fn pinch_created_overflow_exposes_keyboard_pan_without_relayout() {
-    use ev_host::{Key, KeyEvent, KeyState};
+fn pinch_created_overflow_pans_by_wheel_without_relayout() {
     let mut rig = Rig::with_journal(&journal(&[(
         "draw it",
         "```mermaid\nflowchart LR\nA-->B\n```",
@@ -633,29 +656,13 @@ fn pinch_created_overflow_exposes_keyboard_pan_without_relayout() {
         [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
     );
     let anchor = rig.desk().feed().unwrap().view().surface().anchor();
-    assert!(rig.rect_of("Scroll diagram right").is_none());
     let gate = rig.desk().refinement_gate();
     gate.hold(true);
     let point = (before.1.x + 40.0, before.1.y + before.1.h / 2.0);
     pinch(&mut rig, point, 7.0, Phase::Began);
     pinch(&mut rig, point, 0.0, Phase::Ended);
     let zoomed = images(&rig, before.1);
-    let right = rig
-        .rect_of("Scroll diagram right")
-        .expect("pinch-created overflow control");
-    let right = Rect::new(right.0, right.1, right.2, right.3);
-    let focus = ev_live::Slot::new(std::sync::Arc::new(None), &ev_live::Wakes::new(|| {}));
-    rig.desk().set_script(Box::new(PanFocus(focus.clone())));
-    for _ in 0..100 {
-        rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Tab)));
-        rig.pump();
-        if *focus.load() == Some(right) {
-            break;
-        }
-    }
-    assert_eq!(*focus.load(), Some(right));
-    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Enter)));
-    rig.pump();
+    wheel(&mut rig, before.1, (-120.0, 0.0), Phase::None);
     assert!(images(&rig, before.1)[0].0.rect.x < zoomed[0].0.rect.x);
     let feed = rig.desk().feed().unwrap();
     let row = feed
@@ -673,7 +680,6 @@ fn pinch_created_overflow_exposes_keyboard_pan_without_relayout() {
     rig.click(fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);
     rig.pump();
     assert_eq!(images(&rig, before.1), original);
-    assert!(rig.rect_of("Scroll diagram right").is_none());
     assert_eq!(canvas(&mut rig), before);
     assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
     gate.hold(false);
@@ -685,10 +691,10 @@ fn denied_inline_refinement_retries_on_a_permit_only_wake() {
     rig.resize(700.0, 700.0);
     rig.settle("ready wide diagram", |desk| {
         desk.feed().is_some_and(|f| {
-            f.view().surface().shown_rows().any(|r| {
-                r.chunk
-                    .is_some_and(|c| c.hit_rect(Hit::Pan(true).id()).is_some())
-            })
+            f.view()
+                .surface()
+                .shown_rows()
+                .any(|r| r.chunk.is_some_and(ready_wide))
         })
     });
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
@@ -733,10 +739,10 @@ fn held_inline_refinement_keeps_overview_and_late_tiles_cannot_undo_fit_or_sourc
     rig.resize(700.0, 700.0);
     rig.wait("wide diagram", |desk| {
         desk.feed().is_some_and(|f| {
-            f.view().surface().shown_rows().any(|r| {
-                r.chunk
-                    .is_some_and(|c| c.hit_rect(Hit::Pan(true).id()).is_some())
-            })
+            f.view()
+                .surface()
+                .shown_rows()
+                .any(|r| r.chunk.is_some_and(ready_wide))
         })
     });
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
@@ -1028,10 +1034,10 @@ fn ordinary_feed_vertical_gesture_keeps_owner_and_axis_across_panes_and_momentum
     rig.resize(1000.0, 700.0);
     rig.settle("ready feed", |desk| {
         desk.feed().is_some_and(|f| {
-            f.view().surface().shown_rows().any(|r| {
-                r.chunk
-                    .is_some_and(|c| c.hit_rect(Hit::Pan(true).id()).is_some())
-            })
+            f.view()
+                .surface()
+                .shown_rows()
+                .any(|r| r.chunk.is_some_and(ready_wide))
         })
     });
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
@@ -1140,10 +1146,10 @@ fn hidden_feed_retires_held_refinement_without_completion_frames() {
     rig.resize(700.0, 700.0);
     rig.settle("ready diagram", |desk| {
         desk.feed().is_some_and(|f| {
-            f.view().surface().shown_rows().any(|r| {
-                r.chunk
-                    .is_some_and(|c| c.hit_rect(Hit::Pan(true).id()).is_some())
-            })
+            f.view()
+                .surface()
+                .shown_rows()
+                .any(|r| r.chunk.is_some_and(ready_wide))
         })
     });
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
@@ -1225,10 +1231,10 @@ fn horizontal_pan_precedes_workbench_and_keeps_momentum_outside_the_canvas() {
     rig.resize(1000.0, 700.0);
     rig.settle("ready overflowing diagrams", |desk| {
         desk.feed().is_some_and(|f| {
-            f.view().surface().shown_rows().any(|r| {
-                r.chunk
-                    .is_some_and(|c| c.hit_rect(Hit::Pan(true).id()).is_some())
-            })
+            f.view()
+                .surface()
+                .shown_rows()
+                .any(|r| r.chunk.is_some_and(ready_wide))
         })
     });
     let node = Id::within(Id::new("pane").with(pane.serial()), Id::new("pane-root"));
@@ -1248,8 +1254,8 @@ fn horizontal_pan_precedes_workbench_and_keeps_momentum_outside_the_canvas() {
         let hashes = Pictures::layout_hashes_on_current_thread();
         for _ in 0..3 {
             rig.nudge();
-            assert!(rig.rect_of("Scroll diagram left").is_some());
-            assert!(rig.rect_of("Scroll diagram right").is_some());
+            assert!(rig.rect_of("Fit").is_some());
+            assert!(rig.rect_of("Expand").is_some());
         }
         assert_eq!(Pictures::layout_hashes_on_current_thread(), hashes);
         wheel(&mut rig, area, (-20.0, 0.0), Phase::Began);
@@ -1298,10 +1304,10 @@ fn horizontal_diagonal_and_momentum_reveal_hidden_tiles_without_rebuilding_or_mo
     rig.resize(700.0, 700.0);
     rig.settle("wide ready feed", |desk| {
         desk.feed().is_some_and(|f| {
-            f.view().surface().shown_rows().any(|r| {
-                r.chunk
-                    .is_some_and(|c| c.hit_rect(Hit::Pan(true).id()).is_some())
-            })
+            f.view()
+                .surface()
+                .shown_rows()
+                .any(|r| r.chunk.is_some_and(ready_wide))
         })
     });
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));

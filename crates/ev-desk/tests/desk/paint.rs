@@ -2034,7 +2034,8 @@ fn a_mermaid_diagram_guesses_a_height_then_draws_tiles_in_the_current_theme() {
     assert!(first.has_text("mermaid"));
     assert_eq!(first.chunk.images().len(), 0);
     let drawn = settled(&bench, &row, 780.0);
-    assert!(drawn.has_text("mermaid") && drawn.has_text("Source"));
+    // the ready header's words float over places the chunk keeps
+    assert!(!drawn.has_text("mermaid") && !drawn.has_text("Source"));
     assert!(drawn.can_hit(Hit::Source));
     let tiles = drawn.chunk.images();
     assert_ne!(tiles.len(), 0, "the diagram is tiles");
@@ -2110,41 +2111,43 @@ fn a_diagram_that_does_not_parse_shows_its_source_with_the_reason_under_it() {
 }
 
 #[test]
-fn ready_feed_mermaid_chrome_is_quiet_readable_and_keeps_controls_separate() {
-    use ev_desk::theme::role;
-    use ev_draw::color::Paint;
+fn ready_feed_mermaid_chrome_is_quiet_and_keeps_controls_separate() {
+    // the diagram body's hit marker
+    const BODY: u64 = ev_ui::LINK | (14 << 32);
+    const EXPAND: u64 = ev_ui::LINK | (16 << 32);
 
     let bench = Bench::new();
     let row = only(&markdown(WIDE, Role::Answer));
     for width in [260.0, 420.0, 780.0] {
         let drawn = settled(&bench, &row, width);
-        assert!(drawn.has_text("Expand"));
-        assert!(drawn.has_text("Scroll sideways"));
+        // the words float over the places only while the reader is there
         for words in ["mermaid", "Fit", "Source", "Expand", "Scroll sideways"] {
-            assert_eq!(drawn.ink_of(words), Some(Paint::indexed(role::TEXT_2)));
+            assert!(!drawn.has_text(words), "{words} at {width}");
         }
         assert!(!drawn.back.iter().any(|i| i.border_width() > 0.0));
-        let controls: Vec<_> = [Hit::Fit, Hit::Source, Hit::Pan(false), Hit::Pan(true)]
+        let controls: Vec<_> = [Hit::Fit.id(), Hit::Source.id(), EXPAND]
             .into_iter()
-            .map(|hit| {
-                drawn
-                    .chunk
-                    .hit_rect(hit.id())
-                    .expect("conventional control")
-            })
+            .map(|id| drawn.chunk.hit_rect(id).expect("conventional control"))
             .collect();
+        let body = drawn.chunk.hit_rect(BODY).expect("diagram body");
         for (n, a) in controls.iter().enumerate() {
             assert!(a.w >= 24.0 && a.h >= 24.0, "{a:?}");
             assert!(a.x >= 0.0 && a.x + a.w <= width, "{a:?}");
+            assert!(a.y + a.h <= body.y, "{a:?} above the body {body:?}");
             for b in &controls[n + 1..] {
                 let overlap = a.intersect(*b);
                 assert!(overlap.w <= 0.0 || overlap.h <= 0.0, "{a:?} overlaps {b:?}");
             }
         }
+        // no footer: the row ends one inset below the drawing
+        assert!(
+            drawn.height - (body.y + body.h) <= 13.0,
+            "{} after {body:?}",
+            drawn.height
+        );
     }
     let fits = settled(&bench, &only(&markdown(FLOW, Role::Answer)), 780.0);
-    assert!(!fits.has_text("Scroll sideways"));
-    assert!(fits.has_text("Fit") && fits.has_text("Expand"));
+    assert!(fits.can_hit(Hit::Fit) && fits.chunk.hit_rect(EXPAND).is_some());
 }
 
 #[test]
@@ -2167,21 +2170,14 @@ fn a_wide_diagram_scales_to_three_quarters_then_scrolls_sideways() {
     );
     let tiles = wide.chunk.images();
     assert_ne!(tiles.len(), 0);
-    // retain the hidden geometry; feed presentation supplies the fixed clip.
+    // retain the hidden geometry; feed presentation supplies the fixed clip
+    // that gestures move the drawing under.
     assert!(tiles.iter().any(|tile| tile.rect.x + tile.rect.w > 420.0));
     assert!(
         tiles
             .iter()
             .all(|tile| tile.src == ev_draw::geom::Rect::new(0.0, 0.0, 1.0, 1.0))
     );
-    // retained chevrons stay accessible; presentation clamps either direction.
-    assert!(wide.can_hit(Hit::Pan(true)) && wide.can_hit(Hit::Pan(false)));
-    let panned = bench.paint(&row.clone().panned(120.0), 420.0, 2.0);
-    assert!(panned.can_hit(Hit::Pan(true)) && panned.can_hit(Hit::Pan(false)));
-    // a diagram that fits has no arrows
-    let small = only(&markdown(FLOW, Role::Answer));
-    let fits = settled(&bench, &small, 780.0);
-    assert!(!fits.can_hit(Hit::Pan(true)) && !fits.can_hit(Hit::Pan(false)));
 }
 
 #[test]
