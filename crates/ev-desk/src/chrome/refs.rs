@@ -1103,7 +1103,7 @@ pub(crate) struct Refs {
     /// with edits as pills do, and an edit inside one reads it again.
     pub(crate) literal: Vec<Range<usize>>,
     /// The highlighted row of the prefix list, for the token `pick_for`.
-    pub(crate) pick: usize,
+    pick: usize,
     /// The prefix row the pointer was last over: the pointer lights a row
     /// when it comes onto it, and a pointer at rest leaves the arrow keys'
     /// choice alone.
@@ -1119,14 +1119,14 @@ pub(crate) struct Refs {
     /// The pill whose editor is open, and its fields.
     pub(crate) open: Option<u64>,
     pub(crate) name: TextFieldState,
-    pub(crate) branch: TextFieldState,
+    branch: TextFieldState,
     pub(crate) name_error: Option<String>,
-    pub(crate) focus_editor: bool,
+    focus_editor: bool,
     /// The message wants the keyboard back (an editor closed).
     pub(crate) refocus: bool,
     /// Only plain sources are read: Home, where the mention picker has the
     /// places and plain words.
-    pub(crate) sources_only: bool,
+    sources_only: bool,
     /// Pills an undo turned back into their tokens, with the token now
     /// at their place: a redo that brings the label back brings the
     /// pill, which the field's history does not hold.
@@ -1492,9 +1492,10 @@ impl Refs {
         true
     }
 
-    /// The `@` words that do not read, scanned once per text revision
+    /// What Start refuses: every `@` word that does not read, wherever the
+    /// caret is, in the draft as it is now. Scanned once per text revision
     /// and kept-as-text set, not on every frame.
-    fn broken(&mut self, message: &TextFieldState) -> &[Range<usize>] {
+    pub(crate) fn unresolved_all(&mut self, message: &TextFieldState) -> &[Range<usize>] {
         let key = (message.revision(), self.literal.len());
         if self.scan.as_ref().is_none_or(|(at, _)| *at != key) {
             let text = message.text();
@@ -1515,12 +1516,6 @@ impl Refs {
             .map_or(&[], |(_, found)| found.as_slice())
     }
 
-    /// What Start refuses: every token that does not read, wherever the
-    /// caret is, in the draft as it is now.
-    pub(crate) fn unresolved_all(&mut self, message: &TextFieldState) -> &[Range<usize>] {
-        self.broken(message)
-    }
-
     /// The tokens drawn red: those that do not read, leaving out the one
     /// being typed.
     pub(crate) fn unresolved(
@@ -1528,7 +1523,7 @@ impl Refs {
         message: &TextFieldState,
     ) -> impl Iterator<Item = &Range<usize>> {
         let caret = message.selection().1;
-        self.broken(message)
+        self.unresolved_all(message)
             .iter()
             .filter(move |r| !(r.start < caret && caret <= r.end))
     }
@@ -1558,7 +1553,7 @@ impl Refs {
     /// read in the danger tint, under their words.
     pub(crate) fn paint_marks(&mut self, message: &mut TextFieldState) {
         let caret = message.selection().1;
-        self.broken(message);
+        self.unresolved_all(message);
         let broken = self.scan.as_ref().map_or(&[][..], |(_, found)| found);
         self.painted.clear();
         self.painted.extend(
