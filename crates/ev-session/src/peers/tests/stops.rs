@@ -1307,6 +1307,7 @@ fn next_remote_request(listener: &TcpListener) -> (TcpStream, String) {
         Err(error) => panic!("accept: {error}"),
     });
     let mut stream = accepted.unwrap();
+    stream.set_nonblocking(false).unwrap();
     let (line, _) = crate::remote_children::tests::request(&mut stream);
     (stream, line)
 }
