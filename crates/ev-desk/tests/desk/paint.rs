@@ -759,7 +759,7 @@ fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
     // reaches the row's bottom edge; the middle fills the row; the last
     // ends at the row's bottom: a gap is above a row, never below
     let (y, h, top, bottom) = head[0];
-    assert_eq!((top, bottom), (8.0, 0.0));
+    assert_eq!((top, bottom), (20.0, 0.0));
     assert!(
         y > 1.0 && (y + h - rows[0].1.height).abs() < 0.5,
         "{head:?}"
@@ -771,7 +771,7 @@ fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
     );
     assert_eq!((middle[0].2, middle[0].3), (0.0, 0.0));
     let (y, h, top, bottom) = tail[0];
-    assert_eq!((top, bottom), (0.0, 8.0));
+    assert_eq!((top, bottom), (0.0, 20.0));
     assert!(
         y.abs() < 0.5 && (y + h - rows[2].1.height).abs() < 0.5,
         "{tail:?}"
@@ -779,27 +779,43 @@ fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
     // and a single-block message is one rounded bubble below its gap
     let one = markdown("just one", Role::User);
     let single = painted_rows(&one, &bench, 780.0);
-    // which hugs its one line instead of taking 0.9 of the column, with
-    // the old viewer's 8 point corners
+    // which hugs its one line at the column's right edge with the iOS
+    // app's 20 point corners
+    let column_right = 780.0 - 48.0;
     let hugging: Vec<_> = single[0]
         .1
         .back
         .iter()
         .filter(|q| q.rect().h > 30.0 && q.corner_radius() > 0.0)
-        .map(|q| (q.rect().y, q.rect().w, q.corner_radius()))
+        .map(|q| (q.rect().y, q.rect().w, q.corner_radius(), q.rect().x))
         .collect();
     assert_eq!(hugging.len(), 1, "{hugging:?}");
-    assert!(hugging[0].0 > 1.0 && hugging[0].1 < 200.0 && (hugging[0].2 - 8.0).abs() < 0.01);
-    // and a wrapped one takes the whole reach
+    let (y, w, radius, x) = hugging[0];
+    assert!(
+        y > 1.0 && w < 200.0 && (radius - 20.0).abs() < 0.01,
+        "{hugging:?}"
+    );
+    assert!((x + w - column_right).abs() < 0.5, "{hugging:?}");
+    // its text ends 14 inside the bubble's right edge
+    let right = single[0]
+        .1
+        .chunk
+        .texts()
+        .iter()
+        .map(|t| t.origin.x + t.lines.size.w)
+        .fold(0.0_f32, f32::max);
+    assert!((column_right - 14.0 - right).abs() < 0.5, "{right}");
+    // and a wrapped one takes the whole reach, 48 short of the column
     let long = markdown(&"word ".repeat(80), Role::User);
     let wide = painted_rows(&long, &bench, 780.0);
-    let reach = 0.9 * (780.0 - 96.0);
+    let reach = (780.0 - 96.0) - 48.0;
     assert!(
         wide[0]
             .1
             .back
             .iter()
-            .any(|q| (q.rect().w - reach).abs() < 0.5),
+            .any(|q| (q.rect().w - reach).abs() < 0.5
+                && (q.rect().x + q.rect().w - column_right).abs() < 0.5),
         "{:?}",
         wide[0]
             .1

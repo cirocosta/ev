@@ -64,6 +64,12 @@ fn every_row_starts_at_zero_24_or_48_from_the_columns_edge() {
     for (name, list) in lists() {
         for at in 0..list.len() {
             let Some(row) = list.get(at) else { continue };
+            // a prompt's bubble sits at the column's right edge, as in the
+            // iOS app: its text starts where its width puts it
+            if matches!(row.body(), ev_live::RowBody::Text(b) if b.role == ev_live::row::model::Role::User)
+            {
+                continue;
+            }
             let mut builder = ChunkBuilder::new();
             let mut cx = PrepareCx {
                 builder: &mut builder,
