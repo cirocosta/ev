@@ -840,11 +840,11 @@ pub(crate) fn decode<T: DeserializeOwned>(path: &str, body: &[u8]) -> Result<T, 
 /// The path of the server's description.
 pub(crate) const INFO: &str = "/v1/info";
 
-/// Decodes `/v1/info`, reading its API and build first from the same
-/// body: a server of another API is told as that, whatever else of its
-/// answer this client cannot read, and a server of the same API whose
-/// answer does not decode is named by its build. Nothing of the body
-/// is repeated.
+/// Decodes `/v1/info`. When the answer does not decode, its API and
+/// build are read from the same body: a server of another API is told as
+/// that, whatever else of its answer this client cannot read, and a
+/// server of the same API is named by its build. Nothing of the body is
+/// repeated.
 pub(crate) fn decode_info(body: &[u8]) -> Result<Info, Error> {
     decode_info_named(body).map_err(|failed| failed.error)
 }
@@ -859,39 +859,36 @@ pub struct InfoFailed {
 
 /// [`decode_info`], keeping the name the answer gave.
 pub(crate) fn decode_info_named(body: &[u8]) -> Result<Info, InfoFailed> {
-    #[derive(Deserialize)]
-    struct Probe {
-        api: Option<u32>,
-        #[serde(default)]
-        build: String,
-        #[serde(default)]
-        name: String,
-    }
-    let probe: Probe = decode(INFO, body).map_err(|error| InfoFailed { error, name: None })?;
-    let build = if probe.build.is_empty() {
-        String::new()
-    } else {
-        format!(" (build {})", probe.build)
+    // the routine case parses once; the caller checks the API
+    let typed = match serde_json::from_slice::<Info>(body) {
+        Ok(info) => return Ok(info),
+        Err(err) => err,
     };
-    let error = match probe.api {
-        Some(api) if api != ev_protocol::API => Error::Invalid(format!(
+    // only `api` decides; the labels are read when they are strings, so
+    // a newer server whose `build` or `name` changed shape still gets
+    // the version message
+    let header = serde_json::from_slice::<serde_json::Value>(body).ok();
+    let field = |key: &str| header.as_ref().and_then(|v| v.get(key));
+    let label = |key: &str| {
+        field(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let build = label("build").map_or_else(String::new, |b| format!(" (build {b})"));
+    let error = match field("api").and_then(serde_json::Value::as_u64) {
+        Some(api) if api != u64::from(ev_protocol::API) => Error::Invalid(format!(
             "the ev server speaks API {api}{build}, and this client speaks API {}; update one of them",
             ev_protocol::API
         )),
-        Some(api) => match serde_json::from_slice(body) {
-            Ok(info) => return Ok(info),
-            Err(err) => Error::Decode(format!(
-                "{INFO} of an ev server of the same API {api}{build} does not decode: {err}"
-            )),
-        },
-        None => match decode(INFO, body) {
-            Ok(info) => return Ok(info),
-            Err(error) => error,
-        },
+        Some(api) => Error::Decode(format!(
+            "{INFO} of an ev server of the same API {api}{build} does not decode: {typed}"
+        )),
+        None => Error::Decode(format!("{INFO}: {typed}")),
     };
     Err(InfoFailed {
         error,
-        name: (!probe.name.is_empty()).then_some(probe.name),
+        name: label("name"),
     })
 }
 
