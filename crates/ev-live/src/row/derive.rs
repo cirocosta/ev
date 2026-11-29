@@ -510,7 +510,8 @@ impl Deriver<'_> {
         let rows = &self.index.entries[entry];
         let (key, tail, end) = (rows.key, rows.turn.tail, rows.start + rows.len);
         let id = RowId::of(Kind::TurnEnd, key);
-        match (entries::turn_end(turn, key, self.machine), tail) {
+        let bubble = rows.turn.last_user.is_some();
+        match (entries::turn_end(turn, key, self.machine, bubble), tail) {
             (Some(body), 1) => {
                 if self.rows.get(end - 1).is_some_and(|old| *old.body == body) {
                     return;
