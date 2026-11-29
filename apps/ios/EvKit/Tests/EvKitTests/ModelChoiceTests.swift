@@ -79,3 +79,34 @@ private let usual = ModelSelection(choice: ModelChoice(provider: "router", model
         deliberate: true
     ))
 }
+
+/// A machine starts the next session on the model its last one used,
+/// while it still offers it; another machine keeps its own.
+@Test func aMachineRemembersTheModelItLastStartedWith() throws {
+    let suite = "model-memory-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let memory = ModelMemory(defaults)
+    let mac = try #require(URL(string: "http://127.0.0.1:7449"))
+    let xps = try #require(URL(string: "http://127.0.0.1:7458"))
+    #expect(memory.recall(on: mac, usual: "router") == nil)
+
+    memory.remember(provider: "claude", model: "opus", effort: "high", on: mac)
+    // an empty provider is the server's usual one.
+    memory.remember(provider: "", model: "solo", effort: "low", on: xps)
+    let catalog = try overlapping()
+    let opus = ModelSelection(choice: ModelChoice(provider: "claude", model: "opus"), effort: "high")
+    #expect(catalog.usual(usual, remembered: ModelMemory(defaults).recall(on: mac, usual: "router")) == opus)
+    let solo = ModelSelection(choice: ModelChoice(provider: "router", model: "solo"), effort: "low")
+    #expect(catalog.usual(usual, remembered: memory.recall(on: xps, usual: "router")) == solo)
+    // the remembered model is the usual one: nothing was picked by hand.
+    let blank = ModelSelection(choice: ModelChoice(provider: "", model: ""), effort: "")
+    #expect(catalog.settled(blank, usual: catalog.usual(usual, remembered: opus)) == opus)
+
+    // a model the server stopped offering gives way to its default.
+    let gone = ModelSelection(choice: ModelChoice(provider: "claude", model: "retired"), effort: "high")
+    #expect(catalog.usual(usual, remembered: gone) == usual)
+    // an effort the model no longer runs at becomes one it does.
+    let tired = ModelSelection(choice: ModelChoice(provider: "claude", model: "opus"), effort: "max")
+    #expect(catalog.usual(usual, remembered: tired).effort == "medium")
+}
