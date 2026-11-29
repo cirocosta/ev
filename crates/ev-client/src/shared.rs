@@ -501,6 +501,39 @@ impl Transport {
             .await
     }
 
+    /// One nonblocking question card and the target its operations
+    /// name, as [`Client::question`] reads it.
+    pub async fn question(
+        &self,
+        session: &str,
+        question: &str,
+    ) -> Result<ev_protocol::async_question::Detail, Error> {
+        crate::check_question_id(session)?;
+        crate::check_question_id(question)?;
+        self.get_json(&format!("{SESSIONS}/{session}/questions/{question}"))
+            .await
+    }
+
+    /// Sends a card's operation once, as [`Client::question_operation`]
+    /// does. After an uncertain outcome send this same request again: the
+    /// owner answers a repeated operation ID with its first receipt.
+    pub async fn question_operation(
+        &self,
+        request: &ev_protocol::async_question::Request,
+    ) -> Result<ev_protocol::async_question::Receipt, Error> {
+        let session = &request.target.session;
+        let question = &request.target.question;
+        crate::check_question_id(session)?;
+        crate::check_question_id(question)?;
+        let action = request.action.name();
+        let path = format!("{SESSIONS}/{session}/questions/{question}/{action}");
+        let body = encode(request)?.into();
+        let answer = self
+            .exchange_json(reqwest::Method::POST, &path, body)
+            .await?;
+        crate::decode(&path, &answer)
+    }
+
     /// Removes accepted input a turn has not delivered yet, like
     /// [`Client::discard`]: input already delivered or discarded succeeds
     /// and changes nothing, so a cut request is sent again.
@@ -845,6 +878,89 @@ mod tests {
         let words = error.to_string();
         assert!(words.contains("the request timed out"), "{words}");
         assert!(!words.contains("event stream"), "{words}");
+    }
+
+    /// A card is read from its route, and an operation goes to its
+    /// action's route with the request as its body; a refusal keeps its
+    /// code, so a caller can tell `not_controller` apart.
+    #[tokio::test]
+    async fn question_operations_use_the_cards_routes() {
+        use ev_protocol::async_question::{Action, Request};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let session = "0123456789abcdef0123456789abcdef";
+        let question = "fedcba9876543210fedcba9876543210";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        let detail = format!(
+            r#"{{"target":{{"owner":{{"server_id":"{session}","account_id":"{question}"}},"session":"{session}","lineage":"l","question":"{question}"}},"card":{{"seq":4,"post":{{"id":"{question}","turn":"t","call_id":"c","questions":[{{"question":"Who reads it?"}}]}},"status":"open","answer":null,"answers":null,"attempt":null}}}}"#
+        );
+        let receipt =
+            format!(r#"{{"seq":7,"question":"{question}","operation_id":"op","input":"in"}}"#);
+        let replies = [
+            ("200 OK", detail),
+            ("200 OK", receipt),
+            (
+                "409 Conflict",
+                r#"{"code":"not_controller","error":"another client controls the session"}"#
+                    .to_owned(),
+            ),
+        ];
+        let server = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            for (status, body) in replies {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut head = vec![0; 8192];
+                let n = socket.read(&mut head).await.expect("read");
+                let text = String::from_utf8_lossy(&head[..n]).into_owned();
+                let line = text.lines().next().unwrap_or("").to_owned();
+                let sent = text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
+                asked.push((line, sent));
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.expect("write");
+            }
+            asked
+        });
+        let client = Client::new(Endpoint::Tcp(address.to_string()), "test");
+        let transport = client.transport().expect("transport");
+        let read = transport.question(session, question).await.expect("card");
+        assert_eq!(read.card.seq, 4);
+        let request = Request {
+            target: read.target.clone(),
+            operation_id: "op".into(),
+            action: Action::Reply {
+                answers: Vec::new(),
+            },
+            take_control: false,
+        };
+        let receipt = transport
+            .question_operation(&request)
+            .await
+            .expect("receipt");
+        assert_eq!((receipt.seq, receipt.input.as_deref()), (7, Some("in")));
+        let refused = transport.question_operation(&request).await.unwrap_err();
+        assert_eq!(refused.code(), Some("not_controller"));
+        let asked = server.await.expect("server");
+        assert!(
+            asked[0]
+                .0
+                .starts_with(&format!("GET /v1/sessions/{session}/questions/{question} ")),
+            "{asked:?}"
+        );
+        assert!(
+            asked[1].0.starts_with(&format!(
+                "POST /v1/sessions/{session}/questions/{question}/reply "
+            )),
+            "{asked:?}"
+        );
+        let sent: Request = serde_json::from_str(&asked[1].1).expect("request body");
+        assert_eq!(sent, request);
+        // a malformed id never reaches the server.
+        assert!(transport.question("nope", question).await.is_err());
     }
 
     /// The changes of a session are read from its route, and a body with
