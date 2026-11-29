@@ -31,6 +31,11 @@ fork. Wait for pending uploads, retry or remove failed images, and remove
 unsent review comments before submitting. If there is no eligible recorded
 message yet, the viewer keeps your draft and sends nothing.
 
+To fork from an earlier point, hover a message and click its fork icon.
+On an answer it cuts after that answer; on a prompt it cuts after the
+prompt's turn, as far as it has run. The fork starts idle, and the
+composer's draft stays where it is.
+
 The fork opens in the pane immediately to the right of the origin pane.
 The viewer adds a pane if needed. Keyboard focus stays where it is. If
 you already moved focus into the right pane, the new tab opens in the
@@ -47,7 +52,7 @@ records and staged bytes live in `view-fork-intents/` under the viewer's
 state directory.
 
 The instructions below describe the older ev-view interface. In ev-desk,
-message-row forking and the Recovery Drafts panel are not built.
+the Recovery Drafts panel is not built.
 
 ## What is copied and what is shared
 

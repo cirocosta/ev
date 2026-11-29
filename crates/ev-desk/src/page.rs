@@ -590,6 +590,7 @@ impl Desk {
         let mut feed_node = None;
         let mut keys = FeedKeys::default();
         let mut turn_act = None;
+        let mut fork_at = None;
         let command = self
             .tabs
             .get(index)
@@ -651,6 +652,11 @@ impl Desk {
                     && range.start == at
                 {
                     clipboard.offer(order, FeedCopy::Text(tab.data.message_source(range, role)));
+                }
+                if let Some(head) = tab.data.hovered_message()
+                    && message::fork_clicked(ui, head)
+                {
+                    fork_at = Some(head);
                 }
                 // a prompt's turn actions: its turn is the row above it
                 if let Some(head) = tab.data.hovered_message()
@@ -718,6 +724,9 @@ impl Desk {
         }
         if let Some(click) = click {
             self.feed_click_at(index, &click);
+        }
+        if let Some(head) = fork_at {
+            self.fork_message(index, head);
         }
         match turn_act {
             Some((message::TurnAct::Prompt, _, turn)) => {

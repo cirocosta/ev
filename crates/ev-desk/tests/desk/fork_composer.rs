@@ -450,3 +450,79 @@ fn unsent_review_comments_block_forking_without_consuming_the_draft() {
     assert!(bus.forks.lock().unwrap().is_empty());
     assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
 }
+
+/// Hovers the message whose row is `id` and clicks its control `label`.
+fn click_control(rig: &mut Rig, id: u64, label: &str) {
+    let rect = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .view()
+        .surface()
+        .row_rect(id)
+        .expect("a rect");
+    rig.send(ev_host::Event::Pointer(ev_host::Pointer::new(
+        ev_host::PointerKind::Moved,
+        (rect.x + 200.0, rect.y + rect.h / 2.0),
+    )));
+    rig.pump();
+    let at = rig.center_of(label).unwrap_or_else(|| panic!("{label}"));
+    rig.click(at.x, at.y);
+}
+
+/// The id of the first row of the first message of `role`.
+fn message_row(rig: &mut Rig, role: ev_live::row::model::Role) -> u64 {
+    rig.desk()
+        .feed()
+        .unwrap()
+        .snapshot()
+        .rows
+        .iter()
+        .find(|r| matches!(&*r.body, ev_live::RowBody::Text(t) if t.role == role))
+        .expect("a message")
+        .id
+        .0
+}
+
+#[test]
+fn a_message_fork_button_forks_after_its_turn_and_leaves_the_draft() {
+    use ev_live::row::model::Role;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    let next_turn = JOURNAL
+        .lines()
+        .skip(10)
+        .take(7)
+        .collect::<Vec<_>>()
+        .join("\n");
+    bus.append(&next_turn);
+    rig.settle("the second turn", |desk| {
+        desk.feed().unwrap().facts().fork_seq() == Some(16)
+    });
+    rig.type_text("keep me");
+    let source = rig.desk().active_key().unwrap().clone();
+    // the first turn's prompt forks after that turn, not at the latest
+    let prompt = message_row(&mut rig, Role::User);
+    click_control(&mut rig, prompt, "Fork from this turn");
+    let request = called(&mut rig, &bus, 0);
+    assert_eq!(bus.forks.lock().unwrap()[0].0, source);
+    assert_eq!(request.seq, 9, "the first turn ends at its answer");
+    assert!(request.input.is_none(), "the draft is not the fork's input");
+    let target = confirm(&bus, 0, Ok(()));
+    rig.settle("the fork opened", |desk| {
+        desk.tabs().find(&target).is_some()
+    });
+    let record = Records::new(dir.path())
+        .fork_intents()
+        .join(format!("{}.json", request.target));
+    rig.settle("the fork finished", |desk| !desk.fork_busy());
+    assert!(!record.exists());
+    assert_eq!(rig.desk().active_key(), Some(&source));
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "keep me");
+    // an answer forks at its own message
+    let answer = message_row(&mut rig, Role::Answer);
+    click_control(&mut rig, answer, "Fork from this answer");
+    let request = called(&mut rig, &bus, 1);
+    assert_eq!(request.seq, 9);
+    assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
+}

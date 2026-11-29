@@ -2045,6 +2045,18 @@ impl Hub {
         self.ask(session, move |folder| folder.turn_prompt(turn_row), done);
     }
 
+    /// Where a fork from the message one of whose rows is `row` cuts
+    /// `session` (see [`Folder::fork_point`]). It answers as
+    /// [`Hub::turn_prompt`] does: at once, `done` on a runtime thread.
+    pub fn fork_point(
+        &self,
+        session: &SessionKey,
+        row: RowId,
+        done: impl FnOnce(Result<u64, RequestError>) + Send + 'static,
+    ) {
+        self.ask(session, move |folder| folder.fork_point(row), done);
+    }
+
     /// Starts watching the call index of `session`, which must be open:
     /// the first watcher makes its follow build the index once from the
     /// transcript, on the runtime (never on the caller's thread), and

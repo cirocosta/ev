@@ -46,7 +46,9 @@ fn chip_and_text(width: f32) -> (ev_draw::geom::Rect, ev_draw::geom::Rect) {
     rig.pump();
     let (left, w) = ev_desk::feed::paint::column(row.w);
     let (x, y, _, ch) = rig.rect_of("Copy message").expect("the chip");
-    let (fx, _, fw, _) = rig.rect_of("Fork").expect("the fork control");
+    let (fx, _, fw, _) = rig
+        .rect_of("Fork from this turn")
+        .expect("the fork control");
     let chip = ev_draw::geom::Rect::new(x - 4.0, y, (fx + fw) - x + 8.0, ch);
     // the text is below the gap above the row's first line (16)
     let text = ev_draw::geom::Rect::new(row.x + left, row.y + 16.0, w, row.h - 16.0);

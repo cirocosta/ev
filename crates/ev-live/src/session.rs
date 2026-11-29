@@ -862,6 +862,37 @@ impl Folder {
         crate::query::turn_prompt(&self.transcript, entry)
     }
 
+    /// Where a fork from the message one of whose rows is `row` cuts the
+    /// session: after an answer, the answer's own message; after a
+    /// prompt, the last message of its turn so far, so the fork holds the
+    /// prompt and what it got.
+    ///
+    /// # Errors
+    /// When `row` is not a prompt's or an answer's row of this session.
+    pub fn fork_point(&self, row: RowId) -> Result<u64, RequestError> {
+        if self.stale {
+            return Err(RequestError::new("the session is replaying"));
+        }
+        let not = || RequestError::new("that row is not a recorded message");
+        let (entry, item) = self.index.item_of(&self.rows, row).ok_or_else(not)?;
+        let Some(Entry::Turn(turn)) = self.transcript.entries.get(entry) else {
+            return Err(not());
+        };
+        match turn.items.get(item) {
+            Some(Item::Assistant { seq, .. }) => Ok(*seq),
+            Some(Item::User { .. }) => turn
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::User { seq, .. } | Item::Assistant { seq, .. } => Some(*seq),
+                    _ => None,
+                })
+                .max()
+                .ok_or_else(not),
+            _ => Err(not()),
+        }
+    }
+
     /// The command and output of the shell call whose `Tool` row is
     /// `row`, as the product copies them.
     ///

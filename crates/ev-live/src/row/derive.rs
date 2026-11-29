@@ -158,6 +158,26 @@ impl EntryIndex {
         None
     }
 
+    /// Where the item one of whose rows is `row` is: its entry and item.
+    /// It reads the rows of every turn, so it is for a question the user
+    /// asked, not for a frame.
+    pub(crate) fn item_of(&self, rows: &Tree<Row>, row: RowId) -> Option<(usize, usize)> {
+        for (at, entry) in self.entries.iter().enumerate() {
+            if entry.kind != EntryKind::Turn {
+                continue;
+            }
+            for (item, rows_of) in entry.turn.items.iter().enumerate() {
+                let start = entry.start + rows_of.off as usize;
+                let hit = (start..start + rows_of.len as usize)
+                    .any(|i| rows.get(i).is_some_and(|r| r.id == row));
+                if hit {
+                    return Some((at, item));
+                }
+            }
+        }
+        None
+    }
+
     /// The row of the call `call` names, by its entry and item: O(log n)
     /// for the tree's descent, no search. None when the rows there are
     /// not the call's (it is shown by another row, or the rows moved).

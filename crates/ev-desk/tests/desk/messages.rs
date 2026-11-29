@@ -547,22 +547,20 @@ fn selecting_across_a_code_chunk_keeps_its_blank_lines() {
 }
 
 #[test]
-fn hovering_a_message_shows_copy_and_a_dim_fork_and_copy_puts_its_source_on_the_clipboard() {
+fn hovering_a_message_shows_copy_and_fork_and_copy_puts_its_source_on_the_clipboard() {
     let mut rig = Rig::with_journal(&journal(&[("  the prompt  ", MARKDOWN)]));
     // nothing hovered: no controls
     assert!(rig.center_of("Copy message").is_none());
     let user = text_rows(&mut rig, Role::User)[0].1;
     hover_row(&mut rig, user);
-    assert!(rig.center_of("Fork").is_some(), "the fork control is there");
+    assert!(
+        rig.center_of("Fork from this turn").is_some(),
+        "the fork control is there"
+    );
     let copy = rig.center_of("Copy message").expect("the copy control");
     rig.click(copy.x, copy.y);
     // the prompt, without surrounding space
     assert_eq!(rig.script.host().clipboard.as_deref(), Some("the prompt"));
-    // the fork control does nothing: forks do not exist yet
-    let fork = rig.center_of("Fork").expect("fork");
-    rig.script.host_mut().clipboard = None;
-    rig.click(fork.x, fork.y);
-    assert_eq!(rig.script.host().clipboard, None);
     // an answer copies as the Markdown source its blocks make
     let answers = text_rows(&mut rig, Role::Answer);
     hover_row(&mut rig, answers[0].1);
