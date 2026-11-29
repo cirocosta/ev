@@ -572,6 +572,45 @@ fn an_earlier_answer_forks_before_its_turns_prompt_button_would() {
     assert_eq!(called(&mut rig, &bus, 1).seq, 16);
 }
 
+/// Clicks control `label` of the message whose row is `id` in single
+/// frames, so no frame after the click drains the replies it asked for.
+fn click_control_in_frames(rig: &mut Rig, id: u64, label: &str) {
+    use ev_host::{Button, Event, Modifiers, Pointer, PointerKind};
+    let rect = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .view()
+        .surface()
+        .row_rect(id)
+        .expect("a rect");
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Moved,
+        (rect.x + 200.0, rect.y + rect.h / 2.0),
+    )));
+    rig.pump();
+    let at = rig.center_of(label).unwrap_or_else(|| panic!("{label}"));
+    let press = |kind| {
+        Event::Pointer(Pointer {
+            kind,
+            position: (at.x, at.y),
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: ev_host::Time::default(),
+        })
+    };
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Moved,
+        (at.x, at.y),
+    )));
+    rig.script.frame(rig.window);
+    rig.send(press(PointerKind::Down));
+    rig.script.frame(rig.window);
+    rig.send(press(PointerKind::Up));
+    rig.script.frame(rig.window);
+}
+
 /// Takes the first fork reply off the window's inbox, keeping the rest:
 /// the answer of where a message cuts, held for the test.
 fn hold_fork_reply(rig: &mut Rig) -> ev_desk::wiring::Mail {
@@ -601,8 +640,10 @@ fn a_message_fork_holds_the_one_slot_until_its_cut_is_known() {
     use ev_live::row::model::Role;
     let dir = tempfile::tempdir().unwrap();
     let (mut rig, bus) = rig(dir.path());
+    // the outbox has read its saved forks: the next fork reply is the cut
+    rig.settle("the outbox is loaded", |desk| !desk.fork_busy());
     let answer = message_row(&mut rig, Role::Answer);
-    click_control(&mut rig, answer, "Fork from this answer");
+    click_control_in_frames(&mut rig, answer, "Fork from this answer");
     let held = hold_fork_reply(&mut rig);
     // a second fork, by its button or by /fork, waits for the first
     let prompt = message_row(&mut rig, Role::User);
@@ -627,9 +668,11 @@ fn a_cut_that_lands_after_its_tab_closed_forks_nothing() {
     use ev_live::row::model::Role;
     let dir = tempfile::tempdir().unwrap();
     let (mut rig, bus) = rig(dir.path());
+    // the outbox has read its saved forks: the next fork reply is the cut
+    rig.settle("the outbox is loaded", |desk| !desk.fork_busy());
     let source = rig.desk().active_key().unwrap().clone();
     let answer = message_row(&mut rig, Role::Answer);
-    click_control(&mut rig, answer, "Fork from this answer");
+    click_control_in_frames(&mut rig, answer, "Fork from this answer");
     let held = hold_fork_reply(&mut rig);
     // the tab closes and the same session opens again in a new one
     rig.desk().run(ev_desk::keys::Action::CloseTab);
