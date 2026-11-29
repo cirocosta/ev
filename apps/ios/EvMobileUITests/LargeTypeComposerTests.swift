@@ -68,6 +68,9 @@ final class LargeTypeComposerTests: XCTestCase {
         XCTAssertTrue(model.exists)
         XCTAssertGreaterThanOrEqual(model.frame.minX, page.frame.minX)
         XCTAssertLessThanOrEqual(model.frame.maxX, page.frame.maxX)
+        // the page scrolled to the composer as the keyboard rose: Start
+        // is in view before any swipe.
+        XCTAssertLessThanOrEqual(start.frame.maxY, keyboard.frame.minY + 1, "Start above the keyboard at once")
         let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
         let before = start.frame
         let touch = origin.withOffset(CGVector(dx: page.frame.minX + 30, dy: keyboard.frame.minY - 110))
