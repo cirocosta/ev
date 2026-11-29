@@ -97,6 +97,8 @@ pub(crate) struct HomeFacts<'a> {
     /// Start can send.
     pub can_start: bool,
     pub images: &'a super::attach::Attachments,
+    /// The mode `/plan` or `/goal` turned the box into, as in a session.
+    pub aim: Option<composer::Aim>,
 }
 
 /// A session the server is asked for, as Home says it.
@@ -151,6 +153,10 @@ pub(crate) struct HomeOut {
     pub start: bool,
     pub pasted: Option<ev_host::ClipboardImage>,
     pub images: super::chips::Out,
+    /// `/plan` or `/goal` left the text and became the box's mode.
+    pub aim: Option<composer::Aim>,
+    /// Backspace in the empty box left its mode.
+    pub leave_aim: bool,
 }
 
 /// The placeholder of Home's box.
@@ -753,9 +759,34 @@ fn message_box(
     focus: &mut bool,
     out: &mut HomeOut,
 ) {
-    let field = composer::field_style(ui);
+    let mut field = composer::field_style(ui);
+    let mode = facts.aim.map(composer::Aim::mode);
+    if let Some((_, slot)) = mode.and_then(composer::Mode::look) {
+        // the session box's mode edge: 30 and 55 percent of the mode's ink
+        let tint = |alpha: u8| Paint::Indexed {
+            index: ev_draw::color::PaletteIndex(slot),
+            alpha,
+        };
+        field.border = Some((1.0, tint(77)));
+        field.focus_border = Some((super::controls::FOCUS_EDGE, tint(140)));
+    }
+    let placeholder = mode
+        .and_then(composer::Mode::placeholder)
+        .unwrap_or(PLACEHOLDER);
     let id = Id::new("message");
     let full = Id::within(ui.scoped(id), Id::new("message-field"));
+    // Backspace in an empty box leaves its mode, as deleting the command
+    // would; a held key that emptied the box does not
+    out.leave_aim = facts.aim.is_some()
+        && message.is_empty()
+        && ui.events().any(|e| {
+            e.target == Some(full)
+                && !e.consumed()
+                && matches!(&e.event, Event::Key(k)
+                    if k.key == Key::Backspace
+                        && k.state == ev_host::KeyState::Down
+                        && !k.repeat)
+        });
     let edge = if ui.focused() == Some(full) {
         field.focus_border
     } else {
@@ -805,7 +836,7 @@ fn message_box(
         let response = if let Some(with) = facts.directories {
             let claimed = inner.wants_tabs;
             let mut keys = DirectoryKeys::new(with, message, claimed);
-            let response = ui.text_field_with_hook(id, message, PLACEHOLDER, &inner, &mut keys);
+            let response = ui.text_field_with_hook(id, message, placeholder, &inner, &mut keys);
             keys.follow(message);
             let dismissed =
                 keys.dismissed != with.dismissed && keys.dismissed == Some(message.revision());
@@ -816,8 +847,17 @@ fn message_box(
             held_send = keys.held_send;
             response
         } else {
-            ui.text_field(id, message, PLACEHOLDER, &inner)
+            ui.text_field(id, message, placeholder, &inner)
         };
+        // as in a session's box: `/plan` or `/goal` and a space leave the
+        // text and become the box's mode
+        if response.changed
+            && facts.aim.is_none()
+            && !facts.locked
+            && let Some(aim) = composer::Aim::take(message)
+        {
+            out.aim = Some(aim);
+        }
         let directory = if out.accepted_directory.is_some() {
             None
         } else if response.changed {

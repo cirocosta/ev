@@ -170,7 +170,7 @@ To create a session:
 
 | Start from | What you get |
 | --- | --- |
-| Cmd-N, **New**, or **Go > Home** | The new session page: a message box that asks "What would you like to do?". Type `@` to add a project, a directory, or working copies. Use [Sources](session-sources.md) for named Git, GitHub PR, or Jira inputs. Opening the page creates nothing on a server; choose **Start** or send a message to create a session. |
+| Cmd-N, **New**, or **Go > Home** | The new session page: a message box that asks "What would you like to do?". Type `@` to add a project, a directory, or working copies. Use [Sources](session-sources.md) for named Git, GitHub PR, or Jira inputs. `/plan` or `/goal` and a space turn the box into that mode, as in a session. Opening the page creates nothing on a server; choose **Start** or send a message to create a session. |
 | Cmd-Shift-N, or **More > New in directory...** | The new directory session page. Choose the machine, then **Start without a project** (the session gets its own persistent folder on that machine) or enter an absolute path, or one under `~`, and choose **Start in directory**. |
 | `/new` in a session's message box | A session in the same directory as the current one. |
 | `ev view DIR` in a terminal | A session on the local server in `DIR`. |

@@ -372,6 +372,31 @@ pub enum Aim {
 }
 
 impl Aim {
+    /// Takes the command out of `field` and into the aim, keeping the
+    /// words after it and the caret on them; the separator goes with the
+    /// command. Home's box and the session's box share this.
+    pub(crate) fn take(field: &mut TextFieldState) -> Option<Self> {
+        if field.composition().is_some() {
+            return None;
+        }
+        let text = field.text();
+        let (aim, rest) = Self::parse(text)?;
+        let removed = text.len() - rest.len();
+        let (anchor, head) = field.selection();
+        let rest = rest.to_owned();
+        field.set_text(&rest);
+        field.select(anchor.saturating_sub(removed), head.saturating_sub(removed));
+        Some(aim)
+    }
+
+    /// The box's mode while this aim holds it.
+    pub(crate) fn mode(self) -> Mode {
+        match self {
+            Self::Plan => Mode::Plan,
+            Self::Goal => Mode::Goal,
+        }
+    }
+
     /// The aim a draft starts, with the text after the command. The
     /// command counts once whitespace follows it, the separator, so a
     /// word typed key by key, such as `/planner` or `/plan/notes`, stays
@@ -439,7 +464,7 @@ impl Mode {
 
     /// The palette slot of the mode's color, and the words above the box
     /// for a mode whose color alone does not say enough.
-    fn look(self) -> Option<(Option<&'static str>, u8)> {
+    pub(crate) fn look(self) -> Option<(Option<&'static str>, u8)> {
         match self {
             Self::Compose => None,
             Self::Plan => Some((None, role::MODE_PLAN)),
@@ -451,7 +476,7 @@ impl Mode {
     }
 
     /// What the empty box asks for in a mode that says no words.
-    fn placeholder(self) -> Option<&'static str> {
+    pub(crate) fn placeholder(self) -> Option<&'static str> {
         match self {
             Self::Plan => Some("Describe what to plan; Backspace leaves Plan mode"),
             Self::Goal => Some("Describe the goal; Enter sets it, Backspace leaves"),
@@ -638,17 +663,7 @@ impl Composer {
     /// keeping the words after it and the caret on them; the separator
     /// goes with the command.
     fn take_aim(&mut self) -> Option<Aim> {
-        if self.field.composition().is_some() {
-            return None;
-        }
-        let text = self.field.text();
-        let (aim, rest) = Aim::parse(text)?;
-        let removed = text.len() - rest.len();
-        let (anchor, head) = self.field.selection();
-        let rest = rest.to_owned();
-        self.field.set_text(&rest);
-        self.field
-            .select(anchor.saturating_sub(removed), head.saturating_sub(removed));
+        let aim = Aim::take(&mut self.field)?;
         self.aim = Some(aim);
         self.notice = None;
         self.armed = None;
