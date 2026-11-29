@@ -1672,14 +1672,19 @@ fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
     Ok(fields)
 }
 
-fn validate_fields(r: &OperationRequest) -> Result<()> {
-    let (takes, needs) = write_fields(&r.kind)?;
+fn check_review_summary(r: &OperationRequest) -> Result<()> {
     if r.kind == "review.create"
         && r.event.as_deref() != Some("APPROVE")
         && r.body.as_deref().is_none_or(|body| body.trim().is_empty())
     {
         return Err(SessionError::invalid("a review summary is required"));
     }
+    Ok(())
+}
+
+fn validate_fields(r: &OperationRequest) -> Result<()> {
+    let (takes, needs) = write_fields(&r.kind)?;
+    check_review_summary(r)?;
     let filled = |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
     let fields = [
         (
