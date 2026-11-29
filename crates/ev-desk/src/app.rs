@@ -1795,8 +1795,13 @@ impl Desk {
     /// what the reader asked for with the filters.
     fn sync_directory(&mut self) {
         let mut asked = std::mem::take(&mut self.filter_dirty);
-        let filter = self.filters.filter();
-        if self.hub_rows.sent.as_ref() != Some(&filter) {
+        if !self
+            .hub_rows
+            .sent
+            .as_ref()
+            .is_some_and(|sent| self.filters.sends(sent))
+        {
+            let filter = self.filters.filter();
             // only another selection is the reader's ask: new project
             // names for the same one change labels, and the held order
             // stays

@@ -1477,6 +1477,19 @@ macro_rules! states {
     };
 }
 
+/// The window with words typed in the sidebar's search: the filter the
+/// rows follow is the one sent, and a steady frame builds no other.
+fn sidebar_searched() -> Rig {
+    let mut rig = rig();
+    let field = rig.center_of("Search sessions").expect("the search field");
+    rig.click(field.x, field.y);
+    rig.type_text("fix");
+    for _ in 0..30 {
+        rig.nudge();
+    }
+    rig
+}
+
 fn narrow_credentials(compact: bool) -> Rig {
     let mut rig = common::credentials::rig(compact, false);
     rig.resize(640.0, 800.0);
@@ -1526,6 +1539,7 @@ states! {
     a_strip_that_overflows_allocates_nothing => overflowing_strip();
     a_closed_session_allocates_nothing => closed_session();
     home_allocates_nothing => home();
+    a_sidebar_search_allocates_nothing => sidebar_searched();
     home_with_a_chip_and_the_picker_open_allocates_nothing => home_picker();
     home_with_the_caret_in_a_ready_reference_allocates_nothing => home_ready_token();
     home_with_sources_for_a_screen_reader_allocates_nothing => home_sources();

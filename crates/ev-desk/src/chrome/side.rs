@@ -95,6 +95,22 @@ impl Filters {
             project_names: std::sync::Arc::clone(&self.names),
         }
     }
+
+    /// Whether `sent` is the filter these choices make, compared in place:
+    /// a frame whose filter did not change builds none.
+    pub fn sends(&self, sent: &ev_live::Filter) -> bool {
+        let project = match (self.project.as_deref(), &sent.project) {
+            (None, ev_live::ProjectFilter::Any)
+            | (Some(""), ev_live::ProjectFilter::Unassigned) => true,
+            (Some(id), ev_live::ProjectFilter::Id(sent)) => !id.is_empty() && **sent == *id,
+            _ => false,
+        };
+        sent.query == self.field.text()
+            && sent.machine.as_deref() == self.machine.as_deref()
+            && project
+            && sent.hide_closed
+            && sent.project_names == self.names
+    }
 }
 
 /// Whether two filters select the same sessions as the reader chose
@@ -527,4 +543,39 @@ fn item(ui: &mut Ui, styles: &Styles, at: u64, label: &str, chosen: bool) -> boo
         ..Item::new(label)
     };
     popup::item(ui, styles, &Popup::MENU, Id::new("item").with(at), row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Filters;
+
+    #[test]
+    fn the_sent_filter_is_compared_as_the_built_one_is() {
+        let choices = |query: &str, machine: Option<&str>, project: Option<&str>| {
+            let mut filters = Filters::default();
+            filters.field.set_text(query);
+            filters.machine = machine.map(str::to_owned);
+            filters.project = project.map(str::to_owned);
+            filters
+        };
+        let all: Vec<Filters> = ["", "fix"]
+            .into_iter()
+            .flat_map(|query| {
+                [None, Some("alpha")].into_iter().flat_map(move |machine| {
+                    [None, Some(""), Some("ev")]
+                        .into_iter()
+                        .map(move |project| choices(query, machine, project))
+                })
+            })
+            .collect();
+        for (a, filters) in all.iter().enumerate() {
+            for (b, other) in all.iter().enumerate() {
+                assert_eq!(
+                    filters.sends(&other.filter()),
+                    filters.filter() == other.filter(),
+                    "choices {a} against the filter of {b}"
+                );
+            }
+        }
+    }
 }
