@@ -140,7 +140,6 @@ pub struct FeedTab {
     code_headers: copy::CodeHeaders,
     pans: FxHashMap<u64, pan::Pose>,
     active_pans: Vec<u64>,
-    pan_controls: Vec<(u64, ev_draw::geom::Rect)>,
     diagram_headers: Vec<pan::Header>,
     presented_tiles: Vec<(
         ev_draw::image::ImageKey,
@@ -288,7 +287,6 @@ impl FeedTab {
             place_reads: 0,
             reveal: None,
             end_below: false,
-            pan_controls: Vec::new(),
             diagram_headers: Vec::new(),
             code_headers: copy::CodeHeaders::default(),
             pans: FxHashMap::default(),
@@ -702,7 +700,7 @@ impl FeedTab {
         }
         // answers that were laid out may be taller than their preview
         let headers_changed = self.code_headers.track(self.view.surface(), view);
-        let pan_changed = self.track_pan_controls(scale);
+        let pan_changed = self.track_diagram_headers(scale);
         let layout_width = self.view.surface().shown_viewport().w;
         self.judge_answers(if layout_width > 0.0 {
             layout_width

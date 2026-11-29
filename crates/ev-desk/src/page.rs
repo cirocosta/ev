@@ -708,8 +708,7 @@ impl Desk {
                 if let Some((order, text)) = tab.data.copy_code_controls(ui, &mut self.float_marks) {
                     clipboard.offer(order, FeedCopy::Text(text));
                 }
-                tab.data.diagram_header_controls(ui, self.workbench.transcript_width(serial), self.md_retirement.tiles(self.wiring.hub()));
-                tab.data.pan_controls(ui, &mut self.float_marks, self.md_retirement.tiles(self.wiring.hub()));
+                tab.data.diagram_header_controls(ui, &self.styles, self.workbench.transcript_width(serial), self.md_retirement.tiles(self.wiring.hub()));
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
                     jump = jump_to_latest(ui, area, &mut self.float_marks);
                 }

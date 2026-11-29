@@ -64,4 +64,20 @@ fn capture(width: u16, dark: bool, directory: &std::path::Path) {
         if dark { "dark" } else { "light" }
     );
     window.save(directory, &name);
+    // the header's words show only while the pointer is on the drawing
+    let body = window.desk().feed().and_then(|feed| {
+        feed.view().surface().shown_rows().find_map(|row| {
+            let body = row.chunk?.hit_rect(crate::feed::hit::EXPAND)?;
+            Some((row.rect.x + body.x + 40.0, row.rect.y + body.y + 20.0))
+        })
+    });
+    if let Some(point) = body {
+        window.send(ev_host::Event::Pointer(ev_host::Pointer::new(
+            ev_host::PointerKind::Moved,
+            point,
+        )));
+        window.draw();
+        window.draw();
+        window.save(directory, &format!("{name}-hover"));
+    }
 }
