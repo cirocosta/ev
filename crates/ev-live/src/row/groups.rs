@@ -240,10 +240,11 @@ impl Agg {
         self.calls + self.thoughts
     }
 
-    /// One sentence for the run, as the iOS app's `ToolSummary` says it:
+    /// One sentence for the run, in the iOS app's `ToolSummary` words:
     /// "Ran 3 commands, read 2 files", or "2 thoughts" for a run with no
-    /// calls; "and thought" ends one that also thought. Past three kinds
-    /// the rest are summed: "Ran 3 commands, read 2 files, 4 other calls".
+    /// calls. Past three kinds the rest are summed: "Ran 3 commands, read
+    /// 2 files, 4 other calls". Unlike iOS, "and thought" ends a run that
+    /// also thought, so the thinking it holds is not hidden.
     fn label(&self) -> String {
         if self.calls == 0 {
             return plural(self.thoughts, "thought", "thoughts");

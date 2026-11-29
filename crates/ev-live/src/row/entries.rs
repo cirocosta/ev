@@ -442,7 +442,7 @@ impl EditRun {
     pub(crate) fn ending_at(transcript: &Transcript, end: usize) -> Option<Self> {
         let entries = &transcript.entries;
         let mut head = end;
-        while head > 0 && head <= end && same_edit(entries.get(head - 1)?, entries.get(head)?) {
+        while head > 0 && same_edit(entries.get(head - 1)?, entries.get(head)?) {
             head -= 1;
         }
         let mut run = Self::start(transcript, head)?;

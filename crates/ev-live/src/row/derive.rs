@@ -395,11 +395,9 @@ impl Deriver<'_> {
         for row in rows {
             self.rows.push(row);
         }
-        if at < self.index.entries.len() {
-            self.index.entries[at] = entry;
-        } else {
-            self.index.entries.push(entry);
-        }
+        // entries are derived in order, past the last one derived
+        debug_assert_eq!(at, self.index.entries.len());
+        self.index.entries.push(entry);
     }
 
     /// Writes the run of edits' count on its first row, once a derive.
@@ -427,8 +425,9 @@ impl Deriver<'_> {
         self.rows.set(at, row);
     }
 
-    /// The rows of a whole turn and where they are. `old` holds the rows
-    /// and layout the turn had, whose equal rows are kept.
+    /// Drops the rows of entries the transcript no longer has: a rewind
+    /// or a dropped trailing note. A run of edits cut short is counted
+    /// again from what is left.
     fn truncate_entries(&mut self) {
         let have = self.transcript.entries.len();
         if have < self.index.entries.len() {
@@ -447,7 +446,10 @@ impl Deriver<'_> {
         }
     }
 
-    /// Takes the offsets of the items after `item` by `delta` rows.
+    /// Brings entry `entry`'s rows to what the transcript now says: a note
+    /// or a setup line in place, a turn's new items, head and end. An
+    /// entry of another kind, or one that gained or lost its row, is
+    /// derived again from there.
     fn refresh_entry(&mut self, entry: usize) {
         let transcript = self.transcript;
         let Some(current) = transcript.entries.get(entry) else {
