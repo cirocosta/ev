@@ -1236,11 +1236,19 @@ pub(crate) struct FeedKeys {
     /// The words typed with no command modifier, which belong in the
     /// message box unless a search takes them.
     pub(crate) typed: Option<String>,
-    /// Tab (`1`) and Shift-Tab (`-1`), the net of the frame's presses:
-    /// the keyboard steps through the fold headings in view.
-    pub(crate) fold_step: isize,
-    /// Enter or Space on the fold heading the keyboard is on.
-    pub(crate) fold_toggle: bool,
+    /// Tab, Shift-Tab, Enter and Space on the fold headings, in the
+    /// order pressed: a Tab then an Enter in one frame toggles the heading
+    /// the Tab reached.
+    pub(crate) fold: Vec<FoldKey>,
+}
+
+/// One key on the feed's fold headings.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FoldKey {
+    /// Tab (forward) or Shift-Tab.
+    Step { forward: bool },
+    /// Enter or Space: toggle the heading the keyboard is on.
+    Toggle,
 }
 
 /// The keyboard's fold heading, ringed like a focused button around the
@@ -1296,16 +1304,18 @@ fn feed_input(ui: &Ui, feed: Id, searching: bool, fold_focus: bool) -> FeedKeys 
                     }
                     Key::Escape => keys.escape = true,
                     Key::Tab if plain => {
-                        keys.fold_step += if k.modifiers.contains(Modifiers::SHIFT) {
-                            -1
-                        } else {
-                            1
-                        };
+                        let forward = !k.modifiers.contains(Modifiers::SHIFT);
+                        keys.fold.push(FoldKey::Step { forward });
                     }
+                    // a heading is the target when the keyboard was on one
+                    // or a Tab earlier in the frame moved it there
                     Key::Enter | Key::Space | Key::Char { typed: ' ', .. }
-                        if plain && fold_focus && keys.typed.is_none() && !k.repeat =>
+                        if plain
+                            && (fold_focus || !keys.fold.is_empty())
+                            && keys.typed.is_none()
+                            && !k.repeat =>
                     {
-                        keys.fold_toggle = true;
+                        keys.fold.push(FoldKey::Toggle);
                         continue;
                     }
                     Key::Char { base: 'c', .. }

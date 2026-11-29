@@ -127,3 +127,74 @@ fn escape_takes_the_keyboard_off_the_heading_back_to_the_feed() {
     assert_eq!(rig.script.handler().focused_node_id(), Some(feed));
     assert!(!rig.desk().feed().unwrap().has_fold_focus());
 }
+
+fn press(key: Key, hardware: u16) -> ev_host::Event {
+    ev_host::Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, key)
+            .with_modifiers(Modifiers::NONE)
+            .with_code(hardware),
+    )
+}
+
+#[test]
+fn keys_in_one_frame_act_in_the_order_pressed() {
+    let (tab_key, enter) = ((Key::Tab, code::TAB), (Key::Enter, code::RETURN));
+    let mut rig = Rig::with_journal(&fixture("recall"));
+    rig.desk().focus_feed();
+    rig.nudge();
+    // from no heading, Tab Tab Enter in one frame opens the heading the
+    // second Tab reached: the recall
+    for (key, hardware) in [tab_key, tab_key, enter] {
+        rig.send(press(key, hardware));
+    }
+    rig.pump();
+    rig.nudge();
+    assert_eq!(ring(&rig).as_deref(), Some("Recalled 1 memory, expanded"));
+    // three Enters then Tab: three toggles of the recall, then the step
+    for (key, hardware) in [enter, enter, enter, tab_key] {
+        rig.send(press(key, hardware));
+    }
+    rig.pump();
+    rig.nudge();
+    let memory = rows_where(&mut rig, |b| matches!(b, RowBody::Memory(_)))[0].0;
+    assert_eq!(rig.desk().feed().unwrap().fold_open(memory), Some(false));
+    let next = ring(&rig).expect("the next heading");
+    assert!(!next.starts_with("Recalled"), "{next}");
+}
+
+#[test]
+fn a_heading_scrolled_out_of_view_lets_the_keyboard_go() {
+    use ev_desk::staged_feed::{FeedWorld, journal};
+    let mut rig = Rig::with_journal(&journal(FeedWorld::Recalls).text());
+    let heads = rows_where(&mut rig, |b| matches!(b, RowBody::Memory(_)));
+    rig.desk().focus_feed();
+    rig.nudge();
+    for _ in 0..4 {
+        if ring(&rig).is_some_and(|r| r.starts_with("Recalled 256")) {
+            break;
+        }
+        tab(&mut rig, false);
+    }
+    assert!(ring(&rig).is_some_and(|r| r.starts_with("Recalled 256")));
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    rig.nudge();
+    let open = |rig: &mut Rig| rig.desk().feed().unwrap().fold_open(heads[0].0);
+    assert_eq!(open(&mut rig), Some(true));
+    // its 256 facts push it out of view
+    rig.desk()
+        .feed()
+        .unwrap()
+        .view()
+        .surface_mut()
+        .scroll_to(ev_ui::surface::Anchor::Tail);
+    rig.nudge();
+    rig.nudge();
+    assert_eq!(ring(&rig), None, "no ring for a heading out of view");
+    rig.key(Key::Space, Modifiers::NONE, code::SPACE);
+    rig.nudge();
+    assert_eq!(
+        open(&mut rig),
+        Some(true),
+        "Space did not fold an unseen row"
+    );
+}
