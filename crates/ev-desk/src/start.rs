@@ -472,6 +472,37 @@ impl Desk {
         })
     }
 
+    /// What Home's strip says about the token under the caret, in a line:
+    /// for tests and walkthroughs.
+    pub fn home_strip(&self) -> Option<String> {
+        use crate::chrome::refs::{PREFIXES, Reading};
+        let start = self.start.as_ref()?;
+        let (token, reading) = start.refs.reading(&start.message)?;
+        Some(match reading {
+            Reading::Prefixes(fits) => format!(
+                "kinds: {}",
+                fits.iter()
+                    .map(|&at| PREFIXES[at].0)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            Reading::Partial { what, expect, .. } => format!("{what}: needs {expect}"),
+            Reading::Ready { title, detail, .. } => format!("{title} {detail}"),
+            Reading::Wrong(why) => format!("@{token}: {why}"),
+        })
+    }
+
+    /// Home's references that do not read: all of them, and those drawn red.
+    pub fn home_broken(&mut self) -> (usize, usize) {
+        let Some(start) = self.start.as_mut() else {
+            return (0, 0);
+        };
+        (
+            start.refs.unresolved_all(&start.message).len(),
+            start.refs.unresolved(&start.message).len(),
+        )
+    }
+
     /// The rows of Home's picker and the one the keyboard is on, while it
     /// shows.
     pub fn start_picker(&self) -> Option<(Vec<String>, usize)> {
