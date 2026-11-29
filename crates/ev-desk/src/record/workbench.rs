@@ -733,6 +733,27 @@ pub struct HomePicks {
     pub effort: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub permission: String,
+    /// Sources attached on Home lately, most recent first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<RecentSource>,
+}
+
+/// A source attached on Home, for the picker to offer again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentSource {
+    /// The token that brings it back, without the `@`.
+    pub token: String,
+    /// What the picker's row says.
+    pub label: String,
+    /// "repository", "pull request" or "ticket".
+    pub kind: String,
+    /// What the server copies from, to tell one source from another.
+    pub url: String,
+    /// The project it was attached with; empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
+    /// When, in seconds since the epoch.
+    pub used: u64,
 }
 
 /// An unsent message.

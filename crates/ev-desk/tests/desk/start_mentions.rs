@@ -326,9 +326,14 @@ fn the_line_says_where_a_session_runs_and_new_carries_the_sidebar_filters() {
 fn at_opens_a_picker_that_filters_moves_and_takes_a_mention_as_a_chip() {
     let (mut rig, ledger) = rig();
     rig.type_text("fix the tests @");
+    // the kinds of source first, then the places
     assert_eq!(
         rows(&mut rig),
         [
+            "gh:",
+            "gh-pr:",
+            "jira:",
+            "git:",
             "Research",
             "Website",
             "alpha",
@@ -342,12 +347,14 @@ fn at_opens_a_picker_that_filters_moves_and_takes_a_mention_as_a_chip() {
     // row, round the ends
     key(&mut rig, Key::Backspace, code::BACKSPACE);
     rig.type_text("s");
-    assert_eq!(rows(&mut rig), ["Research", "Website"]);
+    // "s" begins ssh, a word of git:
+    assert_eq!(rows(&mut rig), ["git:", "Research", "Website"]);
     assert_eq!(rig.desk().start_picker().map(|(_, at)| at), Some(0));
     key(&mut rig, Key::Down, code::ARROW_DOWN);
     key(&mut rig, Key::Down, code::ARROW_DOWN);
+    key(&mut rig, Key::Down, code::ARROW_DOWN);
     key(&mut rig, Key::Up, code::ARROW_UP);
-    assert_eq!(rig.desk().start_picker().map(|(_, at)| at), Some(1));
+    assert_eq!(rig.desk().start_picker().map(|(_, at)| at), Some(2));
     // Tab takes it: a chip, and the query leaves the text
     key(&mut rig, Key::Tab, code::TAB);
     assert_eq!(rig.desk().start_mentions(), ["Website"]);
@@ -555,7 +562,11 @@ fn a_catalog_that_is_still_being_asked_for_says_so() {
     assert!(rig.center_of(ev_desk::mention::LOADING).is_some());
     ledger.hold_projects.store(false, Ordering::SeqCst);
     catalogs_answered(&mut rig, 2);
-    assert_eq!(rows(&mut rig)[..2], ["Research", "Website"]);
+    let shown = rows(&mut rig);
+    assert!(
+        shown.windows(2).any(|w| w == ["Research", "Website"]),
+        "{shown:?}"
+    );
     assert!(rig.center_of(ev_desk::mention::LOADING).is_none());
 }
 
