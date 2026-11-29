@@ -5750,7 +5750,7 @@ async fn retired_goal_turn_budget_requests_do_not_change_state() {
         request(app.clone(), "POST", "/v1/sessions", &create)
             .await
             .status(),
-        StatusCode::CREATED
+        StatusCode::OK
     );
     let session = app.sessions.get(&id).unwrap();
     let before = session.last_seq();

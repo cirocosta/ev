@@ -1763,6 +1763,44 @@ fn restart_pauses_goal_even_when_crash_precedes_first_input() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn restart_keeps_a_historical_turn_limited_goal_stopped_until_resume() {
+    let script = Script::new(vec![]);
+    script.release.store(false, Ordering::Release);
+    let (root, manager, session) = fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    let goal = new_id();
+    {
+        let mut owner = lock(&session.inner);
+        for change in [
+            json!({"id":goal,"action":"set","objective":"Finish","budget":8}),
+            json!({"id":goal,"action":"limit","limit":"turns","reason":"Used its 8 turns"}),
+        ] {
+            session
+                .append(&mut owner, "goal", "goal", change, AppendClass::Normal)
+                .unwrap();
+        }
+    }
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script.clone()));
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    let info = session.info();
+    assert_eq!(info["goal"]["status"], "budget_limited");
+    assert_eq!(info["goal"]["reason"], "Used its 8 turns");
+    assert_eq!(info["queued"], 0);
+    assert!(lock(&script.requests).is_empty());
+    session.goal("client", json!({"action":"resume"})).unwrap();
+    wait(|| lock(&script.requests).len() == 1);
+    assert_eq!(session.info()["goal"]["id"], goal);
+    assert_eq!(session.info()["goal"]["status"], "working");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn native_question_schema_accepts_model_output_and_records_answer() {
     let script = Script::new(vec![
         Message {
@@ -3555,10 +3593,11 @@ fn goal_token_budget_skips_effects_and_requests_a_wrap_up() {
         ..settings_for_test()
     };
     let (root, manager, session) = fixture_as(Arc::new(script.clone()), settings);
+    let id = new_id();
     session
         .goal(
             "client",
-            json!({"id":new_id(),"action":"set","objective":"Finish","token_budget":5}),
+            json!({"id":id,"action":"set","objective":"Finish","token_budget":5}),
         )
         .unwrap();
     wait(|| script.requests().len() == 2);
@@ -3586,6 +3625,34 @@ fn goal_token_budget_skips_effects_and_requests_a_wrap_up() {
             .contains("goal token budget has been reached")
     );
     assert!(!root.join("over-budget").exists());
+    let resume = || session.goal("client", json!({"action":"resume"}));
+    let before = session.last_seq();
+    assert_eq!(resume().unwrap_err().code, ErrorCode::Conflict);
+    assert_eq!(session.last_seq(), before);
+    session
+        .goal("client", json!({"action":"edit","token_budget":10}))
+        .unwrap();
+    assert_eq!(resume().unwrap_err().code, ErrorCode::Conflict);
+    session
+        .goal("client", json!({"action":"edit","token_budget":0}))
+        .unwrap();
+    let edited = session.info()["goal"].clone();
+    assert_eq!(edited["id"], id);
+    assert_eq!(edited["status"], "budget_limited");
+    assert_eq!(edited["tokens_used"], 10);
+    assert!(edited.get("token_budget").is_none());
+    assert_eq!(
+        lock(&script.requests).len(),
+        2,
+        "editing does not start work"
+    );
+    resume().unwrap();
+    wait(|| lock(&script.requests).len() == 3);
+    assert_eq!(session.info()["goal"]["status"], "working");
+    session.goal("client", json!({"action":"pause"})).unwrap();
+    script.release.store(true, Ordering::Release);
+    done(&session);
+    assert_eq!(session.info()["goal"]["tokens_used"], 15);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
