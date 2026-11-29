@@ -618,8 +618,12 @@ impl Folder {
         }
         // what the fold touched is derived at the next snapshot.
         self.transcript.take_touched(&mut self.touched);
-        if let Some(lowest) = self.touched.iter().map(|touched| touched.entry).min() {
-            self.summary_touch = Some(self.summary_touch.map_or(lowest, |old| old.min(lowest)));
+        if let Some(lowest) = self.transcript.take_summary_touch() {
+            self.summary_touch = Some(match self.summary_touch {
+                Some(usize::MAX) => usize::MAX,
+                _ if lowest == usize::MAX => usize::MAX,
+                old => old.map_or(lowest, |old| old.min(lowest)),
+            });
         }
         if self.edits.watching() {
             for touched in &self.touched {

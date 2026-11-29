@@ -1224,7 +1224,8 @@ mod tests {
             }
             let mut touched = Vec::new();
             self.t.take_touched(&mut touched);
-            let lowest = touched.iter().map(|t| t.entry).min();
+            // as the folder does: only what can change a total
+            let lowest = self.t.take_summary_touch();
             let running = matches!(
                 self.t.entries.last(),
                 Some(Entry::Turn(turn)) if turn.end.is_none()
@@ -1411,6 +1412,53 @@ mod tests {
             ),
         ]);
         assert_eq!(*got, summarize(&follow.t, now()));
+    }
+
+    #[test]
+    fn revising_an_early_utterance_walks_no_save_again() {
+        let event = |seq: u64, kind: &str, body: serde_json::Value| -> Event {
+            let mut line = json!({"seq": seq, "time": "2026-10-18T10:00:00Z", "type": kind});
+            line[kind.replace('.', "_")] = body;
+            serde_json::from_value(line).unwrap()
+        };
+        let mut follow = Follow::new();
+        let mut seq = 0;
+        let mut next = |kind: &str, body: serde_json::Value| {
+            seq += 1;
+            event(seq, kind, body)
+        };
+        let utterance = |text: &str| {
+            json!({"action": "utterance", "room": "r", "generation": 1,
+                "utterance_id": "1", "role": "user", "text": text})
+        };
+        let mut events = vec![
+            next("session", json!({"id": "s", "cwd": "/w"})),
+            next("turn.start", json!({"id": "t1"})),
+            next("message", json!({"role": "user", "text": "go"})),
+            next("turn.end", json!({"id": "t1", "status": "done"})),
+            next("voice", utterance("yeah")),
+        ];
+        let saves = 10_000;
+        for _ in 0..saves {
+            events.push(next(
+                "file.edit",
+                json!({"client": "ev-desk-1", "edit": {"path": "/w/a.rs", "added": 1, "removed": 0,
+                    "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}),
+            ));
+        }
+        for e in &events {
+            follow.push(e);
+        }
+        let walked = follow.z.walked;
+        for n in 0..5 {
+            let got = follow.push(&next("voice", utterance(&format!("yeah, take {n}"))));
+            assert_eq!(*got, summarize(&follow.t, now()), "after correction {n}");
+        }
+        assert!(
+            follow.z.walked - walked < 2 * NOTE_STRIDE,
+            "the saves were walked again: {} entries",
+            follow.z.walked - walked
+        );
     }
 
     #[test]
