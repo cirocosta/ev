@@ -453,6 +453,17 @@ enum HeldPlace {
         return measured.y + visible - peek
     }
 
+    /// Whether a new measure `y` of the held message is news: the first
+    /// for `target`, or a move of half a point or more. The floor is made
+    /// from the measure, and a floor that changed by a rounding error
+    /// moved the row by another, so an exact comparison chased
+    /// 5203.222222222221 and ...223 for minutes, the main thread at a
+    /// full core, and Back could not draw the page under it (#1839).
+    static func remeasured(_ was: (id: String, y: CGFloat)?, target: String, y: CGFloat) -> Bool {
+        guard let was, was.id == target else { return true }
+        return abs(was.y - y) >= 0.5
+    }
+
     /// A drag of the feed has ended, as one that puts the keyboard away
     /// does: the reader moved the feed themselves, and the hold gives up
     /// its room. Kept, that room stays under a short reply as a blank
