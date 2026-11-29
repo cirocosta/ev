@@ -239,12 +239,45 @@ struct PendingStartTests {
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path()) }
         try Data().write(to: s.root.appending(path: ".acknowledged.d"))
         await s.firsts.settle(s.attempt.firstInput, at: SessionRef(server: server, id: s.attempt.id))
-        let kept = await s.starts.all()
-        #expect(kept.count == 1, "the only record of the photo's cleanup went")
-        #expect(kept.first?.retiring == true)
+        let name = try #require(s.inbox.name(of: s.photo))
+        #expect(await s.starts.retired().map(\.sources) == [[name]], "the only record of the photo's cleanup went")
+        #expect(await s.starts.all().isEmpty, "still offered as a start")
         let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
         #expect(await s.starts.offered(in: model, firsts: s.firsts, inbox: s.inbox) { $0 } == nil)
         #expect(ShareIntake.isClaimed(s.photo), "a photo no cleanup could retire was given back")
+    }
+
+    /// Retiring a start with eight 1 MiB photos (#1893 review): the
+    /// record that makes it authoritative is a small receipt, and the
+    /// start with its photo bytes is never written again. Here no marker
+    /// can be written, so the receipt is what stays.
+    @Test func aRetirementWritesAReceiptNotThePhotos() async throws {
+        let s = try await handedOff()
+        let photo = Composer.Photo(bytes: Data(repeating: 7, count: 1 << 20), mime: "image/jpeg")
+        var attempt = s.attempt
+        attempt.photos = (0 ..< 8).map { _ in
+            var p = StartPhoto(photo: photo)
+            p.source = s.photo
+            return p
+        }
+        try await s.starts.save(#require(PendingStart(attempt, inbox: s.inbox)))
+        try Data().write(to: s.root.appending(path: ".acknowledged.d"))
+        let before = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        #expect(before.count == 1)
+
+        let clock = ContinuousClock()
+        let ref = SessionRef(server: server, id: attempt.id)
+        let took = await clock.measure { await s.firsts.settle(attempt.firstInput, at: ref) }
+        let after = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.fileSizeKey]
+        )
+        let written = try after.map { try $0.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 }.reduce(0, +)
+        print("RETIRE 8 x 1 MiB: \(took), \(written) bytes left on disk in \(after.count) file(s)")
+        #expect(written < 4096, "the photos were written again: \(written) bytes")
+        let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
+        #expect(await s.starts.offered(in: model, firsts: s.firsts, inbox: s.inbox) { $0 } == nil)
+        #expect(ShareIntake.isClaimed(s.photo))
     }
 
     /// [dot]'s case on #1941: no marker can be written and the start's
@@ -263,7 +296,8 @@ struct PendingStartTests {
 
         let ref = SessionRef(server: server, id: s.attempt.id)
         await s.firsts.settle(s.attempt.firstInput, at: ref)
-        #expect(await s.starts.all().first?.retiring != true)
+        #expect(await s.starts.retired().isEmpty, "retired without a receipt")
+        #expect(await s.starts.all().count == 1)
 
         let starts = PendingStarts(directory: directory, inbox: s.inbox)
         let firsts = FirstInputs(directory: firstsDirectory, starts: starts)

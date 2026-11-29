@@ -25,7 +25,7 @@ struct PendingStart: Codable, Equatable {
     let photos: [StagedPhoto]
     /// Each photo's shared file in the inbox (`ShareInbox.name(of:)`),
     /// so a start kept after a relaunch can still acknowledge it.
-    var sources: [String?]
+    let sources: [String?]
     /// Empty for a folder of its own.
     let repositories: [EvClient.Repository]
     let issues: [EvClient.GitHubIssueInput]
@@ -34,9 +34,6 @@ struct PendingStart: Codable, Equatable {
     let settings: StartSettings
     let permissions: String?
     let at: Date
-    /// Its first message was handed off, and only its shared photos'
-    /// cleanup is left: it is never offered for its input again (#1893).
-    var retiring: Bool?
 
     init?(_ attempt: Attempt, inbox: ShareInbox? = nil, now: Date = .now) {
         guard let settings = attempt.settings, let pairing = attempt.pairing, !attempt.photos.isEmpty else {
@@ -130,11 +127,14 @@ actor PendingStarts {
         try JSONEncoder().encode(start).write(to: file(start.server, start.session), options: .atomic)
     }
 
-    /// Every start still pending, oldest first.
+    /// Every start still pending, oldest first; one retired, whose
+    /// record could not be deleted, is not.
     func all() -> [PendingStart] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
+        let retired = Set(names.filter { $0.hasSuffix(Self.receipt) }.map { $0.dropLast(Self.receipt.count) })
         return names.compactMap { name in
-            guard let data = try? Data(contentsOf: directory.appending(path: name)) else { return nil }
+            guard name.hasSuffix(Self.record), !retired.contains(name.dropLast(Self.record.count)),
+                  let data = try? Data(contentsOf: directory.appending(path: name)) else { return nil }
             return try? JSONDecoder().decode(PendingStart.self, from: data)
         }
         .sorted { $0.at < $1.at }
@@ -146,47 +146,95 @@ actor PendingStarts {
     /// own record of the input, or the two would disagree after a
     /// relaunch and the start be offered again (#1893).
     func settle(server: URL, session: String, input: String) -> Bool {
-        let url = file(server, session)
-        guard let data = try? Data(contentsOf: url),
-              let start = try? JSONDecoder().decode(PendingStart.self, from: data), start.firstInput == input
-        else { return true }
-        return retire(server: server, session: session) != nil
+        guard let head = head(server, session), head.firstInput == input else { return true }
+        return retire(head) != nil
+    }
+
+    /// What a start's retirement keeps until its shared photos are safe
+    /// (#1893): which start it was and the photos' names in the inbox. It
+    /// is small, and once written it is what says the start is retired:
+    /// the start with its photo bytes is never written again.
+    struct Retired: Codable, Equatable {
+        let server: URL
+        let session: String
+        var sources: [String]
     }
 
     /// The start's first message was handed off, and its shared photos
-    /// are safe elsewhere. The record is first rewritten as a start for
-    /// their cleanup only, which is never offered for its input: that
-    /// receipt is what makes the retirement authoritative. Then the
-    /// photos are marked in the inbox, which hides them across launches,
-    /// and the record goes; one no marker could be written for keeps it
-    /// (#1893). Gives the photos' files, for a caller that also unlinks
-    /// them; nil when the receipt could not be written, and the start is
-    /// left as it was.
+    /// are safe elsewhere. A small receipt is written first, which makes
+    /// the retirement authoritative: the start is never offered for its
+    /// input again. Then the start's record goes, and the photos are
+    /// marked in the inbox, which hides them across launches; the receipt
+    /// goes once every photo is marked (#1893). Gives the photos' files,
+    /// for a caller that also unlinks them; nil when the receipt could
+    /// not be written, and the start is left as it was.
     @discardableResult
     func retire(server: URL, session: String) -> [URL]? {
-        let url = file(server, session)
-        guard let data = try? Data(contentsOf: url), var start = try? JSONDecoder().decode(
-            PendingStart.self,
-            from: data
-        )
-        else { return [] }
-        let files = inbox.map { inbox in start.sources.compactMap(\.self).map(inbox.file(named:)) } ?? []
-        guard let inbox, !files.isEmpty else {
-            try? FileManager.default.removeItem(at: url)
+        guard let head = head(server, session) else { return [] }
+        return retire(head)
+    }
+
+    private func retire(_ head: Head) -> [URL]? {
+        let names = head.sources.compactMap(\.self)
+        guard let inbox, !names.isEmpty else {
+            try? FileManager.default.removeItem(at: file(head.server, head.session))
             return []
         }
-        if start.retiring != true {
-            start.retiring = true
-            guard (try? save(start)) != nil else { return nil }
-        }
-        let unmarked = Set(inbox.mark(files).compactMap(inbox.name(of:)))
+        let retired = Retired(server: head.server, session: head.session, sources: names)
+        guard (try? write(retired)) != nil else { return nil }
+        try? FileManager.default.removeItem(at: file(head.server, head.session))
+        return mark(retired, in: inbox)
+    }
+
+    /// Marks a retired start's photos, and drops its receipt once all
+    /// are marked or gone; gives their files.
+    private func mark(_ retired: Retired, in inbox: ShareInbox) -> [URL] {
+        let files = retired.sources.map(inbox.file(named:))
+        let unmarked = inbox.mark(files).compactMap(inbox.name(of:))
         if unmarked.isEmpty {
-            try? FileManager.default.removeItem(at: url)
-        } else {
-            start.sources = start.sources.map { $0.flatMap { unmarked.contains($0) ? $0 : nil } }
-            try? save(start)
+            try? FileManager.default.removeItem(at: file(retired.server, retired.session, Self.receipt))
+        } else if unmarked.count < retired.sources.count {
+            var left = retired
+            left.sources = unmarked
+            try? write(left)
         }
         return files
+    }
+
+    /// The retired starts whose photos are not all marked yet.
+    func retired() -> [Retired] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
+        return names.filter { $0.hasSuffix(Self.receipt) }.compactMap { name in
+            (try? Data(contentsOf: directory.appending(path: name)))
+                .flatMap { try? JSONDecoder().decode(Retired.self, from: $0) }
+        }
+    }
+
+    /// Marks again the photos of a start retired earlier: gives their
+    /// files, for a caller that also claims and unlinks them.
+    func retry(_ retired: Retired) -> [URL] {
+        inbox.map { mark(retired, in: $0) } ?? []
+    }
+
+    /// Of a start's record, only what retiring it needs: its photo bytes
+    /// are parsed past, never decoded.
+    private struct Head: Decodable {
+        let server: URL
+        let session: String
+        let firstInput: String
+        let sources: [String?]
+    }
+
+    private func head(_ server: URL, _ session: String) -> Head? {
+        (try? Data(contentsOf: file(server, session))).flatMap { try? JSONDecoder().decode(Head.self, from: $0) }
+    }
+
+    private func write(_ retired: Retired) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(retired).write(
+            to: file(retired.server, retired.session, Self.receipt),
+            options: .atomic
+        )
     }
 
     /// The start's message is kept elsewhere now, or it never reached
@@ -195,9 +243,12 @@ actor PendingStarts {
         try? FileManager.default.removeItem(at: file(server, session))
     }
 
-    private func file(_ server: URL, _ session: String) -> URL {
+    private static let record = ".json"
+    private static let receipt = ".retired"
+
+    private func file(_ server: URL, _ session: String, _ suffix: String = PendingStarts.record) -> URL {
         let digest = SHA256.hash(data: Data("\(server.absoluteString)\n\(session)".utf8))
-        return directory.appending(path: digest.withUnsafeBytes(Hex.encode) + ".json")
+        return directory.appending(path: digest.withUnsafeBytes(Hex.encode) + suffix)
     }
 }
 
@@ -216,27 +267,33 @@ extension PendingStarts {
         cleanup: ShareIntake.Cleanup? = nil
     ) async -> (PendingStart, EvClient)? {
         let inbox = inbox ?? self.inbox
-        for start in await all() {
-            // a start left for its photos' cleanup only is never offered
-            // for its input: its cleanup is tried again.
-            if start.retiring != true {
-                guard let client = model.client(for: start.server), client.endpoint.pairing == start.pairing else {
-                    continue
-                }
-                let ref = SessionRef(server: start.server, id: start.session)
-                guard let kept = await firsts.pending(ref, pairing: start.pairing), kept.input.id == start.firstInput
-                else { return (start, client) }
-            }
-            // claimed in this process at once, marked on disk before the
-            // record goes, then unlinked.
-            let retiring = inbox.map { inbox in
+        func claim(_ names: [String]) -> Task<Void, Never>? {
+            inbox.map { inbox in
                 ShareIntake.retire(
-                    start.sources.compactMap(\.self).map(inbox.file(named:)),
+                    names.map(inbox.file(named:)),
                     cleanup: cleanup ?? { files in await Task.detached { inbox.acknowledge(files) }.value }
                 )
             }
+        }
+        // a retired start is never offered for its input: its photos are
+        // claimed in this process and marked again.
+        for retired in await retired() {
+            let claimed = claim(retired.sources)
+            await retry(retired)
+            await claimed?.value
+        }
+        for start in await all() {
+            guard let client = model.client(for: start.server), client.endpoint.pairing == start.pairing else {
+                continue
+            }
+            let ref = SessionRef(server: start.server, id: start.session)
+            guard let kept = await firsts.pending(ref, pairing: start.pairing), kept.input.id == start.firstInput
+            else { return (start, client) }
+            // claimed in this process at once, retired on disk, then
+            // unlinked.
+            let claimed = claim(start.sources.compactMap(\.self))
             await retire(server: start.server, session: start.session)
-            await retiring?.value
+            await claimed?.value
         }
         return nil
     }
