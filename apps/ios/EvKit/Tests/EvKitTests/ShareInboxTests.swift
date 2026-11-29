@@ -1,5 +1,6 @@
 @testable import EvKit
 import Foundation
+import os
 import Testing
 
 /// Shared pictures reach the app whole and in order, and go only when
@@ -82,6 +83,52 @@ struct ShareInboxTests {
         #expect(inbox.waiting() == [files[1]])
         #expect(ShareInbox(root: root).waiting() == [files[1]], "and after a relaunch")
         #expect(inbox.name(of: files[1]).map(inbox.file(named:)) == files[1])
+    }
+
+    /// Cleanups that overlap, each of a file that cannot be removed:
+    /// every one is recorded, none lost to another's write, so a fresh
+    /// inbox offers none of them again (#1893).
+    @Test func overlappingAcknowledgementsAreAllRecorded() throws {
+        let inbox = ShareInbox(root: root)
+        var folders: [URL] = []
+        for s in 0 ..< 4 {
+            var share = try inbox.stage(now: Date(timeIntervalSince1970: Double(1000 + s)))
+            for i in 0 ..< 16 {
+                try share.add(fileAt: source("s\(s)f\(i)"))
+            }
+            try folders.append(#require(try share.publish()))
+        }
+        let files = inbox.waiting()
+        #expect(files.count == 64)
+        for folder in folders {
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path())
+        }
+        defer {
+            for folder in folders {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path())
+            }
+        }
+        let stuck = OSAllocatedUnfairLock(initialState: [URL]())
+        DispatchQueue.concurrentPerform(iterations: files.count) { i in
+            let left = ShareInbox(root: root).acknowledge([files[i]])
+            stuck.withLock { $0 += left }
+        }
+        #expect(stuck.withLock(\.self).isEmpty)
+        #expect(ShareInbox(root: root).waiting().isEmpty, "an acknowledged file is offered again")
+    }
+
+    /// A file recorded in the single ledger an earlier version wrote is
+    /// still not offered after an update.
+    @Test func theEarlierLedgerIsStillHonoured() throws {
+        let inbox = ShareInbox(root: root)
+        var share = try inbox.stage()
+        try share.add(fileAt: source("a"))
+        try share.add(fileAt: source("b"))
+        try share.publish()
+        let files = inbox.waiting()
+        let name = try #require(inbox.name(of: files[0]))
+        try Data(name.utf8).write(to: root.appending(path: ".acknowledged"))
+        #expect(inbox.waiting() == [files[1]])
     }
 
     @Test func anEmptyShareIsNotPublished() throws {

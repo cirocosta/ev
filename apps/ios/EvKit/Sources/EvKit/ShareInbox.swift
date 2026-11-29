@@ -60,9 +60,11 @@ public struct ShareInbox: Sendable {
     }
 
     /// These pictures are safe elsewhere: their files go, and a share
-    /// left with none goes too. A file that cannot be removed is written
-    /// to a ledger instead, which `waiting` honours across launches, so
-    /// it is never offered again. Returns the files neither removed nor
+    /// left with none goes too. A file that cannot be removed is marked
+    /// instead, which `waiting` honours across launches, so it is never
+    /// offered again. Each file has a marker of its own: two cleanups
+    /// that overlap never undo each other's record, as rewrites of one
+    /// shared ledger did (#1893). Returns the files neither removed nor
     /// recorded, which the caller must go on treating as taken.
     @discardableResult
     public func acknowledge(_ files: [URL]) -> [URL] {
@@ -81,26 +83,46 @@ public struct ShareInbox: Sendable {
                 try? fm.removeItem(at: folder)
             }
         }
-        guard !stuck.isEmpty else { return [] }
-        // still there: recorded, so no page takes it back.
-        let recorded = ledger().union(stuck.keys)
-        let kept = recorded.filter { fm.fileExists(atPath: root.appending(path: $0).path(percentEncoded: false)) }
-        do {
-            try fm.createDirectory(at: root, withIntermediateDirectories: true)
-            try Data(kept.sorted().joined(separator: "\n").utf8).write(to: ledgerFile, options: .atomic)
-            return []
-        } catch {
-            return Array(stuck.values)
+        // still there: marked, so no page takes it back.
+        return stuck.compactMap { name, file in
+            let marker = markers.appending(path: name)
+            do {
+                try fm.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data().write(to: marker, options: .atomic)
+                return nil
+            } catch {
+                return file
+            }
         }
     }
 
-    private var ledgerFile: URL {
-        root.appending(path: ".acknowledged")
+    /// One empty file per acknowledged picture that could not be
+    /// removed, `share/file` under this folder.
+    private var markers: URL {
+        root.appending(path: ".acknowledged.d", directoryHint: .isDirectory)
     }
 
+    /// The pictures acknowledged but still there: the marked ones, and
+    /// those in the single ledger earlier versions wrote. Markers of
+    /// files gone since go too.
     private func ledger() -> Set<String> {
-        guard let data = try? Data(contentsOf: ledgerFile) else { return [] }
-        return Set((String(bytes: data, encoding: .utf8) ?? "").split(separator: "\n").map(String.init))
+        let fm = FileManager.default
+        var names: Set<String> = []
+        if let data = try? Data(contentsOf: root.appending(path: ".acknowledged")) {
+            names.formUnion((String(bytes: data, encoding: .utf8) ?? "").split(separator: "\n").map(String.init))
+        }
+        for share in (try? fm.contentsOfDirectory(atPath: markers.path(percentEncoded: false))) ?? [] {
+            let folder = markers.appending(path: share, directoryHint: .isDirectory)
+            for file in (try? fm.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? [] {
+                let name = "\(share)/\(file)"
+                if fm.fileExists(atPath: root.appending(path: name).path(percentEncoded: false)) {
+                    names.insert(name)
+                } else {
+                    try? fm.removeItem(at: folder.appending(path: file))
+                }
+            }
+        }
+        return names
     }
 
     /// A share being written: files are copied in one at a time, then
