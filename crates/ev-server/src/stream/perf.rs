@@ -101,6 +101,9 @@ fn bench_server_stream_open() {
         let wire_bytes = super::project_lines(&bytes, super::EventView::Full)
             .unwrap()
             .map_or(bytes.len(), |projected| projected.len());
+        let compact_bytes = super::project_lines(&bytes, super::EventView::Compact)
+            .unwrap()
+            .map_or(bytes.len(), |projected| projected.len());
         drop(records);
         let app = app(&root);
         let session = app.sessions.get(&id).unwrap();
@@ -143,6 +146,27 @@ fn bench_server_stream_open() {
         perf::report(
             "stream.open",
             &format!("{case} local"),
+            count,
+            size,
+            &samples,
+        );
+
+        // the phone's view: replay without what only a model reads back
+        let samples = perf::repeat(2, 5, budget, || {
+            let timer = Timer::start();
+            let received = rt.block_on(async {
+                let response = super::events(app.clone(), id.clone(), 0, super::EventView::Compact)
+                    .await
+                    .unwrap();
+                replayed(response.into_body(), compact_bytes).await
+            });
+            let sample = timer.stop();
+            assert!(received > compact_bytes);
+            sample
+        });
+        perf::report(
+            "stream.open",
+            &format!("{case} local, compact"),
             count,
             size,
             &samples,
