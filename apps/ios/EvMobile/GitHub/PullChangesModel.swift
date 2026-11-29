@@ -76,6 +76,10 @@ final class PullChangesModel {
     }
 
     @ObservationIgnored private var generation = 0
+    /// The load whose threads may be placed: the newest, unless it failed
+    /// while an older one's page was still being prepared, which then
+    /// commits and is the newest on screen (#1905).
+    @ObservationIgnored private var placing = 0
     /// A refresh's first page is on its way: the next page waits, as the
     /// one shown may be about to go.
     private(set) var refreshing = false
@@ -142,7 +146,7 @@ final class PullChangesModel {
     }
 
     var structuralPlacementTicket: Int? {
-        guard !stale, !refreshing, threadsHidden == nil, placedGeneration == generation,
+        guard !stale, !refreshing, threadsHidden == nil, placedGeneration == placing,
               let placedReceipt, placedReceipt == shared?.receipt else { return nil }
         return shown
     }
@@ -179,6 +183,7 @@ final class PullChangesModel {
     private func loadChanges(refreshDiscussion: Bool) async -> Task<Void, Never>? {
         generation += 1
         let asked = generation
+        placing = asked
         refreshing = true
         defer {
             if asked == generation {
@@ -228,7 +233,7 @@ final class PullChangesModel {
                         try await discussion.value
                     } onCancel: { discussion.cancel() }
                     guard let detail else {
-                        if let self, asked == generation { await projectShared() }
+                        if let self, asked == placing { await projectShared() }
                         return
                     }
                     read = .success(detail)
@@ -239,12 +244,27 @@ final class PullChangesModel {
             }
         } catch {
             discussion.cancel()
-            // a load given up on says nothing, and leaves the page as it was.
-            guard asked == generation, let text = ErrorText(error) else { return nil }
-            self.error = text
-            loaded = true
+            failed(error, asked: asked)
             return nil
         }
+    }
+
+    /// A first page that failed. A load given up on says nothing, and
+    /// leaves the page as it was.
+    private func failed(_ error: any Error, asked: Int) {
+        guard asked == generation, let text = ErrorText(error) else { return }
+        if disclosed < asked, preparing != nil {
+            // an older page still being prepared commits after this.
+            placing = disclosed
+        }
+        if (error as? EvError)?.status == 409 {
+            // the pair on screen is gone: it stays readable, and nothing
+            // more is read or written against it until a page of the new
+            // pair commits.
+            stale = true
+        }
+        self.error = text
+        loaded = true
     }
 
     /// The rows of load `asked`'s first page, prepared before anything
@@ -300,7 +320,7 @@ final class PullChangesModel {
             try Task.checkCancellation()
             // checked before any work: a page of a retired first page is
             // neither appended nor parsed.
-            guard committed == snapshot else { return }
+            guard committed == snapshot, !stale else { return }
             guard got.headSha == pinned.headSha, got.baseSha == pinned.baseSha else {
                 next = nil
                 stale = true
@@ -308,8 +328,10 @@ final class PullChangesModel {
             }
             let known = Set(files.map(\.id))
             let fresh = got.items.filter { !known.contains($0.id) }
-            await parse(fresh) { [weak self] in self?.snapshot == committed && !Task.isCancelled }
-            guard committed == snapshot, !Task.isCancelled else { return }
+            await parse(fresh) { [weak self] in
+                self?.snapshot == committed && self?.stale == false && !Task.isCancelled
+            }
+            guard committed == snapshot, !stale, !Task.isCancelled else { return }
             files += fresh
             next = got.next
         } catch let error as EvError where error.status == 409 {
@@ -374,7 +396,7 @@ final class PullChangesModel {
         }
         guard let revision = shared.receipt, let detail = shared.shown.value else { return }
         reads += 1
-        await place(.success(detail), generation: generation, order: reads, receipt: revision)
+        await place(.success(detail), generation: placing, order: reads, receipt: revision)
     }
 
     func reloadThreads() async {
@@ -383,7 +405,7 @@ final class PullChangesModel {
             await projectShared()
             return
         }
-        let asked = generation
+        let asked = placing
         // for the pair on screen now: a refresh may be about to show
         // another while this read is on its way.
         guard let pair = currentPair else { return }
@@ -419,7 +441,7 @@ final class PullChangesModel {
         _ read: Result<GitHub.Detail, any Error>, generation asked: Int, order: Int, pair: Pair? = nil,
         receipt: Int? = nil
     ) async {
-        guard !Task.isCancelled, asked == generation, order > shown,
+        guard !Task.isCancelled, asked == placing, order > shown,
               let pinned = currentPair, pair == nil || pair == pinned
         else { return }
         switch read {
@@ -443,7 +465,7 @@ final class PullChangesModel {
                 imageViewer = nil
             }
             let prepared = await prepareThreads(discussion.threads ?? [])
-            guard !Task.isCancelled, asked == generation, order > shown, pinned == currentPair,
+            guard !Task.isCancelled, asked == placing, order > shown, pinned == currentPair,
                   receipt == nil || receipt == shared?.receipt else { return }
             placedReceipt = receipt
             placedGeneration = asked
