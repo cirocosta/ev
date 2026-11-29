@@ -478,6 +478,14 @@ impl Manager {
             })
             .collect()
     }
+    /// How many shells still run, without describing them.
+    pub fn running_count(&self) -> usize {
+        lock(&self.registry)
+            .processes
+            .iter()
+            .filter(|process| process.running())
+            .count()
+    }
     /// Whether no shell runs and every shell's output was read: dropping
     /// the shells then loses nothing a later poll would show.
     pub fn settled(&self) -> bool {
@@ -1200,6 +1208,24 @@ mod construction_tests {
         );
         assert!(!manager.list()[0].running);
         manager.close();
+    }
+
+    #[test]
+    fn running_count_skips_shells_that_ended() {
+        let manager = Manager::new(BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]));
+        let cancel = AtomicBool::new(false);
+        // only the command that ends is waited for.
+        for (command, wait) in [("sleep 30", 0), ("true", 5), ("sleep 30", 0)] {
+            manager
+                .run(command, Path::new("/"), Duration::from_secs(wait), &cancel)
+                .unwrap();
+        }
+        let running = |list: Vec<Info>| list.iter().filter(|shell| shell.running).count();
+        assert_eq!(manager.list().len(), 3);
+        assert_eq!(manager.running_count(), 2);
+        assert_eq!(manager.running_count(), running(manager.list()));
+        manager.close();
+        assert_eq!(manager.running_count(), 0);
     }
 
     #[test]

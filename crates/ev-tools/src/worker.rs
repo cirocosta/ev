@@ -38,6 +38,10 @@ pub trait Runner: Send + Sync {
     ) -> Result<(ToolResult, codemode::Data)>;
     /// The background processes the runner keeps.
     fn shells(&self) -> Vec<shell::Info>;
+    /// How many of [`Runner::shells`] still run.
+    fn running_shells(&self) -> usize {
+        self.shells().iter().filter(|shell| shell.running).count()
+    }
     /// The background processes as the worker reports them now, or `None`
     /// when asking would need a new connection.
     fn current_shells(&self) -> Option<Vec<shell::Info>> {
@@ -583,6 +587,13 @@ impl Runner for Remote {
 
     fn shells(&self) -> Vec<shell::Info> {
         lock(&self.shells).clone()
+    }
+
+    fn running_shells(&self) -> usize {
+        lock(&self.shells)
+            .iter()
+            .filter(|shell| shell.running)
+            .count()
     }
 
     fn current_shells(&self) -> Option<Vec<shell::Info>> {
