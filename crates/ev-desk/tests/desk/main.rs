@@ -112,6 +112,7 @@ mod goal_buttons;
 mod golden;
 mod header;
 mod home_button;
+mod home_semantics;
 mod home_walkthrough;
 mod idle_window;
 mod inbox;

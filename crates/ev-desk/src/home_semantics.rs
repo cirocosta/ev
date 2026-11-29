@@ -1,0 +1,344 @@
+//! What a screen reader sees of Home's composer (#1937): the message, the
+//! list of sources attached to it, and Start, as an [`ev_host::Semantics`]
+//! snapshot the host turns into accessibility elements.
+//!
+//! The snapshot is made only when what it says changed: each frame Home
+//! compares a [`Signature`] of plain numbers (the text's and the pills'
+//! revisions, the open editor, the references Start refuses, where the
+//! box and Start are) with the one last published, which allocates
+//! nothing. A page other than Home clears it, so no stale element acts on
+//! a draft that is not shown.
+//!
+//! Attachments are keyed by their pill's id ([`pill_key`]), so focus and
+//! actions follow a pill as the text around it moves. A reference that
+//! does not read has no pill yet: it is keyed by where it starts, and it
+//! offers Keep as text, as Escape does. A reader's action comes back as
+//! [`ev_host::Event::Semantic`] and is applied through the operations the
+//! visual composer uses: [`Refs::open_pill`], [`Refs::remove_open`],
+//! [`Refs::asked`] and Start's own check.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use ev_draw::geom::Rect;
+use ev_host::{SemanticAction, SemanticNode, SemanticRole, Semantics};
+use ev_ui::{TextFieldState, Ui};
+
+use crate::chrome::refs::{Asked, Kind, Reading, Refs, read_in};
+
+/// The message box's key.
+pub const MESSAGE: u64 = 1;
+/// The attached sources list's key.
+pub const SOURCES: u64 = 2;
+/// Start's key.
+pub const START: u64 = 3;
+/// The keys of pills: the pill's id under this bit.
+const PILL: u64 = 1 << 40;
+/// The keys of references that do not read: where they start, under
+/// this bit.
+const BROKEN: u64 = 1 << 41;
+
+/// The key of the attachment element for the pill `id`.
+pub fn pill_key(id: u64) -> u64 {
+    PILL | id
+}
+
+/// What a snapshot was made from; equal signatures make equal snapshots.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Signature {
+    text: u64,
+    pills: u64,
+    kept: usize,
+    open: Option<u64>,
+    broken: usize,
+    can_start: bool,
+    field: [u32; 4],
+    start: [u32; 4],
+}
+
+fn bits(rect: Option<Rect>) -> [u32; 4] {
+    rect.map_or([0; 4], |r| {
+        [r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()]
+    })
+}
+
+/// The host's rectangle for a node's; an empty one for a node not on
+/// screen.
+fn host_rect(rect: Option<Rect>) -> ev_host::Rect {
+    rect.map_or_else(ev_host::Rect::default, |r| ev_host::Rect {
+        x: r.x,
+        y: r.y,
+        width: r.w,
+        height: r.h,
+    })
+}
+
+/// What one frame of Home tells the snapshot.
+pub(crate) struct Frame<'a> {
+    pub message: &'a TextFieldState,
+    pub refs: &'a mut Refs,
+    pub can_start: bool,
+    /// The box's and Start's rectangles, from the frame on screen.
+    pub field: Option<Rect>,
+    pub start: Option<Rect>,
+}
+
+/// Home's side of the screen reader bridge, kept by the window.
+#[derive(Default)]
+pub(crate) struct HomeSemantics {
+    /// Home published (or kept) its snapshot this frame.
+    shown: bool,
+    /// What the host holds, `None` when it holds no snapshot of Home.
+    published: Option<Signature>,
+    /// The newest pill the last snapshot listed, to say a new one once.
+    newest: Option<u64>,
+    /// Said with the next snapshot: why Start refused.
+    announce: Option<String>,
+    /// A reader's action, for Home's next frame.
+    pending: Option<(u64, SemanticAction)>,
+}
+
+impl HomeSemantics {
+    /// Before the frame's pages are declared.
+    pub(crate) fn begin(&mut self) {
+        self.shown = false;
+    }
+
+    /// After them: a window that no longer shows Home holds no snapshot.
+    pub(crate) fn end(&mut self, ui: &mut Ui) {
+        if !self.shown {
+            // an action asked of a Home no longer shown is stale
+            self.pending = None;
+            if self.published.take().is_some() {
+                self.newest = None;
+                ui.set_semantics(None);
+            }
+        }
+    }
+
+    /// A reader asked `key` for `action`; Home applies it next frame.
+    pub(crate) fn asked(&mut self, key: u64, action: SemanticAction) {
+        self.pending = Some((key, action));
+    }
+
+    /// Start refused because of the reference at `range`: said once, with
+    /// the next snapshot, which names that reference.
+    pub(crate) fn refused(&mut self, message: &TextFieldState, range: Range<usize>) {
+        let token = message.text().get(range).unwrap_or_default();
+        self.announce = Some(format!("Start needs a fix: {token} {}", why(token)));
+        // a new snapshot carries it, though nothing else changed
+        self.published = None;
+    }
+
+    /// Applies the reader's pending action to the draft, before Home is
+    /// declared; true when it was Start, which the caller presses.
+    pub(crate) fn apply(
+        &mut self,
+        message: &mut TextFieldState,
+        refs: &mut Refs,
+        focus: &mut bool,
+    ) -> bool {
+        let Some((key, action)) = self.pending.take() else {
+            return false;
+        };
+        match (key, action) {
+            (START, SemanticAction::Press) => return true,
+            (MESSAGE, _) => *focus = true,
+            (key, SemanticAction::Press | SemanticAction::Edit) if key & PILL != 0 => {
+                let id = key & !PILL;
+                if let Some(range) = refs.pill(id).map(|p| p.range.clone()) {
+                    // as a click on the pill does: select it, open its editor
+                    message.select(range.start, range.end);
+                    refs.open_pill(id);
+                }
+            }
+            (key, SemanticAction::Remove) if key & PILL != 0 => {
+                let id = key & !PILL;
+                if refs.pill(id).is_some() {
+                    // as the editor's Remove does
+                    refs.open_pill(id);
+                    refs.remove_open(message);
+                    *focus = true;
+                }
+            }
+            (key, SemanticAction::KeepAsText | SemanticAction::Press) if key & BROKEN != 0 => {
+                let start = usize::try_from(key & !BROKEN).unwrap_or(usize::MAX);
+                let kept = refs
+                    .unresolved_all(message)
+                    .iter()
+                    .find(|r| r.start == start)
+                    .cloned();
+                if let Some(range) = kept {
+                    // as Escape on the token does
+                    refs.asked(&Asked {
+                        kept: Some(range),
+                        ..Asked::default()
+                    });
+                    *focus = true;
+                }
+            }
+            (key, SemanticAction::Focus) if key & (PILL | BROKEN) != 0 => *focus = true,
+            _ => {}
+        }
+        false
+    }
+
+    /// Publishes Home's snapshot when it changed; a frame that changed
+    /// nothing compares a few numbers and allocates nothing.
+    pub(crate) fn publish(&mut self, ui: &mut Ui, frame: &mut Frame<'_>) {
+        self.shown = true;
+        let broken = frame.refs.unresolved_all(frame.message).len();
+        let signature = Signature {
+            text: frame.message.revision(),
+            pills: frame.refs.revision(),
+            kept: frame.refs.literal.len(),
+            open: frame.refs.open,
+            broken,
+            can_start: frame.can_start,
+            field: bits(frame.field),
+            start: bits(frame.start),
+        };
+        if self.published == Some(signature) {
+            return;
+        }
+        self.published = Some(signature);
+        let broken = frame.refs.unresolved_all(frame.message).to_vec();
+        let mut semantics = snapshot(frame, &broken);
+        let newest = frame.refs.pills.iter().map(|p| p.id).max();
+        if let Some(why) = self.announce.take() {
+            semantics.announcement = why;
+        } else if newest > self.newest
+            && let Some(pill) = frame.refs.pills.iter().find(|p| Some(p.id) == newest)
+        {
+            semantics.announcement = format!("Attached {}", pill.source.label);
+        }
+        self.newest = newest;
+        ui.set_semantics(Some(Arc::new(semantics)));
+    }
+}
+
+/// Why the reference `token` (with its `@`) does not read, as the strip
+/// under the box says it. Home reads sources only.
+fn why(token: &str) -> String {
+    match read_in(token.trim_start_matches('@'), true) {
+        Some(Reading::Wrong(why)) => why,
+        Some(Reading::Partial { what, expect, .. }) => format!("is an unfinished {what}: {expect}"),
+        _ => "does not read as a source".into(),
+    }
+}
+
+/// What the reader hears a source's kind as.
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Machine => "machine",
+        Kind::Project => "project",
+        Kind::Directory => "directory",
+        Kind::Git => "repository",
+        Kind::Pull => "pull request",
+        Kind::Jira => "Jira ticket",
+    }
+}
+
+/// Builds the snapshot of `frame`: the message, the sources list with one
+/// item per pill and per reference Start refuses, in text order, and
+/// Start.
+fn snapshot(frame: &Frame<'_>, broken: &[Range<usize>]) -> Semantics {
+    let field = host_rect(frame.field);
+    let text = frame.message.text();
+    let mut nodes = vec![SemanticNode {
+        key: MESSAGE,
+        role: SemanticRole::TextArea,
+        parent: None,
+        label: "New session message".into(),
+        value: text.to_owned(),
+        rect: field,
+        actions: Vec::new(),
+        focused: frame.refs.open.is_none(),
+    }];
+    let list = nodes.len();
+    let mut items: Vec<(usize, SemanticNode)> = Vec::new();
+    for pill in &frame.refs.pills {
+        let source = &pill.source;
+        let mut value = format!("attached {}", kind_name(source.kind));
+        if !source.url.is_empty() {
+            value.push_str(", ");
+            value.push_str(&source.url);
+        } else if !source.detail.is_empty() {
+            value.push_str(", ");
+            value.push_str(&source.detail);
+        }
+        if !source.branch.is_empty() {
+            value.push_str(", branch ");
+            value.push_str(&source.branch);
+        }
+        if !source.kind.is_place() && !source.name.is_empty() {
+            value.push_str(", folder ");
+            value.push_str(&source.name);
+        }
+        items.push((
+            pill.range.start,
+            SemanticNode {
+                key: pill_key(pill.id),
+                role: SemanticRole::Item,
+                parent: Some(list),
+                label: source.label.clone(),
+                value,
+                rect: field,
+                actions: vec![SemanticAction::Edit, SemanticAction::Remove],
+                focused: frame.refs.open == Some(pill.id),
+            },
+        ));
+    }
+    for range in broken {
+        let token = text.get(range.clone()).unwrap_or_default();
+        let why = why(token);
+        items.push((
+            range.start,
+            SemanticNode {
+                key: BROKEN | range.start as u64,
+                role: SemanticRole::Item,
+                parent: Some(list),
+                label: token.to_owned(),
+                value: format!("not attached, blocks Start: {why}"),
+                rect: field,
+                actions: vec![SemanticAction::KeepAsText],
+                focused: false,
+            },
+        ));
+    }
+    items.sort_by_key(|(at, _)| *at);
+    let count = items.len();
+    nodes.push(SemanticNode {
+        key: SOURCES,
+        role: SemanticRole::List,
+        parent: None,
+        label: "Attached sources".into(),
+        value: match count {
+            0 => "none".into(),
+            1 => "1 source".into(),
+            n => format!("{n} sources"),
+        },
+        rect: field,
+        actions: Vec::new(),
+        focused: false,
+    });
+    nodes.extend(items.into_iter().map(|(_, node)| node));
+    nodes.push(SemanticNode {
+        key: START,
+        role: SemanticRole::Button,
+        parent: None,
+        label: "Start".into(),
+        value: if frame.can_start {
+            String::new()
+        } else {
+            "dimmed".into()
+        },
+        rect: host_rect(frame.start),
+        actions: Vec::new(),
+        focused: false,
+    });
+    Semantics {
+        nodes,
+        announcement: String::new(),
+    }
+}
