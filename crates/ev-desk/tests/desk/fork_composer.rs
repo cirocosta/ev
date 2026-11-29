@@ -3,7 +3,7 @@ use ev_desk::chrome::attach::State;
 use ev_desk::keys::{Action, PaneAction};
 use ev_desk::panes::Resource;
 use ev_desk::record::{Drafts, ForkIntent, Records};
-use ev_host::code;
+use ev_host::{Host as _, code};
 use ev_live::{ForkRequest, Forked, RequestError, SessionKey};
 
 const JOURNAL: &str = include_str!("../../../ev-protocol/tests/fixtures/idle.jsonl");
@@ -570,4 +570,79 @@ fn an_earlier_answer_forks_before_its_turns_prompt_button_would() {
     let prompt = message_with(&mut rig, Role::User, "second");
     click_control(&mut rig, prompt, "Fork from this turn");
     assert_eq!(called(&mut rig, &bus, 1).seq, 16);
+}
+
+/// Takes the first fork reply off the window's inbox, keeping the rest:
+/// the answer of where a message cuts, held for the test.
+fn hold_fork_reply(rig: &mut Rig) -> ev_desk::wiring::Mail {
+    let waker = rig.script.host().waker();
+    let inbox = rig.desk().inbox().clone();
+    let started = std::time::Instant::now();
+    let mut rest = Vec::new();
+    loop {
+        match inbox.pop() {
+            Some(mail @ ev_desk::wiring::Mail::Fork(_)) => {
+                for other in rest {
+                    inbox.push(other, &waker);
+                }
+                return mail;
+            }
+            Some(other) => rest.push(other),
+            None => {
+                assert!(started.elapsed().as_secs() < 20, "a fork reply");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_message_fork_holds_the_one_slot_until_its_cut_is_known() {
+    use ev_live::row::model::Role;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    let answer = message_row(&mut rig, Role::Answer);
+    click_control(&mut rig, answer, "Fork from this answer");
+    let held = hold_fork_reply(&mut rig);
+    // a second fork, by its button or by /fork, waits for the first
+    let prompt = message_row(&mut rig, Role::User);
+    click_control(&mut rig, prompt, "Fork from this turn");
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.notice(),
+        Some("Wait for the fork operation to finish.")
+    );
+    submit(&mut rig, "/fork");
+    rig.pump();
+    assert!(bus.forks.lock().unwrap().is_empty());
+    let waker = rig.script.host().waker();
+    rig.desk().inbox().push(held, &waker);
+    let request = called(&mut rig, &bus, 0);
+    assert_eq!(request.seq, 9);
+    rig.pump();
+    assert_eq!(bus.forks.lock().unwrap().len(), 1, "exactly one fork");
+}
+
+#[test]
+fn a_cut_that_lands_after_its_tab_closed_forks_nothing() {
+    use ev_live::row::model::Role;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    let source = rig.desk().active_key().unwrap().clone();
+    let answer = message_row(&mut rig, Role::Answer);
+    click_control(&mut rig, answer, "Fork from this answer");
+    let held = hold_fork_reply(&mut rig);
+    // the tab closes and the same session opens again in a new one
+    rig.desk().run(ev_desk::keys::Action::CloseTab);
+    rig.pump();
+    rig.desk().open_session(&source);
+    rig.nudge();
+    let waker = rig.script.host().waker();
+    rig.desk().inbox().push(held, &waker);
+    rig.nudge();
+    rig.pump();
+    assert!(
+        bus.forks.lock().unwrap().is_empty(),
+        "the old click forks nothing"
+    );
+    assert!(!rig.desk().fork_busy(), "the slot is free again");
 }
