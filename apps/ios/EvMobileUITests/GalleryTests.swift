@@ -18,6 +18,7 @@ final class GalleryTests: XCTestCase {
         "archive-legacy", "question", "question-short", "recovered", "missed-steer", "sessions", "sessions-empty",
         "sessions-unreachable", "sessions-stale", "new-session", "composer", "composer-arriving", "github-warm",
         "github-warm-failed", "github-warm-loading", "github-warm-empty", "github-warm-spent", "github-warm-scroll",
+        "github-warm-scroll-metadata",
         "github-warm-more", "github-issue-selection", "github-issue-reading", "github-pull-reading",
         "errors", "github-draft-saving", "github-draft-typing", "github-draft-photos",
     ]
