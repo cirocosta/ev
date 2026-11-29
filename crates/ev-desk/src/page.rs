@@ -629,7 +629,7 @@ impl Desk {
                     self.focused.feed = Some(response.response.id());
                 }
                 click.clone_from(&response.click);
-                keys = feed_input(ui, response.response.id());
+                keys = feed_input(ui, response.response.id(), tab.data.searching());
                 if keys.moved || response.selection_dragging {
                     tab.data.reader_scrolled();
                 }
@@ -1192,7 +1192,7 @@ pub(crate) struct FeedKeys {
 }
 
 /// What the reader did with the wheel or the keys while the feed had them.
-fn feed_input(ui: &Ui, feed: Id) -> FeedKeys {
+fn feed_input(ui: &Ui, feed: Id, searching: bool) -> FeedKeys {
     use ev_host::{Event, Key, KeyState, Modifiers, ScrollPhase};
     let mut keys = FeedKeys::default();
     for e in ui.events().filter(|e| e.target == Some(feed)) {
@@ -1232,6 +1232,7 @@ fn feed_input(ui: &Ui, feed: Id) -> FeedKeys {
                 // after it in the same frame is text, in order
                 if plain
                     && !e.consumed()
+                    && !searching
                     && keys.typed.is_none()
                     && !matches!(k.key, Key::Char { typed: '/', .. })
                     && let Some(text) = k.text.as_deref()
