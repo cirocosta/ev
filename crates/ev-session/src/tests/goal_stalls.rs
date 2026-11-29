@@ -26,6 +26,12 @@ fn goal_continues_past_a_hundred_turns_without_milestones() {
         )
         .unwrap();
     let revision = session.info()["goal"]["since"].as_u64().unwrap();
+    // queue the completion behind get_goal now: a release can reach the
+    // next request before it blocks, so a reply queued later can miss it.
+    script.reply(goal_call(
+        "update_goal",
+        json!({"id":id,"revision":revision,"status":"complete","reason":"Verified all 105 checks"}),
+    ));
     for count in 1..=TURNS {
         wait(|| {
             lock(&script.requests).len() >= count || session.info()["goal"]["status"] != "working"
@@ -37,15 +43,12 @@ fn goal_continues_past_a_hundred_turns_without_milestones() {
         );
         script.release.store(true, Ordering::Release);
     }
-    wait(|| lock(&script.requests).len() == TURNS + 1);
-    script.reply(goal_call(
-        "update_goal",
-        json!({"id":id,"revision":revision,"status":"complete","reason":"Verified all 105 checks"}),
-    ));
+    wait(|| lock(&script.requests).len() > TURNS);
     script.release.store(true, Ordering::Release);
-    wait(|| lock(&script.requests).len() == TURNS + 2);
+    wait(|| lock(&script.requests).len() > TURNS + 1);
     script.release.store(true, Ordering::Release);
     done(&session);
+    assert_eq!(lock(&script.requests).len(), TURNS + 2);
     assert_eq!(session.info()["goal"]["status"], "complete");
     let events = session.events();
     assert_eq!(
