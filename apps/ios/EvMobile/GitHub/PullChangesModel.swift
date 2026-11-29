@@ -83,6 +83,16 @@ final class PullChangesModel {
     /// under another lands nowhere, whatever request it rode on (#1498).
     private var snapshot = 0
     @ObservationIgnored private var pagingSnapshot: Int?
+    /// The newest load whose first page arrived, and its rows being
+    /// prepared: one job at a time, asked to stop when a newer page
+    /// arrives, and adopted only while it is still the newest (#1905).
+    @ObservationIgnored private var disclosed = 0
+    @ObservationIgnored private var preparing: Task<[(String, [Diff.Row])], Never>?
+    /// The pair of a first page still being prepared, when it is not the
+    /// pair on screen: lines on screen take no comment meanwhile, as
+    /// they are known to be of an older revision. Kept through a failed
+    /// refresh; only a committed page clears it.
+    private var pending: Pair?
     /// Discussion reads in the order they were sent, from a load or after
     /// a comment, and the newest whose answer is on screen: two reads at
     /// the same pair cannot be told apart by their answers, so an older
@@ -99,9 +109,18 @@ final class PullChangesModel {
         page: @escaping @Sendable (Int) async throws -> GitHub.PullFiles,
         detail: @escaping @Sendable () async throws -> GitHub.Detail,
         prepare: @escaping @Sendable ([GitHub.PullFile]) async -> [(String, [Diff.Row])] = { files in
-            await Task.detached(priority: .userInitiated) {
-                files.compactMap { file in file.patch.map { (file.id, Diff.rows($0)) } }
-            }.value
+            let job = Task.detached(priority: .userInitiated) {
+                var rows: [(String, [Diff.Row])] = []
+                for file in files {
+                    // a retired page's parse stops at the next file.
+                    if Task.isCancelled { return rows }
+                    if let patch = file.patch {
+                        rows.append((file.id, Diff.rows(patch)))
+                    }
+                }
+                return rows
+            }
+            return await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
         },
         prepareThreads: @escaping @Sendable ([GitHub.Thread]) async -> ThreadIndex = { threads in
             await PullChangesModel.index(threads)
@@ -171,7 +190,7 @@ final class PullChangesModel {
         let discussion = Task { try await discussionForLoad(refresh: refreshDiscussion) }
         do {
             let got = try await withTaskCancellationHandler { try await page(1) } onCancel: { discussion.cancel() }
-            guard asked == generation else {
+            guard asked == generation, let parsed = await prepared(got, asked: asked) else {
                 discussion.cancel()
                 return nil
             }
@@ -188,18 +207,15 @@ final class PullChangesModel {
                 previewRead = 0
             }
             snapshot += 1
-            let committed = snapshot
             first = got
             loaded = true
             files = got.items
             next = got.next
             nextPageFailed = false
-            rows = [:]
+            rows = Dictionary(parsed) { _, last in last }
+            pending = nil
             stale = false
             error = nil
-            // the page's rows are its snapshot's: a refresh that fails
-            // meanwhile leaves that snapshot current, and its rows come.
-            await parse(got.items) { [weak self] in self?.snapshot == committed }
             if asked == generation {
                 // the files and their rows are in: paging need not wait
                 // for the discussion, a read of its own.
@@ -229,6 +245,27 @@ final class PullChangesModel {
             loaded = true
             return nil
         }
+    }
+
+    /// The rows of load `asked`'s first page, prepared before anything
+    /// is shown: the diff on screen stays readable meanwhile, and is
+    /// replaced whole. This page is the newest known, so an older one
+    /// still preparing stops, and a line of the diff on screen takes no
+    /// comment while it is of another pair than this. Nil when a newer
+    /// page arrived meanwhile or the load was given up on (#1905).
+    private func prepared(_ got: GitHub.PullFiles, asked: Int) async -> [(String, [Diff.Row])]? {
+        preparing?.cancel()
+        disclosed = asked
+        let pair = Pair(head: got.headSha, base: got.baseSha)
+        if pair != currentPair {
+            pending = pair
+        }
+        let job = Task { [prepare] in await prepare(got.items) }
+        preparing = job
+        let parsed = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+        guard disclosed == asked, !Task.isCancelled else { return nil }
+        preparing = nil
+        return parsed
     }
 
     struct PageTicket: Equatable {
@@ -298,7 +335,7 @@ final class PullChangesModel {
     /// Nil for a line that takes none, a hunk header or a note, and once
     /// the pull request moved on.
     func anchor(for row: Diff.Row, path: String) -> GitHub.Anchor? {
-        guard let pinned = first, !stale else { return nil }
+        guard let pinned = first, !stale, pending == nil else { return nil }
         let at = { (side: String, line: Int) in
             GitHub.Anchor(path: path, side: side, line: line, commit: pinned.headSha, base: pinned.baseSha)
         }
@@ -314,7 +351,7 @@ final class PullChangesModel {
     /// line chosen before a refresh would otherwise be written about on
     /// the replacement's line of the same number.
     func holds(_ anchor: GitHub.Anchor) -> Bool {
-        guard let pinned = first, !stale else { return false }
+        guard let pinned = first, !stale, pending == nil else { return false }
         return anchor.commit == pinned.headSha && anchor.base == pinned.baseSha
     }
 
@@ -442,8 +479,7 @@ final class PullChangesModel {
     private func parse(_ files: [GitHub.PullFile], current: () -> Bool) async {
         let parsed = await prepare(files)
         guard current() else { return }
-        for (id, lines) in parsed {
-            rows[id] = lines
-        }
+        // one change to the rows, not one per file.
+        rows.merge(parsed) { _, new in new }
     }
 }
