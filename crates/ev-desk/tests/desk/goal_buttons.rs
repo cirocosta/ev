@@ -74,3 +74,44 @@ fn the_goal_actions_text_starts_on_the_columns_left_edge() {
     );
     assert!((boxed - edge).abs() < 0.6, "the box starts flush: {boxed}");
 }
+
+#[test]
+fn a_spent_budget_offers_resume_only_once_its_cap_allows() {
+    let events = [
+        r#"{"seq":7,"time":"2026-10-18T10:00:05Z","type":"goal","goal":{"id":"g1","action":"set","objective":"Ship the viewer","token_budget":100}}"#,
+        r#"{"seq":8,"time":"2026-10-18T10:00:06Z","type":"turn.start","turn_start":{"id":"t9"}}"#,
+        r#"{"seq":9,"time":"2026-10-18T10:00:07Z","type":"turn.end","turn_end":{"id":"t9","status":"done","goal":"g1","usage":{"input_tokens":150,"output_tokens":50}}}"#,
+        r#"{"seq":10,"time":"2026-10-18T10:00:08Z","type":"goal","goal":{"id":"g1","action":"limit","reason":"Used its 100-token budget"}}"#,
+    ];
+    let journal = format!(
+        "{}\n{}",
+        journal_titled("A named session", &[("hi", "hello")]),
+        events.join("\n")
+    );
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    rig.desk().show_details();
+    rig.nudge();
+    // spent: no Resume, and the goal says how to go on
+    assert!(rig.center_of("Resume").is_none());
+    assert!(
+        rig.center_of("Raise or remove its token budget to resume it.")
+            .is_some()
+    );
+    assert!(rig.center_of("Clear").is_some());
+    // another client removes the cap: same goal and usage, no new turn
+    bus.append(
+        r#"{"seq":11,"time":"2026-10-18T10:00:09Z","type":"goal","goal":{"id":"g1","action":"edit","token_budget":0}}"#,
+    );
+    rig.settle("the edit arrives", |desk| {
+        desk.feed().is_some_and(|feed| feed.snapshot().seq >= 11)
+    });
+    rig.nudge();
+    assert!(
+        rig.center_of("Resume").is_some(),
+        "the server would resume it now"
+    );
+    assert!(
+        rig.center_of("Raise or remove its token budget to resume it.")
+            .is_none()
+    );
+}
