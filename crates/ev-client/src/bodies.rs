@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use crate::{Verdict, provider_settings};
 
 /// `GET /v1/info`.
-#[derive(Debug, Clone, Deserialize)]
+/// Only `api`, `build`, and `name` are populated for a server on another API version.
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Info {
     /// Absolute directory containing the server's session journals.
     #[serde(default)]
@@ -30,6 +31,32 @@ pub struct Info {
     pub name: String,
     #[serde(default)]
     pub host: Option<Host>,
+}
+
+impl Info {
+    /// Read the server identity before interpreting version-specific fields.
+    pub(crate) fn decode(path: &str, body: &[u8]) -> Result<Self, crate::Error> {
+        #[derive(Deserialize)]
+        struct Identity {
+            api: u32,
+            #[serde(default)]
+            build: String,
+            #[serde(default)]
+            name: String,
+        }
+
+        let Identity { api, build, name } = crate::decode(path, body)?;
+        if api == ev_protocol::API {
+            crate::decode(path, body)
+        } else {
+            Ok(Self {
+                api,
+                build,
+                name,
+                ..Self::default()
+            })
+        }
+    }
 }
 
 /// Facts about a server's machine (API 4).

@@ -159,6 +159,7 @@ impl Client {
         inputs: Vec<VolumeInput>,
     ) -> Result<VolumeSessionCreate, Error> {
         let info = self.info()?;
+        crate::discovery::check_api(&info)?;
         Ok(VolumeSessionCreate {
             project_id: None,
             id: crate::new_input_id(),

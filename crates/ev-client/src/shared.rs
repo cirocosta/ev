@@ -185,18 +185,23 @@ impl Transport {
         &self,
         path: &str,
     ) -> Result<T, Error> {
+        decode_off_worker(path, self.get_body(path).await?).await
+    }
+
+    async fn get_body(&self, path: &str) -> Result<Bytes, Error> {
         let reply = self
             .exchange(self.request(reqwest::Method::GET, path), 16 << 20)
             .await?;
         if reply.status != 200 {
             return Err(refusal(reply.status, &reply.body));
         }
-        decode_off_worker(path, reply.body).await
+        Ok(reply.body)
     }
 
     /// `GET /v1/info`.
     pub async fn info(&self) -> Result<Info, Error> {
-        self.get_json("/v1/info").await
+        let path = "/v1/info";
+        decode_with_off_worker(path, self.get_body(path).await?, Info::decode).await
     }
 
     /// `GET /v1/server/machine`: what runs under ev on the server's
@@ -793,11 +798,19 @@ async fn decode_off_worker<T: serde::de::DeserializeOwned + Send + 'static>(
     path: &str,
     body: Bytes,
 ) -> Result<T, Error> {
+    decode_with_off_worker(path, body, crate::decode).await
+}
+
+async fn decode_with_off_worker<T: Send + 'static>(
+    path: &str,
+    body: Bytes,
+    decode: fn(&str, &[u8]) -> Result<T, Error>,
+) -> Result<T, Error> {
     if body.len() < DECODE_OFF_WORKER {
-        return crate::decode(path, &body);
+        return decode(path, &body);
     }
     let owned = path.to_owned();
-    tokio::task::spawn_blocking(move || crate::decode(&owned, &body))
+    tokio::task::spawn_blocking(move || decode(&owned, &body))
         .await
         .map_err(|error| Error::Decode(format!("{path}: decoding failed: {error}")))?
 }

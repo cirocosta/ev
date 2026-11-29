@@ -6,12 +6,12 @@ use std::path::PathBuf;
 
 #[test]
 fn host_disk_is_optional_for_older_servers_and_decodes_byte_capacity() {
-    for body in [r#"{"api":9}"#, r#"{"api":9,"host":{}}"#] {
+    for body in [r#"{"api":10}"#, r#"{"api":10,"host":{}}"#] {
         let info: Info = serde_json::from_str(body).unwrap();
         assert!(info.host.and_then(|host| host.disk).is_none());
     }
     let info: Info = serde_json::from_str(
-        r#"{"api":9,"host":{"disk":{"path":"/server/state","total":1000,"available":250}}}"#,
+        r#"{"api":10,"host":{"disk":{"path":"/server/state","total":1000,"available":250}}}"#,
     )
     .unwrap();
     assert_eq!(
@@ -91,13 +91,13 @@ fn refresh_machines_requests_fresh_discovery() {
 #[test]
 fn discover_fresh_reports_failure_and_allows_retry() {
     let (client, server) = serve_discovery(vec![
-        ("/v1/info", 200, r#"{"api":9,"name":"fixture"}"#),
+        ("/v1/info", 200, r#"{"api":10,"name":"fixture"}"#),
         (
             "/v1/machines?refresh=true",
             503,
             r#"{"error":"tailnet unavailable","code":"unavailable"}"#,
         ),
-        ("/v1/info", 200, r#"{"api":9,"name":"fixture"}"#),
+        ("/v1/info", 200, r#"{"api":10,"name":"fixture"}"#),
         (
             "/v1/machines?refresh=true",
             200,
@@ -117,16 +117,38 @@ fn discover_fresh_reports_failure_and_allows_retry() {
     server.join().unwrap();
 }
 
+#[tokio::test]
+async fn discovery_checks_api_before_decoding_provider_defaults() {
+    let reply = (
+        "/v1/info",
+        200,
+        r#"{"api":9,"name":"fixture","service_defaults":{"work":{"enabled":true}}}"#,
+    );
+    let (client, server) = serve_discovery(vec![reply, reply]);
+    let sync = discover(&client).unwrap_err();
+    let transport = client.transport().unwrap();
+    let asynchronous = transport.discover(&client, false).await.unwrap_err();
+    for error in [sync, asynchronous] {
+        assert!(
+            error
+                .to_string()
+                .contains("the local ev server speaks API 9"),
+            "{error}"
+        );
+    }
+    server.join().unwrap();
+}
+
 #[test]
 fn discovery_preserves_local_without_a_tailnet() {
     let (client, server) = serve_discovery(vec![
-        ("/v1/info", 200, r#"{"api":9,"name":"fixture"}"#),
+        ("/v1/info", 200, r#"{"api":10,"name":"fixture"}"#),
         (
             "/v1/machines",
             503,
             r#"{"error":"unavailable","code":"unavailable"}"#,
         ),
-        ("/v1/info", 200, r#"{"api":9,"name":"fixture"}"#),
+        ("/v1/info", 200, r#"{"api":10,"name":"fixture"}"#),
         (
             "/v1/machines?refresh=true",
             404,
@@ -147,7 +169,7 @@ fn ssh_discovery_is_remote_despite_unix_transport() {
         )
     };
     let (endpoint, server) = serve(vec![
-        answer(r#"{"api":9,"name":"local"}"#),
+        answer(r#"{"api":10,"name":"local"}"#),
         answer(r#"[{"name":"ssh:mini","unix":"/tmp/private/s","online":true}]"#),
     ]);
     let servers = discover(&Client::new(endpoint, "viewer")).unwrap();
@@ -182,7 +204,7 @@ fn discover_accepts_the_compaction_attempt_api() {
             body.len()
         )
     };
-    let (endpoint, server) = serve(vec![answer(r#"{"api":9,"name":"fixture"}"#), answer("[]")]);
+    let (endpoint, server) = serve(vec![answer(r#"{"api":10,"name":"fixture"}"#), answer("[]")]);
     let servers = discover(&Client::new(endpoint, "viewer")).unwrap();
     assert_eq!(servers.len(), 1);
     assert!(servers[0].local);
@@ -684,7 +706,7 @@ mod identity_tests {
         use super::Info;
         use serde_json::json;
         assert!(
-            serde_json::from_value::<Info>(json!({"api":9}))
+            serde_json::from_value::<Info>(json!({"api":10}))
                 .unwrap()
                 .owner_domain
                 .is_none()
@@ -696,17 +718,17 @@ mod identity_tests {
             json!({"server_id":"A".repeat(32),"account_id":"b".repeat(32)}),
         ] {
             assert!(
-                serde_json::from_value::<Info>(json!({"api":9,"owner_domain":domain})).is_err()
+                serde_json::from_value::<Info>(json!({"api":10,"owner_domain":domain})).is_err()
             );
         }
-        let info = json!({"api":9,"owner_domain":{"server_id":"a".repeat(32),"account_id":"b".repeat(32),"future":true},"future":42});
+        let info = json!({"api":10,"owner_domain":{"server_id":"a".repeat(32),"account_id":"b".repeat(32),"future":true},"future":42});
         assert!(
             serde_json::from_value::<Info>(info.clone())
                 .unwrap()
                 .owner_domain
                 .is_some()
         );
-        assert_eq!(serde_json::from_value::<Legacy>(info).unwrap().api, 9);
+        assert_eq!(serde_json::from_value::<Legacy>(info).unwrap().api, 10);
     }
 }
 

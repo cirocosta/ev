@@ -97,7 +97,7 @@ name. Use a name that is unique per process. The official clients use
 ## API version
 
 `GET /v1/info` returns `api`, the version number that the server speaks.
-This build speaks version 9. The number is defined once, in
+This build speaks version 10. The number is defined once, in
 [lib.rs](../crates/ev-protocol/src/lib.rs), and the `ev` CLI refuses a
 server whose number differs. Check it before you depend on the
 shapes described here. The response is one JSON object:
@@ -259,7 +259,7 @@ instead of following the event stream.
 Other fields appear when they apply, such as `goal`, `plan`, `parent`,
 `fork`, `archive`, and `repo`. Ignore fields that you do not know.
 
-The server's [contract fixture](../crates/ev-server/tests/fixtures/http-v9.json)
+The server's [contract fixture](../crates/ev-server/tests/fixtures/http-v10.json)
 checks these fields for `POST /v1/sessions` with
 `{"id": "22222222222222222222222222222222", "cwd": "/tmp"}`:
 

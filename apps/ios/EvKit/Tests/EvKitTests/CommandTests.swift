@@ -65,7 +65,7 @@ func json(_ c: Command) throws -> [String: JSONValue] {
 
 @Test func serverInfoReadsTheMachine() throws {
     let info = try JSONDecoder().decode(ServerInfo.self, from: Data(#"""
-    {"api":9,"build":"b","name":"","host":{"os":"macos","arch":"aarch64","cpus":12,"load1":6.0,
+    {"api":10,"build":"b","name":"","host":{"os":"macos","arch":"aarch64","cpus":12,"load1":6.0,
      "mem_available":25,"mem_total":100,"disk":{"available":30,"total":120},"future":1}}
     """#.utf8))
     let host = try #require(info.host)

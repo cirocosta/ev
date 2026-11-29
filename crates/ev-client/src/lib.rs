@@ -542,7 +542,8 @@ impl Client {
 
     /// A bounded readiness probe; connection setup retains its own transport limit.
     pub fn info_with_timeout(&self, timeout: Duration) -> Result<Info, Error> {
-        self.get_json_with_timeout("/v1/info", timeout)
+        let path = "/v1/info";
+        Info::decode(path, &self.get_body_with_timeout(path, timeout)?)
     }
 
     /// The server's timing histograms and counts since it started.
@@ -657,6 +658,10 @@ impl Client {
         path: &str,
         timeout: Duration,
     ) -> Result<T, Error> {
+        decode(path, &self.get_body_with_timeout(path, timeout)?)
+    }
+
+    fn get_body_with_timeout(&self, path: &str, timeout: Duration) -> Result<Vec<u8>, Error> {
         let response = http::request_with_deadline(
             &self.endpoint,
             "GET",
@@ -666,7 +671,7 @@ impl Client {
             (timeout, timeout),
             Some(timeout),
         )?;
-        decode(path, &answer(response, path)?)
+        answer(response, path)
     }
 
     /// Sends `body` as JSON with `method` and answers the response body.

@@ -470,8 +470,8 @@ the code they test, for example the compaction providers at the end of
 Server tests call the router in process. `fixture` in
 [tests.rs](../crates/ev-server/src/api/tests.rs) builds an `App` over a
 temporary state directory, and
-[http-v9.json](../crates/ev-server/tests/fixtures/http-v9.json) records
-requests and the responses they must produce for API version 9
+[http-v10.json](../crates/ev-server/tests/fixtures/http-v10.json) records
+requests and the responses they must produce for API version 10
 (`ev_protocol::API`). Journal tests inject write and sync failures
 through `FaultFile` in [journal.rs](../crates/ev-session/src/journal.rs).
 Fold tests are under [tests/](../crates/ev-protocol/tests) in

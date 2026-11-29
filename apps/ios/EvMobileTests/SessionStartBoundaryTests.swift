@@ -9,7 +9,7 @@ import Testing
 /// once.
 @MainActor @Test func aLostTerminalFrameResumesTheSameTypedStart() async throws {
     let client = LostFrameStub.makeClient()
-    let info = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"name":"Owner"}"#.utf8))
+    let info = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":10,"name":"Owner"}"#.utf8))
     let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: info) }
     await model.refresh()
     let issues = try [#require(EvClient.GitHubIssueInput(

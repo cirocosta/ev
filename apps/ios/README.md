@@ -7,7 +7,7 @@ to questions, and interrupts. It holds no state of its own beyond the
 server address and token.
 
 This is an experiment. It speaks [HTTP API](../../docs/http-api.md)
-version 9 and refuses other versions.
+version 10 and refuses other versions.
 
 ## Layout
 

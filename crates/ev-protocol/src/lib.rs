@@ -6,7 +6,7 @@
 
 /// The HTTP API version that every ev server and client speaks: `api` in
 /// `GET /v1/info`. Peers with another version refuse to talk.
-pub const API: u32 = 9;
+pub const API: u32 = 10;
 
 /// Largest small recent-session count clients request as an owner-side listing hint.
 pub const MAX_SESSION_LIST_LAST: usize = 64;
