@@ -1146,6 +1146,16 @@ impl Transcript {
         }
     }
 
+    /// The latest turn, found from the turn index rather than by walking
+    /// back over the notes after it.
+    pub fn last_turn(&self) -> Option<&Turn> {
+        let (at, _) = self.turn_models.last()?;
+        self.entries
+            .get(*at)
+            .and_then(turn_of)
+            .or_else(|| self.turns().next_back())
+    }
+
     pub fn turns(&self) -> impl DoubleEndedIterator<Item = &Turn> {
         self.entries.iter().filter_map(turn_of)
     }

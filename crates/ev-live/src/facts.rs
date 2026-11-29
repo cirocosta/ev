@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use ev_protocol::{
-    CompanionUsage, Entry, Goal, Item, Label, MemoryUse, PlanningState, Skill, Time, Transcript,
+    CompanionUsage, Goal, Item, Label, MemoryUse, PlanningState, Skill, Time, Transcript,
 };
 
 use crate::row::hints;
@@ -103,7 +103,7 @@ impl SessionFacts {
         let state = &transcript.state;
         let session = &state.session;
         let settings = &session.settings;
-        let last = transcript.turns().next_back();
+        let last = transcript.last_turn();
         let (root, skills) = transcript.skills();
         let (_, sources) = transcript.instructions();
         Self {
@@ -189,13 +189,7 @@ fn waiting(transcript: &Transcript) -> String {
     let state = &transcript.state;
     if let Some(approval) = &state.approval {
         let call = transcript
-            .entries
-            .iter()
-            .rev()
-            .find_map(|entry| match entry {
-                Entry::Turn(turn) => Some(turn),
-                _ => None,
-            })
+            .last_turn()
             .and_then(|turn| {
                 turn.items.iter().find_map(|item| match item {
                     Item::Tool(tool)
