@@ -115,6 +115,17 @@ impl FeedTab {
             self.fold_focus.id = Some(fold.1);
             self.label_heading(at);
         }
+        // a heading scrolled out of view lets go: no invisible ring, and no
+        // Enter or Space on a row the reader cannot see. Tab starts again
+        // from the rows in view.
+        if !self
+            .view
+            .layout()
+            .is_some_and(|layout| layout.rows_in_view.contains(&at))
+        {
+            self.fold_focus.id = None;
+            return None;
+        }
         Some(at)
     }
 
