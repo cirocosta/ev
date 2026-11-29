@@ -2267,10 +2267,7 @@ impl App for Desk {
         if self.expansion_modal_input(cx, target, event) || self.canvas_input(cx, target, event) {
             return;
         }
-        if self.preview_click_input(cx, event)
-            || self.staged_preview_input(cx, target, event)
-            || self.feed_pan_input(cx, target, event)
-        {
+        if self.preview_click_input(cx, event) || self.feed_pan_input(cx, target, event) {
             return;
         }
         if self.browser_address_shortcut(cx, target, event) || self.browser_tab_input(cx, event) {

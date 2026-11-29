@@ -252,8 +252,7 @@ pub(crate) fn home(
                 if let Some(sources) = sources.as_deref_mut() {
                     super::sources::show(ui, styles, sources, facts.mentions, facts.locked, focus);
                 }
-                out.images =
-                    super::chips::show(ui, facts.images, |_| !facts.locked, None, thumbs, marks);
+                out.images = super::chips::show(ui, facts.images, |_| !facts.locked, thumbs, marks);
             });
             message_box(ui, facts, message, focus, &mut out);
             if out.escaped && sources.is_some_and(super::sources::Draft::dismiss) {
