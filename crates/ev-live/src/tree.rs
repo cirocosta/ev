@@ -136,14 +136,22 @@ impl<T> Clone for Kid<T> {
     }
 }
 
+/// A copy made to change a shared node (`Arc::make_mut`) has room for a
+/// full node: the change that copied it often grows it next, and an
+/// exactly sized copy would allocate again for that.
 impl<T: Clone> Clone for Node<T> {
     fn clone(&self) -> Self {
+        fn full<E: Clone>(from: &[E]) -> Vec<E> {
+            let mut copy = Vec::with_capacity(from.len().max(MAX));
+            copy.extend_from_slice(from);
+            copy
+        }
         match self {
-            Self::Leaf(items) => Self::Leaf(items.clone()),
+            Self::Leaf(items) => Self::Leaf(full(items)),
             Self::Branch(b) => Self::Branch(Branch {
                 height: b.height,
                 len: b.len,
-                kids: b.kids.clone(),
+                kids: full(&b.kids),
             }),
         }
     }
