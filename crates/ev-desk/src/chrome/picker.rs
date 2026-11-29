@@ -451,6 +451,7 @@ fn permission_rows(ui: &mut Ui, styles: &Styles, facts: &Facts, out: &mut Out) -
 fn refused(ui: &mut Ui, styles: &Styles, at: u64, label: &str, why: &str) {
     let row = Item {
         aside: why,
+        prose: true,
         enabled: false,
         ..Item::new(label)
     };
