@@ -28,6 +28,9 @@ pub(crate) struct Input {
     preview_opened: bool,
     feed: Option<FeedExpansion>,
     release: bool,
+    /// The primary press began on the dim around the picture: a release
+    /// there too closes the view, as a click on any modal's backdrop does.
+    dim_pressed: bool,
     barrier: bool,
     restore: Option<Resource>,
     prior_focus: Option<Id>,
@@ -625,27 +628,30 @@ impl Desk {
                 self.dismiss_expansion(true);
                 cx.request_frame();
             }
-            Event::Pointer(pointer) if primary(pointer.button) => match pointer.kind {
-                PointerKind::Down => {
-                    self.expansion.release = true;
-                    let inside =
-                        self.expanded_mut()
-                            .and_then(|view| view.drawn)
-                            .is_some_and(|panel| {
-                                panel.contains(Point::new(pointer.position.0, pointer.position.1))
-                            });
-                    if !inside {
-                        self.dismiss_expansion(true);
+            Event::Pointer(pointer) if primary(pointer.button) => {
+                let at = Point::new(pointer.position.0, pointer.position.1);
+                let on_dim = !self
+                    .expanded_mut()
+                    .and_then(|view| view.drawn)
+                    .is_some_and(|picture| picture.contains(at));
+                match pointer.kind {
+                    PointerKind::Down => {
+                        self.expansion.release = true;
+                        self.expansion.dim_pressed = on_dim;
+                        cx.request_frame();
                     }
-                    cx.request_frame();
+                    PointerKind::Up => {
+                        self.expansion.release = false;
+                        // pressed and released on the dim: a click on it
+                        if std::mem::take(&mut self.expansion.dim_pressed) && on_dim {
+                            self.dismiss_expansion(true);
+                        }
+                        // commit the transition barrier even when its owner vanished.
+                        cx.request_frame();
+                    }
+                    _ => {}
                 }
-                PointerKind::Up => {
-                    self.expansion.release = false;
-                    // commit the transition barrier even when its owner vanished.
-                    cx.request_frame();
-                }
-                _ => {}
-            },
+            }
             _ => {}
         }
         if matches!(

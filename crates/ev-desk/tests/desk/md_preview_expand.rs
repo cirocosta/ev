@@ -475,7 +475,7 @@ fn opening_and_backdrop_dismissal_before_build_owns_both_releases() {
 }
 
 #[test]
-fn panel_absorbs_primary_press_and_secondary_backdrop_never_dismisses() {
+fn the_picture_absorbs_a_press_and_only_a_primary_click_on_the_dim_dismisses() {
     let mut rig = fixture();
     let point = body(&mut rig);
     pointer(&mut rig, PointerKind::Down, Button::Left, point);
@@ -499,19 +499,28 @@ fn panel_absorbs_primary_press_and_secondary_backdrop_never_dismisses() {
     );
     rig.pump();
     assert!(rig.rect_of("Expanded diagram").is_some());
-    pointer(
-        &mut rig,
-        PointerKind::Down,
-        Button::Left,
-        ev_draw::geom::Point::new(5.0, 5.0),
+    let dim = ev_draw::geom::Point::new(5.0, 5.0);
+    // a press on the dim dragged onto the picture is no click on the dim
+    pointer(&mut rig, PointerKind::Down, Button::Left, dim);
+    rig.pump();
+    assert!(
+        rig.rect_of("Expanded diagram").is_some(),
+        "a press alone keeps it"
     );
+    pointer(&mut rig, PointerKind::Up, Button::Left, panel);
+    rig.pump();
+    assert!(
+        rig.rect_of("Expanded diagram").is_some(),
+        "released on the picture: kept"
+    );
+    // pressed and released on the dim: a click, which closes it
+    pointer(&mut rig, PointerKind::Down, Button::Left, dim);
+    pointer(&mut rig, PointerKind::Up, Button::Left, dim);
     rig.pump();
     assert!(
         rig.rect_of("Expanded diagram").is_none(),
-        "backdrop closes on Down"
+        "a click on the dim closes it"
     );
-    pointer(&mut rig, PointerKind::Up, Button::Left, point);
-    rig.pump();
     assert_rests(&mut rig, "backdrop dismissal");
 }
 
