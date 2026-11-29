@@ -9,33 +9,97 @@ final class FeedTests: XCTestCase {
     /// brings the end back and the control goes. The control can be hit
     /// only while the feed is away from its end, so its going is the feed
     /// arriving: a tap that scrolls nothing leaves it there.
+    ///
+    /// Every tap, not every other one: with the glass button style the
+    /// first tap after one that hid the control never reached its action
+    /// (#1891 qa). So three swipes and taps per launch, over fresh
+    /// launches, with the keyboard down and up; each tap must also bring
+    /// the last line back above the composer. Up needs the simulator's
+    /// software keyboard.
     func testScrollToEndReturnsToTheEnd() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {
             throw XCTSkip("set TEST_RUNNER_EV_URL, TEST_RUNNER_EV_TOKEN and TEST_RUNNER_EV_OPEN")
         }
-        let app = XCUIApplication()
-        app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_OPEN": session]
-        app.launch()
-        let feed = app.scrollViews.firstMatch
-        XCTAssertTrue(feed.waitForExistence(timeout: 60), "the session did not open")
+        for launch in 1 ... 4 {
+            let app = XCUIApplication()
+            app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_OPEN": session]
+            app.launch()
+            try returns(in: app, launch: launch, keyboard: launch.isMultiple(of: 2))
+        }
+    }
+
+    private func returns(in app: XCUIApplication, launch: Int, keyboard: Bool) throws {
+        let at = "launch \(launch), keyboard \(keyboard ? "up" : "down")"
+        XCTAssertTrue(app.scrollViews.firstMatch.waitForExistence(timeout: 60), "\(at): the session did not open")
+        if keyboard {
+            let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
+            composer.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "\(at): no software keyboard")
+        }
         // the control stays mounted as it fades, but accessibility can
         // remove it from the query before XCTest reads its hit target.
         let toEnd = app.buttons["Scroll to the end"]
         let hittable = NSPredicate(format: "isHittable == true")
         let unhittable = NSPredicate { _, _ in !toEnd.exists || !toEnd.isHittable }
-        XCTAssertFalse(toEnd.exists && toEnd.isHittable, "the control shows at the end of the feed")
+        XCTAssertFalse(toEnd.exists && toEnd.isHittable, "\(at): the control shows at the end of the feed")
 
-        // a person's swipe, not a programmatic scroll.
-        feed.swipeDown()
-        wait(for: [expectation(for: hittable, evaluatedWith: toEnd)], timeout: 5)
-        toEnd.tap()
-        wait(for: [expectation(for: unhittable, evaluatedWith: toEnd)], timeout: 5)
+        var place = CGRect.zero
+        for round in 1 ... 3 {
+            // a finger's swipe in the feed's upper half, clear of the
+            // keyboard, which a swipe through it would put away.
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0)
+            wait(for: [expectation(for: hittable, evaluatedWith: toEnd)], timeout: 5)
+            place = toEnd.frame
+            toEnd.tap()
+            let back = XCTWaiter.wait(for: [expectation(for: unhittable, evaluatedWith: toEnd)], timeout: 5)
+            XCTAssertEqual(back, .completed, "\(at): tap \(round) did not return the feed to its end")
+            let gap = try XCTUnwrap(lastLineGap(app), "\(at): no composer or feed")
+            XCTAssertGreaterThanOrEqual(gap, 0, "\(at): after tap \(round) the last line is under the composer")
+        }
 
-        // and it shows again on the next swipe: the feed really is at its
-        // end, and following it still works.
-        feed.swipeDown()
-        wait(for: [expectation(for: hittable, evaluatedWith: toEnd)], timeout: 5)
+        // where the control was does nothing while it is hidden.
+        let before = try XCTUnwrap(lastLineGap(app), "\(at): no composer or feed")
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: place.midX, dy: place.midY)).tap()
+        sleep(1)
+        XCTAssertFalse(toEnd.exists && toEnd.isHittable, "\(at): a tap where the control was showed it")
+        let after = try XCTUnwrap(lastLineGap(app), "\(at): no composer or feed")
+        XCTAssertEqual(after, before, accuracy: 1, "\(at): a tap where the control was moved the feed")
+    }
+
+    /// From one snapshot: the composer's top less the bottom of the
+    /// lowest feed text on screen. At the feed's end that is the last
+    /// line, above the composer; nil without a composer or feed.
+    private func lastLineGap(_ app: XCUIApplication) -> CGFloat? {
+        guard let root = try? app.snapshot() else { return nil }
+        var composer: CGRect?
+        var feed: XCUIElementSnapshot?
+        var stack = [root]
+        while let node = stack.popLast() {
+            if node.identifier == "composer" {
+                composer = node.frame
+            }
+            if node.elementType == .scrollView, feed == nil {
+                feed = node
+            }
+            stack.append(contentsOf: node.children.reversed())
+        }
+        guard let composer, let feed else { return nil }
+        var last = -CGFloat.infinity
+        var rows = [feed]
+        while let node = rows.popLast() {
+            // on screen only: a lazy feed keeps some rows laid out past its ends.
+            if node.elementType == .staticText, !node.frame.isEmpty, node.frame.minY < root.frame.maxY,
+               node.frame.maxY > 0
+            {
+                last = max(last, node.frame.maxY)
+            }
+            rows.append(contentsOf: node.children)
+        }
+        return last.isFinite ? composer.minY - last : nil
     }
 
     /// A long session opens at its end: the line that closes its last turn
