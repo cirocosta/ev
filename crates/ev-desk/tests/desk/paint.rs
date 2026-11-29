@@ -2418,9 +2418,9 @@ fn the_gap_above_a_row_is_a_step_of_the_scale_from_the_kind_of_the_row_before() 
                 .paint(&row.clone().with_before(before), 780.0, 2.0)
                 .height
         };
-        height(before) - height(Before::Other) + 16.0
+        height(before) - height(Before::Other) + 24.0
     };
-    // between different blocks of a turn: 16; inside one message: 12
+    // between different blocks of a turn: 24; inside one message: 16
     for before in [
         Before::Call,
         Before::Detail,
@@ -2428,13 +2428,13 @@ fn the_gap_above_a_row_is_a_step_of_the_scale_from_the_kind_of_the_row_before() 
         Before::Card,
         Before::Other,
     ] {
-        assert!((gap(&paragraph, before) - 16.0).abs() < 0.01, "{before:?}");
+        assert!((gap(&paragraph, before) - 24.0).abs() < 0.01, "{before:?}");
     }
     for before in [Before::Block, Before::Item, Before::Table] {
-        assert!((gap(&paragraph, before) - 12.0).abs() < 0.01, "{before:?}");
+        assert!((gap(&paragraph, before) - 16.0).abs() < 0.01, "{before:?}");
     }
-    // the items of a list: 4 between them, 12 from a paragraph
-    assert!((gap(&item, Before::Block) - 12.0).abs() < 0.01);
+    // the items of a list: 4 between them, 16 from a paragraph
+    assert!((gap(&item, Before::Block) - 16.0).abs() < 0.01);
     assert!((gap(&item, Before::Item) - 4.0).abs() < 0.01);
     // the list's own rows know their neighbors: item after item
     assert_eq!(item.before(), Before::Block);
@@ -2442,7 +2442,7 @@ fn the_gap_above_a_row_is_a_step_of_the_scale_from_the_kind_of_the_row_before() 
 }
 
 #[test]
-fn the_gaps_of_a_turn_are_4_8_12_16_and_24() {
+fn the_gaps_of_a_turn_are_4_8_16_24_and_32() {
     use ev_desk::feed::Before;
     use ev_desk::feed::paint::gap_above;
     let bench = Bench::new();
@@ -2462,13 +2462,13 @@ fn the_gaps_of_a_turn_are_4_8_12_16_and_24() {
     check(
         &turn,
         Before::Block,
-        16.0,
+        24.0,
         "above an open turn, which has no header",
     );
     check(
         &folded(&turn),
         Before::Block,
-        24.0,
+        32.0,
         "above a folded turn's header",
     );
     let nested = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.nesting() == 2);
@@ -2479,9 +2479,9 @@ fn the_gaps_of_a_turn_are_4_8_12_16_and_24() {
         4.0,
         "after a row's output in a group",
     );
-    check(&nested, Before::Block, 16.0, "a group after prose");
+    check(&nested, Before::Block, 24.0, "a group after prose");
     let top = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.nesting() == 1);
-    check(&top, Before::Call, 16.0, "a lone call after a call");
+    check(&top, Before::Call, 24.0, "a lone call after a call");
     let output = find(|r| matches!(r.body(), RowBody::Output(o) if !o.more));
     check(&output, Before::Call, 8.0, "output under its call");
     let diff = find(|r| matches!(r.body(), RowBody::Diff(d) if !d.more));
@@ -2489,7 +2489,7 @@ fn the_gaps_of_a_turn_are_4_8_12_16_and_24() {
     let end = find(|r| matches!(r.body(), RowBody::TurnEnd(_)));
     check(&end, Before::Block, 8.0, "the meta line after the answer");
     let approval = find(|r| matches!(r.body(), RowBody::Approval(_)));
-    check(&approval, Before::Block, 16.0, "a card after prose");
+    check(&approval, Before::Block, 24.0, "a card after prose");
 }
 
 /// What the surface of a feed tab shows `list` as: the folds mirrored

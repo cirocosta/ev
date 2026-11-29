@@ -31,7 +31,13 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     let top = PAD;
     let bounds = Rect::new(x - PAD, 0.0, c.w + 2.0 * PAD, HEIGHT);
     // frame only the disclosure; the expanded rows stay on the reading ground.
-    c.framed(bounds, role::BG, role::LINE, crate::theme::radius::CONTROL);
+    // a quiet edge, about half the line ink: it marks the fold without
+    // competing with the prose around it
+    let edge = ev_draw::color::Paint::Indexed {
+        index: ev_draw::color::PaletteIndex(role::LINE),
+        alpha: 140,
+    };
+    c.framed_with(bounds, role::BG, edge, crate::theme::radius::CONTROL);
     let text = top + (LINE - LABEL) / 2.0;
     // one glyph in the gutter: the fold chevron
     c.gutter_chevron(c.row.open(), x, (top, LINE));

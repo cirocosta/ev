@@ -270,7 +270,9 @@ fn clicking_a_tool_line_toggles_its_fold_and_the_rows_under_it() {
                 matches!(&*r.body, RowBody::Tool(_))
                     && r.fold == Fold::Closed
                     && surface.row_rect(r.id.0).is_some_and(|rect| {
-                        let at = ev_draw::geom::Point::new(rect.x + rect.w / 2.0, rect.y + 14.0);
+                        // a closed call is its gap, then its one line: probe the line
+                        let at =
+                            ev_draw::geom::Point::new(rect.x + rect.w / 2.0, rect.y + rect.h - 9.0);
                         rect.y > 100.0
                             && surface
                                 .hit(at)
@@ -289,12 +291,12 @@ fn clicking_a_tool_line_toggles_its_fold_and_the_rows_under_it() {
         .row_rect(id)
         .expect("rect");
     let height_before = rect.h;
-    rig.click(rect.x + rect.w / 2.0, rect.y + 14.0);
+    rig.click(rect.x + rect.w / 2.0, rect.y + rect.h - 9.0);
     let feed = rig.desk().feed().expect("feed");
     assert!(feed.folds().expanded.contains(&id), "the click opened it");
     assert!(!feed.view().surface().is_folded(id));
     rig.pump();
-    rig.click(rect.x + rect.w / 2.0, rect.y + 14.0);
+    rig.click(rect.x + rect.w / 2.0, rect.y + rect.h - 9.0);
     let feed = rig.desk().feed().expect("feed");
     assert!(
         !feed.folds().expanded.contains(&id),
