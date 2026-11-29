@@ -124,6 +124,14 @@ pub(super) fn first_plan(turn: &Turn) -> Option<usize> {
     turn.items.iter().position(is_plan)
 }
 
+/// The turn's first recall, whose line shows the recalls of the whole
+/// turn. Recalls open a model step, so the walk stops early.
+pub(crate) fn first_memory(turn: &Turn) -> Option<usize> {
+    turn.items
+        .iter()
+        .position(|item| matches!(item, Item::Memory { .. }))
+}
+
 /// Whether the turn shows the question of an `ask` call, which then has
 /// no row of its own.
 fn shown_as_question(turn: &Turn, item: &Item) -> bool {
@@ -415,11 +423,22 @@ pub fn build(
                 start,
             )
         }
-        Item::Memory { recall, .. } => {
-            memory_rows(recall, out);
+        Item::Memory { .. } => {
+            // a later recall shows in the first one's line and, like a
+            // later plan call, is no row and no part of a run.
+            let class = if first_memory(turn) == Some(at) {
+                let recalls = turn.items[at..].iter().filter_map(|item| match item {
+                    Item::Memory { recall, .. } => Some(recall),
+                    _ => None,
+                });
+                memory_rows(recalls, out);
+                Class::Barrier
+            } else {
+                Class::Hidden
+            };
             Built::new(
                 RowId::of(Kind::Note, mix(cx.key, at as u64 + 1)),
-                Class::Barrier,
+                class,
                 out,
                 start,
             )

@@ -52,6 +52,7 @@ pub use model::*;
 
 /// The feed row of item `item` of entry `entry`, when it is a tool call or
 /// a recall of memory: where a memory panel's "in this session" names.
+/// Every recall of a turn names its first, the turn's one recall line.
 /// The ids are those `items::build` gives the two kinds.
 pub(crate) fn memory_place(
     transcript: &ev_protocol::Transcript,
@@ -63,7 +64,11 @@ pub(crate) fn memory_place(
     let key = turn_key(&turn.id, entry);
     match turn.items.get(item)? {
         ev_protocol::Item::Tool(tool) => Some(tool_id(key, &tool.call.id)),
-        ev_protocol::Item::Memory { .. } => Some(RowId::of(Kind::Note, mix(key, item as u64 + 1))),
+        // the turn's recalls show as the line of its first
+        ev_protocol::Item::Memory { .. } => {
+            let first = items::first_memory(turn).unwrap_or(item);
+            Some(RowId::of(Kind::Note, mix(key, first as u64 + 1)))
+        }
         _ => None,
     }
 }

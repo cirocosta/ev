@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use ev_protocol::{EndReason, Entry, Item, Note, Query, Recall, Setup, Transcript, Turn};
+use ev_protocol::{EndReason, Entry, Fact, Item, Note, Query, Recall, Setup, Transcript, Turn};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::model::{
@@ -57,30 +57,43 @@ fn clipped(text: &str, chars: usize) -> std::borrow::Cow<'_, str> {
 /// iOS app, which shows none: its facts nest under it and show when the
 /// reader opens it. The heading keeps key 0 and the facts' keys start
 /// at 2, the ids they had beside the old disclosure.
-pub(super) fn memory_rows(recall: &Recall, out: &mut Vec<Piece>) {
-    let count = tools::plural(recall.facts.len(), "memory", "memories");
+///
+/// The server recalls before each model step, so a long turn has many
+/// recalls, `recalls` in order, and its first is its one line: the union
+/// of their facts by id in the order first met, so a later recall appends
+/// facts and keeps the keys of those before. What else is available is
+/// the newest recall's word.
+pub(super) fn memory_rows<'a>(recalls: impl Iterator<Item = &'a Recall>, out: &mut Vec<Piece>) {
+    let mut facts: Vec<&Fact> = Vec::new();
+    let mut more = 0;
+    for recall in recalls {
+        more = recall.more;
+        for fact in &recall.facts {
+            let seen = !fact.id.is_empty() && facts.iter().any(|known| known.id == fact.id);
+            if !seen {
+                facts.push(fact);
+            }
+        }
+    }
+    let count = tools::plural(facts.len(), "memory", "memories");
     out.push(Piece {
         key: 0,
         depth: 0,
-        fold: if recall.facts.is_empty() {
+        fold: if facts.is_empty() {
             Fold::None
         } else {
             Fold::Closed
         },
         body: RowBody::Memory(MemoryRow {
             label: format!("Recalled {count}").into(),
-            available: (recall.more > 0).then(|| {
-                let noun = if recall.more == 1 {
-                    "memory"
-                } else {
-                    "memories"
-                };
-                format!("{} other {noun} available", recall.more).into()
+            available: (more > 0).then(|| {
+                let noun = if more == 1 { "memory" } else { "memories" };
+                format!("{more} other {noun} available").into()
             }),
         }),
     });
     let mut key = 2;
-    for fact in &recall.facts {
+    for fact in facts {
         let level: Arc<str> = fact.level.as_str().into();
         let source: Arc<str> = fact.text.as_str().into();
         let mut start = 0;

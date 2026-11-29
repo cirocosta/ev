@@ -159,7 +159,7 @@ fn recall_rows_fold_every_fact_under_one_closed_line() {
             ..Default::default()
         };
         let mut pieces = Vec::new();
-        memory_rows(&recall, &mut pieces);
+        memory_rows(std::iter::once(&recall), &mut pieces);
         let RowBody::Memory(head) = &pieces[0].body else {
             panic!("recall heading");
         };
