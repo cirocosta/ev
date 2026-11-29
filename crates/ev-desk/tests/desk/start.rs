@@ -1183,3 +1183,21 @@ fn a_recent_source_pinned_otherwise_is_still_offered_beside_its_pill() {
     rig.type_text("later @acme/app#dev please @");
     assert_ne!(rows(&mut rig).first().map(String::as_str), Some("acme/app"));
 }
+
+#[test]
+fn escape_keeps_one_reference_as_text_not_the_same_words_elsewhere() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("compare @acme/app");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.type_text(" with @acme/app ");
+    // the first stays words, the second, the same words, is a pill
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("compare @acme/app with app ")
+    );
+    rig.click_label("Start");
+    rig.settle("the inputs were sent", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs.len(), 1);
+}
