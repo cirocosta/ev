@@ -1,8 +1,8 @@
 import Foundation
 
-/// The model, provider and effort the last session started with on each
-/// machine, so a new session starts on it again rather than on the
-/// server's default.
+/// The provider, model and effort the last session started with on each
+/// machine, as the server recorded them, so a new session starts on them
+/// again rather than on the server's default.
 public struct ModelMemory {
     private let defaults: UserDefaults
     private static let key = "startModels"
@@ -11,20 +11,21 @@ public struct ModelMemory {
         self.defaults = defaults
     }
 
-    /// The last start on `machine`. An empty provider is the server's
-    /// usual one, named by `usual`.
-    public func recall(on machine: URL, usual: String) -> ModelSelection? {
-        guard let kept = stored[Self.name(machine)], kept.count == 3, !kept[1].isEmpty else { return nil }
-        let provider = kept[0].isEmpty ? usual : kept[0]
-        return ModelSelection(choice: ModelChoice(provider: provider, model: kept[1]), effort: kept[2])
+    /// The last start on `machine`.
+    public func recall(on machine: URL) -> ModelSelection? {
+        guard let kept = stored[Self.name(machine)], kept.count == 3, !kept[0].isEmpty, !kept[1].isEmpty else {
+            return nil
+        }
+        return ModelSelection(choice: ModelChoice(provider: kept[0], model: kept[1]), effort: kept[2])
     }
 
-    /// Keeps what a session on `machine` started with; an empty provider
-    /// is the server's usual one.
-    public func remember(provider: String, model: String, effort: String, on machine: URL) {
-        guard !model.isEmpty else { return }
+    /// Keeps what the server says a session on `machine` started with.
+    /// The provider is the one it names, never left to a default that
+    /// may change: two providers can offer a model of the same name.
+    public func remember(_ session: SessionInfo, on machine: URL) {
+        guard !session.provider.isEmpty, !session.model.isEmpty else { return }
         var all = stored
-        all[Self.name(machine)] = [provider, model, effort]
+        all[Self.name(machine)] = [session.provider, session.model, session.effort]
         defaults.set(all, forKey: Self.key)
     }
 
