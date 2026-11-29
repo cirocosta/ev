@@ -534,7 +534,9 @@ async fn visual_preview_leaves_long_parked_journal_unloaded() {
         .chain([json!({"type":"turn.end","turn_end":{"id":"turn","status":"done"}})]),
     );
     drop(app.sessions.get(&id).unwrap());
-    assert_eq!(app.sessions.unload_idle(Duration::ZERO), [id.as_str()]);
+    // loading wakes the remote launch refill, whose pass holds every
+    // loaded session for a moment; unload once it lets go.
+    crate::stream::tests::unload(&app);
     let initial = app.sessions.listing_generation();
     let early = format!("/v1/sessions/{id}/visual-preview?seq=3&block=1");
     let late = format!("/v1/sessions/{id}/visual-preview?seq=10002&block=1");
@@ -772,7 +774,7 @@ async fn mermaid_preview_shares_journal_queue_and_cache() {
     assert_eq!(preview_bytes(post(MERMAID_PREVIEW).await).await, png);
     assert_eq!(app.previews.render_count(), 3);
 
-    assert_eq!(app.sessions.unload_idle(Duration::ZERO), [id.as_str()]);
+    crate::stream::tests::unload(&app);
     let response = request(app.clone(), "GET", &route, "").await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(value(response).await["code"], "visual_preview_dormant");
