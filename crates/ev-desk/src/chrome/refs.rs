@@ -124,9 +124,14 @@ pub(crate) const PREFIXES: [(&str, Kind, &str, &str); 7] = [
     ),
 ];
 
-/// How many prefixes a bare `@` lists: the sources. The places follow
+/// The prefixes of sources, which a bare `@` lists; the places follow
 /// once their first letter is typed.
-pub(crate) const SOURCE_KINDS: usize = 4;
+pub(crate) fn source_prefixes() -> impl Iterator<Item = &'static str> {
+    PREFIXES
+        .iter()
+        .filter(|(_, kind, ..)| !kind.is_place())
+        .map(|&(prefix, ..)| prefix)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Source {
@@ -485,7 +490,9 @@ fn read_grammar(token: &str) -> Reading {
         let fits: Vec<usize> = PREFIXES
             .iter()
             .enumerate()
-            .filter(|(at, (p, ..))| p.starts_with(spec) && (!spec.is_empty() || *at < SOURCE_KINDS))
+            .filter(|(_, (p, kind, ..))| {
+                p.starts_with(spec) && (!spec.is_empty() || !kind.is_place())
+            })
             .map(|(at, _)| at)
             .collect();
         // a word that is no kind may be a GitHub owner, or just a word
@@ -777,10 +784,11 @@ fn is_source_token(token: &str) -> bool {
         Some((name, spec)) if !name.contains(':') => spec,
         _ => token,
     };
-    let kind = [
-        "gh:", "gh-pr:", "git:", "jira:", "https://", "http://", "git@",
-    ];
-    if kind.iter().any(|prefix| spec.starts_with(prefix)) {
+    let address = ["https://", "http://", "git@"];
+    if source_prefixes()
+        .chain(address)
+        .any(|prefix| spec.starts_with(prefix))
+    {
         return true;
     }
     !spec.contains(':') && spec.contains('/') && !spec.starts_with('/') && !spec.starts_with('~')
