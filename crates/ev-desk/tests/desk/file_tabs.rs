@@ -265,8 +265,32 @@ fn a_file_tab_beside_the_files_view_draws_its_close_glyph() {
         rig.desk().panes().panes().len() > 1,
         "the file has a pane of its own"
     );
+    // the file's own tab, in the pane after the files view, and its x
+    let geometry = rig.script.handler().geometry();
+    let nodes: Vec<_> = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .collect();
+    let tab = nodes
+        .iter()
+        .find(|n| n.role() == ev_ui::Role::Tab && n.label().contains("notes.txt"))
+        .expect("the file's tab")
+        .rect();
+    let close = nodes
+        .iter()
+        .find(|n| {
+            n.role() == ev_ui::Role::Button
+                && n.label() == "Close Tab"
+                && tab.contains(ev_draw::geom::Point::new(
+                    n.rect().x + n.rect().w / 2.0,
+                    n.rect().y + n.rect().h / 2.0,
+                ))
+        })
+        .expect("the file tab's close button")
+        .rect();
+    let bare = bare_close_buttons(&rig);
+    assert!(!bare.contains(&close), "the file tab draws its x");
     assert_eq!(
-        bare_close_buttons(&rig),
+        bare,
         [] as [Rect; 0],
         "every shown close button draws its x"
     );
