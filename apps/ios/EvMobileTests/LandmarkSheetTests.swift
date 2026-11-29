@@ -41,6 +41,20 @@ private final class Held: @unchecked Sendable {
     }
 }
 
+/// What a scan found, set from the worker.
+private final class Scanned: @unchecked Sendable {
+    private let lock = NSLock()
+    private var found: Int?
+
+    func set(_ count: Int) {
+        lock.withLock { found = count }
+    }
+
+    var value: Int? {
+        lock.withLock { found }
+    }
+}
+
 /// The landmarks sheet (#1423 review): the rows are handed to a worker
 /// on demand, and only the open request that asked adopts its result.
 @MainActor
@@ -66,9 +80,14 @@ struct LandmarkSheetTests {
 
     @Test func onlyTheNewestOpenAdopts() async throws {
         let held = Held()
+        let scannedA = Scanned()
         let sheet = LandmarkSheet { lines in
             if lines.count == 10 {
                 await held.wait()
+                // session A's real scan, after it was cancelled
+                let found = await LandmarkSheet.prepared(lines)
+                scannedA.set(found.count)
+                return found
             }
             return await LandmarkSheet.prepared(lines)
         }
@@ -83,9 +102,10 @@ struct LandmarkSheetTests {
         }
         #expect(sheet.marks?.count == 2)
         held.releaseFirst()
-        for _ in 0 ..< 100 {
+        for _ in 0 ..< 200 where scannedA.value == nil {
             await Task.yield()
         }
+        #expect(scannedA.value == 0, "a cancelled scan read the old session's rows")
         #expect(sheet.marks?.count == 2, "the older session's landmarks replaced the newer")
     }
 
