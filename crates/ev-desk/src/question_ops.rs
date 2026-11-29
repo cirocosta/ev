@@ -33,6 +33,10 @@ enum Op {
 #[derive(Default)]
 pub(crate) struct Questions {
     directory: Option<PathBuf>,
+    /// The operations a past launch kept are being read: until they are,
+    /// no card starts a new one, which could replace a kept operation
+    /// whose outcome is unknown.
+    loading: bool,
     ops: FxHashMap<CardKey, Op>,
     notices: FxHashMap<CardKey, Arc<str>>,
     /// Cards put away with Later. Not kept across launches.
@@ -43,6 +47,16 @@ pub(crate) struct Questions {
     /// What each session's rows paint, shared until it changes.
     looks: FxHashMap<SessionKey, Arc<Cards>>,
     empty: Arc<Cards>,
+    /// A test holds each load and settlement until it sends once; none
+    /// outside tests.
+    hold: Option<Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>>,
+}
+
+/// Waits for the test that holds file work, if one does.
+fn wait(hold: Option<&Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>>) {
+    if let Some(hold) = hold {
+        let _ = hold.lock().map(|held| held.recv());
+    }
 }
 
 impl Questions {
@@ -72,6 +86,7 @@ pub enum Event {
     Settled,
 }
 
+const LOADING: &str = "Saved replies are still being read. Nothing was sent; try again.";
 const UNREAD: &str = "The question could not be read. Nothing was sent.";
 const MOVED: &str = "The question changed meanwhile. Nothing was sent.";
 const UNSAVED: &str = "The reply could not be saved. Nothing was sent.";
@@ -99,13 +114,21 @@ impl Desk {
         let Some(persist) = &self.persist else { return };
         let dir = persist.question_directory();
         self.questions.directory = Some(dir.clone());
-        self.question_worker(move || {
+        self.questions.loading = true;
+        let hold = self.questions.hold.clone();
+        let started = self.question_worker(move || {
+            wait(hold.as_ref());
             let kept = CardOperation::load_all(&dir)
                 .into_iter()
                 .filter_map(|(_, entry)| entry.ok())
                 .collect();
             Event::Loaded(kept)
         });
+        if !started {
+            // nothing kept can be read, so nothing new may be kept either
+            self.questions.loading = false;
+            self.questions.directory = None;
+        }
     }
 
     /// What a click on a card's control does.
@@ -191,6 +214,10 @@ impl Desk {
         if self.questions.ops.contains_key(&key) {
             return;
         }
+        if self.questions.loading {
+            self.card_failed(&key, LOADING.into());
+            return;
+        }
         self.questions.ops.insert(key.clone(), Op::Preparing);
         self.questions.notices.remove(&key);
         self.refresh_cards(&key.0);
@@ -247,7 +274,9 @@ impl Desk {
     fn settle_card(&mut self, machine: &str, request: Request) {
         if let Some(dir) = self.questions.directory.clone() {
             let machine = machine.to_owned();
+            let hold = self.questions.hold.clone();
             self.question_worker(move || {
+                wait(hold.as_ref());
                 let _ = CardOperation::new(&machine, request).remove(&dir);
                 Event::Settled
             });
@@ -263,6 +292,7 @@ impl Desk {
     pub(crate) fn question_event(&mut self, event: Event) {
         match event {
             Event::Loaded(kept) => {
+                self.questions.loading = false;
                 for operation in kept {
                     let key = card_key(&operation.request, &operation.machine);
                     self.questions
@@ -424,5 +454,22 @@ impl Desk {
             .looks
             .insert(session.clone(), Arc::new(cards));
         self.again = true;
+    }
+}
+
+#[cfg(feature = "probe")]
+impl Desk {
+    /// Holds every load and settlement of card operations started from now
+    /// on, each until the returned sender sends once: a test orders them
+    /// against the reader's actions.
+    pub fn hold_question_files(&mut self) -> std::sync::mpsc::Sender<()> {
+        let (send, receive) = std::sync::mpsc::channel();
+        self.questions.hold = Some(Arc::new(std::sync::Mutex::new(receive)));
+        send
+    }
+
+    /// Reads the kept card operations again, as a launch does.
+    pub fn reload_questions(&mut self) {
+        self.load_questions();
     }
 }
