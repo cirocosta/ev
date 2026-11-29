@@ -206,11 +206,6 @@ impl Expanded {
         (self.viewport.zoom, self.viewport.pan) != before
     }
 
-    #[cfg(feature = "linux-preview")]
-    pub(crate) fn cancel_primary(&mut self) -> bool {
-        false
-    }
-
     pub(crate) fn close(&mut self) {
         if self.closed {
             return;

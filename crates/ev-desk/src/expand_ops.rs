@@ -104,9 +104,7 @@ impl Desk {
 
     #[cfg(feature = "linux-preview")]
     pub(crate) fn cancel_expansion_primary(&mut self) -> bool {
-        let release = self.expansion.cancel_primary();
-        let fit = self.expanded_mut().is_some_and(Expanded::cancel_primary);
-        release || fit
+        self.expansion.cancel_primary()
     }
 
     pub(crate) fn expansion_owns_event(&self, event: &Event) -> bool {
