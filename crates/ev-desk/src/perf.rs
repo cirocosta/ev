@@ -1355,11 +1355,12 @@ fn draft_editor(bench: &mut dyn Bench) -> &mut ev_edit::editor::Editor {
         .editor_mut()
 }
 
-/// One wheel step over the editor, through the window's event path (the
-/// draft takes the lower half of the window, above the box).
+/// One wheel step over the middle of the editor's text, through the
+/// window's event path, wherever the layout put the draft.
 fn wheel(bench: &mut dyn Bench, dy: f32) {
-    let scroll =
-        ev_host::Scroll::new((0.0, dy), ev_host::ScrollUnit::Pixels).with_position((700.0, 450.0));
+    let text = draft_editor(bench).text_rect();
+    let at = (text.x + text.w / 2.0, text.y + text.h / 2.0);
+    let scroll = ev_host::Scroll::new((0.0, dy), ev_host::ScrollUnit::Pixels).with_position(at);
     bench.send(Event::Scroll(scroll));
 }
 

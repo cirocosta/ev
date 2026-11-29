@@ -586,6 +586,12 @@ impl Editor {
         });
     }
 
+    /// The text area in window coordinates, as last laid out: where a
+    /// pointer or wheel event reaches the text.
+    pub fn text_rect(&self) -> Rect {
+        self.view.text
+    }
+
     /// The first line in view and the lines the view holds.
     pub fn visible_lines(&self) -> Range<usize> {
         let first = self.view.vis.first().map_or(0, |v| v.line);
