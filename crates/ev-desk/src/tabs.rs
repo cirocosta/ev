@@ -222,39 +222,6 @@ impl<T> Tabs<T> {
         None
     }
 
-    /// Activates the tab after the active one, wrapping.
-    pub fn next(&mut self) {
-        self.step(1);
-    }
-
-    /// Activates the tab before the active one, wrapping.
-    pub fn previous(&mut self) {
-        self.step(self.tabs.len().saturating_sub(1));
-    }
-
-    /// Activates the tab that Cmd-`n` names (`n` from 1): the nth tab for
-    /// 1 to 8, the last tab for 9. Returns whether a tab was activated.
-    pub fn activate_nth(&mut self, n: usize) -> bool {
-        let index = match n {
-            0 => return false,
-            9.. => self.tabs.len().checked_sub(1),
-            _ => Some(n - 1).filter(|&i| i < self.tabs.len()),
-        };
-        match index {
-            Some(index) => {
-                self.activate(index);
-                true
-            }
-            None => false,
-        }
-    }
-
-    fn step(&mut self, by: usize) {
-        if let Some(active) = self.active.filter(|_| self.tabs.len() > 1) {
-            self.activate((active + by) % self.tabs.len());
-        }
-    }
-
     /// The tab used longest ago, not counting the active one.
     fn least_recent(&self, busy: &impl Fn(&Tab<T>) -> bool) -> Option<usize> {
         self.tabs
@@ -368,23 +335,6 @@ mod tests {
         tabs.open(&key(0), |_| 0);
         assert_eq!(tabs.reopen(), None);
         assert_eq!(tabs.reopen(), None);
-    }
-
-    #[test]
-    fn next_and_previous_wrap_and_numbers_pick_tabs() {
-        let mut tabs = opened(3);
-        tabs.activate(0);
-        tabs.previous();
-        assert_eq!(tabs.active(), Some(2));
-        tabs.next();
-        assert_eq!(tabs.active(), Some(0));
-        assert!(tabs.activate_nth(2));
-        assert_eq!(tabs.active(), Some(1));
-        assert!(tabs.activate_nth(9));
-        assert_eq!(tabs.active(), Some(2), "9 is the last tab");
-        assert!(!tabs.activate_nth(5), "there is no fifth tab");
-        assert!(!tabs.activate_nth(0));
-        assert_eq!(tabs.active(), Some(2));
     }
 
     #[test]
