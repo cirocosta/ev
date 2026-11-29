@@ -150,6 +150,13 @@ impl Restored {
             .or_insert_with(|| restore_folds(saved.get(&record_key(key))));
         entry.expanded = tab.folds().expanded.iter().copied().collect();
         entry.collapsed = tab.folds().collapsed.iter().copied().collect();
+        // a reopen in this run reads the place the reader left, as a
+        // relaunch does
+        entry.anchor = match tab.anchor() {
+            ev_ui::surface::Anchor::Row { id, offset } => Some((id, offset)),
+            ev_ui::surface::Anchor::Tail => None,
+        };
+        entry.follow = tab.following();
         (entry.compact, entry.group_fold_epoch) = compact.stamp();
         entry
             .pending_group_reset
@@ -1383,6 +1390,9 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
                     .filter(|s| !s.tail)
                     .and_then(|s| s.anchor.as_ref())
                     .map(|a| (a.row, a.offset)),
+                // the tail is saved only while the reader follows it: an
+                // anchor at the end that no follow holds becomes a row
+                follow: state.is_some_and(|s| s.tail),
                 attachments: state.map(|s| s.attachments.clone()).unwrap_or_default(),
                 ..restore_folds(state)
             };
@@ -1612,20 +1622,6 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_changed_while_the_writer_is_mid_pass_is_the_one_kept() {
-        let dir = tempfile::tempdir().expect("dir");
-        let records = Records::new(dir.path());
-        quit_while_the_writer_holds_an_older_snapshot(
-            &records,
-            |persist| persist.layout(300.0, true),
-            |persist| persist.layout(420.0, false),
-        );
-        let (_persist, restored) = Persist::open(records).expect("reopen");
-        assert!((restored.sidebar_width - 420.0).abs() < 0.01);
-        assert!(!restored.sidebar_open);
-    }
-
-    #[test]
     fn homes_picks_come_back_after_a_relaunch() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
@@ -1644,6 +1640,20 @@ mod tests {
         }
         let (_persist, restored) = Persist::open(records).expect("reopen");
         assert_eq!(restored.home, Some(picks));
+    }
+
+    #[test]
+    fn a_layout_changed_while_the_writer_is_mid_pass_is_the_one_kept() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        quit_while_the_writer_holds_an_older_snapshot(
+            &records,
+            |persist| persist.layout(300.0, true),
+            |persist| persist.layout(420.0, false),
+        );
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        assert!((restored.sidebar_width - 420.0).abs() < 0.01);
+        assert!(!restored.sidebar_open);
     }
 
     #[test]

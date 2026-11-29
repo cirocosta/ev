@@ -258,6 +258,46 @@ fn state_saved_is_restored_into_a_new_window() {
         "the fold came back"
     );
     assert_eq!(feed.anchor(), anchor, "and so did the place");
+    rig.nudge();
+    let feed = rig.desk().feed().expect("feed");
+    assert_eq!(
+        feed.view().surface().anchor(),
+        anchor,
+        "the surface is at the place, not only the record"
+    );
+    assert!(!feed.following());
+}
+
+#[test]
+fn a_reader_who_followed_the_end_follows_it_after_a_relaunch() {
+    let dir = tempfile::tempdir().expect("dir");
+    let records = Records::new(dir.path());
+    {
+        let (persist, restored) = Persist::open(records.clone()).expect("open");
+        let (mut setup, firehose) = showcase::setup(calm(), 2);
+        setup.persist = Some(persist);
+        setup.restored = restored;
+        firehose.pause_live();
+        let mut rig = Rig::with_setup(setup, firehose);
+        rig.ready();
+        rig.desk().activate_tab(1);
+        rig.ready();
+        rig.desk().feed().expect("feed").follow_latest();
+        rig.nudge();
+        assert!(rig.desk().feed().expect("feed").following());
+        rig.desk().shutdown();
+    }
+    let (persist, restored) = Persist::open(records).expect("reopen");
+    let (mut setup, firehose) = showcase::setup(calm(), 0);
+    setup.persist = Some(persist);
+    setup.restored = restored;
+    firehose.pause_live();
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.ready();
+    assert_eq!(rig.desk().tabs().active(), Some(1));
+    let feed = rig.desk().feed().expect("feed");
+    assert!(feed.following(), "the follow came back, not a placed view");
+    assert_eq!(feed.view().surface().anchor(), Anchor::Tail);
 }
 
 #[test]
