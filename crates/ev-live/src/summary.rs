@@ -410,6 +410,9 @@ pub(crate) struct Summarizer {
     /// The memo before the first finished turn with a subagent call,
     /// whose turns a delegation may change.
     before_subagents: Option<Box<Finished>>,
+    /// Entries walked, for tests that count rescans.
+    #[cfg(test)]
+    walked: usize,
     /// Persisted events folded when the summary was last computed, and
     /// the work it cost.
     computed_at: u64,
@@ -493,10 +496,13 @@ impl Summarizer {
         {
             self.memo = (**before).clone();
             due = true;
-        } else if touched.is_some_and(|at| (self.memo.notes_from..self.memo.cursor).contains(&at)) {
-            // a trailing note changed: its notes are walked again
-            self.memo.cursor = self.memo.notes_from;
-            self.memo.notes = EditTotals::default();
+        } else if let Some(at) =
+            touched.filter(|at| (self.memo.notes_from..self.memo.cursor).contains(at))
+        {
+            // past the finished turns, the only change is a trailing note
+            // dropped (a legacy voice end): it carried no edits, so only
+            // its slot is walked again, whatever came into it
+            self.memo.cursor = at;
             due = true;
         }
         // a turn that started or ended is worth a new summary at once.
@@ -529,6 +535,10 @@ impl Summarizer {
         // saves after the finished turns are kept as walked, and the cursor
         // passes them: a long run of saves is walked once
         for (at, entry) in t.entries.iter().enumerate().skip(self.memo.cursor) {
+            #[cfg(test)]
+            {
+                self.walked += 1;
+            }
             if let Entry::Note(ev_protocol::Note::FileEdit { edit, .. }) = entry
                 && in_workspace(&edit.edit.path, cwd)
             {
@@ -1284,6 +1294,56 @@ mod tests {
             let got = follow.push(e);
             assert_eq!(*got, summarize(&follow.t, now()), "after event {}", e.seq);
         }
+    }
+
+    #[test]
+    fn dropping_a_trailing_voice_note_walks_no_save_again() {
+        let event = |seq: u64, kind: &str, body: serde_json::Value| -> Event {
+            let mut line = json!({"seq": seq, "time": "2026-10-18T10:00:00Z", "type": kind});
+            line[kind.replace('.', "_")] = body;
+            serde_json::from_value(line).unwrap()
+        };
+        let mut follow = Follow::new();
+        let mut seq = 0;
+        let mut next = |kind: &str, body: serde_json::Value| {
+            seq += 1;
+            event(seq, kind, body)
+        };
+        let mut events = vec![
+            next("session", json!({"id": "s", "cwd": "/w"})),
+            next("turn.start", json!({"id": "t1"})),
+            next("message", json!({"role": "user", "text": "go"})),
+            next("turn.end", json!({"id": "t1", "status": "done"})),
+        ];
+        let saves = 50_000;
+        for _ in 0..saves {
+            events.push(next(
+                "file.edit",
+                json!({"client": "ev-desk-1", "edit": {"path": "/w/a.rs", "added": 1, "removed": 0,
+                    "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}),
+            ));
+        }
+        for e in &events {
+            follow.push(e);
+        }
+        // several restarts of a legacy voice: each end is dropped by the
+        // start after it
+        let walked = follow.z.walked;
+        for _ in 0..5 {
+            follow.push(&next("voice", json!({"action": "end", "by": "me"})));
+            follow.push(&next("voice", json!({"action": "start", "by": "me"})));
+        }
+        assert!(
+            follow.z.walked - walked < 50,
+            "the saves were walked again: {} entries",
+            follow.z.walked - walked
+        );
+        assert_eq!(
+            *follow
+                .z
+                .current(&follow.t, follow.events, false, now(), None),
+            summarize(&follow.t, now())
+        );
     }
 
     /// The old toolbar's sum, from scratch: every successful edit call
