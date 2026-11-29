@@ -870,6 +870,9 @@ impl Desk {
                 .composer
                 .submit_initial(self.wiring.hub(), &tab.key, snap.closed)
         {
+            // the first message is a send: its answer is followed, as
+            // after a send from the composer
+            tab.data.follow_latest();
             self.again = true;
         }
     }
