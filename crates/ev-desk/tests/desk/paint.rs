@@ -1636,7 +1636,7 @@ fn index_of(list: &FeedList, pick: impl Fn(&FeedRow) -> bool) -> usize {
 }
 
 #[test]
-fn a_process_surface_says_where_the_process_stands_in_the_products_five_wordings() {
+fn a_process_surface_says_where_the_process_stands_unless_it_completed() {
     use ev_live::row::model::{ProcessStatus, ToolLine};
     let bench = Bench::new();
     let line = |process| ToolLine {
@@ -1653,7 +1653,6 @@ fn a_process_surface_says_where_the_process_stands_in_the_products_five_wordings
         process,
     };
     for (status, words) in [
-        (ProcessStatus::Completed, "Completed"),
         (ProcessStatus::Failed(101), "Failed \u{b7} exit 101"),
         (ProcessStatus::Running, "Running when last observed"),
         (ProcessStatus::NotReported, "Status not reported"),
@@ -1701,6 +1700,27 @@ fn a_process_surface_says_where_the_process_stands_in_the_products_five_wordings
     assert_eq!(
         texts.iter().filter(|t| t.contains("exit 101")).count(),
         1,
+        "{texts:?}"
+    );
+    // a process that ended well says nothing at the right, as on iOS: the
+    // quiet row is the success
+    let completed = FeedRow::standalone(
+        ev_live::Row {
+            id: ev_live::RowId(1),
+            rev: 1,
+            depth: 1,
+            fold: Fold::Closed,
+            body: Arc::new(RowBody::Tool(line(Some(ProcessStatus::Completed)))),
+        },
+        false,
+        false,
+        ev_desk::feed::model::Next::Other,
+    );
+    let texts = bench.paint(&completed, 900.0, 1.0).texts();
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("Completed") || t.contains("exit 101")),
         "{texts:?}"
     );
 }

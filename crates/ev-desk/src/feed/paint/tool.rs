@@ -118,10 +118,12 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     }
     let timing = timing.join(" \u{b7} ");
     // a process surface says where the process stands in the product's
-    // words; any other failure says why
+    // words, except that it ended well, which the quiet row already says
+    // (as on iOS); any other failure says why
     let failed = line.state == ToolState::Failed;
     let reason = line.reason.as_deref().filter(|r| !r.is_empty());
     let (status, tone) = match (line.process, reason) {
+        (Some(ProcessStatus::Completed), _) => (String::new(), slot::TEXT_DIM),
         (Some(process), _) => (
             process.label().into_owned(),
             if matches!(process, ProcessStatus::Failed(_)) {

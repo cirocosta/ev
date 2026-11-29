@@ -63,12 +63,10 @@ fn a_shell_preview_keeps_its_whole_count_without_overlapping_metadata() {
                 .1;
                 let row = painted(&mut rig, id);
                 assert!(row.has(suffix), "{width}: {}", row.line());
-                let status = if running {
-                    "Running when last observed"
-                } else {
-                    "Completed"
-                };
-                if width > 1000.0 {
+                let status = "Running when last observed";
+                // a completed run says nothing at the right
+                assert!(!row.has("Completed"), "{width}: {}", row.line());
+                if running && width > 1000.0 {
                     assert!(
                         row.has(status),
                         "the wide row keeps its status: {}",
