@@ -267,6 +267,30 @@ fn every_tools_verbs_follow_the_outcome() {
             "Searched memory",
         ),
         ("memory", json!({}), "Using memory", "Used memory"),
+        (
+            "get_goal",
+            json!({}),
+            "Checking the goal",
+            "Checked the goal",
+        ),
+        (
+            "update_goal",
+            json!({"status": "complete", "reason": "done"}),
+            "Finishing the goal",
+            "Marked the goal done",
+        ),
+        (
+            "update_goal",
+            json!({"status": "blocked"}),
+            "Stopping the goal",
+            "Marked the goal blocked",
+        ),
+        (
+            "present_plan",
+            json!({}),
+            "Presenting the plan",
+            "Presented the plan",
+        ),
         ("browser", json!({"action": "open"}), "Opening", "Opened"),
         (
             "browser",
@@ -378,6 +402,38 @@ fn every_tools_verbs_follow_the_outcome() {
     assert_eq!(verb(&write, Some(&created)), "Created");
     let experiment = tool_call("experiment", json!({"command": "x"}));
     assert_eq!(verb(&experiment, None), "Running experiment:");
+}
+
+#[test]
+fn goal_and_plan_calls_say_what_they_did_not_their_json() {
+    let mut feed = Feed::new();
+    feed.call("c1", "get_goal", json!({}));
+    feed.call(
+        "c2",
+        "update_goal",
+        json!({"id": "g", "status": "complete", "reason": "the test passed"}),
+    );
+    feed.call("c3", "present_plan", json!({"path": "p.md"}));
+    let snap = feed.snap();
+    let hints: Vec<(String, String)> = rows(&snap)
+        .into_iter()
+        .filter_map(|r| match &*r.body {
+            RowBody::Tool(t) => Some((t.verb.to_string(), t.hint.to_string())),
+            _ => None,
+        })
+        .collect();
+    let hints: Vec<_> = hints
+        .iter()
+        .map(|(v, h)| (v.as_str(), h.as_str()))
+        .collect();
+    assert_eq!(
+        hints,
+        [
+            ("Checking the goal", ""),
+            ("Finishing the goal", "the test passed"),
+            ("Presenting the plan", ""),
+        ]
+    );
 }
 
 #[test]

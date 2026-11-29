@@ -136,6 +136,26 @@ pub fn verb(call: &ToolCall, result: Option<&ToolResult>) -> Cow<'static, str> {
         ),
         "report_bug" => ("report bug", "Reporting bug", "Reported bug"),
         "plan" => ("update plan", "Updating plan", "Updated plan"),
+        // the goal and plan tools in the iOS app's words, not their names
+        "get_goal" => ("check the goal", "Checking the goal", "Checked the goal"),
+        "update_goal" => match argument(call, "status") {
+            "complete" => (
+                "finish the goal",
+                "Finishing the goal",
+                "Marked the goal done",
+            ),
+            "blocked" => (
+                "stop the goal",
+                "Stopping the goal",
+                "Marked the goal blocked",
+            ),
+            _ => ("update the goal", "Updating the goal", "Updated the goal"),
+        },
+        "present_plan" => (
+            "present the plan",
+            "Presenting the plan",
+            "Presented the plan",
+        ),
         "ask" => ("ask", "Asking", "Asked"),
         "mcp_search" => ("search tools", "Searching tools", "Searched tools"),
         "mcp_select_tool" => ("select", "Selecting", "Selected"),
