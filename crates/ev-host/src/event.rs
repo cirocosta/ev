@@ -63,6 +63,14 @@ pub enum Event {
     /// The user asked to close the window. The handler decides; closing
     /// happens through `Host::close_window`.
     CloseRequested,
+    /// A screen reader asked the element `key` of the last
+    /// [`crate::Semantics`] snapshot for `action`.
+    Semantic {
+        /// The element's key.
+        key: u64,
+        /// What it asked.
+        action: crate::SemanticAction,
+    },
 }
 
 impl Event {

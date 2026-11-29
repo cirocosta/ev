@@ -1383,6 +1383,11 @@ impl<A: App, P: Presenter> Driver<A, P> {
         if let Some(menus) = core.menus.take() {
             host.set_menus(&menus);
         }
+        if let Some(semantics) = core.semantics.take()
+            && let Some(w) = self.window.and_then(|id| host.window(id))
+        {
+            w.set_semantics(semantics);
+        }
         let wake_at = [core.wake_at.take(), paint_at]
             .into_iter()
             .flatten()
@@ -1594,7 +1599,7 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
                 self.note_input(&event);
                 self.want(host, Cause::of("input"));
             }
-            Event::FilesLeft | Event::Appearance(_) => {
+            Event::FilesLeft | Event::Appearance(_) | Event::Semantic { .. } => {
                 self.queue(&event, None, false);
                 self.want(host, Cause::of("event"));
             }

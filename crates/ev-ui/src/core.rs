@@ -127,6 +127,13 @@ pub(crate) struct Core {
     pub cursor: Option<Cursor>,
     /// The input method description a node published this frame.
     pub text_input: Option<(Id, TextInput)>,
+    /// A screen reader snapshot the application published this frame, to
+    /// replace the host's (`Some(None)` clears it); `None` leaves it.
+    #[allow(
+        clippy::option_option,
+        reason = "unset, cleared and replaced are three different requests"
+    )]
+    pub semantics: Option<Option<std::sync::Arc<ev_host::Semantics>>>,
     /// A node says its published input method description is the same as
     /// the one before.
     pub text_input_keep: Option<Id>,
@@ -188,6 +195,7 @@ impl Core {
             wake_at: None,
             cursor: None,
             text_input: None,
+            semantics: None,
             text_input_keep: None,
             text_input_end: None,
             secret_focus: false,
