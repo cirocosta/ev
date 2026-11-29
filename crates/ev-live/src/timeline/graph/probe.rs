@@ -172,9 +172,6 @@ impl GraphProbe {
     pub async fn joined_after(&self, seen: u64) {
         self.until(|w| w.joined > seen).await;
     }
-    pub async fn published_after(&self, seen: u64) {
-        self.until(|w| w.published > seen).await;
-    }
 }
 
 #[derive(Clone, Debug, Default)]
