@@ -482,26 +482,6 @@ pub fn plural<N: Copy + std::fmt::Display + PartialEq + From<u8>>(
     format!("{n} {noun}")
 }
 
-/// The noun an activity count gives a tool's calls, singular and plural.
-pub fn noun(name: &str) -> (&'static str, &'static str) {
-    match name {
-        "shell" => ("command", "commands"),
-        "read_file" => ("file read", "files read"),
-        "write_file" | "edit_file" => ("edit", "edits"),
-        "machines" => ("machine lookup", "machine lookups"),
-        "glob_files" | "grep_files" => ("search", "searches"),
-        "subagent" => ("subagent", "subagents"),
-        "codemode" => ("program", "programs"),
-        "skill" => ("skill", "skills"),
-        "memory" => ("memory action", "memory actions"),
-        "browser" => ("browser action", "browser actions"),
-        "mcp_search" => ("tool search", "tool searches"),
-        "mcp_select_tool" => ("tool selection", "tool selections"),
-        n if n.starts_with("mcp__") => ("MCP call", "MCP calls"),
-        _ => ("tool call", "tool calls"),
-    }
-}
-
 /// A count of tests, such as `5 tests` or `5 tests, 1 failed`.
 pub fn count_tests(tests: u64, failed: u64) -> String {
     let count = plural(tests, "test", "tests");

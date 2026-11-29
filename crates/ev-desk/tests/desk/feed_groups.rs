@@ -104,7 +104,7 @@ fn two_calls_fold_under_a_header_and_an_answer_or_the_plan_ends_the_run() {
     let mut rig = Rig::with_journal(&j.text());
     let heads = heads(&mut rig);
     let labels: Vec<String> = heads.iter().map(|h| h.texts[0].text.clone()).collect();
-    assert_eq!(labels, ["2 commands", "2 commands"], "{heads:#?}");
+    assert_eq!(labels, ["Ran 2 commands", "Ran 2 commands"], "{heads:#?}");
     // the lone calls before and after are lines of their own, at the
     // level a group's header is
     let calls = rows_where(&mut rig, |b| matches!(b, RowBody::Tool(_)));
@@ -154,7 +154,7 @@ fn merged_shell_reports_and_a_diff_do_not_make_a_group() {
 }
 
 #[test]
-fn a_headers_label_names_what_ran_and_a_mixed_run_counts_its_thoughts() {
+fn a_headers_label_says_what_ran_in_one_sentence() {
     let mut j = Journal::new(json!({}));
     open_turn(&mut j);
     for (id, action) in [("m1", "add"), ("m2", "search")] {
@@ -184,12 +184,13 @@ fn a_headers_label_names_what_ran_and_a_mixed_run_counts_its_thoughts() {
     let heads = heads(&mut rig);
     let lines: Vec<String> = heads.iter().map(screen::Shown::line).collect();
     assert_eq!(lines.len(), 3, "{lines:#?}");
+    // one sentence each, as the iOS app's tool groups say it
     assert!(
-        lines[0].starts_with("2 memory actions | 1 added \u{b7} 1 searched"),
+        lines[0].starts_with("Added a memory, searched memory"),
         "{lines:#?}"
     );
     assert!(
-        lines[1].starts_with("2 tool calls | 1 thought | 1 command \u{b7} 1 file read"),
+        lines[1].starts_with("Ran a command, read a file"),
         "{lines:#?}"
     );
     assert!(lines[2].starts_with("2 thoughts"), "{lines:#?}");
@@ -218,14 +219,13 @@ fn a_header_counts_failures_changes_and_the_time_from_first_start_to_last_end() 
     end_turn(&mut j);
     let mut rig = Rig::with_journal(&j.text());
     let head = &heads(&mut rig)[0];
-    assert_eq!(head.texts[0].text, "2 tool calls", "{}", head.line());
-    for part in [
-        "1 edit \u{b7} 1 command",
-        "1 call failed",
-        "+5",
-        "-2",
-        "10s",
-    ] {
+    assert_eq!(
+        head.texts[0].text,
+        "Edited a file, ran a command",
+        "{}",
+        head.line()
+    );
+    for part in ["1 call failed", "+5", "-2", "10s"] {
         assert!(head.has(part), "{part:?}: {}", head.line());
     }
     let failed = head.text("1 call failed").expect("failures");

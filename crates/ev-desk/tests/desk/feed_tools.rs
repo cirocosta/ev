@@ -110,13 +110,11 @@ fn the_verb_follows_the_outcome_and_a_skipped_call_says_why() {
     assert_eq!(verb(1).ink, Some(ev_desk::theme::slots::FAILED));
     let skipped = lines[2].text("skipped for new input").expect("the reason");
     assert_eq!(skipped.ink, Some(slot::TEXT_DIM));
-    // the verb is in the group title's ink, the hint in its tally's
+    // the verb is in the group title's ink, the hint in secondary ink
     let head = group_head(&mut rig);
     assert_eq!(verb(0).ink, head.texts[0].ink, "verb and group title");
     assert_eq!(verb(0).ink, Some(slot::TEXT));
     let hint = lines[0].text("./src/a.rs").expect("hint");
-    let tally = head.texts.last().expect("tally");
-    assert_eq!(hint.ink, tally.ink, "hint and group tally: {}", head.line());
     assert_eq!(hint.ink, Some(slot::TEXT_DIM));
 
     // while it runs

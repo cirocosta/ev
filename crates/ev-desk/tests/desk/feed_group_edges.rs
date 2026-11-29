@@ -181,7 +181,7 @@ fn approvals_questions_recall_notes_and_user_messages_end_a_group_on_screen() {
             .iter()
             .map(|&(_, id)| painted(&mut rig, id).texts[0].text.clone())
             .collect();
-        assert_eq!(labels, ["2 tool calls", "2 tool calls"], "{boundary}");
+        assert_eq!(labels, ["Read 2 files", "Read 2 files"], "{boundary}");
         click_on(&mut rig, heads[1].1, Hit::Fold);
         let shown = screen::shown(&mut rig);
         assert!(
@@ -251,7 +251,7 @@ fn a_narrow_group_keeps_its_disclosure_status_and_summaries_apart() {
         scale: 2.0,
     });
     let groups = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)));
-    for (_, id) in groups {
+    for (index, id) in groups {
         let row = painted(&mut rig, id);
         let mut spans = {
             let feed = rig.desk().feed().expect("feed");
@@ -289,7 +289,16 @@ fn a_narrow_group_keeps_its_disclosure_status_and_summaries_apart() {
                 spans.push((x, x + rect.w));
             }
         }
-        assert_eq!(icons, 2, "disclosure and status: {}", row.line());
+        // a group that went well has no status mark, as on iOS
+        let RowBody::Group(head) = &*rig.desk().feed().unwrap().row(index).unwrap().body else {
+            unreachable!()
+        };
+        let want = if head.running || head.failed > 0 {
+            2
+        } else {
+            1
+        };
+        assert_eq!(icons, want, "disclosure and status: {}", row.line());
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         for pair in spans.windows(2) {
             assert!(

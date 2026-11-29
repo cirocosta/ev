@@ -1,6 +1,6 @@
 v [turn] Turn 1  done  22:58:35  "run the tests"
     [user p] run the tests
-  v [group] 2 commands  3 tests, 1 failed  2 calls failed  2.3s
+  v [group] Ran 2 commands  3 tests, 1 failed  2 calls failed  2.3s
     > [tool] Ran ls -a; cat package.json  0.0s  6 lines  [Failed · exit 1]  (failed: exit 1)
         [cmd 1+1 preview] ls -a; cat package.json
         [term 1+6 preview] . ...
