@@ -543,7 +543,10 @@ mod tests {
             recents: &[],
         };
         let rows = entries("", &catalog);
-        let project = rows.iter().find(|e| e.label == "Research").expect("Research");
+        let project = rows
+            .iter()
+            .find(|e| e.label == "Research")
+            .expect("Research");
         assert_eq!(project.refused, Some(ONE_PROJECT));
         let machine = rows.iter().find(|e| e.label == "alpha").expect("alpha");
         assert_eq!(machine.refused, Some(PINNED));
