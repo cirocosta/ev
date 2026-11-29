@@ -1393,3 +1393,24 @@ fn a_warm_edit_paints_its_rows_in_its_own_frame_and_no_other() {
     assert!(rig.center_of("Documents").is_none());
     assert!(!rig.script.frame(rig.window), "no repaint follows");
 }
+
+#[test]
+fn tab_takes_a_picker_row_while_a_repository_mention_hides_directories() {
+    let (mut rig, _ledger) = rig();
+    // a repository mention leaves no directory browsing: the field takes
+    // its keys without the directory hook
+    rig.desk().stage_home(
+        &[("p9", "Platform")],
+        vec![ev_desk::mention::Mention::Repository("acme/app".into())],
+        "",
+    );
+    rig.nudge();
+    rig.type_text("@plat");
+    assert_eq!(rows(&mut rig).first().map(String::as_str), Some("Platform"));
+    key(&mut rig, Key::Tab, code::TAB);
+    assert!(
+        rig.desk().start_mentions().contains(&"Platform".to_owned()),
+        "{:?}",
+        rig.desk().start_mentions()
+    );
+}
