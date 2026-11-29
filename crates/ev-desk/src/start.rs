@@ -317,6 +317,12 @@ impl Start {
             || self.prep.as_ref().is_some_and(|p| p.uncertain)
     }
 
+    /// Home is shown and takes a screen reader's actions: no session is
+    /// being made of its draft.
+    pub(crate) fn home_takes_reader(&self) -> bool {
+        self.kind == Kind::Home && !self.locked()
+    }
+
     /// The mentions cannot change: a session is being made of them, or
     /// the page waits for one the directory page asked for.
     fn locked(&self) -> bool {
@@ -1545,6 +1551,12 @@ impl Desk {
                 self.start_context_kept = (Vec::new(), None);
             }
             Kind::Directory => self.start_kept.1.clear(),
+        }
+        // the reader's elements of the draft as it was act on nothing now:
+        // a press taken during the launch reaches the window only later,
+        // perhaps after a failure unlocked the draft again
+        if kind == Kind::Home {
+            self.home_semantics.retire();
         }
         let start = self.start.get_or_insert_with(|| Start::new(kind));
         // the box keeps its words and takes more while the server works:

@@ -225,3 +225,23 @@ fn coming_back_to_home_does_not_announce_its_sources_again() {
     rig.pump();
     assert_eq!(attached(&rig), 2, "{:?}", said(&rig));
 }
+
+#[test]
+fn start_is_disabled_for_the_reader_until_the_draft_can_start() {
+    let start = |rig: &Rig| {
+        semantics(rig)
+            .and_then(|s| s.nodes.iter().find(|n| n.key == START).cloned())
+            .expect("Start is listed")
+    };
+    let mut rig = home();
+    assert!(!start(&rig).enabled, "an empty draft cannot start");
+    rig.type_text("fix the build");
+    rig.pump();
+    assert!(start(&rig).enabled, "words can start");
+    rig.type_text(" @gh:nope");
+    rig.pump();
+    assert!(
+        !start(&rig).enabled,
+        "a reference that does not read blocks it"
+    );
+}
