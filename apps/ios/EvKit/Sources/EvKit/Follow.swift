@@ -14,7 +14,7 @@ public extension EvClient {
     func follow(_ session: String, after: UInt64 = 0, lineage: String? = nil) -> AsyncStream<StreamElement> {
         AsyncStream { continuation in
             let task = Task {
-                let key = EventLog.key(base: endpoint.baseURL, session: session)
+                let key = EventLog.key(base: endpoint.baseURL, pairing: endpoint.pairing, session: session)
                 var position = Self.resume(key, after: after, lineage: lineage, from: log) { continuation.yield($0) }
                 var backoff = Backoff()
                 var attempt = 0

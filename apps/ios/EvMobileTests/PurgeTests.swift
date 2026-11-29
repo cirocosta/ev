@@ -6,9 +6,9 @@ import Testing
 
 /// A machine removed while its kept logs are still being deleted, and
 /// paired again at the same address before that is done: the new pairing
-/// is listed only once the old one's logs are gone, so the deletion
-/// cannot take a log the new pairing kept. Held: the deletion, waiting
-/// on a log being read (#1422).
+/// is listed at once, as its logs are named apart from the old one's,
+/// and the deletion takes none of them. Held: the deletion, waiting on a
+/// log being read (#1422, #1904).
 @MainActor
 @Test
 func aMachinePairedAgainKeepsItsOwnLogs() async throws {
@@ -20,44 +20,65 @@ func aMachinePairedAgainKeepsItsOwnLogs() async throws {
     let log = EventLog(directory: FileManager.default.temporaryDirectory.appending(path: "purge-\(UUID())"))
     let entered = OSAllocatedUnfairLock(initialState: false)
     let (released, release) = AsyncStream<Void>.makeStream()
-    let model = AppModel(store: store, defaults: defaults, environment: [:]) { base in
+    let model = AppModel(store: store, defaults: defaults, environment: [:]) { base, pairing in
         entered.withLock { $0 = true }
         for await _ in released {
             break
         }
-        await log.forget(base: base)
+        await log.forget(base: base, pairing: pairing)
     }
     while model.restoring {
         await Task.yield()
     }
+    let old = try #require(model.endpoints.first?.pairing)
+    let record = Data(#"{"seq":1,"type":"turn.start","turn_start":{"id":"t1"}}"#.utf8)
+    let oldKey = EventLog.key(base: url, pairing: old, session: "s")
+    log.keep(oldKey, [(1, record)], in: log.kept(oldKey).generation)
 
     let removal = Task { try await model.remove(url) }
     while !entered.withLock(\.self) {
         await Task.yield()
     }
     let pairing = Task { try await model.keep(Endpoint(baseURL: url, token: "token-b")) }
-    while !store.changes.contains("write \(url.absoluteString)") {
-        await Task.yield()
-    }
-    // the turns the pairing needs to be listed, were it not held.
-    for _ in 0 ..< 100 where model.endpoints.isEmpty {
-        await Task.yield()
-    }
-    let listedWhileHeld = !model.endpoints.isEmpty
+    try await pairing.value
+    #expect(model.endpoints.map(\.baseURL) == [url], "listed while the old purge is held")
     // a pairing that is listed opens its sessions and keeps their logs.
-    let key = EventLog.key(base: url, session: "s")
-    let record = Data(#"{"seq":1,"type":"turn.start","turn_start":{"id":"t1"}}"#.utf8)
-    if listedWhileHeld {
-        log.keep(key, [(1, record)], in: log.kept(key).generation)
-    }
+    let new = try #require(model.endpoints.first?.pairing)
+    #expect(new != old)
+    let key = EventLog.key(base: url, pairing: new, session: "s")
+    log.keep(key, [(1, record)], in: log.kept(key).generation)
     release.yield()
     try await removal.value
-    try await pairing.value
-    if !listedWhileHeld {
-        log.keep(key, [(1, record)], in: log.kept(key).generation)
-    }
 
-    #expect(!listedWhileHeld)
-    #expect(model.endpoints.map(\.baseURL) == [url])
     #expect(log.kept(key).cursor == 1)
+    #expect(log.kept(oldKey).cursor == 0)
+}
+
+/// A machine paired again at the same address retires what the earlier
+/// pairing kept: its logs are deleted, off the main actor, and the new
+/// pairing is listed without waiting for that (#1904).
+@MainActor
+@Test
+func pairingAgainPurgesTheEarlierPairingsLogs() async throws {
+    let url = try #require(URL(string: "http://a.test:7448"))
+    let defaults = try #require(UserDefaults(suiteName: "purge-\(UUID())"))
+    let purged = OSAllocatedUnfairLock(initialState: [String]())
+    let (released, release) = AsyncStream<Void>.makeStream()
+    let model = AppModel(store: Credentials(), defaults: defaults, environment: [:]) { _, pairing in
+        for await _ in released {
+            break
+        }
+        purged.withLock { $0.append(pairing) }
+    }
+    try await model.keep(Endpoint(baseURL: url, token: "token"))
+    let first = try #require(model.endpoints.first?.pairing)
+    // listed with the purge of the first still held.
+    try await model.keep(Endpoint(baseURL: url, token: "token"))
+    let second = try #require(model.endpoints.first?.pairing)
+    #expect(second != first)
+    release.yield()
+    for _ in 0 ..< 1000 where purged.withLock(\.isEmpty) {
+        await Task.yield()
+    }
+    #expect(purged.withLock(\.self) == [first])
 }

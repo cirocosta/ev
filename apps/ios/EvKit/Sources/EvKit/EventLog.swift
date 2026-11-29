@@ -69,10 +69,17 @@ public final class EventLog: Sendable {
         pruneAway()
     }
 
-    /// Names the log of `session` on the server at `base`: the server's
-    /// part first, so all the logs of one server can be told from it.
-    public static func key(base: URL, session: String) -> String {
-        "\(digest(base.absoluteString)).\(digest(session))"
+    /// Names the log of `session` on the server at `base`, as paired by
+    /// `pairing` (`Endpoint.pairing`): the server's and the pairing's
+    /// parts first, so all the logs of one pairing can be told from them.
+    /// An address is where a server is, not which pairing kept what: one
+    /// paired again there keeps its own logs (#1904).
+    public static func key(base: URL, pairing: String = "", session: String) -> String {
+        "\(scope(base: base, pairing: pairing)).\(digest(session))"
+    }
+
+    private static func scope(base: URL, pairing: String) -> String {
+        "\(digest(base.absoluteString)).\(digest(pairing))"
     }
 
     private static func digest(_ text: String) -> String {
@@ -264,15 +271,18 @@ public final class EventLog: Sendable {
         return parts[1]
     }
 
-    /// Deletes every log of the server at `base`: the app forgot it. The
-    /// logs known in memory go too, as their followers may not have made
-    /// their file yet: each is retired under its own lock, so a first
-    /// write either comes before and is deleted, or after and is refused.
+    /// Deletes every log one pairing of the server at `base` kept: the
+    /// app forgot it, or paired the address again. The logs known in
+    /// memory go too, as their followers may not have made their file
+    /// yet: each is retired under its own lock, so a first write either
+    /// comes before and is deleted, or after and is refused. Another
+    /// pairing's logs at the same address are left alone, so a new one
+    /// need not wait for this.
     ///
     /// Never on the caller's actor: a log being read holds its lock until
     /// the read is done, which for a long one not read before is seconds.
-    @concurrent public func forget(base: URL) async {
-        let prefix = Self.digest(base.absoluteString) + "."
+    @concurrent public func forget(base: URL, pairing: String) async {
+        let prefix = Self.scope(base: base, pairing: pairing) + "."
         let known = entries.withLock { Array($0.keys) }
         for key in Set(keys() + known) where key.hasPrefix(prefix) {
             delete(key)

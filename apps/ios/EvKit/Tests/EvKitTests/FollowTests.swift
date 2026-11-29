@@ -548,3 +548,42 @@ private func keptLog(in dir: URL, _ lineage: String?, _ lines: [String]) throws 
     ])
     #expect(pruned.seen == ["reset", "new1", "new2", "live"])
 }
+
+/// A machine paired again at the same address, with the same token: what
+/// the earlier pairing kept of a session is not handed over to the new
+/// one before its server answers, and the new one asks for the whole
+/// journal. The earlier pairing's own fast path is untouched (#1904).
+@Test func aNewPairingAtTheSameAddressDoesNotReadTheOldOnesLog() async {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    func open(_ pairing: String, _ answer: ServerStub.Answer) async -> (seen: [String], asked: [String]) {
+        let client = ServerStub.client(log: EventLog(directory: dir), pairing: pairing) { n, _ in
+            n == 0 ? answer : ServerStub.Answer()
+        }
+        var seen: [String] = []
+        following: for await element in client.follow("s") {
+            switch element {
+            case let .events(kept): seen.append("kept:\(kept.map(\.seq))")
+            case let .event(e):
+                if case .live = e.payload {
+                    break following
+                }
+                seen.append("\(e.seq)")
+            default: break
+            }
+        }
+        let asked = ServerStub.requests(of: client).compactMap { request in
+            request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+                .queryItems?.first { $0.name == "after" }?.value
+        }
+        return (seen, asked)
+    }
+
+    _ = await open("pairing-a", answer("A", [record(1), record(2)]))
+    let replaced = await open("pairing-b", answer("A", [record(1)]))
+    #expect(replaced.seen == ["1"])
+    #expect(replaced.asked == ["0"])
+    let again = await open("pairing-a", answer("A", [record(3)]))
+    #expect(again.seen == ["kept:[1, 2]", "3"])
+    #expect(again.asked == ["2"])
+}

@@ -28,6 +28,7 @@ final class ServerStub: URLProtocol, @unchecked Sendable {
     /// given how many requests of this client came before.
     static func client(
         log: EventLog? = nil,
+        pairing: String = "",
         pause: @escaping @Sendable (ClosedRange<Double>) async -> Void = { _ in await Task.yield() },
         script: @escaping (Int, URLRequest) -> Answer
     ) -> EvClient {
@@ -35,7 +36,7 @@ final class ServerStub: URLProtocol, @unchecked Sendable {
         lock.withLock { clients[name] = Asked(script: script) }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ServerStub.self]
-        let endpoint = Endpoint(baseURL: URL(string: "http://stub.test")!, token: "")
+        let endpoint = Endpoint(baseURL: URL(string: "http://stub.test")!, token: "", pairing: pairing)
         return EvClient(endpoint: endpoint, clientName: name, configuration: configuration, log: log, pause: pause)
     }
 
