@@ -174,9 +174,14 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
     let foldable = c.row.foldable();
-    if foldable {
-        c.gutter_chevron(c.row.open(), x, (0.0, LABEL));
-    }
+    // the kind's icon in the gutter, as the calls around it have; the
+    // whole line still opens the thought
+    c.gutter_kind(
+        crate::icons::Icon::Brain,
+        slot::TEXT_DIM,
+        x,
+        (0.0, LABEL),
+    );
     let mut at = x + LEVEL;
     if t.state == ThinkingState::Live {
         c.label("\u{25CF}", tint(st.small, slot::TEXT_DIM), at, 0.0);
