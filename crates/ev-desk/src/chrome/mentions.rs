@@ -132,10 +132,7 @@ pub fn chips(
                     role::FILL_1
                 },
             ));
-            let text_style = TextStyle {
-                paint: Paint::indexed(role::TEXT),
-                ..styles.ui_medium
-            };
+            let text_style = styles.ui_medium.with_paint(Paint::indexed(role::TEXT));
             let mut remove = false;
             let draw = |ui: &mut Ui, marks: &mut Vec<Mark>, remove: &mut bool| {
                 icons::declare(ui, marks, Id::new("i"), glyph, icon::SMALL, role::TEXT_2);
@@ -321,14 +318,8 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
     };
     let placed = ui.rect(float).is_some();
     // a refused row still takes a click (it says why), in the faint ink
-    let refused = TextStyle {
-        paint: Paint::indexed(role::TEXT_3),
-        ..styles.ui
-    };
-    let kind = TextStyle {
-        paint: Paint::indexed(role::TEXT_3),
-        ..styles.label
-    };
+    let refused = styles.ui.with_paint(Paint::indexed(role::TEXT_3));
+    let kind = styles.label.with_paint(Paint::indexed(role::TEXT_3));
     ui.floating(float, at, &panel, |ui| {
         let rows = view
             .directory
@@ -384,10 +375,7 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
                     if let Some(dir) = view.directory.filter(|dir| dir.name(n).is_some()) {
                         let mut marks = std::array::from_fn(|_| 0..0);
                         let matched = directory_picker::marked(label, dir.query.prefix, &mut marks);
-                        let lead = TextStyle {
-                            paint: ui.theme().accent,
-                            ..*text
-                        };
+                        let lead = text.with_paint(ui.theme().accent);
                         ui.label_marked(Id::new("l"), label, text, matched, &lead);
                     } else {
                         ui.label_truncated(Id::new("l"), label, text);
@@ -475,10 +463,7 @@ fn caption(ui: &mut Ui, id: Id, text: &str, ink: &TextStyle) {
 /// One `text_3` line per machine whose catalog could not be listed, each
 /// with a Retry link; the index of the Retry clicked.
 fn failed_lines(ui: &mut Ui, styles: &Styles, failed: &[(Arc<str>, String)]) -> Option<usize> {
-    let quiet = TextStyle {
-        paint: Paint::indexed(role::TEXT_3),
-        ..styles.small
-    };
+    let quiet = styles.small.with_paint(Paint::indexed(role::TEXT_3));
     let mut retry = None;
     for (n, (_, line)) in failed.iter().enumerate() {
         // a line of the popup, not a row the keyboard moves to

@@ -18,8 +18,9 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::controls::{Button, Kind, button_styled};
-use super::details::{Editor, Field, GoalAct, Look, Out, edit_box, ink, tilde};
+use super::details::{Editor, Field, GoalAct, Look, Out, edit_box, tilde};
 use crate::icons::{self, Icon, Mark};
+use crate::theme::ink;
 use crate::theme::{Styles, height, icon, radius, slots, space};
 
 /// The sections that start folded.

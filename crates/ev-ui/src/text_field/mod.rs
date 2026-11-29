@@ -179,10 +179,7 @@ impl TextFieldStyle {
         };
         Self {
             text: theme.body,
-            placeholder: TextStyle {
-                paint: Paint::indexed(slot::TEXT_DIM),
-                ..theme.body
-            },
+            placeholder: theme.body.with_paint(Paint::indexed(slot::TEXT_DIM)),
             min_lines: 1,
             max_lines: 8,
             padding: Edges::xy(theme.padding, theme.padding * 0.75),

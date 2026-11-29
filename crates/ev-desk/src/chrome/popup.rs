@@ -17,7 +17,6 @@
 //! hover); a row's corner is the surface's less its padding.
 
 use ev_draw::color::Paint;
-use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Response, Role, Sizing, Style, Ui};
 
 use crate::theme::{FLOAT_SHADOW, Styles, height, radius, role, space};
@@ -211,19 +210,10 @@ pub fn item(ui: &mut Ui, styles: &Styles, popup: &Popup, id: Id, item: Item<'_>)
     let text = if item.enabled {
         styles.ui
     } else {
-        TextStyle {
-            paint: Paint::indexed(role::TEXT_3),
-            ..styles.ui
-        }
+        styles.ui.with_paint(Paint::indexed(role::TEXT_3))
     };
-    let aside = TextStyle {
-        paint: Paint::indexed(role::TEXT_3),
-        ..styles.label
-    };
-    let check = TextStyle {
-        paint: Paint::indexed(role::TEXT_2),
-        ..styles.ui
-    };
+    let aside = styles.label.with_paint(Paint::indexed(role::TEXT_3));
+    let check = styles.ui.with_paint(Paint::indexed(role::TEXT_2));
     let draw = |ui: &mut Ui| {
         let room = Style::row()
             .size(Sizing::GROW, Sizing::FIT)

@@ -19,7 +19,6 @@
 //! page).
 
 use ev_draw::color::Paint;
-use ev_draw::text::TextStyle;
 use ev_ui::{Align, Anchor, Edges, Id, Side, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
 use super::controls::{Button, IconButton, Kind, button, icon_button};
@@ -351,10 +350,7 @@ fn search(
         let mut style = TextFieldStyle::from_theme(ui.theme()).single_line();
         style.text = styles.ui;
         // the placeholder says what the field is for: the second ink
-        style.placeholder = TextStyle {
-            paint: Paint::indexed(role::TEXT_2),
-            ..styles.ui
-        };
+        style.placeholder = styles.ui.with_paint(Paint::indexed(role::TEXT_2));
         style.padding = Edges::all(0.0);
         style.fill = None;
         style.border = None;

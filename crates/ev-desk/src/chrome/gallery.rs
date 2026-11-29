@@ -1,7 +1,6 @@
 //! Synthetic component pages inside the native showcase window.
 
 use ev_draw::color::{Paint, Rgba};
-use ev_draw::text::TextStyle;
 use ev_ui::{
     Align, Context, Direction, Edges, Id, LogicalLayoutCx, PaintCx, Sizing, Style, TextFieldState,
     TextFieldStyle, Ui,
@@ -321,10 +320,7 @@ fn fields(
             style.radius = radius::BLOCK;
             style.padding = Edges::xy(space::S12, space::S12);
             style.fill = Some(t.background);
-            style.placeholder = TextStyle {
-                paint: Paint::indexed(role::TEXT_2),
-                ..t.body
-            };
+            style.placeholder = t.body.with_paint(Paint::indexed(role::TEXT_2));
             field_edge(&mut style);
             let invalid = at == 2 && state.text().trim().is_empty();
             if invalid {
@@ -345,10 +341,7 @@ fn fields(
                     ui.label(
                         Id::new("error"),
                         "A label is required.",
-                        &TextStyle {
-                            paint: Paint::indexed(slots::FAILED),
-                            ..styles.label
-                        },
+                        &styles.label.with_paint(Paint::indexed(slots::FAILED)),
                         true,
                     );
                 }

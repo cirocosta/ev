@@ -11,7 +11,6 @@
 //! the reader, and running has no hue.
 
 use ev_draw::color::Paint;
-use ev_draw::text::TextStyle;
 use ev_live::{PendingInput, SubmitMode};
 use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
 
@@ -74,10 +73,7 @@ pub fn show(
         return None;
     }
     let caption = ui.theme().caption;
-    let label_ink = TextStyle {
-        paint: Paint::indexed(role::TEXT),
-        ..caption
-    };
+    let label_ink = caption.with_paint(Paint::indexed(role::TEXT));
     let elsewhere = composer.other_controller().is_some();
     let list = Style::column().size(Sizing::GROW, Sizing::FIT);
     let mut removed = None;

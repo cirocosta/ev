@@ -850,10 +850,7 @@ struct Look {
 
 impl Look {
     fn new(styles: &Styles) -> Self {
-        let ink = |style: &TextStyle, slot: u8| TextStyle {
-            paint: Paint::indexed(slot),
-            ..*style
-        };
+        let ink = |style: &TextStyle, slot: u8| style.with_paint(Paint::indexed(slot));
         Self {
             prose: styles.prose,
             faint_prose: ink(&styles.prose, role::TEXT_3),
@@ -1483,10 +1480,7 @@ fn field(ui: &mut Ui, look: &Look, panel: &mut Panel, out: &mut Out) {
     };
     let mut style = TextFieldStyle::from_theme(ui.theme());
     style.text = look.prose;
-    style.placeholder = TextStyle {
-        paint: Paint::indexed(role::TEXT_2),
-        ..look.prose
-    };
+    style.placeholder = look.prose.with_paint(Paint::indexed(role::TEXT_2));
     style.fill = Some(Paint::indexed(role::BG));
     field_edge(&mut style);
     style.padding = Edges::xy(bleed::CHROME, 3.0);

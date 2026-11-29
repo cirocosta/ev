@@ -252,10 +252,9 @@ impl Prepare for ArchivePrepare {
         let room = (width - TEXT_LEFT - TEXT_RIGHT).max(20.0);
         let offline = row.record.offline;
         let dim = |style: TextStyle| match style.paint {
-            Paint::Indexed { index, .. } if offline => TextStyle {
-                paint: Paint::Indexed { index, alpha: 140 },
-                ..style
-            },
+            Paint::Indexed { index, .. } if offline => {
+                style.with_paint(Paint::Indexed { index, alpha: 140 })
+            }
             _ => style,
         };
         let title = title_of(&row.record);
@@ -274,10 +273,11 @@ impl Prepare for ArchivePrepare {
         // selected: the second ink, which also reads on the card. Cleanup
         // pending waits for the reader: amber
         let pending = row.record.state() == ArchiveState::CleanupPending;
-        let meta_style = dim(TextStyle {
-            paint: Paint::indexed(if pending { role::ACCENT } else { role::TEXT_2 }),
-            ..styles.row_meta
-        });
+        let meta_style = dim(styles.row_meta.with_paint(Paint::indexed(if pending {
+            role::ACCENT
+        } else {
+            role::TEXT_2
+        })));
         let shown = clip(&self.shapes, cx.shaper, &line, meta_style, room);
         put(
             cx,

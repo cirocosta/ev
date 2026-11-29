@@ -104,6 +104,14 @@ pub struct TextStyle {
     pub background: Option<Paint>,
 }
 
+impl TextStyle {
+    /// This style in `paint`, as a label in another colour is.
+    #[must_use]
+    pub fn with_paint(self, paint: Paint) -> Self {
+        Self { paint, ..self }
+    }
+}
+
 /// A span of bytes with one style. Runs cover the text in order.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct StyleRun {

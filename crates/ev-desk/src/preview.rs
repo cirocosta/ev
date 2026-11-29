@@ -601,10 +601,7 @@ impl Desk {
                         );
                         placed.retry = can_retry.then(|| ui.button(Id::new("retry"), "Retry").id());
                         if let Some(reason) = &failed {
-                            let error = ev_draw::text::TextStyle {
-                                paint: Paint::indexed(slots::FAILED),
-                                ..caption
-                            };
+                            let error = caption.with_paint(Paint::indexed(slots::FAILED));
                             ui.label(Id::new("error"), reason, &error, true);
                         }
                     });

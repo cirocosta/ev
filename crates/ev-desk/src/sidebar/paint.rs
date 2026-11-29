@@ -89,10 +89,9 @@ pub fn mark_word(mark: Mark) -> Option<(&'static str, u8)> {
 /// of reach.
 fn dimmed(style: TextStyle, offline: bool) -> TextStyle {
     match style.paint {
-        Paint::Indexed { index, .. } if offline => TextStyle {
-            paint: Paint::Indexed { index, alpha: 140 },
-            ..style
-        },
+        Paint::Indexed { index, .. } if offline => {
+            style.with_paint(Paint::Indexed { index, alpha: 140 })
+        }
         _ => style,
     }
 }
@@ -170,10 +169,7 @@ impl SidebarPrepare {
         let untitled = row.summary.title.is_empty();
         let offline = row.mark() == Mark::Offline;
         let style = if untitled {
-            TextStyle {
-                paint: Paint::indexed(role::TEXT_3),
-                ..styles.ui
-            }
+            styles.ui.with_paint(Paint::indexed(role::TEXT_3))
         } else if row.unread {
             styles.ui_medium
         } else {
@@ -197,13 +193,7 @@ impl SidebarPrepare {
             let left = age_left - GAP - fold;
             room = (left - GAP - x).max(0.0);
             if let Some(cue) = row.failure_cue() {
-                let cue_style = dimmed(
-                    TextStyle {
-                        paint: Paint::indexed(role::TEXT_2),
-                        ..meta
-                    },
-                    offline,
-                );
+                let cue_style = dimmed(meta.with_paint(Paint::indexed(role::TEXT_2)), offline);
                 let cue_left = left - GAP - self.width_of(cx, &cue, cue_style);
                 let title_room = cue_left - GAP - x;
                 if title_room >= self.width_of(cx, title, style).min(32.0) {
@@ -246,10 +236,9 @@ impl SidebarPrepare {
     /// that sits on a card.
     fn meta(&self, row: &SidebarRow) -> TextStyle {
         if row.lit {
-            TextStyle {
-                paint: Paint::indexed(role::TEXT_2),
-                ..self.styles.row_meta
-            }
+            self.styles
+                .row_meta
+                .with_paint(Paint::indexed(role::TEXT_2))
         } else {
             self.styles.row_meta
         }
@@ -277,25 +266,13 @@ impl SidebarPrepare {
             .flatten()
             .filter_map(mark_word)
         {
-            let style = dimmed(
-                TextStyle {
-                    paint: Paint::indexed(ink),
-                    ..meta
-                },
-                offline,
-            );
+            let style = dimmed(meta.with_paint(Paint::indexed(ink)), offline);
             let left = edge - self.width_of(cx, text, style);
             self.text(cx, text, style, Point::new(left, y));
             edge = left - GAP;
         }
         if cue_on_detail && let Some(cue) = row.failure_cue() {
-            let style = dimmed(
-                TextStyle {
-                    paint: Paint::indexed(role::TEXT_2),
-                    ..meta
-                },
-                offline,
-            );
+            let style = dimmed(meta.with_paint(Paint::indexed(role::TEXT_2)), offline);
             // Use the detail line before sacrificing the owning title.
             // Keep the full wording unless it would collide with the states.
             let available = edge - side::TEXT;

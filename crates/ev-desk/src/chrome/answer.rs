@@ -242,14 +242,8 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
     let t = ui.theme();
     let (caption, background) = (t.caption, t.background);
     let muted = caption;
-    let faint = TextStyle {
-        paint: Paint::indexed(slots::FAINT),
-        ..caption
-    };
-    let in_link = TextStyle {
-        paint: Paint::indexed(slots::LINK),
-        ..caption
-    };
+    let faint = caption.with_paint(Paint::indexed(slots::FAINT));
+    let in_link = caption.with_paint(Paint::indexed(slots::LINK));
     let count = view.question.questions.len();
     let focused = ui.focused() == Some(ui.scoped(Id::new("answer")));
     let shell = Style::column()
@@ -317,10 +311,7 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
         // no ring: the shell's border shows focus
         style.focus_border = Some((0.0, Paint::indexed(slots::LINK)));
         style.caret = ui.theme().accent;
-        style.placeholder = TextStyle {
-            paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-            ..ui.theme().body
-        };
+        style.placeholder = (ui.theme().body).with_paint(Paint::indexed(ev_ui::slot::TEXT_DIM));
         if query.options.is_empty()
             && form.focus_options != OptionFocus::None
             && ui.focus_requests_allowed()
@@ -342,10 +333,7 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
         }
         if let Some(error) = view.error {
             ui.spacer(Sizing::Fixed(1.0), Sizing::Fixed(8.0));
-            let danger = TextStyle {
-                paint: Paint::indexed(slots::FAILED),
-                ..styles.small
-            };
+            let danger = styles.small.with_paint(Paint::indexed(slots::FAILED));
             ui.label(Id::new("error"), error, &danger, true);
         }
         ui.spacer(Sizing::Fixed(1.0), Sizing::Fixed(12.0));
@@ -474,10 +462,7 @@ fn option_row(
         ui.container(Id::new("text"), &text, |ui| {
             ui.label(Id::new("title"), title, &styles.body, true);
             if !option.description.trim().is_empty() {
-                let faint = TextStyle {
-                    paint: Paint::indexed(slots::FAINT),
-                    ..caption
-                };
+                let faint = caption.with_paint(Paint::indexed(slots::FAINT));
                 ui.label(Id::new("desc"), option.description.trim(), &faint, true);
             }
         });
@@ -558,10 +543,7 @@ fn actions(
             ..medium
         };
         if form.step > 0 {
-            let muted = TextStyle {
-                paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-                ..small
-            };
+            let muted = small.with_paint(Paint::indexed(ev_ui::slot::TEXT_DIM));
             let r = ui.clickable(Id::new("back"), Role::Button, "Back", &button, |ui, _| {
                 ui.label(Id::new("l"), "Back", &muted, false);
             });

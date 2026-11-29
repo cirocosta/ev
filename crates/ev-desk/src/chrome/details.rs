@@ -30,7 +30,7 @@ use ev_ui::{
 use super::controls;
 use crate::icons::{self, Icon, Mark};
 use crate::pane_ops::Origin;
-use crate::theme::{Styles, bleed, radius, slots, space};
+use crate::theme::{Styles, bleed, ink, radius, slots, space};
 
 /// The width of the reading column of the views: the feed's 720 points of
 /// text, and the 8 points of padding the sections' rows carry on each
@@ -705,13 +705,6 @@ impl Look {
             mono: styles.mono_dim,
             button: (styles.row_title, styles.row_title_new),
         }
-    }
-}
-
-pub(super) fn ink(style: &TextStyle, slot: u8) -> TextStyle {
-    TextStyle {
-        paint: Paint::indexed(slot),
-        ..*style
     }
 }
 

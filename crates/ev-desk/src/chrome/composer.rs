@@ -1803,16 +1803,10 @@ pub(crate) fn show(
         field_style.border = Some((1.0, tint(77)));
         field_style.focus_border = Some((controls::FOCUS_EDGE, tint(140)));
     }
-    let failed = TextStyle {
-        paint: Paint::indexed(slots::FAILED),
-        ..caption
-    };
+    let failed = caption.with_paint(Paint::indexed(slots::FAILED));
     // what waits on the reader (a takeover to confirm) is the accent;
     // what only informs is the second ink
-    let waiting = TextStyle {
-        paint: Paint::indexed(role::ACCENT),
-        ..caption
-    };
+    let waiting = caption.with_paint(Paint::indexed(role::ACCENT));
     let informs = styles.label;
     // no fill: the feed's ground shows behind the box; 12 above, 16 below.
     // The box is a box of the reading column: it hangs one reading bleed
@@ -1830,10 +1824,7 @@ pub(crate) fn show(
     if view.closed {
         // a closed session accepts no input: the line takes the box's
         // place, as in the old viewer (the draft stays with the tab)
-        let faint = TextStyle {
-            paint: Paint::indexed(slots::FAINT),
-            ..caption
-        };
+        let faint = caption.with_paint(Paint::indexed(slots::FAINT));
         // left in the reading column, 12 above and below, on the feed's
         // ground: no bar
         let column = Style::column()
@@ -1897,10 +1888,7 @@ pub(crate) fn show(
                         .size(Sizing::GROW, Sizing::FIT)
                         .padding(Edges::xy(bleed::READING, 0.0));
                     ui.container(Id::new("aside"), &aside, |ui| {
-                        let resume_ink = TextStyle {
-                            paint: Paint::indexed(slots::QUESTION),
-                            ..styles.small
-                        };
+                        let resume_ink = styles.small.with_paint(Paint::indexed(slots::QUESTION));
                         let r = ui.clickable(
                             Id::new("resume"),
                             Role::Button,
@@ -1927,10 +1915,7 @@ pub(crate) fn show(
                         ui.label(
                             Id::new("mode"),
                             text,
-                            &TextStyle {
-                                paint: Paint::indexed(slot),
-                                ..styles.label
-                            },
+                            &styles.label.with_paint(Paint::indexed(slot)),
                             false,
                         );
                         if mode == Mode::Shell {
@@ -2512,10 +2497,7 @@ pub fn field_style(ui: &Ui) -> TextFieldStyle {
     };
     style.text = prose;
     style.caret = Paint::indexed(role::TEXT);
-    style.placeholder = TextStyle {
-        paint: Paint::indexed(role::TEXT_2),
-        ..prose
-    };
+    style.placeholder = prose.with_paint(Paint::indexed(role::TEXT_2));
     style
 }
 

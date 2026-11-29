@@ -19,8 +19,9 @@ use ev_protocol::FileEntry;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::details::{Look, ink};
+use super::details::Look;
 use crate::icons::{self, Icon, Mark};
+use crate::theme::ink;
 use crate::theme::{height, icon, radius, slots, space};
 
 /// The rows the tab declares before it says the list is cut.
