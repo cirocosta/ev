@@ -708,7 +708,7 @@ impl Desk {
                     Sizing::Fixed(height::STRIP),
                 )
                 .align(Align::Start, Align::Center)
-                .fill(Paint::indexed(role::BG));
+                .fill(Paint::indexed(role::BG_SIDE));
             let mut toggle = false;
             ui.floating(id, Anchor::Point(Point::default()), &style, |ui| {
                 ui.spacer(

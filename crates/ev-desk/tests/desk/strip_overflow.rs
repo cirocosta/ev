@@ -59,7 +59,7 @@ fn assert_fades(rig: &Rig, clip: [f32; 4], (left, right): (bool, bool)) {
     let mut fades = (false, false);
     for (instance, slot) in rig.script.handler().presenter().0.resolved() {
         let blur = instance.blur();
-        if blur <= 0.0 || instance.fill_paint() != Paint::indexed(role::BG) {
+        if blur <= 0.0 || instance.fill_paint() != Paint::indexed(role::BG_SIDE) {
             continue;
         }
         assert_eq!(slot.clip, clip, "a fade is clipped like a tab glyph");
