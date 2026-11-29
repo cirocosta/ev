@@ -75,12 +75,12 @@ fn expected(desk: &Desk, width: f32, height: f32) -> Option<Expected> {
     let row = *preview.document().ids.first()?;
     let key = preview.expansion_key(row)?;
     let scene = desk.pictures.ready_layout(key)?;
-    // the panel reserves a 32-point Fit row above a fixed-height canvas.
-    let (_, _, fit) = crate::md_preview::expanded::fitted(scene.size(), (width, height - 32.0));
-    let canvas_height = (height - 128.0).max(1.0);
+    // the picture is fitted inside the window's margin and drawn on the
+    // dim over the whole window, with no panel around it
+    let (_, _, fit) = crate::md_preview::expanded::fitted(scene.size(), (width, height));
     let grid = scene.grid(fit * 2.0);
     Some(Expected {
-        canvas: Rect::new(48.0, 80.0, width - 96.0, canvas_height),
+        canvas: Rect::new(0.0, 0.0, width, height),
         tiles: grid.cols * grid.rows,
         fit,
         key,
@@ -98,11 +98,17 @@ fn modal_ready(desk: &Desk, width: f32, height: f32) -> bool {
         return false;
     };
     let near = |a: f32, b: f32| (a - b).abs() <= 0.5;
-    view.drawn.is_some_and(|panel| {
-        near(panel.x, 32.0)
-            && near(panel.w, width - 64.0)
-            && near(panel.y + 48.0, expected.canvas.y)
-            && near(panel.h, expected.canvas.h + 64.0)
+    let Some(scene) = desk.pictures.ready_layout(expected.key) else {
+        return false;
+    };
+    // the fitted picture, centred in the window
+    let (w, h) = scene.size();
+    let (w, h) = (w * expected.fit, h * expected.fit);
+    view.drawn.is_some_and(|picture| {
+        near(picture.x, (width - w) / 2.0)
+            && near(picture.y, (height - h) / 2.0)
+            && near(picture.w, w)
+            && near(picture.h, h)
     }) && view.pose_ready(expected.key, preview.document())
 }
 
