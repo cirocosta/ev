@@ -184,3 +184,53 @@ fn restart_of_prompt_only_pane_focuses_its_owner_without_duplicating_it() {
     assert_eq!(rig.desk().panes().selected().count(), 1);
     rig.desk().shutdown();
 }
+
+#[test]
+fn the_prompt_control_of_a_later_turn_opens_that_turns_prompt() {
+    let text = std::fs::read_to_string(format!("{FIXTURES}/multiturn.jsonl")).expect("fixture");
+    let mut rig = Rig::with_journal(&text);
+    rig.settle("three turn ends", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot()
+                .rows
+                .iter()
+                .filter(|row| matches!(&*row.body, RowBody::TurnEnd(_)))
+                .count()
+                == 3
+        })
+    });
+    let (index, id, turn) = {
+        let rows = rig.desk().feed().expect("feed").snapshot().rows.clone();
+        let at = (0..rows.len())
+            .rev()
+            .find(|&i| {
+                rows.get(i)
+                    .is_some_and(|r| matches!(&*r.body, RowBody::TurnEnd(_)))
+            })
+            .expect("the last turn end");
+        let RowBody::TurnEnd(end) = &*rows.get(at).expect("row").body else {
+            unreachable!()
+        };
+        // the end names the third turn's own row, wherever it is above
+        let third = rows
+            .iter()
+            .filter(|r| matches!(&*r.body, RowBody::Turn(_)))
+            .nth(2)
+            .expect("a third turn");
+        assert_eq!(end.turn, third.id);
+        (at, rows.get(at).expect("row").id.0, end.turn)
+    };
+    rig.desk().feed_click(&Click {
+        hit: SurfaceHit {
+            index,
+            id,
+            present: true,
+            hit: Some(Hit::Prompt.id()),
+            local: ev_draw::geom::Point::default(),
+        },
+        double: false,
+    });
+    rig.nudge();
+    await_label(&mut rig, "Turn 3");
+    assert!(rig.center_of("Turn 1").is_none(), "{turn:?}");
+}

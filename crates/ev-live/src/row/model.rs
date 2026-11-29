@@ -838,6 +838,8 @@ pub struct NoteRow {
 
 #[derive(Debug, PartialEq)]
 pub struct TurnEndRow {
+    /// The turn's own row: what the end's Prompt control opens.
+    pub turn: super::RowId,
     pub state: TurnState,
     /// "Worked for 2m 5s", including when recovery guidance precedes it.
     pub label: Arc<str>,
