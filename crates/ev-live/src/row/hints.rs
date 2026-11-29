@@ -327,10 +327,6 @@ fn call_hint(call: &ToolCall, cwd: &str) -> String {
     }
 }
 
-fn short(id: &str) -> &str {
-    id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
-}
-
 fn recipient_hint(call: &ToolCall) -> String {
     let recipients = call
         .arguments
@@ -341,7 +337,10 @@ fn recipient_hint(call: &ToolCall) -> String {
             .get("session")
             .and_then(serde_json::Value::as_str)
             .filter(|id| !id.is_empty())
-            .map_or_else(|| "a session".into(), |id| format!("session {}", short(id))),
+            .map_or_else(
+                || "a session".into(),
+                |id| format!("session {}", super::entries::short(id)),
+            ),
         Some(recipients) if !recipients.is_empty() => format!("{} sessions", recipients.len()),
         _ => "sessions".into(),
     }
@@ -357,7 +356,7 @@ fn agent_hint(call: &ToolCall) -> String {
         if id.is_empty() {
             "agent".into()
         } else {
-            format!("agent {}", short(id))
+            format!("agent {}", super::entries::short(id))
         }
     };
     let machine = atom(argument(call, "machine"));
