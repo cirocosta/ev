@@ -41,12 +41,17 @@ the bundle declares 14.0 as its minimum version in
 [Info.plist](../../packaging/macos/Info.plist); the CLI and server run on
 older systems.
 
-The installed app is tied to the installed CLI: its launcher runs
-`ev view --exec` with the absolute path of the `ev` that `make install`
-put in `BINDIR`. If you move or delete that `ev`, reinstall.
+The installed app's executable is the signed `ev-view`, so macOS starts the
+viewer itself and attributes privacy grants such as Accessibility to
+`ev.app` (`dev.ev.view`), not to the CLI. The app is still tied to the
+installed CLI: `Contents/Resources/ev-cli` holds the absolute path of the
+`ev` that `make install` put in `BINDIR`, and the viewer runs it, not the
+first `ev` on `PATH`, to start the server (see [PATH in the
+app](#path-in-the-app)). If you move or delete that `ev`, reinstall.
 
 `make macos-app` builds a self-contained bundle instead. It writes
-`dist/ev.app`, which carries `ev`, `ev-view`, and the launcher, and
+`dist/ev.app`, which carries `ev`, `ev-view`, and a launcher that runs
+`ev view --exec`, and
 `dist/ev-VERSION-macos-ARCH.zip`. The bundle is signed for local use and is
 not notarized; see [bundle.sh](../../packaging/macos/bundle.sh).
 
@@ -125,9 +130,15 @@ servers on other machines, see [Remote work](../remote.md).
 
 macOS starts an app that you open from Finder or the Dock with a short
 `PATH`. It has none of the directories that your shell profile adds, so
-a session could not find a tool such as `~/go/bin/agi`. The app's
-launcher therefore sets `EV_LOGIN_PATH=1`, and `ev view --exec`, which
-the launcher runs, takes `PATH` from your login shell:
+a session could not find a tool such as `~/go/bin/agi`. When the
+installed app opens, the viewer therefore runs the installed CLI's hidden
+`ev __app-server` on a background thread, with `EV_LOGIN_PATH=1` unless
+the launch set it. That command takes `PATH` from your login shell and
+starts the local server with it when no server runs; a running server is
+reused, never restarted. The window does not wait: it connects once the
+server listens. (The `make macos-app` bundle's launcher runs
+`ev view --exec`, which does the same before it starts the viewer.) The
+`PATH` is found this way:
 
 1. It runs `$SHELL -l -i -c` with a command that prints `PATH`: a login,
    interactive shell with no terminal and no input, so your profile
@@ -137,10 +148,12 @@ the launcher runs, takes `PATH` from your login shell:
    whole value is at most 16 KiB. What the profile prints does not
    matter.
 3. It puts the shell's entries first, in their order, then the entries
-   of the launcher's own `PATH` that the shell did not give.
+   of the launch's own `PATH` that the shell did not give. The viewer
+   adds `/opt/homebrew/bin`, `/usr/local/bin`, `~/.cargo/bin`, and
+   `~/.local/bin` to that `PATH` first.
 
-The server that this launch starts, the viewer, and the session that
-`ev view DIR` creates get the result. A session that you create in the
+The server that this launch starts gets the result, and so do the
+sessions it runs. A session that you create in the
 viewer takes its environment from the server, so a server that was
 already running keeps giving the `PATH` it started with until you
 restart it with `ev restart`.
@@ -153,8 +166,8 @@ takes effect on the launch after the next: the first launch after the
 change saves the new answer, and the second one uses it for what it
 starts. A launch that finds no saved answer, such as the first one,
 waits for its own refresh for at most 2 seconds and uses the answer that
-it saves. With no answer in that time, the launch keeps the launcher's
-`PATH`, and the refresh carries on for the next launch. To make the next
+it saves. With no answer in that time, the launch keeps its own `PATH`
+with the directories above, and the refresh carries on for the next launch. To make the next
 launch wait for the shell again, delete the file.
 
 `ev view` in a terminal already has your `PATH`: the `ev-view` wrapper

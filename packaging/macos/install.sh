@@ -12,16 +12,6 @@ quote() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-# write_launcher CLI: the bundle executable, run by Launch Services with a bare PATH.
-write_launcher() {
-    printf '#!/bin/sh\nset -eu\n'
-    printf 'PATH=${PATH:-/usr/bin:/bin}:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$HOME/.local/bin\n'
-    # ev view --exec then asks the login shell for the rest of PATH.
-    printf 'EV_LOGIN_PATH=${EV_LOGIN_PATH-1}\nexport PATH EV_LOGIN_PATH\nexec '
-    quote "$1"
-    printf ' view --exec "$@"\n'
-}
-
 # write_wrapper APP: the ev-view command beside ev, which opens that exact app.
 write_wrapper() {
     printf '#!/bin/sh\nset -eu\napp='
@@ -44,7 +34,8 @@ CODEX_HOME=${CODEX_HOME:-$HOME/.codex}
 case "$EV_STATE" in /*) ;; *) EV_STATE=$PWD/$EV_STATE ;; esac
 case "$EV_HOME" in /*) ;; *) EV_HOME=$PWD/$EV_HOME ;; esac
 case "$CODEX_HOME" in /*) ;; *) CODEX_HOME=$PWD/$CODEX_HOME ;; esac
-# the caller's PATH is the one to use, so the launcher must not ask for another.
+# the caller's PATH is the one to use, so the app's server start must not ask
+# the login shell for another.
 exec /usr/bin/open -n -a "$app" --env "HOME=$HOME" --env "EV_STATE=$EV_STATE" --env "EV_HOME=$EV_HOME" --env "CODEX_HOME=$CODEX_HOME" --env "PATH=${PATH-}" --env EV_LOGIN_PATH=0 --args "$@"
 WRAPPER
 }
@@ -68,10 +59,12 @@ stage_app() {
     install -m 755 "${VIEW_BIN:-$root/target/release/ev-view}" "$app/Contents/MacOS/ev-view"
     cp "$root/packaging/macos/Info.plist" "$app/Contents/Info.plist"
     cp "$root/packaging/macos/ev.icns" "$app/Contents/Resources/"
-    write_launcher "$cli" >"$app/Contents/MacOS/ev-launch"
-    chmod 755 "$app/Contents/MacOS/ev-launch"
-    # the final image after the launcher's execs is ev-view, so it carries the
-    # bundle identifier; a privacy grant then binds to one identity, not two.
+    # the signed viewer is the app's executable, so Launch Services starts it
+    # and a privacy grant binds to the bundle, not to the standalone CLI. the
+    # shared plist keeps ev-launch for the self-contained archive.
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable ev-view' "$app/Contents/Info.plist"
+    # the viewer starts the server through this CLI, not the first ev on PATH.
+    printf '%s\n' "$cli" >"$app/Contents/Resources/ev-cli"
     codesign --force --sign "$sign" --identifier dev.ev.view "$app/Contents/MacOS/ev-view"
     codesign --force --sign "$sign" "$app"
     codesign --verify --deep --strict "$app"

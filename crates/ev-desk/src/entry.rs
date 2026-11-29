@@ -131,6 +131,9 @@ fn window(env: &Env, paths: &Paths, launch: Launch, isolated: bool) -> u8 {
 /// releases its lock.
 #[cfg(target_os = "macos")]
 fn run_window(owner: Owner, env: &Env, launch: Launch, isolated: bool) -> u8 {
+    // the installed app's own launch starts the server it reads; only
+    // the instance owner does, as a second launch hands off and exits
+    crate::bootstrap::start(&env.paths().panic_log());
     // a monitoring window hosts no dictation: it reads one pull request.
     let dictation = keeps_workbench(&launch);
     let mut setup = match real_setup(env, Some(owner), launch, isolated) {

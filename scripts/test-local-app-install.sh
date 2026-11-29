@@ -199,17 +199,31 @@ test_foreground_commands() {
     echo 'PASS --exec marker bypasses Launch Services recursion'
 }
 
-test_bundle_launcher() {
-    PATH=/usr/bin:/bin "$APPDIR/ev.app/Contents/MacOS/ev-launch" 'a b'
-    printf 'view\n--exec\na b\n' >"$work/expected"
-    cmp "$work/expected" "$work/cli-args"
-    grep -F '/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:' "$work/path"
-    grep -Fx 1 "$work/login-path"
-    echo 'PASS bundle uses standalone CLI and appends conventional tool paths'
-    # the wrapper's launch, and a person who turned it off, keep their PATH.
-    PATH=/usr/bin:/bin EV_LOGIN_PATH=0 "$APPDIR/ev.app/Contents/MacOS/ev-launch"
-    grep -Fx 0 "$work/login-path"
-    echo 'PASS bundle asks for the login PATH unless the launch already decided'
+test_bundle_executable() {
+    local app="$APPDIR/ev.app"
+    # Launch Services starts the signed viewer itself: no launcher, and the
+    # standalone CLI is not in the app's exec chain.
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")" = ev-view ]
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = dev.ev.view ]
+    [ ! -e "$app/Contents/MacOS/ev-launch" ]
+    set -- "$app/Contents/MacOS"/*
+    [ "$#" = 1 ] && [ "$1" = "$app/Contents/MacOS/ev-view" ]
+    # the shared plist keeps the archive's launcher.
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$root/packaging/macos/Info.plist")" = ev-launch ]
+    echo 'PASS the signed viewer is the bundle executable'
+    # the viewer starts the server through the CLI this install put in BINDIR,
+    # quoted path and all, not whichever ev comes first on PATH.
+    printf '%s\n' "$BINDIR/ev" >"$work/expected"
+    cmp "$work/expected" "$app/Contents/Resources/ev-cli"
+    echo 'PASS the bundle names the installed CLI for its server start'
+    # the bundle runs the viewer directly: arguments and status are its own.
+    status=0
+    PATH=/usr/bin:/bin "$app/Contents/MacOS/ev-view" open 'a b' >"$work/raw-args" || status=$?
+    [ "$status" = 37 ]
+    printf 'open\na b\n' >"$work/expected"
+    cmp "$work/expected" "$work/raw-args"
+    [ ! -e "$work/cli-args" ]
+    echo 'PASS Launch Services arguments reach the viewer without the CLI'
 }
 
 # only with EV_TEST_VIEWER: the installed binary starts and runs a command
@@ -285,7 +299,7 @@ main() {
     fi
     test_gui_wrapper
     test_foreground_commands
-    test_bundle_launcher
+    test_bundle_executable
     test_failed_install_preserves_previous
     test_signing_identity
     test_automatic_signing_identity

@@ -118,18 +118,23 @@ fn record(info: &PanicHookInfo<'_>, backtrace: bool) -> String {
 
 /// Appends `bytes` in one write, so records of two threads do not mix.
 fn append(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    opened(path)?.write_all(bytes)
+}
+
+/// The log at `path`, opened to append and private to this account, its
+/// directory made when missing.
+pub(crate) fn opened(path: &Path) -> io::Result<File> {
     if let Some(directory) = path.parent() {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(directory)?;
     }
-    let mut log: File = OpenOptions::new()
+    OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
-        .open(path)?;
-    log.write_all(bytes)
+        .open(path)
 }
 
 #[cfg(test)]
