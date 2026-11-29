@@ -49,7 +49,6 @@ struct NewSessionView: View {
     @AppStorage("repositories") private var savedRepositories = ""
     @State private var started = 0
     @State private var focused = false
-    @Environment(\.verticalSizeClass) private var heightClass
     @State private var scrollPosition = ScrollPosition()
 
     init(
@@ -129,8 +128,10 @@ struct NewSessionView: View {
             .scrollPosition($scrollPosition)
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: height) { previous, current in
-                // the short editing viewport opens with the action in view.
-                guard focused, heightClass == .compact, current < previous else { return }
+                // the editing viewport opens with the action in view: held
+                // sideways, or at large text, where the composer and Start
+                // otherwise sat under the keyboard.
+                guard focused, current < previous else { return }
                 scrollPosition.scrollTo(edge: .bottom)
             }
             .accessibilityIdentifier("new-session-page")
