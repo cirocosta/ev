@@ -4,8 +4,9 @@
 //! The old viewer fits a table to its content, and so does this: a
 //! column is as wide as its widest cell or its header, whichever is
 //! wider, times 1.02 plus 2, plus the half gap (8) it holds on each side
-//! that has a neighbor, initially capped at 240. Spare body width can go
-//! to prose columns that still wrap. No column is narrower than its
+//! that has a neighbor, initially capped at 240. Spare body width first
+//! keeps a longer unbreakable word (a path) whole when it fits, shortest
+//! first, then goes to prose columns that still wrap. No column is narrower than its
 //! longest word. The widest body cells and the header come from the
 //! table's shared shape (`TableShape::candidates`, `heads`), so every
 //! row of the table agrees on the edges; they are measured here, shaped
@@ -163,7 +164,23 @@ fn fit(natural: &[Natural], room: f32, growth_room: f32) -> Vec<f32> {
     let mut widths: Vec<f32> = natural.iter().map(|s| s.line.min(MAX_COLUMN)).collect();
     let total = widths.iter().sum::<f32>();
     if total <= room {
-        let spare = growth_room.min(room) - total;
+        let mut spare = growth_room.min(room) - total;
+        // a word past the cap (a path, an identifier) is kept whole when
+        // the spare room can hold it, shortest first: broken mid-token it
+        // reads worse than prose that wraps one more line beside it
+        let mut tokens: Vec<usize> = (0..widths.len())
+            .filter(|&n| natural[n].word > widths[n])
+            .collect();
+        tokens.sort_by(|&a, &b| {
+            (natural[a].word - widths[a]).total_cmp(&(natural[b].word - widths[b]))
+        });
+        for n in tokens {
+            let need = natural[n].word - widths[n];
+            if need <= spare {
+                widths[n] = natural[n].word;
+                spare -= need;
+            }
+        }
         if spare > 0.0 {
             let demand = |size: &Natural, width: f32| (size.growth - width).max(0.0);
             let needed = natural
@@ -395,6 +412,23 @@ mod tests {
         assert_eq!(token_only[1], MAX_COLUMN);
         assert!(prose_only[1] > MAX_COLUMN);
         assert_eq!(mixed, prose_only);
+    }
+
+    #[test]
+    fn a_path_that_fits_the_spare_room_stays_whole_beside_prose() {
+        // issue 1918: full paths broke mid-token at the cap while the
+        // prose column beside them took the rest of the room
+        let path = "/Users/someone/dev/ev/crates/ev-desk/tests/desk/main.rs";
+        let prose = "Check the logs and rerun the slow test before merging it. ".repeat(3);
+        let s = parsed(&format!(
+            "| Full path | Role |\n|---|---|\n| `{path}` | {prose} |\n"
+        ));
+        let sizes = natural(&s, |t, _, h| measure(t, h));
+        assert!(sizes[0].word > MAX_COLUMN, "{sizes:?}");
+        let widths = fit(&sizes, 860.0, 735.0);
+        assert_eq!(widths[0], sizes[0].word, "the path is whole: {widths:?}");
+        assert!(widths[1] >= MIN_COLUMN, "the prose wraps beside it");
+        assert!(widths.iter().sum::<f32>() <= 735.0);
     }
 
     #[test]

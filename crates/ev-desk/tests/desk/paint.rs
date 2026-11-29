@@ -653,11 +653,17 @@ fn a_table_fits_its_content_and_every_row_shares_the_column_edges() {
 
 #[test]
 fn a_column_stops_at_240_and_a_table_at_860_points() {
-    let long = "w".repeat(80);
+    // a word the room cannot hold breaks at the cap
+    let long = "w".repeat(400);
     let src = format!("| a | b |\n|--|--|\n| {long} | x |\n");
     let rows = table_edges(&src, 1400.0);
     // 8 of padding sits between the columns, which the cap includes
     assert!(rows[0][1] - rows[0][0] <= 240.0 + 8.0 + 0.5, "{rows:?}");
+    // one the spare room holds stays whole, past the cap
+    let path = "w".repeat(50);
+    let src = format!("| a | b |\n|--|--|\n| {path} | x |\n");
+    let rows = table_edges(&src, 1400.0);
+    assert!(rows[0][1] - rows[0][0] > 240.0 + 8.0 + 0.5, "{rows:?}");
     // five wide columns would take 5 x 240: they share 860
     let wide = "w".repeat(60);
     let src = format!(
