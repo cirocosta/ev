@@ -248,6 +248,44 @@ struct PreambleTests {
         #expect(ToolDigest(run, after: "Passed.", record: 9, scope: "s") == nil)
     }
 
+    /// The #1936 fixture for #1430: the same three calls with the model's
+    /// commentary, without it, and with it and a failed call. The label
+    /// is the commentary or nothing, never put into the arguments; the
+    /// arguments and the tally are the same in all three; a failure stays
+    /// a failure under a label of intent; and the on-device phrase is
+    /// asked for only where there is no label, so a label adds no call.
+    @Test func commentaryPresentAbsentAndFailedCompare() throws {
+        func run(commentary: Bool, failing: Bool) throws -> [ToolItem] {
+            var log = Log()
+            try log.turn("t1")
+            try log.say(
+                commentary ? "Run the pairing tests." : "",
+                phase: commentary ? "commentary" : nil,
+                calls: ["c1", "c2", "c3"]
+            )
+            for id in ["c1", "c2", "c3"] {
+                try log.result(id, failed: failing && id == "c2")
+            }
+            return try #require(log.runs.first)
+        }
+        let labeled = try run(commentary: true, failing: false)
+        let bare = try run(commentary: false, failing: false)
+        let failed = try run(commentary: true, failing: true)
+
+        #expect(labeled.first?.intent == "Run the pairing tests.")
+        #expect(bare.allSatisfy { $0.preamble == nil && $0.intent == nil })
+        #expect(failed.first?.intent == "Run the pairing tests.")
+        for tools in [labeled, bare, failed] {
+            #expect(tools.map(\.call.arguments) == bare.map(\.call.arguments))
+            #expect(tools.allSatisfy { $0.call.arguments["summary"] == nil })
+            #expect(ToolSummary.describe(tools) == "Ran 3 commands")
+        }
+        #expect(failed.map(\.failed) == [false, true, false])
+        #expect(ToolDigest(labeled, after: "Done.", record: 9, scope: "s") == nil)
+        #expect(ToolDigest(failed, after: "Done.", record: 9, scope: "s") == nil)
+        #expect(ToolDigest(bare, after: "Done.", record: 9, scope: "s") != nil)
+    }
+
     @Test func aLabelKeepsTheRealOutcomes() throws {
         var log = Log()
         try log.turn("t1")
