@@ -205,6 +205,7 @@ mod sidebar_moved_row;
 mod sidebar_scale;
 mod slash;
 mod slash_chips;
+mod split_fit;
 mod start;
 mod start_images;
 mod start_mentions;
