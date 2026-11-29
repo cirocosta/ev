@@ -159,10 +159,6 @@ fn the_workspace_line_comes_before_the_first_turn() {
     );
     let head = painted(&mut rig, turn[0].1);
     assert!(row.rect.y < head.rect.y, "drawn above the turn");
-    assert_eq!(
-        head.text("Prompt").expect("prompt action").ink,
-        Some(role::TEXT_2)
-    );
 
     // still provisioning, and failed
     let pending = Journal::new(workspace.clone());

@@ -1,14 +1,15 @@
 //! A turn's header and its end.
 //!
-//! The header is a chevron, "Turn N", the start time (in the offset the
-//! event was recorded in, so a row paints the same anywhere), the state
-//! when the turn did not finish normally, and a rule. Folded, the rule
-//! gives way to the first line of the prompt. A click anywhere on the
-//! header toggles the fold, except on "Prompt" at its right, which opens
-//! the instructions and the prompt the model received. The end is a
-//! quiet line: "Worked for 2m 5s", the tokens and the cost, then the error
-//! of a failed turn in the failure color, cut to the line as the old
-//! viewer cuts it; for a connection without an API key, a button to its
+//! An open turn has no header, as in the iOS app: its prompt's bubble
+//! starts it, and the row is only the space above that bubble. A folded
+//! turn (a closed session's history, or one the reader folded) shows a
+//! chevron, the first line of its prompt and its start time (in the
+//! offset the event was recorded in, so a row paints the same anywhere);
+//! a click unfolds it. The end is a quiet line: "Worked for 2m 5s", the
+//! tokens and the cost, then the error of a failed turn in the failure
+//! color, cut to the line as the old viewer cuts it, and "Prompt" at its
+//! right, which opens the instructions and the prompt the model
+//! received; for a connection without an API key, a button to its
 //! settings.
 
 use std::fmt::Write as _;
@@ -19,48 +20,45 @@ use ev_ui::slot;
 
 use super::{Canvas, LABEL, LEVEL, fmt, lined, lines_guess, tint};
 use crate::feed::hit::Hit;
+use crate::feed::model::FeedRow;
 use crate::theme::slots;
 
-/// A turn header's height: one line; the 24 above it is the gap above.
-pub const ESTIMATE_TURN: f32 = ROW;
-/// The header's row: one line.
+/// A folded turn's height: one line.
 const ROW: f32 = LABEL;
 /// An ordinary turn ends on one line; missing credentials show a recovery block.
 const END_LINE: f32 = LABEL;
 /// The old viewer's gap between two parts of the header.
 const GAP: f32 = 12.0;
 
-/// `Turn N`, its start, then a rule or the prompt, the state and
-/// "Prompt", as the old viewer lays them out in a 24 point row.
+/// A turn header's height: nothing while open, one line folded.
+pub fn estimate_turn(row: &FeedRow) -> f32 {
+    if row.open() { 0.0 } else { ROW }
+}
+
+/// Nothing for an open turn; folded, the chevron, the prompt's first
+/// line, the state when the turn did not finish normally, and the start.
 pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
+    if c.row.open() {
+        return 0.0;
+    }
     let st = c.st;
     let x = c.left;
-    let top = 0.0;
-    let text = top;
-    // the label is on edge 0 like prose; the chevron hangs in the 24
-    // points left of it
-    c.gutter_chevron(c.row.open(), x - LEVEL, (top, ROW));
-    let mut at = x;
-    let title = format!("Turn {}", head.number);
-    at += c.label(&title, st.turn_title, at, text) + 8.0;
-    let time = crate::zone::local(head.start, "%H:%M");
-    at += c.label(&time, st.faint, at, text);
-
-    // from the right: "Prompt", then the state; what is left is the
-    // rule's, or the folded prompt's
+    let text = 0.0;
+    // the chevron hangs in the 24 points left of the text
+    c.gutter_chevron(false, x - LEVEL, (0.0, ROW));
+    // from the right: the start time, then the state; the prompt takes
+    // what is left
     let mut right = c.right();
-    let prompt_edge = if head.human_shell {
+    let time = crate::zone::local(head.start, "%H:%M");
+    right -= c.label_right(&time, st.faint, right, text) + GAP;
+    if head.human_shell {
         right -= c.label_right(
             "Shell",
             tint(st.small, crate::theme::role::MODE_SHELL),
             right,
             text,
         ) + GAP;
-        None
-    } else {
-        right -= c.label_right("Prompt", st.small, right, text) + GAP;
-        Some(right)
-    };
+    }
     let state = match head.state {
         TurnState::Running => Some(("running", slot::TEXT_DIM)),
         TurnState::Failed => Some(("failed", slots::FAILED)),
@@ -69,37 +67,17 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
     };
     if let Some((word, color)) = state {
         let width = c.width(word, st.faint);
-        right -= GAP + width;
+        right -= width;
         c.label(word, tint(st.faint, color), right, text);
         // a dot of 6 points, 6 before the word
-        let dot = Rect::new(right - 12.0, top + (ROW - 6.0) / 2.0, 6.0, 6.0);
+        let dot = Rect::new(right - 12.0, (ROW - 6.0) / 2.0, 6.0, 6.0);
         c.quad(dot, color, 3.0);
-        right = dot.x;
+        right = dot.x - GAP;
     }
-    if c.row.open() {
-        let from = at + GAP;
-        c.rule(from, top + ROW / 2.0 - 0.5, (right - GAP - from).max(0.0));
-    } else {
-        // the folded header gives the rule's room to the prompt's first line
-        let from = at + GAP;
-        let room = right - GAP - from;
-        let prompt = c.fit(&head.prompt, st.thought, room);
-        c.label(&prompt, st.thought, from, text);
-    }
-    // a click folds, except on "Prompt", which opens the turn's whole
-    // prompt in the right panel
-    let height = top + ROW;
-    c.hit(
-        Rect::new(0.0, 0.0, prompt_edge.unwrap_or(c.right()), height),
-        Hit::Fold,
-    );
-    if let Some(edge) = prompt_edge {
-        c.hit(
-            Rect::new(edge, 0.0, (c.right() - edge).max(0.0), height),
-            Hit::Prompt,
-        );
-    }
-    height
+    let prompt = c.fit(&head.prompt, st.thought, (right - x).max(0.0));
+    c.label(&prompt, st.thought, x, text);
+    c.hit(Rect::new(0.0, 0.0, c.right(), ROW), Hit::Fold);
+    ROW
 }
 
 /// The end of a turn.
@@ -153,6 +131,15 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
     at += c.label(&meta, st.small, at, top) + 12.0;
     // the error ends the line, one line cut to the room left
     // (`144c5067:crates/ev-view/src/cards.rs:285`)
+    // "Prompt" ends the line and opens what the model received
+    let prompt = c.width("Prompt", st.small);
+    let prompt_x = right - prompt;
+    c.label("Prompt", st.small, prompt_x, top);
+    c.hit(
+        Rect::new(prompt_x - 4.0, top, prompt + 4.0, END_LINE),
+        Hit::Prompt,
+    );
+    let right = prompt_x - GAP;
     if let Some(error) = end.error.as_deref().filter(|e| !e.is_empty()) {
         let shown = c.fit(error, st.error, (right - at).max(0.0));
         c.label(&shown, st.error, at, top);
