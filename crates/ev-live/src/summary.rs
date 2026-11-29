@@ -504,6 +504,12 @@ impl Summarizer {
         self.recorded
     }
 
+    /// Entries walked so far, for tests that count rescans.
+    #[cfg(test)]
+    pub(crate) fn walked(&self) -> usize {
+        self.walked
+    }
+
     /// The summary of `t`: the last one while it is not time for a new
     /// one. `events` counts the persisted events folded; `touched` is
     /// the lowest entry the fold changed since the last call.

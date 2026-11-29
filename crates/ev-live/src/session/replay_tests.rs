@@ -262,3 +262,69 @@ async fn queued_locals_leave_source_a_turn_and_stop_on_cancel() {
         "a local ran after cancellation"
     );
 }
+
+/// One fold batch holding an early voice correction and a save (#1940):
+/// the row shows the corrected words, the edit total is a full fold's,
+/// and the saves before the correction are not walked again.
+#[test]
+fn a_batch_with_an_early_correction_and_a_save_rewinds_no_saves() {
+    let utterance = |seq: u64, text: &str| {
+        frame(json!({"seq": seq, "time": TIME, "type": "voice", "voice": {
+            "action": "utterance", "room": "r", "generation": 1,
+            "utterance_id": "1", "role": "user", "text": text}}))
+    };
+    let save = |seq: u64| {
+        frame(
+            json!({"seq": seq, "time": TIME, "type": "file.edit", "file_edit": {
+            "client": "ev-desk-1", "edit": {"path": "/w/a.rs", "added": 1, "removed": 0,
+            "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}}),
+        )
+    };
+    let mut folder = Folder::new("s".into());
+    let mut signals = vec![
+        Signal::Connected,
+        frame(
+            json!({"seq": 1, "time": TIME, "type": "session", "session": {"id": "s", "cwd": "/w"}}),
+        ),
+        frame(json!({"seq": 2, "time": TIME, "type": "turn.start", "turn_start": {"id": "t1"}})),
+        frame(
+            json!({"seq": 3, "time": TIME, "type": "message", "message": {"role": "user", "text": "go"}}),
+        ),
+        frame(
+            json!({"seq": 4, "time": TIME, "type": "turn.end", "turn_end": {"id": "t1", "status": "done"}}),
+        ),
+        utterance(5, "yeah"),
+    ];
+    let saves = 2_000;
+    signals.extend((0..saves).map(|n| save(6 + n)));
+    signals.push(frame(json!({"time": TIME, "type": "live", "live": {}})));
+    folder.apply(signals);
+    let before = folder.snapshot(Duration::ZERO);
+    assert_eq!(before.summary.edits.added, saves);
+    let walked = folder.summarizer.walked();
+
+    // one batch: the early utterance revised, and one more save
+    folder.apply([utterance(6 + saves, "yeah, that one"), save(7 + saves)]);
+    let after = folder.snapshot(Duration::ZERO);
+    let voice: Vec<&str> = after
+        .rows
+        .iter()
+        .filter_map(|row| match row.body.as_ref() {
+            crate::RowBody::Note(note) if note.kind == crate::row::NoteKind::Voice => {
+                Some(&*note.detail)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        voice,
+        ["yeah, that one"],
+        "the row shows the corrected words"
+    );
+    assert_eq!(after.summary.edits.added, saves + 1, "a full fold's total");
+    assert!(
+        folder.summarizer.walked() - walked < 64,
+        "the saves were walked again: {} entries",
+        folder.summarizer.walked() - walked
+    );
+}
