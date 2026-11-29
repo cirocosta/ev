@@ -1149,11 +1149,25 @@ impl Transcript {
     /// The latest turn, found from the turn index rather than by walking
     /// back over the notes after it.
     pub fn last_turn(&self) -> Option<&Turn> {
-        let (at, _) = self.turn_models.last()?;
-        self.entries
-            .get(*at)
-            .and_then(turn_of)
-            .or_else(|| self.turns().next_back())
+        let turn = self
+            .entries
+            .get(self.turn_entries().next_back()?)
+            .and_then(turn_of);
+        // the index is pushed with each turn, and only notes are ever popped
+        debug_assert!(turn.is_some(), "the turn index names a turn");
+        turn
+    }
+
+    /// The turns, found from the turn index: the notes between them are
+    /// not walked.
+    pub fn indexed_turns(&self) -> impl Iterator<Item = &Turn> {
+        self.turn_entries()
+            .filter_map(|at| self.entries.get(at).and_then(turn_of))
+    }
+
+    /// The entries that are turns, in order, from the turn index.
+    pub fn turn_entries(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        self.turn_models.iter().map(|(at, _)| *at)
     }
 
     pub fn turns(&self) -> impl DoubleEndedIterator<Item = &Turn> {

@@ -70,9 +70,6 @@ pub(crate) struct EntryIndex {
     /// its row is written once per derive.
     pub(super) edit_run: Option<entries::EditRun>,
     pub(super) edit_run_dirty: bool,
-    /// One past the last turn entry: notes after it are not walked for
-    /// the latest prompt.
-    pub(super) turns_end: usize,
 }
 
 impl EntryIndex {
@@ -129,16 +126,18 @@ impl EntryIndex {
     }
 
     /// The id of the first row of the newest user message, from the last
-    /// turn that has one: a read of the last turns' summaries and one row,
-    /// whatever the length of the feed.
-    pub(crate) fn latest_user_row(&self, rows: &Tree<Row>) -> Option<RowId> {
-        self.entries[..self.turns_end.min(self.entries.len())]
-            .iter()
-            .rev()
-            .find_map(|entry| {
-                let item = entry.turn.items.get(entry.turn.last_user? as usize)?;
-                rows.get(entry.start + item.off as usize).map(|row| row.id)
-            })
+    /// turn that has one: the turns are found from the transcript's turn
+    /// index, so the notes between them are not walked.
+    pub(crate) fn latest_user_row(
+        &self,
+        transcript: &Transcript,
+        rows: &Tree<Row>,
+    ) -> Option<RowId> {
+        transcript.turn_entries().rev().find_map(|at| {
+            let entry = self.entries.get(at)?;
+            let item = entry.turn.items.get(entry.turn.last_user? as usize)?;
+            rows.get(entry.start + item.off as usize).map(|row| row.id)
+        })
     }
 
     /// The transcript entry of the turn whose head row is `head`.
@@ -349,7 +348,6 @@ impl Deriver<'_> {
                 self.index.edit_run = None;
                 entry.kind = EntryKind::Turn;
                 entry.key = turn_key(&turn.id, at);
-                self.index.turns_end = self.index.turns_end.max(at + 1);
                 let (new, st) = self.layout_turn(at, entry.key, turn, None);
                 rows = new;
                 entry.turn = st;
@@ -439,14 +437,6 @@ impl Deriver<'_> {
             self.rows.truncate(cut);
             self.index.entries.truncate(have);
             self.index.waits.truncate(have);
-            if self.index.turns_end > have {
-                self.index.turns_end = self
-                    .index
-                    .entries
-                    .iter()
-                    .rposition(|e| e.kind == EntryKind::Turn)
-                    .map_or(0, |at| at + 1);
-            }
             // a run of edits cut short counts only what is left
             if self.index.edit_run.is_some_and(|r| r.end >= have) {
                 self.index.edit_run = have
