@@ -123,7 +123,7 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     let failed = line.state == ToolState::Failed;
     let reason = line.reason.as_deref().filter(|r| !r.is_empty());
     let (status, tone) = match (line.process, reason) {
-        (Some(ProcessStatus::Completed), _) => (String::new(), slot::TEXT_DIM),
+        (Some(ProcessStatus::Completed), _) | (None, None) => (String::new(), slot::TEXT_DIM),
         (Some(process), _) => (
             process.label().into_owned(),
             if matches!(process, ProcessStatus::Failed(_)) {
@@ -140,7 +140,6 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
                 slot::TEXT_DIM
             },
         ),
-        (None, None) => (String::new(), slot::TEXT_DIM),
     };
     // the verb in muted ink (the failure color when it failed), then the
     // hint, one space after it: a path in monospace, the rest in sans
