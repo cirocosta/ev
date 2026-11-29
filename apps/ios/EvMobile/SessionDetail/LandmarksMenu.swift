@@ -5,13 +5,13 @@ import SwiftUI
 /// What the landmarks sheet shows (#1423): the rows on screen are handed,
 /// as they are, to a worker that reads them once, when the person asks.
 /// Only the open request that asked adopts the result: one closed, or
-/// replaced by another session's, adopts nothing.
+/// replaced by another session's, is cancelled, stops reading at the next
+/// row and adopts nothing.
 @MainActor @Observable
 final class LandmarkSheet {
     private(set) var shown = false
     /// Nil while they are read.
     private(set) var marks: [Landmark]?
-    @ObservationIgnored private var request = 0
     @ObservationIgnored private var job: Task<Void, Never>?
     @ObservationIgnored private let prepare: @Sendable ([FeedLine]) async -> [Landmark]
 
@@ -20,34 +20,34 @@ final class LandmarkSheet {
     }
 
     func open(_ lines: [FeedLine]) {
-        request += 1
-        let mine = request
         job?.cancel()
         (shown, marks) = (true, nil)
         job = Task { [prepare] in
             let found = await prepare(lines)
-            guard mine == request, !Task.isCancelled else { return }
+            // open and close cancel the job they replace, and nothing
+            // suspends between this check and the assignment
+            guard !Task.isCancelled else { return }
             marks = found
         }
     }
 
     func close() {
-        request += 1
         job?.cancel()
         (shown, marks) = (false, nil)
     }
 
-    /// One pass over the rows, off the main actor, skipping all but items.
-    nonisolated static func prepared(_ lines: [FeedLine]) async -> [Landmark] {
-        await Task.detached(priority: .userInitiated) {
-            Landmark.of(lines.lazy.compactMap { line in
+    /// One pass over the rows, off the main actor, skipping all but items,
+    /// stopping at the next row once its task is cancelled.
+    @concurrent nonisolated static func prepared(_ lines: [FeedLine]) async -> [Landmark] {
+        Landmark.of(lines.lazy
+            .prefix(while: { _ in !Task.isCancelled })
+            .compactMap { line in
                 if case let .item(item) = line.content {
                     item
                 } else {
                     nil
                 }
             })
-        }.value
     }
 }
 
