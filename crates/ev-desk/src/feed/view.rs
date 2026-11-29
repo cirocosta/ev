@@ -48,7 +48,7 @@ mod cuts;
 mod finding;
 mod pan;
 mod pictures;
-pub(crate) use pan::Scene as PanScene;
+pub(crate) use crate::feed::pose::Scene as PanScene;
 
 pub use catch_up::CATCH_UP_ROWS;
 #[cfg(feature = "probe")]
@@ -138,13 +138,8 @@ pub struct FeedTab {
     end_below: bool,
     /// The code headers whose chunks the visible surface presented.
     code_headers: copy::CodeHeaders,
-    pans: FxHashMap<u64, pan::Pose>,
-    active_pans: Vec<u64>,
-    diagram_headers: Vec<pan::Header>,
-    presented_tiles: Vec<(
-        ev_draw::image::ImageKey,
-        crate::md_preview::expanded::observe::Status,
-    )>,
+    /// The ready diagrams' poses and headers.
+    poses: crate::feed::pose::Poses,
     /// The reader sent a message and has not scrolled away since: the
     /// surface stays on its `Tail` anchor.
     following: bool,
@@ -287,11 +282,8 @@ impl FeedTab {
             place_reads: 0,
             reveal: None,
             end_below: false,
-            diagram_headers: Vec::new(),
+            poses: crate::feed::pose::Poses::default(),
             code_headers: copy::CodeHeaders::default(),
-            pans: FxHashMap::default(),
-            active_pans: Vec::new(),
-            presented_tiles: Vec::new(),
             following: false,
             hovered: None,
             search: None,
