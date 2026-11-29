@@ -81,6 +81,8 @@ pub struct Restored {
     pub compact: Compact,
     /// When the reader last saw each session.
     pub seen: Seen,
+    /// What Home last picked.
+    pub home: Option<workbench::HomePicks>,
     sessions: FxHashMap<SessionKey, Restore>,
     saved_sessions: workbench::Sessions,
 }
@@ -101,6 +103,7 @@ impl Restored {
             workbench: workbench::Workbench::default(),
             compact: Compact::default(),
             seen: Seen::new(chrono::Utc::now().fixed_offset()),
+            home: None,
             sessions: FxHashMap::default(),
             saved_sessions: workbench::Sessions::default(),
         }
@@ -576,6 +579,15 @@ impl Persist {
             save_folds(&mut model, key, folds);
         }
         self.touch(model);
+    }
+
+    /// Remembers what Home picked, so a relaunch starts from it.
+    pub(crate) fn home(&self, picks: &workbench::HomePicks) {
+        let mut model = lock(&self.shared.model);
+        if model.file.content.state.home.as_ref() != Some(picks) {
+            model.file.content.state.home = Some(picks.clone());
+            self.touch(model);
+        }
     }
 
     /// Remembers the folds the reader chose in `key`.
@@ -1389,6 +1401,7 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
         workbench: state.workbench.clone(),
         compact: state.activity_groups.unwrap_or_default(),
         seen: Seen::new(chrono::Utc::now().fixed_offset()),
+        home: state.home.clone(),
         sessions,
         saved_sessions: state.sessions.clone(),
     }
@@ -1610,6 +1623,27 @@ mod tests {
         let (_persist, restored) = Persist::open(records).expect("reopen");
         assert!((restored.sidebar_width - 420.0).abs() < 0.01);
         assert!(!restored.sidebar_open);
+    }
+
+    #[test]
+    fn homes_picks_come_back_after_a_relaunch() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let picks = workbench::HomePicks {
+            machine: "mac".into(),
+            provider: "codex".into(),
+            model: "gpt-6.2-sol".into(),
+            effort: "high".into(),
+            permission: "auto".into(),
+        };
+        {
+            let (persist, restored) = Persist::open(records.clone()).expect("open");
+            assert_eq!(restored.home, None, "nothing picked yet");
+            persist.home(&picks);
+            persist.flush().expect("flush");
+        }
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        assert_eq!(restored.home, Some(picks));
     }
 
     #[test]

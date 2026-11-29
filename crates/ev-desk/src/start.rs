@@ -497,6 +497,11 @@ impl Desk {
         self.start.as_ref()?.aim
     }
 
+    /// What Home last picked, kept for the next launch.
+    pub fn home_picks(&self) -> Option<&crate::record::workbench::HomePicks> {
+        self.restored.home.as_ref()
+    }
+
     /// Whether Home has its machine's lists: the models, the server's
     /// defaults and the providers.
     pub fn start_lists_in(&self) -> bool {
@@ -1650,6 +1655,7 @@ impl Desk {
             );
             self.prefetch_home_directory(ui, start);
             if Self::apply_picks(start, &out.pick, model, effort) {
+                self.remember_home_picks(start);
                 start.retry = false;
                 // the menu is done: the next words go to the message
                 start.focus = true;
@@ -1755,6 +1761,24 @@ impl Desk {
         if let Some(id) = out.images.annotate {
             self.begin_home_canvas(id);
         }
+    }
+
+    /// Keeps Home's picks for its machine, in this run and the next.
+    fn remember_home_picks(&mut self, start: &Start) {
+        let Some(machine) = start.target.as_deref() else {
+            return;
+        };
+        let picks = crate::record::workbench::HomePicks {
+            machine: machine.to_owned(),
+            provider: start.staged.provider.clone(),
+            model: start.staged.model.clone(),
+            effort: start.staged.effort.clone(),
+            permission: start.permission.clone(),
+        };
+        if let Some(persist) = &self.persist {
+            persist.home(&picks);
+        }
+        self.restored.home = Some(picks);
     }
 
     /// Takes what the pickers picked into Home's settings; whether one

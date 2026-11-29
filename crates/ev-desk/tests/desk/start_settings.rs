@@ -222,6 +222,59 @@ fn the_pickers_rest_on_the_servers_defaults_and_start_sends_the_picks() {
 }
 
 #[test]
+fn homes_picks_come_back_on_the_next_launch_for_the_same_machine() {
+    let picks = {
+        let (mut rig, _ledger) = rig();
+        rig.click_label("Permissions: read-only");
+        rig.click_label("ask");
+        rig.click_label("gpt-a");
+        rig.click_label("gpt-b");
+        rig.desk()
+            .home_picks()
+            .cloned()
+            .expect("the picks are kept")
+    };
+    assert_eq!((&*picks.model, &*picks.permission), ("gpt-b", "ask"));
+    // the next launch reads them from the records
+    let ledger = Arc::new(Ledger::default());
+    let mut setup = Setup::new(Arc::new(Server(Arc::clone(&ledger))));
+    setup.restored.home = Some(picks.clone());
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("Home has its machine's lists", |desk| desk.start_lists_in());
+    rig.pump();
+    assert!(
+        rig.center_of("gpt-b").is_some(),
+        "the model picked last time"
+    );
+    assert!(rig.center_of("Permissions: ask").is_some());
+    rig.type_text("fix the build");
+    rig.click_label("Start");
+    rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
+    let (_, create) = created(&ledger).remove(0);
+    assert_eq!((&*create.model, &*create.permissions), ("gpt-b", "ask"));
+
+    // picks made on another machine are that machine's
+    let ledger = Arc::new(Ledger::default());
+    let mut setup = Setup::new(Arc::new(Server(Arc::clone(&ledger))));
+    setup.restored.home = Some(ev_desk::record::workbench::HomePicks {
+        machine: "elsewhere".into(),
+        ..picks
+    });
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("Home has its machine's lists", |desk| desk.start_lists_in());
+    rig.pump();
+    assert!(rig.center_of("gpt-a").is_some(), "the server's default");
+}
+
+#[test]
 fn after_a_pick_and_on_cmd_l_the_keyboard_is_in_homes_message_box() {
     let (mut rig, _ledger) = rig();
     rig.type_text("fix");
