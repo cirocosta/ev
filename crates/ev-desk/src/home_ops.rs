@@ -28,25 +28,10 @@ impl Desk {
         start.models = None;
         start.blocked = Arc::from(Vec::new());
         start.credentials_in = false;
-        start.staged = crate::chrome::picker::Staged::default();
+        start.take_picks(self.restored.home.as_ref());
         let Some(machine) = start.target.clone() else {
             return;
         };
-        // the picks last made on this machine, kept across relaunches; the
-        // model is checked against the machine's list when it comes
-        if let Some(saved) = self
-            .restored
-            .home
-            .as_ref()
-            .filter(|s| *s.machine == *machine)
-        {
-            start.staged = crate::chrome::picker::Staged {
-                provider: saved.provider.clone(),
-                model: saved.model.clone(),
-                effort: saved.effort.clone(),
-            };
-            start.permission.clone_from(&saved.permission);
-        }
         let hub = self.wiring.hub();
         hub.ask_server_defaults(&machine);
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
@@ -70,6 +55,11 @@ impl Desk {
             && start.lists_for.as_deref() == Some(machine)
         {
             start.models = Some(Arc::clone(models));
+            // restored picks meet the machine's current list once; a pick
+            // the reader made since is the list's already
+            if std::mem::take(&mut start.picks_unchecked) {
+                start.staged.reconcile(models);
+            }
         }
     }
 

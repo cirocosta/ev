@@ -136,6 +136,9 @@ pub(crate) struct Start {
     /// permission mode (empty: the server's default).
     pub staged: Staged,
     pub permission: String,
+    /// The picks came from the records and the machine's models have not
+    /// been checked against them yet.
+    pub picks_unchecked: bool,
     /// The picker open, and the one the keyboard goes to next.
     pub open: Option<Which>,
     pub focus_picker: Option<Which>,
@@ -219,6 +222,26 @@ struct LineKey {
 }
 
 impl Start {
+    /// The picks Home starts from on the machine it now targets: the
+    /// ones last made there, else none, so that machine's defaults apply.
+    /// A permission picked on another machine would override them in the
+    /// create. Restored picks wait for the machine's models to be checked.
+    pub(crate) fn take_picks(&mut self, saved: Option<&crate::record::workbench::HomePicks>) {
+        self.staged = picker::Staged::default();
+        self.permission.clear();
+        self.picks_unchecked = false;
+        let Some(saved) = saved.filter(|s| self.target.as_deref() == Some(&*s.machine)) else {
+            return;
+        };
+        self.staged = picker::Staged {
+            provider: saved.provider.clone(),
+            model: saved.model.clone(),
+            effort: saved.effort.clone(),
+        };
+        self.permission.clone_from(&saved.permission);
+        self.picks_unchecked = true;
+    }
+
     fn new(kind: Kind) -> Self {
         Self {
             kind,
@@ -246,6 +269,7 @@ impl Start {
             target: None,
             staged: Staged::default(),
             permission: String::new(),
+            picks_unchecked: false,
             open: None,
             focus_picker: None,
             lists_for: None,
@@ -1655,6 +1679,7 @@ impl Desk {
             );
             self.prefetch_home_directory(ui, start);
             if Self::apply_picks(start, &out.pick, model, effort) {
+                start.picks_unchecked = false;
                 self.remember_home_picks(start);
                 start.retry = false;
                 // the menu is done: the next words go to the message
@@ -1885,5 +1910,33 @@ impl Desk {
             self.keep_start_text(start);
             self.leave_page();
         }
+    }
+}
+
+#[cfg(test)]
+mod picks_tests {
+    use super::{Kind, Start};
+    use crate::record::workbench::HomePicks;
+
+    #[test]
+    fn home_takes_only_the_picks_of_the_machine_it_targets() {
+        let alpha = HomePicks {
+            machine: "alpha".into(),
+            model: "gpt-b".into(),
+            permission: "full-access".into(),
+            ..HomePicks::default()
+        };
+        let mut start = Start::new(Kind::Home);
+        start.target = Some("alpha".into());
+        start.take_picks(Some(&alpha));
+        assert_eq!(start.staged.model, "gpt-b");
+        assert_eq!(start.permission, "full-access");
+        assert!(start.picks_unchecked);
+        // moving to beta drops alpha's permission too: beta's default applies
+        start.target = Some("beta".into());
+        start.take_picks(Some(&alpha));
+        assert!(start.staged.is_empty());
+        assert_eq!(start.permission, "");
+        assert!(!start.picks_unchecked);
     }
 }

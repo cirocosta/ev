@@ -262,7 +262,7 @@ fn homes_picks_come_back_on_the_next_launch_for_the_same_machine() {
     let mut setup = Setup::new(Arc::new(Server(Arc::clone(&ledger))));
     setup.restored.home = Some(ev_desk::record::workbench::HomePicks {
         machine: "elsewhere".into(),
-        ..picks
+        ..picks.clone()
     });
     let firehose = Arc::new(Firehose::new(Params {
         sessions: 0,
@@ -272,6 +272,30 @@ fn homes_picks_come_back_on_the_next_launch_for_the_same_machine() {
     rig.settle("Home has its machine's lists", |desk| desk.start_lists_in());
     rig.pump();
     assert!(rig.center_of("gpt-a").is_some(), "the server's default");
+
+    // a model the machine no longer lists is dropped when its list comes
+    let ledger = Arc::new(Ledger::default());
+    let mut setup = Setup::new(Arc::new(Server(Arc::clone(&ledger))));
+    let machine = picks.machine.clone();
+    setup.restored.home = Some(ev_desk::record::workbench::HomePicks {
+        machine,
+        model: "gpt-gone".into(),
+        effort: "high".into(),
+        ..picks
+    });
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("Home has its machine's lists", |desk| desk.start_lists_in());
+    rig.pump();
+    assert!(rig.center_of("gpt-gone").is_none(), "a stale pick");
+    rig.type_text("fix the build");
+    rig.click_label("Start");
+    rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
+    let (_, create) = created(&ledger).remove(0);
+    assert_eq!((&*create.model, &*create.effort), ("", ""));
 }
 
 #[test]
