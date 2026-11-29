@@ -94,15 +94,12 @@ async fn large_files(
     let router = state.clone().router();
     let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
     let (root, app) = fixture(true);
-    std::fs::create_dir_all(root.path().join("home")).unwrap();
-    std::fs::write(
-        root.path().join("home/github.json"),
-        json!({
+    private_file(
+        &root.path().join("home/github.json"),
+        &json!({
             "api_url": api_url, "token": "fixture-token", "repositories": ["o/r"]
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }),
+    );
     (root, app, server, state)
 }
 

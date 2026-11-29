@@ -92,12 +92,10 @@ async fn github_pull_discussion_checks_revision() {
     let api_url = format!("http://{}", listener.local_addr().unwrap());
     let upstream = tokio::spawn(async { axum::serve(listener, upstream).await.unwrap() });
     let (root, app) = fixture(true);
-    std::fs::create_dir_all(root.path().join("home")).unwrap();
-    std::fs::write(
-        root.path().join("home/github.json"),
-        json!({"api_url": api_url, "token": "fixture-token", "repositories": ["o/r"]}).to_string(),
-    )
-    .unwrap();
+    private_file(
+        &root.path().join("home/github.json"),
+        &json!({"api_url": api_url, "token": "fixture-token", "repositories": ["o/r"]}),
+    );
 
     for number in [1, 2] {
         let path = format!("/v1/github/repos/o/r/pulls/{number}");
