@@ -99,6 +99,9 @@ pub(super) struct TurnRows {
     pub(super) plan: u32,
     /// The last item that is a user message with rows.
     pub(super) last_user: Option<u32>,
+    /// The turn's first recall, whose line shows every recall's facts:
+    /// kept as items are laid out, so an append never walks the turn.
+    pub(super) first_recall: Option<u32>,
 }
 
 /// Where one entry's rows are.

@@ -76,9 +76,7 @@ impl Deriver<'_> {
                 Class::Hidden => {}
                 Class::Barrier => current = None,
             }
-            if built.user {
-                st.last_user = Some(i as u32);
-            }
+            note_item(&mut st, i, built.user, &turn.items[i]);
             st.items.push(ItemRows {
                 off: 0,
                 len: 0,
@@ -226,9 +224,14 @@ impl Deriver<'_> {
             for item in from..turn.items.len() {
                 self.rebuild_approved_call(entry, item);
             }
-            // a new recall adds its facts to the turn's first recall line.
-            if let Some(first) = items::first_memory(turn)
+            // a new recall adds its facts to the turn's first recall line;
+            // only the appended items are looked at for one
+            let first = self.index.entries[entry].turn.first_recall;
+            if let Some(first) = first.map(|f| f as usize)
                 && first < from
+                && turn.items[from..]
+                    .iter()
+                    .any(|item| matches!(item, Item::Memory { .. }))
                 && entries::recalls_change(turn, first, from)
             {
                 self.rebuild_item(entry, first);
@@ -320,9 +323,7 @@ impl Deriver<'_> {
             if built.plan {
                 st.plan = i as u32;
             }
-            if built.user {
-                st.last_user = Some(i as u32);
-            }
+            note_item(st, i, built.user, &turn.items[i]);
             // the group the item joins, and whether it forms one.
             let mut group = NONE;
             let mut forms = false;
@@ -570,5 +571,17 @@ impl Deriver<'_> {
             self.rebuild_item_in(entry, &mut st, turn, plan as usize);
         }
         self.index.entries[entry].turn = st;
+    }
+}
+
+/// Notes what item `i` tells the turn's rows about the turn: whether it
+/// is the latest user message with rows, and whether it is the turn's
+/// first recall.
+fn note_item(st: &mut TurnRows, i: usize, user: bool, item: &Item) {
+    if user {
+        st.last_user = Some(i as u32);
+    }
+    if st.first_recall.is_none() && matches!(item, Item::Memory { .. }) {
+        st.first_recall = Some(i as u32);
     }
 }

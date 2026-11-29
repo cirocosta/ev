@@ -724,3 +724,50 @@ fn a_fact_revised_between_steps_shows_both_versions_under_one_line() {
         .count();
     assert_eq!(heads, 1);
 }
+
+/// One open turn of `steps` shell calls appended one event at a time,
+/// with a snapshot after each, as a live window takes them; `recall`
+/// says what each step recalls first. A measurement, not a gate:
+/// `cargo test --release -p ev-live --test live -- --ignored --nocapture recall_steps`
+#[test]
+#[ignore = "a measurement; run it in Release with --nocapture"]
+#[allow(clippy::cast_precision_loss)] // counts far below 2^52
+fn recall_steps_cost_the_same_per_append_at_any_length() {
+    use std::time::Instant;
+    type Recall = fn(usize) -> Option<Value>;
+    let cases: [(&str, Recall); 4] = [
+        ("no recall", |_| None),
+        ("same facts", |_| Some(recall(&["a", "b"], 0))),
+        ("all new", |step| {
+            let id = format!("f{step}");
+            Some(recall(&[id.as_str()], 0))
+        }),
+        ("late first", |step| {
+            (step == 400).then(|| recall(&["a"], 0))
+        }),
+    ];
+    for steps in [500, 2000] {
+        for (name, recall_at) in cases {
+            let mut events = vec![
+                ("session", json!({"id":"s","cwd":"/tmp"})),
+                ("turn.start", json!({"id":"t1"})),
+                ("message", json!({"role":"user","text":"go"})),
+            ];
+            for step in 0..steps {
+                if let Some(r) = recall_at(step) {
+                    events.push(("message", r));
+                }
+                events.extend(shell_step(&format!("c{step}")));
+            }
+            let events = number(events);
+            let mut folder = Folder::new(Arc::from("s"));
+            let started = Instant::now();
+            for event in &events {
+                folder.apply(vec![Signal::Event(Box::new(event.clone()))]);
+                let _ = folder.snapshot(Duration::ZERO);
+            }
+            let per = started.elapsed().as_secs_f64() * 1e6 / events.len() as f64;
+            println!("{steps:>5} steps, {name:<10}: {per:>7.2} us per append");
+        }
+    }
+}
