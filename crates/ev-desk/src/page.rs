@@ -580,6 +580,7 @@ impl Desk {
         let (mut click, mut jump) = (None, false);
         let mut feed_node = None;
         let mut keys = FeedKeys::default();
+        let mut turn_act = None;
         let command = self
             .tabs
             .get(index)
@@ -642,6 +643,16 @@ impl Desk {
                 {
                     clipboard.offer(order, FeedCopy::Text(tab.data.message_source(range, role)));
                 }
+                // a prompt's turn actions: its turn is the row above it
+                if let Some(head) = tab.data.hovered_message()
+                    && let Some(act) = message::turn_act(ui, head)
+                    && let Some(at) = tab.data.view().surface().row_index(head)
+                    && let Some(turn) = at.checked_sub(1)
+                    && let Some(row) = tab.data.row(turn)
+                    && matches!(&*row.body, ev_live::RowBody::Turn(_))
+                {
+                    turn_act = Some((act, turn, row.id.0));
+                }
                 // the message under the pointer shows its controls
                 let over = response
                     .hover
@@ -698,6 +709,17 @@ impl Desk {
         }
         if let Some(click) = click {
             self.feed_click_at(index, &click);
+        }
+        match turn_act {
+            Some((message::TurnAct::Prompt, _, turn)) => {
+                if let Some(key) = self.tabs.get(index).map(|tab| tab.key.clone()) {
+                    self.open_prompt(&key, turn);
+                }
+            }
+            Some((message::TurnAct::Collapse, at, _)) => {
+                self.toggle_fold_at(index, at);
+            }
+            None => {}
         }
         // opening a linked session can evict an earlier registry entry.
         let Some(index) = self.tabs.find_serial(serial) else {

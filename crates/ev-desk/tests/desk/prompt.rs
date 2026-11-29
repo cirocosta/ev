@@ -234,3 +234,50 @@ fn the_prompt_control_of_a_later_turn_opens_that_turns_prompt() {
     await_label(&mut rig, "Turn 3");
     assert!(rig.center_of("Turn 1").is_none(), "{turn:?}");
 }
+
+#[test]
+fn a_running_turns_prompt_carries_its_prompt_and_collapse_actions() {
+    use common::screen::{self, rows_where};
+    use ev_host::{Event, Pointer, PointerKind};
+
+    // the first nine records: the turn runs, it has no end yet
+    let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
+    let running = text.lines().take(9).collect::<Vec<_>>().join("\n");
+    let mut rig = Rig::with_journal(&running);
+    rig.settle("the prompt is in", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot().rows.iter().any(|row| {
+                matches!(&*row.body, RowBody::Text(b) if b.role == ev_live::row::model::Role::User)
+            })
+        })
+    });
+    let turn = rows_where(&mut rig, |b| matches!(b, RowBody::Turn(_)))[0];
+    let prompt = rows_where(
+        &mut rig,
+        |b| matches!(b, RowBody::Text(t) if t.role == ev_live::row::model::Role::User),
+    )[0];
+    assert!(rows_where(&mut rig, |b| matches!(b, RowBody::TurnEnd(_))).is_empty());
+    let hover = |rig: &mut Rig| {
+        let rect = screen::row(rig, prompt.1)
+            .expect("the prompt on screen")
+            .rect;
+        let at = (rect.x + rect.w - 40.0, rect.y + rect.h / 2.0);
+        rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, at)));
+        rig.pump();
+        rig.pump();
+    };
+    hover(&mut rig);
+    rig.click_label("Collapse turn");
+    rig.nudge();
+    let open = |rig: &mut Rig| rig.desk().feed().unwrap().fold_open(turn.0);
+    assert_eq!(open(&mut rig), Some(false), "the turn folds to its line");
+    // the folded line opens it again
+    let line = screen::row(&mut rig, turn.1).expect("the folded turn").rect;
+    rig.click(line.x + line.w / 2.0, line.y + line.h - 9.0);
+    rig.nudge();
+    assert_eq!(open(&mut rig), Some(true));
+    hover(&mut rig);
+    rig.click_label("Prompt");
+    rig.nudge();
+    await_label(&mut rig, "System instructions");
+}

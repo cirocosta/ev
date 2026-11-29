@@ -5,7 +5,10 @@
 //! to the column's right edge. A message's rows know nothing of them.
 //!
 //! Fork starts a conversation from the message; forks do not exist in
-//! ev-desk yet, so its control is shown and cannot be clicked.
+//! ev-desk yet, so its control is shown and cannot be clicked. A prompt
+//! also carries its turn's actions, since an open turn has no header:
+//! Prompt opens what the model received, and Collapse folds the turn to
+//! its line. Both work while the turn runs.
 
 use ev_draw::geom::{Point, Rect};
 use ev_ui::{Align, Anchor, Edges, Id, Style, Ui};
@@ -24,6 +27,26 @@ fn copy_id(head: u64) -> Id {
 /// Activation of the copy button for the message on screen.
 pub fn copy_order(ui: &Ui, head: u64) -> Option<usize> {
     ui.last_click_order(full_copy_id(ui, head))
+}
+
+/// What a prompt's turn actions asked for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TurnAct {
+    Prompt,
+    Collapse,
+}
+
+/// Activation of a prompt's turn actions on screen, the latest one.
+pub fn turn_act(ui: &Ui, head: u64) -> Option<TurnAct> {
+    let scope = ui.scoped(Id::new(CONTROLS));
+    let prompt = ui.last_click_order(Id::within(scope, Id::new("prompt").with(head)));
+    let collapse = ui.last_click_order(Id::within(scope, Id::new("collapse").with(head)));
+    match (prompt, collapse) {
+        (Some(p), Some(c)) if c > p => Some(TurnAct::Collapse),
+        (Some(_), _) => Some(TurnAct::Prompt),
+        (None, Some(_)) => Some(TurnAct::Collapse),
+        (None, None) => None,
+    }
 }
 
 fn full_copy_id(ui: &Ui, head: u64) -> Id {
@@ -47,7 +70,10 @@ const ACTION: IconButton = IconButton {
     size: (space::S24, space::S16),
     ..IconButton::INLINE
 };
-const WIDTH: f32 = 2.0 * ACTION.size.0 + 3.0 * space::S2;
+/// The width of `n` buttons in their row.
+fn width(n: f32) -> f32 {
+    n * ACTION.size.0 + (n + 1.0) * space::S2
+}
 /// The air between the column's edge and the controls beside it.
 const AIR: f32 = space::S8;
 
@@ -69,7 +95,7 @@ pub fn controls(
         return;
     };
     let room = area.x + area.w - right;
-    let in_gutter = room >= WIDTH + 2.0 * AIR;
+    let in_gutter = room >= width(if answer { 2.0 } else { 4.0 }) + 2.0 * AIR;
     if !in_gutter && top < area.y {
         return;
     }
@@ -119,6 +145,24 @@ pub fn controls(
             Icon::GitFork,
             ACTION.enabled(false),
         );
+        if !answer {
+            icon_button(
+                ui,
+                marks.marks(),
+                Id::new("prompt").with(head),
+                "Prompt",
+                Icon::MessageSquareText,
+                ACTION,
+            );
+            icon_button(
+                ui,
+                marks.marks(),
+                Id::new("collapse").with(head),
+                "Collapse turn",
+                Icon::ChevronUp,
+                ACTION,
+            );
+        }
     });
     marks.seal(full);
 }
