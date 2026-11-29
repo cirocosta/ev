@@ -242,8 +242,8 @@ impl Agg {
 
     /// One sentence for the run, as the iOS app's `ToolSummary` says it:
     /// "Ran 3 commands, read 2 files", or "2 thoughts" for a run with no
-    /// calls. Past three kinds the rest are summed: "Ran 3 commands, read
-    /// 2 files, 4 other calls".
+    /// calls; "and thought" ends one that also thought. Past three kinds
+    /// the rest are summed: "Ran 3 commands, read 2 files, 4 other calls".
     fn label(&self) -> String {
         if self.calls == 0 {
             return plural(self.thoughts, "thought", "thoughts");
@@ -285,6 +285,10 @@ impl Agg {
         if rest > 0 {
             out.push_str(", ");
             put(&mut out, ("1 other call", "{} other calls"), rest);
+        }
+        // the thinking the run holds is said too, once, however often
+        if self.thoughts > 0 {
+            out.push_str(" and thought");
         }
         // every phrase starts with an ASCII letter
         if let Some(first) = out.get_mut(..1) {
