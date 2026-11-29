@@ -221,19 +221,32 @@ fn recalls() -> Journal {
         "text": "[ev memory] Recorded synthetic facts.",
         "memory": {"facts": facts, "more": 13},
     });
+    // a turn shows one recall line, so the two recalls are in two turns
     journal.push(1, "message", message.clone());
-    journal.push(2, "message", message);
     journal.push(
-        3,
+        2,
         "message",
         json!({"role": "user", "text": "Review the changes."}),
     );
     journal.push(
-        4,
+        3,
         "message",
         json!({"role": "assistant", "text": "I checked the tests and the narrow layout."}),
     );
-    journal.push(5, "turn.end", json!({"id": "t1", "status": "done"}));
+    journal.push(4, "turn.end", json!({"id": "t1", "status": "done"}));
+    journal.push(5, "turn.start", json!({"id": "t2"}));
+    journal.push(5, "message", message);
+    journal.push(
+        6,
+        "message",
+        json!({"role": "user", "text": "Check it once more."}),
+    );
+    journal.push(
+        7,
+        "message",
+        json!({"role": "assistant", "text": "Still passing."}),
+    );
+    journal.push(8, "turn.end", json!({"id": "t2", "status": "done"}));
     journal
 }
 

@@ -447,10 +447,10 @@ fn recall_folds_are_independent_and_preserve_historical_text() {
 
     // an incoming event does not rebuild the reader's separate folds.
     bus.append(
-        r#"{"seq":8,"time":"2026-10-18T10:00:08Z","type":"turn.start","turn_start":{"id":"t2"}}"#,
+        r#"{"seq":12,"time":"2026-10-18T10:00:09Z","type":"turn.start","turn_start":{"id":"t3"}}"#,
     );
     rig.settle("the next turn arrives", |desk| {
-        desk.feed().is_some_and(|feed| feed.snapshot().seq >= 8)
+        desk.feed().is_some_and(|feed| feed.snapshot().seq >= 12)
     });
     assert_eq!(open(&mut rig, heads[0].0), Some(true));
     assert_eq!(open(&mut rig, heads[1].0), Some(false));
