@@ -373,13 +373,33 @@ struct Acc {
 struct Finished {
     /// Finished turns summed.
     turns: usize,
-    /// The entries they and the notes before them take.
+    /// Where the walk goes on: past the finished turns and past the notes
+    /// walked after them.
     cursor: usize,
+    /// Where the notes after the last finished turn start, and their
+    /// edits: kept apart, as a trailing note can be dropped (a legacy voice
+    /// end) and another entry take its place.
+    notes_from: usize,
+    notes: EditTotals,
     acc: Acc,
     reads: Arc<FxHashMap<Arc<str>, ReadActivity>>,
     /// The published lists, kept while the turns added nothing to them.
     files: Option<Files>,
     children: Option<Arc<[ChildLink]>>,
+}
+
+impl Finished {
+    /// Takes the finished turn at entry `at`, whose sums are added: the
+    /// notes before it are behind a finished turn now, and the published
+    /// lists are made again.
+    fn close_turn(&mut self, at: usize) {
+        self.acc.edits = self.acc.edits.plus(std::mem::take(&mut self.notes));
+        self.files = None;
+        self.children = None;
+        self.turns += 1;
+        self.cursor = at + 1;
+        self.notes_from = at + 1;
+    }
 }
 
 /// The follow's keeper of the summary: the memo, and when the summary
@@ -473,6 +493,11 @@ impl Summarizer {
         {
             self.memo = (**before).clone();
             due = true;
+        } else if touched.is_some_and(|at| (self.memo.notes_from..self.memo.cursor).contains(&at)) {
+            // a trailing note changed: its notes are walked again
+            self.memo.cursor = self.memo.notes_from;
+            self.memo.notes = EditTotals::default();
+            due = true;
         }
         // a turn that started or ended is worth a new summary at once.
         due |= std::mem::take(&mut self.forced);
@@ -501,14 +526,14 @@ impl Summarizer {
         let mut items = 0;
         let mut finishing = true;
         let mut number = self.memo.turns;
-        // saves between turns join the memo as walked, and the cursor
+        // saves after the finished turns are kept as walked, and the cursor
         // passes them: a long run of saves is walked once
         for (at, entry) in t.entries.iter().enumerate().skip(self.memo.cursor) {
             if let Entry::Note(ev_protocol::Note::FileEdit { edit, .. }) = entry
                 && in_workspace(&edit.edit.path, cwd)
             {
                 let sink = if finishing {
-                    &mut self.memo.acc.edits
+                    &mut self.memo.notes
                 } else {
                     &mut open.edits
                 };
@@ -536,10 +561,7 @@ impl Summarizer {
                 if self.watching {
                     record_turn(&mut memo.acc, turn, at);
                 }
-                memo.files = None;
-                memo.children = None;
-                memo.turns += 1;
-                memo.cursor = at + 1;
+                memo.close_turn(at);
                 continue;
             }
             if finishing && self.watching {
@@ -587,7 +609,7 @@ impl Summarizer {
             tools: tools.into(),
             files,
             children,
-            edits: memo.acc.edits.plus(open.edits),
+            edits: memo.acc.edits.plus(memo.notes).plus(open.edits),
             calls,
             calls_watched: self.watching,
             reads: Arc::clone(&memo.reads),
@@ -1214,6 +1236,53 @@ mod tests {
                     e.seq
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_turn_where_a_dropped_note_was_is_summarized() {
+        let event = |seq: u64, kind: &str, body: serde_json::Value| -> Event {
+            let mut line = json!({"seq": seq, "time": "2026-10-18T10:00:00Z", "type": kind});
+            line[kind.replace('.', "_")] = body;
+            serde_json::from_value(line).unwrap()
+        };
+        let save = |seq| {
+            event(
+                seq,
+                "file.edit",
+                json!({"client": "ev-desk-1", "edit": {"path": "/w/a.rs", "added": 2, "removed": 1,
+                    "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}),
+            )
+        };
+        let events = [
+            event(1, "session", json!({"id": "s", "cwd": "/w"})),
+            event(2, "turn.start", json!({"id": "t1"})),
+            event(3, "message", json!({"role": "user", "text": "go"})),
+            event(4, "turn.end", json!({"id": "t1", "status": "done"})),
+            save(5),
+            // a legacy voice end, then a start that drops it: the next turn
+            // takes the dropped note's place
+            event(6, "voice", json!({"action": "end", "by": "me"})),
+            event(7, "voice", json!({"action": "start", "by": "me"})),
+            event(8, "turn.start", json!({"id": "t2"})),
+            event(9, "message", json!({"role": "user", "text": "again"})),
+            event(
+                10,
+                "message",
+                json!({"role": "assistant", "tool_calls": [{"id": "c1", "name": "shell", "arguments": {"command": "ls"}}]}),
+            ),
+            event(
+                11,
+                "message",
+                json!({"role": "tool", "tool_call_id": "c1", "text": "ok"}),
+            ),
+            event(12, "turn.end", json!({"id": "t2", "status": "done"})),
+            save(13),
+        ];
+        let mut follow = Follow::new();
+        for e in &events {
+            let got = follow.push(e);
+            assert_eq!(*got, summarize(&follow.t, now()), "after event {}", e.seq);
         }
     }
 
