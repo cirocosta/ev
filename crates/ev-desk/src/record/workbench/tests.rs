@@ -364,3 +364,23 @@ fn a_file_without_open_files_writes_none() {
     let written = serde_json::to_value(parse(&saved_file())).unwrap();
     assert!(written["content"]["state"].get("files").is_none());
 }
+
+#[test]
+fn a_recent_kind_keeps_its_stored_words() {
+    for (kind, word) in [
+        (RecentKind::Repository, "repository"),
+        (RecentKind::Pull, "pull request"),
+        (RecentKind::Ticket, "ticket"),
+    ] {
+        assert_eq!(serde_json::to_value(kind).unwrap(), word);
+        assert_eq!(
+            serde_json::from_value::<RecentKind>(word.into()).unwrap(),
+            kind
+        );
+    }
+    // a word it does not know is a repository, not a lost record
+    assert_eq!(
+        serde_json::from_value::<RecentKind>("branch".into()).unwrap(),
+        RecentKind::Repository
+    );
+}
