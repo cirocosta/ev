@@ -312,6 +312,9 @@ impl Agg {
     }
 
     /// The head row. `preview` is the last call's hint while it runs.
+    ///
+    /// Made on every event of a running group, and most of the time with no
+    /// tally: that one is shared, not allocated each time.
     pub fn head(
         &self,
         preview: Option<Arc<str>>,
@@ -320,16 +323,21 @@ impl Agg {
     ) -> GroupHead {
         let label = self.label();
         let tally = if preview.is_some() {
-            String::new()
+            no_tally()
         } else {
-            self.tally()
+            let tally = self.tally();
+            if tally.is_empty() {
+                no_tally()
+            } else {
+                tally.into()
+            }
         };
         GroupHead {
             label: label.into(),
             calls: self.calls,
             thoughts: self.thoughts,
             preview,
-            tally: tally.into(),
+            tally,
             failed: self.failed,
             added: self.added,
             removed: self.removed,
@@ -369,4 +377,10 @@ fn memory_words(verb: &str) -> (&'static str, &'static str) {
         "search" => ("searched memory", "searched memory {} times"),
         _ => ("used memory", "used memory {} times"),
     }
+}
+
+/// The tally of a group with no test results, shared by every head.
+fn no_tally() -> Arc<str> {
+    static EMPTY: std::sync::OnceLock<Arc<str>> = std::sync::OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from("")))
 }
