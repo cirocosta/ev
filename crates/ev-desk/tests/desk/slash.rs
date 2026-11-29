@@ -795,11 +795,13 @@ fn the_voice_button_sits_inside_the_box_on_its_trailing_edge() {
     rig.until_shown("Start Live Voice");
     let (x, y, w, h) = rig.rect_of("Start Live Voice").expect("voice button");
     let field = rig.composer_rect();
-    let inside = x >= field.x
-        && x + w <= field.x + field.w
-        && y >= field.y
-        && y + h <= field.y + field.h;
-    assert!(inside, "the button {:?} is in the box {field:?}", (x, y, w, h));
+    let inside =
+        x >= field.x && x + w <= field.x + field.w && y >= field.y && y + h <= field.y + field.h;
+    assert!(
+        inside,
+        "the button {:?} is in the box {field:?}",
+        (x, y, w, h)
+    );
     assert!(
         x > field.x + field.w / 2.0,
         "on the box's trailing side: {:?} in {field:?}",
