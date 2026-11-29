@@ -20,7 +20,7 @@ const PARTS: usize = 3;
 /// The memory actions a memory group tallies apart.
 const ACTIONS: [&str; 4] = ["add", "update", "forget", "search"];
 
-/// The index of a tool's noun, in the order of [`NOUN_NAMES`].
+/// The index of a tool's noun, in the order of [`NOUN_WORDS`].
 fn noun_index(name: &str) -> u8 {
     match name {
         "shell" => 0,
@@ -40,29 +40,31 @@ fn noun_index(name: &str) -> u8 {
     }
 }
 
-const NOUN_NAMES: [&str; NOUNS] = [
-    "shell",
-    "read_file",
-    "edit_file",
-    "machines",
-    "grep_files",
-    "subagent",
-    "codemode",
-    "skill",
-    "memory",
-    "browser",
-    "mcp_search",
-    "mcp_select_tool",
-    "mcp__x__y",
-    "other",
+/// What calls of each noun did, for one call and for more: "ran a
+/// command", "read {} files". The iOS app says the same for the tools it
+/// names.
+const NOUN_WORDS: [(&str, &str); NOUNS] = [
+    ("ran a command", "ran {} commands"),
+    ("read a file", "read {} files"),
+    ("edited a file", "edited {} files"),
+    ("looked up machines", "looked up machines {} times"),
+    ("searched once", "searched {} times"),
+    ("used an agent", "used {} agents"),
+    ("ran a program", "ran {} programs"),
+    ("loaded a skill", "loaded {} skills"),
+    ("used memory", "used memory {} times"),
+    ("used the browser", "used the browser {} times"),
+    ("searched for tools", "searched for tools {} times"),
+    ("selected a tool", "selected {} tools"),
+    ("called an MCP tool", "called {} MCP tools"),
+    ("used a tool", "used {} tools"),
 ];
 
 /// What one item adds to its group.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)] // independent facts of one call
 pub struct Contrib {
-    /// 0 for an item that is not a member, 1 for a call, 2 for a thought.
-    pub kind: u8,
+    pub kind: Member,
     noun: u8,
     shell: bool,
     memory: bool,
@@ -79,13 +81,20 @@ pub struct Contrib {
     pub tests: (u64, u64),
 }
 
-pub const CALL: u8 = 1;
-pub const THOUGHT: u8 = 2;
+/// What an item is to its group.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Member {
+    /// Not a member.
+    #[default]
+    None,
+    Call,
+    Thought,
+}
 
 impl Contrib {
     pub fn thought(live: bool) -> Self {
         Self {
-            kind: THOUGHT,
+            kind: Member::Thought,
             live,
             ..Self::default()
         }
@@ -102,7 +111,7 @@ impl Contrib {
             0
         };
         Self {
-            kind: CALL,
+            kind: Member::Call,
             noun: noun_index(name),
             shell: matches!(name, "shell" | "experiment"),
             memory: name == "memory",
@@ -143,7 +152,7 @@ pub struct Agg {
 impl Agg {
     pub fn add(&mut self, c: &Contrib) {
         match c.kind {
-            CALL => {
+            Member::Call => {
                 self.calls += 1;
                 self.non_shell += u32::from(!c.shell);
                 self.non_memory += u32::from(!c.memory);
@@ -170,7 +179,7 @@ impl Agg {
                     self.other_skipped += u32::from(c.skipped);
                 }
             }
-            THOUGHT => self.thoughts += 1,
+            Member::Thought => self.thoughts += 1,
             _ => return,
         }
         self.failed += u32::from(c.failed);
@@ -192,7 +201,7 @@ impl Agg {
 
     fn sub(&mut self, c: &Contrib) {
         match c.kind {
-            CALL => {
+            Member::Call => {
                 self.calls -= 1;
                 self.non_shell -= u32::from(!c.shell);
                 self.non_memory -= u32::from(!c.memory);
@@ -211,7 +220,7 @@ impl Agg {
                     self.other_skipped -= u32::from(c.skipped);
                 }
             }
-            THOUGHT => self.thoughts -= 1,
+            Member::Thought => self.thoughts -= 1,
             _ => return,
         }
         self.failed -= u32::from(c.failed);
@@ -261,7 +270,7 @@ impl Agg {
             add(SKIPPED, self.other_skipped);
         } else {
             for &n in &self.order {
-                add(words(NOUN_NAMES[n as usize]), self.nouns[n as usize]);
+                add(NOUN_WORDS[n as usize], self.nouns[n as usize]);
             }
             add(SKIPPED, self.skipped);
         }
@@ -348,28 +357,6 @@ fn put(out: &mut String, (one, many): (&str, &str), count: u32) {
     }
     let (before, after) = many.split_once("{}").unwrap_or((many, ""));
     let _ = write!(out, "{before}{count}{after}");
-}
-
-/// What calls of the tool `name` did, for one call and for more: "ran a
-/// command", "read {} files". The iOS app says the same for the tools it
-/// names.
-fn words(name: &str) -> (&'static str, &'static str) {
-    match name {
-        "shell" => ("ran a command", "ran {} commands"),
-        "read_file" => ("read a file", "read {} files"),
-        "edit_file" => ("edited a file", "edited {} files"),
-        "machines" => ("looked up machines", "looked up machines {} times"),
-        "grep_files" => ("searched once", "searched {} times"),
-        "subagent" => ("used an agent", "used {} agents"),
-        "codemode" => ("ran a program", "ran {} programs"),
-        "skill" => ("loaded a skill", "loaded {} skills"),
-        "memory" => ("used memory", "used memory {} times"),
-        "browser" => ("used the browser", "used the browser {} times"),
-        "mcp_search" => ("searched for tools", "searched for tools {} times"),
-        "mcp_select_tool" => ("selected a tool", "selected {} tools"),
-        n if n.starts_with("mcp__") => ("called an MCP tool", "called {} MCP tools"),
-        _ => ("used a tool", "used {} tools"),
-    }
 }
 
 /// What memory actions of the kind `verb` did; an empty `verb` is any
