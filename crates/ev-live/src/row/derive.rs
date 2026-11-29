@@ -345,6 +345,8 @@ impl Deriver<'_> {
         let mut rows = Vec::new();
         match &transcript.entries[at] {
             Entry::Turn(turn) => {
+                self.flush_edit_run();
+                self.index.edit_run = None;
                 entry.kind = EntryKind::Turn;
                 entry.key = turn_key(&turn.id, at);
                 self.index.turns_end = self.index.turns_end.max(at + 1);
@@ -373,6 +375,9 @@ impl Deriver<'_> {
                     self.index.edit_run_dirty = true;
                     None
                 } else {
+                    // the run before is complete: its row takes its count
+                    // before the tail moves on, whatever the batch
+                    self.flush_edit_run();
                     self.index.edit_run = entries::EditRun::start(transcript, at);
                     entries::plain_entry(other, cwd)
                 };
