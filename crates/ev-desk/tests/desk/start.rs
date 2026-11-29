@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use common::{Rig, calm};
 use ev_client::VolumeSessionCreate;
 use ev_desk::app::Setup;
+use ev_desk::chrome::composer::Aim;
 use ev_desk::mention::Mention;
 use ev_host::{Event, Key, Modifiers, Scroll, ScrollUnit, code};
 use ev_live::{
@@ -1039,5 +1040,72 @@ fn a_session_started_from_home_follows_its_answer_beside_another() {
         arrive(&mut rig, turn(1, "more", &list(61))),
         (true, false),
         "the moved session follows the next answer"
+    );
+}
+
+/// What the sessions were sent, without the claims that precede actions.
+fn sent(ledger: &Ledger) -> Vec<Command> {
+    let sent = ledger.sent.lock().expect("sent");
+    sent.iter()
+        .map(|(_, command)| command.clone())
+        .filter(|command| !matches!(command, Command::Claim))
+        .collect()
+}
+
+#[test]
+fn home_takes_plan_as_a_mode_and_the_session_plans_the_words_after_it() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("/plan fix the build");
+    // as in a session's box: the command leaves the text, the box keeps
+    // the words and says the mode by its color and placeholder alone
+    assert_eq!(rig.desk().start_message(), Some("fix the build"));
+    assert_eq!(rig.desk().start_aim(), Some(Aim::Plan));
+    rig.enter(false);
+    rig.settle("the session plans the first message", |_| {
+        sent(&ledger)
+            .iter()
+            .any(|c| matches!(c, Command::Submit { .. }))
+    });
+    let sent = sent(&ledger);
+    assert!(
+        matches!(
+            &sent[..],
+            [Command::Planning { enabled: true }, Command::Submit { text, .. }]
+                if text == "fix the build"
+        ),
+        "Plan mode first, then the words, never `/plan`: {sent:?}"
+    );
+}
+
+#[test]
+fn home_takes_goal_as_a_mode_and_its_words_become_the_goal() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("/goal ship the release");
+    assert_eq!(rig.desk().start_message(), Some("ship the release"));
+    assert_eq!(rig.desk().start_aim(), Some(Aim::Goal));
+    rig.enter(false);
+    rig.settle("the goal is set", |_| !sent(&ledger).is_empty());
+    let sent = sent(&ledger);
+    assert!(
+        matches!(&sent[..], [Command::Goal(_)]),
+        "the words are the goal, not a message: {sent:?}"
+    );
+}
+
+#[test]
+fn backspace_in_homes_empty_box_leaves_its_mode() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("/plan ");
+    assert_eq!(rig.desk().start_aim(), Some(Aim::Plan));
+    assert_eq!(rig.desk().start_message(), Some(""));
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    assert_eq!(rig.desk().start_aim(), None);
+    rig.type_text("plain words");
+    rig.enter(false);
+    rig.settle("the message is sent", |_| !sent(&ledger).is_empty());
+    let sent = sent(&ledger);
+    assert!(
+        matches!(&sent[..], [Command::Submit { text, .. }] if text == "plain words"),
+        "{sent:?}"
     );
 }

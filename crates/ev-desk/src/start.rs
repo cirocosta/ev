@@ -150,6 +150,9 @@ pub(crate) struct Start {
     /// The last attempt failed and nothing changed since: Start reads
     /// Retry and asks for the same session again.
     retry: bool,
+    /// The mode `/plan` or `/goal` turned the box into: the session
+    /// starts in it.
+    pub aim: Option<crate::chrome::composer::Aim>,
 }
 
 /// The picker of Home's mentions.
@@ -250,6 +253,7 @@ impl Start {
             blocked: Arc::from(Vec::new()),
             credentials_in: false,
             retry: false,
+            aim: None,
         }
     }
 
@@ -486,6 +490,11 @@ impl Desk {
     /// What the Home page's box holds, when Home shows.
     pub fn start_message(&self) -> Option<&str> {
         Some(self.start.as_ref()?.message.text())
+    }
+
+    /// The mode `/plan` or `/goal` turned the Home page's box into.
+    pub fn start_aim(&self) -> Option<crate::chrome::composer::Aim> {
+        self.start.as_ref()?.aim
     }
 
     /// Whether Home has its machine's lists: the models, the server's
@@ -1424,6 +1433,7 @@ impl Desk {
                     draft.trim().to_owned()
                 };
                 let home = start.kind == Kind::Home;
+                let aim = start.aim;
                 self.start = None;
                 self.panes.focus(origin);
                 self.derive_selection();
@@ -1443,7 +1453,23 @@ impl Desk {
                 if let Some(at) = self.tabs.find(&key)
                     && let Some(tab) = self.tabs.get_mut(at)
                 {
-                    tab.data.composer.start_draft(&text, images);
+                    use crate::chrome::composer::Aim;
+                    use crate::slash::Command;
+                    match aim {
+                        // Plan mode is asked for first, on the session's
+                        // ordered queue, so the words are planned
+                        Some(Aim::Plan) => {
+                            tab.data.composer.start_draft(&text, images);
+                            tab.data.composer.set_aim(Some(Aim::Plan));
+                            self.run_slash_at(at, Command::Plan, None);
+                        }
+                        // the words are the goal, not a message
+                        Some(Aim::Goal) => {
+                            tab.data.composer.start_draft("", images);
+                            self.run_slash_at(at, Command::Goal, Some(&text));
+                        }
+                        None => tab.data.composer.start_draft(&text, images),
+                    }
                 }
                 for work in uploads {
                     self.attach_start(&key, work);
@@ -1574,6 +1600,7 @@ impl Desk {
                     || !images.is_empty()
                     || start.sources.has_lines()
                     || start.sources.pending()),
+            aim: start.aim,
         };
         let mut out = empty::home(
             ui,
@@ -1588,6 +1615,13 @@ impl Desk {
             &mut self.home_thumbs,
         );
         let painted_revision = start.message.revision();
+        if out.leave_aim {
+            start.aim = None;
+            self.again = true;
+        } else if let Some(aim) = out.aim {
+            start.aim = Some(aim);
+            self.again = true;
+        }
         self.home_images_out(start, &out);
         if !locked {
             if self.apply_home(start, &mut out) {
