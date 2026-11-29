@@ -787,17 +787,10 @@ fn message_box(
     focus: &mut bool,
     out: &mut HomeOut,
 ) {
-    let mut field = composer::field_style(ui);
+    // the card around it draws the frame and the mode's edge (see
+    // `card_frame`): the field itself draws none
+    let field = composer::field_style(ui);
     let mode = facts.aim.map(composer::Aim::mode);
-    if let Some((_, slot)) = mode.and_then(composer::Mode::look) {
-        // the session box's mode edge: 30 and 55 percent of the mode's ink
-        let tint = |alpha: u8| Paint::Indexed {
-            index: ev_draw::color::PaletteIndex(slot),
-            alpha,
-        };
-        field.border = Some((1.0, tint(77)));
-        field.focus_border = Some((super::controls::FOCUS_EDGE, tint(140)));
-    }
     let placeholder = mode
         .and_then(composer::Mode::placeholder)
         .unwrap_or(PLACEHOLDER);
@@ -815,13 +808,6 @@ fn message_box(
                         && k.state == ev_host::KeyState::Down
                         && !k.repeat)
         });
-    let edge = if ui.focused() == Some(full) {
-        field.focus_border
-    } else {
-        field.border
-    };
-    // the card around it draws the frame (see `card_frame`)
-    let _ = edge;
     let style = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges::xy(space::S4, space::S4))
@@ -900,14 +886,6 @@ fn message_box(
         if refs.clicked_inside(message) {
             ui.request_frame();
         }
-        // a reference that does not read keeps Enter from starting: the
-        // caret goes to it, and its strip says why
-        let broken = refs.unresolved_all(message);
-        if response.submitted
-            && let Some(first) = broken.first()
-        {
-            message.select(first.end, first.end);
-        }
         // as in a session's box: `/plan` or `/goal` and a space leave the
         // text and become the box's mode
         if response.changed
@@ -966,8 +944,9 @@ fn message_box(
             || message.composition().is_some()
                 && facts.picker.is_some_and(|view| view.directory.is_some())
             || response.changed && directory_query(message).is_some();
+        // a reference that does not read is the page's check after the
+        // frame's edits, for Enter and Start alike (`Desk::declare_home`)
         out.submitted = response.submitted
-            && broken.is_empty()
             && (facts.locked || !using_directory)
             && (!message.text().trim().is_empty() || !facts.images.is_empty());
         // Escape that closed the picker does not close the page
