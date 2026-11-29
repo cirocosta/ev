@@ -19,6 +19,7 @@ pub use attach_ops::Step;
 pub use attach_ops::checked_on;
 #[cfg(target_os = "macos")]
 pub mod auto;
+pub mod bootstrap;
 pub mod browser;
 #[cfg(all(target_os = "macos", feature = "perf"))]
 mod browser_run;

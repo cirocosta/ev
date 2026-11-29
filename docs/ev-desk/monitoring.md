@@ -28,8 +28,8 @@ reach it through Launch Services:
 - The local install (`packaging/macos/install.sh`) puts an `ev-view` wrapper
   beside `ev`. The wrapper hands every window launch to
   `/usr/bin/open -n -a ~/Applications/ev.app` with the caller's `EV_STATE`,
-  `EV_HOME`, `CODEX_HOME`, `HOME` and `PATH`, and the app's launcher runs
-  `ev view --exec`.
+  `EV_HOME`, `CODEX_HOME`, `HOME` and `PATH`, and Launch Services starts
+  the app's executable, the signed viewer, directly.
 - The bundle (`packaging/macos/bundle.sh`) has its own `ev` inside the app.
   That CLI hands a monitor launch to `open -n -a` the same way, instead of
   execing the bundled viewer as it does for the other window commands.
