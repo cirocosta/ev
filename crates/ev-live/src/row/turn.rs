@@ -154,7 +154,7 @@ impl Deriver<'_> {
             item.head = is_head;
         }
         st.rows = (rows.len() - 1) as u32;
-        if let Some(body) = entries::turn_end(turn, key, self.machine) {
+        if let Some(body) = entries::turn_end(turn, key, self.machine, st.last_user.is_some()) {
             let id = RowId::of(Kind::TurnEnd, key);
             let old_end = old
                 .and_then(|(old_rows, _)| old_rows.last())
