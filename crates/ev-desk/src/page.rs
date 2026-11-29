@@ -351,6 +351,13 @@ impl Desk {
                 ui.retain_absolute_scope(resource_scope(Resource::View(view.serial)));
             }
         }
+        for page in [crate::pages::Page::Home, crate::pages::Page::Settings] {
+            if let Some(serial) = self.pages.serial(page)
+                && !self.resource_visible(Resource::Page(serial))
+            {
+                ui.retain_absolute_scope(resource_scope(Resource::Page(serial)));
+            }
+        }
         let window = ui.input().size;
         let machine = self.only_machine();
         let style = Style::column().grow().fill(ui.theme().background);
@@ -390,19 +397,12 @@ impl Desk {
                     }
                     return;
                 }
-                if self.settings_open {
-                    self.declare_settings(ui);
-                    return;
-                }
-                if self.start.is_some() {
-                    self.declare_start(ui);
-                    return;
-                }
                 if self.tabs.active().is_none() && self.views.shown.is_none() {
                     if empty::is_home(self.ever_opened, !self.pending.is_empty()) {
-                        // a window with nothing to open starts on Home
+                        // a window with nothing to open starts on Home,
+                        // its tab drawn from the next frame
                         self.open_home();
-                        self.declare_start(ui);
+                        ui.request_frame();
                         return;
                     }
                     let facts = empty::Facts {
@@ -488,7 +488,7 @@ impl Desk {
             &self.styles,
             (&*shaper, &mut self.strip_widths),
             &self.tabs,
-            &self.views,
+            (&self.views, &self.pages),
             pane,
             &facts,
             &mut self.marks,
@@ -540,6 +540,15 @@ impl Desk {
                 "",
                 &Style::column().grow(),
                 |ui, _| match resource {
+                    Resource::Page(serial) => match self.pages.kind(serial) {
+                        Some(crate::pages::Page::Home) => self.declare_start(ui),
+                        Some(crate::pages::Page::Settings) => {
+                            // the page fits its pane, not the window
+                            self.settings_width = Some(width);
+                            self.declare_settings(ui);
+                        }
+                        None => {}
+                    },
                     Resource::Session(serial) => {
                         if let Some(index) = self.tabs.find_serial(serial) {
                             self.find_bar(ui, index);
@@ -946,6 +955,7 @@ impl Desk {
                     continue;
                 }
                 match resource {
+                    Resource::Page(_) => {}
                     Resource::Session(serial) => {
                         if let Some(index) = self.tabs.find_serial(serial) {
                             if let Some(tab) = self.tabs.get_mut(index) {

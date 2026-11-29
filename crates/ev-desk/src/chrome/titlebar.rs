@@ -146,7 +146,7 @@ struct One<'a> {
 /// The stable local tab id and borrowed caption used by a drag.
 pub(crate) fn drag_tab<'a>(
     tabs: &'a Tabs<FeedTab>,
-    views: &'a Views,
+    views: (&'a Views, &'a crate::pages::Pages),
     resource: Resource,
 ) -> Option<(Id, &'a str)> {
     one_of(tabs, views, resource, None).map(|tab| (tab.id, tab.label))
@@ -171,11 +171,22 @@ const CLOSE: f32 = height::INLINE;
 /// The place of `entry` in the strip, as a tab to declare.
 fn one_of<'a>(
     tabs: &'a Tabs<FeedTab>,
-    views: &'a Views,
+    (views, pages): (&'a Views, &'a crate::pages::Pages),
     entry: Resource,
     selected: Option<Resource>,
 ) -> Option<One<'a>> {
     match entry {
+        Resource::Page(serial) => {
+            let page = pages.kind(serial)?;
+            Some(One {
+                id: Id::new("page-tab").with(serial),
+                label: page.label(),
+                lead: Lead::None,
+                selected: selected == Some(entry),
+                entry,
+                middle: false,
+            })
+        }
         Resource::Session(serial) => {
             let tab = tabs.get(tabs.find_serial(serial)?)?;
             Some(One {
@@ -258,7 +269,7 @@ pub fn strip(
     styles: &Styles,
     (shaper, widths): (&dyn Shaper, &mut Widths),
     tabs: &Tabs<FeedTab>,
-    views: &Views,
+    views: (&Views, &crate::pages::Pages),
     pane: &Pane,
     facts: &Facts,
     marks: &mut Vec<Mark>,

@@ -96,7 +96,9 @@ fn closing_returns_to_the_session_and_to_the_page_the_reader_was_on() {
     rig.pump();
     rig.cmd(',', code::COMMA);
     assert!(rig.desk().settings_open());
-    rig.click_label("Back to app");
+    // Settings is a tab: closing it is closing the tab
+    rig.desk().run(ev_desk::keys::Action::CloseTab);
+    rig.pump();
     assert!(!rig.desk().settings_open());
     assert_eq!(rig.desk().start_page(), Some("home"), "Home again");
 }

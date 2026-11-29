@@ -195,7 +195,8 @@ impl Desk {
                 }
                 let found = self.panes.panes().iter().find_map(|pane| {
                     pane.tabs().iter().find_map(|resource| {
-                        let (id, _) = titlebar::drag_tab(&self.tabs, &self.views, *resource)?;
+                        let (id, _) =
+                            titlebar::drag_tab(&self.tabs, (&self.views, &self.pages), *resource)?;
                         (tab_node(pane.id(), id) == target.id()).then_some((pane.id(), *resource))
                     })
                 });
@@ -375,7 +376,9 @@ impl Desk {
     }
 
     fn paint_drag_caption(&self, cx: &mut PaintCx, drag: &mut TabDrag, label: Option<&str>) {
-        let Some((_, title)) = titlebar::drag_tab(&self.tabs, &self.views, drag.resource) else {
+        let Some((_, title)) =
+            titlebar::drag_tab(&self.tabs, (&self.views, &self.pages), drag.resource)
+        else {
             return;
         };
         let title = label.unwrap_or(title);

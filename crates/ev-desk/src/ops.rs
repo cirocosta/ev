@@ -109,6 +109,7 @@ impl Desk {
                     .any(|resource| match resource {
                         crate::panes::Resource::Session(serial) => serial == tab.serial,
                         crate::panes::Resource::View(serial) => views.get(serial).is_some_and(|view| view.owner == tab.key || matches!(&view.body, crate::views::Body::Files(files) if files.session == tab.key)),
+                        crate::panes::Resource::Page(_) => false,
                     })
                     || tab.data.composer.has_local_work()
                     || views.live_terminal_of(&tab.key).is_some()
@@ -150,11 +151,14 @@ impl Desk {
         }
         self.reveal(key);
         let resource = self.ensure_tab(key);
-        self.panes.open(origin.0, resource);
+        // a blank Home tab gives its place to where the reader went, as a
+        // browser's empty new tab does; one with words in it stays
+        if !self.replace_blank_home(origin.0, resource) {
+            self.panes.open(origin.0, resource);
+        }
         #[cfg(feature = "probe")]
         mark(ev_live::trace::Hop::OpenTab, &key.id);
-        self.set_settings_open(false);
-        self.drop_start();
+        // Settings and Home are tabs: they stay open behind the session
         self.close_archives();
         self.tabs_changed();
         self.focus_selected();
@@ -181,7 +185,35 @@ impl Desk {
     /// judged alone, as the old viewer's `reveal` does) and opens the
     /// branches that hide it. A closed session is archived, not listed,
     /// whatever the filters say.
-    fn reveal(&mut self, key: &SessionKey) {
+    /// Puts `resource` in place of the Home tab when Home is what `pane`
+    /// shows and holds nothing: no words, no request on its way.
+    fn replace_blank_home(
+        &mut self,
+        pane: crate::panes::PaneId,
+        resource: crate::panes::Resource,
+    ) -> bool {
+        use crate::panes::Resource;
+        let Some(serial) = self.pages.serial(crate::pages::Page::Home) else {
+            return false;
+        };
+        let home = Resource::Page(serial);
+        let shown = self
+            .panes
+            .pane(pane)
+            .is_some_and(|p| p.selected() == Some(home));
+        let blank = self.start.as_ref().is_some_and(crate::start::Start::blank);
+        if !shown || !blank || self.panes.placement(resource).is_some() {
+            return false;
+        }
+        self.pages.close(crate::pages::Page::Home);
+        if let Some(start) = self.start.take() {
+            self.keep_start_text(start);
+        }
+        self.panes.replace(home, resource);
+        true
+    }
+
+    pub(crate) fn reveal(&mut self, key: &SessionKey) {
         let snap = Arc::clone(self.sidebar.snapshot());
         let Some(found) = snap.find(key).filter(|f| f.shown.is_none()) else {
             return;
@@ -417,7 +449,13 @@ impl Desk {
             Action::Quit => self.quit(),
             Action::ToggleSidebar => self.toggle_sidebar(),
             Action::CloseTab => {
-                if let Some(serial) = self.views.shown_file().map(|t| t.serial) {
+                if let Some(page @ crate::panes::Resource::Page(_)) =
+                    self.command_resource().filter(|_| !self.covered())
+                {
+                    // Home's or Settings' own tab closes, not the session
+                    // the window keeps active behind it
+                    self.close_resource(page);
+                } else if let Some(serial) = self.views.shown_file().map(|t| t.serial) {
                     self.close_file(serial);
                 } else if let Some(serial) = self.views.shown_term().map(|t| t.serial) {
                     self.close_terminal(serial);

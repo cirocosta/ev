@@ -170,6 +170,7 @@ pub fn declare(
         ),
         // the last report stays under it
         notice: health.error.as_deref(),
+        back: true,
     };
     let shown = page_shell::page(
         ui,

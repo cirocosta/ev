@@ -395,6 +395,9 @@ impl Desk {
     /// A full-window page's width this frame: the window's less the
     /// sidebar's.
     pub(crate) fn page_width(&self, ui: &Ui) -> f32 {
+        if let Some(width) = self.settings_width {
+            return width;
+        }
         let side = if self.sidebar_open {
             self.sidebar_width
         } else {

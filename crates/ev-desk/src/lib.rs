@@ -58,6 +58,7 @@ pub mod meter;
 pub mod monitor;
 pub mod ops;
 mod page;
+pub mod pages;
 pub mod palette;
 mod palette_ops;
 mod pane_drag;

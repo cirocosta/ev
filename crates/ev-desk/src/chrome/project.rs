@@ -105,6 +105,7 @@ pub fn declare(
         action: None,
         secondary_action: None,
         notice: None,
+        back: true,
     };
     let shown = page_shell::page(
         ui,

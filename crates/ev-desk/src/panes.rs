@@ -15,6 +15,9 @@ pub(crate) use tree::{Axis, Divider, Layout, MAX_DEPTH, SplitTree};
 pub enum Resource {
     Session(u64),
     View(u64),
+    /// A page the window owns rather than a session: Home's new-session
+    /// draft or Settings ([`crate::pages`]).
+    Page(u64),
 }
 
 /// A pane's identity, stable when its position changes.
@@ -574,6 +577,28 @@ impl Arrangement {
     }
 
     /// Removes placement after the caller has accepted the resource's close.
+    /// Puts `new` where `old` is, in the same pane and position, selected
+    /// if `old` was: a Home tab becoming the session it started. When
+    /// `new` is already placed, `old` only leaves and that is false.
+    pub fn replace(&mut self, old: Resource, new: Resource) -> bool {
+        let Some(id) = self.placement(old) else {
+            return false;
+        };
+        if self.placement(new).is_some() {
+            self.detach(old);
+            return false;
+        }
+        let at = self.index(id).expect("placed pane");
+        let pane = &mut self.panes[at];
+        if let Some(slot) = pane.tabs.iter_mut().find(|tab| **tab == old) {
+            *slot = new;
+        }
+        if pane.selected == Some(old) {
+            pane.selected = Some(new);
+        }
+        true
+    }
+
     pub fn remove(&mut self, resource: Resource) -> bool {
         if self.placement(resource).is_none() {
             return false;

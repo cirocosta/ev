@@ -63,7 +63,6 @@ pub(crate) enum Kind {
 
 /// A session the server is asked for.
 pub(crate) struct Prep {
-    pub origin: crate::panes::PaneId,
     /// The id of the request, which a retry keeps.
     pub id: String,
     pub machine: String,
@@ -224,6 +223,12 @@ struct LineKey {
 }
 
 impl Start {
+    /// Holds nothing a reader would miss: no words, no pinned pull
+    /// request, no request on its way.
+    pub(crate) fn blank(&self) -> bool {
+        self.message.text().trim().is_empty() && self.prep.is_none() && self.pull.is_none()
+    }
+
     /// The picks Home starts from on the machine it now targets: the
     /// ones last made there, else none, so that machine's defaults apply.
     /// A permission picked on another machine would override them in the
@@ -366,9 +371,7 @@ impl Desk {
     /// Whether a page covers the conversation: Settings, or a page that
     /// starts a session.
     pub(crate) fn covered(&self) -> bool {
-        self.settings_open
-            || self.start.is_some()
-            || self.archives.is_some()
+        self.archives.is_some()
             || self.machine_page.is_some()
             || self.project_page.is_some()
             || self.gallery.is_some()
@@ -549,7 +552,6 @@ impl Desk {
         let machine = self.default_machine().unwrap_or_else(|| "alpha".to_owned());
         if let Some(start) = &mut self.start {
             start.prep = Some(Prep {
-                origin: self.panes.command(),
                 id: ev_client::new_input_id(),
                 status: format!("Starting a General session on {machine}\u{2026}"),
                 machine,
@@ -577,8 +579,9 @@ impl Desk {
     }
 
     fn show_start(&mut self, kind: Kind) {
-        self.set_settings_open(false);
         self.close_archives();
+        self.close_machine_page();
+        self.close_project_page();
         // the page one is on keeps its words: a second press changes nothing
         if self.start.as_ref().is_none_or(|s| s.kind != kind) {
             self.drop_start();
@@ -605,6 +608,15 @@ impl Desk {
         } else if let Some(start) = &mut self.start {
             start.focus = true;
         }
+        // Home is a tab of its own, like a new tab in a browser: one per
+        // window, opened in the command pane or selected where it is
+        let (serial, _) = self.pages.open(crate::pages::Page::Home);
+        let page = crate::panes::Resource::Page(serial);
+        if !self.panes.select(page) {
+            self.panes.place(self.panes.command(), page);
+        }
+        self.derive_selection();
+        self.tabs_changed();
         self.leave_page();
     }
 
@@ -620,13 +632,18 @@ impl Desk {
     /// sent or cleared: the page that opens next has them. A page that is
     /// waiting on the server was sent, so it keeps nothing.
     pub(crate) fn drop_start(&mut self) {
+        if let Some(serial) = self.pages.close(crate::pages::Page::Home) {
+            self.panes.remove(crate::panes::Resource::Page(serial));
+            self.derive_selection();
+            self.tabs_changed();
+        }
         let Some(start) = self.start.take() else {
             return;
         };
         self.keep_start_text(start);
     }
 
-    fn keep_start_text(&mut self, mut start: Start) {
+    pub(crate) fn keep_start_text(&mut self, mut start: Start) {
         // Home's words are kept even while a session is made of them:
         // its answer is dropped once the page is gone, so they were not
         // sent; the directory page's path was
@@ -1381,12 +1398,6 @@ impl Desk {
     fn begin(&mut self, machine: String, mut create: StartRequest, status: String) {
         let id = create.id_mut().clone();
         let prep = Prep {
-            origin: self
-                .start
-                .as_ref()
-                .and_then(|start| start.prep.as_ref())
-                .filter(|old| old.id == id)
-                .map_or(self.panes.command(), |old| old.origin),
             id,
             machine,
             status,
@@ -1441,6 +1452,37 @@ impl Desk {
         self.again = true;
     }
 
+    /// Turns the Home tab into the session it started, in its pane and
+    /// place, as a browser's new tab becomes the page it went to. Focus
+    /// follows only if Home was what the reader was looking at; a session
+    /// already open elsewhere stays there and Home's tab goes.
+    fn open_started(&mut self, key: &SessionKey) {
+        use crate::panes::Resource;
+        let page = self
+            .pages
+            .close(crate::pages::Page::Home)
+            .map(Resource::Page);
+        let shown = page.is_some() && self.command_resource() == page;
+        self.reveal(key);
+        let resource = self.ensure_tab(key);
+        match page {
+            Some(page) if self.panes.replace(page, resource) => {}
+            Some(_) => {}
+            None => {
+                self.panes.open(self.panes.command(), resource);
+            }
+        }
+        let take = shown || page.is_none();
+        if take {
+            self.panes.select(resource);
+        }
+        self.derive_selection();
+        self.tabs_changed();
+        if take {
+            self.focus_selected();
+        }
+    }
+
     /// The server's answer to a start. One for a page the reader left is
     /// dropped: the session it made shows in the sidebar.
     pub(crate) fn created(&mut self, id: &str, answer: Result<SessionKey, RequestError>) {
@@ -1452,16 +1494,6 @@ impl Desk {
         };
         match answer {
             Ok(key) => {
-                let origin = prep.origin;
-                if self.panes.pane(origin).is_none() {
-                    self.close_start();
-                    self.notify_at(
-                        crate::app::NoticeHost::Window,
-                        "Session created. Its pane closed; your message is kept on Home."
-                            .to_owned(),
-                    );
-                    return;
-                }
                 // The composer only treats a literal first character of `!`
                 // as shell mode. Do not turn an indented message into one.
                 let draft = start.message.text();
@@ -1473,9 +1505,7 @@ impl Desk {
                 let home = start.kind == Kind::Home;
                 let aim = start.aim;
                 self.start = None;
-                self.panes.focus(origin);
-                self.derive_selection();
-                self.open_session(&key);
+                self.open_started(&key);
                 let mut images = if home {
                     self.home_owner = crate::attach_ops::home_owner();
                     self.home_image_notice = None;

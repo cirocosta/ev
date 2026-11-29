@@ -293,7 +293,14 @@ pub struct Desk {
     pub(crate) ever_opened: bool,
     /// The viewer-wide Compact setting.
     pub(crate) compact: Compact,
+    /// The Settings tab is the command pane's selection.
     pub(crate) settings_open: bool,
+    /// The Home tab is the command pane's selection.
+    pub(crate) home_shown: bool,
+    /// Home's and Settings' tabs.
+    pub(crate) pages: crate::pages::Pages,
+    /// The width of the pane Settings shows in, set as it is declared.
+    pub(crate) settings_width: Option<f32>,
     /// The menus in the bar carry no key equivalents: a key is being
     /// recorded, and a menu that claimed it would run instead.
     pub(crate) menus_plain: bool,
@@ -782,6 +789,9 @@ impl Desk {
             ever_opened: false,
             compact: restored.compact,
             settings_open: false,
+            home_shown: false,
+            pages: crate::pages::Pages::default(),
+            settings_width: None,
             voice: crate::voice::Voice::default(),
             voice_ui: crate::voice_ops::VoiceUi::default(),
             menus_plain: false,
@@ -1077,9 +1087,14 @@ impl Desk {
         &self.filters
     }
 
-    /// Whether the Settings page replaces the feed.
+    /// Whether the Settings tab is what the command pane shows.
     pub fn settings_open(&self) -> bool {
         self.settings_open
+    }
+
+    /// Whether the Home tab is what the command pane shows.
+    pub fn home_shown(&self) -> bool {
+        self.home_shown
     }
 
     /// Shows or hides the sidebar.
@@ -1106,10 +1121,29 @@ impl Desk {
         self.gallery = Some(Box::new(gallery));
     }
 
-    /// Shows or hides the Settings page.
+    /// Opens the Settings tab, or selects it where it is; or closes it.
+    /// Closing asks nothing: unsaved edits stay in the settings for the
+    /// tab that opens next.
     pub fn set_settings_open(&mut self, open: bool) {
-        self.settings.providers.cancel_recovery();
-        self.settings_open = open;
+        use crate::pages::Page;
+        use crate::panes::Resource;
+        if open {
+            // the pages that cover the column give way to the tab
+            self.close_archives();
+            self.close_machine_page();
+            self.close_project_page();
+            let (serial, created) = self.pages.open(Page::Settings);
+            if created {
+                self.settings.providers.cancel_recovery();
+            }
+            let page = Resource::Page(serial);
+            if !self.panes.select(page) {
+                self.panes.place(self.panes.command(), page);
+            }
+        } else if let Some(serial) = self.pages.close(Page::Settings) {
+            self.settings.providers.cancel_recovery();
+            self.panes.remove(Resource::Page(serial));
+        }
         self.derive_selection();
     }
 
@@ -1130,8 +1164,15 @@ impl Desk {
 
     /// The session of the active tab.
     pub fn active_key(&self) -> Option<&SessionKey> {
-        self.command_resource()
-            .and_then(|resource| self.resource_owner(resource))
+        match self.command_resource() {
+            // behind Home or Settings, the conversation last active
+            Some(crate::panes::Resource::Page(_)) => self
+                .tabs
+                .active()
+                .and_then(|at| self.tabs.get(at))
+                .map(|tab| &tab.key),
+            resource => resource.and_then(|resource| self.resource_owner(resource)),
+        }
     }
 
     /// The commands' outcomes as the window shows them.
@@ -2379,7 +2420,7 @@ impl App for Desk {
                     self.settings_escape();
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape
-                    && self.start.is_some()
+                    && self.home_shown
                 {
                     // the page closes; the conversation used last shows
                     self.close_start();
