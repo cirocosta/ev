@@ -351,53 +351,110 @@ pub fn turn_end(turn: &Turn, key: u64, machine: &Arc<str>) -> Option<RowBody> {
     }))
 }
 
-/// The row of an entry that is not a turn.
-/// The row of entry `at`, which is not a turn. Edits of one file by one
-/// author in a row read as one: the first edit's row counts them and
-/// sums their lines, and the others have no row.
-pub fn entry_body(transcript: &Transcript, at: usize, cwd: &str) -> Option<RowBody> {
-    let entries = &transcript.entries;
-    let entry = entries.get(at)?;
-    if at > 0 && same_edit(&entries[at - 1], entry) {
-        return None;
+/// A run of edits of one file by one client in a row, which reads as
+/// one row at its first entry, `head`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EditRun {
+    pub(crate) head: usize,
+    pub(crate) end: usize,
+    pub(crate) count: u32,
+    pub(crate) added: u64,
+    pub(crate) removed: u64,
+}
+
+impl EditRun {
+    /// The run entry `at` starts, if it is an edit.
+    pub(crate) fn start(transcript: &Transcript, at: usize) -> Option<Self> {
+        let Some(Entry::Note(Note::FileEdit { edit, .. })) = transcript.entries.get(at) else {
+            return None;
+        };
+        Some(Self {
+            head: at,
+            end: at,
+            count: 1,
+            added: edit.edit.added,
+            removed: edit.edit.removed,
+        })
     }
-    let mut body = plain_entry(entry, cwd)?;
-    if let RowBody::Note(row) = &mut body {
-        let more = entries[at + 1..]
-            .iter()
-            .zip(&entries[at..])
-            .take_while(|(next, prev)| same_edit(prev, next));
-        let mut count = 1;
-        for (next, _) in more {
-            if let Entry::Note(Note::FileEdit { edit, .. }) = next {
-                row.lines.0 += edit.edit.added;
-                row.lines.1 += edit.edit.removed;
-                count += 1;
-            }
+
+    /// Takes entry `end + 1` into the run.
+    pub(crate) fn push(&mut self, transcript: &Transcript) {
+        self.end += 1;
+        if let Some(Entry::Note(Note::FileEdit { edit, .. })) = transcript.entries.get(self.end) {
+            self.count += 1;
+            self.added += edit.edit.added;
+            self.removed += edit.edit.removed;
         }
-        if count > 1 {
-            row.text = format!("{} · {count} edits", row.text).into();
+    }
+
+    /// The run that ends at `end`, walked once: for a rewind, or a run
+    /// the index does not hold.
+    pub(crate) fn ending_at(transcript: &Transcript, end: usize) -> Option<Self> {
+        let entries = &transcript.entries;
+        let mut head = end;
+        while head > 0 && head <= end && same_edit(entries.get(head - 1)?, entries.get(head)?) {
+            head -= 1;
+        }
+        let mut run = Self::start(transcript, head)?;
+        while run.end < end {
+            run.push(transcript);
+        }
+        Some(run)
+    }
+}
+
+/// Whether entry `at` goes on the run of edits before it.
+pub(crate) fn continues_run(transcript: &Transcript, at: usize) -> bool {
+    let entries = &transcript.entries;
+    at > 0 && at < entries.len() && same_edit(&entries[at - 1], &entries[at])
+}
+
+/// The row of a run of edits: its first edit's, counting them all.
+pub(crate) fn run_body(transcript: &Transcript, run: &EditRun, cwd: &str) -> Option<RowBody> {
+    let mut body = plain_entry(transcript.entries.get(run.head)?, cwd)?;
+    if let RowBody::Note(row) = &mut body {
+        row.lines = (run.added, run.removed);
+        if run.count > 1 {
+            row.text = format!("{} · {} edits", row.text, run.count).into();
         }
     }
     Some(body)
 }
 
-/// The first entry of the run of edits `at` belongs to: where its row is.
-pub fn edit_head(transcript: &Transcript, mut at: usize) -> usize {
-    let entries = &transcript.entries;
-    while at > 0 && at < entries.len() && same_edit(&entries[at - 1], &entries[at]) {
-        at -= 1;
+/// The row of entry `at`, which is not a turn. Edits of one file by one
+/// client in a row read as one: the first edit's row counts them and
+/// sums their lines, and the others have no row. `run` is the run the
+/// index holds; one it does not hold is walked.
+pub(crate) fn entry_body(
+    transcript: &Transcript,
+    at: usize,
+    cwd: &str,
+    run: Option<&EditRun>,
+) -> Option<RowBody> {
+    if continues_run(transcript, at) {
+        return None;
     }
-    at
+    if let Some(run) = run.filter(|r| r.head == at) {
+        return run_body(transcript, run, cwd);
+    }
+    let mut run = EditRun::start(transcript, at);
+    if let Some(run) = &mut run {
+        while continues_run(transcript, run.end + 1) {
+            run.push(transcript);
+        }
+        return run_body(transcript, run, cwd);
+    }
+    plain_entry(transcript.entries.get(at)?, cwd)
 }
 
-/// Whether `next` edits the file `prev` edits, by the same author.
+/// Whether `next` edits the file `prev` edits, by the same recorded
+/// client: two desks, or two other clients, are two authors.
 fn same_edit(prev: &Entry, next: &Entry) -> bool {
     match (prev, next) {
         (
             Entry::Note(Note::FileEdit { edit: a, .. }),
             Entry::Note(Note::FileEdit { edit: b, .. }),
-        ) => a.edit.path == b.edit.path && viewer(&a.client) == viewer(&b.client),
+        ) => a.edit.path == b.edit.path && a.client == b.client,
         _ => false,
     }
 }

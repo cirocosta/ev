@@ -65,6 +65,14 @@ pub(crate) struct EntryIndex {
     /// The pieces of the item being derived; kept to reuse its room.
     pub(super) pieces: Vec<super::Piece>,
     pub(super) process_previews: super::process::Previews,
+    /// The run of edits the last entries make, and whether its row at
+    /// its head is behind it: a run grows in constant time per edit and
+    /// its row is written once per derive.
+    pub(super) edit_run: Option<entries::EditRun>,
+    pub(super) edit_run_dirty: bool,
+    /// One past the last turn entry: notes after it are not walked for
+    /// the latest prompt.
+    pub(super) turns_end: usize,
 }
 
 impl EntryIndex {
@@ -124,10 +132,13 @@ impl EntryIndex {
     /// turn that has one: a read of the last turns' summaries and one row,
     /// whatever the length of the feed.
     pub(crate) fn latest_user_row(&self, rows: &Tree<Row>) -> Option<RowId> {
-        self.entries.iter().rev().find_map(|entry| {
-            let item = entry.turn.items.get(entry.turn.last_user? as usize)?;
-            rows.get(entry.start + item.off as usize).map(|row| row.id)
-        })
+        self.entries[..self.turns_end.min(self.entries.len())]
+            .iter()
+            .rev()
+            .find_map(|entry| {
+                let item = entry.turn.items.get(entry.turn.last_user? as usize)?;
+                rows.get(entry.start + item.off as usize).map(|row| row.id)
+            })
     }
 
     /// The transcript entry of the turn whose head row is `head`.
@@ -336,6 +347,7 @@ impl Deriver<'_> {
             Entry::Turn(turn) => {
                 entry.kind = EntryKind::Turn;
                 entry.key = turn_key(&turn.id, at);
+                self.index.turns_end = self.index.turns_end.max(at + 1);
                 let (new, st) = self.layout_turn(at, entry.key, turn, None);
                 rows = new;
                 entry.turn = st;
@@ -347,7 +359,24 @@ impl Deriver<'_> {
                     EntryKind::Note
                 };
                 let cwd = &transcript.state.session.cwd;
-                if let Some(body) = entries::entry_body(transcript, at, cwd) {
+                let body = if entries::continues_run(transcript, at) {
+                    // an edit of the file the last ones edited counts on
+                    // the run's first row
+                    let held = self.index.edit_run.filter(|r| r.end + 1 == at);
+                    self.index.edit_run = match held {
+                        Some(mut run) => {
+                            run.push(transcript);
+                            Some(run)
+                        }
+                        None => entries::EditRun::ending_at(transcript, at),
+                    };
+                    self.index.edit_run_dirty = true;
+                    None
+                } else {
+                    self.index.edit_run = entries::EditRun::start(transcript, at);
+                    entries::plain_entry(other, cwd)
+                };
+                if let Some(body) = body {
                     let kind = if entry.kind == EntryKind::Setup {
                         Kind::Setup
                     } else {
@@ -368,11 +397,31 @@ impl Deriver<'_> {
         } else {
             self.index.entries.push(entry);
         }
-        // a further edit of the same file counts on the run's first row
-        let head = entries::edit_head(transcript, at);
-        if head != at {
-            self.refresh_entry(head);
+    }
+
+    /// Writes the run of edits' count on its first row, once a derive.
+    fn flush_edit_run(&mut self) {
+        if !std::mem::take(&mut self.index.edit_run_dirty) {
+            return;
         }
+        let Some(run) = self.index.edit_run else {
+            return;
+        };
+        let Some(rows) = self.index.entries.get(run.head).filter(|r| r.len == 1) else {
+            return;
+        };
+        let at = rows.start;
+        let cwd = &self.transcript.state.session.cwd;
+        let Some(body) = entries::run_body(self.transcript, &run, cwd) else {
+            return;
+        };
+        if self.rows.get(at).is_some_and(|old| *old.body == body) {
+            return;
+        }
+        let id = RowId::of(Kind::Note, run.head as u64);
+        let row = new_row(&mut self.index.clock, id, 0, Fold::None, body);
+        self.detach();
+        self.rows.set(at, row);
     }
 
     /// The rows of a whole turn and where they are. `old` holds the rows
@@ -385,12 +434,20 @@ impl Deriver<'_> {
             self.rows.truncate(cut);
             self.index.entries.truncate(have);
             self.index.waits.truncate(have);
+            if self.index.turns_end > have {
+                self.index.turns_end = self
+                    .index
+                    .entries
+                    .iter()
+                    .rposition(|e| e.kind == EntryKind::Turn)
+                    .map_or(0, |at| at + 1);
+            }
             // a run of edits cut short counts only what is left
-            if let Some(last) = have.checked_sub(1) {
-                let head = entries::edit_head(self.transcript, last);
-                if head != last {
-                    self.refresh_entry(head);
-                }
+            if self.index.edit_run.is_some_and(|r| r.end >= have) {
+                self.index.edit_run = have
+                    .checked_sub(1)
+                    .and_then(|last| entries::EditRun::ending_at(self.transcript, last));
+                self.index.edit_run_dirty = true;
             }
         }
     }
@@ -414,7 +471,9 @@ impl Deriver<'_> {
         }
         let Entry::Turn(turn) = current else {
             let cwd = &transcript.state.session.cwd;
-            if let Some(body) = entries::entry_body(transcript, entry, cwd) {
+            if let Some(body) =
+                entries::entry_body(transcript, entry, cwd, self.index.edit_run.as_ref())
+            {
                 let at = self.index.entries[entry].start;
                 if self.rows.get(at).is_some_and(|old| *old.body == body) {
                     return;
@@ -602,6 +661,7 @@ pub(crate) fn derive(
     deriver.truncate_entries();
     deriver.apply_pending();
     deriver.extend();
+    deriver.flush_edit_run();
     deriver.refresh_origins();
     deriver.finish_stream(streamed, stream_dirty);
     #[cfg(debug_assertions)]
