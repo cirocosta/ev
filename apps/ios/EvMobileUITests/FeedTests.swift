@@ -10,32 +10,37 @@ final class FeedTests: XCTestCase {
     /// only while the feed is away from its end, so its going is the feed
     /// arriving: a tap that scrolls nothing leaves it there.
     ///
-    /// Every tap, not every other one: with the glass button style the
-    /// first tap after one that hid the control never reached its action
-    /// (#1891 qa). So three swipes and taps per launch, over fresh
-    /// launches, with the keyboard down and up; each tap must also bring
-    /// the last line back above the composer. Up needs the simulator's
-    /// software keyboard.
+    /// Every tap, not just the first: three swipes and taps per launch,
+    /// over fresh launches, with the keyboard down and up. Each tap must
+    /// also bring the end of the last turn back above the composer. Up
+    /// needs the simulator's software keyboard.
     func testScrollToEndReturnsToTheEnd() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {
             throw XCTSkip("set TEST_RUNNER_EV_URL, TEST_RUNNER_EV_TOKEN and TEST_RUNNER_EV_OPEN")
         }
+        let last = try lastTurn(of: session, at: url, token: env["EV_TOKEN"] ?? "")
         for launch in 1 ... 4 {
             let app = XCUIApplication()
             app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_OPEN": session]
             app.launch()
-            try returns(in: app, launch: launch, keyboard: launch.isMultiple(of: 2))
+            returns(in: app, to: last, launch: launch, keyboard: launch.isMultiple(of: 2))
         }
     }
 
-    private func returns(in app: XCUIApplication, launch: Int, keyboard: Bool) throws {
+    /// One launch's rounds. A failure ends the launch: later steps
+    /// assume the earlier ones landed.
+    private func returns(in app: XCUIApplication, to last: String, launch: Int, keyboard: Bool) {
         let at = "launch \(launch), keyboard \(keyboard ? "up" : "down")"
-        XCTAssertTrue(app.scrollViews.firstMatch.waitForExistence(timeout: 60), "\(at): the session did not open")
+        guard app.scrollViews.firstMatch.waitForExistence(timeout: 60) else {
+            return XCTFail("\(at): the session did not open")
+        }
+        let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
         if keyboard {
-            let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
             composer.tap()
-            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "\(at): no software keyboard")
+            guard app.keyboards.firstMatch.waitForExistence(timeout: 5) else {
+                return XCTFail("\(at): no software keyboard")
+            }
         }
         // the control stays mounted as it fades, but accessibility can
         // remove it from the query before XCTest reads its hit target.
@@ -43,6 +48,9 @@ final class FeedTests: XCTestCase {
         let hittable = NSPredicate(format: "isHittable == true")
         let unhittable = NSPredicate { _, _ in !toEnd.exists || !toEnd.isHittable }
         XCTAssertFalse(toEnd.exists && toEnd.isHittable, "\(at): the control shows at the end of the feed")
+        // the line that closes the last turn: the feed's own end, not
+        // whatever text happens to sit lowest on screen.
+        let end = app.descendants(matching: .any).matching(identifier: "turn-end-\(last)").firstMatch
 
         var place = CGRect.zero
         for round in 1 ... 3 {
@@ -51,55 +59,43 @@ final class FeedTests: XCTestCase {
             let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
             let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
             from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0)
-            wait(for: [expectation(for: hittable, evaluatedWith: toEnd)], timeout: 5)
+            guard XCTWaiter.wait(for: [expectation(for: hittable, evaluatedWith: toEnd)], timeout: 5) == .completed
+            else {
+                return XCTFail("\(at): swipe \(round) did not show the control")
+            }
             place = toEnd.frame
-            toEnd.tap()
-            let back = XCTWaiter.wait(for: [expectation(for: unhittable, evaluatedWith: toEnd)], timeout: 5)
-            XCTAssertEqual(back, .completed, "\(at): tap \(round) did not return the feed to its end")
-            let gap = try XCTUnwrap(lastLineGap(app), "\(at): no composer or feed")
-            XCTAssertGreaterThanOrEqual(gap, 0, "\(at): after tap \(round) the last line is under the composer")
+            // the middle of the round control, where a finger goes. At
+            // times XCTest's own hit point for this button is 5 points in
+            // from its frame's corner, outside the circle, and the touch
+            // goes to the feed behind it: what looked like the control
+            // dropping taps, with either button style (#1920).
+            toEnd.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            // a miss leaves the control showing, and the check below would
+            // tap the control itself rather than its empty place.
+            guard XCTWaiter.wait(for: [expectation(for: unhittable, evaluatedWith: toEnd)], timeout: 5) == .completed
+            else {
+                return XCTFail("\(at): tap \(round) did not return the feed to its end")
+            }
+            guard shows(end, above: composer) else {
+                return XCTFail("\(at): after tap \(round) the end of the last turn is not above the composer")
+            }
         }
 
         // where the control was does nothing while it is hidden.
-        let before = try XCTUnwrap(lastLineGap(app), "\(at): no composer or feed")
+        let before = end.frame
         app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: place.midX, dy: place.midY)).tap()
         sleep(1)
         XCTAssertFalse(toEnd.exists && toEnd.isHittable, "\(at): a tap where the control was showed it")
-        let after = try XCTUnwrap(lastLineGap(app), "\(at): no composer or feed")
-        XCTAssertEqual(after, before, accuracy: 1, "\(at): a tap where the control was moved the feed")
+        XCTAssertTrue(shows(end, above: composer), "\(at): a tap where the control was moved the end away")
+        XCTAssertEqual(end.frame.minY, before.minY, accuracy: 1, "\(at): a tap where the control was moved the feed")
     }
 
-    /// From one snapshot: the composer's top less the bottom of the
-    /// lowest feed text on screen. At the feed's end that is the last
-    /// line, above the composer; nil without a composer or feed.
-    private func lastLineGap(_ app: XCUIApplication) -> CGFloat? {
-        guard let root = try? app.snapshot() else { return nil }
-        var composer: CGRect?
-        var feed: XCUIElementSnapshot?
-        var stack = [root]
-        while let node = stack.popLast() {
-            if node.identifier == "composer" {
-                composer = node.frame
-            }
-            if node.elementType == .scrollView, feed == nil {
-                feed = node
-            }
-            stack.append(contentsOf: node.children.reversed())
-        }
-        guard let composer, let feed else { return nil }
-        var last = -CGFloat.infinity
-        var rows = [feed]
-        while let node = rows.popLast() {
-            // on screen only: a lazy feed keeps some rows laid out past its ends.
-            if node.elementType == .staticText, !node.frame.isEmpty, node.frame.minY < root.frame.maxY,
-               node.frame.maxY > 0
-            {
-                last = max(last, node.frame.maxY)
-            }
-            rows.append(contentsOf: node.children)
-        }
-        return last.isFinite ? composer.minY - last : nil
+    /// Whether `end` is on screen and wholly above the composer's top.
+    private func shows(_ end: XCUIElement, above composer: XCUIElement) -> Bool {
+        guard end.exists, composer.exists else { return false }
+        let line = end.frame
+        return !line.isEmpty && line.minY >= 0 && line.maxY <= composer.frame.minY
     }
 
     /// A long session opens at its end: the line that closes its last turn
