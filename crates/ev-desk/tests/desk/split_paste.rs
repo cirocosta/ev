@@ -57,11 +57,12 @@ fn a_pasted_image_goes_to_the_focused_composer_in_either_pane() {
         rig.send(Event::Key(
             KeyEvent::new(KeyState::Down, Key::char('v')).with_modifiers(Modifiers::META),
         ));
-        rig.settle("the chip shows", |_| true);
-        for _ in 0..6 {
+        // the chip appears once the attachment worker has read the image
+        let want = if n == 0 { (1, 0) } else { (1, 1) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while chips(&rig, middle) != want && std::time::Instant::now() < deadline {
             rig.nudge();
         }
-        let want = if n == 0 { (1, 0) } else { (1, 1) };
         assert_eq!(chips(&rig, middle), want, "after pasting in pane {n}");
     }
 }
