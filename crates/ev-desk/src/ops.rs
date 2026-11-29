@@ -201,7 +201,9 @@ impl Desk {
             .panes
             .pane(pane)
             .is_some_and(|p| p.selected() == Some(home));
-        let blank = self.start.as_ref().is_some_and(crate::start::Start::blank);
+        // images wait beside the page, not in it
+        let blank = self.start.as_ref().is_some_and(crate::start::Start::blank)
+            && self.home_images.is_empty();
         if !shown || !blank || self.panes.placement(resource).is_some() {
             return false;
         }
