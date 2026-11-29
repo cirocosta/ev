@@ -735,6 +735,26 @@ impl Desk {
             } else if keys.escape {
                 close = true;
             }
+        } else if keys.escape {
+            tab.data.clear_fold_focus();
+        }
+        // Tab steps through the fold headings in view; past the last (or
+        // before the first) the keyboard leaves the feed as Tab would
+        let forward = keys.fold_step > 0;
+        for _ in 0..keys.fold_step.unsigned_abs() {
+            if !tab.data.step_fold_focus(forward) {
+                if let Some(next) = feed.and_then(|feed| ui.geometry().focus_step(feed, forward)) {
+                    ui.focus_node(next);
+                }
+                break;
+            }
+        }
+        let toggle = keys
+            .fold_toggle
+            .then(|| tab.data.fold_focus_index())
+            .flatten();
+        if let Some(index) = toggle {
+            self.toggle_fold_at(tab_index, index);
         }
         if opened {
             self.remember_folds_at(tab_index);

@@ -46,6 +46,7 @@ use crate::theme::Styles;
 mod catch_up;
 mod cuts;
 mod finding;
+mod fold_focus;
 mod pan;
 mod pictures;
 pub(crate) use crate::feed::pose::Scene as PanScene;
@@ -167,6 +168,8 @@ pub struct FeedTab {
     facts_seen: u64,
     pub(crate) seen_at: Option<i64>,
     pub(crate) find_area: Option<ev_draw::geom::Rect>,
+    /// The fold heading the keyboard is on, if any.
+    fold_focus: fold_focus::FoldFocus,
     /// A test's hold on the catch-up builds.
     #[cfg(feature = "probe")]
     gate: Option<catch_up::CatchGate>,
@@ -294,6 +297,7 @@ impl FeedTab {
             facts_seen: 0,
             seen_at: None,
             find_area: None,
+            fold_focus: fold_focus::FoldFocus::default(),
             #[cfg(feature = "probe")]
             gate: None,
             prepare,

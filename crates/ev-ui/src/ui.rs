@@ -991,6 +991,16 @@ impl Ui<'_> {
         !self.core.input_suppressed && self.core.inter.focus_visible
     }
 
+    /// Lets `node` (already scoped, as [`Response::id`] gives it) take a
+    /// plain Tab instead of focus traversal until the next frame, while it
+    /// has focus: a widget with stops of its own moves through them and
+    /// hands focus on with [`crate::geometry::Geometry::focus_step`].
+    pub fn keep_tabs(&mut self, node: Id) {
+        if self.core.inter.focus == Some(node) {
+            self.core.inter.tabs_in = Some(node);
+        }
+    }
+
     /// The node holding keyboard focus.
     pub fn focused(&self) -> Option<Id> {
         (!self.core.input_suppressed)

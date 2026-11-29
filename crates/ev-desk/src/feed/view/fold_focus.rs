@@ -1,0 +1,160 @@
+//! The keyboard's place among the feed's fold headings: a recall, a
+//! group, a thought, a call. The feed keeps the keyboard; the place is
+//! the stable id of one heading row, so it survives snapshots, scrolling
+//! and new turns. Tab and Shift-Tab step through the headings in view,
+//! reading only the rows the view shows and skipping a closed fold's rows
+//! whole; Enter and Space toggle the heading as a click does. With no
+//! place set, a frame does no work for it.
+
+use std::fmt::Write as _;
+
+use ev_draw::geom::Rect;
+
+use super::FeedTab;
+
+/// The keyboard's heading and what a screen reader is told of it.
+#[derive(Default)]
+pub(super) struct FoldFocus {
+    id: Option<u64>,
+    /// The heading's words and its state, as of `open`.
+    label: String,
+    open: bool,
+}
+
+impl FeedTab {
+    /// Moves the keyboard to the next heading in view after the one it is
+    /// on (the first in view when it is on none or on one scrolled away),
+    /// or to the previous with `forward` false. Returns false, clearing
+    /// the place, when no heading is left that way: the keyboard leaves
+    /// the feed.
+    pub fn step_fold_focus(&mut self, forward: bool) -> bool {
+        let found = self.next_heading(forward);
+        self.fold_focus.id = found.map(|(_, id)| id);
+        if let Some((index, _)) = found {
+            self.label_heading(index);
+        }
+        found.is_some()
+    }
+
+    fn next_heading(&self, forward: bool) -> Option<(usize, u64)> {
+        let view = self.view.layout()?.rows_in_view.clone();
+        let surface = self.view.surface();
+        let shown = |at: usize| !surface.is_hidden(at);
+        let step = |at: usize| {
+            if forward {
+                surface.shown_below(at)
+            } else {
+                surface.shown_above(at)
+            }
+        };
+        let current = self
+            .fold_focus
+            .id
+            .and_then(|id| surface.row_index(id))
+            .filter(|&at| view.contains(&at) && shown(at));
+        let mut at = match (current, forward) {
+            (Some(at), _) => step(at),
+            (None, true) if shown(view.start) => Some(view.start),
+            (None, true) => surface
+                .shown_above(view.start)
+                .and_then(|at| surface.shown_below(at)),
+            // a hidden last row shows as the fold that hides it
+            (None, false) => view.end.checked_sub(1).and_then(|last| {
+                if shown(last) {
+                    Some(last)
+                } else {
+                    surface.shown_above(last)
+                }
+            }),
+        };
+        while let Some(index) = at.filter(|at| view.contains(at)) {
+            if let Some(fold) = self.list.fold_at(index)
+                && surface.row_rect(fold.id).is_some_and(|r| r.h > 0.5)
+            {
+                return Some((index, fold.id));
+            }
+            at = step(index);
+        }
+        None
+    }
+
+    fn label_heading(&mut self, index: usize) {
+        let open = self.list.fold_at(index).is_some_and(|fold| fold.open);
+        let focus = &mut self.fold_focus;
+        focus.open = open;
+        focus.label.clear();
+        if let Some(row) = self.list.rows().get(index) {
+            let words = super::super::copy::row_text(&row.body);
+            focus
+                .label
+                .push_str(words.lines().next().unwrap_or_default());
+        }
+        let state = if open { "expanded" } else { "collapsed" };
+        let _ = write!(focus.label, ", {state}");
+    }
+
+    /// The row of the keyboard's heading, kept true to the rows: a heading
+    /// a closed fold now hides hands the place to that fold, and a heading
+    /// that is gone leaves the keyboard on the feed. One lookup by id.
+    pub fn fold_focus_index(&mut self) -> Option<usize> {
+        let id = self.fold_focus.id?;
+        let surface = self.view.surface();
+        let Some(mut at) = surface.row_index(id) else {
+            self.fold_focus.id = None;
+            return None;
+        };
+        if surface.is_hidden(at) {
+            let Some(fold) = surface
+                .shown_above(at)
+                .and_then(|above| self.list.fold_at(above).map(|f| (above, f.id)))
+            else {
+                self.fold_focus.id = None;
+                return None;
+            };
+            at = fold.0;
+            self.fold_focus.id = Some(fold.1);
+            self.label_heading(at);
+        }
+        Some(at)
+    }
+
+    /// Where the keyboard's heading is on screen and what it says, when
+    /// it is in view; its words change only when its fold does.
+    pub fn fold_focus_ring(&mut self) -> Option<(Rect, &str)> {
+        let index = self.fold_focus_index()?;
+        let id = self.fold_focus.id?;
+        let open = self.list.fold_at(index).is_some_and(|fold| fold.open);
+        if open != self.fold_focus.open {
+            self.label_heading(index);
+        }
+        let surface = self.view.surface();
+        let mut rect = surface.row_rect(id)?;
+        // an open turn draws no header, only the space above its prompt:
+        // the ring takes in the prompt, the row that starts the turn
+        let open_turn = open
+            && self
+                .list
+                .rows()
+                .get(index)
+                .is_some_and(|row| matches!(&*row.body, ev_live::RowBody::Turn(_)));
+        if open_turn
+            && let Some(prompt) = surface
+                .shown_below(index)
+                .and_then(|at| self.list.rows().get(at))
+                .and_then(|row| surface.row_rect(row.id.0))
+        {
+            rect.h = prompt.y + prompt.h - rect.y;
+        }
+        Some((rect, &self.fold_focus.label))
+    }
+
+    /// Whether the keyboard is on a heading.
+    pub fn has_fold_focus(&self) -> bool {
+        self.fold_focus.id.is_some()
+    }
+
+    /// Takes the keyboard off the headings, back to the feed.
+    pub fn clear_fold_focus(&mut self) {
+        self.fold_focus.id = None;
+    }
+}
