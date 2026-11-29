@@ -415,9 +415,9 @@ private extension NewSessionView {
         .tint(glow ?? .accentColor)
         .onChange(of: editorText) { _, input in
             guard input != field.text else { return }
-            // Let SwiftUI see the raw edit before replacing a slash command.
-            field.edit(input)
-            editorText = field.text
+            // what the field shows, as it shows it: a command was rewritten
+            // before its keystroke landed, and composing text stays literal.
+            field.take(input)
         }
         // the same inset as the chips, so their leading edges line up.
         .padding(.horizontal, Space.card)
