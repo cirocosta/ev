@@ -421,10 +421,13 @@ impl Frame {
     }
 }
 
-fn fold(hash: u64, layer: u64, range: Range, slot: SlotId) -> u64 {
+/// Folds one instance range into a frame's signature; `list` tells the
+/// back list (1) from the fore list (2), so equal ranges of the two do not
+/// cancel out.
+fn fold(hash: u64, list: u64, range: Range, slot: SlotId) -> u64 {
     let place = u64::from(range.block) << 32 | u64::from(range.start);
     let extent = u64::from(range.len) << 32 | u64::from(slot.0);
-    mix(hash, place ^ layer << 48, extent ^ SEED)
+    mix(hash, place ^ list << 48, extent ^ SEED)
 }
 
 #[cfg(test)]
