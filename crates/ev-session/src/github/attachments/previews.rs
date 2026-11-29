@@ -1,4 +1,4 @@
-use super::super::{Service, read_bounded};
+use super::super::{Access, Service, read_bounded};
 use crate::{Result, SessionError};
 use base64::Engine as _;
 use pulldown_cmark::{Event, Parser, Tag};
@@ -42,6 +42,15 @@ struct PreviewProof {
     generation: String,
 }
 
+struct ImageSource<'a> {
+    path: &'a str,
+    item: &'a str,
+    api_repo: &'a str,
+    number: u64,
+    pull: bool,
+    id: Option<u64>,
+}
+
 #[derive(Default)]
 pub(in crate::github) struct PreviewCache {
     state: Mutex<CacheState>,
@@ -51,6 +60,42 @@ pub(in crate::github) struct PreviewCache {
 struct CacheState {
     entries: std::collections::VecDeque<(AssetKey, Instant, bytes::Bytes)>,
     flights: std::collections::HashMap<AssetKey, Weak<Flight>>,
+}
+
+fn locate_source(
+    pull: bool,
+    number: u64,
+    source: &Source,
+    source_id: Option<u64>,
+    assets: &[String],
+) -> Result<(String, String, Option<u64>)> {
+    let bad = || SessionError::invalid("invalid image preview batch");
+    if number == 0
+        || assets.is_empty()
+        || assets.len() > 4
+        || assets.iter().any(|id| !asset_id(id))
+        || assets
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != assets.len()
+    {
+        return Err(bad());
+    }
+    let item = if pull {
+        format!("/pulls/{number}")
+    } else {
+        format!("/issues/{number}")
+    };
+    let id = source_id.filter(|id| *id > 0);
+    let path = match (source, id, pull) {
+        (Source::Description, None, _) if source_id.is_none() => item.clone(),
+        (Source::Comment, Some(id), _) => format!("/issues/comments/{id}"),
+        (Source::Review, Some(id), true) => format!("{item}/reviews/{id}"),
+        (Source::Inline, Some(id), true) => format!("/pulls/comments/{id}"),
+        _ => return Err(bad()),
+    };
+    Ok((path, item, id))
 }
 
 fn asset_id(id: &str) -> bool {
@@ -208,74 +253,30 @@ impl Service {
             assets,
             proof,
         } = request;
-        let bad = || SessionError::invalid("invalid image preview batch");
-        if number == 0
-            || assets.is_empty()
-            || assets.len() > 4
-            || assets.iter().any(|id| !asset_id(id))
-            || assets
-                .iter()
-                .collect::<std::collections::HashSet<_>>()
-                .len()
-                != assets.len()
-        {
-            return Err(bad());
-        }
-        let item = if pull {
-            format!("/pulls/{number}")
-        } else {
-            format!("/issues/{number}")
-        };
-        let id = source_id.filter(|id| *id > 0);
-        let path = match (source, id, pull) {
-            (Source::Description, None, _) if source_id.is_none() => item.clone(),
-            (Source::Comment, Some(id), _) => format!("/issues/comments/{id}"),
-            (Source::Review, Some(id), true) => format!("{item}/reviews/{id}"),
-            (Source::Inline, Some(id), true) => format!("/pulls/comments/{id}"),
-            _ => return Err(bad()),
-        };
+        let (path, item, id) = locate_source(pull, number, &source, source_id, &assets)?;
         let access = self.attachment_access(owner, name).await?;
         let repo = self.get(&access, "", &[], "the repository").await?.body;
         if repo["private"].as_bool() != Some(false) || repo["visibility"] != "public" {
             return Ok(json!({"images": []}));
         }
-        let repo_id = repo["id"].as_u64().filter(|id| *id > 0).ok_or_else(bad)?;
+        let repo_id = repo["id"]
+            .as_u64()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| SessionError::invalid("invalid image preview batch"))?;
         let settings = access.settings.clone();
         let answer = self.get(&access, &path, &[], "the image source").await?;
         let etag = answer.headers.get(reqwest::header::ETAG).cloned();
         let source = answer.body;
         let api_repo = format!("https://api.github.com{}", access.repo_path(""));
-        let valid_source = async |source: &Value| {
-            let is_parent = if path == item {
-                source["number"].as_u64() == Some(number)
-                    && (pull || source.get("pull_request").is_none())
-            } else if path.starts_with("/issues/comments/") {
-                source["issue_url"].as_str().is_some_and(|url| {
-                    url.eq_ignore_ascii_case(&format!("{api_repo}/issues/{number}"))
-                }) && (pull
-                    || self
-                        .get(&access, &item, &[], "the issue")
-                        .await?
-                        .body
-                        .get("pull_request")
-                        .is_none())
-                    && (!pull
-                        || self
-                            .get(&access, &item, &[], "the pull request")
-                            .await?
-                            .body["number"]
-                            .as_u64()
-                            == Some(number))
-            } else {
-                source["pull_request_url"]
-                    .as_str()
-                    .is_some_and(|url| url.eq_ignore_ascii_case(&format!("{api_repo}{item}")))
-            };
-            Ok::<_, SessionError>(
-                is_parent && id.is_none_or(|id| source["id"].as_u64() == Some(id)),
-            )
+        let target = ImageSource {
+            path: &path,
+            item: &item,
+            api_repo: &api_repo,
+            number,
+            pull,
+            id,
         };
-        if !valid_source(&source).await? {
+        if !self.valid_image_source(&access, &source, &target).await? {
             return Ok(json!({"images": []}));
         }
         let body = source["body"]
@@ -311,45 +312,13 @@ impl Service {
             && images.iter().any(|image| image.get("data").is_some())
             && let Some(etag) = etag
         {
-            let recheck = async {
-                let response = self
-                    .github_request(
-                        &settings,
-                        reqwest::Method::GET,
-                        &access.repo_path(&path),
-                        &[],
-                    )
-                    .header(reqwest::header::IF_NONE_MATCH, etag)
-                    .send()
-                    .await
-                    .map_err(|_| SessionError::unavailable("image source recheck failed"))?;
-                let status = response.status();
-                if status == reqwest::StatusCode::NOT_MODIFIED {
-                    return Ok(());
-                }
-                if recheck_retryable(status, response.headers()) {
-                    return Err(SessionError::unavailable(
-                        "image source recheck temporarily unavailable",
-                    ));
-                }
-                let changed = || {
-                    SessionError::conflict("image preview source changed or could not be verified")
-                };
-                if status != reqwest::StatusCode::OK {
-                    return Err(changed());
-                }
-                let bytes = read_bounded(response, 512 << 10).await.map_err(|_| {
-                    SessionError::unavailable("image source recheck body unavailable")
-                })?;
-                let current: Value = serde_json::from_slice(&bytes).map_err(|_| changed())?;
-                if super::super::preview_revision(&current) != revision
-                    || current["id"].as_u64() != source["id"].as_u64()
-                    || !valid_source(&current).await?
-                {
-                    return Err(changed());
-                }
-                Ok(())
-            };
+            let recheck = self.recheck_image_source(
+                &access,
+                &target,
+                etag,
+                revision.as_deref(),
+                source["id"].as_u64(),
+            );
             tokio::time::timeout(Duration::from_secs(2), recheck)
                 .await
                 .map_err(|_| SessionError::unavailable("image source recheck timed out"))??;
@@ -367,6 +336,92 @@ impl Service {
         Ok(
             json!({"revision": revision, "viewer_login": access.login, "generation": generation, "images": images}),
         )
+    }
+
+    async fn valid_image_source(
+        &self,
+        access: &Access,
+        source: &Value,
+        target: &ImageSource<'_>,
+    ) -> Result<bool> {
+        let ImageSource {
+            path,
+            item,
+            api_repo,
+            number,
+            pull,
+            id,
+        } = *target;
+        let is_parent = if path == item {
+            source["number"].as_u64() == Some(number)
+                && (pull || source.get("pull_request").is_none())
+        } else if path.starts_with("/issues/comments/") {
+            source["issue_url"]
+                .as_str()
+                .is_some_and(|url| url.eq_ignore_ascii_case(&format!("{api_repo}/issues/{number}")))
+                && (pull
+                    || self
+                        .get(access, item, &[], "the issue")
+                        .await?
+                        .body
+                        .get("pull_request")
+                        .is_none())
+                && (!pull
+                    || self.get(access, item, &[], "the pull request").await?.body["number"]
+                        .as_u64()
+                        == Some(number))
+        } else {
+            source["pull_request_url"]
+                .as_str()
+                .is_some_and(|url| url.eq_ignore_ascii_case(&format!("{api_repo}{item}")))
+        };
+        Ok::<_, SessionError>(is_parent && id.is_none_or(|id| source["id"].as_u64() == Some(id)))
+    }
+
+    async fn recheck_image_source(
+        &self,
+        access: &Access,
+        target: &ImageSource<'_>,
+        etag: reqwest::header::HeaderValue,
+        revision: Option<&str>,
+        source_id: Option<u64>,
+    ) -> Result<()> {
+        let response = self
+            .github_request(
+                &access.settings,
+                reqwest::Method::GET,
+                &access.repo_path(target.path),
+                &[],
+            )
+            .header(reqwest::header::IF_NONE_MATCH, etag)
+            .send()
+            .await
+            .map_err(|_| SessionError::unavailable("image source recheck failed"))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(());
+        }
+        if recheck_retryable(status, response.headers()) {
+            return Err(SessionError::unavailable(
+                "image source recheck temporarily unavailable",
+            ));
+        }
+        let changed =
+            || SessionError::conflict("image preview source changed or could not be verified");
+        if status != reqwest::StatusCode::OK {
+            return Err(changed());
+        }
+        let bytes = read_bounded(response, 512 << 10)
+            .await
+            .map_err(|_| SessionError::unavailable("image source recheck body unavailable"))?;
+        let current: Value = serde_json::from_slice(&bytes).map_err(|_| changed())?;
+        if super::super::preview_revision(&current).as_deref() != revision
+            || current["id"].as_u64() != source_id
+            || !self.valid_image_source(access, &current, target).await?
+        {
+            return Err(changed());
+        }
+        Ok(())
     }
 }
 
