@@ -22,37 +22,86 @@ private func feed(_ count: Int, prompt: Int = 4096) throws -> [FeedLine] {
     }
 }
 
-/// Holds each preparation until released.
-private final class Held: @unchecked Sendable {
+/// A one-shot milestone a test awaits with a timeout; opening it before
+/// anyone waits is kept, so no order is assumed.
+private final class Latch<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var value: Value?
+    private var waiting: [CheckedContinuation<Value, Never>] = []
 
-    func wait() async {
-        await withCheckedContinuation { c in lock.withLock { waiting.append(c) } }
+    func open(_ value: Value) {
+        let resumed = lock.withLock {
+            self.value = value
+            defer { waiting.removeAll() }
+            return waiting
+        }
+        for c in resumed {
+            c.resume(returning: value)
+        }
     }
 
-    var isWaiting: Bool {
-        lock.withLock { !waiting.isEmpty }
-    }
-
-    func releaseFirst() {
-        let c = lock.withLock { waiting.isEmpty ? nil : waiting.removeFirst() }
-        c?.resume()
+    /// The value once open; nil if `seconds` pass first.
+    func wait(seconds: Double = 5) async -> Value? {
+        await withTaskGroup(of: Value?.self) { group in
+            group.addTask {
+                let value: Value = await withCheckedContinuation { (c: CheckedContinuation<Value, Never>) in
+                    let now: Value? = self.lock.withLock {
+                        if let value = self.value {
+                            return value
+                        }
+                        self.waiting.append(c)
+                        return nil
+                    }
+                    if let now {
+                        c.resume(returning: now)
+                    }
+                }
+                return value
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(seconds))
+                return nil
+            }
+            let first = await group.next().flatMap(\.self)
+            group.cancelAll()
+            return first
+        }
     }
 }
 
-/// What a scan found, set from the worker.
-private final class Scanned: @unchecked Sendable {
-    private let lock = NSLock()
-    private var found: Int?
+/// Holds one preparation until released; a release that comes first is
+/// kept.
+private final class Held: @unchecked Sendable {
+    private let reached = Latch<Void>()
+    private let released = Latch<Void>()
 
-    func set(_ count: Int) {
-        lock.withLock { found = count }
+    /// Called by the preparation: says it got here, then waits.
+    func hold() async {
+        reached.open(())
+        _ = await released.wait(seconds: 30)
     }
 
-    var value: Int? {
-        lock.withLock { found }
+    func waitReached() async -> Bool {
+        await reached.wait() != nil
     }
+
+    func release() {
+        released.open(())
+    }
+}
+
+/// Waits up to `seconds` for `done`, checking on the main actor.
+@MainActor
+private func eventually(seconds: Double = 5, _ done: () -> Bool) async -> Bool {
+    let clock = ContinuousClock()
+    let end = clock.now + .seconds(seconds)
+    while !done() {
+        if clock.now >= end {
+            return false
+        }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    return true
 }
 
 /// The landmarks sheet (#1423 review): the rows are handed to a worker
@@ -61,51 +110,43 @@ private final class Scanned: @unchecked Sendable {
 struct LandmarkSheetTests {
     @Test func aSheetClosedBeforeItsLandmarksAreReadAdoptsNothing() async throws {
         let held = Held()
+        let finished = Latch<Int>()
         let sheet = LandmarkSheet { lines in
-            await held.wait()
-            return await LandmarkSheet.prepared(lines)
+            await held.hold()
+            let found = await LandmarkSheet.prepared(lines)
+            finished.open(found.count)
+            return found
         }
         try sheet.open(feed(10))
         #expect(sheet.shown && sheet.marks == nil)
-        for _ in 0 ..< 200 where !held.isWaiting {
-            await Task.yield()
-        }
+        #expect(await held.waitReached(), "the preparation reached its hold")
         sheet.close()
-        held.releaseFirst()
-        for _ in 0 ..< 100 {
-            await Task.yield()
-        }
+        held.release()
+        #expect(await finished.wait() != nil, "the preparation finished")
         #expect(!sheet.shown && sheet.marks == nil, "a closed sheet adopted a late result")
     }
 
     @Test func onlyTheNewestOpenAdopts() async throws {
         let held = Held()
-        let scannedA = Scanned()
+        let scannedA = Latch<Int>()
         let sheet = LandmarkSheet { lines in
             if lines.count == 10 {
-                await held.wait()
+                await held.hold()
                 // session A's real scan, after it was cancelled
                 let found = await LandmarkSheet.prepared(lines)
-                scannedA.set(found.count)
+                scannedA.open(found.count)
                 return found
             }
             return await LandmarkSheet.prepared(lines)
         }
         try sheet.open(feed(10)) // session A, held
-        for _ in 0 ..< 200 where !held.isWaiting {
-            await Task.yield()
-        }
+        #expect(await held.waitReached(), "A reached its hold")
         sheet.close()
         try sheet.open(feed(4)) // session B
-        for _ in 0 ..< 200 where sheet.marks == nil {
-            await Task.yield()
-        }
+        #expect(await eventually { sheet.marks != nil }, "B was published")
         #expect(sheet.marks?.count == 2)
-        held.releaseFirst()
-        for _ in 0 ..< 200 where scannedA.value == nil {
-            await Task.yield()
-        }
-        #expect(scannedA.value == 0, "a cancelled scan read the old session's rows")
+        held.release()
+        #expect(await scannedA.wait() == 0, "a cancelled scan read the old session's rows")
         #expect(sheet.marks?.count == 2, "the older session's landmarks replaced the newer")
     }
 
