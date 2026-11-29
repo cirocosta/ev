@@ -223,10 +223,20 @@ struct LineKey {
 }
 
 impl Start {
-    /// Holds nothing a reader would miss: no words, no pinned pull
-    /// request, no request on its way.
+    /// Holds nothing a reader would miss: Home, not the directory page,
+    /// with no words, sources, directory or repository, pinned pull
+    /// request or request on its way. The machine and project come from
+    /// the sidebar's filters, and come back with the next Home.
     pub(crate) fn blank(&self) -> bool {
-        self.message.text().trim().is_empty() && self.prep.is_none() && self.pull.is_none()
+        self.kind == Kind::Home
+            && self.message.text().trim().is_empty()
+            && self.refs.pills.is_empty()
+            && self.prep.is_none()
+            && self.pull.is_none()
+            && self
+                .mentions
+                .iter()
+                .all(|m| matches!(m.kind(), MentionKind::Machine | MentionKind::Project))
     }
 
     /// The picks Home starts from on the machine it now targets: the

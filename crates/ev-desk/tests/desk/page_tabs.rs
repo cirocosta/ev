@@ -92,3 +92,43 @@ fn a_blank_home_gives_its_place_to_the_session_opened_from_it() {
     rig.pump();
     assert_eq!(strip(&mut rig), ["session", "page"]);
 }
+
+#[test]
+fn a_home_with_only_an_image_or_a_directory_path_is_not_blank() {
+    use ev_desk::chrome::attach::State;
+    let mut rig = Rig::new(calm(), 0);
+    rig.ready();
+    let key = rig.desk().sidebar().key_at(0).expect("a session");
+    rig.desk().open_session(&key);
+    rig.pump();
+    // an image and no words: Home stays beside the session
+    rig.cmd('n', code::N);
+    rig.script.host_mut().clipboard_image = Some(common::png(320, 160));
+    rig.cmd('v', code::V);
+    rig.settle("the image is on Home", |d| {
+        d.home_chips()
+            .first()
+            .is_some_and(|c| c.state == State::Local)
+    });
+    let other = rig.desk().sidebar().key_at(1).expect("a second session");
+    rig.desk().open_session(&other);
+    rig.pump();
+    assert!(strip(&mut rig).contains(&"page"), "{:?}", strip(&mut rig));
+    // the directory page with a typed path stays too
+    rig.desk().run(Action::CloseTab);
+    rig.pump();
+    let shifted = ev_host::Key::Char {
+        typed: 'N',
+        base: 'n',
+    };
+    rig.key(
+        shifted,
+        ev_host::Modifiers::META | ev_host::Modifiers::SHIFT,
+        code::N,
+    );
+    assert_eq!(rig.desk().start_page(), Some("directory"));
+    rig.type_text("~/src/app");
+    rig.desk().open_session(&key);
+    rig.pump();
+    assert!(strip(&mut rig).contains(&"page"), "{:?}", strip(&mut rig));
+}
