@@ -83,21 +83,23 @@ pub const LABEL: f32 = 18.0;
 /// The gap above a row, from the scale and the kinds of the row and of the
 /// row above it: 4 between the rows of a group and between the items of a
 /// list, 8 between a row and what is nested under it and before the meta
-/// line of a message, 12 between the paragraphs of one message, 16
-/// between different blocks of a turn, 24 above a turn's header. A row
+/// line of a message, 16 between the paragraphs of one message, 24
+/// between different blocks of a turn, 32 above a turn's header. A boxed
+/// block (an activity, the reader's bubble) needs more air around it than
+/// a paragraph does to read as separate. A row
 /// paints below this gap, which is part of its height.
 pub fn gap_above(row: &FeedRow) -> f32 {
-    use crate::theme::space::{S4, S8, S12, S16, S24};
+    use crate::theme::space::{S4, S8, S12, S16, S24, S32};
     let before = row.before();
     let one_message = matches!(before, Before::Block | Before::Item | Before::Table);
     match row.body() {
         // an open turn has no header: only the space between two turns
-        RowBody::Turn(_) if row.open() => S16,
+        RowBody::Turn(_) if row.open() => S24,
         RowBody::Turn(_) => {
             if before == Before::Other {
-                S16
-            } else {
                 S24
+            } else {
+                S32
             }
         }
         RowBody::TurnEnd(_) => match before {
@@ -109,7 +111,7 @@ pub fn gap_above(row: &FeedRow) -> f32 {
             if before == Before::User {
                 0.0
             } else {
-                S16
+                S24
             }
         }
         RowBody::Text(b) if b.role == ev_live::row::model::Role::Answer => match b.kind {
@@ -118,8 +120,8 @@ pub fn gap_above(row: &FeedRow) -> f32 {
             // continue their box
             BlockKind::Code { first_line, .. } if first_line > 1 => 0.0,
             BlockKind::TableRow { .. } if before == Before::Table => 0.0,
-            _ if one_message => S12,
-            _ => S16,
+            _ if one_message => S16,
+            _ => S24,
         },
         // the text of a thought: under its head, then between paragraphs
         RowBody::Text(_) => match before {
@@ -135,7 +137,7 @@ pub fn gap_above(row: &FeedRow) -> f32 {
             if row.nesting() > 1 && matches!(before, Before::Call | Before::Detail) {
                 S4
             } else {
-                S16
+                S24
             }
         }
         RowBody::MemoryFact(_) if matches!(before, Before::Call | Before::Detail) => S4,
@@ -143,7 +145,7 @@ pub fn gap_above(row: &FeedRow) -> f32 {
         RowBody::Diff(d) if d.more => 0.0,
         RowBody::Output(_) | RowBody::Diff(_) | RowBody::Tests(_) => S8,
         RowBody::TestFile(_) | RowBody::TestCase(_) => S4,
-        _ => S16,
+        _ => S24,
     }
 }
 
@@ -506,10 +508,15 @@ impl<'a, 'b> Canvas<'a, 'b> {
     /// A rectangle filled with palette color `fill` and bordered with
     /// `border`.
     pub fn framed(&mut self, rect: Rect, fill: u8, border: u8, radius: f32) {
+        self.framed_with(rect, fill, Paint::indexed(border), radius);
+    }
+
+    /// [`Canvas::framed`] with any paint for the border.
+    pub fn framed_with(&mut self, rect: Rect, fill: u8, border: Paint, radius: f32) {
         self.cx.builder.back(
             Instance::quad(rect, Paint::indexed(fill))
                 .radius(radius)
-                .border(1.0, Paint::indexed(border)),
+                .border(1.0, border),
         );
     }
 
