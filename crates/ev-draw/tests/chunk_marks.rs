@@ -38,4 +38,27 @@ fn marks_are_kept_only_while_tracing() {
     assert_eq!(chunk.marks().len(), 1);
     assert_eq!(chunk.marks()[0].kind, MarkKind::Box);
     assert_eq!(chunk.marks()[0].rect, Rect::new(1.0, 2.0, 30.0, 10.0));
+
+    // a box put under content placed before it is marked as well
+    set_trace(true);
+    let mut boxed = ChunkBuilder::new();
+    set_trace(false);
+    let mark = boxed.back_len();
+    boxed.back(Instance::quad(
+        Rect::new(2.0, 2.0, 5.0, 5.0),
+        Paint::indexed(1),
+    ));
+    boxed.back_at(
+        mark,
+        [Instance::quad(
+            Rect::new(0.0, 0.0, 40.0, 20.0),
+            Paint::indexed(3),
+        )],
+    );
+    let chunk = boxed.finish(Size::new(40.0, 20.0), &arena);
+    let rects: Vec<Rect> = chunk.marks().iter().map(|m| m.rect).collect();
+    assert!(
+        rects.contains(&Rect::new(0.0, 0.0, 40.0, 20.0)),
+        "the box added under the content is marked: {rects:?}"
+    );
 }

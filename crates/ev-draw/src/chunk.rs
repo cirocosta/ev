@@ -303,6 +303,7 @@ impl ChunkBuilder {
     pub fn back_at(&mut self, mark: usize, instances: impl IntoIterator<Item = Instance>) {
         let at = mark.min(self.back.len());
         let dy = self.dy;
+        let before = self.back.len();
         self.back.splice(
             at..at,
             instances.into_iter().map(move |mut i| {
@@ -310,6 +311,13 @@ impl ChunkBuilder {
                 i
             }),
         );
+        if self.trace {
+            // as `back` and `fore` do: the dump and the guides show them
+            for k in at..at + (self.back.len() - before) {
+                let instance = self.back[k];
+                self.note(&instance);
+            }
+        }
     }
 
     /// Adds a foreground instance (a shape or icon).
@@ -321,12 +329,13 @@ impl ChunkBuilder {
         self.fore.push(instance);
     }
 
-    /// Adds an image draw. Images paint after the chunk's `back` and
-    /// before its `fore`, in the order added.
+    /// How many image draws were added.
     pub fn image_count(&self) -> usize {
         self.images.len()
     }
 
+    /// Adds an image draw. Images paint after the chunk's `back` and
+    /// before its `fore`, in the order added.
     pub fn image(&mut self, mut draw: ImageDraw) {
         draw.rect.y += self.dy;
         if self.trace {
