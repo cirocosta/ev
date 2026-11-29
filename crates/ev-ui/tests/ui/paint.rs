@@ -279,3 +279,33 @@ fn a_true_duplicate_is_reported_in_debug_and_repaired_in_release() {
         assert_eq!(drawn(&rig).len(), 6, "each label has its own text");
     }
 }
+
+#[test]
+fn a_duplicate_float_names_what_it_holds_and_where_it_is() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let build = |ui: &mut Ui| {
+        ui.group(
+            Id::new("pane"),
+            ev_ui::Role::Group,
+            "Feed",
+            &Style::column(),
+            |ui| {
+                for words in ["Fit", "Source"] {
+                    ui.container(Id::new("float"), &Style::row(), |ui| {
+                        ui.label(Id::new("l"), words, &text(), false);
+                    });
+                }
+            },
+        );
+    };
+    let made = std::panic::catch_unwind(|| Rig::new(400.0, 300.0, 1.0, build));
+    let payload = made.err().expect("debug builds panic on a duplicate id");
+    let message = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default();
+    assert!(message.contains("holding \"Fit\""), "{message}");
+    assert!(message.contains("in \"Feed\""), "{message}");
+}

@@ -744,6 +744,40 @@ impl Core {
         });
     }
 
+    /// Words that find node `i` in the application: its role and label,
+    /// the first labeled node declared in it, and the labels of the nodes
+    /// around it, innermost first. For the duplicate-id message: a float
+    /// or a container has no label of its own.
+    fn describe(table: &Table, i: usize) -> String {
+        use std::fmt::Write as _;
+        let decl = &table.decl[i];
+        let mut out = format!("{:?} {:?}", decl.role, table.label(i));
+        let inner = (i + 1..table.decl.len())
+            .take_while(|&j| {
+                let mut up = table.decl[j].parent;
+                while up != NONE && up as usize > i {
+                    up = table.decl[up as usize].parent;
+                }
+                up as usize == i
+            })
+            .map(|j| table.label(j))
+            .find(|label| !label.is_empty());
+        if let Some(inner) = inner {
+            let _ = write!(out, " holding {inner:?}");
+        }
+        let mut up = decl.parent;
+        let mut shown = 0;
+        while up != NONE && shown < 4 {
+            let label = table.label(up as usize);
+            if !label.is_empty() {
+                let _ = write!(out, " in {label:?}");
+                shown += 1;
+            }
+            up = table.decl[up as usize].parent;
+        }
+        out
+    }
+
     /// The node at `at` shares its id with the earlier node `first`: a
     /// bug of the application. Debug builds stop with both labels;
     /// release builds give this node a derived id, so each node still
@@ -752,10 +786,10 @@ impl Core {
         let id = table.decl[at].id;
         debug_assert!(
             false,
-            "duplicate id {id:?}: node {first} ({:?}) and node {at} ({:?}) \
-             are declared with the same id under the same parent",
-            table.label(first),
-            table.label(at),
+            "duplicate id {id:?}: node {first} ({}) and node {at} ({}) are declared \
+             with the same id under the same parent",
+            Self::describe(table, first),
+            Self::describe(table, at),
         );
         *count += 1;
         let mut occurrence = 1u64;
