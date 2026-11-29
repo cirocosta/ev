@@ -178,3 +178,89 @@ fn preview_pinch_and_sideways_wheel_move_retained_tiles_and_fit_restores() {
     gate.hold(false);
     assert_rests(&mut rig, "preview pose");
 }
+
+#[test]
+fn preview_arrows_pan_a_wide_diagram_only_while_its_header_has_focus_and_it_can_move() {
+    use ev_host::Modifiers;
+
+    // no pointer event at all: the keyboard alone reaches and moves it
+    let mut rig = ready();
+    let gate = rig.desk().refinement_gate();
+    gate.hold(true);
+    let before = canvas(&mut rig);
+    let overview = images(&rig, before.0);
+    assert_ne!(overview, [] as [(ImageDraw, Slot); 0]);
+    // tiles the pan reveals rasterize off the frame path
+    let press = |rig: &mut TimelineRig, key| {
+        rig.key(key, Modifiers::NONE, 0);
+        assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+        rig.nudge();
+    };
+    let (x, y, w, h) = rig.rect_of("Fit").expect("Fit place");
+    let fit = Rect::new(x, y, w, h);
+    let focus = ev_live::Slot::new(std::sync::Arc::new(None), &ev_live::Wakes::new(|| {}));
+    rig.desk().set_script(Box::new(Focus(focus.clone())));
+    for _ in 0..100 {
+        press(&mut rig, Key::Tab);
+        if *focus.load() == Some(fit) {
+            break;
+        }
+    }
+    assert_eq!(*focus.load(), Some(fit));
+
+    press(&mut rig, Key::Right);
+    let moved = images(&rig, before.0);
+    let x = |drawn: &[(ImageDraw, Slot)], key| {
+        drawn
+            .iter()
+            .find(|(image, _)| image.key == key)
+            .map(|(image, _)| image.rect.x)
+    };
+    let key = overview
+        .iter()
+        .map(|(image, _)| image.key)
+        .find(|key| x(&moved, *key).is_some())
+        .expect("a tile still on screen");
+    let shift = x(&moved, key).unwrap() - x(&overview, key).unwrap();
+    assert!(
+        (shift + 240.0).abs() < 0.01,
+        "Right moves tiles left: {shift}"
+    );
+    assert_eq!(canvas(&mut rig), before, "no retained row rebuild");
+    assert_eq!(*focus.load(), Some(fit), "focus stays on the header");
+
+    let mut edge = moved;
+    for _ in 0..100 {
+        press(&mut rig, Key::Right);
+        let now = images(&rig, before.0);
+        if now == edge {
+            break;
+        }
+        edge = now;
+    }
+    press(&mut rig, Key::Right);
+    assert_eq!(images(&rig, before.0), edge, "the right edge is clamped");
+    press(&mut rig, Key::Down);
+    assert_eq!(images(&rig, before.0), edge, "no vertical room");
+    assert_eq!(*focus.load(), Some(fit));
+    press(&mut rig, Key::Left);
+    assert_ne!(images(&rig, before.0), edge, "Left moves back");
+    let back = images(&rig, before.0);
+
+    // outside the header's focus, arrows leave the drawing alone
+    let actions = ["Fit", "Source", "Expand"].map(|label| {
+        let (x, y, w, h) = rig.rect_of(label).expect(label);
+        Rect::new(x, y, w, h)
+    });
+    for _ in 0..10 {
+        press(&mut rig, Key::Tab);
+        if focus.load().is_none_or(|rect| !actions.contains(&rect)) {
+            break;
+        }
+    }
+    assert!(focus.load().is_none_or(|rect| !actions.contains(&rect)));
+    press(&mut rig, Key::Left);
+    assert_eq!(images(&rig, before.0), back, "arrows elsewhere do not pan");
+    gate.hold(false);
+    assert_rests(&mut rig, "preview keyboard pan");
+}

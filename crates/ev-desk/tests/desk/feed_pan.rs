@@ -542,6 +542,124 @@ fn diagram_header_shows_on_hover_or_keyboard_focus_without_rebuilding_the_row() 
     assert_rests(&mut rig, "keyboard diagram header");
 }
 
+/// Where each overview tile of `drawn` sits, by key.
+fn tile_x(drawn: &[(ImageDraw, Slot)], key: ev_draw::image::ImageKey) -> Option<f32> {
+    drawn
+        .iter()
+        .find(|(image, _)| image.key == key)
+        .map(|(image, _)| image.rect.x)
+}
+
+#[test]
+fn arrows_pan_a_wide_diagram_only_while_its_header_has_focus_and_it_can_move() {
+    use ev_host::{Key, Modifiers};
+
+    // no pointer event at all: the keyboard alone reaches and moves it
+    let mut rig = Rig::with_journal(&journal(&[("draw it", WIDE)]));
+    rig.resize(700.0, 700.0);
+    rig.settle("ready wide diagram", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.view()
+                .surface()
+                .shown_rows()
+                .any(|r| r.chunk.is_some_and(ready_wide))
+        })
+    });
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.send(Event::Visibility(true));
+    rig.pump();
+    let gate = rig.desk().refinement_gate();
+    gate.hold(true);
+    let before = canvas(&mut rig);
+    let overview = images(&rig, before.1);
+    assert_ne!(overview, [] as [(ImageDraw, Slot); 0]);
+    let anchor = rig.desk().feed().unwrap().view().surface().anchor();
+    // tiles the pan reveals rasterize off the frame path
+    let press = |rig: &mut Rig, key| {
+        rig.key(key, Modifiers::NONE, 0);
+        assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+        rig.nudge();
+    };
+
+    // arrows do nothing to the drawing before its header has focus
+    press(&mut rig, Key::Right);
+    assert_eq!(images(&rig, before.1), overview, "unfocused arrows");
+
+    let (x, y, w, h) = rig.rect_of("Fit").expect("Fit place");
+    let fit = Rect::new(x, y, w, h);
+    let focus = ev_live::Slot::new(std::sync::Arc::new(None), &ev_live::Wakes::new(|| {}));
+    rig.desk().set_script(Box::new(PanFocus(focus.clone())));
+    for _ in 0..100 {
+        press(&mut rig, Key::Tab);
+        if *focus.load() == Some(fit) {
+            break;
+        }
+    }
+    assert_eq!(*focus.load(), Some(fit));
+
+    press(&mut rig, Key::Right);
+    let moved = images(&rig, before.1);
+    let key = overview
+        .iter()
+        .map(|(image, _)| image.key)
+        .find(|key| tile_x(&moved, *key).is_some())
+        .expect("a tile still on screen");
+    let shift = tile_x(&moved, key).unwrap() - tile_x(&overview, key).unwrap();
+    assert!(
+        (shift + 240.0).abs() < 0.01,
+        "Right moves tiles left: {shift}"
+    );
+    assert_eq!(canvas(&mut rig), before, "no retained row rebuild");
+    assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
+    assert_eq!(*focus.load(), Some(fit), "focus stays on the header");
+    assert_rests(&mut rig, "keyboard pan");
+
+    // at the right edge the key is left alone
+    let mut edge = moved;
+    for _ in 0..100 {
+        press(&mut rig, Key::Right);
+        let now = images(&rig, before.1);
+        if now == edge {
+            break;
+        }
+        edge = now;
+    }
+    press(&mut rig, Key::Right);
+    assert_eq!(images(&rig, before.1), edge, "the right edge is clamped");
+    // nothing is zoomed, so the drawing cannot move vertically
+    press(&mut rig, Key::Down);
+    press(&mut rig, Key::Up);
+    assert_eq!(images(&rig, before.1), edge, "no vertical room");
+    assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
+    assert_eq!(*focus.load(), Some(fit));
+    // a modified arrow is a shortcut, never a pan
+    rig.key(Key::Left, Modifiers::META, 0);
+    rig.nudge();
+    assert_eq!(images(&rig, before.1), edge, "Cmd-Left is not a pan");
+
+    press(&mut rig, Key::Left);
+    assert_ne!(images(&rig, before.1), edge, "Left moves back");
+    let back = images(&rig, before.1);
+
+    // outside the header's focus, arrows leave the drawing alone
+    let actions = ["Fit", "Source", "Expand"].map(|label| {
+        let (x, y, w, h) = rig.rect_of(label).expect(label);
+        Rect::new(x, y, w, h)
+    });
+    for _ in 0..10 {
+        press(&mut rig, Key::Tab);
+        if focus.load().is_none_or(|rect| !actions.contains(&rect)) {
+            break;
+        }
+    }
+    assert!(focus.load().is_none_or(|rect| !actions.contains(&rect)));
+    press(&mut rig, Key::Left);
+    press(&mut rig, Key::Right);
+    assert_eq!(images(&rig, before.1), back, "arrows elsewhere do not pan");
+    gate.hold(false);
+    assert_rests(&mut rig, "keyboard pan away");
+}
+
 struct PanFocus(ev_live::Slot<Option<Rect>>);
 impl ev_desk::meter::Script for PanFocus {
     fn frame(

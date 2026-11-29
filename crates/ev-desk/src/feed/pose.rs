@@ -89,6 +89,9 @@ pub(crate) struct Poses {
     active: Vec<u64>,
     headers: Vec<Header>,
     presented_tiles: Vec<(ImageKey, Status)>,
+    /// The header action that had keyboard focus when the headers were
+    /// last declared, and its row: arrows pan that drawing.
+    keyed: Option<(Id, u64)>,
 }
 
 /// The current scene of the presented ready drawing in `row`.
@@ -205,11 +208,13 @@ impl Poses {
         pose
     }
 
+    /// Moves the view of `scene` by `by`: positive x shows more of its
+    /// right, positive y more of its bottom. Returns whether it moved.
     pub(crate) fn pan_by<L, P>(
         &mut self,
         view: &SurfaceView<L, P>,
         scene: Scene,
-        by: f32,
+        by: (f32, f32),
         retirement: TileRetirement<'_>,
     ) -> bool
     where
@@ -217,13 +222,48 @@ impl Poses {
         P: Prepare<Row = L::Row>,
         L::Row: PoseRow,
     {
-        if !by.is_finite() || self::scene(view, scene.row) != Some(scene) {
+        if !by.0.is_finite() || !by.1.is_finite() || self::scene(view, scene.row) != Some(scene) {
             return false;
         }
         let pose = self.pose(scene, retirement);
         let before = pose.viewport;
-        pose.viewport.scroll((-by, 0.0));
+        pose.viewport.scroll((-by.0, -by.1));
         before != pose.viewport
+    }
+
+    /// Pans the drawing whose header action `focused` has keyboard focus
+    /// by `by`; returns whether it moved. A drawing that cannot move that
+    /// way leaves the key to ordinary handling.
+    pub(crate) fn key_pan<L, P>(
+        &mut self,
+        view: &SurfaceView<L, P>,
+        focused: Id,
+        by: (f32, f32),
+        retirement: TileRetirement<'_>,
+    ) -> bool
+    where
+        L: RowList,
+        P: Prepare<Row = L::Row>,
+        L::Row: PoseRow,
+    {
+        let Some((_, row)) = self.keyed.filter(|(id, _)| *id == focused) else {
+            return false;
+        };
+        let Some(scene) = scene(view, row) else {
+            return false;
+        };
+        self.pan_by(view, scene, by, retirement)
+    }
+
+    /// Whether a header action of this surface has keyboard focus `focused`.
+    pub(crate) fn keyed(&self, focused: Id) -> bool {
+        self.keyed.is_some_and(|(id, _)| id == focused)
+    }
+
+    /// Forgets the focused header action, as when the headers are not
+    /// declared.
+    pub(crate) fn unkey(&mut self) {
+        self.keyed = None;
     }
 
     pub(crate) fn magnify<L, P>(
@@ -508,7 +548,7 @@ impl Poses {
     /// on the drawing or an action has keyboard focus. Returns the row
     /// and action the reader pressed.
     pub(crate) fn declare_headers<L, P>(
-        &self,
+        &mut self,
         ui: &mut ev_ui::Ui,
         styles: &crate::theme::Styles,
         (view, node): (&SurfaceView<L, P>, Id),
@@ -521,8 +561,9 @@ impl Poses {
         use ev_ui::{Align, Anchor, Sizing, Style};
 
         let mut activated = None;
-        for header in &self.headers {
-            let header = *header;
+        self.keyed = None;
+        for n in 0..self.headers.len() {
+            let header = self.headers[n];
             if ui.input().scale != header.scale
                 || layout_width.is_some_and(|width| (header.width - width).abs() >= 0.01)
             {
@@ -555,7 +596,10 @@ impl Poses {
                 let style = Style::row().size(Sizing::Fixed(rect.w), Sizing::Fixed(rect.h));
                 let width_guard = layout_width.is_none().then_some(header.width);
                 let response = ui.painted_button(id, label, anchor, (node, width_guard), &style);
-                focused |= ui.focused() == Some(response.id());
+                if ui.focused() == Some(response.id()) {
+                    focused = true;
+                    self.keyed = Some((response.id(), header.id));
+                }
                 // Expand establishes the modal barrier in pre-input, like the canvas press.
                 if action < 2
                     && response.clicked()

@@ -887,12 +887,13 @@ impl MdPreview {
     /// Declares the quiet headers of the ready drawings on screen; returns
     /// the piece and action the reader pressed.
     pub(crate) fn diagram_header_controls(
-        &self,
+        &mut self,
         ui: &mut ev_ui::Ui,
         styles: &Styles,
     ) -> Option<(usize, crate::feed::pose::Action)> {
         // the expanded drawing covers the page and owns its own actions
         if self.expanded.is_some() {
+            self.poses.unkey();
             return None;
         }
         let (row, action) =
@@ -929,7 +930,23 @@ impl MdPreview {
         by: f32,
         retirement: TileRetirement<'_>,
     ) -> bool {
-        self.poses.pan_by(&self.view, scene, by, retirement)
+        self.poses.pan_by(&self.view, scene, (by, 0.0), retirement)
+    }
+
+    /// Whether the keyboard is on a header action of a drawing here.
+    pub(crate) fn diagram_keyed(&self, focused: Id) -> bool {
+        self.poses.keyed(focused)
+    }
+
+    /// Pans the drawing whose header action has keyboard focus; returns
+    /// whether it moved.
+    pub(crate) fn key_pan(
+        &mut self,
+        focused: Id,
+        by: (f32, f32),
+        retirement: TileRetirement<'_>,
+    ) -> bool {
+        self.poses.key_pan(&self.view, focused, by, retirement)
     }
 
     /// Zooms a ready drawing about `point`; returns whether it changed.
