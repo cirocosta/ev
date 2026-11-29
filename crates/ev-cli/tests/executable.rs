@@ -2505,6 +2505,110 @@ fn ask_with_argv_reads_context_only_when_requested() {
     provider.join().unwrap();
 }
 
+/// The journal of `session` as events, in order.
+fn journal_events(root: &Path, session: &str) -> Vec<Value> {
+    journal(root, session)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect()
+}
+
+/// Where `session`'s journal switches Plan mode, and where it holds the
+/// user message `prompt`.
+fn plan_and_prompt(root: &Path, session: &str, prompt: &str) -> (Vec<usize>, usize) {
+    let events = journal_events(root, session);
+    let plans = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| event["type"] == "planning")
+        .map(|(at, _)| at)
+        .collect();
+    let input = events
+        .iter()
+        .position(|event| {
+            event["type"] == "message"
+                && event["message"]["role"] == "user"
+                && event["message"]["text"] == prompt
+        })
+        .unwrap_or_else(|| panic!("no input {prompt:?} in {events:?}"));
+    (plans, input)
+}
+
+#[test]
+fn ask_plan_enters_plan_mode_before_its_input_and_prompts_stay_literal() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let server = guard(root);
+    let (sent, received) = mpsc::channel();
+    let provider = fixture_chat(root, 4, move |body| {
+        let users: Vec<_> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .map(|message| message["content"].as_str().unwrap().to_owned())
+            .collect();
+        sent.send(users).unwrap();
+        json!({"role":"assistant","content":"ok"})
+    });
+    let planned = |users: &[String]| {
+        users
+            .iter()
+            .any(|text| text.starts_with("Planning mode is on."))
+    };
+
+    // without the flag, positional and piped words are the prompt, /plan and all.
+    checked(run(root, &["ask", "--", "/plan Fix issue"]));
+    let users = received.recv().unwrap();
+    assert_eq!(users.last().unwrap(), "/plan Fix issue");
+    assert!(!planned(&users), "{users:?}");
+    let literal = server.0.list().unwrap()[0].id.clone();
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"/plan piped words\n").unwrap();
+    drop(writer);
+    let mut ev = command(root);
+    ev.arg("ask").stdin(reader);
+    checked(bounded(ev));
+    let users = received.recv().unwrap();
+    assert_eq!(users.last().unwrap(), "/plan piped words");
+    assert!(!planned(&users), "{users:?}");
+    for session in server.0.list().unwrap() {
+        let events = journal_events(root, &session.id);
+        assert!(
+            !events.iter().any(|event| event["type"] == "planning"),
+            "{events:?}"
+        );
+    }
+
+    // with it, the new session is in Plan mode before its input arrives,
+    // and the first turn's model call carries the planning guidance.
+    let output = checked(run(root, &["ask", "--json", "--plan", "--", "Fix issue"]));
+    let result = json_result(&output.stdout);
+    let session = result["session"].as_str().unwrap();
+    let users = received.recv().unwrap();
+    assert!(users.iter().any(|text| text == "Fix issue"), "{users:?}");
+    assert!(planned(&users), "{users:?}");
+    let (plans, input) = plan_and_prompt(root, session, "Fix issue");
+    assert_eq!(plans.len(), 1);
+    assert!(plans[0] < input, "Plan mode after the input");
+    let events = journal_events(root, session);
+    assert_eq!(events[plans[0]]["planning"]["enabled"], true);
+
+    // an idle session continued with --id switches the same way.
+    checked(run(
+        root,
+        &["ask", "--id", &literal, "--plan", "--", "Fix it"],
+    ));
+    let users = received.recv().unwrap();
+    assert!(users.iter().any(|text| text == "Fix it"), "{users:?}");
+    assert!(planned(&users), "{users:?}");
+    let (plans, input) = plan_and_prompt(root, &literal, "Fix it");
+    assert_eq!(plans.len(), 1);
+    assert!(plans[0] < input, "Plan mode after the input");
+    provider.join().unwrap();
+}
+
 #[test]
 fn invalid_piped_context_is_refused_before_claiming_an_idle_session() {
     let dir = tempfile::tempdir().unwrap();

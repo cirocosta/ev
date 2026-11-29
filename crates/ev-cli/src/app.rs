@@ -499,7 +499,7 @@ impl App {
     }
 
     fn ask(input: &[String]) -> Result<()> {
-        let args = Args::parse(input, &[], &["json", "stdin"])?;
+        let args = Args::parse(input, &[], &["json", "stdin", "plan"])?;
         let app = Self::find()?;
         if args.continues() {
             keeps_permissions(&args)?;
@@ -585,7 +585,7 @@ impl App {
         let session = app.create(&client, &args)?;
         say!("ev: session {}", session.id);
         let mut transcript = crate::judge::Transcript::default();
-        run_turn(&app, &client, &args, &session.id, &prompt, |event| {
+        run_turn(&app, &client, &args, &session.id, &prompt, false, |event| {
             if let Some(text) = transcript.record(event) {
                 say!("{text}");
             }
@@ -1107,8 +1107,9 @@ fn opened(status: std::io::Result<std::process::ExitStatus>, app: &Path) -> Resu
 /// keeps them for the object `ask` prints.
 fn run_ask(app: &App, client: &Client, args: &Args, session: &str, prompt: &str) -> Result<()> {
     let json = args.flag("json");
+    let plan = args.flag("plan");
     let mut activity = (!json && std::io::stderr().is_terminal()).then(String::new);
-    run_turn(app, client, args, session, prompt, |event| {
+    run_turn(app, client, args, session, prompt, plan, |event| {
         if event.kind == TYPE_STATUS {
             if let (Some(last), Some(status)) = (&mut activity, &event.status)
                 && *last != status.activity
@@ -1165,13 +1166,15 @@ fn report_signal(line: &str) {
 }
 
 /// Runs `prompt` as one input with no person attending, passing its messages,
-/// live status, code-mode calls, and turn ends to `observe`.
+/// live status, code-mode calls, and turn ends to `observe`. With `plan`,
+/// the session enters Plan mode first.
 fn run_turn(
     app: &App,
     client: &Client,
     args: &Args,
     session: &str,
     prompt: &str,
+    plan: bool,
     observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
 ) -> Result<()> {
     let resume = resume_command(args, session);
@@ -1183,7 +1186,7 @@ fn run_turn(
     };
     watch_signals(client, args, session);
     let bound = app.local_client(client).then_some(LOST_SERVER_BOUND);
-    let result = follow_turn(client, session, &input, &resume, bound, observe);
+    let result = follow_turn(client, session, &input, plan, &resume, bound, observe);
     // the signal's watcher owns the exit; this bound outlives only its death.
     if STOPPING.load(Ordering::Acquire) {
         std::thread::sleep(2 * STOP_WAIT);
@@ -1583,11 +1586,12 @@ fn submit_until(
 
 /// Submits `input` once the history is read, and returns once the turn and
 /// the delegations it started are done, or `bound`, if any, after losing the
-/// server.
+/// server. With `plan`, the session enters Plan mode just before the input.
 fn follow_turn(
     client: &Client,
     session: &str,
     input: &Input,
+    plan: bool,
     resume: &str,
     bound: Option<Duration>,
     mut observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
@@ -1652,8 +1656,7 @@ fn follow_turn(
                 }
                 let mut sent = Ok(());
                 SUBMIT.call_once(|| {
-                    UNDELIVERED.store(true, Ordering::Release);
-                    sent = submit_until(client, session, input, bound, resume);
+                    sent = plan_and_submit(client, session, input, plan, bound, resume);
                 });
                 sent?;
             }
@@ -1696,6 +1699,27 @@ fn follow_turn(
         }
     })?;
     ended
+}
+
+/// Enters Plan mode, with `plan`, and then submits `input`. Plan mode is
+/// durable, so the caller waits for the replay to show the session idle; a
+/// refusal or a lost answer sends no input, and nothing undoes a switch
+/// that may have landed.
+fn plan_and_submit(
+    client: &Client,
+    session: &str,
+    input: &Input,
+    plan: bool,
+    bound: Option<Duration>,
+    resume: &str,
+) -> Result<()> {
+    if plan && let Err(error) = client.set_planning(session, true) {
+        return Err(Error::Message(format!(
+            "cannot enter Plan mode: {error}; the prompt was not sent"
+        )));
+    }
+    UNDELIVERED.store(true, Ordering::Release);
+    submit_until(client, session, input, bound, resume)
 }
 
 /// The failure of a turn that ended, but not done.
@@ -2170,17 +2194,35 @@ mod turn_tests {
     /// A server giving each connection the next of `responses`, and then
     /// refusing them.
     fn scripted(responses: Vec<String>) -> (Client, std::thread::JoinHandle<()>) {
+        let (client, _, server) = recorded(responses);
+        (client, server)
+    }
+
+    /// `scripted`, which also says what each request asked: a command's
+    /// type, or the method and path of anything else.
+    fn recorded(
+        responses: Vec<String>,
+    ) -> (
+        Client,
+        std::sync::mpsc::Receiver<String>,
+        std::thread::JoinHandle<()>,
+    ) {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
+        let (asked, requests) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             for response in responses {
                 let (socket, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(socket);
                 let mut length = 0;
+                let mut head = String::new();
                 loop {
                     let mut line = String::new();
                     reader.read_line(&mut line).unwrap();
+                    if head.is_empty() {
+                        head = line.split(' ').take(2).collect::<Vec<_>>().join(" ");
+                    }
                     if let Some(value) = line.to_lowercase().strip_prefix("content-length: ") {
                         length = value.trim().parse().unwrap();
                     }
@@ -2190,11 +2232,16 @@ mod turn_tests {
                 }
                 let mut request = vec![0; length];
                 reader.read_exact(&mut request).unwrap();
+                let kind = serde_json::from_slice::<Value>(&request)
+                    .ok()
+                    .and_then(|body| body["type"].as_str().map(str::to_owned));
+                let _ = asked.send(kind.unwrap_or(head));
                 reader.get_mut().write_all(response.as_bytes()).unwrap();
             }
         });
         (
             Client::new(Endpoint::Tcp(address.to_string()), "fixture"),
+            requests,
             server,
         )
     }
@@ -2242,19 +2289,79 @@ mod turn_tests {
 
     /// The status and the message a followed turn fails with.
     fn follow(client: &Client) -> (String, String) {
-        let bound = Some(Duration::from_millis(300));
-        let failed = follow_turn(
-            client,
-            "abc",
-            &Input::default(),
-            "ev resume abc",
-            bound,
-            |_| Ok(()),
-        );
-        match failed.unwrap_err() {
+        match follow_plan(client, false).unwrap_err() {
             Error::Turn(status, message) => (status, message),
             error => panic!("no status: {error}"),
         }
+    }
+
+    fn follow_plan(client: &Client, plan: bool) -> Result<()> {
+        let bound = Some(Duration::from_millis(300));
+        let input = Input {
+            id: "mine".into(),
+            text: "Fix issue".into(),
+            ..Input::default()
+        };
+        follow_turn(client, "abc", &input, plan, "ev resume abc", bound, |_| {
+            Ok(())
+        })
+    }
+
+    /// A replay of an idle session, or of one whose turn got in first,
+    /// followed by the live marker.
+    fn replay(busy: bool) -> String {
+        let mut lines = vec![
+            r#"{"seq":1,"time":"2026-10-31T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/"}}"#,
+        ];
+        if busy {
+            lines.push(r#"{"seq":2,"time":"2026-10-31T00:00:00Z","type":"turn.start","turn_start":{"id":"other"}}"#);
+        }
+        lines.push(r#"{"time":"2026-10-31T00:00:00Z","type":"live"}"#);
+        lines.join("\n") + "\n"
+    }
+
+    /// The session looked idle to `ev ask --id`, but the claim's replay
+    /// shows work that got in first: no mode change and no input.
+    #[test]
+    fn a_plan_ask_that_finds_the_session_busy_changes_nothing() {
+        let (client, requests, server) =
+            recorded(vec![reply("200 OK", ""), reply("200 OK", &replay(true))]);
+        match follow_plan(&client, true).unwrap_err() {
+            Error::Turn(status, _) => assert_eq!(status, "busy"),
+            error => panic!("no status: {error}"),
+        }
+        server.join().unwrap();
+        let asked: Vec<_> = requests.try_iter().collect();
+        assert_eq!(
+            asked,
+            ["control.claim", "GET /v1/sessions/abc/events?after=0"]
+        );
+    }
+
+    #[test]
+    fn a_refused_plan_mode_sends_no_input() {
+        let (client, requests, server) = recorded(vec![
+            reply("200 OK", ""),
+            reply("200 OK", &replay(false)),
+            reply(
+                "409 Conflict",
+                r#"{"code":"conflict","error":"Pause or clear the goal before changing Plan mode"}"#,
+            ),
+        ]);
+        let error = follow_plan(&client, true).unwrap_err().to_string();
+        assert!(error.contains("cannot enter Plan mode"), "{error}");
+        assert!(error.contains("Pause or clear the goal"), "{error}");
+        assert!(error.contains("not sent"), "{error}");
+        server.join().unwrap();
+        let asked: Vec<_> = requests.try_iter().collect();
+        assert_eq!(
+            asked,
+            [
+                "control.claim",
+                "GET /v1/sessions/abc/events?after=0",
+                "planning.set"
+            ]
+        );
     }
 
     /// A rewound log replays requests this client already saw as its own.
