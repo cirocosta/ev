@@ -39,7 +39,10 @@
         private static func longPlan() throws -> FileContent {
             let rows = (1 ... 180).map { "## Step \($0)\n\nCheck the result and record the evidence for step \($0)." }
             let checklist = (1 ... 32).map { "- Check case \($0)." }.joined(separator: "\n")
-            let content = (["# Release plan", "**Café**", checklist] + rows + ["## Ready to release"])
+            // inline code that wraps, which must not take a hyphen.
+            let code = "1. In `next_remote_request`, call `stream.set_nonblocking(false).unwrap()` "
+                + "immediately after obtaining the accepted stream and before `request`."
+            let content = (["# Release plan", "**Café**", code, checklist] + rows + ["## Ready to release"])
                 .joined(separator: "\n\n")
             let data = try JSONSerialization.data(withJSONObject: [
                 "path": "plan.md", "version": "gallery-plan", "content": content,
