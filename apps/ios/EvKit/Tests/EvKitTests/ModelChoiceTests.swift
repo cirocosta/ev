@@ -102,6 +102,9 @@ private let usual = ModelSelection(choice: ModelChoice(provider: "router", model
     // the remembered model is the usual one: nothing was picked by hand.
     let blank = ModelSelection(choice: ModelChoice(provider: "", model: ""), effort: "")
     #expect(catalog.settled(blank, usual: catalog.usual(usual, remembered: opus)) == opus)
+    // another machine's usual, carried here, takes this one's effort too.
+    let carried = ModelSelection(choice: ModelChoice(provider: "router", model: "shared"), effort: "low")
+    #expect(catalog.settled(carried, usual: catalog.usual(usual, remembered: opus)) == opus)
 
     // a model the server stopped offering gives way to its default.
     let gone = ModelSelection(choice: ModelChoice(provider: "claude", model: "retired"), effort: "high")

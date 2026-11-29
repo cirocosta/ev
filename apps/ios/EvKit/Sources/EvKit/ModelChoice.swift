@@ -82,13 +82,15 @@ public extension Catalog {
     /// What `selection` becomes on this server, whose usual choice and
     /// effort are `usual`. A choice the server offers stays exactly as it
     /// is, with an effort it can run at. One nobody picked follows the
-    /// server's usual. A deliberate pick the server does not offer falls
+    /// server's usual, effort and all. A deliberate pick the server does not offer falls
     /// back to the usual too, and is then no longer deliberate: the caller
     /// sees that and says so.
     func settled(_ selection: ModelSelection, usual: ModelSelection) -> ModelSelection {
         var next = selection
         if !selection.deliberate || selection.choice.model.isEmpty || !offers(selection.choice) {
-            next.choice = usual.choice
+            // the machine's usual choice comes with its usual effort, not
+            // the effort another machine's choice had.
+            next = usual
             next.deliberate = false
         }
         if next.effort.isEmpty {
