@@ -348,7 +348,7 @@ private final class Looks: Sendable {
 @Test func twoServersSessionsDoNotShareALog() throws {
     let a = try EventLog.key(base: #require(URL(string: "http://a:7448")), session: "s")
     let b = try EventLog.key(base: #require(URL(string: "http://b:7448")), session: "s")
-    #expect(a == "d6cd01c941b32a9d7afd5788.043a718774c572bd8a25adbe")
+    #expect(a == "d6cd01c941b32a9d7afd5788.e3b0c44298fc1c149afbf4c8.043a718774c572bd8a25adbe")
     #expect(a != b)
 }
 
@@ -359,7 +359,7 @@ private final class Looks: Sendable {
     let log = EventLog(directory: scratch())
     let order = OSAllocatedUnfairLock(initialState: [String]())
     let other = Task { @MainActor in order.withLock { $0.append("main actor") } }
-    try await log.forget(base: #require(URL(string: "http://a:7448")))
+    try await log.forget(base: #require(URL(string: "http://a:7448")), pairing: "")
     order.withLock { $0.append("forgot") }
     await other.value
     #expect(order.withLock { $0 } == ["main actor", "forgot"])
@@ -376,8 +376,25 @@ private final class Looks: Sendable {
     for key in keys {
         log.keep(key, [line(1)], in: log.kept(key).generation)
     }
-    await log.forget(base: a)
+    await log.forget(base: a, pairing: "")
     #expect(keys.map { log.kept($0).cursor } == [0, 0, 1])
+}
+
+/// Forgetting one pairing of an address leaves what a later pairing at
+/// the same address keeps (#1904).
+@Test func forgettingAPairingLeavesTheNextOneAtItsAddress() async throws {
+    let log = EventLog(directory: scratch())
+    let a = try #require(URL(string: "http://a:7448"))
+    let (old, new) = (
+        EventLog.key(base: a, pairing: "p1", session: "s"),
+        EventLog.key(base: a, pairing: "p2", session: "s")
+    )
+    #expect(old != new)
+    for key in [old, new] {
+        log.keep(key, [line(1)], in: log.kept(key).generation)
+    }
+    await log.forget(base: a, pairing: "p1")
+    #expect([old, new].map { log.kept($0).cursor } == [0, 1])
 }
 
 /// A follower that opened a session with nothing kept has no file yet:
@@ -389,7 +406,7 @@ private final class Looks: Sendable {
     let base = try #require(URL(string: "http://a:7448"))
     let key = EventLog.key(base: base, session: "s")
     let follower = log.kept(key).generation
-    await log.forget(base: base)
+    await log.forget(base: base, pairing: "")
     log.keep(key, [line(1)], in: follower)
     #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
     #expect(EventLog(directory: dir).kept(key).cursor == 0)

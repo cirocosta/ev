@@ -21,18 +21,19 @@ final class AppModel {
     private let vault: Vault
     private let defaults: UserDefaults
     @ObservationIgnored private var restoration: Task<Void, Never>?
-    /// Deletes what this device kept of a removed machine's sessions.
-    private let purge: @Sendable (URL) async -> Void
-    /// The purges still running, by address: a machine paired again at
-    /// one is listed after it, or the purge would delete what the new
-    /// pairing keeps, as their logs are named by the address.
-    @ObservationIgnored private var purges: [URL: Task<Void, Never>] = [:]
+    /// Deletes what this device kept of one pairing's sessions, by its
+    /// address and pairing id: a machine removed, or paired again. The
+    /// logs are named by both, so a new pairing at the address never
+    /// waits for the old one's to go (#1904).
+    private let purge: @Sendable (URL, String) async -> Void
 
     init(
         store: CredentialStore = Keychain(service: "dev.cirocosta.ev.mobile"),
         defaults: UserDefaults = .standard,
         environment env: [String: String] = ProcessInfo.processInfo.environment,
-        purge: @escaping @Sendable (URL) async -> Void = { await EventLog.standard?.forget(base: $0) }
+        purge: @escaping @Sendable (URL, String) async -> Void = {
+            await EventLog.standard?.forget(base: $0, pairing: $1)
+        }
     ) {
         vault = Vault(store: store)
         self.defaults = defaults
@@ -112,14 +113,17 @@ final class AppModel {
         // token or none: what the earlier one kept is not this one's.
         var endpoint = endpoint
         endpoint.pairing = UUID().uuidString
-        setPairing(endpoint.pairing, for: endpoint.baseURL.absoluteString)
-        // after the write: a removal at this address may have begun its
-        // purge meanwhile.
-        await purges[endpoint.baseURL]?.value
-        // read after the waits: another pairing may have landed meanwhile.
+        let address = endpoint.baseURL.absoluteString
+        let retired = (defaults.dictionary(forKey: Self.pairingsKey) as? [String: String])?[address]
+        setPairing(endpoint.pairing, for: address)
         let rest = clients.filter { $0.endpoint.baseURL != endpoint.baseURL }
         defaults.set((rest.map(\.endpoint) + [endpoint]).map(\.baseURL.absoluteString), forKey: Self.listKey)
         clients = rest + [EvClient(endpoint: endpoint)]
+        // what the pairing this replaces kept goes, off the main actor
+        // and unwaited: the new one's logs are named apart from it.
+        if let retired {
+            Task { [purge, url = endpoint.baseURL] in await purge(url, retired) }
+        }
     }
 
     /// Forgets one pairing. Its credential goes first, so a failure
@@ -127,16 +131,14 @@ final class AppModel {
     func remove(_ url: URL) async throws {
         await restoration?.value
         try await vault.delete(account: url.absoluteString)
+        let retired = (defaults.dictionary(forKey: Self.pairingsKey) as? [String: String])?[url.absoluteString]
         let rest = clients.filter { $0.endpoint.baseURL != url }
         defaults.set(rest.map(\.endpoint.baseURL.absoluteString), forKey: Self.listKey)
         setPairing(nil, for: url.absoluteString)
         clients = rest
         // and what this device kept of its sessions, off the main actor.
-        let purging = Task { [purge] in await purge(url) }
-        purges[url] = purging
-        await purging.value
-        if purges[url] == purging {
-            purges[url] = nil
+        if let retired {
+            await Task { [purge] in await purge(url, retired) }.value
         }
     }
 
