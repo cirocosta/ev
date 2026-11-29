@@ -1148,6 +1148,8 @@ impl Refs {
     /// Replaces `range` of the message with `with` as one edit that undo
     /// takes back, moving the pills after it.
     fn replace(&mut self, message: &mut TextFieldState, range: Range<usize>, with: &str) {
+        // `known` is set from the result below: what came before is followed
+        self.follow_edits(message);
         message.select(range.start, range.end);
         message.insert(with);
         let edit = (range.start, range.end, with.len());
@@ -1378,6 +1380,7 @@ impl Refs {
 
     /// Removes the pill with the open editor, its words, and one space.
     pub(crate) fn remove_open(&mut self, message: &mut TextFieldState) {
+        self.follow_edits(message);
         let Some(range) = self
             .open
             .and_then(|id| self.pill(id))
@@ -1413,6 +1416,7 @@ impl Refs {
     /// Makes a pill of every reference that reads, the last one too
     /// though nothing follows it: what a message says when it is sent.
     pub(crate) fn finish(&mut self, message: &mut TextFieldState, taken: &dyn Fn(&str) -> bool) {
+        self.follow_edits(message);
         self.lift_where(message, taken, &|_, _| true);
     }
 

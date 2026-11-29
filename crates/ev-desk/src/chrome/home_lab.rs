@@ -518,7 +518,9 @@ fn card(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, draft: &mut Draft) 
             draft.focus = true;
         }
         // pills in a quiet link tint; tokens that do not read in the
-        // danger tint, once the caret has left them
+        // danger tint, once the caret has left them. edits made outside
+        // the field move the pills first
+        draft.refs.follow_edits(&draft.message);
         draft.refs.paint_marks(&mut draft.message);
         let mut keys = draft.refs.keys(&draft.message);
         let response = ui.text_field_with_hook(

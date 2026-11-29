@@ -843,7 +843,10 @@ fn message_box(
         let id = Id::new("message-field");
         let mut held_send = false;
         // sources typed with @ become pills; the pills' keys go first, so a
-        // pill is one unit and a source token's strip has its keys
+        // pill is one unit and a source token's strip has its keys. edits
+        // made outside the field (the +, a mention picked) move the pills
+        // first: none of them completes a token
+        refs.follow_edits(message);
         refs.paint_marks(message);
         let asked;
         let response = if let Some(with) = facts.directories {
