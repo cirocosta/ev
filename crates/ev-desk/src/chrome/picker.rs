@@ -108,7 +108,7 @@ impl Staged {
         if !self.model.is_empty() {
             let listed = models.providers.iter().any(|p| {
                 (self.provider.is_empty() || p.name == self.provider)
-                    && p.models.iter().any(|m| *m == self.model)
+                    && p.models.contains(&self.model)
             });
             if !listed {
                 *self = Self::default();
@@ -117,7 +117,7 @@ impl Staged {
         }
         if !self.effort.is_empty() && !self.model.is_empty() {
             let efforts = models.efforts_for(&self.provider, &self.model);
-            if !efforts.is_empty() && !efforts.iter().any(|e| *e == self.effort) {
+            if !efforts.is_empty() && !efforts.contains(&self.effort) {
                 self.effort.clear();
             }
         }

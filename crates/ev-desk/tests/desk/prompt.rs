@@ -256,7 +256,10 @@ fn a_running_turns_prompt_carries_its_prompt_and_collapse_actions() {
         &mut rig,
         |b| matches!(b, RowBody::Text(t) if t.role == ev_live::row::model::Role::User),
     )[0];
-    assert!(rows_where(&mut rig, |b| matches!(b, RowBody::TurnEnd(_))).is_empty());
+    assert_eq!(
+        rows_where(&mut rig, |b| matches!(b, RowBody::TurnEnd(_))),
+        []
+    );
     let hover = |rig: &mut Rig| {
         let rect = screen::row(rig, prompt.1)
             .expect("the prompt on screen")
