@@ -898,8 +898,14 @@ fn a_reference_that_does_not_read_keeps_home_from_starting() {
         rig.desk().start_message(),
         Some("review @gh-pr:cirocosta/ev#tip now")
     );
-    // the footer says what is wrong once the caret has left the token
-    assert!(rig.rect_of("Fix the red reference, or esc on it").is_some());
+    // Enter put the caret in the token: its strip says why it cannot start
+    assert!(
+        rig.desk()
+            .home_strip()
+            .is_some_and(|s| s.contains("not a pull request number")),
+        "{:?}",
+        rig.desk().home_strip()
+    );
 }
 
 #[test]
