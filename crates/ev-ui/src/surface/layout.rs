@@ -53,6 +53,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         }
         if !self.dirty {
             self.sweep_step();
+            self.free_spent();
             return self.last.clone();
         }
         let scroll = self.settle();
@@ -72,6 +73,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         // as many rows as moved
         self.plan_sweep();
         self.sweep_step();
+        self.free_spent();
         #[allow(clippy::cast_possible_truncation)] // the lossy f32 values are documented
         let layout = SurfaceLayout {
             needs_frame: unready > 0,
@@ -85,6 +87,17 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.dirty = unready > 0;
         self.last = layout.clone();
         layout
+    }
+
+    /// Hands the chunks the sweep released to the pool to free, now: the
+    /// scheduler's batch went out before the sweep ran, and a frame with
+    /// nothing to schedule sends none. Only spent chunks go this way; jobs
+    /// and cancels wait for the scheduler, which reads their answers.
+    fn free_spent(&mut self) {
+        let batch = &self.batch;
+        if !batch.spent.is_empty() && batch.jobs.is_empty() && batch.cancels.is_empty() {
+            self.pool.apply(&mut self.batch);
+        }
     }
 
     /// Stages a width change without replacing the last presented rows.

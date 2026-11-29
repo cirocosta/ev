@@ -333,6 +333,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.schedule_time
     }
 
+    /// Released chunks not yet handed to the pool to free, for tests: a
+    /// layout leaves none behind.
+    #[doc(hidden)]
+    pub fn spent_waiting(&self) -> usize {
+        self.batch.spent.len()
+    }
+
     /// The counters as of the last `layout`.
     pub fn stats(&self) -> &SurfaceStats {
         &self.stats

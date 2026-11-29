@@ -68,6 +68,36 @@ fn chunks_beyond_the_retention_window_are_dropped_and_rebuilt() {
     assert_eq!(surface.row_top(100), Some(0.0));
 }
 
+/// The sweep's released chunks reach the pool on the frame that released
+/// them, scrolled or still: a quiet frame must not hold them back.
+#[test]
+fn chunks_the_sweep_releases_are_freed_on_quiet_frames_too() {
+    let mut rig = Rig::new();
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    let list = rows(30_000);
+    surface.set_rows(list.clone(), &everything(&list));
+    for id in (1..=6000u64).step_by(100) {
+        jump(&mut rig, &mut surface, &pool, id);
+    }
+    // a far jump: the sweep releases the old neighborhood over many frames
+    surface.scroll_to(Anchor::Row {
+        id: 25_000,
+        offset: 0.0,
+    });
+    let mut released = 0;
+    let mut previous = surface.stats().chunks_retained;
+    for _ in 0..300 {
+        pool.run_pending(usize::MAX);
+        rig.frame(&mut surface, VIEW, Duration::ZERO);
+        let now = surface.stats().chunks_retained;
+        released += previous.saturating_sub(now);
+        previous = now;
+        assert_eq!(surface.spent_waiting(), 0, "released chunks were held back");
+    }
+    assert!(released > 0, "the sweep released the old chunks");
+}
+
 /// A snapshot arrives every frame, as a stream gives them (the last row
 /// gets a new revision, and rows are appended): the retention sweep must
 /// still get through the whole list, because a layout visits only a few
