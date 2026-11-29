@@ -240,6 +240,14 @@ impl ToolSet {
             None => self.shells.list(),
         }
     }
+    /// How many background processes still run, wherever the core tools
+    /// run: a listing counts them for every session it describes.
+    pub fn running_shells(&self) -> usize {
+        match &self.runner {
+            Some(runner) => runner.running_shells(),
+            None => self.shells.running_count(),
+        }
+    }
     /// Emergency cleanup for an owned local command after publication fails.
     pub fn abort_local_shell(&self, id: &str) {
         if self.runner.is_none() {

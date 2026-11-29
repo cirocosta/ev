@@ -813,7 +813,7 @@ impl Manager {
             let source = Source::Loaded {
                 session: Arc::downgrade(&session),
                 version: session.summary_version.load(Ordering::Acquire),
-                shells: session.shells().iter().filter(|s| s.running).count(),
+                shells: session.running_shells(),
             };
             if let Some(shared) = shared.as_mut().and_then(|s| s.get(id, &source)) {
                 return Some(Ok(shared));
@@ -1282,7 +1282,7 @@ impl Manager {
             });
             if let Some(count) = counted {
                 *count += 1;
-                counts.shells += session.shells().iter().filter(|s| s.running).count() as u64;
+                counts.shells += session.running_shells() as u64;
             }
         }
         counts
@@ -1801,6 +1801,10 @@ impl Session {
         let tools = self.tools.get().cloned();
         tools.map_or_else(Vec::new, |tools| tools.shells())
     }
+    /// How many of [`Self::shells`] still run.
+    pub fn running_shells(&self) -> usize {
+        self.tools.get().map_or(0, |tools| tools.running_shells())
+    }
     /// The row of this session for a create request that asked for
     /// `permissions` and made or found it. An existing id answers with the
     /// session it names and the mode that one started in, so a caller that
@@ -1823,7 +1827,7 @@ impl Session {
         // a listing or a client reads it: keep the summary current for
         // the next one.
         self.summaries_read.store(uptime(), Ordering::Relaxed);
-        let shells = self.shells().iter().filter(|s| s.running).count();
+        let shells = self.running_shells();
         let mut info = self.summary();
         info["shells"] = json!(shells);
         info
@@ -3532,7 +3536,7 @@ impl Last {
                 Some((session, version, shells)) => {
                     let session = session.upgrade()?;
                     if session.summary_version.load(Ordering::Acquire) != *version
-                        || session.shells().iter().filter(|s| s.running).count() != *shells
+                        || session.running_shells() != *shells
                     {
                         return None;
                     }

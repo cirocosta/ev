@@ -1379,6 +1379,9 @@ impl ev_tools::worker::Runner for Restarting {
     fn shells(&self) -> Vec<ev_tools::shell::Info> {
         self.inner.shells()
     }
+    fn running_shells(&self) -> usize {
+        self.inner.running_shells()
+    }
     fn current_shells(&self) -> Option<Vec<ev_tools::shell::Info>> {
         self.inner.current_shells()
     }
