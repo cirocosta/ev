@@ -49,6 +49,39 @@ fn coming_back_to_a_session_tab_puts_the_keyboard_in_its_message_box() {
     );
 }
 
+fn typed(rig: &mut Rig, c: char, hardware: u16) {
+    let event = ev_host::KeyEvent::new(
+        ev_host::KeyState::Down,
+        Key::Char {
+            typed: c,
+            base: c.to_ascii_lowercase(),
+        },
+    )
+    .with_code(hardware)
+    .with_text(&c.to_string());
+    rig.send(ev_host::Event::Key(event));
+    rig.pump();
+}
+
+#[test]
+fn words_typed_while_the_feed_has_the_keyboard_start_a_message() {
+    let mut rig = Rig::new(calm(), 0);
+    rig.ready();
+    let a = key_of(&rig, 0);
+    rig.desk().open_session(&a);
+    rig.nudge();
+    rig.type_text("draft ");
+    rig.desk().focus_feed();
+    rig.nudge();
+    // issue 1918: these keys were dropped. Without a search, even `n`
+    // is a letter of the message
+    typed(&mut rig, 'n', code::N);
+    assert_eq!(composer_text(&mut rig), "draft n", "the box took the key");
+    // the box has the keyboard now, so the rest goes there directly
+    rig.type_text("ow");
+    assert_eq!(composer_text(&mut rig), "draft now");
+}
+
 struct Starter;
 
 impl Source for Starter {

@@ -1170,7 +1170,7 @@ fn archive_footer(ui: &mut Ui, styles: &crate::theme::Styles, under: bool) -> bo
 
 /// What the reader did with the keyboard or the wheel over the feed in
 /// a frame.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 // independent facts of one frame, not a state machine
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct FeedKeys {
@@ -1186,6 +1186,9 @@ pub(crate) struct FeedKeys {
     pub(crate) previous: bool,
     /// Esc.
     pub(crate) escape: bool,
+    /// The words typed with no command modifier, which belong in the
+    /// message box unless a search takes them.
+    pub(crate) typed: Option<String>,
 }
 
 /// What the reader did with the wheel or the keys while the feed had them.
@@ -1213,6 +1216,16 @@ fn feed_input(ui: &Ui, feed: Id) -> FeedKeys {
                     Key::Char { typed: 'n', .. } if plain => keys.next = true,
                     Key::Char { typed: 'N', .. } if plain => keys.previous = true,
                     _ => {}
+                }
+                // a space keeps scrolling the feed; printable words go on
+                if plain
+                    && !e.consumed()
+                    && !matches!(k.key, Key::Char { typed: '/', .. })
+                    && let Some(text) = k.text.as_deref()
+                    && text.chars().any(|c| !c.is_whitespace())
+                    && !text.chars().any(char::is_control)
+                {
+                    keys.typed.get_or_insert_with(String::new).push_str(text);
                 }
             }
             _ => {}

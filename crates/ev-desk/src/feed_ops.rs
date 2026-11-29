@@ -721,6 +721,18 @@ impl Desk {
         };
         let mut opened = false;
         let mut close = false;
+        // words typed while the feed has the keyboard are the start of a
+        // message, not dropped: the box takes the keyboard and them. A
+        // search keeps its own keys (`n`, `N`)
+        if !keys.slash
+            && !tab.data.searching()
+            && let Some(text) = keys.typed.as_deref()
+        {
+            tab.data.composer.field.insert(text);
+            tab.data.composer.focus();
+            self.again = true;
+            return;
+        }
         if keys.slash {
             let back = feed.map_or(Back::Composer, Back::Node);
             tab.data.start_search(&waker, back);
