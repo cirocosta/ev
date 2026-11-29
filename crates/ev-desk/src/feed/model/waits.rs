@@ -23,8 +23,15 @@ pub(crate) struct Waits {
     pub revision: u32,
 }
 
-/// The window's state of nonblocking question cards, by row id.
-pub(crate) type Cards = rustc_hash::FxHashMap<u64, Card>;
+/// The window's state of nonblocking question cards.
+#[derive(Default)]
+pub(crate) struct Cards {
+    /// By card id: the painter of a card row reads its own.
+    pub looks: rustc_hash::FxHashMap<Arc<str>, Card>,
+    /// The rows whose looks this state may change from the one before:
+    /// only those paint again.
+    pub rows: Vec<u64>,
+}
 
 /// What this window is doing about one card. Where the card stands is the
 /// journal's (its row's status); this is only what is on its way here.
