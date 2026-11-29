@@ -108,54 +108,6 @@ public final class EventLog: Sendable {
         }
     }
 
-    /// What a read of a log gave: its records, the last of them, and which
-    /// file they are the start of, to add to that file and no other.
-    ///
-    /// The records come as their lines, checked but not decoded: a long
-    /// log is decoded a slice at a time by whoever hands it over, so it
-    /// is never held whole as events (#1903).
-    public struct Kept: Sendable {
-        /// The records' lines, after the seq asked for.
-        public var lines: Lines = .init()
-        public var cursor: UInt64
-        public var generation: UInt64
-        /// The life of the journal the records were read from, when the
-        /// server named it and the file is still the one it was named for.
-        public var lineage: String?
-        /// How many lines were decoded to give this, and how many bytes
-        /// were passed over undecoded, for tests.
-        var decoded = 0, passed = 0
-
-        /// Every record, decoded at once: for a short log, or a test.
-        public var events: [Event] {
-            lines.events(0 ..< lines.count)
-        }
-    }
-
-    /// Kept lines, a copy of their bytes with where each line is, which a
-    /// change to the file after the read cannot touch.
-    public struct Lines: Sendable {
-        var data = Data()
-        var ranges: [Range<Int>] = []
-
-        public var count: Int {
-            ranges.count
-        }
-
-        /// The records of lines `slice`, decoded; it stops before a line
-        /// that does not decode, which the read's check makes rare.
-        public func events(_ slice: Range<Int>) -> [Event] {
-            let decoder = JSONDecoder()
-            var events: [Event] = []
-            events.reserveCapacity(slice.count)
-            for range in ranges[slice] {
-                guard let event = try? decoder.decode(Event.self, from: data[range]) else { break }
-                events.append(event)
-            }
-            return events
-        }
-    }
-
     /// The kept records of a log after seq `after`, and the last of all
     /// of them. A line that is not the record after the one before it ends
     /// the log there: it is what a write cut short leaves, and the file is
@@ -277,6 +229,32 @@ public final class EventLog: Sendable {
         checked.withLock { $0 += after.decoded - before.decoded }
         reading = after
         return lines
+    }
+
+    /// Ends a read at line `index` of `lines`, its last slice: the line
+    /// passed the seq check but is no event, so the file is cut back to
+    /// the records before it, and what it holds is noted as that, never
+    /// as the unread rest (#1903). Nothing changes when the file is no
+    /// longer the read's: the read is then lost.
+    public func cut(_ key: String, _ reading: inout Reading, at index: Int, of lines: Lines) {
+        let url = file(key)
+        let offset = lines.offset(of: index)
+        var ended = reading
+        ended.cursor = reading.cursor - UInt64(lines.count - index)
+        ended.done = true
+        let pinned = ended
+        let kept = entry(key).state.withLock { state -> Bool in
+            guard state.generation == pinned.generation, let handle = try? FileHandle(forUpdating: url),
+                  let identity = Self.identity(handle), identity.file == pinned.file,
+                  (try? handle.truncate(atOffset: UInt64(offset))) != nil
+            else { return false }
+            try? handle.close()
+            state.held = Held(cursor: pinned.cursor, bytes: UInt64(offset), file: identity.file)
+            state.lineage = pinned.cursor > 0 ? pinned.lineage : nil
+            return true
+        }
+        ended.lost = !kept
+        reading = ended
     }
 
     /// Adds records to the log read as `generation`: each with its seq, in
@@ -452,7 +430,8 @@ private extension EventLog {
         func lines(of data: Data) -> Lines {
             guard let start = records.first?.lowerBound, let end = records.last?.upperBound else { return Lines() }
             let copy = Data(data[(data.startIndex + start) ..< (data.startIndex + end)])
-            return Lines(data: copy, ranges: records.map { ($0.lowerBound - start) ..< ($0.upperBound - start) })
+            let ranges = records.map { ($0.lowerBound - start) ..< ($0.upperBound - start) }
+            return Lines(data: copy, ranges: ranges, start: start)
         }
     }
 
