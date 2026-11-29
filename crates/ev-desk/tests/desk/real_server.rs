@@ -538,8 +538,32 @@ async fn cancelling_a_follow_with_a_full_channel_releases_the_subscription() {
     server.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_settled_session_is_followed_without_loading_it_and_across_loads() {
+#[test]
+fn a_settled_session_is_followed_without_loading_it_and_across_loads() {
+    // Re-exec so this restart owns its process. The server's flock on its
+    // state directory belongs to the open file, and a child another test
+    // forks shares that file until exec; the new server then sees "another
+    // ev server owns this state directory".
+    const CHILD: &str = "EV_DESK_RESTART_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "real_server::a_settled_session_is_followed_without_loading_it_and_across_loads",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .expect("isolated restart test");
+        assert!(status.success(), "isolated restart test failed");
+        return;
+    }
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(followed_across_loads());
+}
+
+async fn followed_across_loads() {
     let scratch = Scratch::new();
     let mut server = Server::start(&scratch, false).await;
     let work = server.work();
