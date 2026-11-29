@@ -4,8 +4,9 @@
 //! its corner is concentric with the pill's), the name (at most 180
 //! points), what the chip says (`Preparing`, `37%`, the size, or
 //! `Failed`), a Retry on a failed chip, and a remove cross. On editable
-//! images the body opens the canvas. Ready session images also have a Preview
-//! button. Edit, Preview and Remove share the pill as sibling controls. The first chip starts on the box's edge, 4 above it.
+//! images a click anywhere on the pill but the cross opens the canvas; no
+//! icon says so, the pointer does. The first chip starts on the box's
+//! edge, 4 above it.
 //!
 //! The tree has no image node: the thumbnail's node is reserved here and
 //! the picture is drawn from `App::paint` (`Desk::paint_chips`), dimmed
@@ -159,22 +160,6 @@ pub(crate) fn show(
                         &faint
                     };
                     ui.label(Id::new("detail"), &chip.detail, style, false);
-                    if edit {
-                        ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
-                        let pencil = Style::row()
-                            .size(Sizing::Fixed(THUMB), Sizing::Fixed(THUMB))
-                            .align(Align::Center, Align::Center);
-                        ui.container(Id::new("pencil"), &pencil, |ui| {
-                            icons::declare(
-                                ui,
-                                marks,
-                                Id::new("icon"),
-                                Icon::Pencil,
-                                icon::SMALL,
-                                role::TEXT_2,
-                            );
-                        });
-                    }
                 };
                 if edit {
                     // a press on an older image revision must not open its replacement
@@ -192,31 +177,6 @@ pub(crate) fn show(
                     }
                 } else {
                     ui.container(Id::new("body"), &body, contents);
-                }
-                if free
-                    && chip.annotatable().is_some()
-                    && let Some(buttons) = previews.as_mut()
-                {
-                    let ticket = chip.ticket();
-                    let id = Id::new("preview").with(ticket);
-                    buttons.push(PreviewButton {
-                        node: ui.scoped(id),
-                        chip: chip.id,
-                        ticket,
-                    });
-                    if icon_button(
-                        ui,
-                        marks,
-                        id,
-                        "Preview image",
-                        Icon::Search,
-                        IconButton {
-                            radius: THUMB_RADIUS,
-                            ..IconButton::INLINE
-                        },
-                    ) {
-                        out.preview = Some((chip.id, ticket));
-                    }
                 }
                 if bad && chip.can_retry() && free {
                     let look = IconButton {
