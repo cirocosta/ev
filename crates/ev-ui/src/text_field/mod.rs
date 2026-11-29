@@ -652,7 +652,10 @@ impl Ui<'_> {
     /// clipboard's image at a paste shortcut only while this widget holds
     /// the keyboard. Declare it every frame the widget is on screen.
     pub fn accept_pasted_image(&mut self, id: Id) {
-        self.core.clipboard.accepts = Some(id);
+        let accepting = &mut self.core.clipboard.accepting;
+        if !accepting.contains(&id) {
+            accepting.push(id);
+        }
     }
 
     /// The clipboard's image, encoded, when the newest paste
@@ -661,7 +664,8 @@ impl Ui<'_> {
     /// takes it only while it holds focus. Copying its bytes and decoding
     /// them are for a worker.
     pub fn take_pasted_image(&mut self) -> Option<ev_host::ClipboardImage> {
-        self.core.clipboard.image.take()
+        let focus = self.core.inter.focus?;
+        self.take_pasted_image_for(focus)
     }
 
     /// Takes the image for its focused field, or for the field whose accepted
@@ -676,7 +680,16 @@ impl Ui<'_> {
         } else {
             self.core.inter.focus == Some(field)
         };
-        owns_paste.then(|| self.take_pasted_image()).flatten()
+        // the image is the field's that read it, and only while it still
+        // takes images this frame: it is not passed on to another
+        let clipboard = &mut self.core.clipboard;
+        let held = clipboard
+            .image
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == field && clipboard.accepting.contains(&field));
+        (owns_paste && held)
+            .then(|| clipboard.image.take().map(|(_, image)| image))
+            .flatten()
     }
 
     /// Puts `text` on the system clipboard. The driver hands it to the

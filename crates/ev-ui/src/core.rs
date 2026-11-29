@@ -61,13 +61,17 @@ pub(crate) struct Clipboard {
     pub pastes: Vec<(usize, Option<String>)>,
     /// Text staged for a host write after the frame.
     pub pending: Option<String>,
-    /// The clipboard's image, read for a paste shortcut that found no text:
-    /// kept for the frame that handles that shortcut and no longer.
-    pub image: Option<ev_host::ClipboardImage>,
-    /// The widget that takes a pasted image, as the last frame declared:
-    /// the driver reads the clipboard's image only while that widget has
-    /// the keyboard.
-    pub accepts: Option<crate::Id>,
+    /// The clipboard's image, read for a paste shortcut that found no text,
+    /// with the field that had the keyboard then: kept for the frame that
+    /// handles that shortcut, for that field only, and no longer.
+    pub image: Option<(crate::Id, ev_host::ClipboardImage)>,
+    /// The widgets that take a pasted image, as the last frame declared
+    /// them: the driver reads the clipboard's image only while one of
+    /// them has the keyboard.
+    pub accepted: Vec<crate::Id>,
+    /// The widgets declared so far in this frame; they become `accepted`
+    /// when it ends, so a widget no longer declared stops taking images.
+    pub accepting: Vec<crate::Id>,
 }
 
 impl Clipboard {
