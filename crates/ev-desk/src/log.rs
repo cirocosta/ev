@@ -1,4 +1,6 @@
-//! The panic record: one line per panic in `$EV_STATE/logs/view.log`.
+//! The panic record: one line per panic in `$EV_STATE/logs/view.log`,
+//! with the installed app's server start ([`note`]) and the output of the
+//! CLI it runs.
 //!
 //! Finder starts the viewer with stderr on `/dev/null`, so the default
 //! hook's message is lost with the process; this file names the line
@@ -90,16 +92,29 @@ pub fn rotate(path: &Path) -> io::Result<()> {
 }
 
 /// The text of one record.
-fn record(info: &PanicHookInfo<'_>, backtrace: bool) -> String {
+/// Now, in UTC with milliseconds, as a record starts.
+fn now() -> String {
     // not `Utc::now`, which panics on a clock before 1970.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let time = i64::try_from(now.as_secs())
+    i64::try_from(now.as_secs())
         .ok()
         .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, now.subsec_nanos()))
         .unwrap_or_default()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Appends one line about the viewer's own start to the log at `path`,
+/// for what a Finder launch, with stderr on `/dev/null`, would lose.
+pub(crate) fn note(path: &Path, message: &str) {
+    let line = format!("{} ev-view: {message}\n", now());
+    // a failed write has nowhere to be reported
+    let _ = append(path, line.as_bytes());
+}
+
+fn record(info: &PanicHookInfo<'_>, backtrace: bool) -> String {
+    let time = now();
     let thread = std::thread::current();
     let name = thread.name().unwrap_or("<unnamed>");
     let mut text = format!("{time} thread '{name}' panicked at ");
@@ -221,6 +236,25 @@ mod tests {
             .position(|line| line.starts_with("    fn fail() {"))
             .unwrap();
         u32::try_from(index).unwrap() + 1
+    }
+
+    #[test]
+    fn a_note_is_one_timestamped_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("logs").join("view.log");
+        note(&log, "cannot run /gone/ev: No such file or directory");
+        note(&log, "second");
+        let text = fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(
+            lines[0].ends_with(" ev-view: cannot run /gone/ev: No such file or directory"),
+            "{text}"
+        );
+        assert!(
+            lines[0].starts_with("20") && lines[0].contains('T'),
+            "{text}"
+        );
     }
 
     #[test]

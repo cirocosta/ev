@@ -102,17 +102,23 @@ pub fn start(log: &Path) {
     else {
         return;
     };
+    let path = log.to_path_buf();
     let log = crate::log::opened(log).map_or_else(|_| Stdio::null(), Stdio::from);
     let mut command = command(&cli, var, log);
+    let note = path.clone();
     let spawned = std::thread::Builder::new()
         .name("ev server start".into())
         .spawn(move || match command.status() {
             Ok(status) if status.success() => {}
-            Ok(status) => eprintln!("ev-view: {} {COMMAND}: {status}", cli.display()),
-            Err(error) => eprintln!("ev-view: cannot run {}: {error}", cli.display()),
+            Ok(status) => {
+                crate::log::note(&note, &format!("{} {COMMAND}: {status}", cli.display()));
+            }
+            Err(error) => {
+                crate::log::note(&note, &format!("cannot run {}: {error}", cli.display()));
+            }
         });
     if let Err(error) = spawned {
-        eprintln!("ev-view: cannot start the server thread: {error}");
+        crate::log::note(&path, &format!("cannot start the server thread: {error}"));
     }
 }
 
