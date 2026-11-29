@@ -73,6 +73,10 @@ pub(super) struct WindowShared {
     pub(super) traffic_lights: Cell<Option<(f32, f32)>>,
     /// This window's share of secure event input.
     pub(super) secure: super::secure::Secure,
+    /// The screen reader's elements under the content view, built from
+    /// the last `set_semantics`; `None` leaves the view a bare group.
+    pub(super) elements:
+        RefCell<Option<Retained<objc2_foundation::NSArray<objc2::runtime::AnyObject>>>>,
 }
 
 impl WindowShared {
@@ -96,6 +100,7 @@ impl WindowShared {
             drag_has_files: Cell::new(false),
             traffic_lights: Cell::new(None),
             secure: super::secure::Secure::default(),
+            elements: RefCell::new(None),
         })
     }
 
@@ -501,6 +506,10 @@ impl Window for MacWindow {
 
     fn set_secure_input(&mut self, on: bool) {
         self.shared.secure.want(on, self.window.isKeyWindow());
+    }
+
+    fn set_semantics(&mut self, semantics: Option<std::sync::Arc<crate::Semantics>>) {
+        super::semantics::update(&self.view, &self.shared, semantics.as_deref());
     }
 
     fn is_focused(&self) -> bool {

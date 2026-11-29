@@ -678,7 +678,16 @@ mod window_test {
                     probes::flags_changed_unnamed_key(env);
                     probes::accessibility_group(env);
                 }),
-                11 => Self::probe(host, probes::command_key_up),
+                11 => {
+                    // the screen reader's elements, then the bare group again
+                    if let Some(w) = self.window_of(host) {
+                        w.set_semantics(Some(std::sync::Arc::new(probes::semantic_snapshot())));
+                    }
+                    Self::probe(host, |env| {
+                        probes::semantic_elements(env);
+                        probes::command_key_up(env);
+                    });
+                }
                 // the input method on.
                 12 => {
                     self.text_input(host, "hello", (4, 1));
