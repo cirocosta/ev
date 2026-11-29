@@ -1336,18 +1336,11 @@ impl Desk {
         let mut memory_notices = Vec::new();
         let mut jump = None;
         for tab in self.tabs.iter_mut() {
-            let feed = !covered
-                && workbench
-                    .visible
-                    .contains(&crate::panes::Resource::Session(tab.serial));
+            let feed =
+                !covered && workbench.is_visible(crate::panes::Resource::Session(tab.serial));
             let facts = !covered && crate::pane_ops::facts_visible(workbench, &tab.key);
             let details_shown = !covered && crate::pane_ops::details_visible(workbench, &tab.key);
-            if tab.data.composer.is_deciding() {
-                let slot = tab.data.slot().clone();
-                tab.data
-                    .composer
-                    .observe_decision(hub, &self.requests, &tab.key, Some(&slot));
-            }
+            tab.data.observe_decision(hub, &self.requests, &tab.key);
             if feed {
                 tab.data.sync(hub, ui);
                 let opened = tab.data.frame_search(ui);
@@ -1419,11 +1412,11 @@ impl Desk {
             return;
         }
         let workbench = &self.workbench;
-        for tab in self.tabs.iter_mut().filter(|tab| {
-            workbench
-                .visible
-                .contains(&crate::panes::Resource::Session(tab.serial))
-        }) {
+        for tab in self
+            .tabs
+            .iter_mut()
+            .filter(|tab| workbench.is_visible(crate::panes::Resource::Session(tab.serial)))
+        {
             let (key, now) = (session(&tab.key.id), std::time::Instant::now());
             mark(Hop::Presented, key, tab.data.snapshot().generation, 0, now);
             if tab
@@ -1443,12 +1436,7 @@ impl Desk {
         let hub = self.wiring.hub();
         for tab in self.tabs.iter_mut() {
             tab.data.composer.observe(hub, &self.requests, &tab.key);
-            if tab.data.composer.is_deciding() {
-                let slot = tab.data.slot().clone();
-                tab.data
-                    .composer
-                    .observe_decision(hub, &self.requests, &tab.key, Some(&slot));
-            }
+            tab.data.observe_decision(hub, &self.requests, &tab.key);
         }
         self.observe_question_fates();
     }
@@ -1476,8 +1464,7 @@ impl Desk {
         let at = now + SEEN_AHEAD_MS;
         for tab in self.tabs.iter_mut().filter(|tab| {
             self.workbench
-                .visible
-                .contains(&crate::panes::Resource::Session(tab.serial))
+                .is_visible(crate::panes::Resource::Session(tab.serial))
         }) {
             if tab
                 .data
@@ -1850,8 +1837,9 @@ impl Desk {
     /// What the reader did in the sidebar's header.
     pub(crate) fn side_outcome(&mut self, out: side::Out) {
         if out.changed {
+            // the hub is asked for the new selection, in another frame
             self.filter_dirty = true;
-            self.sidebar_filtered();
+            self.again = true;
         }
         if out.more == Some(side::More::Settings) {
             self.set_settings_open(true);
@@ -1876,11 +1864,6 @@ impl Desk {
         if out.changed || out.more.is_some() || out.new || paged {
             self.again = true;
         }
-    }
-
-    /// A filter changed: the list starts at its top.
-    fn sidebar_filtered(&mut self) {
-        self.again = true;
     }
 
     /// Applies what the reader did in the toolbar.
