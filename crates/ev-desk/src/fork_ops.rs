@@ -155,7 +155,7 @@ impl Desk {
     /// A message's Fork button: asks where the message cuts the session,
     /// then forks there with no first input; the composer is left alone.
     pub(crate) fn fork_message(&mut self, index: usize, row: u64) {
-        let busy = self.fork_busy() || self.forks.loading;
+        let busy = self.fork_busy();
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
@@ -552,7 +552,7 @@ impl Desk {
     /// Whether a fork is being prepared, created or finished: another
     /// waits for it.
     pub fn fork_busy(&self) -> bool {
-        self.forks.active.is_some() || self.forks.looking.is_some()
+        self.forks.loading || self.forks.active.is_some() || self.forks.looking.is_some()
     }
 
     pub(crate) fn place_completed_fork(&mut self) {
