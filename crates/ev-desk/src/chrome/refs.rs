@@ -19,6 +19,7 @@
 //! Home only plain sources are read ([`is_source_token`]); places and
 //! plain words stay the mention picker's.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use ev_draw::color::{Paint, PaletteIndex};
@@ -180,7 +181,8 @@ impl Source {
     }
 
     /// The token that brings this source back, without the `@`: the
-    /// short GitHub form where it fits, the address otherwise.
+    /// short GitHub form where it reads back as this source, the address
+    /// otherwise (`acme/app#123` is a pull request, not branch 123).
     pub(crate) fn token(&self) -> String {
         let named = |token: String| {
             let read_name = match read(&token) {
@@ -195,21 +197,23 @@ impl Source {
         };
         match self.kind {
             Kind::Git => {
-                // the short GitHub form has no room for a commit
-                let base = match self.detail.strip_prefix("github.com/") {
-                    Some(repo)
-                        if self.url.starts_with("https://github.com/")
-                            && self.commit.is_empty() =>
-                    {
-                        repo.to_owned()
-                    }
-                    _ => format!("git:{}", self.url),
+                let pins = match (self.branch.is_empty(), self.commit.is_empty()) {
+                    (true, true) => String::new(),
+                    (false, true) => format!("#{}", self.branch),
+                    _ => format!("#{}#{}", self.branch, self.commit),
                 };
-                named(match (self.branch.is_empty(), self.commit.is_empty()) {
-                    (true, true) => base,
-                    (false, true) => format!("{base}#{}", self.branch),
-                    _ => format!("{base}#{}#{}", self.branch, self.commit),
-                })
+                // the short GitHub form has no room for a commit
+                if let Some(repo) = self.detail.strip_prefix("github.com/")
+                    && self.url.starts_with("https://github.com/")
+                    && self.commit.is_empty()
+                {
+                    let short = named(format!("{repo}{pins}"));
+                    if matches!(read(&short), Reading::Ready { source, .. } if source.same_as(self))
+                    {
+                        return short;
+                    }
+                }
+                named(format!("git:{}{pins}", self.url))
             }
             _ => named(self.url.clone()),
         }
@@ -403,6 +407,23 @@ fn pull(
             ("checkout", "head of the PR".into()),
             ("folder", format!("./{folder}")),
         ],
+    }
+}
+
+/// The token of a repository saved as a recent, mended: one saved as
+/// `OWNER/REPO#123` before short tokens were checked reads as a pull
+/// request now, so it is spelled with `git:` and its saved `url` again.
+pub(crate) fn repository_token<'a>(token: &'a str, url: &str) -> Cow<'a, str> {
+    let (name, spec) = match token.split_once('=') {
+        Some((name, spec)) if !name.contains(':') => (Some(name), spec),
+        _ => (None, token),
+    };
+    match (read(token), spec.split_once('#')) {
+        (Reading::Ready { source, .. }, Some((_, pins))) if source.kind == Kind::Pull => {
+            let name = name.map_or_else(String::new, |n| format!("{n}="));
+            Cow::Owned(format!("{name}git:{url}#{pins}"))
+        }
+        _ => Cow::Borrowed(token),
     }
 }
 
@@ -2067,6 +2088,37 @@ mod tests {
         }
         // the short form keeps its strict number
         assert!(matches!(read("gh-pr:acme/app#tip"), Reading::Wrong(_)));
+    }
+
+    #[test]
+    fn a_sources_token_reads_back_as_that_source() {
+        for typed in [
+            "git:https://github.com/acme/app.git#123",
+            "git:https://github.com/acme/app.git#main",
+            "acme/app#dev",
+            "acme/app",
+            "acme/app#7",
+            "code=git:https://github.com/acme/app.git#123",
+        ] {
+            let Reading::Ready { source, .. } = read(typed) else {
+                panic!("{typed} reads");
+            };
+            let token = source.token();
+            let Reading::Ready { source: back, .. } = read(&token) else {
+                panic!("{typed}: {token} reads");
+            };
+            assert!(back.same_as(&source), "{typed}: {token}");
+            assert_eq!(back.name, source.name, "{typed}: {token}");
+        }
+        // a repository recent saved with the old short token is mended
+        assert_eq!(
+            repository_token("app=acme/app#123", "https://github.com/acme/app.git"),
+            "app=git:https://github.com/acme/app.git#123"
+        );
+        assert_eq!(
+            repository_token("acme/app#dev", "https://github.com/acme/app.git"),
+            "acme/app#dev"
+        );
     }
 
     #[test]
