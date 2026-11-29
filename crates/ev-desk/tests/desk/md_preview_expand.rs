@@ -5,7 +5,6 @@ use crate::common::{
     preview_expand::{body, fixture, pointer, source_hit},
     rest::assert_rests,
 };
-use ev_draw::geom::Point;
 use ev_host::{Button, Event, Key, KeyEvent, KeyState, PointerKind};
 use std::fmt::Write as _;
 
@@ -104,8 +103,8 @@ fn modal_images(
         .into_iter()
         .filter_map(|draw| {
             if let ev_draw::render::Drawn::Image(image, slot, _) = draw {
-                // the modal's fixed clip has a 48px left inset, unlike the reader.
-                (slot.clip[0] == 48.0).then_some((image, slot))
+                // the modal's clip starts at the window's left edge, unlike the reader's.
+                (slot.clip[0] == 0.0).then_some((image, slot))
             } else {
                 None
             }
@@ -179,9 +178,10 @@ fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     assert_eq!(panned[0].1.clip, clip);
     assert!((panned[0].0.rect.x - zoomed[0].0.rect.x + 50.0).abs() < 0.01);
     assert!((panned[0].0.rect.y - zoomed[0].0.rect.y + 30.0).abs() < 0.01);
-    let (x, y, w, h) = rig.rect_of("Fit").unwrap();
-    let header = (x + w / 2.0, y + h / 2.0);
-    for (start, tail, owned) in [(anchor, header, true), (header, anchor, false)] {
+    // the canvas is the whole window: a gesture that starts on it owns
+    // it wherever the pointer goes
+    let elsewhere = (anchor.0 + 120.0, anchor.1 + 80.0);
+    for (start, tail, owned) in [(anchor, elsewhere, true)] {
         let x = modal_images(&rig)[0].0.rect.x;
         let mut requesting_packets = 0;
         let mut frames = 0;
@@ -224,30 +224,15 @@ fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     rig.send(Event::Magnify(Magnify::new(-0.5, anchor)));
     rig.pump();
     assert!((modal_images(&rig)[0].0.rect.w - before[0].0.rect.w * 8.0).abs() < 0.01);
-    let zoomed = modal_images(&rig);
-    let header = Point::new(header.0, header.1);
-    let anchor = Point::new(anchor.0, anchor.1);
-    pointer(&mut rig, PointerKind::Down, Button::Left, header);
-    rig.pump();
-    assert_eq!(modal_images(&rig), zoomed, "Fit must not activate on press");
-    pointer(&mut rig, PointerKind::Moved, Button::Left, anchor);
-    pointer(&mut rig, PointerKind::Up, Button::Left, anchor);
-    rig.pump();
-    assert_eq!(modal_images(&rig), zoomed, "release outside cancels Fit");
-    pointer(&mut rig, PointerKind::Down, Button::Left, header);
-    rig.send(Event::Focus(false));
-    rig.send(Event::Focus(true));
-    pointer(&mut rig, PointerKind::Up, Button::Left, header);
-    rig.pump();
-    assert_eq!(modal_images(&rig), zoomed, "blur cancels the Fit press");
-    rig.click_label("Fit");
+    // Home fits the picture again, from the keyboard
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Home)));
     rig.pump();
     assert_eq!(modal_images(&rig), before);
     let home = Event::Key(KeyEvent::new(KeyState::Down, Key::Home));
     rig.send(home.clone());
     assert!(!rig.script.window(rig.window).unwrap().frame_requested());
     assert_eq!(rig.pump(), 0, "already fitted Home is idle");
-    let mut fresh = Magnify::new(3.0, (anchor.x, anchor.y));
+    let mut fresh = Magnify::new(3.0, anchor);
     fresh.phase = ScrollPhase::Began;
     rig.send(Event::Magnify(fresh));
     rig.pump();
@@ -689,7 +674,7 @@ fn a_geometry_rejected_answer_keeps_the_modal() {
 }
 
 #[test]
-fn height_scale_and_width_changes_keep_the_modal_centered_with_old_margins() {
+fn height_scale_and_width_changes_keep_the_modal_over_the_whole_window() {
     let mut rig = fixture();
     let point = body(&mut rig);
     pointer(&mut rig, PointerKind::Down, Button::Left, point);
@@ -706,13 +691,7 @@ fn height_scale_and_width_changes_keep_the_modal_centered_with_old_margins() {
         });
         rig.pump();
         let (x, y, w, h) = rig.rect_of("Expanded diagram").expect("modal");
-        assert!((x - 32.0).abs() < 0.01);
-        assert!((w - (width - 64.0)).abs() < 0.01);
-        assert!(
-            (y - (height - h) / 2.0).abs() <= 0.5 / scale + 0.01,
-            "device-pixel centered: y={y}, h={h}, height={height}, scale={scale}"
-        );
-        assert!(h <= height - 64.0 + 0.01);
+        assert_eq!((x, y, w, h), (0.0, 0.0, width, height), "at {scale}x");
     }
 }
 
@@ -1477,4 +1456,32 @@ fn unblocked_preview_paste_reads_the_text_clipboard() {
         "the same unblocked List really reads text"
     );
     assert_eq!(rig.script.host().clipboard_image_reads, images);
+}
+
+#[test]
+fn a_press_on_the_dim_around_the_picture_closes_and_one_on_it_does_not() {
+    let mut rig = fixture();
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    let (x, y, w, h) = rig.rect_of("Expanded diagram").expect("modal");
+    // the picture is fitted at the middle: a press there keeps the view
+    let middle = ev_draw::geom::Point::new(x + w / 2.0, y + h / 2.0);
+    pointer(&mut rig, PointerKind::Down, Button::Left, middle);
+    pointer(&mut rig, PointerKind::Up, Button::Left, middle);
+    rig.pump();
+    assert!(
+        rig.rect_of("Expanded diagram").is_some(),
+        "the picture keeps it"
+    );
+    // a corner is the dim, outside the fitted picture's margin
+    let corner = ev_draw::geom::Point::new(x + 8.0, y + 8.0);
+    pointer(&mut rig, PointerKind::Down, Button::Left, corner);
+    pointer(&mut rig, PointerKind::Up, Button::Left, corner);
+    rig.pump();
+    assert!(
+        rig.rect_of("Expanded diagram").is_none(),
+        "the dim closes it"
+    );
 }

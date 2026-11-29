@@ -8,7 +8,6 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
-use ev_draw::geom::Point;
 use ev_draw::image::{ImageKey, ImageState, Pixels, TextureFactory};
 use ev_draw::render::Drawn;
 use ev_host::{Button, Event, Magnify, PointerKind, Scroll, ScrollPhase, ScrollUnit};
@@ -131,16 +130,12 @@ fn zoom(rig: &mut Rig, by: f32, at: (f32, f32)) {
     settle_tiles(rig);
 }
 
-fn fit_down(rig: &mut Rig) -> Point {
-    let fit = rig.center_of("Fit").expect("Fit control");
-    rig.send(Event::Pointer(ev_host::Pointer::new(
-        PointerKind::Moved,
-        (fit.x, fit.y),
+/// Home: what fits the expanded picture again.
+fn fit(rig: &mut Rig) {
+    rig.send(Event::Key(ev_host::KeyEvent::new(
+        ev_host::KeyState::Down,
+        ev_host::Key::Home,
     )));
-    rig.pump();
-    pointer(rig, PointerKind::Down, Button::Left, fit);
-    rig.pump();
-    fit
 }
 
 struct ReleaseGate(ev_desk::md_preview::Gate);
@@ -196,11 +191,10 @@ fn fit_retires_ready_detail_textures_off_the_caller() {
     );
 
     let caller = thread::current().id();
-    let fit = fit_down(&mut rig);
     // The headless renderer releases its previous frame on the caller. Hold
     // retirement through resolve so this test isolates store-side ownership.
     rig.desk().hold_preview_retirement(true);
-    pointer(&mut rig, PointerKind::Up, Button::Left, fit);
+    fit(&mut rig);
     rig.pump();
     rig.desk().hold_preview_retirement(false);
     assert_eq!(
@@ -345,9 +339,8 @@ fn gesture_and_paint_timing() {
             "density must draw new detail"
         );
 
-        let button = fit_down(&mut rig);
         fit.step(&mut rig, |rig| {
-            pointer(rig, PointerKind::Up, Button::Left, button);
+            self::fit(rig);
         });
         settle_tiles(&mut rig);
         assert_eq!(modal_keys(&rig), overview, "Fit must remove detail");

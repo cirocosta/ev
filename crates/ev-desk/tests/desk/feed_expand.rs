@@ -387,7 +387,7 @@ fn modal_images(rig: &Rig) -> Vec<ev_draw::image::ImageDraw> {
         .into_iter()
         .filter_map(|draw| {
             if let ev_draw::render::Drawn::Image(image, slot, _) = draw {
-                (slot.clip[0] == 48.0).then_some(image)
+                (slot.clip[0] == 0.0).then_some(image)
             } else {
                 None
             }
@@ -485,11 +485,6 @@ fn idle_expanded_modal_paints_home_reset() {
     keyboard_fit(Key::Home);
 }
 
-#[test]
-fn idle_expanded_modal_paints_focused_fit_activation() {
-    keyboard_fit(Key::Enter);
-}
-
 fn keyboard_fit(key: Key) {
     use ev_host::Magnify;
     use std::time::Duration;
@@ -502,10 +497,6 @@ fn keyboard_fit(key: Key) {
     rig.nudge();
     assert_rests(&mut rig, "zoomed modal");
     assert!(modal_images(&rig)[0].rect.w > fitted.w);
-    if key == Key::Enter {
-        rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Tab)));
-        rig.pump();
-    }
     rig.send(Event::Key(KeyEvent::new(KeyState::Down, key)));
     rig.pump();
     assert_eq!(
