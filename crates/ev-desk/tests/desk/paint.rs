@@ -1148,6 +1148,11 @@ fn a_group_header_shows_its_label_failures_and_folds() {
     assert!(painted.has_text(&head.label), "{:?}", painted.texts());
     assert!(painted.has_text("failed"), "{:?}", painted.texts());
     assert!(painted.can_hit(Hit::Fold));
+    // a quiet line as on iOS, like the lone calls beside it: no frame
+    assert!(
+        painted.back.iter().all(|i| i.border_width() == 0.0),
+        "no boxed header"
+    );
 }
 
 #[test]
