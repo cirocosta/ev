@@ -104,6 +104,7 @@ public extension EvClient {
             kept = log.kept(key)
             position.held = 0
         }
+        let callerHeld = position.held
         position.cursor = kept.cursor
         position.held = max(position.held, kept.cursor)
         position.generation = kept.generation
@@ -115,10 +116,23 @@ public extension EvClient {
             // away before the server answers comes back as of their life.
             await send(.named(lineage), 1, 0)
         }
-        // in slices, each waiting for room in the handoff.
-        for start in stride(from: 0, to: kept.events.count, by: keptSlice) {
-            let slice = Array(kept.events[start ..< min(start + keptSlice, kept.events.count)])
-            await send(.events(slice), slice.count, 0)
+        // decoded and handed over a slice at a time, each waiting for room
+        // in the handoff: the log is never held whole as events.
+        let lines = kept.lines
+        for start in stride(from: 0, to: lines.count, by: keptSlice) {
+            let wanted = start ..< min(start + keptSlice, lines.count)
+            let slice = lines.events(wanted)
+            if !slice.isEmpty {
+                await send(.events(slice), slice.count, 0)
+            }
+            if slice.count < wanted.count {
+                // a line checked but not decodable: the view holds what
+                // came before it, and the server is asked from there.
+                let last = kept.cursor - UInt64(lines.count - start - slice.count)
+                position.cursor = last
+                position.held = max(callerHeld, last)
+                break
+            }
         }
         return position
     }

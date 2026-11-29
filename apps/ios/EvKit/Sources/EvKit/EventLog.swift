@@ -107,8 +107,13 @@ public final class EventLog: Sendable {
 
     /// What a read of a log gave: its records, the last of them, and which
     /// file they are the start of, to add to that file and no other.
+    ///
+    /// The records come as their lines, checked but not decoded: a long
+    /// log is decoded a slice at a time by whoever hands it over, so it
+    /// is never held whole as events (#1903).
     public struct Kept: Sendable {
-        public var events: [Event]
+        /// The records' lines, after the seq asked for.
+        public var lines: Lines = .init()
         public var cursor: UInt64
         public var generation: UInt64
         /// The life of the journal the records were read from, when the
@@ -118,6 +123,40 @@ public final class EventLog: Sendable {
         /// were passed over undecoded, for tests.
         var decoded = 0
         var passed = 0
+
+        /// Every record, decoded at once: for a short log, or a test.
+        public var events: [Event] {
+            lines.events(0 ..< lines.count)
+        }
+    }
+
+    /// Kept lines, a copy of their bytes with where each line is, which a
+    /// change to the file after the read cannot touch.
+    public struct Lines: Sendable {
+        let data: Data
+        let ranges: [Range<Int>]
+
+        init(data: Data = Data(), ranges: [Range<Int>] = []) {
+            self.data = data
+            self.ranges = ranges
+        }
+
+        public var count: Int {
+            ranges.count
+        }
+
+        /// The records of lines `slice`, decoded; it stops before a line
+        /// that does not decode, which the read's check makes rare.
+        public func events(_ slice: Range<Int>) -> [Event] {
+            let decoder = JSONDecoder()
+            var events: [Event] = []
+            events.reserveCapacity(slice.count)
+            for range in ranges[slice] {
+                guard let event = try? decoder.decode(Event.self, from: data[range]) else { break }
+                events.append(event)
+            }
+            return events
+        }
     }
 
     /// The kept records of a log after seq `after`, and the last of all
@@ -139,14 +178,14 @@ public final class EventLog: Sendable {
             if let identity, after > 0, state.held == Held(cursor: after, bytes: identity.bytes, file: identity.file) {
                 // opened now: the last to be deleted for room.
                 try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-                return Kept(events: [], cursor: after, generation: state.generation, lineage: state.lineage)
+                return Kept(cursor: after, generation: state.generation, lineage: state.lineage)
             }
             guard let handle, let identity, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
                 if state.held?.file != nil || state.held == nil {
                     state.generation += 1
                 }
                 (state.held, state.lineage) = (Held(), nil)
-                return Kept(events: [], cursor: 0, generation: state.generation)
+                return Kept(cursor: 0, generation: state.generation)
             }
             let known = Held(cursor: state.held?.cursor ?? 0, bytes: UInt64(data.count), file: identity.file)
             let verified = after > 0 && after <= known.cursor && state.held == known && identity.bytes == known.bytes
@@ -169,7 +208,7 @@ public final class EventLog: Sendable {
             state.held = Held(cursor: read.cursor, bytes: UInt64(read.good), file: identity.file)
             state.lineage = read.cursor > 0 ? lineage(key, of: identity.file) : nil
             return Kept(
-                events: read.events, cursor: read.cursor, generation: state.generation,
+                lines: read.lines(of: data), cursor: read.cursor, generation: state.generation,
                 lineage: state.lineage, decoded: read.decoded, passed: read.passed
             )
         }
@@ -340,11 +379,26 @@ private extension EventLog {
     /// for, the last record of all, and how many bytes of the file are
     /// records in order from the first.
     struct Read {
-        var events: [Event] = []
+        /// Where each record after the seq asked for is in the file.
+        var records: [Range<Int>] = []
         var cursor: UInt64 = 0
         var good = 0
         var decoded = 0
         var passed = 0
+
+        /// The records' lines, copied out of `data`, which may be the
+        /// file mapped and so change under a later reader.
+        func lines(of data: Data) -> Lines {
+            guard let start = records.first?.lowerBound, let end = records.last?.upperBound else { return Lines() }
+            let copy = Data(data[(data.startIndex + start) ..< (data.startIndex + end)])
+            return Lines(data: copy, ranges: records.map { ($0.lowerBound - start) ..< ($0.upperBound - start) })
+        }
+    }
+
+    /// Only what the check of a line needs: decoding this parses the
+    /// whole line, so it is valid JSON, without building its event.
+    private struct Numbered: Decodable {
+        var seq: UInt64 = 0
     }
 
     /// Reads the records of `data`, giving those after `after`. Each line
@@ -374,12 +428,12 @@ private extension EventLog {
             while let end = newline(from: read.good) {
                 read.decoded += 1
                 let line = data[(data.startIndex + read.good) ..< (data.startIndex + end)]
-                guard let event = try? decoder.decode(Event.self, from: line),
-                      event.seq == read.cursor + 1 else { break }
-                if event.seq > after {
-                    read.events.append(event)
+                guard let record = try? decoder.decode(Numbered.self, from: line),
+                      record.seq == read.cursor + 1 else { break }
+                if record.seq > after {
+                    read.records.append(read.good ..< end)
                 }
-                read.cursor = event.seq
+                read.cursor = record.seq
                 read.good = end + 1
             }
             return read
