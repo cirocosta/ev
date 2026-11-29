@@ -284,6 +284,16 @@ struct DraftField: Equatable {
         Draft(text: text, revision: revision, mode: mode)
     }
 
+    /// Takes the field's text as it is, in the mode it has: the native
+    /// field rewrites a command before its keystroke lands (`rewrite`), and
+    /// never while text is being composed, so provisional input from a
+    /// keyboard such as Japanese cannot change the mode.
+    mutating func take(_ new: String) {
+        update(text: new, mode: mode)
+    }
+
+    /// Sets the field from a whole draft, as a prefill: a command at its
+    /// start becomes the mode.
     mutating func edit(_ new: String) {
         if let parsed = Draft.Mode.typed(new) {
             update(text: parsed.text, mode: parsed.mode)

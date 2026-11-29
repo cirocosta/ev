@@ -58,7 +58,7 @@ import Testing
         } else {
             shown = raw
             caret = raw.utf16.count
-            field.edit(shown)
+            field.take(shown)
         }
         #expect(caret == shown.utf16.count)
     }
@@ -85,7 +85,7 @@ import Testing
                 shown = text
             } else {
                 shown = raw
-                typed.edit(shown)
+                typed.take(shown)
             }
         }
         #expect(typed.mode == nil, "\(literal) typed")
@@ -96,6 +96,14 @@ import Testing
         #expect(pasted.mode == nil, "\(literal) pasted")
         #expect(pasted.draft.message == literal)
     }
+    // what the field reports after a keystroke, composing text included,
+    // is taken as it is: only the rewrite before a keystroke sets a mode.
+    var composing = DraftField()
+    composing.take("/plan\u{3000}にほ")
+    #expect(composing.mode == nil && composing.text == "/plan\u{3000}にほ")
+    composing.select(.goal)
+    composing.take("/plan 日本")
+    #expect(composing.mode == .goal && composing.text == "/plan 日本")
     #expect(Draft.Mode.typed("/plan") == nil)
     #expect(Draft.Mode.typed("/plan Fix issue")?.text == "Fix issue")
     #expect(Draft.Mode.typed("/goal\nVerify")?.mode == .goal)
