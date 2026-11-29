@@ -522,7 +522,6 @@ fn build_tool(
         && tool.is_plan()
         && let Some(plan) = cx.turn.plan().filter(|_| first_plan(cx.turn) == Some(at))
     {
-        let running = cx.turn.end.is_none();
         let steps: Vec<PlanStep> = plan
             .steps
             .iter()
@@ -541,8 +540,8 @@ fn build_tool(
             done: u32::try_from(plan.done()).unwrap_or(u32::MAX),
             steps,
         });
-        let fold = if running { Fold::Open } else { Fold::Closed };
-        out.push(piece(0, 0, fold, body));
+        // a plan stays open after its turn: its steps are the summary
+        out.push(piece(0, 0, Fold::Open, body));
         return Built::new(id, class, out, start);
     }
     if class == Class::Hidden

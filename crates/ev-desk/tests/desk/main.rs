@@ -105,7 +105,6 @@ mod file_unsupported;
 mod find_bar;
 mod find_bar_buttons;
 mod fold;
-mod fold_plan_still;
 mod fork_composer;
 mod goal_buttons;
 mod golden;
