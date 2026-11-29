@@ -222,6 +222,18 @@ func aDelayedRoomCannotRetireAnotherRoomsIdenticalLine(sameRoom: Bool) throws {
     #expect(GoalSheet.reached(1) == "1 milestone")
 }
 
+/// A goal that is done keeps one line above the composer, not the two
+/// and the room of one at work; its reason waits in the goal it opens.
+@Test func aDoneGoalTakesOneLine() {
+    var goal = Goal(plan: "x")
+    #expect(GoalBar.lines(goal, title: "Fix it", standing: "Working toward it") == ("Fix it", "Working toward it"))
+    (goal.status, goal.reason) = (.done, "Reproduced and fixed, with a long account of how")
+    let standing = GoalBar.standing(goal)
+    #expect(GoalBar.lines(goal, title: "Fix it", standing: standing) == ("Done · Fix it", nil))
+    goal.status = .blocked
+    #expect(GoalBar.lines(goal, title: "Fix it", standing: "Blocked · why").1 == "Blocked · why")
+}
+
 @Test func theListSaysWhichSessionsStillHaveAGoal() throws {
     #expect(SessionRow.goal("working") == "Goal")
     #expect(SessionRow.goal("paused") == "Goal paused")
