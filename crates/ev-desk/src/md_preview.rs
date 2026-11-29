@@ -959,6 +959,11 @@ impl MdPreview {
         }
     }
 
+    /// Lets go of every pose's detail tiles before the preview goes away.
+    pub(crate) fn retire_poses(&mut self, retirement: TileRetirement<'_>) {
+        self.poses.retire(retirement);
+    }
+
     /// Whether a tile the last paint presented, or a detail tile, changed.
     pub(crate) fn refinement_changed(&mut self) -> bool {
         self.poses_painted && self.poses.changed(&self.prepare.feed.pictures)
