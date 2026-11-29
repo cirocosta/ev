@@ -21,7 +21,7 @@ struct StatusGlyph: View {
                 Image(systemName: "questionmark.circle.fill").foregroundStyle(Theme.waiting)
             case "plan":
                 Image(systemName: "list.bullet.clipboard.fill").foregroundStyle(Theme.waiting)
-            case "failed":
+            case "failed", "setup-failed":
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.failed)
             case "blocked":
                 Image(systemName: "pause.circle.fill").foregroundStyle(Theme.waiting)
@@ -35,12 +35,17 @@ struct StatusGlyph: View {
     }
 
     private var label: String {
+        Self.label(status)
+    }
+
+    static func label(_ status: String) -> String {
         switch status {
         case "running", "provisioning": "Running"
         case "approval": "Waiting for approval"
         case "question": "Has a question"
         case "plan": "Plan ready for review"
         case "failed": "Last turn failed"
+        case "setup-failed": "Last setup attempt failed"
         case "blocked": "Blocked"
         default: ""
         }
