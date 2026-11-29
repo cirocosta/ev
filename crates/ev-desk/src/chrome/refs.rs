@@ -246,13 +246,16 @@ impl Source {
         }
     }
 
-    /// The same thing referenced twice is one source. A pull request or
-    /// ticket is told by its address and key: its detail names only the
-    /// repository or site, which others share.
+    /// The same checkout referenced twice is one source: the same address
+    /// the server copies from, pinned the same way. The detail is only
+    /// what a reader sees, which two endpoints of one repository, or two
+    /// tickets of one site, share. A ticket without an address is told by
+    /// its key; a place by its detail.
     pub(crate) fn same_as(&self, other: &Source) -> bool {
-        let target = match self.kind {
-            Kind::Pull | Kind::Jira => self.url == other.url && self.label == other.label,
-            _ => self.detail == other.detail,
+        let target = if self.url.is_empty() && other.url.is_empty() {
+            self.detail == other.detail && self.label == other.label
+        } else {
+            self.url == other.url
         };
         self.kind == other.kind
             && target
@@ -2087,6 +2090,26 @@ mod tests {
             assert_eq!(inputs.len(), 2, "both are sent: {first} {second}");
             assert_ne!(inputs[0].name, inputs[1].name, "{first} {second}");
         }
+        // one repository by two endpoints is two checkouts
+        let (refs, _) = typed(
+            "see @web=git:https://git.example.test/team/app.git and \
+             @ssh=git:git@git.example.test:team/app.git ",
+        );
+        let inputs = refs.inputs();
+        let got: Vec<_> = inputs
+            .iter()
+            .map(|i| (i.name.as_str(), i.repository.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("web", "https://git.example.test/team/app.git"),
+                ("ssh", "git@git.example.test:team/app.git")
+            ]
+        );
+        // github's short form and its exact address are one checkout
+        let (refs, _) = typed("see @acme/app and @git:https://github.com/acme/app.git ");
+        assert_eq!(refs.inputs().len(), 1);
         // the same ticket twice is still one source
         let (refs, _) = typed(
             "see @jira:https://acme.atlassian.net/browse/EV-1 and @https://acme.atlassian.net/browse/EV-1 ",
