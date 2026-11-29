@@ -338,7 +338,9 @@ impl Desk {
                 false,
             );
         }
-        if self.forks.active.is_some() {
+        // a saved Retry takes the one fork slot too: not while a row's
+        // fork asks where to cut, nor while the outbox loads
+        if self.fork_busy() {
             return;
         }
         let source = tab.key.clone();
