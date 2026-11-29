@@ -1215,9 +1215,9 @@ pub fn default_colors(dark: bool) -> Vec<u32> {
     // mirror ev-server's dynamic defaults so an uncolored synthetic screen
     // has the same ground, text and caret as a real terminal
     let mut colors = if dark {
-        vec![0x00e8_e6e1, 0x001b_1a19, 0x00e0_ac69]
+        vec![0x00ee_eef1, 0x0018_191c, 0x00dc_a55c]
     } else {
-        vec![0x002a_2926, 0x00f7_f6f2, 0x00b0_7426]
+        vec![0x0024_262d, 0x00fa_fbfc, 0x0097_5f17]
     };
     colors.extend_from_slice(ansi);
     let level = |v: u32| if v == 0 { 0 } else { 55 + v * 40 };
@@ -1238,8 +1238,8 @@ mod tests {
     #[test]
     fn baseline_colors_match_the_servers_dynamic_defaults() {
         for (dark, defaults) in [
-            (true, [0x00e8_e6e1, 0x001b_1a19, 0x00e0_ac69]),
-            (false, [0x002a_2926, 0x00f7_f6f2, 0x00b0_7426]),
+            (true, [0x00ee_eef1, 0x0018_191c, 0x00dc_a55c]),
+            (false, [0x0024_262d, 0x00fa_fbfc, 0x0097_5f17]),
         ] {
             let colors = default_colors(dark);
             assert_eq!(colors.len(), 259);
