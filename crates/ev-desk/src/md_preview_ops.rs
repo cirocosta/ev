@@ -27,10 +27,6 @@ use crate::md_preview::{MdPreview, TOP, is_markdown};
 use crate::theme::{Styles, height, role, space};
 use crate::{panes::Resource, views::Body};
 
-/// How far one click of an arrow scrolls a wide diagram, in points: the
-/// feed's step.
-const PAN_STEP: f32 = 240.0;
-
 /// What the reader did in the preview's page this frame.
 #[derive(Clone, Default)]
 pub struct PageOut {
@@ -41,6 +37,8 @@ pub struct PageOut {
     pub link: Option<Arc<str>>,
     /// Clipboard contents requested by the preview.
     pub(crate) copy: Option<(usize, String)>,
+    /// Fit was pressed on the diagram of the piece at this index.
+    pub fit: Option<usize>,
 }
 
 pub(crate) fn open_button(ui: &mut Ui, styles: &Styles) -> bool {
@@ -141,6 +139,7 @@ pub(crate) fn page(
     preview.frame_search(ui);
     let area = ui.rect(Id::new("md-preview-area"));
     let mut response = None;
+    let mut header = None;
     ui.container(Id::new("md-preview-area"), &Style::column().grow(), |ui| {
         if focus {
             ui.focus(surface);
@@ -154,9 +153,18 @@ pub(crate) fn page(
         {
             declared.selection_copy = Some((order, text));
         }
+        header = preview.diagram_header_controls(ui, styles);
         preview.presented_node = Some(declared.response.id());
         response = Some(declared);
     });
+    match header {
+        Some((index, crate::feed::pose::Action::Fit)) => out.fit = Some(index),
+        Some((index, crate::feed::pose::Action::Source)) => {
+            preview.toggle_source(index);
+            ui.request_frame();
+        }
+        None => {}
+    }
     // Cmd-F's bar floats over the preview's top, as over the feed
     if let (Some(area), Some(search)) = (area, preview.search()) {
         let bar = crate::chrome::search::bar(
@@ -206,7 +214,7 @@ pub(crate) fn page(
             match hit {
                 Hit::Link(span) => out.link = preview.link_at(index, span as usize),
                 Hit::Source => preview.toggle_source(index),
-                Hit::Pan(right) => preview.pan(index, if right { PAN_STEP } else { -PAN_STEP }),
+                Hit::Fit => out.fit = Some(index),
                 _ => {}
             }
             ui.request_frame();
@@ -517,6 +525,15 @@ impl Desk {
             } else if ev_live::row::document::responds(link) {
                 (self.opener)(link);
             }
+            self.again = true;
+        }
+        if let Some(index) = out.fit
+            && let Some(preview) = self
+                .views
+                .file_mut(serial)
+                .and_then(|tab| tab.preview.as_deref_mut())
+        {
+            preview.fit_diagram(index, self.md_retirement.tiles(self.wiring.hub()));
             self.again = true;
         }
     }

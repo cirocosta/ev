@@ -452,9 +452,8 @@ fn hit(desk: &ev_desk::app::Desk, hit: ev_desk::feed::hit::Hit) -> Option<ev_dra
     }
     None
 }
-
 #[test]
-fn source_and_pan_changes_during_a_fill_invalidate_its_reader_state() {
+fn source_changes_during_a_fill_invalidate_its_reader_state() {
     use ev_desk::feed::hit::Hit;
     let mut chain = String::new();
     for n in 0..30 {
@@ -464,34 +463,20 @@ fn source_and_pan_changes_during_a_fill_invalidate_its_reader_state() {
     let (mut rig, _bus) = with_file("README.md", &source);
     toggle(&mut rig);
     shown(&mut rig);
-    rig.settle("wide diagram has pan control", |desk| {
-        hit(desk, Hit::Pan(true)).is_some()
+    rig.settle("ready diagram has its Fit place", |desk| {
+        hit(desk, Hit::Fit).is_some()
     });
     let old = rig.desk().shown_preview().expect("preview").shown();
     rig.desk().md_gate().hold(true);
     replace(&mut rig, source.replace("before", "after"));
     rig.nudge();
     let first = preparing(&mut rig);
-    let at = hit(rig.desk(), Hit::Pan(true)).expect("pan control");
-    rig.click(at.x, at.y);
-    let pans = Arc::clone(
-        rig.desk()
-            .shown_preview()
-            .expect("preview")
-            .list()
-            .feed()
-            .pans(),
-    );
-    assert!(pans.values().any(|pan| *pan > 0.0));
-    posted(&mut rig);
-    rig.pump();
-    assert_eq!(rig.desk().shown_preview().expect("preview").shown(), old);
-    assert!(preparing(&mut rig).ticket > first.ticket);
     let at = hit(rig.desk(), Hit::Source).expect("source control");
     rig.click(at.x, at.y);
     posted(&mut rig);
     rig.pump();
     assert_eq!(rig.desk().shown_preview().expect("preview").shown(), old);
+    assert!(preparing(&mut rig).ticket > first.ticket);
     let sources = Arc::clone(
         rig.desk()
             .shown_preview()
@@ -505,7 +490,6 @@ fn source_and_pan_changes_during_a_fill_invalidate_its_reader_state() {
     shown(&mut rig);
     let feed = rig.desk().shown_preview().expect("preview").list().feed();
     assert!(Arc::ptr_eq(feed.sources(), &sources));
-    assert!(Arc::ptr_eq(feed.pans(), &pans));
 }
 
 #[test]

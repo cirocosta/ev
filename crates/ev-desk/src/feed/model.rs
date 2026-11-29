@@ -207,9 +207,6 @@ pub struct FeedRow {
     source: bool,
     /// The child session of a `Child` row is open in place.
     inline: bool,
-    /// How far a diagram wider than its column is scrolled sideways, in
-    /// points.
-    pan: f32,
     /// Where a finished file change starts in the new file: the first
     /// changed line of its diff, which follows the call. The old viewer
     /// shows it after the path.
@@ -345,7 +342,6 @@ impl FeedRow {
             bump: 0,
             source: false,
             inline: false,
-            pan: 0.0,
             edit_line: None,
         }
     }
@@ -355,18 +351,6 @@ impl FeedRow {
     #[must_use]
     pub fn showing_source(mut self) -> Self {
         self.source = true;
-        self
-    }
-
-    /// How far a wide diagram of the row is scrolled sideways.
-    pub fn pan(&self) -> f32 {
-        self.pan
-    }
-
-    /// A row whose diagram is scrolled `pan` points, for painters' tests.
-    #[must_use]
-    pub fn panned(mut self, pan: f32) -> Self {
-        self.pan = pan;
         self
     }
 
@@ -519,8 +503,7 @@ impl Row for FeedRow {
         let rev = rev.wrapping_mul(0x1656_67B1)
             ^ self.bump.wrapping_mul(0x9E37_79B9)
             ^ (u32::from(self.source) << 7)
-            ^ (u32::from(self.inline) << 8)
-            ^ self.pan.to_bits().rotate_left(11);
+            ^ (u32::from(self.inline) << 8);
         let rev = match &self.found {
             Some(found) => rev.wrapping_mul(0xC2B2_AE35) ^ found.print(),
             None => rev,
@@ -583,8 +566,6 @@ pub struct FeedList {
     sources: Arc<FxHashSet<u64>>,
     /// The `Child` rows whose child session is open in place.
     inline: Arc<FxHashSet<u64>>,
-    /// How far each wide diagram is scrolled sideways, by row id.
-    pans: Arc<FxHashMap<u64, f32>>,
     /// only exact root targets offer actions; note text is presentation.
     waits: Arc<Waits>,
     /// How many times a row fetch read the rows' storage, shared by the
@@ -607,7 +588,6 @@ impl FeedList {
             bumps: Arc::default(),
             sources: Arc::default(),
             inline: Arc::default(),
-            pans: Arc::default(),
             waits: Arc::default(),
             #[cfg(feature = "probe")]
             reads: Arc::default(),
@@ -643,7 +623,6 @@ impl FeedList {
             && Arc::ptr_eq(&self.bumps, &other.bumps)
             && Arc::ptr_eq(&self.sources, &other.sources)
             && Arc::ptr_eq(&self.inline, &other.inline)
-            && Arc::ptr_eq(&self.pans, &other.pans)
             && self.compact == other.compact
             && self.history_folded == other.history_folded
             && Arc::ptr_eq(&self.waits, &other.waits)
@@ -718,20 +697,6 @@ impl FeedList {
     /// The `Child` rows whose child is open in place.
     pub fn inline(&self) -> &Arc<FxHashSet<u64>> {
         &self.inline
-    }
-
-    /// The same rows with the sideways scrolls of `pans`.
-    #[must_use]
-    pub fn with_pans(&self, pans: Arc<FxHashMap<u64, f32>>) -> Self {
-        Self {
-            pans,
-            ..self.clone()
-        }
-    }
-
-    /// How far each diagram is scrolled sideways.
-    pub fn pans(&self) -> &Arc<FxHashMap<u64, f32>> {
-        &self.pans
     }
 
     /// The rows that show their source.
@@ -885,7 +850,6 @@ impl FeedList {
             bump: self.bumps.get(&row.id.0).copied().unwrap_or(0),
             source: self.sources.contains(&row.id.0),
             inline: self.inline.contains(&row.id.0),
-            pan: self.pans.get(&row.id.0).copied().unwrap_or(0.0),
             edit_line: edit_line(row, after),
             row: row.clone(),
         })

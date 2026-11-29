@@ -1,19 +1,29 @@
-//! Claim feed diagram gestures before horizontal workbench routing.
+//! Claim diagram gestures before horizontal workbench routing: in a feed,
+//! and in a Markdown preview.
 use crate::{app::Desk, feed::view::PanScene, panes::Resource};
 use ev_draw::geom::Point;
 use ev_host::{Event, ScrollPhase as Phase, ScrollUnit};
 use ev_ui::{EventCx, Id};
 
+/// The surface a gesture belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    /// The feed of the session tab with this serial.
+    Feed(u64),
+    /// The preview of the file tab with this serial.
+    Preview(u64),
+}
+
 #[derive(Default)]
 // scroll phase, axis and pinch are tracked separately
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Input {
-    owner: Option<(u64, Option<PanScene>)>,
+    owner: Option<(Owner, Option<PanScene>)>,
     decided: bool,
     started: bool,
     cancelled: bool,
     vertical: bool,
-    pinch: Option<(u64, Option<PanScene>)>,
+    pinch: Option<(Owner, Option<PanScene>)>,
     pinch_decided: bool,
 }
 
@@ -30,8 +40,8 @@ impl Desk {
     ) -> bool {
         if matches!(event, Event::Focus(false)) {
             self.feed_pan.cancelled |= self.feed_pan.owner.take().is_some();
-            if let Some((serial, _)) = self.feed_pan.pinch {
-                self.feed_pan.pinch = Some((serial, None));
+            if let Some((owner, _)) = self.feed_pan.pinch {
+                self.feed_pan.pinch = Some((owner, None));
             }
             return false;
         }
@@ -66,18 +76,25 @@ impl Desk {
             self.feed_pan.started = true;
             self.feed_pan.owner = (!self.covered())
                 .then(|| {
-                    self.tabs.iter().find_map(|tab| {
-                        if target != tab.data.presented_node
-                            || target.is_none()
-                            || !self.resource_visible(Resource::Session(tab.serial))
-                        {
-                            return None;
-                        }
-                        if !tab.data.contains_presented(point) {
-                            return None;
-                        }
-                        Some((tab.serial, tab.data.pan_at(point)))
-                    })
+                    self.tabs
+                        .iter()
+                        .find_map(|tab| {
+                            if target != tab.data.presented_node
+                                || target.is_none()
+                                || !self.resource_visible(Resource::Session(tab.serial))
+                            {
+                                return None;
+                            }
+                            if !tab.data.contains_presented(point) {
+                                return None;
+                            }
+                            Some((Owner::Feed(tab.serial), tab.data.pan_at(point)))
+                        })
+                        .or_else(|| {
+                            let source = self.preview_under(target, point)?;
+                            let preview = self.views.file(source)?.preview.as_deref()?;
+                            Some((Owner::Preview(source), preview.pan_at(point)))
+                        })
                 })
                 .flatten();
         }
@@ -92,59 +109,80 @@ impl Desk {
             }
             self.feed_pan.decided = true;
             self.feed_pan.vertical = !horizontal;
-            if horizontal
-                && self
-                    .feed_pan
-                    .owner
-                    .is_some_and(|(_, scene)| scene.is_none())
+            // a preview scrolls its own page; it claims only a sideways
+            // gesture over a drawing that can move
+            if let Some((owner, scene)) = self.feed_pan.owner
+                && ((horizontal && scene.is_none())
+                    || (!horizontal && matches!(owner, Owner::Preview(_))))
             {
                 self.feed_pan.owner = None;
             }
         }
-        let Some((serial, scene)) = self.feed_pan.owner else {
+        let Some((owner, scene)) = self.feed_pan.owner else {
             return false;
         };
-        let visible = self.resource_visible(Resource::Session(serial)) && !self.covered();
-        let mut changed = false;
-        if visible
-            && let Some(tab) = self
-                .tabs
-                .find_serial(serial)
-                .and_then(|i| self.tabs.get_mut(i))
-        {
-            if self.feed_pan.vertical {
-                if !matches!(scroll.phase, Phase::MayBegin | Phase::Cancelled)
-                    && scroll.delta.1.is_finite()
-                    && scroll.delta.1 != 0.0
-                {
-                    let unit = if scroll.unit == ScrollUnit::Lines {
-                        40.0
-                    } else {
-                        1.0
-                    };
-                    tab.data.view().scroll_by(cx, -scroll.delta.1 * unit);
-                    tab.data.reader_scrolled();
-                }
-            } else if let Some(scene) = scene
-                && tab.data.pan_scene(scene.row) == Some(scene)
-            {
-                if !matches!(scroll.phase, Phase::MayBegin | Phase::Cancelled) {
-                    let unit = if scroll.unit == ScrollUnit::Lines {
-                        40.0
-                    } else {
-                        1.0
-                    };
-                    changed = tab.data.pan_scene_by(
-                        scene,
-                        -scroll.delta.0 * unit,
-                        self.md_retirement.tiles(self.wiring.hub()),
-                    );
-                }
-            } else {
-                self.feed_pan.owner = Some((serial, None));
-            }
+        let unit = if scroll.unit == ScrollUnit::Lines {
+            40.0
         } else {
-            self.feed_pan.owner = Some((serial, None));
+            1.0
+        };
+        let mut changed = false;
+        match owner {
+            Owner::Feed(serial) => {
+                let visible = self.resource_visible(Resource::Session(serial)) && !self.covered();
+                if visible
+                    && let Some(tab) = self
+                        .tabs
+                        .find_serial(serial)
+                        .and_then(|i| self.tabs.get_mut(i))
+                {
+                    if self.feed_pan.vertical {
+                        if !matches!(scroll.phase, Phase::MayBegin | Phase::Cancelled)
+                            && scroll.delta.1.is_finite()
+                            && scroll.delta.1 != 0.0
+                        {
+                            tab.data.view().scroll_by(cx, -scroll.delta.1 * unit);
+                            tab.data.reader_scrolled();
+                        }
+                    } else if let Some(scene) = scene
+                        && tab.data.pan_scene(scene.row) == Some(scene)
+                    {
+                        if !matches!(scroll.phase, Phase::MayBegin | Phase::Cancelled) {
+                            changed = tab.data.pan_scene_by(
+                                scene,
+                                -scroll.delta.0 * unit,
+                                self.md_retirement.tiles(self.wiring.hub()),
+                            );
+                        }
+                    } else {
+                        self.feed_pan.owner = Some((owner, None));
+                    }
+                } else {
+                    self.feed_pan.owner = Some((owner, None));
+                }
+            }
+            Owner::Preview(source) => {
+                let visible = self.preview_visible(source) && !self.covered();
+                let preview = self
+                    .views
+                    .file_mut(source)
+                    .and_then(|tab| tab.preview.as_deref_mut())
+                    .filter(|_| visible);
+                if let Some(preview) = preview
+                    && let Some(scene) = scene
+                    && preview.scene_current(scene)
+                {
+                    if !matches!(scroll.phase, Phase::MayBegin | Phase::Cancelled) {
+                        changed = preview.pan_scene_by(
+                            scene,
+                            -scroll.delta.0 * unit,
+                            self.md_retirement.tiles(self.wiring.hub()),
+                        );
+                    }
+                } else {
+                    self.feed_pan.owner = Some((owner, None));
+                }
+            }
         }
         // Ended precedes momentum on macOS; retain ownership until its tail ends.
         if matches!(scroll.phase, Phase::None | Phase::MomentumEnded) {
@@ -170,39 +208,68 @@ impl Desk {
         }
         if !self.feed_pan.pinch_decided && !self.covered() {
             self.feed_pan.pinch_decided = true;
-            self.feed_pan.pinch = self.tabs.iter().find_map(|tab| {
-                if target != tab.data.presented_node
-                    || target.is_none()
-                    || !self.resource_visible(Resource::Session(tab.serial))
-                {
-                    return None;
-                }
-                Some((tab.serial, Some(tab.data.diagram_at(point)?)))
-            });
+            self.feed_pan.pinch = self
+                .tabs
+                .iter()
+                .find_map(|tab| {
+                    if target != tab.data.presented_node
+                        || target.is_none()
+                        || !self.resource_visible(Resource::Session(tab.serial))
+                    {
+                        return None;
+                    }
+                    Some((Owner::Feed(tab.serial), Some(tab.data.diagram_at(point)?)))
+                })
+                .or_else(|| {
+                    let source = self.preview_under(target, point)?;
+                    let preview = self.views.file(source)?.preview.as_deref()?;
+                    Some((Owner::Preview(source), Some(preview.diagram_at(point)?)))
+                });
         }
-        let Some((serial, scene)) = self.feed_pan.pinch else {
+        let Some((owner, scene)) = self.feed_pan.pinch else {
             return false;
         };
-        let visible = self.resource_visible(Resource::Session(serial)) && !self.covered();
+        let retirement = self.md_retirement.tiles(self.wiring.hub());
         let mut changed = false;
-        if visible
-            && let Some(tab) = self
-                .tabs
-                .find_serial(serial)
-                .and_then(|i| self.tabs.get_mut(i))
-            && let Some(scene) = scene
-            && tab.data.pan_scene(scene.row) == Some(scene)
-        {
-            if magnify.phase != Phase::Cancelled {
-                changed = tab.data.magnify_scene(
-                    scene,
-                    magnify.amount,
-                    point,
-                    self.md_retirement.tiles(self.wiring.hub()),
-                );
+        let mut lost = true;
+        match owner {
+            Owner::Feed(serial) => {
+                let visible = self.resource_visible(Resource::Session(serial)) && !self.covered();
+                if visible
+                    && let Some(tab) = self
+                        .tabs
+                        .find_serial(serial)
+                        .and_then(|i| self.tabs.get_mut(i))
+                    && let Some(scene) = scene
+                    && tab.data.pan_scene(scene.row) == Some(scene)
+                {
+                    lost = false;
+                    if magnify.phase != Phase::Cancelled {
+                        changed = tab
+                            .data
+                            .magnify_scene(scene, magnify.amount, point, retirement);
+                    }
+                }
             }
-        } else {
-            self.feed_pan.pinch = Some((serial, None));
+            Owner::Preview(source) => {
+                let visible = self.preview_visible(source) && !self.covered();
+                if visible
+                    && let Some(preview) = self
+                        .views
+                        .file_mut(source)
+                        .and_then(|tab| tab.preview.as_deref_mut())
+                    && let Some(scene) = scene
+                    && preview.scene_current(scene)
+                {
+                    lost = false;
+                    if magnify.phase != Phase::Cancelled {
+                        changed = preview.magnify_scene(scene, magnify.amount, point, retirement);
+                    }
+                }
+            }
+        }
+        if lost {
+            self.feed_pan.pinch = Some((owner, None));
         }
         if matches!(magnify.phase, Phase::Ended | Phase::Cancelled) {
             self.feed_pan.pinch = None;
@@ -212,5 +279,28 @@ impl Desk {
             cx.request_frame();
         }
         true
+    }
+
+    /// The file tab whose visible preview presented the node `target`
+    /// and shows `point`.
+    fn preview_under(&self, target: Option<Id>, point: Point) -> Option<u64> {
+        target?;
+        self.views.iter().find_map(|view| {
+            if !self.resource_visible(Resource::View(view.serial)) {
+                return None;
+            }
+            let source = self.preview_file_serial(view.serial)?;
+            let preview = self.views.file(source)?.preview.as_deref()?;
+            (target == preview.presented_node && preview.view.presented_clip().contains(point))
+                .then_some(source)
+        })
+    }
+
+    /// Whether the preview of the file tab `source` is on screen.
+    pub(crate) fn preview_visible(&self, source: u64) -> bool {
+        self.views.iter().any(|view| {
+            self.resource_visible(Resource::View(view.serial))
+                && self.preview_file_serial(view.serial) == Some(source)
+        })
     }
 }

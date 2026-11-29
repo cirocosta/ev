@@ -29,7 +29,6 @@
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::geom::Rect;
 use ev_draw::image::{ImageDraw, ImageKey, ImageState, ImageStyle, Placed, place_image_with};
-use ev_draw::instance::Instance;
 use ev_live::row::model::TextBlock;
 use ev_raster::svg;
 use ev_ui::slot;
@@ -65,7 +64,7 @@ pub fn estimate_mermaid(pictures: &Pictures, b: &TextBlock, width: f32) -> f32 {
     match pictures.laid_out_size(&b.text) {
         Some((w, h)) => {
             let fit = ((width - PAD) / w).clamp(LEAST_FIT, 1.0);
-            TOP + HEADER + h * fit + PAD
+            TOP + header_height(width - PAD) + h * fit + PAD
         }
         None => TOP + GUESS,
     }
@@ -213,38 +212,12 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
             let (dw, dh) = diagram.size();
             let inner = w - 2.0 * PAD;
             let fit = (inner / dw).clamp(LEAST_FIT, 1.0);
-            let shown = dw * fit;
-            let wide = shown > inner + 0.5;
-            let pan = if wide && c.document {
-                c.row.pan().clamp(0.0, shown - inner)
-            } else {
-                0.0
-            };
-            let header = if c.document {
-                HEADER
-            } else {
-                header_height(inner)
-            };
+            let header = header_height(inner);
             let height = header + dh * fit + PAD;
-            let panel = Rect::new(x, top, w, height);
-            if c.document {
-                chrome(c, panel, "mermaid", Some("Source"), slot::BORDER);
-            } else {
-                inline_chrome(c, panel, header);
-            }
-            if wide && c.document {
-                arrows(c, panel, (pan > 0.5, pan < shown - inner - 0.5));
-            }
-            c.cx.builder.hit(
-                Rect::new(x + PAD, top + header, inner, dh * fit),
-                crate::feed::hit::EXPAND,
-            );
-            tiles(
-                c,
-                (layout_key, diagram),
-                (Rect::new(x + PAD, top + header, inner, dh * fit), fit, pan),
-                row,
-            );
+            inline_chrome(c, Rect::new(x, top, w, height), header);
+            let body = Rect::new(x + PAD, top + header, inner, dh * fit);
+            c.cx.builder.hit(body, crate::feed::hit::EXPAND);
+            tiles(c, (layout_key, diagram), (body, fit), row);
             TOP + height
         }
     }
@@ -300,37 +273,13 @@ fn inline_chrome(c: &mut Canvas, panel: Rect, header: f32) {
     }
 }
 
-/// The two arrows in a Markdown diagram's header; a dim one cannot scroll.
-fn arrows(c: &mut Canvas, panel: Rect, (left, right): (bool, bool)) {
-    let st = c.st;
-    // left of the switch, which sits at the right edge
-    let at = panel.x + panel.w - 96.0;
-    for (n, (glyph, live, hit)) in [
-        ("\u{2039}", left, Hit::Pan(false)),
-        ("\u{203A}", right, Hit::Pan(true)),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let x = at + n as f32 * 22.0;
-        let style = if live {
-            tint(st.small, slots::LINK)
-        } else {
-            tint(st.small, slots::FAINT)
-        };
-        c.label(glyph, style, x + 6.0, panel.y + 4.0);
-        if live {
-            c.hit(Rect::new(x, panel.y, 22.0, HEADER), hit);
-        }
-    }
-}
-
-/// The tiles of the diagram in the theme on screen, each cut to the
-/// visible part of the panel.
+/// The tiles of the diagram in the theme on screen, whole: presentation
+/// moves them under the body's fixed clip, and cropping here would
+/// discard the pixels a gesture later reveals.
 fn tiles(
     c: &mut Canvas,
     (layout_key, diagram): (ImageKey, std::sync::Arc<ev_raster::diagram::Diagram>),
-    (area, fit, pan): (Rect, f32, f32),
+    (area, fit): (Rect, f32),
     row: u64,
 ) {
     let dark = c.pictures.dark();
@@ -360,6 +309,12 @@ fn tiles(
             if c.document {
                 c.pictures
                     .register_tile(layout_key, key, dark, per_unit, (px, py, pw, ph));
+                let store = c.pictures.store();
+                if matches!(store.peek(key), ImageState::Pending { .. }) {
+                    // the store tells when it fails; the row paints again
+                    store.watch(key);
+                    c.pictures.note(key, c.session, row);
+                }
             } else {
                 c.pictures
                     .register_overview(layout_key, key, dark, per_unit, (px, py, pw, ph));
@@ -367,38 +322,13 @@ fn tiles(
             // the other theme's tile, until this one is made: it may
             // never have been asked for, and then it is nothing
             let full = Rect::new(
-                area.x + px as f32 / factor - pan,
+                area.x + px as f32 / factor,
                 area.y + py as f32 / factor,
                 pw as f32 / factor,
                 ph as f32 / factor,
             );
-            // feed presentation moves full tiles under a fixed clip; cropping here
-            // would permanently discard the pixels a gesture later reveals.
-            if !c.document {
-                c.cx.builder
-                    .image(ImageDraw::new(full, key).fallback(other));
-                continue;
-            }
-            let visible = full.intersect(area);
-            if visible.w <= 0.0 || visible.h <= 0.0 {
-                continue;
-            }
-            let src = Rect::new(
-                (visible.x - full.x) / full.w,
-                (visible.y - full.y) / full.h,
-                visible.w / full.w,
-                visible.h / full.h,
-            );
-            let store = c.pictures.store();
-            if matches!(store.peek(key), ImageState::Pending { .. }) {
-                c.cx.builder
-                    .back(Instance::quad(visible, Paint::indexed(slots::CODE_BG)));
-                // the store tells when it fails; the row paints again
-                store.watch(key);
-                c.pictures.note(key, c.session, row);
-            }
             c.cx.builder
-                .image(ImageDraw::new(visible, key).source(src).fallback(other));
+                .image(ImageDraw::new(full, key).fallback(other));
         }
     }
 }

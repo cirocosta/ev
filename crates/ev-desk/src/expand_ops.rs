@@ -346,7 +346,7 @@ impl Desk {
                 let session = tab.session().clone();
                 self.open_workspace_preview(key, session, name)
             }
-            Some(crate::feed::hit::EXPAND)
+            Some(crate::feed::hit::EXPAND | crate::feed::hit::EXPAND_CONTROL)
                 if !preview.list().feed().sources().contains(&hit.id) =>
             {
                 self.open_ready_expansion(serial, hit.id)
@@ -409,18 +409,8 @@ impl Desk {
         if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return false;
         }
-        let inline = inline_images(
-            chunk,
-            surface
-                .row_index(row)
-                .and_then(|index| surface.row_at(index))
-                .map_or(0.0, |row| match row {
-                    crate::md_preview::PreviewRow::Feed(row, _) => row.pan(),
-                    _ => 0.0,
-                }),
-            (width, height),
-            &self.pictures,
-        );
+        // preview tiles, like the feed's, retain their full, unpanned geometry.
+        let inline = inline_images(chunk, height, &self.pictures);
         let mut expanded = Expanded::new(
             &self.cx,
             &self.styles,
@@ -484,6 +474,31 @@ impl Desk {
             self.expansion.key_opener = Some(opener);
             return true;
         }
+        // a preview's Expand: the focused button sits over its row's place
+        let view = self.views.iter().find_map(|view| {
+            if !self.resource_visible(Resource::View(view.serial)) {
+                return None;
+            }
+            let preview = self
+                .preview_file_serial(view.serial)
+                .and_then(|source| self.views.file(source))
+                .and_then(|tab| tab.preview.as_deref())?;
+            if !preview.view.presented_clip().contains(point) {
+                return None;
+            }
+            let surface = preview.view.surface();
+            let hit = surface.hit(point)?;
+            (hit.hit == Some(crate::feed::hit::EXPAND_CONTROL)
+                && surface.hit_is_current(&hit)
+                && !preview.list().feed().sources().contains(&hit.id))
+            .then_some((view.serial, hit.id))
+        });
+        if let Some((serial, row)) = view
+            && self.open_ready_expansion(serial, row)
+        {
+            self.expansion.key_opener = Some(opener);
+            return true;
+        }
         false
     }
 
@@ -523,7 +538,7 @@ impl Desk {
             return false;
         }
         // feed tiles retain their full, unpanned geometry.
-        let inline = inline_images(chunk, 0.0, (w, h), &self.pictures);
+        let inline = inline_images(chunk, h, &self.pictures);
         let mut view = Box::new(Expanded::new(
             &self.cx,
             &self.styles,
@@ -778,8 +793,7 @@ impl Desk {
 // preserve clipped source fractions, but put inline destinations in diagram units.
 fn inline_images(
     chunk: &Chunk,
-    pan: f32,
-    (width, height): (f32, f32),
+    height: f32,
     pictures: &crate::pictures::Pictures,
 ) -> Vec<ev_draw::image::ImageDraw> {
     let Some(area) = chunk.hit_rect(crate::feed::hit::EXPAND) else {
@@ -789,13 +803,6 @@ fn inline_images(
     if !fit.is_finite() || fit <= 0.0 {
         return Vec::new();
     }
-    // row pan can overshoot; undo only the offset the presented canvas painted.
-    let overflow = width * fit - area.w;
-    let pan = if overflow > 0.5 {
-        pan.clamp(0.0, overflow)
-    } else {
-        0.0
-    };
     chunk
         .images()
         .iter()
@@ -815,7 +822,7 @@ fn inline_images(
             }
             draw.fallback = ev_draw::image::ImageKey::NONE;
             draw.rect = ev_draw::geom::Rect::new(
-                (draw.rect.x - area.x + pan) / fit,
+                (draw.rect.x - area.x) / fit,
                 (draw.rect.y - area.y) / fit,
                 draw.rect.w / fit,
                 draw.rect.h / fit,

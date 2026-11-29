@@ -339,25 +339,21 @@ fn map_adoption_preserves_reader_choices_and_rejects_a_changed_reader() {
     f.install(first, 1);
     let id = *f.preview.diagram_keys.map.keys().next().expect("diagram");
     let at = f.preview.view.surface().row_index(id).expect("piece");
-    f.preview.pan(at, 24.0);
     f.preview.toggle_source(at);
-    let pans = Arc::clone(f.preview.list.feed().pans());
     let sources = Arc::clone(f.preview.list.feed().sources());
     let next = f.answer(&format!("{SOURCE}\nNew paragraph."), 2);
     f.install(next, 2);
-    assert!(Arc::ptr_eq(f.preview.list.feed().pans(), &pans));
     assert!(Arc::ptr_eq(f.preview.list.feed().sources(), &sources));
-    assert_eq!(f.preview.list.feed().pans().get(&id), Some(&24.0));
     assert!(f.preview.list.feed().sources().contains(&id));
     let current = Arc::downgrade(&f.preview.diagram_keys);
     let rejected = f.answer(SOURCE, 3);
     let end = map_end(&rejected);
     let at = f.preview.view.surface().row_index(id).expect("piece");
-    f.preview.pan(at, 12.0);
+    f.preview.toggle_source(at);
     f.retirement.hold(true);
     f.install(rejected, 3);
     assert_eq!(f.preview.shown(), Some(2));
-    assert_eq!(f.preview.list.feed().pans().get(&id), Some(&36.0));
+    assert!(!f.preview.list.feed().sources().contains(&id));
     assert!(Arc::ptr_eq(
         &f.preview.diagram_keys,
         &current.upgrade().expect("current map")

@@ -90,22 +90,6 @@ impl FeedTab {
             .collect()
     }
 
-    /// Moves the ready feed diagram's retained presentation, clamped to its body.
-    pub(crate) fn pan(
-        &mut self,
-        index: usize,
-        by: f32,
-        retirement: crate::md_preview::TileRetirement<'_>,
-    ) {
-        let Some(row) = self.list.rows().get(index) else {
-            return;
-        };
-        let id = row.id.0;
-        if let Some(scene) = self.pan_scene(id) {
-            self.pan_scene_by(scene, by, retirement);
-        }
-    }
-
     /// Notes that the child session under the `Child` row `id` at `index`
     /// is open in place (or not), so the row draws its mark.
     pub fn set_inline(&mut self, index: usize, id: u64, open: bool) {

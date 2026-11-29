@@ -123,19 +123,23 @@ fn cold_markdown_open_keeps_ready_inline_pixels_while_overview_is_held() {
 
 #[test]
 fn cold_markdown_fallback_uses_painted_pan_at_right_edge() {
-    use ev_desk::feed::hit::Hit;
+    use ev_host::{Scroll, ScrollUnit};
     let source = crate::common::preview_expand::wide_source();
     let mut rig = crate::common::preview_expand::fixture_source(&source);
-    for _ in 0..100 {
-        let Some(point) = crate::common::preview_expand::hit(rig.desk(), Hit::Pan(true)) else {
-            break;
-        };
-        rig.click(point.x, point.y);
-        rig.pump();
-    }
-    assert!(crate::common::preview_expand::hit(rig.desk(), Hit::Pan(false)).is_some());
-    assert!(crate::common::preview_expand::hit(rig.desk(), Hit::Pan(true)).is_none());
     let point = body(&mut rig);
+    let poses = |rig: &mut crate::common::timeline::TimelineRig| {
+        rig.desk()
+            .shown_preview()
+            .expect("preview")
+            .diagram_pose_counts()
+    };
+    assert_eq!(poses(&mut rig), (0, 0));
+    // a horizontal gesture pans the presented drawing to its right edge
+    rig.send(Event::Scroll(
+        Scroll::new((-100_000.0, 0.0), ScrollUnit::Pixels).with_position((point.x, point.y)),
+    ));
+    rig.pump();
+    assert_eq!(poses(&mut rig), (1, 1), "the gesture moved the drawing");
     crate::common::preview_expand::cold_right_edge(&mut rig, point);
 }
 
@@ -640,8 +644,9 @@ fn accepted_revision_paints_the_old_modal_then_removes_it_on_the_next_declaratio
 }
 
 #[test]
-fn a_geometry_rejected_answer_keeps_the_modal_and_reader_pan() {
-    use crate::common::preview_expand::{fixture_source, hit};
+fn a_geometry_rejected_answer_keeps_the_modal() {
+    use crate::common::preview_expand::fixture_source;
+    use ev_host::{Scroll, ScrollUnit};
     let mut source = String::from("```mermaid\nflowchart LR\n");
     for n in 0..30 {
         use std::fmt::Write as _;
@@ -649,32 +654,17 @@ fn a_geometry_rejected_answer_keeps_the_modal_and_reader_pan() {
     }
     source.push_str("```\n");
     let mut rig = fixture_source(&source);
-    let pan = hit(rig.desk(), ev_desk::feed::hit::Hit::Pan(true)).expect("wide diagram arrow");
-    pointer(&mut rig, PointerKind::Down, Button::Left, pan);
-    pointer(&mut rig, PointerKind::Up, Button::Left, pan);
-    rig.pump();
     let point = body(&mut rig);
+    // the reader pans the drawing before opening it
+    rig.send(Event::Scroll(
+        Scroll::new((-240.0, 0.0), ScrollUnit::Pixels).with_position((point.x, point.y)),
+    ));
+    rig.pump();
     pointer(&mut rig, PointerKind::Down, Button::Left, point);
     pointer(&mut rig, PointerKind::Up, Button::Left, point);
     rig.pump();
     let before = rig.desk().shown_preview().expect("preview").shown();
-    assert!(
-        !rig.desk()
-            .shown_preview()
-            .expect("preview")
-            .list()
-            .feed()
-            .pans()
-            .is_empty()
-    );
-    let pans = std::sync::Arc::clone(
-        rig.desk()
-            .shown_preview()
-            .expect("preview")
-            .list()
-            .feed()
-            .pans(),
-    );
+    assert!(rig.rect_of("Expanded diagram").is_some());
     let gate = rig.desk().md_gate().clone();
     gate.hold(true);
     replace(&mut rig, "# Replaced later\n");
@@ -695,15 +685,6 @@ fn a_geometry_rejected_answer_keeps_the_modal_and_reader_pan() {
         rig.rect_of("Expanded diagram").is_some(),
         "rejection preserves modal"
     );
-    assert!(std::sync::Arc::ptr_eq(
-        &pans,
-        rig.desk()
-            .shown_preview()
-            .expect("preview")
-            .list()
-            .feed()
-            .pans()
-    ));
     gate.hold(false);
 }
 
@@ -1322,13 +1303,13 @@ fn theme_change_replaces_modal_tiles_without_changing_its_owner_or_inline_reader
     rig.pump();
     let old = modal_tiles(&rig);
     assert_ne!(old.as_slice(), []);
-    let pans = Arc::clone(
+    let sources = Arc::clone(
         rig.desk()
             .shown_preview()
             .expect("preview")
             .list()
             .feed()
-            .pans(),
+            .sources(),
     );
     rig.send(Event::Appearance(ev_host::Appearance::Light));
     rig.pump();
@@ -1339,13 +1320,13 @@ fn theme_change_replaces_modal_tiles_without_changing_its_owner_or_inline_reader
     assert_ne!(new.as_slice(), []);
     assert_ne!(old, new);
     assert!(Arc::ptr_eq(
-        &pans,
+        &sources,
         rig.desk()
             .shown_preview()
             .expect("preview")
             .list()
             .feed()
-            .pans()
+            .sources()
     ));
     assert_rests(&mut rig, "new modal theme ready");
 }
