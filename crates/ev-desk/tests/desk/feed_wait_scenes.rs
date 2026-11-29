@@ -60,7 +60,7 @@ fn wait_capture_journals_keep_historical_pending_rows_and_exact_current_targets(
                             if q.state == QuestionState::Pending {
                                 Fold::None
                             } else {
-                                Fold::Closed
+                                Fold::Open
                             }
                         );
                     }

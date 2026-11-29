@@ -392,10 +392,12 @@ pub fn build(
             out.push(piece(
                 0,
                 0,
+                // a settled question stays open: what was asked and what
+                // was answered is worth reading in place
                 if state == QuestionState::Pending {
                     Fold::None
                 } else {
-                    Fold::Closed
+                    Fold::Open
                 },
                 RowBody::Question(QuestionRow {
                     state,
