@@ -259,6 +259,12 @@ pub fn row_text(body: &RowBody) -> String {
         RowBody::Thinking(head) => head.label.to_string(),
         RowBody::Child(child) => child.task.to_string(),
         RowBody::Approval(a) => format!("{}: {}", a.tool, a.effect),
+        RowBody::AsyncQuestion(q) => q
+            .queries
+            .iter()
+            .map(|query| query.question.to_string())
+            .collect::<Vec<_>>()
+            .join("\n"),
         RowBody::Question(q) => q
             .queries
             .iter()

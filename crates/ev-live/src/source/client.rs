@@ -319,6 +319,18 @@ impl Source for ClientSource {
         Box::pin(requests::fork(Arc::clone(&self.inner), source, request))
     }
 
+    fn question(
+        &self,
+        session: SessionKey,
+        question: String,
+    ) -> BoxFuture<'static, Result<ev_protocol::async_question::Detail, RequestError>> {
+        Box::pin(requests::question(
+            Arc::clone(&self.inner),
+            session,
+            question,
+        ))
+    }
+
     fn refresh_label(
         &self,
         session: SessionKey,

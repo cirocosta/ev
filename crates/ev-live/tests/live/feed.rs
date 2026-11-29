@@ -106,6 +106,7 @@ fn shape(snap: &SessionSnap) -> String {
                 RowBody::Diff(_) => 'd',
                 RowBody::Approval(_) => 'P',
                 RowBody::Question(_) => 'Q',
+                RowBody::AsyncQuestion(_) => 'q',
                 RowBody::Plan(_) => 'L',
                 RowBody::Tests(_) => 'e',
                 RowBody::TestFile(_) => 'f',

@@ -76,6 +76,13 @@ pub enum Command {
         question: String,
         answers: Vec<Reply>,
     },
+    /// Sends an operation on a nonblocking question card exactly as
+    /// given: its target as the owner named it
+    /// ([`Hub::question`](crate::Hub::question) reads it) and an
+    /// operation id the caller kept before sending. After an uncertain
+    /// outcome send the same request again; the owner answers a repeated
+    /// operation with its first receipt and never takes a second reply.
+    QuestionOperation(Box<ev_protocol::async_question::Request>),
     /// Cancels the running turn (`turn` empty: whichever runs).
     Interrupt { turn: String },
     /// Removes an input the server recorded and no turn has read yet (a
@@ -162,6 +169,7 @@ impl Command {
                     | Self::Shell { .. }
                     | Self::Goal(_)
                     | Self::Interrupt { .. }
+                    | Self::QuestionOperation(_)
             )
     }
 
@@ -171,7 +179,10 @@ impl Command {
         self.guarded_title()
             || matches!(
                 self,
-                Self::Planning { .. } | Self::ImplementPlan { .. } | Self::Shell { .. }
+                Self::Planning { .. }
+                    | Self::ImplementPlan { .. }
+                    | Self::Shell { .. }
+                    | Self::QuestionOperation(_)
             )
     }
 }

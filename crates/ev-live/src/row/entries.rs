@@ -5,12 +5,14 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use ev_protocol::{EndReason, Entry, Fact, Item, Note, Query, Recall, Setup, Transcript, Turn};
+use ev_protocol::{
+    EndReason, Entry, Fact, Item, Note, Query, Recall, Setup, State, Transcript, Turn,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::model::{
-    MemoryFact, MemoryRow, NoteKind, NoteRow, QueryOption, QueryRow, RowBody, SetupLine,
-    SetupState, TurnEndRow, TurnHead, TurnState,
+    AsyncQuestionRow, MemoryFact, MemoryRow, NoteKind, NoteRow, QueryOption, QueryRow, RowBody,
+    SetupLine, SetupState, TurnEndRow, TurnHead, TurnState,
 };
 use super::tools;
 use super::{Fold, Piece, hints};
@@ -303,7 +305,9 @@ pub fn note_row(note_: &Note, turn: Option<&Turn>, cwd: &str) -> NoteRow {
                 ..note(NoteKind::FileEdit, text, "")
             }
         }
-        Note::AsyncQuestion { .. } => unreachable!("async question rows are not rendered yet"),
+        // a card has a row of its own (`async_question`); this is only
+        // what a caller that asks for its note reads
+        Note::AsyncQuestion { .. } => note(NoteKind::Mode, "Question", ""),
         Note::Close { .. } => note(NoteKind::Close, "Session closed", ""),
         Note::Voice { voice, .. } if voice.action == ev_protocol::VOICE_UTTERANCE => {
             voice_line(&voice.role, &voice.text)
@@ -458,7 +462,7 @@ pub(crate) fn continues_run(transcript: &Transcript, at: usize) -> bool {
 
 /// The row of a run of edits: its first edit's, counting them all.
 pub(crate) fn run_body(transcript: &Transcript, run: &EditRun, cwd: &str) -> Option<RowBody> {
-    let mut body = plain_entry(transcript.entries.get(run.head)?, cwd)?;
+    let mut body = plain_entry(transcript.entries.get(run.head)?, cwd, &transcript.state)?;
     if let RowBody::Note(row) = &mut body {
         row.lines = (run.added, run.removed);
         if run.count > 1 {
@@ -491,7 +495,7 @@ pub(crate) fn entry_body(
         }
         return run_body(transcript, run, cwd);
     }
-    plain_entry(transcript.entries.get(at)?, cwd)
+    plain_entry(transcript.entries.get(at)?, cwd, &transcript.state)
 }
 
 /// Whether `next` edits the file `prev` edits, by the same recorded
@@ -511,12 +515,33 @@ fn viewer(client: &str) -> bool {
     client.starts_with("ev-desk-") || client.starts_with("ev-view-")
 }
 
-pub fn plain_entry(entry: &Entry, cwd: &str) -> Option<RowBody> {
+pub fn plain_entry(entry: &Entry, cwd: &str, state: &State) -> Option<RowBody> {
     match entry {
         Entry::Setup(setup) => Some(setup_line(setup)),
-        Entry::Note(Note::AsyncQuestion { .. }) | Entry::Turn(_) => None,
+        Entry::Note(Note::AsyncQuestion { id }) => async_question(state, id),
+        Entry::Turn(_) => None,
         Entry::Note(n) => Some(RowBody::Note(note_row(n, None, cwd))),
     }
+}
+
+/// The row of card `id` as the folded journal has it now; none for a
+/// card the state does not hold.
+pub(super) fn async_question(state: &State, id: &str) -> Option<RowBody> {
+    let card = state.async_card(id)?;
+    let answers = card.answers.as_deref();
+    Some(RowBody::AsyncQuestion(AsyncQuestionRow {
+        id: id.into(),
+        status: card.status,
+        queries: card
+            .post
+            .questions
+            .iter()
+            .enumerate()
+            .map(|(i, query)| query_row(query, answers.and_then(|a| a.get(i))))
+            .collect(),
+        attempt: card.attempt.as_deref().map(Into::into),
+        delivery_uncertain: card.delivery_uncertain,
+    }))
 }
 
 pub(super) fn setup_line(setup: &Setup) -> RowBody {

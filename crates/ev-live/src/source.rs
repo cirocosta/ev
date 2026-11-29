@@ -446,6 +446,17 @@ pub trait Source: Send + Sync + 'static {
         })
     }
 
+    /// Reads a nonblocking question card of `session` and the target its
+    /// operations name. A source without cards keeps this default.
+    fn question(
+        &self,
+        session: SessionKey,
+        question: String,
+    ) -> BoxFuture<'static, Result<ev_protocol::async_question::Detail, RequestError>> {
+        let _ = (session, question);
+        Box::pin(async { Err(RequestError::new("this source has no question cards")) })
+    }
+
     /// Forks an exact recorded boundary, then sends the frozen first input if present.
     fn fork(
         &self,

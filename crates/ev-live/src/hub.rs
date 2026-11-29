@@ -1203,6 +1203,25 @@ impl Hub {
         });
     }
 
+    /// Reads nonblocking question card `question` of `session` and the
+    /// target its operations name, verbatim from the owner, and calls
+    /// `done` on a runtime thread. Keep the operation built from it
+    /// before sending it with [`Command::QuestionOperation`].
+    pub fn question(
+        &self,
+        session: &SessionKey,
+        question: &str,
+        done: impl FnOnce(Result<ev_protocol::async_question::Detail, RequestError>) + Send + 'static,
+    ) {
+        let future = self
+            .inner
+            .source
+            .question(session.clone(), question.to_owned());
+        self.inner.handle.spawn(async move {
+            done(future.await);
+        });
+    }
+
     /// Forks `source` on its machine. Persist the request, including its IDs
     /// and image bytes, before calling. No claim, follow, or automatic retry
     /// occurs. An outer error means creation was not confirmed by this call;

@@ -444,13 +444,14 @@ pub fn build(
             )
         }
         Item::Note(note) => {
-            if !matches!(note, ev_protocol::Note::AsyncQuestion { .. }) {
-                out.push(piece(
-                    0,
-                    0,
-                    Fold::None,
-                    RowBody::Note(note_row(note, Some(cx.turn), cx.cwd)),
-                ));
+            let body = match note {
+                ev_protocol::Note::AsyncQuestion { id } => {
+                    super::entries::async_question(&cx.transcript.state, id)
+                }
+                note => Some(RowBody::Note(note_row(note, Some(cx.turn), cx.cwd))),
+            };
+            if let Some(body) = body {
+                out.push(piece(0, 0, Fold::None, body));
             }
             Built::new(
                 RowId::of(Kind::Note, mix(cx.key, at as u64 + 1)),

@@ -677,6 +677,8 @@ impl FeedPrepare {
             RowBody::TestCase(case) => detail::estimate_case(case, w),
             RowBody::Approval(a) => ask::estimate_approval(row, a, w),
             RowBody::Question(q) => ask::estimate_question_row(row, q, w),
+            // a card paints nothing until the feed draws cards
+            RowBody::AsyncQuestion(_) => 0.0,
             RowBody::Plan(plan) => ask::estimate_plan(plan, w, shown),
             RowBody::MemoryFact(f) => note::estimate_fact(f, w),
             RowBody::Note(n) => note::estimate_note(n, w),
@@ -704,6 +706,7 @@ impl FeedPrepare {
             RowBody::Group(head) => group::group(c, head),
             RowBody::Approval(approval) => ask::approval(c, approval),
             RowBody::Question(question) => ask::question(c, question),
+            RowBody::AsyncQuestion(_) => 0.0,
             RowBody::Plan(plan) => ask::plan(c, plan),
             RowBody::Memory(memory) => note::memory(c, memory),
             RowBody::MemoryFact(fact) => note::memory_fact(c, fact),
