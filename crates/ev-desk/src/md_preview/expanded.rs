@@ -8,7 +8,7 @@ use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::image::{ImageDraw, ImageKey, ImageState, RetiredImage};
-use ev_draw::instance::Instance;
+use ev_draw::text::TextStyle;
 use ev_live::row::document::Document;
 use ev_raster::diagram::Diagram;
 use ev_ui::surface::{Change, Surface};
@@ -276,8 +276,10 @@ impl Expanded {
             self.changed();
         }
         self.window = Rect::new(0.0, 0.0, size.w, size.h);
+        // the window dims under the picture; the chrome draws over it
         let cover = Style::column()
             .size(Sizing::Fixed(size.w), Sizing::Fixed(size.h))
+            .fill(Paint::Literal(Rgba::new(0, 0, 0, 184)))
             .align(Align::Center, Align::Center);
         let modal = Id::new("expanded-diagram");
         self.declared = Some(ui.scoped(modal));
@@ -290,11 +292,10 @@ impl Expanded {
             },
             &cover,
             |ui| {
+                // no panel: the picture alone over the dimmed window
                 let panel = Style::column()
                     .size(Sizing::Fixed((size.w - 64.0).max(1.0)), Sizing::FIT)
-                    .padding(Edges::all(16.0))
-                    .fill(Paint::indexed(ev_ui::slot::RAISED))
-                    .radius(8.0);
+                    .padding(Edges::all(16.0));
                 let response = ui.control(
                     Id::new("panel"),
                     Role::Group,
@@ -310,7 +311,14 @@ impl Expanded {
                             Role::Button,
                             "Fit",
                             &Style::row().size(Sizing::Fixed(48.0), Sizing::Fixed(32.0)),
-                            |ui, _| ui.label(Id::new("label"), "Fit", &self.styles.caption, false),
+                            |ui, _| {
+                                // light on the dark backdrop, in either theme
+                                let ink = TextStyle {
+                                    paint: Paint::Literal(Rgba::new(255, 255, 255, 200)),
+                                    ..self.styles.caption
+                                };
+                                ui.label(Id::new("label"), "Fit", &ink, false);
+                            },
                         );
                         if fit.clicked() {
                             self.viewport.fit();
@@ -343,34 +351,6 @@ impl Expanded {
             return false;
         }
         self.drawn = self.panel.and_then(|id| cx.rect(id));
-        let slot = cx
-            .frame()
-            .slot(Slot::new(Point::default(), self.window, 1.0));
-        // float chrome has already painted; dim only outside the opaque panel.
-        let panel = self.drawn.unwrap_or_default();
-        for rect in [
-            Rect::new(0.0, 0.0, self.window.w, panel.y),
-            Rect::new(
-                0.0,
-                panel.y + panel.h,
-                self.window.w,
-                self.window.h - panel.y - panel.h,
-            ),
-            Rect::new(0.0, panel.y, panel.x, panel.h),
-            Rect::new(
-                panel.x + panel.w,
-                panel.y,
-                self.window.w - panel.x - panel.w,
-                panel.h,
-            ),
-        ] {
-            if !rect.is_empty() {
-                cx.frame().mid(
-                    Instance::quad(rect, Paint::Literal(Rgba::new(0, 0, 0, 184))),
-                    slot,
-                );
-            }
-        }
         cx.frame().layer();
         self.fit_rect = self.fit_button.and_then(|id| cx.rect(id));
         let Some(rect) = self.canvas.and_then(|id| cx.rect(id)) else {
