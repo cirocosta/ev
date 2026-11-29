@@ -25,7 +25,8 @@ const MAX_COMPONENT: usize = 255;
 const MAX_PATH: usize = 4096;
 const IMAGE_HEIGHT: f32 = 400.0;
 
-pub(crate) const RETRY: u64 = ev_ui::LINK | (15 << 32);
+// clear of `Hit::Fit` (15): a ready diagram in the same preview has a Fit place
+pub(crate) const RETRY: u64 = ev_ui::LINK | (19 << 32);
 pub(crate) const OPEN_IMAGE: u64 = ev_ui::LINK | (17 << 32);
 
 #[derive(Clone)]
