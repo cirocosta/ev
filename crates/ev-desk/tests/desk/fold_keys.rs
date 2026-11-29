@@ -201,7 +201,7 @@ fn a_heading_scrolled_out_of_view_lets_the_keyboard_go() {
 
 #[test]
 fn enter_then_a_letter_in_one_frame_toggles_then_types() {
-    let (tab_key, enter) = ((Key::Tab, code::TAB), (Key::Enter, code::RETURN));
+    let tab_key = (Key::Tab, code::TAB);
     let mut rig = Rig::with_journal(&fixture("recall"));
     rig.desk().focus_feed();
     rig.nudge();
