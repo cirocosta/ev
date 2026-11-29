@@ -902,14 +902,31 @@ fn a_reference_that_does_not_read_keeps_home_from_starting() {
         rig.desk().start_message(),
         Some("review @gh-pr:cirocosta/ev#tip now")
     );
-    // Enter put the caret in the token: its strip says why it cannot start
+    // Enter put the caret in the token: the strip drawn under it says why
+    // it cannot start, and the footer no longer does
+    let drawn = labels(&rig);
     assert!(
-        rig.desk()
-            .home_strip()
-            .is_some_and(|s| s.contains("not a pull request number")),
-        "{:?}",
-        rig.desk().home_strip()
+        drawn
+            .iter()
+            .any(|l| l == "\u{201c}tip\u{201d} is not a pull request number"),
+        "{drawn:?}"
     );
+    assert!(
+        !drawn
+            .iter()
+            .any(|l| l == "Fix the red reference, or esc on it"),
+        "{drawn:?}"
+    );
+}
+
+/// Every label the window drew in the last frame.
+fn labels(rig: &Rig) -> Vec<String> {
+    let geometry = rig.script.handler().geometry();
+    (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .map(|n| n.label().to_owned())
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 #[test]
