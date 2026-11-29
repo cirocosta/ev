@@ -577,3 +577,25 @@ fn a_diagram_is_laid_out_on_a_worker_drawn_in_tiles_and_redrawn_in_the_other_the
         rig.images.stats()
     );
 }
+
+#[test]
+fn an_svg_pictures_source_switch_is_named_source() {
+    let source = "<svg xmlns='http://www.w3.org/2000/svg' width='48' height='24'><rect width='48' height='24' opacity='.5'/></svg>";
+    let answer = format!("```svg\n{source}\n```");
+    let mut rig = Rig::with_journal(&journal(&[("draw it", &answer)]));
+    rig.settle("the picture's switch is declared", |desk| {
+        svg_hit(desk, source, Hit::Source).is_some()
+    });
+    rig.pump();
+    // the switch the screen reader reaches says what the picture paints
+    let labels: Vec<String> = {
+        let geometry = rig.script.handler().geometry();
+        (0..geometry.len())
+            .filter_map(|i| geometry.node(i))
+            .filter(|n| n.role() == ev_ui::Role::Button)
+            .map(|n| n.label().to_owned())
+            .collect()
+    };
+    assert!(labels.iter().any(|l| l == "Source"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == "Diagram"), "{labels:?}");
+}

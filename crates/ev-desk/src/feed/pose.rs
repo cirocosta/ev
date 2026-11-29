@@ -34,6 +34,9 @@ struct Header {
     width: f32,
     scale: ev_draw::geom::Scale,
     buttons: [Option<Rect>; 3],
+    /// The row shows a drawing's source, so its switch says "Diagram";
+    /// a drawing, or an SVG picture, says "Source".
+    source_shown: bool,
     /// A ready drawing's panel and label origin: its words show only
     /// while the reader is on it.
     quiet: Option<(Rect, Point)>,
@@ -525,6 +528,8 @@ impl Poses {
                 width: chunk.size().w,
                 scale,
                 buttons: [chunk.hit_rect(Hit::Fit.id()), Some(source), expand],
+                // only a source panel marks its header for copying
+                source_shown: chunk.hit_rect(crate::feed::copy::CODE_HEADER).is_some(),
                 quiet: expand
                     .and(chunk.hit_rect(EXPAND))
                     .map(crate::feed::paint::visual::header_of),
@@ -582,7 +587,7 @@ impl Poses {
                 let id = Id::new("diagram-header")
                     .with(header.id)
                     .with(action as u64);
-                let label = if action == 1 && header.buttons[2].is_none() {
+                let label = if action == 1 && header.source_shown {
                     "Diagram"
                 } else {
                     HEADER_LABELS[action]
