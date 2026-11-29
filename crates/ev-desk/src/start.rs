@@ -210,6 +210,9 @@ struct PickerKey {
     rev: u64,
     machines: u64,
     projects: u64,
+    /// The pills, whose sources the recents leave out, and the recents.
+    sources: u64,
+    recents: u64,
 }
 
 /// What the line above the box is made from.
@@ -992,6 +995,8 @@ impl Desk {
             rev: start.rev,
             machines: self.dir_taken,
             projects: self.projects_taken,
+            sources: start.refs.revision(),
+            recents: self.recent_rev,
         };
         let replacing = start
             .replacing
@@ -1000,13 +1005,12 @@ impl Desk {
         if replacing.is_none() {
             start.replacing = None;
         }
-        let recents = self.recents_for(start);
         let catalog = Catalog {
             machines: &self.side_machines,
             projects: &self.side_projects,
             taken: &start.mentions,
             replacing,
-            recents: &recents,
+            recents: &[],
         };
         let at_token_end = start.message.text()[range.end..]
             .chars()
@@ -1027,6 +1031,8 @@ impl Desk {
             let key = PickerKey {
                 machines: 0,
                 projects: 0,
+                sources: 0,
+                recents: 0,
                 ..key
             };
             if start.picker.as_ref().is_some_and(|p| p.made == key) {
@@ -1080,6 +1086,16 @@ impl Desk {
             return;
         }
         start.browser.cancel();
+        // made on a miss, and only for a query that lists them
+        let recents = if mention::lists_recents(typed, replacing.is_some()) {
+            self.recents_for(start)
+        } else {
+            Vec::new()
+        };
+        let catalog = Catalog {
+            recents: &recents,
+            ..catalog
+        };
         let entries = mention::entries(typed, &catalog);
         // a new query starts at its best match; new lists under the same
         // query keep the keyboard's row on the same words
@@ -1981,6 +1997,7 @@ impl Desk {
             );
         }
         home.recent.truncate(20);
+        self.recent_rev += 1;
         let home = home.clone();
         if let Some(persist) = &self.persist {
             persist.home(&home);
@@ -1997,7 +2014,16 @@ impl Desk {
         let mut recent: Vec<&crate::record::workbench::RecentSource> = home
             .recent
             .iter()
-            .filter(|r| !start.refs.pills.iter().any(|p| p.source.url == r.url))
+            // left out: what a pill holds already, pinned the same way;
+            // another branch or commit of it is another source
+            .filter(|r| {
+                let Some(crate::chrome::refs::Reading::Ready { source, .. }) =
+                    crate::chrome::refs::read_in(&r.token, true)
+                else {
+                    return true;
+                };
+                !start.refs.pills.iter().any(|p| p.source.same_as(&source))
+            })
             .collect();
         recent.sort_by_key(|r| (r.project != project, std::cmp::Reverse(r.used)));
         recent
