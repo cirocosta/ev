@@ -875,14 +875,12 @@ pub(crate) fn decode_info_named(body: &[u8]) -> Result<Info, InfoFailed> {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     };
-    let build = label("build").map_or_else(String::new, |b| format!(" (build {b})"));
+    let build = label("build").unwrap_or_default();
     let error = match field("api").and_then(serde_json::Value::as_u64) {
-        Some(api) if api != u64::from(ev_protocol::API) => Error::Invalid(format!(
-            "the ev server speaks API {api}{build}, and this client speaks API {}; update one of them",
-            ev_protocol::API
-        )),
+        Some(api) if api != u64::from(ev_protocol::API) => api_mismatch(api, &build),
         Some(api) => Error::Decode(format!(
-            "{INFO} of an ev server of the same API {api}{build} does not decode: {typed}"
+            "{INFO} of an ev server of the same API {api}{} does not decode: {typed}",
+            labeled(&build)
         )),
         None => Error::Decode(format!("{INFO}: {typed}")),
     };
@@ -890,6 +888,31 @@ pub(crate) fn decode_info_named(body: &[u8]) -> Result<Info, InfoFailed> {
         error,
         name: label("name"),
     })
+}
+
+/// The error of a server that speaks API `api` of build `build` (empty
+/// when it gave none) to this client: it names the side that is behind,
+/// since there is no compatibility decoding to fall back on.
+pub(crate) fn api_mismatch(api: u64, build: &str) -> Error {
+    let ours = u64::from(ev_protocol::API);
+    let behind = if api < ours {
+        "update the ev server"
+    } else {
+        "update this client"
+    };
+    Error::Invalid(format!(
+        "the ev server{} speaks API {api}, and this client speaks API {ours}; {behind}",
+        labeled(build)
+    ))
+}
+
+/// ` (build <build>)`, or nothing for a server that gave no build.
+fn labeled(build: &str) -> String {
+    if build.is_empty() {
+        String::new()
+    } else {
+        format!(" (build {build})")
+    }
 }
 
 /// The error of a stream that ended, which only a lost connection does.

@@ -1287,12 +1287,45 @@ fn an_api_mismatch_is_the_local_machines_lost_reason() {
     alpha.set_api(ev_protocol::API + 1);
     let rig = rig(config(&alpha));
     let want = format!(
-        "the local ev server speaks API {}, and this client speaks API {}; update one of them",
+        "the ev server (build fake) speaks API {}, and this client speaks API {}; update this client",
         ev_protocol::API + 1,
         ev_protocol::API
     );
     wait_for("the mismatch", WAIT, || {
         lost(machine_status(&directory(&rig), "alpha")).as_deref() == Some(&want)
+    });
+    rig.hub.shutdown();
+}
+
+#[test]
+fn an_unreadable_info_of_the_same_api_is_its_own_reason_and_recovers() {
+    let alpha = FakeServer::start("alpha");
+    // the same API, but a field this client cannot read
+    alpha.set_defaults(serde_json::json!(7));
+    let mut config = config(&alpha);
+    config.list_interval = Duration::from_millis(50);
+    let rig = rig(config);
+    let reason = || lost(machine_status(&directory(&rig), "alpha"));
+    wait_for("the unreadable answer", WAIT, || reason().is_some());
+    let why = reason().unwrap();
+    assert!(
+        why.contains(&format!(
+            "same API {} (build fake) does not decode",
+            ev_protocol::API
+        )) && !why.contains("run ev or ev serve"),
+        "{why}"
+    );
+    // a command names the same reason, not an unknown machine
+    let refused = alpha
+        .block_on(rig.source.refresh_machine("alpha".into()))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(refused, why);
+    // once the server answers in shape, the machine lists again
+    alpha.set_defaults(serde_json::json!({}));
+    rig.source.refresh();
+    wait_for("the recovery", WAIT, || {
+        machine_status(&directory(&rig), "alpha") == Some(MachineStatus::Connected)
     });
     rig.hub.shutdown();
 }
