@@ -77,6 +77,27 @@ fn a_presented_plan_that_still_matches_is_ready_and_its_path_opens_the_file() {
 }
 
 #[test]
+fn a_long_path_in_a_narrow_pane_ends_before_the_implement_button() {
+    let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
+    read_arrived(&mut rig, &bus, 1);
+    bus.answer_read(0, Ok(("# Plan\nDo it.", "v1")));
+    rig.until_shown("Implement until complete");
+    // a pane a third of a 1400-point window: the path ran under the button
+    rig.resize(460.0, 800.0);
+    rig.pump();
+    let path = path_of(&mut rig);
+    let (button, _, _, _) = rig.rect_of("Implement until complete").expect("button");
+    let rects = rig.rects_of(&path);
+    assert!(!rects.is_empty(), "the path shows");
+    for (x, _, w, _) in rects {
+        assert!(
+            x + w <= button,
+            "path {x}+{w} runs into the button at {button}"
+        );
+    }
+}
+
+#[test]
 fn a_file_that_moved_on_says_so_and_recheck_reads_it_again() {
     let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
     read_arrived(&mut rig, &bus, 1);

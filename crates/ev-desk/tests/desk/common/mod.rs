@@ -349,6 +349,20 @@ impl Rig {
             })
     }
 
+    /// The rectangles of every node with this label: a control and the
+    /// text inside it share theirs.
+    pub fn rects_of(&self, label: &str) -> Vec<(f32, f32, f32, f32)> {
+        let geometry = self.script.handler().geometry();
+        (0..geometry.len())
+            .filter_map(|i| geometry.node(i))
+            .filter(|n| n.label() == label)
+            .map(|n| {
+                let r = n.rect();
+                (r.x, r.y, r.w, r.h)
+            })
+            .collect()
+    }
+
     /// The window's size in points.
     pub fn window_size() -> (f32, f32) {
         (WIDTH, HEIGHT)

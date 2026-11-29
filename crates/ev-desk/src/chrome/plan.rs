@@ -9,7 +9,7 @@
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui};
 
 use crate::chrome::controls::{IconButton, icon_button};
 use crate::chrome::metrics;
@@ -89,7 +89,7 @@ pub fn show(ui: &mut Ui, view: &View, marks: &mut Vec<Mark>) -> Option<Act> {
                     .size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT)
                     .padding(Edges::xy(0.0, space::S4)),
                 |ui, _| {
-                    ui.label(Id::new("l"), path, &blue, true);
+                    ui.label_truncating(Id::new("l"), path, &blue, Truncate::Middle);
                 },
             );
             if r.clicked() {
