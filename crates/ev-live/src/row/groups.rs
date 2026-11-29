@@ -248,35 +248,49 @@ impl Agg {
         if self.calls == 0 {
             return plural(self.thoughts, "thought", "thoughts");
         }
-        let mut list: Vec<String> = Vec::new();
+        // the parts as counts with their words; written once below
+        let mut parts = [(("", ""), 0u32); NOUNS + 2];
+        let mut len = 0;
+        let mut add = |words: (&'static str, &'static str), count: u32| {
+            if count > 0 {
+                parts[len] = (words, count);
+                len += 1;
+            }
+        };
         if self.non_memory == 0 {
             for ((verb, _), count) in ACTIONS.iter().zip(self.actions) {
-                if count > 0 {
-                    list.push(memory_phrase(verb, count));
-                }
+                add(memory_words(verb), count);
             }
-            let ran = self.other - self.other_skipped;
-            if ran > 0 {
-                list.push(memory_phrase("", ran));
-            }
-            if self.other_skipped > 0 {
-                list.push(format!(
-                    "skipped {}",
-                    plural(self.other_skipped, "call", "calls")
-                ));
-            }
+            add(memory_words(""), self.other - self.other_skipped);
+            add(SKIPPED, self.other_skipped);
         } else {
             for &n in &self.order {
-                let count = self.nouns[n as usize];
-                if count > 0 {
-                    list.push(phrase(NOUN_NAMES[n as usize], count));
-                }
+                add(words(NOUN_NAMES[n as usize]), self.nouns[n as usize]);
             }
-            if self.skipped > 0 {
-                list.push(format!("skipped {}", plural(self.skipped, "call", "calls")));
-            }
+            add(SKIPPED, self.skipped);
         }
-        sentence(&bounded(&list))
+        let parts = &parts[..len];
+        let mut out = String::with_capacity(64);
+        let (shown, rest) = if parts.len() <= PARTS {
+            (parts, 0)
+        } else {
+            (&parts[..2], parts[2..].iter().map(|(_, n)| *n).sum())
+        };
+        for (at, &((one, many), count)) in shown.iter().enumerate() {
+            if at > 0 {
+                out.push_str(", ");
+            }
+            put(&mut out, (one, many), count);
+        }
+        if rest > 0 {
+            out.push_str(", ");
+            put(&mut out, ("1 other call", "{} other calls"), rest);
+        }
+        // every phrase starts with an ASCII letter
+        if let Some(first) = out.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        out
     }
 
     /// The test results of the run's commands, once none runs; empty
@@ -321,37 +335,26 @@ impl Agg {
     }
 }
 
-/// The first parts of a sentence, with the rest summed: `A, B, 3 other
-/// calls`.
-fn bounded(list: &[String]) -> String {
-    if list.len() <= PARTS {
-        return list.join(", ");
+/// The words of skipped calls.
+const SKIPPED: (&str, &str) = ("skipped a call", "skipped {} calls");
+
+/// Writes `count` with its words: the first for one, the second, with
+/// the count for `{}`, for more.
+fn put(out: &mut String, (one, many): (&str, &str), count: u32) {
+    use std::fmt::Write as _;
+    if count == 1 {
+        out.push_str(one);
+        return;
     }
-    // every phrase holds its count as its only number, or none for one
-    let other: usize = list[2..]
-        .iter()
-        .map(|part| {
-            part.split(' ')
-                .find_map(|word| word.parse::<usize>().ok())
-                .unwrap_or(1)
-        })
-        .sum();
-    format!("{}, {}, {other} other calls", list[0], list[1])
+    let (before, after) = many.split_once("{}").unwrap_or((many, ""));
+    let _ = write!(out, "{before}{count}{after}");
 }
 
-/// `text` with its first letter in upper case.
-fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
-/// What `count` calls of the tool `name` did: "ran a command", "read 2
-/// files". The iOS app says the same for the tools it names.
-fn phrase(name: &str, count: u32) -> String {
-    let (one, many) = match name {
+/// What calls of the tool `name` did, for one call and for more: "ran a
+/// command", "read {} files". The iOS app says the same for the tools it
+/// names.
+fn words(name: &str) -> (&'static str, &'static str) {
+    match name {
         "shell" => ("ran a command", "ran {} commands"),
         "read_file" => ("read a file", "read {} files"),
         "edit_file" => ("edited a file", "edited {} files"),
@@ -366,27 +369,17 @@ fn phrase(name: &str, count: u32) -> String {
         "mcp_select_tool" => ("selected a tool", "selected {} tools"),
         n if n.starts_with("mcp__") => ("called an MCP tool", "called {} MCP tools"),
         _ => ("used a tool", "used {} tools"),
-    };
-    if count == 1 {
-        one.to_owned()
-    } else {
-        many.replace("{}", &count.to_string())
     }
 }
 
-/// What `count` memory actions of the kind `verb` did; an empty `verb`
-/// is any other action.
-fn memory_phrase(verb: &str, count: u32) -> String {
-    let (one, many) = match verb {
+/// What memory actions of the kind `verb` did; an empty `verb` is any
+/// other action.
+fn memory_words(verb: &str) -> (&'static str, &'static str) {
+    match verb {
         "add" => ("added a memory", "added {} memories"),
         "update" => ("updated a memory", "updated {} memories"),
         "forget" => ("forgot a memory", "forgot {} memories"),
         "search" => ("searched memory", "searched memory {} times"),
         _ => ("used memory", "used memory {} times"),
-    };
-    if count == 1 {
-        one.to_owned()
-    } else {
-        many.replace("{}", &count.to_string())
     }
 }

@@ -1415,3 +1415,35 @@ fn a_plan_call_with_no_recorded_plan_is_no_row_and_ends_no_run() {
     assert_eq!(rows(&ended)[4].id, rows(&snap)[4].id);
     assert_eq!(rows(&ended)[4].fold, Fold::Closed, "folds with the turn");
 }
+
+#[test]
+fn a_group_of_many_kinds_names_two_and_sums_the_rest_with_its_skips() {
+    let mut feed = Feed::new();
+    feed.shell("s1", "ls");
+    feed.shell("s2", "pwd");
+    for (id, name) in [
+        ("r1", "read_file"),
+        ("e1", "edit_file"),
+        ("g1", "grep_files"),
+    ] {
+        feed.call(id, name, json!({"path": "/work/a"}));
+        feed.push(
+            "message",
+            json!({"role": "tool", "tool_call_id": id, "text": "ok"}),
+        );
+    }
+    feed.call("k1", "read_file", json!({"path": "/work/b"}));
+    feed.push(
+        "message",
+        json!({"role": "tool", "tool_call_id": "k1", "text": "x", "skipped": true}),
+    );
+    let snap = feed.snap();
+    let head = group(&snap, 2);
+    // two kinds by name, then the read, the edit, the search and the
+    // skipped call summed
+    assert_eq!(
+        head.label.as_ref(),
+        "Ran 2 commands, read a file, 3 other calls"
+    );
+    assert_eq!(head.tally.as_ref(), "", "no tests ran");
+}
