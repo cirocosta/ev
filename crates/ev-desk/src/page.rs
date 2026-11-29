@@ -708,7 +708,7 @@ impl Desk {
         let Some(index) = self.tabs.find_serial(serial) else {
             return;
         };
-        self.feed_keys_at(index, keys, feed_node, ui);
+        self.feed_keys_at(index, &keys, feed_node, ui);
         self.take_edit_key_at(index, ui);
         self.composer_page(ui, index, pane_height);
     }

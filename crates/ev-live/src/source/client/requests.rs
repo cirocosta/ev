@@ -246,7 +246,7 @@ async fn client_of(inner: &Inner, machine: &str) -> Result<ev_client::Client, Re
     inner
         .registry
         .client(machine)
-        .ok_or_else(|| RequestError::new(&inner.registry.unknown(&machine)))
+        .ok_or_else(|| RequestError::new(&inner.registry.unknown(machine)))
 }
 
 pub(super) async fn phone_pairing(

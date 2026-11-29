@@ -711,7 +711,7 @@ impl Desk {
     pub(crate) fn feed_keys_at(
         &mut self,
         tab_index: usize,
-        keys: crate::page::FeedKeys,
+        keys: &crate::page::FeedKeys,
         feed: Option<ev_ui::Id>,
         ui: &mut Ui,
     ) {
@@ -749,7 +749,7 @@ impl Desk {
         if close {
             self.close_search_at(tab_index, ui);
         }
-        if keys != crate::page::FeedKeys::default() {
+        if *keys != crate::page::FeedKeys::default() {
             self.again = true;
         }
     }
