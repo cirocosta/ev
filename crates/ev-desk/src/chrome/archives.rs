@@ -18,11 +18,11 @@
 use ev_draw::color::Paint;
 use ev_draw::geom::Point;
 use ev_host::{Event, Key, KeyState, Modifiers};
-use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
+use ev_ui::{Align, Anchor, Edges, Id, Sizing, Style, TextFieldStyle, Ui};
 
 use super::controls::{self, Button, Kind, button};
 use super::page_shell::{self, Shell, typed, words};
-use super::popup::Popup;
+use super::popup::{self, Popup};
 use crate::archives::{Banner, Library, Stage, describe};
 use crate::theme::{Styles, Type, bleed, height, page, radius, role, side, space};
 
@@ -745,25 +745,15 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
         },
         &root,
         |ui| {
-            // a click outside the dialog leaves everything as it was. The
-            // scrim draws no hover: its overlay covered the whole window,
-            // the panel's fill too
-            let scrim = ui.control(
-                Id::new("scrim"),
-                Role::Button,
-                "Close dialog",
-                &covering,
-                |ui, _| {
-                    // the popup look at the floating radius (the
-                    // palette's), with a dialog's 24 of padding
-                    let panel = Popup::PALETTE
-                        .panel()
-                        .size(Sizing::Fixed(page::DIALOG), Sizing::FIT)
-                        .padding(Edges::all(space::S24))
-                        .gap(space::S24);
-                    // it takes the press so the scrim does not, and draws
-                    // no hover: a panel is not a button
-                    ui.control(Id::new("panel"), Role::Group, "Delete", &panel, |ui, _| {
+            // the popup look at the floating radius (the palette's), with
+            // a dialog's 24 of padding
+            let panel = Popup::PALETTE
+                .panel()
+                .size(Sizing::Fixed(page::DIALOG), Sizing::FIT)
+                .padding(Edges::all(space::S24))
+                .gap(space::S24);
+            // a click outside the dialog leaves everything as it was
+            let shown = popup::backdrop(ui, "Close dialog", &covering, "Delete", &panel, |ui| {
                         let body = Style::column()
                             .size(Sizing::GROW, Sizing::FIT)
                             .gap(space::S8);
@@ -833,10 +823,8 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                                 confirm,
                             );
                         });
-                    });
-                },
-            );
-            out.cancel |= scrim.clicked() && !running;
+            });
+            out.cancel |= shown.scrim.clicked() && !running;
         },
     );
     out.cancel |= ui.dismissed(modal) && !running;

@@ -955,3 +955,23 @@ fn toggle_compact_is_a_palette_command_with_no_key() {
     rig.enter(false);
     assert!(!rig.desk().compact(), "the row opens every group");
 }
+
+#[test]
+fn a_drag_between_the_panel_and_the_dim_keeps_the_palette() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    open(&mut rig);
+    let (x, y, _, h) = rig.rect_of("Palette").expect("palette panel bounds");
+    // the panel's own padding, and the dim far from it
+    let inside = ev_draw::geom::Point::new(x + 0.5, y + h / 2.0);
+    let outside = ev_draw::geom::Point::new(600.0, 700.0);
+    rig.drag_text(inside, outside);
+    assert!(rig.desk().palette().is_some(), "panel to dim is no click");
+    rig.drag_text(outside, inside);
+    assert!(rig.desk().palette().is_some(), "dim to panel is no click");
+    rig.click(outside.x, outside.y);
+    assert!(
+        rig.desk().palette().is_none(),
+        "a click on the dim closes it"
+    );
+}

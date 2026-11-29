@@ -20,7 +20,7 @@ use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 use super::search::{self, Query};
 use super::{Item, Palette, ROW_HEIGHT, SHOWN, Scope, Target};
 use crate::chrome::controls::{self, Button, Kind, button};
-use crate::chrome::popup::Popup;
+use crate::chrome::popup::{self, Popup};
 use crate::theme::{Styles, height, role, space};
 
 /// The kind column: the widest kind word ("Command") in the caption role.
@@ -251,22 +251,13 @@ pub fn declare(ui: &mut Ui, styles: &Styles, palette: &mut Palette) -> Out {
         &root,
         |ui| {
             // a click outside closes the panel without tinting the window
-            let scrim = ui.control(
-                Id::new("scrim"),
-                Role::Button,
-                "Close palette",
-                &covering,
-                |ui, _| {
-                    let panel = Popup::PALETTE
-                        .panel()
-                        .size(Sizing::Fixed(width), Sizing::FIT);
-                    // the panel absorbs clicks without tinting its chrome
-                    ui.control(Id::new("panel"), Role::Group, "Palette", &panel, |ui, _| {
-                        panel_body(ui, styles, palette, (window, width), &mut out);
-                    });
-                },
-            );
-            out.close |= scrim.clicked();
+            let panel = Popup::PALETTE
+                .panel()
+                .size(Sizing::Fixed(width), Sizing::FIT);
+            let shown = popup::backdrop(ui, "Close palette", &covering, "Palette", &panel, |ui| {
+                panel_body(ui, styles, palette, (window, width), &mut out);
+            });
+            out.close |= shown.scrim.clicked();
         },
     );
     out.close |= ui.dismissed(modal);
