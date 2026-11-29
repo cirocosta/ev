@@ -1,7 +1,7 @@
 //! Modal observation never enters the inline key-to-row note history.
 
 use super::*;
-use crate::md_preview::expanded::observe::{Keys, Observer};
+use crate::diagram::observe::{Keys, Observer};
 
 #[test]
 fn repeated_missing_owner_and_epoch_churn_keeps_one_weak_slot_and_no_inline_notes_or_loads() {

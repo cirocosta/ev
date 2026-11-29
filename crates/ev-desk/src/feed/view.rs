@@ -49,7 +49,7 @@ mod finding;
 mod fold_focus;
 mod pan;
 mod pictures;
-pub(crate) use crate::feed::pose::Scene as PanScene;
+pub(crate) use crate::diagram::pose::Scene as PanScene;
 
 pub use catch_up::CATCH_UP_ROWS;
 #[cfg(feature = "probe")]
@@ -140,7 +140,7 @@ pub struct FeedTab {
     /// The code headers whose chunks the visible surface presented.
     code_headers: copy::CodeHeaders,
     /// The ready diagrams' poses and headers.
-    poses: crate::feed::pose::Poses,
+    poses: crate::diagram::pose::Poses,
     /// The reader sent a message and has not scrolled away since: the
     /// surface stays on its `Tail` anchor.
     following: bool,
@@ -285,7 +285,7 @@ impl FeedTab {
             place_reads: 0,
             reveal: None,
             end_below: false,
-            poses: crate::feed::pose::Poses::default(),
+            poses: crate::diagram::pose::Poses::default(),
             code_headers: copy::CodeHeaders::default(),
             following: false,
             hovered: None,

@@ -80,8 +80,8 @@ pub(crate) use preview_raster::PreviewRaster;
 /// The pictures of every feed of the window.
 pub struct Pictures {
     store: ImageStore,
-    expanded: Mutex<Weak<crate::md_preview::expanded::observe::Observer>>,
-    pub(crate) refinement: crate::md_preview::expanded::refine::Admissions,
+    expanded: Mutex<Weak<crate::diagram::observe::Observer>>,
+    pub(crate) refinement: crate::diagram::refine::Admissions,
     #[cfg(feature = "probe")]
     pub(crate) overview_gate: crate::md_preview::Gate,
     fetch: Mutex<(Fetch, Arc<preview_raster::BlobCache>)>,
@@ -136,7 +136,7 @@ impl Pictures {
         Self {
             store,
             expanded: Mutex::default(),
-            refinement: crate::md_preview::expanded::refine::Admissions::default(),
+            refinement: crate::diagram::refine::Admissions::default(),
             #[cfg(feature = "probe")]
             overview_gate: crate::md_preview::Gate::default(),
             fetch: Mutex::new((fetch, Arc::default())),
@@ -399,17 +399,11 @@ impl Pictures {
         layouts.get(&key)?.as_ref().ok().map(Arc::clone)
     }
 
-    pub(crate) fn attach_expanded(
-        &self,
-        observer: &Arc<crate::md_preview::expanded::observe::Observer>,
-    ) {
+    pub(crate) fn attach_expanded(&self, observer: &Arc<crate::diagram::observe::Observer>) {
         *self.expanded.lock() = Arc::downgrade(observer);
     }
 
-    pub(crate) fn clear_expanded(
-        &self,
-        observer: &Arc<crate::md_preview::expanded::observe::Observer>,
-    ) {
+    pub(crate) fn clear_expanded(&self, observer: &Arc<crate::diagram::observe::Observer>) {
         let mut current = self.expanded.lock();
         if current.ptr_eq(&Arc::downgrade(observer)) {
             *current = Weak::new();

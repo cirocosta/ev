@@ -10,7 +10,7 @@ use ev_live::row::document::Document;
 use ev_raster::diagram::Diagram;
 use ev_ui::surface::{Prepare, PrepareCx, Prepared, Row, RowList};
 
-use super::observe::{Keys, Observer, Status, status};
+use crate::diagram::observe::{Keys, Observer, Status, status};
 use crate::pictures::Pictures;
 use crate::text::run;
 use crate::theme::Styles;

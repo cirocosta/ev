@@ -2,12 +2,12 @@
 //! immutable retained tiles under a mutable, bounded viewport per row, and
 //! the quiet header whose words show only while the reader is on it.
 
-use crate::md_preview::TileRetirement;
-use crate::md_preview::expanded::{
+use super::{
     observe::Status,
     refine::{Demand, Refinement},
     viewport::Viewport,
 };
+use crate::md_preview::TileRetirement;
 use crate::pictures::Pictures;
 use ev_draw::{
     frame::{Frame, Slot, SlotId},
@@ -361,7 +361,7 @@ impl Poses {
         let mut changed = false;
         // only draws from the last presented frame can need an idle redraw.
         for (key, previous) in &mut self.presented_tiles {
-            let status = crate::md_preview::expanded::observe::status(pictures.store(), *key);
+            let status = crate::diagram::observe::status(pictures.store(), *key);
             changed |= status != *previous;
             *previous = status;
         }
@@ -528,7 +528,7 @@ impl Poses {
             {
                 self.presented_tiles.push((
                     draw.key,
-                    crate::md_preview::expanded::observe::status(pictures.store(), draw.key),
+                    crate::diagram::observe::status(pictures.store(), draw.key),
                 ));
             }
         }

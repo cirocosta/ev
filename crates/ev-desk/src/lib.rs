@@ -28,6 +28,7 @@ mod canvas_ops;
 pub mod chrome;
 pub mod cli;
 mod details_ops;
+mod diagram;
 pub mod dictation;
 mod directory_picker;
 pub mod document;
