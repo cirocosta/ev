@@ -63,7 +63,7 @@ fn marks(rig: &mut Rig, id: u64) -> Vec<(u32, Paint)> {
 }
 
 #[test]
-fn a_folded_group_keeps_its_running_or_failure_mark_and_still_takes_a_click() {
+fn a_folded_group_has_no_mark_beside_its_label_and_still_takes_a_click() {
     for failed in [false, true] {
         let mut j = turn();
         call(&mut j, "a", json!({"text": "first"}));
@@ -78,18 +78,13 @@ fn a_folded_group_keeps_its_running_or_failure_mark_and_still_takes_a_click() {
         );
         let mut rig = Rig::with_journal(&j.text());
         let group = group(&mut rig);
-        let expected = Paint::indexed(if failed {
-            ev_desk::theme::slots::FAILED
-        } else {
-            ev_ui::slot::TEXT_DIM
-        });
+        // the live command says it runs and the count says what failed:
+        // no icon beside the label at a width with room for the count
         let closed = marks(&mut rig, group);
-        assert_eq!(
-            closed.len(),
-            1,
-            "a status icon beside the label: {closed:?}"
-        );
-        assert_eq!(closed[0].1, expected);
+        assert!(closed.is_empty(), "no status icon: {closed:?}");
+        if failed {
+            assert!(painted(&mut rig, group).has("1 call failed"));
+        }
         assert!(screen::shown(&mut rig).iter().all(|r| !r.has("./a")));
         click_on(&mut rig, group, Hit::Fold);
         assert!(screen::shown(&mut rig).iter().any(|r| r.has("./a")));
@@ -289,11 +284,12 @@ fn a_narrow_group_keeps_its_disclosure_status_and_summaries_apart() {
                 spans.push((x, x + rect.w));
             }
         }
-        // a group that went well has no status mark, as on iOS
+        // a failure too long to count in words keeps an icon; nothing
+        // else marks the line
         let RowBody::Group(head) = &*rig.desk().feed().unwrap().row(index).unwrap().body else {
             unreachable!()
         };
-        let want = if head.running || head.failed > 0 {
+        let want = if head.failed > 0 && !row.has("failed") {
             2
         } else {
             1

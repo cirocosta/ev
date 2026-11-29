@@ -17,7 +17,7 @@ use super::tool::right_side;
 use super::{Canvas, LABEL, LEVEL, LINE, fmt, tint};
 use crate::feed::hit::Hit;
 use crate::icons::Icon;
-use crate::theme::{role, slots, space};
+use crate::theme::{slots, space};
 
 const PAD: f32 = space::S4;
 pub(super) const HEIGHT: f32 = LINE + 2.0 * PAD;
@@ -30,14 +30,8 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     let (x, right) = (c.left, c.right());
     let top = PAD;
     let bounds = Rect::new(x - PAD, 0.0, c.w + 2.0 * PAD, HEIGHT);
-    // frame only the disclosure; the expanded rows stay on the reading ground.
-    // a quiet edge, about half the line ink: it marks the fold without
-    // competing with the prose around it
-    let edge = ev_draw::color::Paint::Indexed {
-        index: ev_draw::color::PaletteIndex(role::LINE),
-        alpha: 140,
-    };
-    c.framed_with(bounds, role::BG, edge, crate::theme::radius::CONTROL);
+    // no frame: the fold chevron marks the disclosure, and a box would
+    // compete with the prose around it
     let text = top + (LINE - LABEL) / 2.0;
     // one glyph in the gutter: the fold chevron
     c.gutter_chevron(c.row.open(), x, (top, LINE));
@@ -88,22 +82,10 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
         edge -= c.label_right(&failed, tint(st.faint, slots::FAILED), edge, text) + space::S12;
     }
     // the live command while it runs, the tests once it is done
-    // a mark only while it runs or when a call failed: a group that went
-    // well says so with its sentence alone
-    let mark = if head.running {
-        let ink = if head.failed > 0 && !show_failed {
-            slots::FAILED
-        } else {
-            slot::TEXT_DIM
-        };
-        Some((Icon::Loader, ink))
-    } else if head.failed > 0 {
-        Some((Icon::ChartGantt, slots::FAILED))
-    } else {
-        None
-    };
-    if let Some((icon, ink)) = mark {
-        c.gutter_kind(icon, ink, at, (top, LINE));
+    // no mark after the sentence: the live command says it runs, and the
+    // failure count says what failed, except where it does not fit
+    if head.failed > 0 && !show_failed {
+        c.gutter_kind(Icon::CircleAlert, slots::FAILED, at, (top, LINE));
         at += LEVEL;
     }
     let (words, style) = match (&head.preview, head.running) {
