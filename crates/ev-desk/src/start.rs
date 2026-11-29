@@ -371,6 +371,16 @@ pub fn check_path(path: &str) -> Result<(), &'static str> {
 }
 
 /// The last part of a path, for a title.
+/// The token a recent puts back: a repository's mended if it was saved
+/// before short tokens were checked.
+fn recent_token(recent: &crate::record::workbench::RecentSource) -> std::borrow::Cow<'_, str> {
+    if recent.kind == "repository" {
+        crate::chrome::refs::repository_token(&recent.token, &recent.url)
+    } else {
+        std::borrow::Cow::Borrowed(&recent.token)
+    }
+}
+
 fn base_name(path: &str) -> &str {
     let trimmed = path.trim_end_matches('/');
     trimmed
@@ -1983,8 +1993,15 @@ impl Desk {
             if source.kind.is_place() || source.url.is_empty() {
                 continue;
             }
-            home.recent
-                .retain(|r| r.url != source.url || r.token != source.token());
+            // one row per source, however its token was spelled
+            home.recent.retain(|r| {
+                r.url != source.url
+                    || !matches!(
+                        crate::chrome::refs::read_in(&recent_token(r), true),
+                        Some(crate::chrome::refs::Reading::Ready { source: saved, .. })
+                            if saved.same_as(source)
+                    )
+            });
             let (kind, label) = match source.kind {
                 crate::chrome::refs::Kind::Pull => ("pull request", source.label.clone()),
                 crate::chrome::refs::Kind::Jira => ("ticket", source.label.clone()),
@@ -2024,26 +2041,27 @@ impl Desk {
             return Vec::new();
         };
         let project = self.context(start).project.unwrap_or_default();
-        let mut recent: Vec<&crate::record::workbench::RecentSource> = home
+        let mut recent: Vec<_> = home
             .recent
             .iter()
+            .map(|r| (r, recent_token(r)))
             // left out: what a pill holds already, pinned the same way;
             // another branch or commit of it is another source
-            .filter(|r| {
+            .filter(|(_, token)| {
                 let Some(crate::chrome::refs::Reading::Ready { source, .. }) =
-                    crate::chrome::refs::read_in(&r.token, true)
+                    crate::chrome::refs::read_in(token, true)
                 else {
                     return true;
                 };
                 !start.refs.pills.iter().any(|p| p.source.same_as(&source))
             })
             .collect();
-        recent.sort_by_key(|r| (r.project != project, std::cmp::Reverse(r.used)));
+        recent.sort_by_key(|(r, _)| (r.project != project, std::cmp::Reverse(r.used)));
         recent
             .into_iter()
-            .map(|r| crate::mention::Recent {
+            .map(|(r, token)| crate::mention::Recent {
                 label: r.label.clone(),
-                token: r.token.clone(),
+                token: token.into_owned(),
                 detail: match r.kind.as_str() {
                     "pull request" => "Pull request, used before",
                     "ticket" => "Ticket, used before",

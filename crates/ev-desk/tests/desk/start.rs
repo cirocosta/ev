@@ -980,6 +980,139 @@ fn sources_started_with_come_back_first_on_a_bare_at() {
     assert_eq!(rig.desk().start_message(), Some("now ev-fonts "));
 }
 
+/// The repository, branch, folder and pull request of the `n`th input
+/// sent.
+fn sent_input(ledger: &Ledger, n: usize) -> (String, String, String, String) {
+    let volumes = ledger.volumes.lock().unwrap();
+    let input = &volumes[n].1.inputs[0];
+    (
+        input.repository.clone(),
+        input.branch.clone(),
+        input.name.clone(),
+        input.pull_request.clone(),
+    )
+}
+
+#[test]
+fn a_numeric_branch_comes_back_from_recents_as_that_branch() {
+    let branch_123 = |repository: &str| {
+        (
+            repository.to_owned(),
+            "123".to_owned(),
+            "app".to_owned(),
+            String::new(),
+        )
+    };
+    let (mut rig, ledger) = rig();
+    rig.type_text("look at @git:https://github.com/acme/app.git#123 ");
+    rig.click_label("Start");
+    rig.settle("the inputs were sent", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    assert_eq!(
+        sent_input(&ledger, 0),
+        branch_123("https://github.com/acme/app.git")
+    );
+    rig.settle("the session tab", |desk| desk.active_key().is_some());
+    // a new Home: the recent puts back branch 123, not pull request #123
+    rig.cmd('n', code::N);
+    rig.pump();
+    rig.type_text("again @");
+    rig.enter(false);
+    rig.click_label("Start");
+    rig.settle("the second inputs were sent", |_| {
+        ledger.volumes.lock().unwrap().len() == 2
+    });
+    assert_eq!(
+        sent_input(&ledger, 1),
+        branch_123("https://github.com/acme/app.git")
+    );
+
+    // a recent saved before the fix, with a real pull request beside it
+    let ledger = Arc::new(Ledger::default());
+    let mut setup = Setup::new(Arc::new(Starter(Arc::clone(&ledger))));
+    setup.restored.sidebar_open = true;
+    let recent = |token: &str, label: &str, kind: &str, url: &str, used| {
+        ev_desk::record::workbench::RecentSource {
+            token: token.into(),
+            label: label.into(),
+            kind: kind.into(),
+            url: url.into(),
+            project: String::new(),
+            used,
+        }
+    };
+    setup.restored.home = Some(ev_desk::record::workbench::HomePicks {
+        recent: vec![
+            recent(
+                "app=acme/app#123",
+                "acme/app",
+                "repository",
+                "https://github.com/acme/app.git",
+                2,
+            ),
+            recent(
+                "acme/app#7",
+                "app#7",
+                "pull request",
+                "https://github.com/acme/app/pull/7",
+                1,
+            ),
+        ],
+        ..Default::default()
+    });
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("both machines are known", |desk| {
+        desk.sidebar().snapshot().machines.len() == 2
+    });
+    rig.type_text("old @");
+    let rows = rig
+        .desk()
+        .start_picker()
+        .map(|(rows, _)| rows)
+        .unwrap_or_default();
+    assert_eq!(rows[..2], ["acme/app", "app#7"], "{rows:?}");
+    rig.enter(false);
+    rig.click_label("Start");
+    rig.settle("the inputs were sent", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    assert_eq!(
+        sent_input(&ledger, 0),
+        branch_123("https://github.com/acme/app.git")
+    );
+    rig.settle("the session tab", |desk| desk.active_key().is_some());
+    // the pull request recent is still a pull request
+    rig.cmd('n', code::N);
+    rig.pump();
+    rig.type_text("pr @");
+    let rows = rig
+        .desk()
+        .start_picker()
+        .map(|(rows, _)| rows)
+        .unwrap_or_default();
+    assert_eq!(
+        rows[..2],
+        ["acme/app", "app#7"],
+        "one row per source: {rows:?}"
+    );
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    rig.enter(false);
+    rig.click_label("Start");
+    rig.settle("the second inputs were sent", |_| {
+        ledger.volumes.lock().unwrap().len() == 2
+    });
+    let (_, _, name, pull_request) = sent_input(&ledger, 1);
+    assert_eq!(
+        (name.as_str(), pull_request.as_str()),
+        ("pr-7", "https://github.com/acme/app/pull/7")
+    );
+}
+
 #[test]
 fn a_pinned_commit_reaches_the_create_request_after_its_folder_is_renamed() {
     let (mut rig, ledger) = rig();
