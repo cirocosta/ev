@@ -20,8 +20,7 @@ command leaves the box, the box takes Plan mode's color, and the words
 after it stay as your next message. A word such as `/planner` stays
 text. Home's box does the same: the new session asks for Plan mode
 before it receives the words. `/goal` on Home starts the session with
-the words as its goal. `ev ask "/plan WORDS"` does the same from the
-command line.
+the words as its goal.
 
 The model drafts the plan and presents it. When the line above the
 message field reads **Plan ready**, click **Implement until complete**.

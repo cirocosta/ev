@@ -1290,53 +1290,6 @@ fn ask_with_only_an_id_continues_the_session_and_with_inputs_retries() {
     );
 }
 
-/// `ev ask "/plan WORDS"` turns Plan mode on and sends only the words
-/// (#1914); a bare `/plan` is refused before a session exists.
-#[test]
-fn ask_with_a_plan_command_starts_in_plan_mode() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    local_home(root);
-    let (sent, received) = mpsc::channel();
-    let provider = fixture_chat(root, 1, move |body| {
-        let users: Vec<_> = body["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|message| message["role"] == "user")
-            .filter_map(|message| message["content"].as_str().map(str::to_owned))
-            .collect();
-        sent.send(users).unwrap();
-        json!({"role":"assistant","content":"planned"})
-    });
-    let server = guard(root);
-    let client = &server.0;
-    let bare = run(root, &["ask", "/plan"]);
-    assert_eq!(bare.status.code(), Some(2), "{bare:?}");
-    assert!(String::from_utf8_lossy(&bare.stderr).contains("/plan needs words"));
-
-    checked(run(root, &["ask", "/plan Add a dry-run flag"]));
-    let users = received.recv().unwrap();
-    assert_eq!(users[0], "Add a dry-run flag");
-    assert!(
-        users[1..]
-            .iter()
-            .any(|said| said.starts_with("Planning mode is on.")),
-        "the model was told it plans: {users:?}"
-    );
-    let sessions = client.list().unwrap();
-    assert_eq!(sessions.len(), 1, "no session for the bare /plan");
-    let id = &sessions[0].id;
-    let journal = fs::read_to_string(root.join(format!("state/sessions/{id}.jsonl"))).unwrap();
-    let planning = journal.find(r#""enabled":true},"seq""#);
-    let input = journal.find("Add a dry-run flag");
-    assert!(
-        planning.is_some() && planning < input,
-        "Plan mode before the words: {journal}"
-    );
-    provider.join().unwrap();
-}
-
 #[test]
 fn words_near_no_command_or_escaped_are_prompts() {
     for (input, prompt) in [
