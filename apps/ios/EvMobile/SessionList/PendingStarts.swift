@@ -163,18 +163,27 @@ extension PendingStarts {
     /// yet. One whose first message `FirstInputs` already keeps was
     /// handed off before the app ended: its record and shared files go,
     /// and the session's own recovery offers that message, once.
-    func offered(in model: SessionsModel, firsts: FirstInputs = .shared) async -> (PendingStart, EvClient)? {
+    /// The shared files go as a page's acknowledgement does (#1893):
+    /// claimed before anything is awaited, so no page takes them back,
+    /// and one neither removed nor recorded stays taken.
+    func offered(
+        in model: SessionsModel, firsts: FirstInputs = .shared, inbox: ShareInbox? = ShareInbox(),
+        cleanup: ShareIntake.Cleanup? = nil
+    ) async -> (PendingStart, EvClient)? {
         for start in await all() {
             guard let client = model.client(for: start.server), client.endpoint.pairing == start.pairing else {
                 continue
             }
             let ref = SessionRef(server: start.server, id: start.session)
             if let kept = await firsts.pending(ref, pairing: start.pairing), kept.input.id == start.firstInput {
-                await remove(server: start.server, session: start.session)
-                if let inbox = ShareInbox() {
-                    let files = start.sources.compactMap(\.self).map(inbox.file(named:))
-                    await Task.detached { inbox.acknowledge(files) }.value
+                let retiring = inbox.map { inbox in
+                    ShareIntake.retire(
+                        start.sources.compactMap(\.self).map(inbox.file(named:)),
+                        cleanup: cleanup ?? { files in await Task.detached { inbox.acknowledge(files) }.value }
+                    )
                 }
+                await remove(server: start.server, session: start.session)
+                await retiring?.value
                 continue
             }
             return (start, client)

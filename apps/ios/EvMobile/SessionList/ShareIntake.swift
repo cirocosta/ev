@@ -83,13 +83,21 @@ final class ShareIntake {
     func acknowledge(_ files: [URL]) -> Task<Void, Never> {
         guard !files.isEmpty else { return Task {} }
         release(files)
-        Self.removing.formUnion(files)
-        let cleanup = cleanup
+        return Self.retire(files, cleanup: cleanup)
+    }
+
+    /// Files safe elsewhere, whoever held them: marked as being removed
+    /// at once, before any wait, then cleaned up on a worker. A recovered
+    /// start's files go this way too (#1893).
+    @discardableResult
+    static func retire(_ files: [URL], cleanup: @escaping Cleanup) -> Task<Void, Never> {
+        guard !files.isEmpty else { return Task {} }
+        removing.formUnion(files)
         return Task { @MainActor in
             let stuck = await cleanup(files)
             // one neither removed nor recorded stays taken while the app
             // runs: offered again, it could be sent twice.
-            Self.removing.subtract(Set(files).subtracting(stuck))
+            removing.subtract(Set(files).subtracting(stuck))
         }
     }
 
