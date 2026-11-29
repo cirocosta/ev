@@ -246,10 +246,16 @@ impl Source {
         }
     }
 
-    /// The same thing referenced twice is one source.
+    /// The same thing referenced twice is one source. A pull request or
+    /// ticket is told by its address and key: its detail names only the
+    /// repository or site, which others share.
     pub(crate) fn same_as(&self, other: &Source) -> bool {
+        let target = match self.kind {
+            Kind::Pull | Kind::Jira => self.url == other.url && self.label == other.label,
+            _ => self.detail == other.detail,
+        };
         self.kind == other.kind
-            && self.detail == other.detail
+            && target
             && self.branch == other.branch
             && self.commit == other.commit
     }
@@ -685,7 +691,9 @@ fn read_grammar(token: &str) -> Reading {
                 (site.clone(), format!("https://{site}/browse/{key}"))
             };
             Reading::Ready {
-                source: Source::new(Kind::Jira, &folder, &shown, "").at(url),
+                source: Source::new(Kind::Jira, &folder, &shown, "")
+                    .labeled(&key)
+                    .at(url),
                 title: format!("Jira ticket {key}"),
                 detail: format!("on {shown}"),
                 facts: vec![("folder", format!("./{folder}"))],
@@ -2030,6 +2038,31 @@ mod tests {
         let region = refs.follow_edits(&message).expect("an edit");
         refs.lift(&mut message, region, &|_| false);
         (refs, message)
+    }
+
+    #[test]
+    fn two_tickets_or_pull_requests_on_one_host_are_two_sources() {
+        for (first, second) in [
+            (
+                "https://acme.atlassian.net/browse/EV-1",
+                "https://acme.atlassian.net/browse/EV-2",
+            ),
+            (
+                "https://git.acme.dev/acme/app/pull/1",
+                "https://git.other.dev/acme/app/pull/1",
+            ),
+        ] {
+            let (refs, _) = typed(&format!("see @{first} and @{second} "));
+            assert_eq!(refs.pills.len(), 2, "{first} {second}");
+            let inputs = refs.inputs();
+            assert_eq!(inputs.len(), 2, "both are sent: {first} {second}");
+            assert_ne!(inputs[0].name, inputs[1].name, "{first} {second}");
+        }
+        // the same ticket twice is still one source
+        let (refs, _) = typed(
+            "see @jira:https://acme.atlassian.net/browse/EV-1 and @https://acme.atlassian.net/browse/EV-1 ",
+        );
+        assert_eq!(refs.inputs().len(), 1);
     }
 
     #[test]
