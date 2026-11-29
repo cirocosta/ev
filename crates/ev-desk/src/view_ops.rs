@@ -312,9 +312,7 @@ impl Desk {
             );
         });
         let (mut out, refresh) = shown;
-        if let Some((from, area)) = out.marks {
-            self.mark_clips.push((from, self.marks.len(), area));
-        }
+        crate::icons::clip_view_marks(&mut self.mark_clips, self.marks.len(), out.marks);
         if let Some(origin) = self.panes.placement(crate::panes::Resource::View(serial)) {
             self.files_out(origin, &session, &mut out, refresh, &root);
         }
@@ -348,9 +346,7 @@ impl Desk {
             }
             out = details::show(ui, styles, marks, details, &snap, &cx);
         });
-        if let Some((from, area)) = out.marks {
-            self.mark_clips.push((from, self.marks.len(), area));
-        }
+        crate::icons::clip_view_marks(&mut self.mark_clips, self.marks.len(), out.marks);
         self.details_out(ui, serial, &key, &mut out);
     }
 

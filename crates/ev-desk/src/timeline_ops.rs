@@ -140,9 +140,7 @@ impl Desk {
             out = timeline::show(ui, &styles, marks, view, width, grab);
         });
         view.sync_label_visibility();
-        if let Some((from, area)) = out.marks {
-            self.mark_clips.push((from, self.marks.len(), area));
-        }
+        crate::icons::clip_view_marks(&mut self.mark_clips, self.marks.len(), out.marks);
         if let Some(row) = out.jump {
             // the conversation shows first and the feed jumps in the frame
             // that declares it; the Timeline view stays open
