@@ -6,8 +6,10 @@
 //! frame never touches them. Each knows its node's key, and what a reader
 //! asks of it (`AXPress`, focus, a named custom action) is posted to the
 //! handler as [`Event::Semantic`], so the application applies it through
-//! its own operations. A node's frame is given in the view's space, which
-//! `AppKit` converts to the screen as the view moves.
+//! its own operations. A node keeps its rectangle in the view's space and
+//! answers its screen frame when asked, so it follows the window as it
+//! moves; the view is flipped, which `NSAccessibilityElement`'s own parent
+//! space frame does not account for.
 
 use std::rc::{Rc, Weak};
 
@@ -24,7 +26,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
-use super::guard::guard;
+use super::guard::{guard, guard_or};
 use super::window::WindowShared;
 use crate::{Event, SemanticAction, SemanticNode, SemanticRole, Semantics};
 
@@ -33,9 +35,23 @@ pub(super) struct Node {
     shared: Weak<WindowShared>,
     key: u64,
     focused: bool,
+    /// The content view, and the node's rectangle in its space.
+    view: objc2::rc::Weak<NSView>,
+    rect: NSRect,
 }
 
 impl Node {
+    /// The node's rectangle on the screen, where the view is now.
+    fn screen_frame(&self) -> NSRect {
+        let Some(view) = self.view.load() else {
+            return NSRect::ZERO;
+        };
+        let Some(window) = view.window() else {
+            return NSRect::ZERO;
+        };
+        window.convertRectToScreen(view.convertRect_toView(self.rect, None))
+    }
+
     fn ask(&self, action: SemanticAction) -> bool {
         let Some(shared) = self.shared.upgrade() else {
             return false;
@@ -67,6 +83,11 @@ define_class!(
         #[unsafe(method(accessibilityPerformPress))]
         fn perform_press(&self) -> bool {
             guard(|| self.ivars().ask(SemanticAction::Press))
+        }
+
+        #[unsafe(method(accessibilityFrame))]
+        fn frame(&self) -> NSRect {
+            guard_or(|| NSRect::ZERO, || self.ivars().screen_frame())
         }
 
         #[unsafe(method(isAccessibilityFocused))]
@@ -115,11 +136,12 @@ fn build(
     semantics: &Semantics,
 ) -> Retained<NSArray<AnyObject>> {
     let mtm = MainThreadMarker::from(view);
+    let view_ref = objc2::rc::Weak::from(view);
     let mut made: Vec<Retained<AxNode>> = Vec::with_capacity(semantics.nodes.len());
     let mut children: Vec<Vec<Retained<AnyObject>>> = vec![Vec::new(); semantics.nodes.len()];
     let mut top: Vec<Retained<AnyObject>> = Vec::new();
     for node in &semantics.nodes {
-        let element = element(mtm, shared, node);
+        let element = element(mtm, shared, &view_ref, node);
         let any: Retained<AnyObject> =
             Retained::into_super(Retained::into_super(element.clone())).into();
         if let Some(parent) = node.parent.filter(|&p| p < made.len()) {
@@ -147,21 +169,24 @@ fn build(
 fn element(
     mtm: MainThreadMarker,
     shared: &Rc<WindowShared>,
+    view: &objc2::rc::Weak<NSView>,
     node: &SemanticNode,
 ) -> Retained<AxNode> {
+    let rect = NSRect::new(
+        NSPoint::new(f64::from(node.rect.x), f64::from(node.rect.y)),
+        NSSize::new(f64::from(node.rect.width), f64::from(node.rect.height)),
+    );
     let this = AxNode::alloc(mtm).set_ivars(Node {
         shared: Rc::downgrade(shared),
         key: node.key,
         focused: node.focused,
+        view: view.clone(),
+        rect,
     });
     // SAFETY: NSAccessibilityElement's `init` has this signature.
     let element: Retained<AxNode> = unsafe { msg_send![super(this), init] };
     let role = NSString::from_str(role_name(node.role));
     let label = NSString::from_str(&node.label);
-    let frame = NSRect::new(
-        NSPoint::new(f64::from(node.rect.x), f64::from(node.rect.y)),
-        NSSize::new(f64::from(node.rect.width), f64::from(node.rect.height)),
-    );
     // SAFETY: the setters of the NSAccessibility protocol, which the
     // element implements, with the types they declare.
     unsafe {
@@ -171,7 +196,6 @@ fn element(
             let value = NSString::from_str(&node.value);
             let _: () = msg_send![&*element, setAccessibilityValue: &*value];
         }
-        let _: () = msg_send![&*element, setAccessibilityFrameInParentSpace: frame];
     }
     if !node.actions.is_empty() {
         let actions: Vec<Retained<NSAccessibilityCustomAction>> = node
