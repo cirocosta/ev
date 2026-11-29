@@ -38,11 +38,8 @@ pub(super) fn query_row(query: &Query, reply: Option<&ev_protocol::Reply>) -> Qu
     }
 }
 
-pub(super) fn clip(text: &str, chars: usize) -> String {
-    clipped(text, chars).into_owned()
-}
-
-/// [`clip`], borrowing the text when it fits.
+/// `text` cut to `chars` characters with an ellipsis, borrowed when it
+/// fits.
 fn clipped(text: &str, chars: usize) -> std::borrow::Cow<'_, str> {
     if text.len() <= chars {
         return text.into();
@@ -254,10 +251,10 @@ pub fn note_row(note_: &Note, turn: Option<&Turn>, cwd: &str) -> NoteRow {
             note(
                 NoteKind::Mail,
                 format!("Mail from session {}{state}", short(&from)),
-                &clip(&mail.text, 400),
+                &clipped(&mail.text, 400),
             )
         }
-        Note::PeerMailHistory { text, .. } => note(NoteKind::Mail, "Mail", &clip(text, 400)),
+        Note::PeerMailHistory { text, .. } => note(NoteKind::Mail, "Mail", &clipped(text, 400)),
         Note::ForkCreated { fork, .. } => {
             note(NoteKind::Fork, format!("Created fork: {}", fork.title), "")
         }
