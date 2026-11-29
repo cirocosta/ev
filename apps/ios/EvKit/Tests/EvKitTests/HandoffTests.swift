@@ -53,6 +53,60 @@ private func keptBytes(_ dir: URL) -> Int {
     #expect(seqs == Array(1 ... count))
 }
 
+/// A long kept log is read as lines, checked but not decoded: the
+/// follower decodes it a slice at a time, each after the reader made
+/// room, so it is never held whole as events (#1903).
+@Test func aKeptLogIsDecodedASliceAtATime() async throws {
+    let dir = scratch()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let log = EventLog(directory: dir)
+    let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
+    log.keep(key, (1 ... 5000).map { ($0, Data(big($0, size: 64).utf8)) }, in: log.kept(key).generation)
+    let read = EventLog(directory: dir).kept(key)
+    #expect(read.lines.count == 5000 && read.cursor == 5000)
+    #expect(read.lines.events(0 ..< 2).map(\.seq) == [1, 2])
+
+    let client = ServerStub.client(log: EventLog(directory: dir)) { _, _ in .lines([live]) }
+    var slices: [[UInt64]] = []
+    for await element in client.follow("s") {
+        if case let .events(events) = element {
+            slices.append(events.map(\.seq))
+        }
+        if case .connected = element {
+            break
+        }
+    }
+    #expect(slices.count == 5000 / EvClient.keptSlice + 1)
+    #expect(slices.flatMap(\.self) == Array(1 ... 5000))
+}
+
+/// A kept line that is valid JSON with the next seq, but no record this
+/// app can decode: the records before it are handed over, and the
+/// server is asked from the last of them, not from the end of the file.
+@Test func aKeptLineThatDoesNotDecodeEndsTheHandover() async throws {
+    let dir = scratch()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let log = EventLog(directory: dir)
+    let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
+    let lines = [big(1, size: 8), big(2, size: 8), #"{"seq":3}"#, big(4, size: 8)]
+    log.keep(key, lines.enumerated().map { (UInt64($0 + 1), Data($1.utf8)) }, in: log.kept(key).generation)
+    let client = ServerStub.client(log: EventLog(directory: dir)) { _, _ in .lines([live]) }
+    var kept: [UInt64] = []
+    for await element in client.follow("s") {
+        if case let .events(events) = element {
+            kept += events.map(\.seq)
+        }
+        if case .connected = element {
+            break
+        }
+    }
+    let asked = ServerStub.requests(of: client).first?.url
+        .flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems?
+        .first { $0.name == "after" }?.value
+    #expect(kept == [1, 2])
+    #expect(asked == "2")
+}
+
 /// The mixed replay of the issue: every thousand records end with six of
 /// 96 KiB, the rest are 400 B or 4 KiB, and one record is larger than
 /// the whole byte budget. With the reader taking one element per turn,
