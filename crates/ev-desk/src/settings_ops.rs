@@ -269,7 +269,8 @@ impl Desk {
         {
             self.load_providers(&machine);
         }
-        let width = self.page_width(ui);
+        // Settings is a tab: it fits the pane it shows in
+        let width = self.settings_width.unwrap_or_else(|| self.page_width(ui));
         let stacked = !settings::roomy(width);
         let styles = &self.styles;
         let machines = &self.side_machines;
@@ -395,9 +396,6 @@ impl Desk {
     /// A full-window page's width this frame: the window's less the
     /// sidebar's.
     pub(crate) fn page_width(&self, ui: &Ui) -> f32 {
-        if let Some(width) = self.settings_width {
-            return width;
-        }
         let side = if self.sidebar_open {
             self.sidebar_width
         } else {
