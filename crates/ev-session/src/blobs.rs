@@ -161,26 +161,10 @@ impl Manager {
             .0
             .iter()
             .any(|p| p.id == id.as_bytes() && p.file == identity);
-        let (bytes, digest, count) = if !possible_hit {
-            let mut bytes = Vec::new();
-            (&mut file)
-                .take(JOURNAL_LIMIT + 1)
-                .read_to_end(&mut bytes)?;
-            let count = bytes.len() as u64;
-            if count > JOURNAL_LIMIT {
-                return Err(journal_moved());
-            }
-            let digest = ring::digest::digest(&ring::digest::SHA256, &bytes)
-                .as_ref()
-                .try_into()
-                .expect("SHA-256 length");
-            self.dormancy.step(id, "blob proof hashed");
-            unchanged(path, &file, &before, count)?;
-            (bytes, digest, count)
-        } else {
+        let (bytes, digest, count) = if possible_hit {
             let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
             let mut reader = (&mut file).take(JOURNAL_LIMIT + 1);
-            let mut buffer = [0; 64 * 1024];
+            let mut buffer = vec![0; 64 * 1024];
             loop {
                 let n = reader.read(&mut buffer)?;
                 if n == 0 {
@@ -200,12 +184,29 @@ impl Manager {
             }
             self.dormancy.step(id, "blob proof reread");
             file.rewind()?;
-            let mut bytes = Vec::with_capacity(count as usize);
+            let capacity = usize::try_from(count).map_err(|_| journal_moved())?;
+            let mut bytes = Vec::with_capacity(capacity);
             (&mut file).take(count + 1).read_to_end(&mut bytes)?;
             unchanged(path, &file, &before, bytes.len() as u64)?;
             if ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref() != digest {
                 return Err(journal_moved());
             }
+            (bytes, digest, count)
+        } else {
+            let mut bytes = Vec::new();
+            (&mut file)
+                .take(JOURNAL_LIMIT + 1)
+                .read_to_end(&mut bytes)?;
+            let count = bytes.len() as u64;
+            if count > JOURNAL_LIMIT {
+                return Err(journal_moved());
+            }
+            let digest = ring::digest::digest(&ring::digest::SHA256, &bytes)
+                .as_ref()
+                .try_into()
+                .expect("SHA-256 length");
+            self.dormancy.step(id, "blob proof hashed");
+            unchanged(path, &file, &before, count)?;
             (bytes, digest, count)
         };
         self.dormancy.step(id, "blob proof fold");
