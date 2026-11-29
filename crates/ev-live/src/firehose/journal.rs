@@ -382,6 +382,9 @@ impl Journal {
             Command::Shell { .. } => {
                 return Err("the demonstration cannot run shell commands".into());
             }
+            Command::QuestionOperation(_) => {
+                return Err("the demonstration has no question cards".into());
+            }
             Command::Configure {
                 provider,
                 model,

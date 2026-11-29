@@ -240,6 +240,9 @@ pub struct SessionSnap {
     /// the exact root row of this pending question, with the same
     /// validity rules as `approval_row`.
     pub question_row: Option<RowId>,
+    /// Nonblocking question cards that wait for the reader: open, or with
+    /// a delivery to resume. Their rows say which.
+    pub questions_waiting: usize,
     /// What the last successful `plan` call wrote.
     pub plan: Option<Arc<Plan>>,
     pub totals: Totals,
@@ -369,6 +372,7 @@ impl SessionSnap {
             approval_row: None,
             question: None,
             question_row: None,
+            questions_waiting: 0,
             plan: None,
             totals: Totals::default(),
             facts: Arc::default(),
@@ -1264,6 +1268,20 @@ impl Folder {
             ),
             approval_row,
             question_row,
+            questions_waiting: if self.closed {
+                0
+            } else {
+                state
+                    .outstanding_questions()
+                    .filter(|card| {
+                        matches!(
+                            card.status,
+                            ev_protocol::async_question::Status::Open
+                                | ev_protocol::async_question::Status::DeliveryInterrupted
+                        )
+                    })
+                    .count()
+            },
             plan: shared(state.plan.as_ref(), prev.and_then(|p| p.plan.as_ref())),
             totals: Totals {
                 turns: u32::try_from(self.transcript.turn_count()).unwrap_or(u32::MAX),

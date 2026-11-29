@@ -434,6 +434,20 @@ fn body(body: &RowBody, out: &mut String) {
                 let _ = write!(out, "  ({})", q.reason);
             }
         }
+        RowBody::AsyncQuestion(q) => {
+            let _ = write!(out, "[async question] {:?}  id {}", q.status, q.id);
+            for query in &q.queries {
+                let _ = write!(
+                    out,
+                    "  {} = {}",
+                    escape(&query.question),
+                    escape(&query.answer)
+                );
+            }
+            if let Some(attempt) = &q.attempt {
+                let _ = write!(out, "  attempt {attempt}");
+            }
+        }
         RowBody::Plan(p) => {
             let _ = write!(out, "[plan] {} {}/{}", p.title, p.done, p.steps.len());
             for step in &p.steps {

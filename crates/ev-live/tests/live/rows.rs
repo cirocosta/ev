@@ -78,6 +78,7 @@ fn shape(rows: &Tree<Row>) -> String {
             RowBody::Diff(_) => 'd',
             RowBody::Approval(_) => 'P',
             RowBody::Question(_) => 'Q',
+            RowBody::AsyncQuestion(_) => 'q',
             RowBody::Plan(_) => 'L',
             RowBody::Tests(_) => 'e',
             RowBody::TestFile(_) => 'f',
@@ -671,4 +672,94 @@ fn every_turn_row_opens_once_and_a_new_turn_opens_as_it_starts() {
         seen = heads;
     }
     assert_eq!(seen.len(), turns);
+}
+
+/// A nonblocking question card is a row of its own, open while the turn
+/// goes on and after it ends; a reply, which may come after the turn,
+/// changes that row in place and leaves no card waiting.
+#[test]
+fn an_async_question_card_is_a_row_that_its_reply_updates() {
+    use ev_protocol::async_question::Status;
+    let question = "fedcba9876543210fedcba9876543210";
+    let at = |seq: u64, kind: &str, field: &str, body: serde_json::Value| {
+        let mut value = json!({"seq": seq, "time": "2026-11-29T00:00:00Z", "type": kind});
+        value[field] = body;
+        event(value)
+    };
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(vec![
+        at(1, "session", "session", json!({"id": "s", "cwd": "/w"})),
+        at(2, "turn.start", "turn_start", json!({"id": "t"})),
+        at(
+            3,
+            "message",
+            "message",
+            json!({"role": "user", "text": "draft it"}),
+        ),
+        at(
+            4,
+            "message",
+            "message",
+            json!({"role": "assistant", "tool_calls": [
+            {"id": "c", "name": "ask_async", "arguments": {}}]}),
+        ),
+        at(
+            5,
+            "question.async",
+            "async_question",
+            json!({"kind": "posted", "id": question,
+            "turn": "t", "call_id": "c", "questions": [{"question": "Who reads it?",
+            "options": [{"title": "Users"}, {"title": "Maintainers"}]}]}),
+        ),
+        at(
+            6,
+            "message",
+            "message",
+            json!({"role": "tool", "tool_call_id": "c", "text": "posted"}),
+        ),
+        at(
+            7,
+            "message",
+            "message",
+            json!({"role": "assistant", "text": "kept drafting"}),
+        ),
+        at(
+            8,
+            "turn.end",
+            "turn_end",
+            json!({"id": "t", "status": "done"}),
+        ),
+    ]);
+    let snap = folder.snapshot(Duration::ZERO);
+    let card = |snap: &SessionSnap| {
+        snap.rows
+            .iter()
+            .find_map(|row| match &*row.body {
+                RowBody::AsyncQuestion(card) => {
+                    Some((row.id, card.status, card.queries[0].answer.clone()))
+                }
+                _ => None,
+            })
+            .expect("a card row")
+    };
+    let (id, status, answer) = card(&snap);
+    assert_eq!((status, answer.as_ref()), (Status::Open, ""));
+    assert_eq!(snap.questions_waiting, 1);
+    assert!(shape(&snap.rows).contains('q'), "{}", shape(&snap.rows));
+
+    folder.apply(vec![at(
+        9,
+        "question.async",
+        "async_question",
+        json!({"kind": "operation",
+        "question": question, "operation_id": "0123456789abcdef0123456789abcdef",
+        "action": {"action": "reply", "answers": [{"options": [1]}]},
+        "input": "00112233445566778899aabbccddeeff"}),
+    )]);
+    let replied = folder.snapshot(Duration::ZERO);
+    let (same, status, answer) = card(&replied);
+    assert_eq!(same, id, "the reply changes the card's row, not another");
+    assert_eq!(status, Status::ReplyQueued);
+    assert_eq!(answer.as_ref(), "Maintainers");
+    assert_eq!(replied.questions_waiting, 0);
 }

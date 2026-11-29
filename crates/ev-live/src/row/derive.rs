@@ -373,7 +373,7 @@ impl Deriver<'_> {
                     // before the tail moves on, whatever the batch
                     self.flush_edit_run();
                     self.index.edit_run = entries::EditRun::start(transcript, at);
-                    entries::plain_entry(other, cwd)
+                    entries::plain_entry(other, cwd, &transcript.state)
                 };
                 if let Some(body) = body {
                     let id = RowId::of(entry.kind.line_kind(), at as u64);

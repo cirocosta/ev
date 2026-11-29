@@ -258,6 +258,7 @@ fn kind(row: &FeedRow) -> &'static str {
         RowBody::Group(_) => "group",
         RowBody::Approval(_) => "approval",
         RowBody::Question(_) => "question",
+        RowBody::AsyncQuestion(_) => "question card",
         RowBody::Plan(_) => "plan",
         RowBody::Tests(_) => "tests",
         RowBody::TestFile(_) => "test file",

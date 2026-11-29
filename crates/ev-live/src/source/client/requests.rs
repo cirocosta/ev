@@ -142,6 +142,9 @@ async fn send(
             };
             transport.answer(session, &answer).await
         }
+        Command::QuestionOperation(request) => {
+            transport.question_operation(&request).await.map(drop)
+        }
         Command::Discard { input } => transport.discard(session, &input).await,
         Command::Configure {
             provider,
@@ -561,6 +564,20 @@ fn fork_input(
 
 /// Regenerates the label of `session`, and clears the custom title that
 /// the caller asked to replace once the label is new.
+/// Reads one nonblocking question card and the target its operations
+/// must name.
+pub(super) async fn question(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    question: String,
+) -> Result<ev_protocol::async_question::Detail, RequestError> {
+    let transport = transport_of(&inner, &session.machine).await?;
+    transport
+        .question(&session.id, &question)
+        .await
+        .map_err(|error| RequestError::new(&client_error_text(&error)))
+}
+
 pub(super) async fn refresh_label(
     inner: Arc<Inner>,
     session: SessionKey,
@@ -1276,6 +1293,34 @@ mod provider_tests {
             code: code.into(),
             text: "bad gateway".into(),
         }
+    }
+
+    /// A card operation lost after it left may have been admitted: the
+    /// caller must send the same operation again, so it is never shown
+    /// as a refusal it could give up on. A refusal with a code is one.
+    #[test]
+    fn a_lost_question_operation_is_uncertain_and_a_refusal_is_not() {
+        use ev_protocol::async_question::{Action, Request, Target};
+        let id = "0123456789abcdef0123456789abcdef";
+        let owner: ev_protocol::OwnerDomain =
+            serde_json::from_value(serde_json::json!({"server_id": id, "account_id": id}))
+                .expect("owner");
+        let command = Command::QuestionOperation(Box::new(Request {
+            target: Target {
+                owner,
+                session: id.into(),
+                lineage: "l".into(),
+                question: id.into(),
+            },
+            operation_id: id.into(),
+            action: Action::Close,
+            take_control: false,
+        }));
+        let (switch, unavailable) = (command.may_act_unseen(), command.unavailable_is_open());
+        let cut = Error::Io(std::io::Error::other("connection reset"));
+        assert!(failure(&cut, switch, unavailable).is_uncertain());
+        assert!(failure(&refused("unavailable"), switch, unavailable).is_uncertain());
+        assert!(!failure(&refused("conflict"), switch, unavailable).is_uncertain());
     }
 
     #[test]

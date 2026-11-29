@@ -70,6 +70,9 @@ pub enum RowBody {
     Group(GroupHead),
     Approval(ApprovalRow),
     Question(QuestionRow),
+    /// A nonblocking question card (`ask_async`) as the journal leaves it:
+    /// the turn goes on while it waits, and a reply may come after.
+    AsyncQuestion(AsyncQuestionRow),
     /// The turn's checklist.
     Plan(PlanRow),
     /// "Ran 12 tests", with a `TestFile` row per file under it.
@@ -673,6 +676,20 @@ pub struct QuestionRow {
     pub queries: Vec<QueryRow>,
     /// The reason a question was withdrawn.
     pub reason: Arc<str>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct AsyncQuestionRow {
+    /// The card's id, which its operations name.
+    pub id: Arc<str>,
+    pub status: ev_protocol::async_question::Status,
+    /// Each query, with the saved answer once there is one.
+    pub queries: Vec<QueryRow>,
+    /// The saved answer's input that was set aside: what Resume names.
+    pub attempt: Option<Arc<str>>,
+    /// The answer was taken but its turn did not finish: it cannot be
+    /// resumed safely.
+    pub delivery_uncertain: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
