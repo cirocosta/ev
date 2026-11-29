@@ -421,12 +421,20 @@ pub fn stand(status: &str, _running: bool) -> (&'static str, u8, bool, bool) {
         ev_protocol::GOAL_WORKING => ("Working", slot::TEXT_DIM, true, false),
         ev_protocol::GOAL_COMPLETED => ("Complete", slots::RUNNING, false, false),
         ev_protocol::GOAL_BLOCKED => ("Blocked", slots::WAITING, false, true),
-        // a spent budget does not resume: the iOS app offers only Clear
+        // whether a spent budget resumes depends on its cap: see `resumable`
         ev_protocol::GOAL_BUDGET_LIMITED => ("Budget reached", slots::WAITING, false, false),
         ev_protocol::GOAL_VERIFIED => ("Verified", slots::RUNNING, false, false),
         ev_protocol::GOAL_PAUSED => ("Paused", slots::WAITING, false, true),
         _ => ("Cleared", slot::TEXT_DIM, false, false),
     }
+}
+
+/// Whether a goal that stopped at its token budget can resume: its cap
+/// was raised above what it used, or removed (`goal.edit`, from another
+/// client or the API). The server decides; this only offers Resume when
+/// it would accept it.
+pub fn resumable(goal: &ev_protocol::Goal) -> bool {
+    goal.token_budget.is_none_or(|cap| cap > goal.tokens_used)
 }
 
 impl Rows {
@@ -1138,7 +1146,13 @@ fn goal(
         edit_box(ui, look, edit, "What should the session reach?", None, out);
         return;
     }
-    let (word, paint, active, paused) = stand(&goal.status, snap.running);
+    let (word, paint, active, mut paused) = stand(&goal.status, snap.running);
+    // a spent budget whose cap was raised or removed resumes like a pause;
+    // while it is still spent, the goal says how to go on
+    let spent = goal.status == ev_protocol::GOAL_BUDGET_LIMITED;
+    if spent {
+        paused = resumable(goal);
+    }
     let status = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .gap(8.0)
@@ -1181,6 +1195,14 @@ fn goal(
             out.goal = Some(GoalAct::Clear);
         }
     });
+    if spent && !paused {
+        ui.label(
+            Id::new("goal-spent"),
+            "Raise or remove its token budget to resume it.",
+            &look.note,
+            true,
+        );
+    }
     if let Some(error) = &change.error {
         let style = ink(&look.note, slots::FAILED);
         ui.label(Id::new("goal-error"), error, &style, true);
@@ -1775,9 +1797,19 @@ mod tests {
         );
         assert_eq!(stand("paused", false).0, "Paused");
         assert!(stand("working", true).2 && !stand("verified", false).2);
-        // blocked resumes; a spent budget neither resumes nor pauses
+        // blocked resumes; a spent budget resumes once its cap allows
         assert!(stand(ev_protocol::GOAL_BLOCKED, false).3);
-        let spent = stand(ev_protocol::GOAL_BUDGET_LIMITED, false);
-        assert!(!spent.2 && !spent.3, "{spent:?}");
+        let mut goal = ev_protocol::Goal {
+            id: "g".into(),
+            status: ev_protocol::GOAL_BUDGET_LIMITED.into(),
+            token_budget: Some(150_000),
+            tokens_used: 200_895,
+            ..ev_protocol::Goal::default()
+        };
+        assert!(!resumable(&goal), "the cap is still spent");
+        goal.token_budget = Some(300_000);
+        assert!(resumable(&goal), "the cap was raised above the usage");
+        goal.token_budget = None;
+        assert!(resumable(&goal), "the cap was removed");
     }
 }
