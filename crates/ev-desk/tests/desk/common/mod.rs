@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 pub mod approval_waits;
+pub mod async_cards;
 pub mod barrier;
 pub mod connection_display;
 pub mod credentials;

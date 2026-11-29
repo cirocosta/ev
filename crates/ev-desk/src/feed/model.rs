@@ -819,8 +819,17 @@ impl FeedList {
             _ => false,
         };
         let busy = allowed && self.waits.busy == Some(row.id);
-        let card = matches!(&*row.body, RowBody::AsyncQuestion(_))
-            .then(|| self.waits.cards.get(&row.id.0).cloned().unwrap_or_default());
+        let card = match &*row.body {
+            RowBody::AsyncQuestion(card) => Some(
+                self.waits
+                    .cards
+                    .looks
+                    .get(&*card.id)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            _ => None,
+        };
         if let RowBody::Approval(a) = &*row.body
             && a.decision == ev_live::row::model::Decision::Pending
         {

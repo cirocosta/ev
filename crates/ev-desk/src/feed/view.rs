@@ -873,13 +873,7 @@ impl FeedTab {
         let cards: Vec<u64> = if Arc::ptr_eq(&self.list.waits().cards, &waits.cards) {
             Vec::new()
         } else {
-            self.list
-                .waits()
-                .cards
-                .keys()
-                .chain(waits.cards.keys())
-                .copied()
-                .collect()
+            waits.cards.rows.clone()
         };
         let Some(list) = self.list.with_waits(waits) else {
             return;

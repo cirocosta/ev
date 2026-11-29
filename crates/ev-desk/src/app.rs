@@ -1294,7 +1294,7 @@ impl Desk {
         self.sync(ui);
         // after the snapshots moved: a session whose follow came back sends
         // its lost card replies again. no work while none is on its way.
-        self.observe_questions();
+        self.observe_question_follows();
         self.declare(ui);
         for serial in reloads {
             self.settle_file_reload(ui, serial);
@@ -1450,7 +1450,7 @@ impl Desk {
                     .observe_decision(hub, &self.requests, &tab.key, Some(&slot));
             }
         }
-        self.observe_questions();
+        self.observe_question_fates();
     }
 
     /// The last generation the held sidebar refreshed, even if no facts

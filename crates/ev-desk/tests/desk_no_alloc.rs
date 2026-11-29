@@ -354,6 +354,63 @@ fn a_scroll_frame_allocates_nothing() {
     );
 }
 
+/// A card reply whose answer was lost stays on its way until Try again
+/// or a reconnect: scroll frames of a long feed meanwhile allocate
+/// nothing, as they do with no reply on its way.
+#[test]
+fn a_scroll_frame_with_a_lost_card_reply_allocates_nothing() {
+    use common::async_cards::Cards;
+    let dir = tempfile::tempdir().expect("records");
+    let mut h = Cards::with_history(dir.path(), 300);
+    h.post();
+    let (gate, _) = h.reply();
+    h.finish(gate, Err(ev_live::RequestError::Uncertain("cut".into())));
+    let mut rig = h.rig;
+    let window = rig.window;
+    let scroll = |rig: &mut Rig, by: f32| {
+        rig.desk()
+            .feed()
+            .expect("feed")
+            .view()
+            .surface_mut()
+            .scroll_by(by);
+    };
+    for _ in 0..200 {
+        scroll(&mut rig, -40.0);
+        rig.nudge();
+    }
+    for _ in 0..200 {
+        scroll(&mut rig, 40.0);
+        rig.nudge();
+    }
+    let mut warm = 0;
+    while rig.center_of(PILL).is_none() {
+        assert!(warm < 100, "the pill never showed in {warm} frames");
+        scroll(&mut rig, -40.0);
+        rig.nudge();
+        warm += 1;
+    }
+    let mut worst = 0;
+    let mut total = 0;
+    for n in 0..100 {
+        scroll(&mut rig, -40.0);
+        rig.script.send(window, Event::Visibility(true));
+        let mut drew = false;
+        let allocs = allocations(|| {
+            drew = rig.script.frame(window);
+        });
+        assert!(drew, "frame {n} was not drawn: nothing was measured");
+        worst = worst.max(allocs);
+        total += allocs;
+    }
+    assert_eq!(
+        worst,
+        0,
+        "a scroll frame allocated ({total} in all), first at:\n{}",
+        where_it_was()
+    );
+}
+
 #[test]
 fn a_scroll_frame_in_a_long_markdown_preview_allocates_nothing() {
     let mut rig = md_preview_open(3500);

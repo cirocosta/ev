@@ -47,6 +47,18 @@ pub(crate) struct Questions {
     /// Sessions whose follow was live at the last look: one that comes
     /// back sends its uncertain operations again.
     live: FxHashSet<SessionKey>,
+    /// The follow snapshot each session's liveness was last read from:
+    /// an unchanged one is not read again.
+    seen: FxHashMap<SessionKey, u64>,
+    /// `live` and `seen` follow the tabs: only while an operation is on
+    /// its way, so a frame with none does no work.
+    tracking: bool,
+    /// The row of each card the reader acted on, so a change of its state
+    /// repaints that row without walking the feed.
+    rows: FxHashMap<CardKey, u64>,
+    /// Sessions whose cards' looks are to be rebuilt, once each, when the
+    /// current batch of changes ends.
+    dirty: Vec<SessionKey>,
     /// What each session's rows paint, shared until it changes.
     looks: FxHashMap<SessionKey, Arc<Cards>>,
     empty: Arc<Cards>,
@@ -146,6 +158,7 @@ impl Desk {
             return;
         };
         let key = (tab.key.clone(), Arc::clone(&card.id));
+        self.questions.rows.insert(key.clone(), row.id.0);
         match act {
             CardAct::Later => {
                 self.questions.later.insert(key.clone());
@@ -200,7 +213,8 @@ impl Desk {
                 }
             }
         }
-        self.refresh_cards(&key.0);
+        self.touch(&key.0);
+        self.flush_cards();
     }
 
     /// Sends the reply the panel made for card `question` of `session`.
@@ -212,6 +226,7 @@ impl Desk {
     ) {
         let key = (session, Arc::from(question));
         self.start_card(key, Action::Reply { answers }, Status::Open);
+        self.flush_cards();
     }
 
     /// Reads the card's target, then keeps and sends a new operation, as
@@ -226,7 +241,7 @@ impl Desk {
         }
         self.questions.ops.insert(key.clone(), Op::Preparing);
         self.questions.notices.remove(&key);
-        self.refresh_cards(&key.0);
+        self.touch(&key.0);
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         let (session, question) = key;
         self.wiring
@@ -251,7 +266,7 @@ impl Desk {
         self.questions
             .ops
             .insert(key.clone(), Op::Sending(request, id));
-        self.refresh_cards(&key.0);
+        self.touch(&key.0);
     }
 
     /// Keeps `request` on disk, then sends it.
@@ -305,23 +320,28 @@ impl Desk {
     fn card_failed(&mut self, key: &CardKey, why: Arc<str>) {
         self.questions.ops.remove(key);
         self.questions.notices.insert(key.clone(), why);
-        self.refresh_cards(&key.0);
+        self.touch(&key.0);
     }
 
     pub(crate) fn question_event(&mut self, event: Event) {
+        self.apply_question_event(event);
+        self.flush_cards();
+    }
+
+    fn apply_question_event(&mut self, event: Event) {
         match event {
             Event::Loaded(kept) => {
                 self.questions.loading = false;
+                let mut recovered = Vec::with_capacity(kept.len());
                 for operation in kept {
                     let key = card_key(&operation.request, &operation.machine);
                     self.questions
                         .ops
-                        .entry(key)
+                        .entry(key.clone())
                         .or_insert_with(|| Op::Uncertain(Box::new(operation.request)));
+                    recovered.push(key);
                 }
-                // a session that is live already counts as coming back
-                self.questions.live.clear();
-                self.observe_questions();
+                self.recover_cards(&recovered);
             }
             Event::Read {
                 key,
@@ -366,17 +386,56 @@ impl Desk {
                 let key = (key, question);
                 if matches!(self.questions.ops.get(&key), Some(Op::Settling)) {
                     self.questions.ops.remove(&key);
-                    self.refresh_cards(&key.0);
+                    self.touch(&key.0);
                 }
             }
         }
     }
 
-    /// Follows the fates of the cards' operations, and sends again the
-    /// uncertain ones of a session whose follow came back.
-    pub(crate) fn observe_questions(&mut self) {
+    /// Sends the recovered operations of sessions that are live now; the
+    /// others go when their follow comes. A launch knows no card's row
+    /// yet, so this one walk of each such feed finds them.
+    fn recover_cards(&mut self, recovered: &[CardKey]) {
+        for tab in self.tabs.iter() {
+            if !recovered.iter().any(|key| key.0 == tab.key) {
+                continue;
+            }
+            for row in &tab.data.snapshot().rows {
+                #[cfg(feature = "probe")]
+                VISITED.with(|n| n.set(n.get() + 1));
+                if let RowBody::AsyncQuestion(card) = &*row.body {
+                    let key = (tab.key.clone(), Arc::clone(&card.id));
+                    if recovered.contains(&key) {
+                        self.questions.rows.insert(key, row.id.0);
+                    }
+                }
+            }
+        }
+        let live: Vec<SessionKey> = self
+            .tabs
+            .iter()
+            .filter(|tab| {
+                let snap = tab.data.snapshot();
+                matches!(snap.status, Follow::Live) && !snap.closed
+            })
+            .map(|tab| tab.key.clone())
+            .collect();
+        for key in recovered {
+            self.touch(&key.0);
+            if live.contains(&key.0)
+                && let Some(Op::Uncertain(request)) = self.questions.ops.remove(key)
+            {
+                self.deliver_card(key, request);
+            }
+        }
+        // the next look at the follows starts over from where they are
+        self.questions.tracking = false;
+    }
+
+    /// Follows the fates of the cards' operations: when the hub published
+    /// new outcomes, not every frame.
+    pub(crate) fn observe_question_fates(&mut self) {
         if self.questions.ops.is_empty() {
-            self.questions.live.clear();
             return;
         }
         let mut fates = Vec::new();
@@ -417,20 +476,44 @@ impl Desk {
                         .insert(key.clone(), UNCONFIRMED.into());
                 }
             }
-            self.refresh_cards(&key.0);
+            self.touch(&key.0);
         }
+        self.flush_cards();
+    }
+
+    /// Sends again the uncertain operations of a session whose follow came
+    /// back. It reads a tab's follow only when its snapshot changed, and
+    /// nothing while no operation is on its way.
+    pub(crate) fn observe_question_follows(&mut self) {
+        let q = &mut self.questions;
+        if q.ops.is_empty() {
+            q.tracking = false;
+            return;
+        }
+        // the first look records where the follows are; only later ones
+        // see one come back
+        let first = !q.tracking;
+        q.tracking = true;
         let mut back = Vec::new();
-        let mut live = FxHashSet::default();
         for tab in self.tabs.iter() {
             let snap = tab.data.snapshot();
-            if matches!(snap.status, Follow::Live) && !snap.closed {
-                if !self.questions.live.contains(&tab.key) {
+            match q.seen.get_mut(&tab.key) {
+                Some(seen) if *seen == snap.generation && !first => continue,
+                Some(seen) => *seen = snap.generation,
+                None => {
+                    q.seen.insert(tab.key.clone(), snap.generation);
+                }
+            }
+            let live = matches!(snap.status, Follow::Live) && !snap.closed;
+            if live && !q.live.contains(&tab.key) {
+                q.live.insert(tab.key.clone());
+                if !first {
                     back.push(tab.key.clone());
                 }
-                live.insert(tab.key.clone());
+            } else if !live {
+                q.live.remove(&tab.key);
             }
         }
-        self.questions.live = live;
         for session in back {
             let again: Vec<CardKey> = self
                 .questions
@@ -446,31 +529,63 @@ impl Desk {
                 }
             }
         }
+        self.flush_cards();
     }
 
-    /// Rebuilds what the rows of `session`'s cards paint, from this
-    /// window's state of them: only when that state changes.
+    fn touch(&mut self, session: &SessionKey) {
+        if !self.questions.dirty.contains(session) {
+            self.questions.dirty.push(session.clone());
+        }
+    }
+
+    /// Rebuilds the looks of the sessions changed since the last call,
+    /// once each.
+    fn flush_cards(&mut self) {
+        while let Some(session) = self.questions.dirty.pop() {
+            self.refresh_cards(&session);
+        }
+    }
+
+    /// Rebuilds what `session`'s cards paint from this window's state of
+    /// them, not from the feed: the painter finds a card's look by its id.
+    /// The rows of the cards whose looks may have changed paint again.
     fn refresh_cards(&mut self, session: &SessionKey) {
         let q = &self.questions;
         let mut cards = Cards::default();
-        if let Some(tab) = self.tabs.iter().find(|tab| tab.key == *session) {
-            for row in &tab.data.snapshot().rows {
-                let RowBody::AsyncQuestion(card) = &*row.body else {
-                    continue;
-                };
-                let key = (session.clone(), Arc::clone(&card.id));
-                let look = Card {
-                    later: q.later.contains(&key),
-                    phase: match q.ops.get(&key) {
-                        None => Phase::Idle,
-                        Some(Op::Uncertain(_)) => Phase::Uncertain,
-                        Some(_) => Phase::Busy,
-                    },
-                    notice: q.notices.get(&key).cloned(),
-                };
-                if look != Card::default() {
-                    cards.insert(row.id.0, look);
-                }
+        let keys = q
+            .ops
+            .keys()
+            .chain(q.notices.keys())
+            .chain(q.later.iter())
+            .filter(|key| key.0 == *session);
+        for key in keys {
+            if cards.looks.contains_key(&key.1) {
+                continue;
+            }
+            let look = Card {
+                later: q.later.contains(key),
+                phase: match q.ops.get(key) {
+                    None => Phase::Idle,
+                    Some(Op::Uncertain(_)) => Phase::Uncertain,
+                    Some(_) => Phase::Busy,
+                },
+                notice: q.notices.get(key).cloned(),
+            };
+            if look != Card::default() {
+                cards.looks.insert(Arc::clone(&key.1), look);
+            }
+        }
+        let old = q.looks.get(session).map(|old| &old.looks);
+        for id in old
+            .into_iter()
+            .flat_map(|old| old.keys())
+            .chain(cards.looks.keys())
+        {
+            let key = (session.clone(), Arc::clone(id));
+            if let Some(&row) = q.rows.get(&key)
+                && !cards.rows.contains(&row)
+            {
+                cards.rows.push(row);
             }
         }
         self.questions
@@ -495,4 +610,15 @@ impl Desk {
     pub fn reload_questions(&mut self) {
         self.load_questions();
     }
+}
+
+#[cfg(feature = "probe")]
+thread_local! {
+    static VISITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many feed rows the card code walked on this thread.
+#[cfg(feature = "probe")]
+pub fn card_rows_visited() -> u64 {
+    VISITED.with(std::cell::Cell::get)
 }
