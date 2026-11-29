@@ -414,6 +414,7 @@ impl TextFieldState {
         self.buf.splice(e.at..e.at + e.removed.len(), &e.inserted);
         let selection = e.after;
         self.restore(selection, now);
+        self.redone_at = Some(self.revision);
     }
 
     pub(super) fn restore(&mut self, selection: (usize, usize), now: Time) {

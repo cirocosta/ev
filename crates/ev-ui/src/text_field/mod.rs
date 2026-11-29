@@ -267,6 +267,8 @@ pub struct TextFieldState {
     limit_hit: bool,
     history: History,
     revision: u64,
+    /// The revision the last redo made.
+    redone_at: Option<u64>,
     affinity: Affinity,
     preferred_x: Option<f32>,
     scroll: f32,
@@ -489,6 +491,14 @@ impl TextFieldState {
     /// text of an input method included.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Whether the text is what a redo made: the last change was a step
+    /// of the field's own history done again, not an edit that looks
+    /// like one. An owner that keeps facts beside the text, like inline
+    /// references, restores them only then.
+    pub fn redone(&self) -> bool {
+        self.redone_at == Some(self.revision)
     }
 
     /// The marked text of an input method, as byte offsets in `text`.
