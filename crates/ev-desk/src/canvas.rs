@@ -1538,8 +1538,21 @@ impl Canvas {
                 (_, _, _, Some(_)) => "Attach copy",
                 _ => "Attach drawing",
             };
-            let has_photo = self.photo.is_some();
-            let mut primary_button = |ui: &mut Ui| {
+            // the primary hugs its label, so Apply sits beside Cancel; while
+            // Cancel is held it keeps its last width, so a label that changes
+            // under the press (Apply to Retry image) cannot move Cancel away
+            let held = ui
+                .pressed()
+                .is_some_and(|node| Some(node) == self.cancel_button);
+            let last = ui.state::<PrimaryWidth>(Id::new("primary-width")).0;
+            let primary = if held && last > 0.0 {
+                Style::row()
+                    .size(Sizing::Fixed(last), Sizing::FIT)
+                    .align(Align::End, Align::Center)
+            } else {
+                Style::row().size(Sizing::FIT, Sizing::FIT)
+            };
+            ui.container(Id::new("primary"), &primary, |ui| {
                 // consume a presented Apply even when a later edit would re-enable it
                 self.apply_button = (!failed_photo).then(|| ui.scoped(Id::new("attach")));
                 if button(
@@ -1555,15 +1568,9 @@ impl Canvas {
                         Action::Apply
                     });
                 }
-            };
-            if has_photo {
-                // keep the space after Cancel independent of the image action's label.
-                let primary = Style::row()
-                    .size(Sizing::Fixed(128.0), Sizing::FIT)
-                    .align(Align::End, Align::Center);
-                ui.container(Id::new("primary"), &primary, primary_button);
-            } else {
-                primary_button(ui);
+            });
+            if !held && let Some(rect) = ui.rect(Id::new("primary")) {
+                ui.state::<PrimaryWidth>(Id::new("primary-width")).0 = rect.w;
             }
         });
         action
@@ -1914,3 +1921,8 @@ mod tests {
         assert!(!canvas.can_draw());
     }
 }
+
+/// The width the annotate footer's primary button had, kept while
+/// Cancel is held.
+#[derive(Default)]
+struct PrimaryWidth(f32);
