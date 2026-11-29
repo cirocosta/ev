@@ -315,10 +315,7 @@ fn trigger(
     } else if ui.hovered() == Some(scoped) && !facts.disabled {
         look = look.fill(ev_draw::color::Paint::indexed(role::FILL_1));
     }
-    let text = ev_draw::text::TextStyle {
-        paint: ev_draw::color::Paint::indexed(ink),
-        ..styles.label
-    };
+    let text = styles.label.with_paint(ev_draw::color::Paint::indexed(ink));
     let draw = |ui: &mut Ui, marks: &mut Vec<Mark>| {
         if let Some(lead) = lead {
             crate::icons::declare(ui, marks, Id::new("lead"), lead, icon::SMALL, ink);

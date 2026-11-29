@@ -119,10 +119,7 @@ pub(crate) fn page(
             }
             ui.control(surface, Role::List, "Markdown preview", &column, |ui, _| {
                 let slot = if failed { role::TEXT_2 } else { role::TEXT_3 };
-                let style = ev_draw::text::TextStyle {
-                    paint: ev_draw::color::Paint::indexed(slot),
-                    ..styles.ui
-                };
+                let style = styles.ui.with_paint(ev_draw::color::Paint::indexed(slot));
                 ui.label(Id::new("words"), words, &style, true);
                 out.edit = failed
                     && button(

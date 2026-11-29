@@ -69,10 +69,7 @@ fn sized(base: TextStyle, size: f32, font: Option<ev_draw::text::FontId>) -> Tex
 }
 
 fn dim(base: TextStyle) -> TextStyle {
-    TextStyle {
-        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-        ..base
-    }
+    base.with_paint(Paint::indexed(ev_ui::slot::TEXT_DIM))
 }
 
 /// A page button: the ink one when `primary`, the secondary one
@@ -172,10 +169,9 @@ pub fn field_style(ui: &Ui, styles: &Styles) -> TextFieldStyle {
     style.padding = Edges::xy(10.0, 6.0);
     style.fill = Some(t.background);
     controls::field_edge(&mut style);
-    style.placeholder = TextStyle {
-        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-        ..styles.body
-    };
+    style.placeholder = styles
+        .body
+        .with_paint(Paint::indexed(ev_ui::slot::TEXT_DIM));
     style
 }
 

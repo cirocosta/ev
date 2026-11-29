@@ -133,10 +133,7 @@ impl Drop for Labels {
 
 impl Labels {
     pub fn new(hub: &Hub, cx: &ev_ui::Context, styles: &Styles, inbox: Arc<Inbox>) -> Self {
-        let tone = |style: TextStyle, slot: u8| TextStyle {
-            paint: Paint::indexed(slot),
-            ..style
-        };
+        let tone = |style: TextStyle, slot: u8| style.with_paint(Paint::indexed(slot));
         let kit = Kit {
             shaper: Arc::clone(&cx.shaper),
             atlas: cx.atlas.clone(),

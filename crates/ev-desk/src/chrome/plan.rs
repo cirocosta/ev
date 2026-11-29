@@ -8,7 +8,6 @@
 //! constants, so a steady frame formats nothing.
 
 use ev_draw::color::Paint;
-use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui};
 
 use crate::chrome::controls::{IconButton, icon_button};
@@ -52,10 +51,7 @@ pub const RECHECK: &str = "Recheck plan";
 /// Declares the line and returns what the reader did.
 pub fn show(ui: &mut Ui, view: &View, marks: &mut Vec<Mark>) -> Option<Act> {
     let caption = ui.theme().caption;
-    let ink = |slot| TextStyle {
-        paint: Paint::indexed(slot),
-        ..caption
-    };
+    let ink = |slot| caption.with_paint(Paint::indexed(slot));
     let mut act = None;
     // the label on the box's text edge, 4 above the box; the recheck
     // button's box ends on the box's edge
@@ -77,10 +73,7 @@ pub fn show(ui: &mut Ui, view: &View, marks: &mut Vec<Mark>) -> Option<Act> {
         });
         ui.label(Id::new("plan-state"), view.label, &label, false);
         if let Some(path) = view.path {
-            let blue = TextStyle {
-                paint: Paint::indexed(slots::LINK),
-                ..caption
-            };
+            let blue = caption.with_paint(Paint::indexed(slots::LINK));
             let r = ui.clickable(
                 Id::new("plan-path"),
                 Role::Button,

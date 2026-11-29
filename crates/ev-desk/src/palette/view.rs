@@ -175,10 +175,7 @@ fn row(
                 &hit,
                 Sizing::GROW,
             );
-            let small = TextStyle {
-                paint: Paint::indexed(role::TEXT_3),
-                ..styles.label
-            };
+            let small = styles.label.with_paint(Paint::indexed(role::TEXT_3));
             let hit_small = hit_style(TextStyle {
                 font: styles.fonts.bold,
                 ..styles.label
@@ -266,10 +263,7 @@ pub fn declare(ui: &mut Ui, styles: &Styles, palette: &mut Palette) -> Out {
 
 /// A match: `base` (a role at 600) in the text ink.
 fn hit_style(base: TextStyle) -> TextStyle {
-    TextStyle {
-        paint: Paint::indexed(role::TEXT),
-        ..base
-    }
+    base.with_paint(Paint::indexed(role::TEXT))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -296,10 +290,7 @@ fn panel_body(
     controls::field_edge(&mut field_style);
     field_style.text = styles.ui;
     field_style.caret = Paint::indexed(role::TEXT);
-    field_style.placeholder = TextStyle {
-        paint: Paint::indexed(role::TEXT_2),
-        ..styles.ui
-    };
+    field_style.placeholder = styles.ui.with_paint(Paint::indexed(role::TEXT_2));
     let mut keys = Keys::default();
     ui.container(Id::new("query-box"), &outer, |ui| {
         let field_id = ui.scoped(Id::new("query"));

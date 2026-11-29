@@ -17,7 +17,6 @@
 
 use ev_draw::color::Paint;
 use ev_draw::geom::Point;
-use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState};
 use ev_ui::{Align, Anchor, Direction, Edges, Id, Sizing, Style, TextFieldStyle, Ui};
 
@@ -67,10 +66,7 @@ fn field_style(ui: &Ui, styles: &Styles, popup: &Popup) -> TextFieldStyle {
     style.text = styles.ui;
     style.caret = Paint::indexed(role::TEXT);
     // the placeholder says what the field is for: the second ink
-    style.placeholder = TextStyle {
-        paint: Paint::indexed(role::TEXT_2),
-        ..styles.ui
-    };
+    style.placeholder = styles.ui.with_paint(Paint::indexed(role::TEXT_2));
     style
 }
 
@@ -87,10 +83,7 @@ pub fn editor_look(ui: &Ui, styles: &Styles) -> ev_edit::editor::FindLook {
         margin: MARGIN,
         gap: space::S8,
         field: field_style(ui, styles, &popup),
-        count: TextStyle {
-            paint: Paint::indexed(role::TEXT_2),
-            ..styles.label
-        },
+        count: styles.label.with_paint(Paint::indexed(role::TEXT_2)),
         button: button.size.0,
         button_radius: button.radius,
         icon: Some(button.icon),
@@ -160,10 +153,7 @@ pub fn bar(
         offset: Point::new(-MARGIN, MARGIN + down),
     };
     let field = field_style(ui, styles, &popup);
-    let count = TextStyle {
-        paint: Paint::indexed(role::TEXT_2),
-        ..styles.label
-    };
+    let count = styles.label.with_paint(Paint::indexed(role::TEXT_2));
     let float = ui.scoped(Id::new("find"));
     let mut out = Outcome::default();
     ui.floating_clipped(Id::new("find"), corner, target, &panel, |ui| {

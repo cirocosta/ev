@@ -158,10 +158,7 @@ pub fn column(width: f32) -> (f32, f32) {
 
 /// `style` in the palette color `slot`.
 pub fn tint(style: TextStyle, slot: u8) -> TextStyle {
-    TextStyle {
-        paint: Paint::indexed(slot),
-        ..style
-    }
+    style.with_paint(Paint::indexed(slot))
 }
 
 /// `style` with a line `height` tall.

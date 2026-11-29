@@ -23,14 +23,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, Ui};
 use super::controls::{Button, IconButton, Kind as ButtonKind, button, icon_button};
 use super::refs::{self, Kind, Refs, Source, tint};
 use crate::icons::{self, Icon, Mark};
-use crate::theme::{Styles, Type, height, icon, radius, role, scale, space};
-
-fn ink(base: &TextStyle, slot: u8) -> TextStyle {
-    TextStyle {
-        paint: Paint::indexed(slot),
-        ..*base
-    }
-}
+use crate::theme::{Styles, Type, height, icon, ink, radius, role, scale, space};
 
 const MODELS: [&str; 3] = ["gpt-6.2-sol", "gpt-6.2-terra", "claude-opus-5-5"];
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];

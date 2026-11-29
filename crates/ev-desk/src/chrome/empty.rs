@@ -455,10 +455,7 @@ fn footer(
         1 => ("Fix the red reference, or esc on it", role::DANGER),
         _ => ("Fix the red references, or esc on them", role::DANGER),
     };
-    let hint_style = TextStyle {
-        paint: Paint::indexed(ink),
-        ..styles.small
-    };
+    let hint_style = styles.small.with_paint(Paint::indexed(ink));
     let mut measured = widths;
     let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
@@ -928,10 +925,7 @@ fn message_box(
             && caret.y >= 0.0
             && caret.y + caret.h <= viewport.h + 0.5
         {
-            let ink = TextStyle {
-                paint: Paint::indexed(slots::FAINT),
-                ..inner.text
-            };
+            let ink = inner.text.with_paint(Paint::indexed(slots::FAINT));
             let from = Anchor::Inside {
                 id: Id::new("message-field"),
                 x: Align::Start,

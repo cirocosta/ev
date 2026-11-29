@@ -241,10 +241,7 @@ fn syntax_runs(line: &Line, style: TextStyle) -> Vec<ev_draw::text::StyleRun> {
             runs.push(run(&text[at..span.range.start], style));
         }
         at = span.range.end;
-        let ink = TextStyle {
-            paint: ev_edit::palette::role_paint(span.role),
-            ..style
-        };
+        let ink = style.with_paint(ev_edit::palette::role_paint(span.role));
         runs.push(run(&text[span.range], ink));
     }
     if runs.is_empty() || at < text.len() {

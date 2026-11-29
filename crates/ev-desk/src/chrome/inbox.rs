@@ -10,7 +10,6 @@
 //! `crate::inbox::Notices::build`; this only declares them.
 
 use ev_draw::color::Paint;
-use ev_draw::text::TextStyle;
 use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
 
 use super::controls::{Button, Kind, button};
@@ -154,10 +153,7 @@ fn card(ui: &mut Ui, styles: &Styles, card: &Card, at: usize, out: &mut Out) {
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("top"), &top, |ui| {
                 // unread: the accent, which means "this waits for you"
-                let dot = TextStyle {
-                    paint: Paint::indexed(role::ACCENT),
-                    ..styles.caption
-                };
+                let dot = styles.caption.with_paint(Paint::indexed(role::ACCENT));
                 ui.label(Id::new("dot"), "\u{25cf}", &dot, false);
                 let name = Style::row().size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT);
                 ui.container(Id::new("name"), &name, |ui| {

@@ -541,10 +541,7 @@ fn status_line(ui: &mut Ui, styles: &Styles, tab: &TermTab) -> bool {
         ui.label_truncated(Id::new("detail"), &tab.snap.detail, &faint);
         let note = tab.refused.as_ref().or(tab.note.as_ref());
         if let Some(note) = note {
-            let danger = ev_draw::text::TextStyle {
-                paint: ev_draw::color::Paint::indexed(slots::FAILED),
-                ..faint
-            };
+            let danger = faint.with_paint(ev_draw::color::Paint::indexed(slots::FAILED));
             ui.label_truncated(Id::new("note"), note, &danger);
         }
         if matches!(tab.snap.status, Status::Lost(_)) {

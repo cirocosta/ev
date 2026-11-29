@@ -225,6 +225,12 @@ const COLORS: &[(u8, u32, u32)] = &[
 ];
 
 /// The palette of light or dark: the toolkit's slots and the window's.
+/// `style` in the colour of palette slot `slot`, as a quieter or a
+/// warning label is.
+pub(crate) fn ink(style: &ev_draw::text::TextStyle, slot: u8) -> ev_draw::text::TextStyle {
+    style.with_paint(ev_draw::color::Paint::indexed(slot))
+}
+
 pub fn palette(dark: bool) -> Palette {
     let mut palette = Palette::default();
     for &(slot, dark_rgba, light_rgba) in COLORS {

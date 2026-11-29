@@ -65,10 +65,7 @@ fn label_field_style(theme: &ev_ui::Theme, text: TextStyle) -> TextFieldStyle {
     TextFieldStyle {
         text,
         // the box and caret mark an empty label; the placeholder only names it
-        placeholder: TextStyle {
-            paint: Paint::Literal(Rgba::TRANSPARENT),
-            ..text
-        },
+        placeholder: text.with_paint(Paint::Literal(Rgba::TRANSPARENT)),
         max_lines: u32::try_from(text::MAX_LINES).unwrap_or(u32::MAX),
         padding: Edges::all(LABEL_PAD),
         fill: None,
@@ -1639,10 +1636,9 @@ impl Canvas {
                                             && self.marks.is_empty()
                                             && self.live.is_none()
                                         {
-                                            let hint = ev_draw::text::TextStyle {
-                                                paint: Rgba::new(92, 89, 82, 255).into(),
-                                                ..styles.label
-                                            };
+                                            let hint = styles
+                                                .label
+                                                .with_paint(Rgba::new(92, 89, 82, 255).into());
                                             ui.label(
                                                 Id::new("hint"),
                                                 self.toolbar.tool.hint(),
@@ -1671,10 +1667,7 @@ impl Canvas {
                             declare_sheet(ui);
                         }
                         if let Some((text, ink)) = self.status() {
-                            let style = ev_draw::text::TextStyle {
-                                paint: Paint::indexed(ink),
-                                ..styles.label
-                            };
+                            let style = styles.label.with_paint(Paint::indexed(ink));
                             let line =
                                 Style::column().size(Sizing::GROW, Sizing::Fixed(status_height));
                             ui.scroll(Id::new("status-scroll"), &line, |ui| {
@@ -1730,10 +1723,7 @@ impl Canvas {
                 .is_some_and(|photo| matches!(photo.state, PhotoState::Failed(_)));
             let line = Style::row().size(Sizing::GROW, Sizing::FIT);
             ui.container(Id::new("help"), &line, |ui| {
-                let label = TextStyle {
-                    paint: Paint::indexed(role::TEXT_2),
-                    ..styles.label
-                };
+                let label = styles.label.with_paint(Paint::indexed(role::TEXT_2));
                 ui.label_truncated(Id::new("shortcut"), self.toolbar.help(ui), &label);
             });
             if self.cancel_button.is_none() {

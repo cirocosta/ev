@@ -1076,10 +1076,7 @@ mod tests {
         assert!(shaped_calls > 0);
         let before: Vec<_> = cache.parts(first.slot).0.glyphs().to_vec();
 
-        let red = TextStyle {
-            paint: Paint::indexed(7),
-            ..style()
-        };
+        let red = (style()).with_paint(Paint::indexed(7));
         cache.begin();
         let again = cache.label(&shaper, id, None, text, &red, true);
         assert_eq!(calls(), shaped_calls, "the backend was not asked");
@@ -1109,10 +1106,7 @@ mod tests {
             .label(&FixedShaper, id, None, text, &style(), false)
             .slot;
         cache.begin();
-        let red = TextStyle {
-            paint: Paint::indexed(7),
-            ..style()
-        };
+        let red = (style()).with_paint(Paint::indexed(7));
         let sizes = cache.label(&FixedShaper, id, None, text, &red, true);
         assert!((sizes.min_content - 24.0).abs() < 1e-3, "it wraps now");
         assert!((cache.wrap_to(slot, 60.0) - 24.0).abs() < 1e-3);

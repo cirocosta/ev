@@ -116,10 +116,10 @@ impl Prepare for CanvasPrepare {
                 } else {
                     "Preparing diagram..."
                 };
-                let style = ev_draw::text::TextStyle {
-                    paint: Paint::indexed(crate::theme::role::TEXT_2),
-                    ..self.styles.caption
-                };
+                let style = self
+                    .styles
+                    .caption
+                    .with_paint(Paint::indexed(crate::theme::role::TEXT_2));
                 let shaped = ev_draw::text::shape(cx.shaper, words, &[run(words, style)]);
                 let mut lines = Lines::default();
                 shaped.wrap(None, &mut lines);

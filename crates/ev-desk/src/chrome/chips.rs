@@ -14,7 +14,6 @@
 //! shows an image mark, and a failed one an alert mark.
 
 use ev_draw::color::Paint;
-use ev_draw::text::TextStyle;
 use ev_host::Cursor;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
@@ -69,10 +68,7 @@ pub(crate) fn show(
     }
     let t = ui.theme();
     let caption = t.caption;
-    let tint = |slot: u8| TextStyle {
-        paint: Paint::indexed(slot),
-        ..caption
-    };
+    let tint = |slot: u8| caption.with_paint(Paint::indexed(slot));
     let (name, faint, failed, busy) = (
         tint(role::TEXT),
         tint(role::TEXT_3),

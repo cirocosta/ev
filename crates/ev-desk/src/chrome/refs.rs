@@ -23,20 +23,12 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use ev_draw::color::{Paint, PaletteIndex};
-use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
 use super::controls::{Button, Kind as ButtonKind, button, field_edge};
 use crate::icons::{self, Icon, Mark};
-use crate::theme::{Styles, height, icon, radius, role, space};
-
-fn ink(base: &TextStyle, slot: u8) -> TextStyle {
-    TextStyle {
-        paint: Paint::indexed(slot),
-        ..*base
-    }
-}
+use crate::theme::{Styles, height, icon, ink, radius, role, space};
 
 pub(crate) fn tint(slot: u8, alpha: u8) -> Paint {
     Paint::Indexed {
