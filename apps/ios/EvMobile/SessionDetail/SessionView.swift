@@ -213,7 +213,7 @@ struct SessionView: View {
     /// Notes where a message sits, if it is the one held.
     private func mark(_ held: Bool) -> AnchorMark {
         AnchorMark(held: held) { y in
-            guard let target, anchorAt?.id != target || anchorAt?.y != y else { return }
+            guard let target, HeldPlace.remeasured(anchorAt, target: target, y: y) else { return }
             HangWatch.note("mark y=\(y) was=\(anchorAt.map { "\($0.y)" } ?? "-")")
             // the held message measured somewhere else than before: the
             // thing that must not happen, put on record with what led to it.
