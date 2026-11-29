@@ -271,275 +271,10 @@ fn nothing_created(ledger: &Ledger) {
     assert!(ledger.volumes.lock().unwrap().is_empty());
 }
 
-fn tab(rig: &mut Rig) {
-    rig.key(Key::Tab, Modifiers::NONE, code::TAB);
-}
-
-fn focused_label(rig: &Rig) -> &str {
-    let driver = rig.script.handler();
-    let id = driver.focused_node_id().expect("focus");
-    driver
-        .geometry()
-        .iter()
-        .find(|n| n.id() == id)
-        .expect("focused node")
-        .label()
-}
-
-fn batch(rig: &mut Rig, disclosure: &str) {
-    rig.click_label(disclosure);
-    rig.click_label("Advanced");
-    rig.click_label("Edit batch");
-}
-
-#[test]
-fn sources_tab_in_folder_first_order_on_narrow_home_without_moving_the_message() {
-    let (mut rig, ledger) = rig();
-    rig.resize(640.0, Rig::window_size().1);
-    let message = rig.rect_of("New session message").unwrap();
-    assert!(rig.center_of("Folder name").is_none());
-    rig.click_label("Add sources");
-    assert_eq!(rig.rect_of("New session message"), Some(message));
-    let mut last_y = f32::NEG_INFINITY;
-    for label in [
-        "Folder name",
-        "Git repository",
-        "Git URL",
-        "Branch",
-        "Add source",
-    ] {
-        assert_eq!(focused_label(&rig), label);
-        let (x, y, w, h) = rig.rect_of(label).unwrap();
-        assert!(x >= message.0 && x + w <= message.0 + message.2 + 0.5);
-        assert!(y > last_y && y + h <= message.1, "{label}: {y}");
-        last_y = y;
-        match label {
-            "Folder name" => rig.type_text("code"),
-            "Git URL" => rig.type_text("https://github.com/acme/app.git"),
-            "Branch" => rig.type_text("main"),
-            _ => {}
-        }
-        if label != "Add source" {
-            tab(&mut rig);
-        }
-    }
-    rig.enter(false);
-    assert!(rig.center_of("Sources (1)").is_some());
-    assert!(rig.center_of("Edit code").is_some());
-    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    assert!(rig.center_of("Folder name").is_none());
-    assert!(focused_label(&rig).starts_with("Send a message"));
-    assert_eq!(rig.rect_of("New session message"), Some(message));
-    cmd_shift(&mut rig, 'n', code::N);
-    assert_eq!(page(&mut rig), Some("directory"));
-    rig.cmd('n', code::N);
-    rig.click_label("Sources (1)");
-    rig.click_label("Remove code");
-    assert!(rig.center_of("Add sources").is_some());
-    assert_eq!(rig.desk().start_message(), Some(""));
-    nothing_created(&ledger);
-}
-
-#[test]
-fn source_type_menu_closes_when_tab_leaves_the_options() {
-    let (mut rig, _) = rig();
-    rig.click_label("Add sources");
-    tab(&mut rig);
-    rig.enter(false);
-    assert!(rig.center_of("Jira ticket").is_some());
-    for _ in 0..16 {
-        if rig.center_of("Jira ticket").is_none() {
-            return;
-        }
-        tab(&mut rig);
-    }
-    panic!("the source type menu stayed open after focus left");
-}
-
-#[test]
-fn a_local_git_path_with_spaces_can_be_renamed_in_the_form() {
-    let (mut rig, ledger) = rig();
-    batch(&mut rig, "Add sources");
-    rig.type_text("code=git:/work/My Repo#main");
-    rig.click_label("Apply batch");
-    rig.click_label("Edit code");
-    rig.cmd('a', code::A);
-    rig.type_text("renamed");
-    rig.click_label("Save source");
-    assert!(rig.center_of("Edit renamed").is_some());
-    nothing_created(&ledger);
-}
-
-#[test]
-fn source_form_adds_edits_and_removes_in_order() {
-    let (mut rig, ledger) = rig();
-    rig.click_label("Add sources");
-    rig.click_label("Advanced");
-    let commit = "0123456789abcdef0123456789abcdef01234567";
-    let commit_field = rig
-        .script
-        .handler()
-        .geometry()
-        .iter()
-        .find(|n| n.role() == ev_ui::Role::TextField && n.label() == "Git commit (optional)")
-        .unwrap()
-        .rect();
-    rig.click(commit_field.x + 5.0, commit_field.y + commit_field.h / 2.0);
-    rig.type_text(commit);
-    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    rig.click_label("Add sources");
-    rig.type_text("code");
-    tab(&mut rig);
-    tab(&mut rig);
-    rig.type_text("https://github.com/acme/app.git");
-    rig.enter(false);
-    assert_eq!(focused_label(&rig), "Branch");
-    assert!(
-        rig.center_of("Enter a Git branch without spaces or #.")
-            .is_some()
-    );
-    rig.type_text("main");
-    rig.click_label("Add source");
-
-    rig.type_text("review");
-    tab(&mut rig);
-    rig.enter(false);
-    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
-    rig.enter(false);
-    tab(&mut rig);
-    assert_eq!(focused_label(&rig), "Pull request URL");
-    assert!(rig.center_of("Branch").is_none());
-    rig.type_text("https://github.com/acme/app/pull/42");
-    rig.click_label("Add source");
-
-    rig.type_text("ticket");
-    rig.click_label("Git repository");
-    rig.click_label("Jira ticket");
-    tab(&mut rig);
-    assert_eq!(focused_label(&rig), "Jira ticket URL");
-    rig.type_text("https://acme.atlassian.net/browse/APP-42");
-    rig.enter(false);
-    assert!(rig.center_of("Sources (3)").is_some());
-
-    rig.click_label("Edit review");
-    rig.cmd('a', code::A);
-    rig.type_text("code");
-    rig.click_label("Save source");
-    assert!(
-        rig.center_of("Line 2: duplicate source name code.")
-            .is_some()
-    );
-    rig.cmd('a', code::A);
-    rig.type_text("pr");
-    rig.click_label("Save source");
-    rig.click_label("Remove ticket");
-    nothing_created(&ledger);
-
-    rig.click_label("Start");
-    rig.settle("the copied inputs were sent", |_| {
-        !ledger.volumes.lock().unwrap().is_empty()
-    });
-    let sent = ledger.volumes.lock().unwrap();
-    assert_eq!(
-        sent[0].1.inputs,
-        [
-            ev_protocol::VolumeInput::parse(&format!("{GIT}#{commit}")).unwrap(),
-            ev_protocol::VolumeInput::parse(&PR.replacen("review=", "pr=", 1)).unwrap(),
-        ]
-    );
-}
-
-#[test]
-fn hidden_invalid_batch_blocks_fresh_start_and_cancel_restores_accepted_sources() {
-    let (mut rig, ledger) = rig();
-    batch(&mut rig, "Add sources");
-    rig.type_text(GIT);
-    rig.key(Key::Enter, Modifiers::META, code::RETURN);
-    rig.click_label("Sources (1)");
-    batch(&mut rig, "Sources (1)");
-    rig.cmd('a', code::A);
-    rig.type_text("not a source");
-    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    cmd_shift(&mut rig, 'n', code::N);
-    rig.cmd('n', code::N);
-    assert!(rig.center_of("Unapplied source edit").is_some());
-    rig.type_text("keep these words");
-    rig.enter(false);
-    assert!(
-        rig.center_of("Apply or cancel the source edit before starting.")
-            .is_some()
-    );
-    rig.click_label("Apply batch");
-    assert!(rig.center_of("Line 1: use NAME=SOURCE.").is_some());
-    rig.click_label("Cancel");
-    assert!(rig.center_of("Edit code").is_some());
-    assert_eq!(rig.desk().start_message(), Some("keep these words"));
-    nothing_created(&ledger);
-}
-
-#[test]
-fn sources_refuse_directory_collisions_and_bad_locators_locally() {
-    let (mut rig, ledger) = rig();
-    rig.desk()
-        .stage_home(&[], vec![Mention::Directory("/work".into())], "hello");
-    rig.nudge();
-    batch(&mut rig, "Add sources");
-    rig.type_text(GIT);
-    rig.click_label("Apply batch");
-    let conflict = "Remove the in-place directory or clear Sources before starting.";
-    assert!(rig.center_of(conflict).is_some());
-    rig.click_label("Add sources");
-    rig.click_label("Start");
-    assert!(
-        rig.center_of("Apply or cancel the source edit before starting.")
-            .is_some()
-    );
-    nothing_created(&ledger);
-
-    rig.desk()
-        .stage_home(&[], vec![Mention::Repository("acme/app".into())], "hello");
-    rig.nudge();
-    batch(&mut rig, "Add sources");
-    rig.type_text("\napp=jira:https://acme.atlassian.net/browse/APP-42");
-    rig.click_label("Apply batch");
-    assert!(
-        rig.center_of("Line 2: duplicate source name app.")
-            .is_some()
-    );
-    rig.cmd('a', code::A);
-    rig.type_text("ticket=git:https://user:secret@example.com/repo");
-    rig.click_label("Apply batch");
-    assert!(
-        rig.center_of("Line 1: expected git:ENDPOINT#BRANCH[#COMMIT].")
-            .is_some()
-    );
-    assert_eq!(rig.desk().start_message(), Some("hello"));
-    nothing_created(&ledger);
-}
-
-#[test]
-fn stage_checks_pull_request_shape_without_requiring_a_specific_host() {
-    let (mut rig, ledger) = rig();
-    batch(&mut rig, "Add sources");
-    rig.type_text("review=github-pr:https://github.example/acme/app/issues/42");
-    rig.click_label("Apply batch");
-    assert!(
-        rig.center_of("Line 1: expected github-pr:https://HOST/OWNER/REPO/pull/NUMBER.")
-            .is_some()
-    );
-    rig.cmd('a', code::A);
-    rig.type_text("review=github-pr:https://github.example/acme/app/pull/42/files?diff=split#top");
-    rig.click_label("Apply batch");
-    assert!(rig.center_of("Apply batch").is_none());
-    nothing_created(&ledger);
-}
-
 #[test]
 fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_changes() {
     let (mut rig, ledger) = rig();
-    batch(&mut rig, "Add sources");
-    rig.type_text(GIT);
-    rig.click_label("Apply batch");
+    rig.type_text("@code=git:https://github.com/acme/app.git#main ");
     ledger
         .failures
         .lock()
@@ -550,13 +285,9 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
         desk.start_failure()
             .is_some_and(|why| why.starts_with("The answer was lost"))
     });
-    batch(&mut rig, "Sources (1)");
-    rig.cmd('a', code::A);
-    rig.type_text(JIRA);
-    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    assert!(rig.center_of("Unapplied source edit").is_some());
+    // another source and other words: only the original can be retried
     rig.click_label("New session message");
-    rig.type_text("updated message");
+    rig.type_text(" @https://acme.atlassian.net/browse/APP-42 updated message");
     rig.click_label("All machines");
     rig.click_label("beta");
     assert!(rig.center_of("Start").is_none());
@@ -578,9 +309,8 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
 #[test]
 fn source_only_start_opens_without_sending_a_message() {
     let (mut rig, ledger) = rig();
-    batch(&mut rig, "Add sources");
-    rig.type_text(JIRA);
-    rig.click_label("Apply batch");
+    // a box of one pill: the source alone starts the session
+    rig.type_text("@https://acme.atlassian.net/browse/APP-42 ");
     nothing_created(&ledger);
     rig.click_label("Start");
     rig.settle("the source-only session opens", |desk| {
@@ -591,12 +321,12 @@ fn source_only_start_opens_without_sending_a_message() {
     assert_eq!(volumes.len(), 1);
     assert_eq!(
         volumes[0].1.inputs,
-        [ev_protocol::VolumeInput::parse(JIRA).unwrap()]
+        [
+            ev_protocol::VolumeInput::parse("APP-42=jira:https://acme.atlassian.net/browse/APP-42")
+                .unwrap()
+        ]
     );
-    assert!(ledger.sent.lock().unwrap().is_empty());
-    drop(volumes);
-    rig.cmd('n', code::N);
-    assert!(rig.center_of("Add sources").is_some());
+    assert!(ledger.sent.lock().unwrap().is_empty(), "no first message");
 }
 
 #[test]
@@ -618,9 +348,10 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
     rig.type_text("@repo:acme/app#topic");
     rig.key(Key::Tab, Modifiers::NONE, code::TAB);
     assert_eq!(rig.desk().start_message(), Some(""));
-    batch(&mut rig, "Add sources");
-    rig.type_text(&format!("{GIT}\n{PR}\n{JIRA}"));
-    rig.click_label("Apply batch");
+    rig.type_text(
+        "@code=git:https://github.com/acme/app.git#main @review=gh-pr:acme/app#42 \
+         @ticket=jira:https://acme.atlassian.net/browse/APP-42 ",
+    );
     nothing_created(&ledger);
     rig.settle("beta settings are loaded", |desk| desk.start_lists_in());
     rig.click_label("base-model");
@@ -635,16 +366,23 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
         .unwrap()
         .push_back(RequestError::new("prepare failed"));
     rig.click_label("New session message");
+    rig.cmd('e', code::E);
     rig.type_text("first message");
-    assert_eq!(rig.desk().start_message(), Some("first message"));
+    assert!(
+        rig.desk()
+            .start_message()
+            .is_some_and(|m| m.ends_with("first message"))
+    );
     rig.enter(false);
     rig.settle("the failure is visible", |desk| {
         desk.start_failure().is_some()
     });
-    assert_eq!(rig.desk().start_message(), Some("first message"));
+    assert!(
+        rig.desk()
+            .start_message()
+            .is_some_and(|m| m.ends_with("first message"))
+    );
     assert!(ledger.sent.lock().unwrap().is_empty());
-    rig.click_label("Sources (3)");
-    rig.click_label("Sources (3)");
     rig.click_label("Retry");
     rig.settle("first message after preparation", |_| {
         !ledger.sent.lock().unwrap().is_empty()
@@ -681,7 +419,7 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
     );
     let sent = ledger.sent.lock().unwrap();
     assert!(matches!(&sent[..], [(key, Command::Submit { text, .. })]
-        if &*key.machine == "beta" && *key.id == request.id && text == "first message"));
+        if &*key.machine == "beta" && *key.id == request.id && text.ends_with("first message")));
 }
 
 #[test]
@@ -1160,7 +898,29 @@ fn a_reference_that_does_not_read_keeps_home_from_starting() {
         rig.desk().start_message(),
         Some("review @gh-pr:cirocosta/ev#tip now")
     );
-    // places and plain words are still the picker's: @alpha is not refused
-    rig.type_text(" ");
-    assert!(rig.rect_of("Fix the red reference, or esc on it").is_none());
+    // the footer says what is wrong once the caret has left the token
+    assert!(rig.rect_of("Fix the red reference, or esc on it").is_some());
+}
+
+#[test]
+fn a_broken_reference_still_blocks_start_after_home_reopens() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("review @gh-pr:cirocosta/ev#tip now");
+    assert!(rig.rect_of("Fix the red reference, or esc on it").is_some());
+    // Home's tab closes and opens again with its words and pills kept
+    rig.desk().run(ev_desk::keys::Action::CloseTab);
+    rig.pump();
+    rig.cmd('n', code::N);
+    rig.pump();
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("review @gh-pr:cirocosta/ev#tip now")
+    );
+    assert!(
+        rig.rect_of("Fix the red reference, or esc on it").is_some(),
+        "the reopened page still knows the reference is broken"
+    );
+    rig.click_label("Start");
+    rig.pump();
+    nothing_created(&ledger);
 }

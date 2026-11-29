@@ -502,7 +502,9 @@ fn accepting_with_no_match_sends_nothing_and_a_slash_is_text() {
 fn a_word_of_the_line_opens_the_picker_for_its_kind_and_a_pick_replaces() {
     let (mut rig, ledger) = rig();
     rig.type_text("plan the release");
-    rig.click_label("Change project");
+    // no project yet: the + starts a token, and its picker has the projects
+    rig.click_label("Add context");
+    rig.type_text("project:");
     assert_eq!(rows(&mut rig), ["Research", "Website"]);
     rig.enter(false);
     assert_eq!(rig.desk().start_mentions(), ["Research"]);

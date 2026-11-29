@@ -275,6 +275,53 @@ fn git_url(url: &str) -> Option<(&'static str, String, String)> {
         .then_some((transport, shown, folder))
 }
 
+/// A pull request by its web address on any host:
+/// `https://HOST/OWNER/REPO/pull/N`, anything after N ignored.
+fn pull_url(body: &str, name: Option<&str>) -> Option<Reading> {
+    let rest = body
+        .strip_prefix("https://")
+        .or_else(|| body.strip_prefix("http://"))?;
+    if rest.starts_with("github.com/") {
+        return None;
+    }
+    let mut parts = rest.split('/');
+    let (host, owner, repo, pull) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let number: String = parts
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    if pull != "pull" || host.is_empty() || owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    if number.is_empty() {
+        return Some(Reading::Partial {
+            kind: Kind::Pull,
+            what: "Pull request",
+            expect: "its number after /pull/",
+        });
+    }
+    let folder = name.map_or_else(|| format!("pr-{number}"), str::to_owned);
+    let shown = format!("{host}/{owner}/{repo}");
+    Some(Reading::Ready {
+        source: Source::new(
+            Kind::Pull,
+            &folder,
+            &format!("{owner}/{repo} #{number}"),
+            "",
+        )
+        .labeled(&format!("{repo}#{number}"))
+        .at(format!("https://{shown}/pull/{number}")),
+        title: format!("Pull request #{number}"),
+        detail: format!("of {shown}"),
+        facts: vec![
+            ("checkout", "head of the PR".into()),
+            ("folder", format!("./{folder}")),
+        ],
+    })
+}
+
 /// Reads `token`, the text after `@` up to the next space.
 #[allow(clippy::too_many_lines)] // one grammar, one kind per arm
 pub(crate) fn read(token: &str) -> Reading {
@@ -299,7 +346,8 @@ pub(crate) fn read(token: &str) -> Reading {
     };
     // a URL after @ says what it is by its shape
     if spec.starts_with("https://") || spec.starts_with("http://") || spec.starts_with("git@") {
-        return if spec.contains("github.com/") && spec.contains("/pull/") {
+        // a pull request's address on any host, GitHub's or an Enterprise one
+        return if spec.contains("/pull/") {
             named(format!("gh-pr:{spec}"))
         } else if spec.contains("/browse/") {
             named(format!("jira:{spec}"))
@@ -450,6 +498,9 @@ pub(crate) fn read(token: &str) -> Reading {
             }
         }
         "gh-pr" => {
+            if let Some(read) = pull_url(body, name) {
+                return read;
+            }
             let body = body
                 .strip_prefix("https://github.com/")
                 .map_or_else(|| body.to_owned(), |rest| rest.replacen("/pull/", "#", 1));
@@ -891,6 +942,8 @@ pub(crate) struct Refs {
     pub(crate) pick: usize,
     pick_for: String,
     scan: Option<Scan>,
+    /// Folder and branch edits, for [`Refs::revision`].
+    edits: u64,
     /// The pill whose editor is open, and its fields.
     pub(crate) open: Option<u64>,
     pub(crate) name: TextFieldState,
@@ -917,7 +970,16 @@ impl Refs {
     pub(crate) fn reset(&mut self, message: &TextFieldState) {
         self.pills.clear();
         self.open = None;
+        self.scan = None;
         message.text().clone_into(&mut self.known);
+    }
+
+    /// Takes a field these pills were not last measured against (Home's
+    /// box made anew): the broken-token scan, kept by the old field's
+    /// revision, is dropped, and the pills follow the text.
+    pub(crate) fn rejoin(&mut self, message: &TextFieldState) {
+        self.scan = None;
+        self.follow_edits(message);
     }
 
     /// Replaces `range` of the message with `with` as one edit that undo
@@ -954,6 +1016,12 @@ impl Refs {
         }
         new.clone_into(&mut self.known);
         Some(from..from + new_len)
+    }
+
+    /// Changes with every pill made, renamed or removed: with the text's
+    /// revision, what a frozen request is compared against.
+    pub(crate) fn revision(&self) -> u64 {
+        self.next_id + self.edits
     }
 
     pub(crate) fn pill(&self, id: u64) -> Option<&Pill> {
@@ -1002,6 +1070,7 @@ impl Refs {
             return false;
         }
         let branch = self.branch.text().trim().to_owned();
+        self.edits += 1;
         for pill in &mut self.pills {
             if pill.source.same_as(&source) {
                 pill.source.name.clone_from(&name);
@@ -1252,6 +1321,20 @@ impl Refs {
         message.select(pill.range.start, pill.range.end);
         self.open_pill(pill.id);
         true
+    }
+
+    /// Whether the message says nothing but its pills: then it is not
+    /// sent as a first message, the sources alone start the session.
+    pub(crate) fn only_pills(&self, message: &TextFieldState) -> bool {
+        let text = message.text();
+        let mut at = 0;
+        for pill in &self.pills {
+            if !text[at..pill.range.start.min(text.len())].trim().is_empty() {
+                return false;
+            }
+            at = pill.range.end.min(text.len());
+        }
+        text[at..].trim().is_empty()
     }
 
     /// The inputs the pills' sources become, each source once.

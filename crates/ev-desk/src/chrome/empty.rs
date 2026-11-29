@@ -22,7 +22,7 @@ use super::{composer, mentions, metrics};
 use crate::directory_picker::{self, Browser, Query, RowKey, Rows, Shown, View};
 use crate::icons::{self, Icon, Mark};
 use crate::mention::{self, Kind, Mention};
-use crate::theme::{Styles, Type, height, scale, slots, space};
+use crate::theme::{Styles, Type, height, role, scale, slots, space};
 
 /// What the page needs to know.
 #[derive(Copy, Clone, Debug)]
@@ -113,11 +113,6 @@ pub(crate) struct HomePrep<'a> {
     pub retry: bool,
 }
 
-/// The line above the box shares the control row, at its left, when the
-/// row has room for it beside the pickers and Start: one line to read
-/// instead of two. Without the room it takes a row of its own under it.
-const LINE_IN_ROW: bool = true;
-
 /// What the reader did on Home.
 // independent things a frame's keys and clicks can say, not a state machine
 #[allow(clippy::struct_excessive_bools)]
@@ -175,7 +170,6 @@ pub(crate) fn home(
     message: &mut TextFieldState,
     refs: &mut super::refs::Refs,
     focus: &mut bool,
-    mut sources: Option<&mut super::sources::Draft>,
     marks: &mut Vec<Mark>,
     thumbs: &mut Vec<super::chips::Thumb>,
 ) -> HomeOut {
@@ -251,28 +245,29 @@ pub(crate) fn home(
             let card = card_frame(ui, facts);
             ui.container(Id::new("card"), &card, |ui| {
                 if facts.show_line {
-                    (out.change, out.remove) =
-                        mentions::line(ui, styles, facts.line, true, !facts.locked, marks);
+                    let chips = mentions::chips(ui, styles, facts.line, !facts.locked, marks);
+                    (out.change, out.remove) = (chips.change, chips.remove);
+                    if chips.add {
+                        // the + starts a token where the caret is, as typing @ would
+                        let caret = message.selection().1;
+                        let pad =
+                            caret > 0 && !message.text()[..caret].ends_with(char::is_whitespace);
+                        message.insert(if pad { " @" } else { "@" });
+                        *focus = true;
+                        out.changed = true;
+                        ui.request_frame();
+                    }
                 }
                 out.images = super::chips::show(ui, facts.images, |_| !facts.locked, thumbs, marks);
-                // the form for what a typed reference cannot say: a volume, a
-                // folder, a pinned commit, many lines at once; above the box,
-                // so opening it leaves the box where it is
-                if let Some(sources) = sources.as_deref_mut() {
-                    super::sources::show(ui, styles, sources, facts.mentions, facts.locked, focus);
-                }
                 message_box(ui, facts, message, refs, focus, &mut out);
                 if std::mem::take(&mut refs.refocus) {
                     *focus = true;
                 }
                 super::refs::editor(ui, styles, marks, refs, message, &|_| false);
                 super::refs::strip(ui, styles, marks, refs, message);
-                control_row(ui, styles, facts, picks, pickers, marks, &mut out);
+                let broken = refs.unresolved_all(message).len();
+                footer(ui, styles, facts, picks, pickers, broken, marks, &mut out);
             });
-            if out.escaped && sources.is_some_and(super::sources::Draft::dismiss) {
-                out.escaped = false;
-                ui.request_frame();
-            }
             let painted = if out.changed
                 && !out.keys.dismiss
                 && message.composition().is_none()
@@ -345,7 +340,7 @@ fn card_frame(ui: &Ui, facts: &HomeFacts) -> Style {
     };
     let mut style = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::all(space::S8))
+        .padding(Edges::all(space::S12))
         .gap(space::S8)
         .radius(field.radius);
     if let Some(fill) = field.fill {
@@ -357,8 +352,8 @@ fn card_frame(ui: &Ui, facts: &HomeFacts) -> Style {
     style
 }
 
-/// What the control row measured of itself, for the next frame to tell
-/// how it fits.
+/// What the footer measured of itself, for the next frame to tell how it
+/// fits.
 #[derive(Copy, Clone, Default, PartialEq)]
 struct RowWidths {
     /// The pickers side by side, whether or not they are now.
@@ -368,18 +363,18 @@ struct RowWidths {
     layout: Fit,
 }
 
-/// How the controls above the box are laid out, widest first.
+/// How the footer is laid out, widest first. Nothing is cut: as the card
+/// narrows the hint goes first, then Start takes a row of its own, then
+/// each picker.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 enum Fit {
-    /// The line, the pickers and Start on one row.
-    InRow,
-    /// The pickers and Start on one row; the line under them.
+    /// The hint, the pickers and Start on one row.
     #[default]
+    Full,
+    /// The pickers and Start on one row.
     OneRow,
-    /// The pickers on one row; the line and Start under them.
-    Paired,
-    /// The pickers on one row (each on its own when they do not fit
-    /// side by side), then the line, then Start at the right.
+    /// The pickers on one row (each on its own when they do not fit side
+    /// by side), then Start at the right.
     Stacked { pickers: bool },
 }
 
@@ -398,53 +393,41 @@ fn start(
     clicked
 }
 
-/// Chooses the layout for a row `room` wide from what the last frame
-/// measured: nothing is cut or pushed past the box's edge before the
-/// row wraps.
-fn fit(room: f32, widths: &RowWidths, line: Option<f32>) -> Fit {
+/// Chooses the layout for a footer `room` wide from what the last frame
+/// measured.
+fn fit(room: f32, widths: &RowWidths) -> Fit {
     let controls = widths.pickers + metrics::PICKER_GAP + widths.start;
-    if LINE_IN_ROW && line.is_some_and(|w| room >= controls + space::S4 + w) {
-        return Fit::InRow;
-    }
-    if room >= controls {
-        return Fit::OneRow;
-    }
-    // the line's words pad themselves by `S8`; `S4` more puts them on the
-    // box's text edge
-    if line.is_some_and(|w| room >= space::S4 + w + metrics::PICKER_GAP + widths.start) {
-        return Fit::Paired;
-    }
-    Fit::Stacked {
-        pickers: room < widths.pickers,
+    if room >= HINT_WIDTH + space::S16 + controls {
+        Fit::Full
+    } else if room >= controls {
+        Fit::OneRow
+    } else {
+        Fit::Stacked {
+            pickers: room < widths.pickers,
+        }
     }
 }
 
-/// The row above the box: the line that says where the session runs at
-/// its left when there is room, the model, effort and permission pickers,
-/// then Start, the one primary action, with its right edge on the box's
-/// right text edge. As the window narrows the line takes a row of its own
-/// under this one; then the line and Start share the row under the
-/// pickers; at the narrowest each takes a row of its own (each picker
-/// too when they do not fit side by side), Start at the right. Nothing
-/// is cut. Returns whether the line was drawn here.
-#[allow(clippy::too_many_lines)] // one declaration, top to bottom
-fn control_row(
+/// The card's footer: a quiet hint of what `@` does (what is wrong, when a
+/// reference does not read), the model, effort and permission pickers, and
+/// Start, the one primary action, on the card's right edge.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // one declaration, left to right
+fn footer(
     ui: &mut Ui,
     styles: &Styles,
     facts: &HomeFacts,
     picks: &picker::Facts,
     (open, focus): (&mut Option<Which>, &mut Option<Which>),
+    broken: usize,
     marks: &mut Vec<Mark>,
     out: &mut HomeOut,
-) -> bool {
+) {
     let widths = *ui.state::<RowWidths>(Id::new("row-widths"));
     let room = ui.rect(Id::new("controls")).map(|r| r.w + 0.5);
     let known = widths.pickers > 0.0 && widths.start > 0.0;
-    // in the card, the line has its own row at the top
-    let line = None::<f32>.filter(|_| facts.show_line);
     let layout = match room {
-        Some(room) if known => fit(room, &widths, line),
-        _ => Fit::OneRow,
+        Some(room) if known => fit(room, &widths),
+        _ => Fit::Full,
     };
     if layout != widths.layout {
         ui.state::<RowWidths>(Id::new("row-widths")).layout = layout;
@@ -460,27 +443,34 @@ fn control_row(
     let spec = Button::new(ButtonKind::Primary, label)
         .icon_after(Icon::ArrowUp)
         .enabled(facts.can_start);
+    let (hint, ink) = match broken {
+        0 => (HINT, role::TEXT_3),
+        1 => ("Fix the red reference, or esc on it", role::DANGER),
+        _ => ("Fix the red references, or esc on them", role::DANGER),
+    };
+    let hint_style = TextStyle {
+        paint: Paint::indexed(ink),
+        ..styles.small
+    };
     let mut measured = widths;
-    let in_row = layout == Fit::InRow;
     let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
         .gap(metrics::CONTROLS_GAP);
-    let mut context = (None, None);
     ui.container(Id::new("controls"), &column, |ui| {
         let row = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges {
-                // the line's words pad themselves by `S8`: `S4` more puts
-                // them on the box's text edge
-                left: if in_row { space::S4 } else { 0.0 },
-                right: 0.0,
-                top: 0.0,
-                bottom: 0.0,
-            })
             .align(Align::Start, Align::Center);
         ui.container(Id::new("row"), &row, |ui| {
-            if in_row {
-                context = mentions::line(ui, styles, facts.line, false, !facts.locked, marks);
+            // a broken reference says so even where the hint has no room
+            if layout == Fit::Full || broken > 0 {
+                let words = Style::row()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .padding(Edges::xy(space::S4, 0.0))
+                    .clip();
+                ui.container(Id::new("hint"), &words, |ui| {
+                    ui.label_truncated(Id::new("l"), hint, &hint_style);
+                });
+            } else {
                 ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
             }
             let fit = if matches!(layout, Fit::Stacked { pickers: true }) {
@@ -499,46 +489,20 @@ fn control_row(
                     .sum();
                 measured.pickers = sum;
             });
-            if matches!(layout, Fit::InRow | Fit::OneRow) {
-                if !in_row {
-                    ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-                }
+            if !matches!(layout, Fit::Stacked { .. }) {
                 ui.spacer(Sizing::Fixed(metrics::PICKER_GAP), Sizing::Fixed(1.0));
                 out.start = start(ui, styles, marks, spec, &mut measured);
             }
         });
-        match layout {
-            Fit::InRow | Fit::OneRow => {}
-            Fit::Paired => {
-                let second = Style::row()
-                    .size(Sizing::GROW, Sizing::Fixed(metrics::CONTROLS))
-                    .padding(Edges {
-                        left: space::S4,
-                        right: 0.0,
-                        top: 0.0,
-                        bottom: 0.0,
-                    })
-                    .align(Align::Start, Align::Center);
-                ui.container(Id::new("second"), &second, |ui| {
-                    context = mentions::line(ui, styles, facts.line, false, !facts.locked, marks);
-                    ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-                    out.start = start(ui, styles, marks, spec, &mut measured);
-                });
-            }
-            Fit::Stacked { .. } => {
-                let last = Style::row()
-                    .size(Sizing::GROW, Sizing::Fixed(metrics::CONTROLS))
-                    .align(Align::End, Align::Center);
-                ui.container(Id::new("second"), &last, |ui| {
-                    out.start = start(ui, styles, marks, spec, &mut measured);
-                });
-            }
+        if matches!(layout, Fit::Stacked { .. }) {
+            let last = Style::row()
+                .size(Sizing::GROW, Sizing::Fixed(metrics::CONTROLS))
+                .align(Align::End, Align::Center);
+            ui.container(Id::new("second"), &last, |ui| {
+                out.start = start(ui, styles, marks, spec, &mut measured);
+            });
         }
     });
-    // the card's top row has the line now; this row adds to what it said
-    if context.0.is_some() || context.1.is_some() {
-        (out.change, out.remove) = context;
-    }
     let kept = ui.state::<RowWidths>(Id::new("row-widths"));
     let moved = (kept.pickers, kept.start) != (measured.pickers, measured.start);
     (kept.pickers, kept.start) = (measured.pickers, measured.start);
@@ -547,8 +511,14 @@ fn control_row(
         // choose: another frame decides with them
         ui.request_frame();
     }
-    in_row || (layout != Fit::OneRow && facts.show_line)
 }
+
+/// The room the hint's words take in the `label` role, its padding
+/// included: the sentence is fixed.
+const HINT_WIDTH: f32 = 300.0;
+
+/// What the footer says `@` does.
+const HINT: &str = "@ adds a repository, pull request or ticket";
 
 /// Above the box while a session is being made: where, in the second
 /// tone; once it failed, what failed (Start, reading Retry, asks again).

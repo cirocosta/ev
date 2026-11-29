@@ -33,7 +33,6 @@ pub mod search;
 pub mod sections;
 pub mod settings;
 pub mod side;
-pub(crate) mod sources;
 pub mod start;
 pub mod statusbar;
 pub mod tabmenu;

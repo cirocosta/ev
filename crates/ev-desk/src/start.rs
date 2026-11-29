@@ -26,7 +26,6 @@ use crate::app::{Desk, Notice, NoticeHost};
 use crate::chrome::empty;
 use crate::chrome::mentions::{Line, PickerView};
 use crate::chrome::picker::{self, Staged, Which};
-use crate::chrome::sources;
 use crate::chrome::start::{self, DirectoryFacts, NO_SERVER};
 use crate::directory_picker::{self, Browser, Query, Rows, Shown};
 use crate::mention::{self, Catalog, Entry, Kind as MentionKind, Mention, Pick};
@@ -99,7 +98,6 @@ pub(crate) struct Start {
     pub message: TextFieldState,
     /// The sources typed into the box with @, as pills in its text.
     pub(crate) refs: crate::chrome::refs::Refs,
-    sources: sources::Draft,
     pull: Option<(ev_live::github_pulls::Scope, String)>,
     pub path: TextFieldState,
     /// The machine chosen on the directory page, by name.
@@ -256,7 +254,6 @@ impl Start {
             kind,
             message: TextFieldState::new(),
             refs: crate::chrome::refs::Refs::sources_only(),
-            sources: sources::Draft::default(),
             pull: None,
             path: TextFieldState::new(),
             machine: None,
@@ -302,7 +299,7 @@ impl Start {
     }
 
     fn can_retry(&self) -> bool {
-        (self.retry && !self.sources.pending())
+        self.retry
             || self.kind == Kind::Directory
             || self.prep.as_ref().is_some_and(|p| p.uncertain)
     }
@@ -370,6 +367,34 @@ fn base_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+/// What a Home start copies into the session: the repository a mention
+/// names and the sources its pills name. A session runs in a directory
+/// or with copied sources, not both.
+fn home_inputs(start: &Start) -> Result<Vec<ev_protocol::VolumeInput>, String> {
+    let mut inputs = Vec::new();
+    let mut directory = false;
+    for mention in &start.mentions {
+        match mention {
+            Mention::Repository(spec) => inputs.push(
+                crate::mention::repository_input(spec)
+                    .ok_or_else(|| "Invalid GitHub repository mention".to_owned())?,
+            ),
+            Mention::Directory(_) => directory = true,
+            _ => {}
+        }
+    }
+    let pills = start.refs.inputs();
+    if directory && !(inputs.is_empty() && pills.is_empty()) {
+        return Err(if pills.is_empty() {
+            crate::mention::REPO_OR_DIRECTORY.to_owned()
+        } else {
+            "Remove the directory to copy sources: a session runs in its directory or with copied sources.".to_owned()
+        });
+    }
+    inputs.extend(pills);
+    Ok(inputs)
+}
+
 impl Desk {
     /// Whether a page covers the conversation: Settings, or a page that
     /// starts a session.
@@ -411,11 +436,13 @@ impl Desk {
             start.mentions.clear();
             start.rev += 1;
             start.pinned = Some(scope.machine.to_string());
-            let source = format!("pr=github-pr:{url}");
-            // The pinned page borrows the Home slot, not its ordinary draft.
-            self.home_sources_kept = std::mem::take(&mut start.sources);
-            start.sources.restore(&source);
-            start.pull = Some((scope, source));
+            // the pull request is a pill at the box's start, as if typed
+            start.message.select(0, 0);
+            start.message.insert(&format!("@{url} "));
+            if let Some(region) = start.refs.follow_edits(&start.message) {
+                start.refs.lift(&mut start.message, region, &|_| false);
+            }
+            start.pull = Some((scope, url));
         }
     }
 
@@ -500,7 +527,6 @@ impl Desk {
         self.catalog_failed.clear();
         self.start = None;
         self.start_kept.0.clear();
-        self.home_sources_kept = sources::Draft::default();
         self.start_context_kept = (Vec::new(), None);
         self.open_home();
         if let Some(start) = &mut self.start {
@@ -613,9 +639,8 @@ impl Desk {
                     &mut self.home_refs_kept,
                     crate::chrome::refs::Refs::sources_only(),
                 );
-                page.refs.follow_edits(&page.message);
+                page.refs.rejoin(&page.message);
                 let (mentions, pinned) = &self.start_context_kept;
-                page.sources = std::mem::take(&mut self.home_sources_kept);
                 page.mentions.clone_from(mentions);
                 page.pinned.clone_from(pinned);
             }
@@ -673,8 +698,6 @@ impl Desk {
                 start.message.text().clone_into(&mut self.start_kept.0);
                 self.home_refs_kept = std::mem::take(&mut start.refs);
                 if start.pull.is_none() {
-                    start.sources.hide();
-                    self.home_sources_kept = start.sources;
                     self.start_context_kept = (start.mentions.clone(), start.pinned.clone());
                 }
             }
@@ -740,22 +763,15 @@ impl Desk {
         let Some(start) = &self.start else {
             return;
         };
-        let inputs = match start.sources.inputs(&start.mentions) {
-            Ok(mut inputs) => {
-                inputs.extend(start.refs.inputs());
-                inputs
-            }
+        let inputs = match home_inputs(start) {
+            Ok(inputs) => inputs,
             Err(error) => {
-                if let Some(start) = &mut self.start {
-                    start.sources.refuse(error);
-                    start.focus = false;
-                }
-                self.again = true;
+                self.notify(error);
                 return;
             }
         };
-        if let Some((scope, source)) = &start.pull
-            && (!scope.route.is_current() || start.sources.text() != source)
+        if let Some((scope, url)) = &start.pull
+            && (!scope.route.is_current() || !start.refs.pills.iter().any(|p| p.source.url == *url))
         {
             self.notify("The pull request target changed. Open it again in Changes.".into());
             return;
@@ -890,9 +906,7 @@ impl Desk {
                 },
             ]
             .map(|kind| start.mentions.iter().position(|m| m.kind() == kind)),
-            width: 0.0,
         };
-        start.line.measure(&*self.cx.shaper, &self.styles);
         start.made = Some(LineKey {
             rev: start.rev,
             machines,
@@ -1429,7 +1443,6 @@ impl Desk {
         match kind {
             Kind::Home => {
                 self.start_kept.0.clear();
-                self.home_sources_kept = sources::Draft::default();
                 self.start_context_kept = (Vec::new(), None);
             }
             Kind::Directory => self.start_kept.1.clear(),
@@ -1438,7 +1451,6 @@ impl Desk {
         // the box keeps its words and takes more while the server works:
         // what it holds when the session opens is the first message
         start.prep = Some(prep);
-        start.sources.hide();
         start.retry = false;
         start.picker = None;
         start.open = None;
@@ -1516,7 +1528,10 @@ impl Desk {
                 // The composer only treats a literal first character of `!`
                 // as shell mode. Do not turn an indented message into one.
                 let draft = start.message.text();
-                let text = if draft.trim_start().starts_with('!') {
+                // a box of pills alone says nothing: the sources start it
+                let text = if start.refs.only_pills(&start.message) {
+                    String::new()
+                } else if draft.trim_start().starts_with('!') {
                     draft.to_owned()
                 } else {
                     draft.trim().to_owned()
@@ -1582,11 +1597,7 @@ impl Desk {
     #[allow(clippy::too_many_lines)] // one declaration, top to bottom
     fn declare_home(&mut self, ui: &mut Ui, start: &mut Start) -> HomeDid {
         // what the frame's edits are measured against
-        let edits = (
-            start.rev,
-            start.message.revision(),
-            start.sources.revision(),
-        );
+        let edits = (start.rev, start.message.revision(), start.refs.revision());
         let locked = start.locked();
         self.refresh_line(start);
         if locked {
@@ -1700,9 +1711,7 @@ impl Desk {
                 && !broken
                 && (prep.is_some_and(|p| p.retry)
                     || !start.message.text().trim().is_empty()
-                    || !images.is_empty()
-                    || start.sources.has_lines()
-                    || start.sources.pending()),
+                    || !images.is_empty()),
             aim: start.aim,
         };
         let mut out = empty::home(
@@ -1714,7 +1723,6 @@ impl Desk {
             &mut start.message,
             &mut start.refs,
             &mut start.focus,
-            (start.kind == Kind::Home).then_some(&mut start.sources),
             &mut self.marks,
             &mut self.home_thumbs,
         );
@@ -1763,14 +1771,7 @@ impl Desk {
         }
         // an edit of the words, the chips or the settings makes Retry
         // Start again
-        if start.retry
-            && edits
-                != (
-                    start.rev,
-                    start.message.revision(),
-                    start.sources.revision(),
-                )
-        {
+        if start.retry && edits != (start.rev, start.message.revision(), start.refs.revision()) {
             start.retry = false;
             self.again = true;
         }
@@ -1810,10 +1811,7 @@ impl Desk {
                 Some(prep) if prep.failed.is_none() => HomeDid::Nothing,
                 Some(_) if retry => HomeDid::Retry,
                 _ if start.message.text().trim().is_empty()
-                    && (start.kind != Kind::Home
-                        || (self.home_images.is_empty()
-                            && !start.sources.has_lines()
-                            && !start.sources.pending())) =>
+                    && (start.kind != Kind::Home || self.home_images.is_empty()) =>
                 {
                     HomeDid::Nothing
                 }

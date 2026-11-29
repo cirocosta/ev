@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ev_draw::color::Paint;
-use ev_draw::text::{ShapedGlyph, Shaper, StyleRun, TextStyle};
+use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState};
 use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
 
@@ -32,37 +32,182 @@ pub struct Line {
     /// The machine can be changed: there is more than one.
     pub machines: bool,
     pub remove: [Option<usize>; 3],
-    /// How wide the line is with nothing cut, for the control row to
-    /// tell whether it fits beside the pickers.
-    pub width: f32,
 }
 
-impl Line {
-    /// Measures the line's words as [`line`] sets them: each part in the
-    /// `label` role with `S8` on both sides, a dot between parts.
-    pub fn measure(&mut self, shaper: &dyn Shaper, styles: &Styles) {
-        let width = |text: &str| {
-            let mut glyphs: Vec<ShapedGlyph> = Vec::new();
-            let runs = [StyleRun {
-                len: u32::try_from(text.len()).unwrap_or(u32::MAX),
-                style: styles.small,
-            }];
-            shaper.shape(text, &runs, &mut glyphs);
-            glyphs.iter().map(|g| g.advance).sum::<f32>().ceil()
-        };
-        let parts = [&self.machine, &self.project, &self.place];
-        self.width = parts
-            .iter()
-            .map(|p| width(p) + 2.0 * space::S8)
-            .sum::<f32>()
-            + 2.0 * width("\u{b7}")
-            + self
-                .remove
-                .iter()
-                .flatten()
-                .map(|_| height::INLINE)
-                .sum::<f32>();
-    }
+/// What the reader did to the place chips.
+#[derive(Default)]
+pub struct ChipsOut {
+    /// A chip was clicked: change that part, through the picker.
+    pub change: Option<Kind>,
+    /// A chip's cross: the mention at this index goes.
+    pub remove: Option<usize>,
+    /// The `+`: start an `@` token where the caret is.
+    pub add: bool,
+}
+
+/// Where the session runs, as chips at the card's top: the machine, the
+/// project, the directory or repository, each with its icon. A chip that
+/// says what was chosen has a cross; a click on one changes it through the
+/// picker. What is not chosen is not shown; the `+` after them starts an
+/// `@` token, whose picker has the rest.
+#[allow(clippy::too_many_lines)] // one declaration, left to right
+pub fn chips(
+    ui: &mut Ui,
+    styles: &Styles,
+    words: &Line,
+    live: bool,
+    marks: &mut Vec<Mark>,
+) -> ChipsOut {
+    let mut out = ChipsOut::default();
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S4)
+        .align(Align::Start, Align::Center);
+    let machine = words
+        .machine
+        .strip_prefix("Runs on ")
+        .unwrap_or(&words.machine);
+    let place_kind = if words.repository {
+        Kind::Repository
+    } else {
+        Kind::Directory
+    };
+    let parts = [
+        (
+            Kind::Machine,
+            Icon::Server,
+            "Change machine",
+            machine,
+            live && words.machines,
+            true,
+        ),
+        (
+            Kind::Project,
+            Icon::Folder,
+            "Change project",
+            words.project.as_str(),
+            live,
+            !words.project.starts_with('+'),
+        ),
+        (
+            place_kind,
+            if words.repository {
+                Icon::GitFork
+            } else {
+                Icon::Folder
+            },
+            if words.repository {
+                "Change repository"
+            } else {
+                "Change directory"
+            },
+            words.place.as_str(),
+            live,
+            !words.place.starts_with('+'),
+        ),
+    ];
+    ui.container(Id::new("context"), &row, |ui| {
+        for (n, (kind, glyph, name, text, can_change, shown)) in parts.into_iter().enumerate() {
+            if !shown {
+                continue;
+            }
+            let id = Id::new("part").with(n as u64);
+            let node = ui.scoped(id);
+            let removable = live && words.remove[n].is_some();
+            let mut look = Style::row()
+                .size(Sizing::FIT, Sizing::Fixed(height::SMALL))
+                .padding(Edges {
+                    left: space::S8,
+                    right: if removable { space::S2 } else { space::S8 },
+                    top: 0.0,
+                    bottom: 0.0,
+                })
+                .gap(space::S4)
+                .radius(radius::CONTROL)
+                .align(Align::Start, Align::Center);
+            look = look.fill(Paint::indexed(
+                if ui.hovered() == Some(node) && can_change {
+                    role::FILL_2
+                } else {
+                    role::FILL_1
+                },
+            ));
+            let text_style = TextStyle {
+                paint: Paint::indexed(role::TEXT),
+                ..styles.ui_medium
+            };
+            let mut remove = false;
+            let draw = |ui: &mut Ui, marks: &mut Vec<Mark>, remove: &mut bool| {
+                icons::declare(ui, marks, Id::new("i"), glyph, icon::SMALL, role::TEXT_2);
+                ui.label(Id::new("l"), text, &text_style, false);
+                if removable {
+                    let x = Style::row()
+                        .size(Sizing::Fixed(height::INLINE), Sizing::Fixed(height::INLINE))
+                        .radius(radius::CONTROL)
+                        .align(Align::Center, Align::Center);
+                    let label = match kind {
+                        Kind::Machine => "Remove machine",
+                        Kind::Project => "Remove project",
+                        Kind::Directory => "Remove directory",
+                        Kind::Repository => "Remove repository",
+                    };
+                    *remove = ui
+                        .clickable(Id::new("remove"), Role::Button, label, &x, |ui, _| {
+                            icons::declare(
+                                ui,
+                                marks,
+                                Id::new("x"),
+                                Icon::X,
+                                icon::SMALL,
+                                role::TEXT_2,
+                            );
+                        })
+                        .clicked();
+                }
+            };
+            let clicked = if can_change {
+                ui.control(id, Role::Button, name, &look, |ui, _| {
+                    draw(ui, marks, &mut remove);
+                })
+                .clicked()
+            } else {
+                ui.group(id, Role::Group, name, &look, |ui| {
+                    draw(ui, marks, &mut remove);
+                });
+                false
+            };
+            if remove {
+                out.remove = words.remove[n];
+            } else if clicked {
+                out.change = Some(kind);
+            }
+        }
+        if live {
+            let add = Style::row()
+                .size(Sizing::Fixed(height::SMALL), Sizing::Fixed(height::SMALL))
+                .radius(radius::CONTROL)
+                .align(Align::Center, Align::Center);
+            out.add = ui
+                .clickable(
+                    Id::new("add"),
+                    Role::Button,
+                    "Add context",
+                    &add,
+                    |ui, _| {
+                        icons::declare(
+                            ui,
+                            marks,
+                            Id::new("i"),
+                            Icon::Plus,
+                            icon::SMALL,
+                            role::TEXT_2,
+                        );
+                    },
+                )
+                .clicked();
+        }
+    });
+    out
 }
 
 /// What the picker shows.
@@ -137,141 +282,6 @@ pub fn keys(
         e.consume();
     }
     keys
-}
-
-/// The line above the box: where the session runs, its project and its
-/// directory, each a quiet control that opens the picker for its kind
-/// (none while `live` is off). Its text lands on the box's text edge:
-/// on a row of its own (`own_row`) it starts `S4` in and each control
-/// pads its label by `S8`; in a row that already starts `S4` in, it fits
-/// its words.
-pub fn line(
-    ui: &mut Ui,
-    styles: &Styles,
-    words: &Line,
-    own_row: bool,
-    live: bool,
-    marks: &mut Vec<Mark>,
-) -> (Option<Kind>, Option<usize>) {
-    let allow_remove = live;
-    let mut asked = None;
-    let mut removed = None;
-    let row = if own_row {
-        Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
-            .padding(Edges {
-                left: space::S4,
-                right: 0.0,
-                top: 0.0,
-                bottom: 0.0,
-            })
-            .align(Align::Start, Align::Center)
-    } else {
-        Style::row()
-            .size(Sizing::FIT, Sizing::Fixed(height::SMALL))
-            .align(Align::Start, Align::Center)
-    };
-    let dot = TextStyle {
-        paint: Paint::indexed(role::TEXT_3),
-        ..styles.small
-    };
-    ui.container(Id::new("context"), &row, |ui| {
-        let parts = [
-            (
-                Kind::Machine,
-                "Change machine",
-                words.machine.as_str(),
-                live && words.machines,
-            ),
-            (
-                Kind::Project,
-                "Change project",
-                words.project.as_str(),
-                live,
-            ),
-            (
-                if words.repository {
-                    Kind::Repository
-                } else {
-                    Kind::Directory
-                },
-                if words.repository {
-                    "Change repository"
-                } else {
-                    "Change directory"
-                },
-                words.place.as_str(),
-                live,
-            ),
-        ];
-        for (n, (kind, name, text, live)) in parts.into_iter().enumerate() {
-            if n > 0 {
-                ui.label(Id::new("dot").with(n as u64), "\u{b7}", &dot, false);
-            }
-            let id = Id::new("part").with(n as u64);
-            if quiet(ui, styles, id, (name, text), live) {
-                asked = Some(kind);
-            }
-            if let Some(at) = words.remove[n] {
-                let remove = Id::new("remove").with(n as u64);
-                let name = match kind {
-                    Kind::Machine => "Remove machine",
-                    Kind::Project => "Remove project",
-                    Kind::Directory => "Remove directory",
-                    Kind::Repository => "Remove repository",
-                };
-                let x = Style::row()
-                    .size(Sizing::Fixed(height::INLINE), Sizing::Fixed(height::INLINE))
-                    .radius(radius::CONTROL)
-                    .align(Align::Center, Align::Center);
-                if live || kind == Kind::Machine && !words.machines && allow_remove {
-                    let shown = [ui.scoped(id), ui.scoped(remove)]
-                        .into_iter()
-                        .any(|id| ui.hovered() == Some(id) || ui.focused() == Some(id));
-                    let response = ui.clickable(remove, Role::Button, name, &x, |ui, _| {
-                        if shown {
-                            icons::declare(
-                                ui,
-                                marks,
-                                Id::new("i"),
-                                Icon::X,
-                                icon::SMALL,
-                                role::TEXT_2,
-                            );
-                        }
-                    });
-                    if response.clicked() {
-                        removed = Some(at);
-                    }
-                } else {
-                    ui.spacer(Sizing::Fixed(height::INLINE), Sizing::Fixed(height::INLINE));
-                }
-            }
-        }
-    });
-    (asked, removed)
-}
-
-/// A word of the line: the second text tone, a `fill_1` under the pointer.
-/// `name` is what a screen reader says of the control.
-fn quiet(ui: &mut Ui, styles: &Styles, id: Id, (name, text): (&str, &str), live: bool) -> bool {
-    let node = ui.scoped(id);
-    let mut style = Style::row()
-        .size(Sizing::fit(0.0, PICKER_WIDTH), Sizing::Fixed(height::SMALL))
-        .padding(Edges::xy(space::S8, 0.0))
-        .radius(radius::CONTROL)
-        .align(Align::Start, Align::Center);
-    if live && ui.hovered() == Some(node) {
-        style = style.fill(Paint::indexed(role::FILL_1));
-    }
-    let draw = |ui: &mut Ui| ui.label_truncated(Id::new("l"), text, &styles.small);
-    if live {
-        ui.control(id, Role::Button, name, &style, |ui, _| draw(ui))
-            .clicked()
-    } else {
-        ui.group(id, Role::None, text, &style, draw);
-        false
-    }
 }
 
 /// What a frame of the picker says.
