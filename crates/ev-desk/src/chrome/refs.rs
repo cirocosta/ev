@@ -208,7 +208,8 @@ impl Source {
                     && self.commit.is_empty()
                 {
                     let short = named(format!("{repo}{pins}"));
-                    if matches!(read(&short), Reading::Ready { source, .. } if source.same_as(self))
+                    if matches!(read(&short), Reading::Ready { source, .. }
+                        if source.same_as(self) && source.url == self.url)
                     {
                         return short;
                     }
@@ -1130,7 +1131,9 @@ impl Refs {
     /// box made anew): the broken-token scan, kept by the old field's
     /// revision, is dropped, and the pills follow the text.
     pub(crate) fn rejoin(&mut self, message: &TextFieldState) {
+        // another field: its revisions are not the ones the caches saw
         self.scan = None;
+        self.caret_read = None;
         self.follow_edits(message);
     }
 
@@ -1156,8 +1159,9 @@ impl Refs {
         // an undo that brings a pill's token back makes it that token again,
         // kept for a redo: the pill the edit covered, or the one left as the
         // tail of the @ word the edit restored just before it. the token
-        // must read as the pill's source. any other edit leaves a pill a
-        // pill, an @ typed before it included
+        // must read as the pill's repository, though its editor may have
+        // changed the branch or folder since. any other edit leaves a pill
+        // a pill, an @ typed before it included
         let mut undone = Vec::new();
         if message.undone() {
             let sources_only = self.sources_only;
@@ -1169,7 +1173,8 @@ impl Refs {
                 let reads_back = new[word..].starts_with('@')
                     && matches!(
                         read_in(&new[word + 1..end], sources_only),
-                        Some(Reading::Ready { source, .. }) if source.same_as(&pill.source)
+                        Some(Reading::Ready { source, .. })
+                            if source.kind == pill.source.kind && source.detail == pill.source.detail
                     );
                 reads_back.then_some(word..end)
             };
@@ -2049,6 +2054,40 @@ mod tests {
     }
 
     #[test]
+    fn undoing_a_lift_turns_back_a_pill_whose_branch_was_changed() {
+        let (mut refs, mut message) = typed("see @acme/app ");
+        assert_eq!(refs.pills.len(), 1);
+        refs.pills[0].source.branch = "dev".into();
+        message.undo_step();
+        refs.follow_edits(&message);
+        assert_eq!(message.text(), "see @acme/app ");
+        assert!(refs.pills.is_empty(), "the token is words again");
+    }
+
+    #[test]
+    fn a_rejoined_field_is_read_afresh() {
+        let mut refs = Refs::sources_only();
+        let mut first = TextFieldState::default();
+        first.set_text("@acme/app");
+        refs.rejoin(&first);
+        assert_eq!(
+            refs.reading(&first).map(|(token, _)| token),
+            Some("acme/app")
+        );
+        // another field at the same revision and caret
+        let mut second = TextFieldState::default();
+        second.set_text("@acme/lib");
+        refs.rejoin(&second);
+        let Some((token, Reading::Ready { source, .. })) = refs.reading(&second) else {
+            panic!("reads");
+        };
+        assert_eq!(
+            (token, source.detail.as_str()),
+            ("acme/lib", "github.com/acme/lib")
+        );
+    }
+
+    #[test]
     fn an_at_typed_before_a_pill_leaves_it_a_pill() {
         let (mut refs, mut message) = typed("see @acme/app ");
         assert_eq!(message.text(), "see app ");
@@ -2124,6 +2163,7 @@ mod tests {
             "acme/app",
             "acme/app#7",
             "code=git:https://github.com/acme/app.git#123",
+            "git:https://github.com/acme/app",
         ] {
             let Reading::Ready { source, .. } = read(typed) else {
                 panic!("{typed} reads");
@@ -2133,6 +2173,7 @@ mod tests {
                 panic!("{typed}: {token} reads");
             };
             assert!(back.same_as(&source), "{typed}: {token}");
+            assert_eq!(back.url, source.url, "{typed}: {token}");
             assert_eq!(back.name, source.name, "{typed}: {token}");
         }
         // a repository recent saved with the old short token is mended
