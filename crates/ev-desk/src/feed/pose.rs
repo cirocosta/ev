@@ -43,6 +43,8 @@ struct Header {
 }
 
 const HEADER_LABELS: [&str; 3] = ["Fit", "Source", "Expand"];
+/// Where Expand is in [`HEADER_LABELS`].
+const EXPAND_ACTION: usize = 2;
 
 /// What a header action asks of its row's owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +101,9 @@ pub(crate) struct Poses {
     presented_tiles: Vec<(ImageKey, Status)>,
     /// The header action that had keyboard focus when the headers were
     /// last declared, and its row: arrows pan that drawing.
-    keyed: Option<(Id, u64)>,
+    /// The header button with keyboard focus: its id, its row, and which
+    /// of [`HEADER_LABELS`] it is.
+    keyed: Option<(Id, u64, usize)>,
 }
 
 /// The current scene of the presented ready drawing in `row`.
@@ -264,7 +268,7 @@ impl Poses {
         P: Prepare<Row = L::Row>,
         L::Row: PoseRow,
     {
-        let Some((_, row)) = self.keyed.filter(|(id, _)| *id == focused) else {
+        let Some((_, row, _)) = self.keyed.filter(|(id, ..)| *id == focused) else {
             return false;
         };
         let Some(scene) = scene(view, row) else {
@@ -275,7 +279,15 @@ impl Poses {
 
     /// Whether a header action of this surface has keyboard focus `focused`.
     pub(crate) fn keyed(&self, focused: Id) -> bool {
-        self.keyed.is_some_and(|(id, _)| id == focused)
+        self.keyed.is_some_and(|(id, ..)| id == focused)
+    }
+
+    /// The row whose Expand button is `focused`, if it is one of this
+    /// surface's.
+    pub(crate) fn keyed_expand(&self, focused: Id) -> Option<u64> {
+        self.keyed
+            .filter(|&(id, _, action)| id == focused && action == EXPAND_ACTION)
+            .map(|(_, row, _)| row)
     }
 
     /// Forgets the focused header action, as when the headers are not
@@ -618,7 +630,7 @@ impl Poses {
                 let response = ui.painted_button(id, label, anchor, (node, width_guard), &style);
                 if ui.focused() == Some(response.id()) {
                     focused = true;
-                    self.keyed = Some((response.id(), header.id));
+                    self.keyed = Some((response.id(), header.id, action));
                 }
                 // Expand establishes the modal barrier in pre-input, like the canvas press.
                 if action < 2
