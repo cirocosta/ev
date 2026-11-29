@@ -527,9 +527,10 @@ impl Summarizer {
         {
             self.memo = (**before).clone();
             due = true;
-        } else if let Some(at) =
-            touched.filter(|at| (self.memo.notes_from..self.memo.cursor).contains(at))
-        {
+        } else if let Some(at) = touched.filter(|at| *at < self.memo.cursor) {
+            // a change among the notes, or one in a finished turn (which
+            // never changes its sums) that hides a later change among them:
+            // the notes from the checkpoint before it are walked again
             self.memo.rewind_notes(at);
             due = true;
         }
@@ -1211,8 +1212,16 @@ mod tests {
         }
 
         fn push(&mut self, e: &Event) -> Arc<SessionSummary> {
-            self.t.push(e);
-            self.events += 1;
+            self.push_all(std::slice::from_ref(e))
+        }
+
+        /// Folds `events` as one batch, then takes one summary: the lowest
+        /// entry the batch touched is all the summarizer hears.
+        fn push_all(&mut self, events: &[Event]) -> Arc<SessionSummary> {
+            for e in events {
+                self.t.push(e);
+                self.events += 1;
+            }
             let mut touched = Vec::new();
             self.t.take_touched(&mut touched);
             let lowest = touched.iter().map(|t| t.entry).min();
@@ -1361,6 +1370,47 @@ mod tests {
             let got = follow.push(e);
             assert_eq!(*got, summarize(&follow.t, now()), "after event {}", e.seq);
         }
+    }
+
+    #[test]
+    fn a_batch_touching_a_finished_turns_note_still_sees_a_later_save() {
+        let event = |seq: u64, kind: &str, body: serde_json::Value| -> Event {
+            let mut line = json!({"seq": seq, "time": "2026-10-18T10:00:00Z", "type": kind});
+            line[kind.replace('.', "_")] = body;
+            serde_json::from_value(line).unwrap()
+        };
+        let utterance = |seq, text: &str| {
+            event(
+                seq,
+                "voice",
+                json!({"action": "utterance", "room": "r", "generation": 1,
+                    "utterance_id": "1", "role": "user", "text": text}),
+            )
+        };
+        let mut follow = Follow::new();
+        for e in [
+            event(1, "session", json!({"id": "s", "cwd": "/w"})),
+            utterance(2, "yeah"),
+            event(3, "turn.start", json!({"id": "t1"})),
+            event(4, "message", json!({"role": "user", "text": "go"})),
+            event(5, "turn.end", json!({"id": "t1", "status": "done"})),
+            event(6, "voice", json!({"action": "end", "by": "me"})),
+        ] {
+            follow.push(&e);
+        }
+        // one batch: the early utterance revised, the end dropped by a
+        // start, and a save in the dropped note's slot
+        let got = follow.push_all(&[
+            utterance(7, "yeah, that"),
+            event(8, "voice", json!({"action": "start", "by": "me"})),
+            event(
+                9,
+                "file.edit",
+                json!({"client": "ev-desk-1", "edit": {"path": "/w/a.rs", "added": 2, "removed": 0,
+                    "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}),
+            ),
+        ]);
+        assert_eq!(*got, summarize(&follow.t, now()));
     }
 
     #[test]
