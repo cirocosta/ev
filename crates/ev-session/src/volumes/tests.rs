@@ -64,7 +64,7 @@ impl Drop for Fixture {
 #[test]
 fn fenced_stored_blob_never_opens_writer_or_publishes() {
     use sha2::{Digest, Sha256};
-    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::sync::atomic::Ordering::Relaxed;
 
     let fixture = Fixture::new();
     let id = new_id();
@@ -90,81 +90,7 @@ fn fenced_stored_blob_never_opens_writer_or_publishes() {
     journal.extend_from_slice(format!("{close}\n{armed}\n{{\"type\":").as_bytes());
     fs::write(&path, &journal).unwrap();
     let manager = Manager::open(config).unwrap();
-    let hashes = Arc::new(AtomicUsize::new(0));
-    let folds = Arc::new(AtomicUsize::new(0));
-    *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
-        let (hashes, folds) = (hashes.clone(), folds.clone());
-        move |_, step| {
-            assert_ne!(step, "managed writer open");
-            match step {
-                "blob proof hashed" => {
-                    hashes.fetch_add(1, Relaxed);
-                }
-                "blob proof fold" => {
-                    folds.fetch_add(1, Relaxed);
-                }
-                _ => {}
-            }
-        }
-    }));
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..8)
-            .map(|_| scope.spawn(|| manager.stored_blob(&id, &reference)))
-            .collect();
-        for read in workers {
-            assert_eq!(read.join().unwrap().unwrap(), bytes);
-        }
-    });
-    assert_eq!(hashes.load(Relaxed), 8);
-    assert_eq!(folds.load(Relaxed), 1);
-    assert!(manager.loaded(&id).is_none());
-    assert_eq!(fs::read(&path).unwrap(), journal);
-    assert_eq!(fs::read(blobs.join(&reference)).unwrap(), bytes);
-
-    // A changed suffix forces a verified reread. Move the journal between
-    // passes and prove neither the first hash nor the new bytes are cached.
-    let mut changed = journal.clone();
-    changed.push(b' ');
-    fs::write(&path, &changed).unwrap();
-    *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
-        let (path, journal) = (path.clone(), journal.clone());
-        move |_, step| {
-            assert_ne!(step, "managed writer open");
-            assert_ne!(step, "blob proof fold");
-            if step == "blob proof reread" {
-                fs::write(&path, &journal).unwrap();
-            }
-        }
-    }));
-    let error = manager.stored_blob(&id, &reference).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("journal changed during attachment classification")
-    );
-    assert_eq!(fs::read(&path).unwrap(), journal);
-    *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
-        let folds = folds.clone();
-        move |_, step| {
-            assert_ne!(step, "managed writer open");
-            if step == "blob proof fold" {
-                folds.fetch_add(1, Relaxed);
-            }
-        }
-    }));
-    assert_eq!(manager.stored_blob(&id, &reference).unwrap(), bytes);
-    assert_eq!(folds.load(Relaxed), 1);
-    fs::write(&path, &changed).unwrap();
-    assert_eq!(manager.stored_blob(&id, &reference).unwrap(), bytes);
-    assert_eq!(folds.load(Relaxed), 2);
-    crate::lock(&manager.blob_proofs).evict_for_test();
-    assert_eq!(manager.stored_blob(&id, &reference).unwrap(), bytes);
-    assert_eq!(folds.load(Relaxed), 3);
-    let other = Manager::open((*manager.config).clone()).unwrap();
-    *crate::lock(&other.dormancy.hook) = crate::lock(&manager.dormancy.hook).clone();
-    assert_eq!(other.stored_blob(&id, &reference).unwrap(), bytes);
-    assert_eq!(folds.load(Relaxed), 4);
-    other.shutdown().unwrap();
+    let folds = assert_blob_proof_cache(&manager, &id, &reference, bytes, &path, &blobs, &journal);
 
     // Replace the journal with an independently bound incarnation at the same ID.
     let old_incarnation = binding["incarnation"].as_str().unwrap();
@@ -223,37 +149,7 @@ fn fenced_stored_blob_never_opens_writer_or_publishes() {
     assert_eq!(fs::read(blobs.join(&second)).unwrap(), unrelated);
     assert!(manager.loaded(&id).is_none());
 
-    // Delete waits on this cold read's reservation, then refuses the receipt.
-    let reserved = Arc::new(std::sync::Barrier::new(2));
-    let resume = Arc::new(std::sync::Barrier::new(2));
-    *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
-        let (reserved, resume) = (reserved.clone(), resume.clone());
-        move |_, step| {
-            if step == "blob reserved" {
-                reserved.wait();
-                resume.wait();
-            }
-        }
-    }));
-    std::thread::scope(|scope| {
-        let read = scope.spawn(|| manager.stored_blob(&id, &reference));
-        reserved.wait();
-        let delete = scope.spawn(|| manager.delete(&id));
-        let waiting = manager.operations.wait_for_admission_waiter(&id);
-        resume.wait();
-        assert!(waiting);
-        assert_eq!(read.join().unwrap().unwrap(), bytes);
-        assert_eq!(
-            delete.join().unwrap().unwrap_err().reason,
-            Some("archive_reclaim_disabled")
-        );
-    });
-    *crate::lock(&manager.dormancy.hook) = Some(Arc::new(|_, step| {
-        assert_ne!(step, "managed writer open");
-    }));
-    assert!(manager.loaded(&id).is_none());
-    assert_eq!(fs::read(&path).unwrap(), journal);
-    assert_eq!(fs::read(blobs.join(&reference)).unwrap(), bytes);
+    assert_blob_delete_reservation(&manager, &id, &reference, bytes, &path, &blobs, &journal);
 
     // A complete illegal record cannot be ignored like the torn tail.
     journal.truncate(journal.len() - b"{\"type\":".len());
@@ -270,6 +166,139 @@ fn fenced_stored_blob_never_opens_writer_or_publishes() {
     assert!(manager.loaded(&id).is_none());
     assert_eq!(fs::read(&path).unwrap(), journal);
     manager.shutdown().unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn assert_blob_proof_cache(
+    manager: &Manager,
+    id: &str,
+    reference: &str,
+    bytes: &[u8],
+    path: &std::path::Path,
+    blobs: &std::path::Path,
+    journal: &[u8],
+) -> Arc<std::sync::atomic::AtomicUsize> {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    let hashes = Arc::new(AtomicUsize::new(0));
+    let folds = Arc::new(AtomicUsize::new(0));
+    *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
+        let (hashes, folds) = (hashes.clone(), folds.clone());
+        move |_, step| {
+            assert_ne!(step, "managed writer open");
+            match step {
+                "blob proof hashed" => {
+                    hashes.fetch_add(1, Relaxed);
+                }
+                "blob proof fold" => {
+                    folds.fetch_add(1, Relaxed);
+                }
+                _ => {}
+            }
+        }
+    }));
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| manager.stored_blob(id, reference)))
+            .collect();
+        for read in workers {
+            assert_eq!(read.join().unwrap().unwrap(), bytes);
+        }
+    });
+    assert_eq!(hashes.load(Relaxed), 8);
+    assert_eq!(folds.load(Relaxed), 1);
+    assert!(manager.loaded(id).is_none());
+    assert_eq!(fs::read(path).unwrap(), journal);
+    assert_eq!(fs::read(blobs.join(reference)).unwrap(), bytes);
+
+    // A changed suffix forces a verified reread. Move the journal between
+    // passes and prove neither the first hash nor the new bytes are cached.
+    let mut changed = journal.to_vec();
+    changed.push(b' ');
+    fs::write(path, &changed).unwrap();
+    *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
+        let (path, journal) = (path.to_path_buf(), journal.to_vec());
+        move |_, step| {
+            assert_ne!(step, "managed writer open");
+            assert_ne!(step, "blob proof fold");
+            if step == "blob proof reread" {
+                fs::write(&path, &journal).unwrap();
+            }
+        }
+    }));
+    let error = manager.stored_blob(id, reference).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("journal changed during attachment classification")
+    );
+    assert_eq!(fs::read(path).unwrap(), journal);
+    *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
+        let folds = folds.clone();
+        move |_, step| {
+            assert_ne!(step, "managed writer open");
+            if step == "blob proof fold" {
+                folds.fetch_add(1, Relaxed);
+            }
+        }
+    }));
+    assert_eq!(manager.stored_blob(id, reference).unwrap(), bytes);
+    assert_eq!(folds.load(Relaxed), 1);
+    fs::write(path, &changed).unwrap();
+    assert_eq!(manager.stored_blob(id, reference).unwrap(), bytes);
+    assert_eq!(folds.load(Relaxed), 2);
+    crate::lock(&manager.blob_proofs).evict_for_test();
+    assert_eq!(manager.stored_blob(id, reference).unwrap(), bytes);
+    assert_eq!(folds.load(Relaxed), 3);
+    let other = Manager::open((*manager.config).clone()).unwrap();
+    *crate::lock(&other.dormancy.hook) = crate::lock(&manager.dormancy.hook).clone();
+    assert_eq!(other.stored_blob(id, reference).unwrap(), bytes);
+    assert_eq!(folds.load(Relaxed), 4);
+    other.shutdown().unwrap();
+    folds
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn assert_blob_delete_reservation(
+    manager: &Manager,
+    id: &str,
+    reference: &str,
+    bytes: &[u8],
+    path: &std::path::Path,
+    blobs: &std::path::Path,
+    journal: &[u8],
+) {
+    // Delete waits on this cold read's reservation, then refuses the receipt.
+    let reserved = Arc::new(std::sync::Barrier::new(2));
+    let resume = Arc::new(std::sync::Barrier::new(2));
+    *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
+        let (reserved, resume) = (reserved.clone(), resume.clone());
+        move |_, step| {
+            if step == "blob reserved" {
+                reserved.wait();
+                resume.wait();
+            }
+        }
+    }));
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| manager.stored_blob(id, reference));
+        reserved.wait();
+        let delete = scope.spawn(|| manager.delete(id));
+        let waiting = manager.operations.wait_for_admission_waiter(id);
+        resume.wait();
+        assert!(waiting);
+        assert_eq!(read.join().unwrap().unwrap(), bytes);
+        assert_eq!(
+            delete.join().unwrap().unwrap_err().reason,
+            Some("archive_reclaim_disabled")
+        );
+    });
+    *crate::lock(&manager.dormancy.hook) = Some(Arc::new(|_, step| {
+        assert_ne!(step, "managed writer open");
+    }));
+    assert!(manager.loaded(id).is_none());
+    assert_eq!(fs::read(path).unwrap(), journal);
+    assert_eq!(fs::read(blobs.join(reference)).unwrap(), bytes);
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

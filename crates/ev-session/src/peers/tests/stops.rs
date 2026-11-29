@@ -1667,6 +1667,25 @@ fn direct_stop_retires_unbound_replay_after_both_locks_release() {
     }
 }
 
+fn accept_stop_interrupt(listener: &TcpListener) {
+    let mut interrupt = None;
+    wait(|| match listener.accept() {
+        Ok((socket, _)) => {
+            interrupt = Some(socket);
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(error) => panic!("accept: {error}"),
+    });
+    let mut interrupt = interrupt.unwrap();
+    let (_, command) = crate::remote_children::tests::request(&mut interrupt);
+    assert_eq!(
+        command,
+        json!({"type":"turn.interrupt","expect":{"turn":"turn"}})
+    );
+    reply_to_remote(interrupt, "200 OK", "{}");
+}
+
 #[test]
 fn admitted_stop_progresses_during_same_child_cold_read_and_fold() {
     use crate::RemoteChildren;
@@ -1740,22 +1759,7 @@ fn admitted_stop_progresses_during_same_child_cold_read_and_fold() {
             let (fresh, request) = next_remote_request(&listener);
             assert!(request.contains("events?after=0"), "{request}");
             reply_to_remote(fresh, "200 OK", &body);
-            let mut interrupt = None;
-            wait(|| match listener.accept() {
-                Ok((socket, _)) => {
-                    interrupt = Some(socket);
-                    true
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
-                Err(error) => panic!("accept: {error}"),
-            });
-            let mut interrupt = interrupt.unwrap();
-            let (_, command) = crate::remote_children::tests::request(&mut interrupt);
-            assert_eq!(
-                command,
-                json!({"type":"turn.interrupt","expect":{"turn":"turn"}})
-            );
-            reply_to_remote(interrupt, "200 OK", "{}");
+            accept_stop_interrupt(&listener);
             assert!(
                 stopped
                     .recv_timeout(Duration::from_secs(2))
