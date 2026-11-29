@@ -91,6 +91,8 @@ pub fn gap_above(row: &FeedRow) -> f32 {
     let before = row.before();
     let one_message = matches!(before, Before::Block | Before::Item | Before::Table);
     match row.body() {
+        // an open turn has no header: only the space between two turns
+        RowBody::Turn(_) if row.open() => S16,
         RowBody::Turn(_) => {
             if before == Before::Other {
                 S16
@@ -651,7 +653,7 @@ impl FeedPrepare {
         // rows that do not fold show everything
         let shown = !row.foldable() || row.open();
         match row.body() {
-            RowBody::Turn(_) => turn::ESTIMATE_TURN,
+            RowBody::Turn(_) => turn::estimate_turn(row),
             RowBody::TurnEnd(end) => turn::estimate_end(end, w),
             RowBody::Text(block) => text::estimate((st, &self.pictures), row, block, w),
             RowBody::Tool(_) | RowBody::Child(_) => tool::height(row),

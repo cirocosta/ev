@@ -1,4 +1,4 @@
-//! The turn header's Prompt control: it opens the Prompt view with what
+//! The Prompt control at the end of a turn: it opens the Prompt view with what
 //! `Hub::turn_prompt` returns for that turn.
 
 use crate::common;
@@ -13,17 +13,18 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/test
 
 fn journal() -> String {
     let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
-    text.lines().take(10).collect::<Vec<_>>().join("\n")
+    // the whole first turn: its Prompt control is on its last line
+    text.lines().take(17).collect::<Vec<_>>().join("\n")
 }
 
 fn click_prompt(rig: &mut Rig) {
     // record-backed fixtures return before their journal has arrived.
-    rig.settle("the Prompt control's turn row", |desk| {
+    rig.settle("the Prompt control's turn end", |desk| {
         desk.feed().is_some_and(|feed| {
             feed.snapshot()
                 .rows
                 .iter()
-                .any(|row| matches!(&*row.body, RowBody::Turn(_)))
+                .any(|row| matches!(&*row.body, RowBody::TurnEnd(_)))
         })
     });
     let (index, id) = {
@@ -32,9 +33,9 @@ fn click_prompt(rig: &mut Rig) {
         let at = (0..rows.len())
             .find(|&i| {
                 rows.get(i)
-                    .is_some_and(|r| matches!(&*r.body, RowBody::Turn(_)))
+                    .is_some_and(|r| matches!(&*r.body, RowBody::TurnEnd(_)))
             })
-            .expect("a turn row");
+            .expect("a turn end");
         (at, rows.get(at).expect("row").id.0)
     };
     let click = Click {

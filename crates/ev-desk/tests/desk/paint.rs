@@ -272,26 +272,19 @@ fn kind(row: &FeedRow) -> &'static str {
     }
 }
 
-#[test]
-fn a_turn_header_shows_its_number_time_and_state_and_folds_on_click() {
-    let bench = Bench::new();
-    let row = find(|r| matches!(r.body(), RowBody::Turn(t) if t.state == TurnState::Interrupted));
-    let painted = bench.paint(&row, 780.0, 1.0);
-    assert!(painted.has_text("Turn 1"), "{:?}", painted.texts());
-    assert!(painted.has_text("interrupted"));
-    assert!(painted.can_hit(Hit::Fold));
-    // the folded header gives the prompt's first line the rule's place
+/// `row`, a turn header, folded.
+fn folded(row: &FeedRow) -> FeedRow {
     let RowBody::Turn(head) = row.body() else {
-        unreachable!()
+        panic!("a turn header");
     };
-    let list_row = FeedRow::standalone(
+    FeedRow::standalone(
         ev_live::Row {
             id: ev_live::RowId(1),
             rev: 1,
             depth: 0,
             fold: Fold::Open,
             body: Arc::new(ev_live::RowBody::Turn(ev_live::row::model::TurnHead {
-                human_shell: false,
+                human_shell: head.human_shell,
                 number: head.number,
                 start: head.start,
                 state: head.state,
@@ -301,10 +294,29 @@ fn a_turn_header_shows_its_number_time_and_state_and_folds_on_click() {
         false,
         false,
         ev_desk::feed::model::Next::Other,
-    );
-    let folded = bench.paint(&list_row, 780.0, 1.0);
+    )
+}
+
+#[test]
+fn an_open_turn_has_no_header_and_a_folded_one_shows_its_prompt_and_state() {
+    let bench = Bench::new();
+    let row = find(|r| matches!(r.body(), RowBody::Turn(t) if t.state == TurnState::Interrupted));
+    assert!(row.open());
+    // as in the iOS app: the prompt's bubble starts an open turn
+    let open = bench.paint(&row, 780.0, 1.0);
+    assert!(open.texts().is_empty(), "{:?}", open.texts());
+    assert!(!open.can_hit(Hit::Fold) && !open.can_hit(Hit::Prompt));
+    assert!(content(&row, &open) < 1.01);
+    let RowBody::Turn(head) = row.body() else {
+        unreachable!()
+    };
+    let shut = folded(&row);
+    let painted = bench.paint(&shut, 780.0, 1.0);
+    assert!(!painted.has_text("Turn 1"), "{:?}", painted.texts());
+    assert!(painted.has_text("interrupted"));
+    assert!(painted.can_hit(Hit::Fold));
     let first: String = head.prompt.chars().take(8).collect();
-    assert!(folded.has_text(&first), "{:?}", folded.texts());
+    assert!(painted.has_text(&first), "{:?}", painted.texts());
 }
 
 #[test]
@@ -1347,43 +1359,26 @@ fn a_cut_answer_says_view_more_under_the_cut_row_and_view_less_under_the_last() 
 }
 
 #[test]
-fn a_turn_header_has_a_dim_prompt_control_that_opens_the_prompt_and_does_not_fold() {
+fn a_turn_end_has_a_prompt_control_at_its_right_edge() {
     let bench = Bench::new();
-    let row = find(|r| matches!(r.body(), RowBody::Turn(_)));
+    let row = find(|r| matches!(r.body(), RowBody::TurnEnd(_)));
     let painted = bench.paint(&row, 780.0, 1.0);
     assert!(painted.has_text("Prompt"), "{:?}", painted.texts());
-    // a click on the header folds; the control at its right edge is not a
-    // region of the fold: it opens the turn's whole prompt
     let column_right = 780.0 - ev_desk::theme::size::INSET;
-    let at = |x: f32| painted.chunk.hit(Point::new(x, 20.0));
-    assert_eq!(at(column_right - 120.0), Some(Hit::Fold.id()));
+    let y = painted.height - 9.0;
+    let at = |x: f32| painted.chunk.hit(Point::new(x, y));
     assert_eq!(at(column_right - 20.0), Some(Hit::Prompt.id()));
-    // one boundary: the fold is everything left of the control
-    let hits: Vec<Option<u64>> = (0..780u16).map(|x| at(f32::from(x) + 0.5)).collect();
-    let first = hits
-        .iter()
-        .position(|hit| *hit == Some(Hit::Prompt.id()))
-        .expect("the control");
-    assert!(
-        hits[..first]
-            .iter()
-            .all(|hit| *hit != Some(Hit::Prompt.id()))
-    );
-    assert!(
-        hits[first..]
-            .iter()
-            .all(|hit| hit.is_none() || *hit == Some(Hit::Prompt.id()))
-    );
+    assert_eq!(at(column_right - 300.0), None);
 }
 
 #[test]
-fn a_turn_header_is_one_18_point_row_with_a_plain_prompt_text_and_an_svg_chevron() {
+fn a_folded_turn_is_one_18_point_row_with_a_plain_prompt_text_and_an_svg_chevron() {
     let bench = Bench::new();
-    let row = find(|r| matches!(r.body(), RowBody::Turn(_)) && r.open());
+    let row = folded(&find(|r| matches!(r.body(), RowBody::Turn(_)) && r.open()));
     let painted = bench.paint(&row, 780.0, 1.0);
     // one label line below the 16 a first row has (24 after a turn)
     assert!((content(&row, &painted) - 18.0).abs() < 0.01);
-    // no box around "Prompt": the only quad is the rule
+    // no boxes: the only quad is a state's dot
     assert!(
         painted.back.iter().all(|q| q.rect().h <= 6.0),
         "{:?}",
@@ -2448,7 +2443,18 @@ fn the_gaps_of_a_turn_are_4_8_12_16_and_24() {
         );
     };
     let turn = find(|r| matches!(r.body(), RowBody::Turn(_)));
-    check(&turn, Before::Block, 24.0, "above a turn's header");
+    check(
+        &turn,
+        Before::Block,
+        16.0,
+        "above an open turn, which has no header",
+    );
+    check(
+        &folded(&turn),
+        Before::Block,
+        24.0,
+        "above a folded turn's header",
+    );
     let nested = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.nesting() == 2);
     check(&nested, Before::Call, 4.0, "between the rows of a group");
     check(
