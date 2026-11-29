@@ -736,7 +736,14 @@ impl Desk {
             ),
             None => format!("Starting a General session on {machine}\u{2026}"),
         };
-        let staged = &start.staged;
+        // restored picks the machine's models have not confirmed yet are
+        // not sent: the server's defaults apply, and the permission stays
+        let unchecked = crate::chrome::picker::Staged::default();
+        let staged = if start.picks_unchecked {
+            &unchecked
+        } else {
+            &start.staged
+        };
         let create = Create {
             id: ev_client::new_input_id(),
             general: context.directory.is_none(),
@@ -1681,7 +1688,6 @@ impl Desk {
             );
             self.prefetch_home_directory(ui, start);
             if Self::apply_picks(start, &out.pick, model, effort) {
-                start.picks_unchecked = false;
                 self.remember_home_picks(start);
                 start.retry = false;
                 // the menu is done: the next words go to the message
@@ -1817,6 +1823,11 @@ impl Desk {
         effort_now: &str,
     ) -> bool {
         let mut changed = false;
+        // a model picked from the machine's current list is checked; a
+        // permission or an effort alone leaves restored picks waiting
+        if pick.model.is_some() && start.models.is_some() {
+            start.picks_unchecked = false;
+        }
         if let Some((provider, model)) = &pick.model {
             if let Some(models) = &start.models {
                 start.staged.pick_model(models, provider, model, effort_now);
@@ -1940,5 +1951,39 @@ mod picks_tests {
         assert!(start.staged.is_empty());
         assert_eq!(start.permission, "");
         assert!(!start.picks_unchecked);
+    }
+
+    #[test]
+    fn only_a_model_from_the_current_list_checks_restored_picks() {
+        use crate::chrome::picker::Out;
+        let alpha = HomePicks {
+            machine: "alpha".into(),
+            model: "gpt-b".into(),
+            ..HomePicks::default()
+        };
+        let mut start = Start::new(Kind::Home);
+        start.target = Some("alpha".into());
+        start.take_picks(Some(&alpha));
+        let permission = Out {
+            permission: Some("ask".into()),
+            ..Out::default()
+        };
+        assert!(crate::app::Desk::apply_picks(
+            &mut start,
+            &permission,
+            "",
+            ""
+        ));
+        assert!(start.picks_unchecked, "a permission edit checks no model");
+        // with no list yet, a model pick is not checked either
+        let model = Out {
+            model: Some(("codex".into(), "gpt-a".into())),
+            ..Out::default()
+        };
+        crate::app::Desk::apply_picks(&mut start, &model, "", "");
+        assert!(start.picks_unchecked);
+        start.models = Some(std::sync::Arc::new(ev_live::Models::default()));
+        crate::app::Desk::apply_picks(&mut start, &model, "", "");
+        assert!(!start.picks_unchecked, "picked from the current list");
     }
 }

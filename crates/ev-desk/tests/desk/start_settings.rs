@@ -28,6 +28,8 @@ struct Ledger {
     /// How the next creates answer, in turn; then they succeed.
     answers: Mutex<VecDeque<RequestError>>,
     hold: AtomicBool,
+    /// Holds the models reply while set.
+    hold_models: Arc<AtomicBool>,
     provider_settings: Option<Providers>,
 }
 
@@ -101,7 +103,13 @@ impl Source for Server {
                 provider("claude", &["opus"]),
             ],
         };
-        Box::pin(async move { Ok(models) })
+        let hold = Arc::clone(&self.0.hold_models);
+        Box::pin(async move {
+            while hold.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+            Ok(models)
+        })
     }
 
     fn providers(
@@ -296,6 +304,47 @@ fn homes_picks_come_back_on_the_next_launch_for_the_same_machine() {
     rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
     let (_, create) = created(&ledger).remove(0);
     assert_eq!((&*create.model, &*create.effort), ("", ""));
+}
+
+#[test]
+fn restored_picks_wait_for_the_models_through_a_permission_edit_and_a_start() {
+    let picks = {
+        let (mut rig, _ledger) = rig();
+        rig.click_label("Permissions: read-only");
+        rig.click_label("ask");
+        rig.click_label("gpt-a");
+        rig.click_label("gpt-b");
+        rig.desk()
+            .home_picks()
+            .cloned()
+            .expect("the picks are kept")
+    };
+    let ledger = Arc::new(Ledger::default());
+    ledger.hold_models.store(true, Ordering::SeqCst);
+    let mut setup = Setup::new(Arc::new(Server(Arc::clone(&ledger))));
+    setup.restored.home = Some(picks);
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    for _ in 0..20 {
+        rig.pump();
+    }
+    assert!(!rig.desk().start_lists_in(), "the models are held");
+    // a permission edit while the models are held keeps the model unchecked
+    rig.click_label("Permissions: ask");
+    rig.click_label("read-only");
+    rig.type_text("fix the build");
+    rig.click_label("Start");
+    rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
+    let (_, create) = created(&ledger).remove(0);
+    assert_eq!(create.permissions, "read-only", "the explicit permission");
+    assert_eq!(
+        (&*create.model, &*create.effort),
+        ("", ""),
+        "an unchecked model is not sent"
+    );
 }
 
 #[test]
