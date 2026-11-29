@@ -225,6 +225,20 @@ impl SkillRoot {
     }
 }
 
+// The test counter observes actual per-path operations, including ones
+// performed during confinement before a file enters the edit fold.
+macro_rules! change_path {
+    ($step:literal, $path:expr) => {{
+        #[cfg(test)]
+        CHANGE_WORK.with_borrow_mut(|work| {
+            if let Some(work) = work {
+                work.push(($step, ($path).to_string()));
+            }
+        });
+        Path::new($path)
+    }};
+}
+
 impl Session {
     pub fn read_file(&self, path: &str) -> Result<(Value, crate::PathBuf)> {
         let (mut opened, target) = self.open_file(path)?;
@@ -538,19 +552,6 @@ impl Session {
     }
 
     fn read_changes(&self, hunks: bool, selected: Option<&Path>) -> Value {
-        // The test counter observes actual per-path operations, including ones
-        // performed during confinement before a file enters the edit fold.
-        macro_rules! change_path {
-            ($step:literal, $path:expr) => {{
-                #[cfg(test)]
-                CHANGE_WORK.with_borrow_mut(|work| {
-                    if let Some(work) = work {
-                        work.push(($step, ($path).to_string()));
-                    }
-                });
-                Path::new($path)
-            }};
-        }
         // file edits and tool results with edit facts both name an "edit".
         let events = self.events_mentioning("\"edit\"");
         // a pod reports its own edits; never read a server file it names.
@@ -561,7 +562,7 @@ impl Session {
                 .has_pod()
                 .then(|| crate::PathBuf::from(text(&owner.state.session, "cwd")))
         };
-        let mut edits: BTreeMap<String, (Value, usize, usize, String, bool)> = BTreeMap::new();
+        let mut edits: BTreeMap<String, FoldedEdit> = BTreeMap::new();
         let mut order = Vec::new();
         for event in &events {
             let (edit, human) = if text(event, "type") == "file.edit" {
@@ -615,56 +616,8 @@ impl Session {
         }
         let mut changes = Vec::new();
         for path in order {
-            let (first, count, human, last, chained) = edits.remove(&path).expect("ordered edit");
-            let mut value = json!({"path":path,"edits":count,"human_edits":human,"created":first["created"].as_bool().unwrap_or(false)});
-            if !hunks {
-                value["net_available"] = json!(false);
-            }
-            let before = text(&first, "before");
-            if !first["created"].as_bool().unwrap_or(false)
-                && short_hash(before.as_bytes()) != text(&first, "before_hash")
-            {
-                value["note"] = json!("Its first version was not kept, so only its steps show.");
-            } else {
-                let gone = !change_path!("exists", &path).exists();
-                let after = if gone {
-                    String::new()
-                } else if let Ok(text) = ev_tools::files::read_text(change_path!("read", &path)) {
-                    text
-                } else {
-                    value["note"] = json!("It is not a text file now.");
-                    changes.push(value);
-                    continue;
-                };
-                let (added, removed) = if hunks {
-                    let facts = ev_tools::files::edit_facts(
-                        change_path!("hunks", &path),
-                        before,
-                        &after,
-                        false,
-                    );
-                    value["net"] = json!(facts.diff);
-                    let edit = facts.edit.expect("edit facts");
-                    (edit.added, edit.removed)
-                } else {
-                    value["net_available"] = json!(true);
-                    ev_tools::files::edit_counts(before, &after)
-                };
-                value["added"] = json!(added);
-                value["removed"] = json!(removed);
-                let mut notes = Vec::new();
-                if !change_path!("exists", &path).exists() {
-                    notes.push("It is gone now.");
-                }
-                if !chained {
-                    notes.push("It also changed outside this session between its changes.");
-                }
-                if !last.is_empty() && short_hash(after.as_bytes()) != last {
-                    notes.push("It changed after this session last changed it.");
-                }
-                value["note"] = json!(notes.join(" "));
-            }
-            changes.push(value);
+            let edit = edits.remove(&path).expect("ordered edit");
+            changes.push(render_change(&path, &edit, hunks));
         }
         json!({"files":changes})
     }
@@ -673,6 +626,59 @@ impl Session {
 thread_local! {
     pub(crate) static CHANGE_WORK: std::cell::RefCell<Option<Vec<(&'static str, String)>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+type FoldedEdit = (Value, usize, usize, String, bool);
+
+fn render_change(
+    path: &str,
+    (first, count, human, last, chained): &FoldedEdit,
+    hunks: bool,
+) -> Value {
+    let mut value = json!({"path":path,"edits":count,"human_edits":human,"created":first["created"].as_bool().unwrap_or(false)});
+    if !hunks {
+        value["net_available"] = json!(false);
+    }
+    let before = text(first, "before");
+    if !first["created"].as_bool().unwrap_or(false)
+        && short_hash(before.as_bytes()) != text(first, "before_hash")
+    {
+        value["note"] = json!("Its first version was not kept, so only its steps show.");
+    } else {
+        let gone = !change_path!("exists", path).exists();
+        let after = if gone {
+            String::new()
+        } else if let Ok(text) = ev_tools::files::read_text(change_path!("read", path)) {
+            text
+        } else {
+            value["note"] = json!("It is not a text file now.");
+            return value;
+        };
+        let (added, removed) = if hunks {
+            let facts =
+                ev_tools::files::edit_facts(change_path!("hunks", path), before, &after, false);
+            value["net"] = json!(facts.diff);
+            let edit = facts.edit.expect("edit facts");
+            (edit.added, edit.removed)
+        } else {
+            value["net_available"] = json!(true);
+            ev_tools::files::edit_counts(before, &after)
+        };
+        value["added"] = json!(added);
+        value["removed"] = json!(removed);
+        let mut notes = Vec::new();
+        if !change_path!("exists", path).exists() {
+            notes.push("It is gone now.");
+        }
+        if !chained {
+            notes.push("It also changed outside this session between its changes.");
+        }
+        if !last.is_empty() && short_hash(after.as_bytes()) != *last {
+            notes.push("It changed after this session last changed it.");
+        }
+        value["note"] = json!(notes.join(" "));
+    }
+    value
 }
 
 fn short_hash(bytes: &[u8]) -> String {
