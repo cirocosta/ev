@@ -323,36 +323,72 @@ fn git_url(url: &str) -> Option<(&'static str, String, String)> {
         .then_some((transport, shown, folder))
 }
 
-/// A pull request by its web address on any host:
-/// `https://HOST/OWNER/REPO/pull/N`, anything after N ignored.
+/// A pull request by its web address on GitHub or any other host:
+/// `http(s)://HOST/OWNER/REPO/pull/N`, a tab, query or anchor after N
+/// ignored.
 fn pull_url(body: &str, name: Option<&str>) -> Option<Reading> {
     let rest = body
         .strip_prefix("https://")
         .or_else(|| body.strip_prefix("http://"))?;
-    if rest.starts_with("github.com/") {
-        return None;
-    }
     let mut parts = rest.split('/');
-    let (host, owner, repo, pull) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    let number: String = parts
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    if pull != "pull" || host.is_empty() || owner.is_empty() || repo.is_empty() {
+    let (host, owner, repo, segment) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if segment != "pull" || host.is_empty() || owner.is_empty() || repo.is_empty() {
         return None;
     }
-    if number.is_empty() {
-        return Some(Reading::Partial {
-            kind: Kind::Pull,
-            what: "Pull request",
-            expect: "its number after /pull/",
-        });
+    let number = parts.next().unwrap_or_default();
+    let number = number.split(['?', '#']).next().unwrap_or(number);
+    let github = host == "github.com";
+    let repo_path = &rest[host.len() + 1..][..owner.len() + 1 + repo.len()];
+    if github && split_repo(repo_path).is_none() {
+        return None;
     }
+    let title = if github {
+        "GitHub pull request"
+    } else {
+        "Pull request"
+    };
+    Some(pull_number(title, number).unwrap_or_else(|| {
+        pull(
+            name,
+            &format!("{host}/{owner}/{repo}"),
+            owner,
+            repo,
+            number,
+            title,
+        )
+    }))
+}
+
+/// What a pull request number that does not read says: none yet, or one
+/// with more than digits.
+fn pull_number(what: &'static str, number: &str) -> Option<Reading> {
+    if number.is_empty() {
+        Some(Reading::Partial {
+            kind: Kind::Pull,
+            what,
+            expect: "its number",
+        })
+    } else if !number.chars().all(|c| c.is_ascii_digit()) {
+        Some(Reading::Wrong(format!(
+            "\u{201c}{number}\u{201d} is not a pull request number"
+        )))
+    } else {
+        None
+    }
+}
+
+/// Pull request `number` of `shown` (HOST/OWNER/REPO), in folder `name`
+/// or `pr-N`.
+fn pull(
+    name: Option<&str>,
+    shown: &str,
+    owner: &str,
+    repo: &str,
+    number: &str,
+    title: &str,
+) -> Reading {
     let folder = name.map_or_else(|| format!("pr-{number}"), str::to_owned);
-    let shown = format!("{host}/{owner}/{repo}");
-    Some(Reading::Ready {
+    Reading::Ready {
         source: Source::new(
             Kind::Pull,
             &folder,
@@ -361,13 +397,13 @@ fn pull_url(body: &str, name: Option<&str>) -> Option<Reading> {
         )
         .labeled(&format!("{repo}#{number}"))
         .at(format!("https://{shown}/pull/{number}")),
-        title: format!("Pull request #{number}"),
+        title: format!("{title} #{number}"),
         detail: format!("of {shown}"),
         facts: vec![
             ("checkout", "head of the PR".into()),
             ("folder", format!("./{folder}")),
         ],
-    })
+    }
 }
 
 /// Reads `token`, the text after `@` up to the next space. A source
@@ -571,56 +607,28 @@ fn read_grammar(token: &str) -> Reading {
             if let Some(read) = pull_url(body, name) {
                 return read;
             }
-            let url = body.strip_prefix("https://github.com/");
-            let body = url.map_or_else(|| body.to_owned(), |rest| rest.replacen("/pull/", "#", 1));
-            let partial = Reading::Partial {
-                kind: Kind::Pull,
-                what: "GitHub pull request",
-                expect: "OWNER/REPO#NUMBER or the pull request's URL",
-            };
-            let Some((repo, number)) = body.split_once('#') else {
-                return partial;
-            };
-            // a pasted URL may go on past the number: its files tab, a query,
-            // a comment's anchor
-            let number = if url.is_some() {
-                number.split(['/', '?', '#']).next().unwrap_or(number)
-            } else {
-                number
-            };
-            let Some((owner, repo_name)) = split_repo(repo) else {
-                return partial;
-            };
-            if number.is_empty() {
+            // the short form: OWNER/REPO#NUMBER
+            let title = "GitHub pull request";
+            let Some((owner, repo, number)) = body
+                .split_once('#')
+                .and_then(|(repo, number)| split_repo(repo).map(|(o, r)| (o, r, number)))
+            else {
                 return Reading::Partial {
                     kind: Kind::Pull,
-                    what: "GitHub pull request",
-                    expect: "the pull request's number after #",
+                    what: title,
+                    expect: "OWNER/REPO#NUMBER or the pull request's URL",
                 };
-            }
-            if !number.chars().all(|c| c.is_ascii_digit()) {
-                return Reading::Wrong(format!(
-                    "\u{201c}{number}\u{201d} is not a pull request number"
-                ));
-            }
-            let folder = folder(&format!("pr-{number}"));
-            let shown = format!("github.com/{owner}/{repo_name}");
-            Reading::Ready {
-                source: Source::new(
-                    Kind::Pull,
-                    &folder,
-                    &format!("{owner}/{repo_name} #{number}"),
-                    "",
+            };
+            pull_number(title, number).unwrap_or_else(|| {
+                pull(
+                    name,
+                    &format!("github.com/{owner}/{repo}"),
+                    owner,
+                    repo,
+                    number,
+                    title,
                 )
-                .labeled(&format!("{repo_name}#{number}"))
-                .at(format!("https://{shown}/pull/{number}")),
-                title: format!("GitHub pull request #{number}"),
-                detail: format!("of {shown}"),
-                facts: vec![
-                    ("checkout", "head of the PR".into()),
-                    ("folder", format!("./{folder}")),
-                ],
-            }
+            })
         }
         "jira" => {
             let (site, key) = match body.split_once("/browse/") {
@@ -1464,7 +1472,11 @@ impl Refs {
         &mut self,
         message: &'m TextFieldState,
     ) -> Option<(&'m str, &Reading)> {
-        let key = (message.revision(), message.selection().1, self.literal.len());
+        let key = (
+            message.revision(),
+            message.selection().1,
+            self.literal.len(),
+        );
         if self.caret_read.as_ref().is_none_or(|(at, _)| *at != key) {
             let read = reading_of(message, &self.literal, self.sources_only);
             self.caret_read = Some((key, read));
@@ -2027,6 +2039,31 @@ mod tests {
                 panic!("{url} reads");
             };
             assert_eq!(source.url, "https://github.com/acme/app/pull/12", "{url}");
+        }
+        for (url, canonical) in [
+            (
+                "http://github.com/acme/app/pull/12/files",
+                "https://github.com/acme/app/pull/12",
+            ),
+            (
+                "https://git.acme.dev/acme/app/pull/12?w=1",
+                "https://git.acme.dev/acme/app/pull/12",
+            ),
+            (
+                "https://git.acme.dev/acme/app/pull/12#discussion_r1",
+                "https://git.acme.dev/acme/app/pull/12",
+            ),
+        ] {
+            let Reading::Ready { source, .. } = read(url) else {
+                panic!("{url} reads");
+            };
+            assert_eq!(source.url, canonical, "{url}");
+        }
+        for url in [
+            "https://github.com/acme/app/pull/12oops",
+            "https://git.acme.dev/acme/app/pull/12oops",
+        ] {
+            assert!(matches!(read(url), Reading::Wrong(_)), "{url}");
         }
         // the short form keeps its strict number
         assert!(matches!(read("gh-pr:acme/app#tip"), Reading::Wrong(_)));
