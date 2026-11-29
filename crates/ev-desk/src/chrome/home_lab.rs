@@ -764,6 +764,10 @@ fn tokens(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
         })
 }
 
+/// Broken tokens, keyed by the text revision and the kept-text count
+/// they were found for.
+type Scan = ((u64, usize), Vec<Range<usize>>);
+
 /// One scene's local draft.
 struct Draft {
     /// Where the session runs: the machine, the project or directory.
@@ -794,6 +798,8 @@ struct Draft {
     literal: Vec<String>,
     /// What Start would send, once pressed.
     notice: Option<String>,
+    /// The broken tokens of a text revision and kept-text count.
+    scan: Option<Scan>,
 }
 
 impl Draft {
@@ -824,6 +830,7 @@ impl Draft {
             pick_for: String::new(),
             literal: Vec::new(),
             notice: None,
+            scan: None,
         };
         draft.lift(0..text.len());
         draft
@@ -894,6 +901,10 @@ impl Draft {
         let Some(source) = self.pill(id).map(|p| p.source.clone()) else {
             return true;
         };
+        if source.kind.is_place() {
+            self.close_editor();
+            return true;
+        }
         let name = self.name.text().trim().to_owned();
         if !valid_name(&name) {
             self.repo_nameerror = Some(
@@ -928,9 +939,10 @@ impl Draft {
     fn taken(&self, name: &str, source: &Source) -> bool {
         self.pills
             .iter()
+            .filter(|p| !p.source.kind.is_place())
             .any(|p| p.source.name == name && !p.source.same_as(source))
             || self
-                .chips
+                .places()
                 .iter()
                 .any(|c| c.kind == Kind::Project && c.name == name)
     }
@@ -942,6 +954,7 @@ impl Draft {
             .pills
             .iter()
             .map(|p| &p.source)
+            .filter(|s| !s.kind.is_place())
             .chain(pending)
             .find(|s| s.same_as(source));
         if let Some(same) = earlier {
@@ -981,32 +994,31 @@ impl Draft {
         self.close_editor();
     }
 
-    /// Puts a place (machine, project, directory) in the chip row: one of
-    /// each, a new one replacing the old.
-    fn place(&mut self, source: Source) {
-        let same = |c: &Source| {
-            c.kind == source.kind
-                || matches!(
-                    (c.kind, source.kind),
-                    (Kind::Project, Kind::Directory) | (Kind::Directory, Kind::Project)
-                )
-        };
-        let at = match self.chips.iter().position(same) {
-            Some(at) => {
-                self.chips[at] = source;
-                at
+    /// Where the session runs: the base chips, each replaced by the place
+    /// pills of its kind in reading order, so the last one written wins.
+    /// Derived from the text alone, undo and paste move it with the words.
+    fn places(&self) -> Vec<Source> {
+        let mut places = self.chips.clone();
+        for pill in self.pills.iter().filter(|p| p.source.kind.is_place()) {
+            let kind = pill.source.kind;
+            let same = |c: &Source| {
+                c.kind == kind
+                    || matches!(
+                        (c.kind, kind),
+                        (Kind::Project, Kind::Directory) | (Kind::Directory, Kind::Project)
+                    )
+            };
+            match places.iter().position(same) {
+                Some(at) => places[at] = pill.source.clone(),
+                None => places.insert(1.min(places.len()), pill.source.clone()),
             }
-            None => {
-                self.chips.insert(1, source);
-                1
-            }
-        };
-        self.fresh = Some(at);
+        }
+        places
     }
 
     /// A token finished by a space typed or pasted in `region` becomes a
-    /// pill in place, its label in the text; a place leaves the text for
-    /// the chip row. Tokens that do not read, that Escape kept, or whose
+    /// pill in place, its label in the text; a place pill also sets where
+    /// the session runs. Tokens that do not read, that Escape kept, or whose
     /// space was not just typed (as after an undo) stay as they are. Each
     /// change is its own edit, so undo turns a pill back into its token.
     fn lift(&mut self, region: Range<usize>) -> bool {
@@ -1039,15 +1051,6 @@ impl Draft {
         let mut caret_after = caret;
         // from the last, so the earlier ranges still hold
         for (start, end, source) in found.into_iter().rev() {
-            if source.kind.is_place() {
-                let gone = end + 1;
-                if gone <= caret {
-                    caret_after -= gone - start;
-                }
-                self.replace(start..gone, "");
-                self.place(source);
-                continue;
-            }
             let label = source.label.clone();
             if end <= caret {
                 caret_after = caret_after + label.len() - (end - start);
@@ -1067,21 +1070,43 @@ impl Draft {
         true
     }
 
-    /// Tokens that do not read and will not be sent as references,
-    /// leaving out the one being typed.
-    fn unresolved(&self) -> Vec<Range<usize>> {
-        let text = self.message.text();
+    /// The `@` words that do not read, scanned once per text revision
+    /// and kept-as-text set, not on every frame.
+    fn broken(&mut self) -> &[Range<usize>] {
+        let key = (self.message.revision(), self.literal.len());
+        if self.scan.as_ref().is_none_or(|(at, _)| *at != key) {
+            let text = self.message.text();
+            let found = tokens(text)
+                .filter(|&(start, end)| !self.literal.iter().any(|k| *k == text[start + 1..end]))
+                .filter(|&(start, end)| {
+                    matches!(
+                        read(&text[start + 1..end]),
+                        Reading::Partial { .. } | Reading::Wrong(_) | Reading::Prefixes(_)
+                    )
+                })
+                .map(|(start, end)| start..end)
+                .collect();
+            self.scan = Some((key, found));
+        }
+        self.scan
+            .as_ref()
+            .map_or(&[], |(_, found)| found.as_slice())
+    }
+
+    /// What Start refuses: every token that does not read, wherever the
+    /// caret is, in the draft as it is now.
+    fn unresolved_all(&mut self) -> Vec<Range<usize>> {
+        self.broken().to_vec()
+    }
+
+    /// The tokens drawn red: those that do not read, leaving out the one
+    /// being typed.
+    fn unresolved(&mut self) -> Vec<Range<usize>> {
         let caret = self.message.selection().1;
-        tokens(text)
-            .filter(|&(start, end)| !(start < caret && caret <= end))
-            .filter(|&(start, end)| !self.literal.iter().any(|k| *k == text[start + 1..end]))
-            .filter(|&(start, end)| {
-                matches!(
-                    read(&text[start + 1..end]),
-                    Reading::Partial { .. } | Reading::Wrong(_) | Reading::Prefixes(_)
-                )
-            })
-            .map(|(start, end)| start..end)
+        self.broken()
+            .iter()
+            .filter(|r| !(r.start < caret && caret <= r.end))
+            .cloned()
             .collect()
     }
 
@@ -1109,15 +1134,15 @@ impl Draft {
     /// What Start sends: the message with its pills, and the places.
     fn summary(&self) -> String {
         let mut sources: Vec<String> = Vec::new();
-        for pill in &self.pills {
+        for pill in self.pills.iter().filter(|p| !p.source.kind.is_place()) {
             let line = format!("./{} \u{2190} {}", pill.source.name, pill.source.detail);
             if !sources.contains(&line) {
                 sources.push(line);
             }
         }
-        let places: Vec<&str> = self.chips.iter().map(|c| c.name.as_str()).collect();
+        let places: Vec<String> = self.places().into_iter().map(|c| c.name).collect();
         format!(
-            "Would start on {} with {} source{}: {}",
+            "on {} with {} source{}: {}",
             places.join(" in "),
             sources.len(),
             if sources.len() == 1 { "" } else { "s" },
@@ -1464,14 +1489,16 @@ fn editor(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, draft: &mut Draft
             );
             ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
             let w = Style::row().size(Sizing::Fixed(140.0), Sizing::FIT);
-            ui.container(Id::new("name-box"), &w, |ui| {
-                if focus {
-                    ui.focus(Id::new("name"));
-                }
-                let r = ui.text_field(Id::new("name"), &mut draft.name, "folder", &field);
-                done |= r.submitted;
-                close |= r.escaped;
-            });
+            if !source.kind.is_place() {
+                ui.container(Id::new("name-box"), &w, |ui| {
+                    if focus {
+                        ui.focus(Id::new("name"));
+                    }
+                    let r = ui.text_field(Id::new("name"), &mut draft.name, "folder", &field);
+                    done |= r.submitted;
+                    close |= r.escaped;
+                });
+            }
             if source.kind == Kind::Git {
                 ui.container(Id::new("branch-box"), &w, |ui| {
                     let r = ui.text_field(
@@ -1529,8 +1556,9 @@ fn chips(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, draft: &mut Draft)
     let mut clicked = None;
     let mut removed = None;
     let mut add = false;
+    let shown = draft.places();
     ui.container(Id::new("chips"), &rows, |ui| {
-        let count = draft.chips.len() + 1;
+        let count = shown.len() + 1;
         for line in 0..count.div_ceil(per) {
             let row = Style::row()
                 .size(Sizing::GROW, Sizing::FIT)
@@ -1538,7 +1566,7 @@ fn chips(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, draft: &mut Draft)
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("line").with(line as u64), &row, |ui| {
                 for at in line * per..((line + 1) * per).min(count) {
-                    if at == draft.chips.len() {
+                    if at == shown.len() {
                         add = icon_button(
                             ui,
                             marks,
@@ -1558,8 +1586,8 @@ fn chips(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, draft: &mut Draft)
                         styles,
                         marks,
                         Id::new("chip").with(at as u64),
-                        &draft.chips[at],
-                        (false, draft.fresh == Some(at)),
+                        &shown[at],
+                        (false, false),
                     );
                     if c {
                         clicked = Some(at);
@@ -1572,14 +1600,25 @@ fn chips(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, draft: &mut Draft)
         }
     });
     if let Some(at) = removed {
-        if draft.chips.get(at).is_some_and(Source::removable) {
-            draft.chips.remove(at);
+        // a place set in the text goes with its words; a base one leaves
+        // the row
+        let place = &shown[at];
+        match draft
+            .pills
+            .iter()
+            .find(|p| p.source == *place)
+            .map(|p| p.id)
+        {
+            Some(id) => {
+                draft.open_pill(id);
+                draft.remove_open();
+            }
+            None => draft.chips.retain(|c| c != place || !c.removable()),
         }
-        draft.fresh = None;
     } else if let Some(at) = clicked {
         // a place changes the way it was set: by a token, its strip
         // saying what fits
-        let prefix = match draft.chips[at].kind {
+        let prefix = match shown[at].kind {
             Kind::Machine => "machine:",
             Kind::Directory => "dir:",
             _ => "project:",
@@ -1934,11 +1973,14 @@ fn card(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, draft: &mut Draft) 
             draft.open_pill(pill.id);
             ui.request_frame();
         }
+        // Start and Enter check the draft as it is after this frame's edits,
+        // every token wherever the caret is
+        let blocked_at = draft.unresolved_all();
         let mut start = false;
         if response.submitted {
             // Enter with nothing to complete: Start, unless a token does not
             // read, which the caret then goes to
-            match unresolved.first() {
+            match blocked_at.first() {
                 Some(r) => {
                     draft.message.select(r.end, r.end);
                     draft.focus = true;
@@ -1952,7 +1994,7 @@ fn card(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, draft: &mut Draft) 
             .size(Sizing::GROW, Sizing::FIT)
             .gap(space::S8)
             .align(Align::Start, Align::Center);
-        let blocked = unresolved.len();
+        let blocked = blocked_at.len();
         let empty = draft.message.text().trim().is_empty();
         ui.container(Id::new("footer"), &footer, |ui| {
             let (hint, slot) = match blocked {
@@ -1976,6 +2018,7 @@ fn card(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, draft: &mut Draft) 
                 .size(Sizing::GROW, Sizing::FIT)
                 .padding(Edges::xy(space::S4, 0.0));
             ui.container(Id::new("notice"), &line, |ui| {
+                ui.label(Id::new("t"), "Would start", &styles.ui_medium, false);
                 ui.label(
                     Id::new("l"),
                     notice,
@@ -2071,14 +2114,48 @@ mod tests {
         assert_eq!(draft.message.text(), "fix ev#4127 now");
         assert_eq!(draft.pills[0].source.name, "pr-4127");
         // an unfinished or unreadable one stays as typed
-        let draft = Draft::new("Review @gh-pr:cirocosta/ev#tip and @gh:a/b");
+        let mut draft = Draft::new("Review @gh-pr:cirocosta/ev#tip and @gh:a/b");
         assert!(draft.pills.is_empty());
         assert_eq!(draft.unresolved(), vec![7..30]);
-        // a place leaves the text for the chip row, replacing the old one
+        // a place is a pill too, and sets where the session runs
         let draft = Draft::new("@project:agi fix it");
-        assert_eq!(draft.message.text(), "fix it");
-        assert_eq!(draft.chips[1].name, "agi");
-        assert_eq!(draft.chips.len(), 2);
+        assert_eq!(draft.message.text(), "agi fix it");
+        let places = draft.places();
+        assert_eq!(places[1].name, "agi");
+        assert_eq!(places.len(), 2);
+    }
+
+    #[test]
+    fn the_launch_target_follows_the_text_through_paste_undo_and_redo() {
+        let machine = |d: &Draft| d.places()[0].name.clone();
+        let mut draft = Draft::new("go ");
+        assert_eq!(machine(&draft), "local");
+        // two machines pasted at once: the last one written wins
+        draft.message.insert("@machine:a @machine:b ");
+        let region = draft.follow_edits().unwrap();
+        assert!(draft.lift(region));
+        assert_eq!(draft.message.text(), "go a b ");
+        assert_eq!(machine(&draft), "b");
+        // undo brings the tokens back as words: no pill, the old target
+        draft.message.set_text("go @machine:a @machine:b ");
+        draft.follow_edits();
+        assert!(draft.pills.is_empty());
+        assert_eq!(machine(&draft), "local");
+        // redo puts the pills' words back; typing a space attaches again
+        draft.message.set_text("go @machine:a @machine:b");
+        draft.follow_edits();
+        draft.message.insert(" ");
+        let region = draft.follow_edits().unwrap();
+        assert!(draft.lift(region));
+        assert_eq!(machine(&draft), "b");
+    }
+
+    #[test]
+    fn start_checks_every_token_wherever_the_caret_is() {
+        let mut draft = Draft::new("Review @gh-pr:a/b#tip");
+        // the caret is in the broken token: not drawn red, still refused
+        assert!(draft.unresolved().is_empty());
+        assert_eq!(draft.unresolved_all(), vec![7..21]);
     }
 
     #[test]

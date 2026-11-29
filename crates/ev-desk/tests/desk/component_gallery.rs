@@ -722,3 +722,40 @@ fn the_home_prefix_list_keeps_focus_in_the_message() {
         "undo brings the token back"
     );
 }
+
+#[test]
+fn a_broken_reference_pasted_with_enter_in_one_frame_does_not_start() {
+    use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, TextEvent, Time};
+
+    let (mut rig, _) = gallery_at(Section::Home);
+    rig.pump();
+    let chips = rig.rect_of("Add context").expect("the + of the chips");
+    rig.click(chips.0 + 500.0, chips.1 + 44.0);
+    // the scene's bare @ becomes a broken pull request, then Enter, all
+    // before one frame runs
+    rig.send(Event::Text(
+        TextEvent::Commit("gh-pr:cirocosta/ev#tip ".to_owned()),
+        Time::default(),
+    ));
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::Enter)
+            .with_modifiers(Modifiers::NONE)
+            .with_code(code::RETURN),
+    ));
+    rig.pump();
+    assert!(rig.rect_of("Would start").is_none(), "nothing started");
+    assert!(rig.rect_of("Fix the red reference, or esc on it").is_some());
+}
+
+#[test]
+fn start_is_refused_with_a_broken_reference_under_the_caret() {
+    let (mut rig, _) = gallery_at(Section::Home);
+    rig.pump();
+    let chips = rig.rect_of("Add context").expect("the + of the chips");
+    rig.click(chips.0 + 500.0, chips.1 + 44.0);
+    // the caret stays in the token: it is not drawn red, but Start refuses
+    rig.type_text("gh-pr:cirocosta/ev#tip");
+    assert!(rig.rect_of("Fix the red reference, or esc on it").is_some());
+    rig.click_label("Start");
+    assert!(rig.rect_of("Would start").is_none(), "nothing started");
+}
