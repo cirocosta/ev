@@ -1013,6 +1013,10 @@ pub(crate) struct Refs {
     /// Only plain sources are read: Home, where the mention picker has the
     /// places and plain words.
     pub(crate) sources_only: bool,
+    /// Pills an undo turned back into their tokens, with the token now
+    /// at their place: a redo that brings the label back brings the
+    /// pill, which the field's history does not hold.
+    undone: Vec<(String, Pill)>,
 }
 
 impl Refs {
@@ -1027,6 +1031,7 @@ impl Refs {
     /// Takes `message` as it is, with no pills: a text set from outside.
     pub(crate) fn reset(&mut self, message: &TextFieldState) {
         self.pills.clear();
+        self.undone.clear();
         self.open = None;
         self.scan = None;
         message.text().clone_into(&mut self.known);
@@ -1059,13 +1064,50 @@ impl Refs {
         let (from, old_end, new_len) = edit_between(&self.known, new);
         shift(&mut self.pills, from, old_end, new_len);
         // a pill that became the tail of an @ word (an undo bringing its
-        // token back) is that token again
+        // token back) is that token again; it is kept for a redo
+        let mut undone = Vec::new();
         self.pills.retain(|pill| {
             let word = new[..pill.range.start]
                 .rfind(char::is_whitespace)
                 .map_or(0, |at| at + 1);
-            !(word < pill.range.start && new[word..].starts_with('@'))
+            let back = word < pill.range.start && new[word..].starts_with('@');
+            if back {
+                let end = new[word..]
+                    .find(char::is_whitespace)
+                    .map_or(new.len(), |at| word + at);
+                let mut pill = pill.clone();
+                pill.range = word..end;
+                undone.push((new[word..end].to_owned(), pill));
+            }
+            !back
         });
+        // a redo: a token kept above is its label again, in its place
+        let mut restored = false;
+        self.undone.retain(|(token, pill)| {
+            let at = pill.range.start;
+            let label = &pill.source.label;
+            let was = self
+                .known
+                .get(at..)
+                .is_some_and(|t| t.starts_with(token.as_str()));
+            let ends = at + label.len();
+            let is = new.get(at..ends) == Some(label.as_str())
+                && new[ends..].chars().next().is_none_or(char::is_whitespace);
+            if was && is && (at..at + token.len()).contains(&from) {
+                let mut back = pill.clone();
+                back.range = at..ends;
+                self.pills.push(back);
+                restored = true;
+                return false;
+            }
+            // only the next edits can redo it
+            new.get(at..).is_some_and(|t| t.starts_with(token.as_str()))
+        });
+        if restored {
+            self.pills.sort_by_key(|p| p.range.start);
+        }
+        self.undone.extend(undone);
+        self.undone.truncate(32);
         if self
             .open
             .is_some_and(|id| !self.pills.iter().any(|p| p.id == id))

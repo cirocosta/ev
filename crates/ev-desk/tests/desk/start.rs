@@ -1075,3 +1075,24 @@ fn a_source_typed_while_the_session_is_made_stays_words_of_the_message() {
         "{sent:?}"
     );
 }
+
+#[test]
+fn undo_and_redo_of_a_pill_keep_its_source() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("review @cirocosta/ev ");
+    assert_eq!(rig.desk().start_message(), Some("review ev "));
+    // Cmd-Z gives the token back, Shift-Cmd-Z the pill
+    rig.cmd('z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some("review @cirocosta/ev "));
+    cmd_shift(&mut rig, 'z', code::Z);
+    assert_eq!(rig.desk().start_message(), Some("review ev "));
+    rig.type_text("now");
+    rig.click_label("Start");
+    rig.settle("the inputs were sent", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    let volumes = ledger.volumes.lock().unwrap();
+    let inputs = &volumes[0].1.inputs;
+    assert_eq!(inputs.len(), 1, "the redone pill is a source");
+    assert_eq!(inputs[0].repository, "https://github.com/cirocosta/ev.git");
+}
