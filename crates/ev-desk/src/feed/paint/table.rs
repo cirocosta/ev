@@ -170,29 +170,23 @@ fn fit(natural: &[Natural], room: f32, growth_room: f32) -> Vec<f32> {
         // it may run past the reading column. A column whose widest cell
         // is the word alone (a column of paths) goes before one where the
         // word sits in longer text, then the shortest first
+        // A table has a handful of columns: picking the next fitting
+        // word by a scan allocates nothing, on every row it prepares
         let mut room_left = room - total;
-        let mut tokens: Vec<usize> = (0..widths.len())
-            .filter(|&n| natural[n].word > widths[n])
-            .collect();
-        tokens.sort_by(|&a, &b| {
-            let key = |n: usize| {
-                (
-                    natural[n].line > natural[n].word,
-                    natural[n].word - widths[n],
-                )
-            };
-            let ((prose_a, need_a), (prose_b, need_b)) = (key(a), key(b));
-            prose_a.cmp(&prose_b).then(need_a.total_cmp(&need_b))
-        });
-        for n in tokens {
-            let need = natural[n].word - widths[n];
-            if need <= room_left {
+        for in_prose in [false, true] {
+            while room_left > 0.0 {
+                let next = (0..widths.len())
+                    .filter(|&n| (natural[n].line > natural[n].word) == in_prose)
+                    .map(|n| (n, natural[n].word - widths[n]))
+                    .filter(|&(_, need)| need > 0.0 && need <= room_left)
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                let Some((n, need)) = next else { break };
                 widths[n] = natural[n].word;
                 room_left -= need;
             }
         }
         // prose grows only within the reading column
-        let spare = growth_room.min(room) - widths.iter().sum::<f32>();
+        let spare = growth_room.min(room) - (room - room_left);
         if spare > 0.0 {
             let demand = |size: &Natural, width: f32| (size.growth - width).max(0.0);
             let needed = natural
