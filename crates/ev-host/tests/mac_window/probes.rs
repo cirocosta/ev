@@ -337,12 +337,25 @@ pub fn semantic_elements(env: &Env) {
             ],
             || format!("top-level elements: {top:?}"),
         );
+        // where (20, 30, 200, 40) of the flipped view is on the screen
+        let expected = env.window.convertRectToScreen(env.view.convertRect_toView(
+            NSRect::new(
+                objc2_foundation::NSPoint::new(20.0, 30.0),
+                objc2_foundation::NSSize::new(200.0, 40.0),
+            ),
+            None,
+        ));
+        let near = |frame: NSRect| {
+            (frame.origin.x - expected.origin.x).abs() < 1.0
+                && (frame.origin.y - expected.origin.y).abs() < 1.0
+                && (frame.size.width - 200.0).abs() < 1.0
+                && (frame.size.height - 40.0).abs() < 1.0
+        };
         let message = children.objectAtIndex(0);
         let frame: NSRect = objc2::msg_send![&*message, accessibilityFrame];
-        check(
-            (frame.size.width - 200.0).abs() < 1.0 && (frame.size.height - 40.0).abs() < 1.0,
-            || format!("the message's screen frame: {frame:?}"),
-        );
+        check(near(frame), || {
+            format!("the message's screen frame: {frame:?}, expected {expected:?}")
+        });
         let focused: bool = objc2::msg_send![&*message, isAccessibilityFocused];
         check(focused, || "the message is focused".into());
         let list = children.objectAtIndex(1);
@@ -353,6 +366,11 @@ pub fn semantic_elements(env: &Env) {
         let Some(item) = items.first() else { return };
         check(text(item, "label") == "core", || {
             "the attachment's label".into()
+        });
+        // a child is placed by its own rectangle, not offset by its parent's
+        let frame: NSRect = objc2::msg_send![&**item, accessibilityFrame];
+        check(near(frame), || {
+            format!("the attachment's screen frame: {frame:?}, expected {expected:?}")
         });
         let actions: Option<Retained<NSArray<AnyObject>>> =
             objc2::msg_send![&**item, accessibilityCustomActions];
