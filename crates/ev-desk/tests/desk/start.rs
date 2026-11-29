@@ -25,6 +25,11 @@ struct Ledger {
     sent: Mutex<Vec<(SessionKey, Command)>>,
     failures: Mutex<VecDeque<RequestError>>,
     hold: AtomicBool,
+    /// Followed sessions go live, and are sent what `streams` records
+    /// for them, instead of staying silent.
+    live: AtomicBool,
+    /// The events the server records from now on, by session id.
+    streams: Arc<Mutex<std::collections::HashMap<String, Vec<ev_protocol::Event>>>>,
 }
 
 struct Starter(Arc<Ledger>);
@@ -32,12 +37,46 @@ struct Starter(Arc<Ledger>);
 impl Source for Starter {
     fn follow(
         &self,
-        _session: SessionKey,
+        session: SessionKey,
         _after: u64,
         cancel: tokio_util::sync::CancellationToken,
-        _out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+        out: tokio::sync::mpsc::Sender<ev_live::Batch>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
+        if !self.0.live.load(Ordering::SeqCst) {
+            return Box::pin(async move { cancel.cancelled().await });
+        }
+        let streams = Arc::clone(&self.0.streams);
+        let id = session.id.to_string();
+        Box::pin(async move {
+            let live: ev_protocol::Event = serde_json::from_value(serde_json::json!({
+                "seq": 0, "time": "2026-10-18T12:00:00+02:00", "type": "live",
+                "live": {"status": {"activity": ""}, "controller": "", "text": ""}}))
+            .expect("live");
+            let signals = vec![
+                ev_live::Signal::Connected,
+                ev_live::Signal::Event(Box::new(live)),
+            ];
+            let _ = out.send(ev_live::Batch::now(signals)).await;
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
+                }
+                let more = streams
+                    .lock()
+                    .expect("streams")
+                    .get_mut(&id)
+                    .map(std::mem::take)
+                    .unwrap_or_default();
+                if !more.is_empty() {
+                    let signals = more
+                        .into_iter()
+                        .map(|e| ev_live::Signal::Event(Box::new(e)))
+                        .collect();
+                    let _ = out.send(ev_live::Batch::now(signals)).await;
+                }
+            }
+        })
     }
 
     fn watch(
@@ -904,4 +943,101 @@ fn split_panes_keep_the_home_message_when_its_async_origin_pane_closes() {
     assert!(ledger.sent.lock().unwrap().is_empty());
     rig.cmd('n', code::N);
     assert_eq!(rig.desk().start_message(), Some("keep this first message"));
+}
+
+/// The events of turn `n` of a started session: `prompt` and `answer`.
+fn turn(n: u32, prompt: &str, answer: &str) -> Vec<ev_protocol::Event> {
+    use serde_json::json;
+    let line = |seq: u32, kind: &str, body: serde_json::Value| {
+        let mut line = json!({"seq": seq, "time": "2026-10-18T10:00:00Z", "type": kind});
+        line[kind.replace('.', "_")] = body;
+        serde_json::from_value(line).expect("an event")
+    };
+    let seq = 1 + n * 5;
+    let (input, id) = (format!("i{n}"), format!("t{n}"));
+    let usage = json!({"input_tokens": 10, "output_tokens": 5});
+    vec![
+        line(
+            seq,
+            "input",
+            json!({"id": input, "text": prompt, "mode": "queue"}),
+        ),
+        line(seq + 1, "turn.start", json!({"id": id})),
+        line(
+            seq + 2,
+            "message",
+            json!({"role": "user", "text": prompt, "input": input}),
+        ),
+        line(
+            seq + 3,
+            "message",
+            json!({"role": "assistant", "text": answer}),
+        ),
+        line(
+            seq + 4,
+            "turn.end",
+            json!({"id": id, "status": "done", "usage": usage}),
+        ),
+    ]
+}
+
+/// The first message sent from Home is a send like any other: the new
+/// session's feed follows its answer as it streams, and keeps following
+/// it after the session moves into a column of its own.
+#[test]
+fn a_session_started_from_home_follows_its_answer_beside_another() {
+    use ev_desk::keys::{Action, PaneAction};
+    let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
+    let first = SessionKey::new("alpha", "first");
+    rig.desk().open_session(&first);
+    rig.nudge();
+    rig.cmd('n', code::N);
+    rig.type_text("list a hundred things");
+    rig.enter(false);
+    rig.settle("the session opens", |desk| {
+        desk.active_key().is_some_and(|key| *key != first)
+    });
+    let key = rig.desk().active_key().cloned().expect("a tab");
+    rig.settle("the first message is sent", |_| {
+        !ledger.sent.lock().expect("sent").is_empty()
+    });
+    let list = |from: usize| {
+        (from..from + 60)
+            .map(|n| format!("{n}. a thing worth listing on its own line"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let arrive = |rig: &mut Rig, events: Vec<ev_protocol::Event>| {
+        let rows = |desk: &mut ev_desk::app::Desk| {
+            let at = desk.tabs().find(&key).unwrap();
+            desk.tabs().get(at).unwrap().data.snapshot().rows.len()
+        };
+        let before = rows(rig.desk());
+        ledger
+            .streams
+            .lock()
+            .expect("streams")
+            .entry(key.id.to_string())
+            .or_default()
+            .extend(events);
+        rig.settle("the answer arrives", |desk| rows(desk) > before);
+        rig.pump();
+        let at = rig.desk().tabs().find(&key).unwrap();
+        let feed = &rig.desk().tabs().get(at).unwrap().data;
+        (feed.following(), feed.end_below())
+    };
+    assert_eq!(
+        arrive(&mut rig, turn(0, "list a hundred things", &list(1))),
+        (true, false),
+        "the first answer is followed"
+    );
+    rig.desk().run(Action::Pane(PaneAction::Beside));
+    rig.pump();
+    assert_eq!(rig.desk().panes().panes().len(), 2);
+    assert_eq!(
+        arrive(&mut rig, turn(1, "more", &list(61))),
+        (true, false),
+        "the moved session follows the next answer"
+    );
 }
