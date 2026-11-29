@@ -23,10 +23,10 @@ pub(crate) struct Forks {
     // only the original in-memory capture proves draft identity; matching
     // saved contents could identify a later edit with the same bytes.
     captures: Vec<(String, Capture)>,
-    /// A message's Fork asked where to cut: the one fork slot is taken
-    /// from the click, for that tab and that ask alone.
-    looking: Option<(u64, u64)>,
-    asks: u64,
+    /// The serial of the tab whose message's Fork asks where to cut: the
+    /// one fork slot is taken from the click. The hub always answers, and
+    /// nothing else frees it, so the serial alone names the ask.
+    looking: Option<u64>,
 }
 
 struct Capture {
@@ -49,9 +49,9 @@ pub enum Event {
     Prepared(Result<(ForkIntent, ForkRequest), String>),
     Sent(Result<Forked, RequestError>),
     Removed(Result<(), String>),
-    /// Where a message's Fork button cuts its session: for the tab of
-    /// that serial, answering that ask.
-    Point(u64, u64, Result<u64, String>),
+    /// Where a message's Fork button cuts its session, for the tab of
+    /// that serial.
+    Point(u64, Result<u64, String>),
 }
 
 fn source_of(intent: &ForkIntent) -> SessionKey {
@@ -140,8 +140,6 @@ impl Desk {
         }
     }
 
-    // keep validation and capture ordered before starting work
-    #[allow(clippy::too_many_lines)]
     /// `/fork`: forks after the latest message, with the composer's
     /// prompt and images as the fork's first input.
     pub(crate) fn start_fork(&mut self, index: usize, text: &str, revision: u64) {
@@ -155,27 +153,45 @@ impl Desk {
     /// A message's Fork button: asks where the message cuts the session,
     /// then forks there with no first input; the composer is left alone.
     pub(crate) fn fork_message(&mut self, index: usize, row: u64) {
-        let busy = self.fork_busy();
-        let Some(tab) = self.tabs.get_mut(index) else {
+        let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        if busy {
-            tab.data
-                .composer
-                .say("Wait for the fork operation to finish.");
+        let (key, serial) = (tab.key.clone(), tab.serial);
+        // what refuses now refuses before the slot is held for an answer
+        if let Some(why) = self.fork_refusal(&key) {
+            if let Some(tab) = self.tabs.get_mut(index) {
+                tab.data.composer.say(why);
+            }
             return;
         }
-        let (key, serial) = (tab.key.clone(), tab.serial);
-        self.forks.asks += 1;
-        let ask = self.forks.asks;
-        self.forks.looking = Some((serial, ask));
+        self.forks.looking = Some(serial);
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         self.wiring
             .hub()
             .fork_point(&key, ev_live::RowId(row), move |answer| {
                 let answer = answer.map_err(|e| e.to_string());
-                inbox.push(Mail::Fork(Event::Point(serial, ask, answer)), &waker);
+                inbox.push(Mail::Fork(Event::Point(serial, answer)), &waker);
             });
+    }
+
+    /// Why a fork of `source` cannot start now, if it cannot: no place to
+    /// save its intent, another fork holds the slot, or a saved intent of
+    /// this source waits for Retry.
+    fn fork_refusal(&self, source: &SessionKey) -> Option<&'static str> {
+        if self.forks.directory.is_none() {
+            Some("Forking needs a writable viewer state directory.")
+        } else if self.fork_busy() {
+            Some("Wait for the fork operation to finish.")
+        } else if self
+            .forks
+            .saved
+            .iter()
+            .any(|intent| source_of(intent) == *source)
+        {
+            Some("Use Retry saved fork to resume the existing request.")
+        } else {
+            None
+        }
     }
 
     /// Forks the session of tab `index` after message `at`, or after
@@ -183,34 +199,27 @@ impl Desk {
     /// composer's text and images are the fork's input.
     #[allow(clippy::too_many_lines)] // one fork's checks and its preparation
     fn begin_fork(&mut self, index: usize, prompt: &str, at: Option<u64>, draft: Option<u64>) {
+        let Some(source) = self.tabs.get(index).map(|tab| tab.key.clone()) else {
+            return;
+        };
+        let refusal = self.fork_refusal(&source);
         let directory = self.forks.directory.clone();
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
-        let source = tab.key.clone();
         let serial = tab.serial;
         let seq = at.or(tab.data.facts().fork_seq());
         let composer = &mut tab.data.composer;
         if draft.is_some() {
             composer.cancel_initial();
         }
+        if let Some(why) = refusal {
+            composer.say(why);
+            return;
+        }
         let Some(dir) = directory else {
-            composer.say("Forking needs a writable viewer state directory.");
             return;
         };
-        if self.forks.loading || self.forks.active.is_some() || self.forks.looking.is_some() {
-            composer.say("Wait for the fork operation to finish.");
-            return;
-        }
-        if self
-            .forks
-            .saved
-            .iter()
-            .any(|intent| source_of(intent) == source)
-        {
-            composer.say("Use Retry saved fork to resume the existing request.");
-            return;
-        }
         if draft.is_some() && composer.sending() {
             composer.say("Wait for the current send to finish before forking.");
             return;
@@ -343,12 +352,13 @@ impl Desk {
         if self.fork_busy() {
             return;
         }
-        let source = tab.key.clone();
-        let Some(dir) = self.forks.directory.clone() else {
+        let Some(dir) = self.forks.directory.as_deref() else {
             return;
         };
+        // drawn every frame: nothing is cloned unless a Retry is pressed
+        let mut pressed = None;
         for (index, intent) in self.forks.saved.iter().enumerate() {
-            if source_of(intent) != source {
+            if intent.machine != *tab.key.machine || intent.source != *tab.key.id {
                 continue;
             }
             let label = if intent.created {
@@ -364,33 +374,45 @@ impl Desk {
                 })
                 .clicked()
             {
-                let target = intent.target.clone();
-                let path = intent.path(&dir);
-                let expected = intent.clone();
-                let result = self.fork_worker(move || {
-                    Event::Prepared((|| {
-                        let intent: ForkIntent = atomic::read_json(&path)
-                            .ok_or("The saved fork is no longer readable or pending.")?;
-                        intent.validate().map_err(str::to_owned)?;
-                        if intent != expected {
-                            return Err(
-                                "The saved fork changed. Reopen the viewer to reload it.".into()
-                            );
-                        }
-                        let images = read_images(&dir, &intent)?;
-                        let request = request(&intent, images);
-                        Ok((intent, request))
-                    })())
-                });
-                match result {
-                    Ok(()) => {
-                        self.forks.active = Some(Attempt { source, target });
-                    }
-                    Err(error) => {
-                        self.fork_notice(&source, format!("Could not recover fork: {error}"));
-                    }
-                }
+                pressed = Some((index, dir.to_owned()));
                 break;
+            }
+        }
+        let Some((index, dir)) = pressed else {
+            return;
+        };
+        self.retry_fork(index, dir);
+    }
+
+    /// Prepares the saved intent `index` again from its record, as it was
+    /// saved: a record that changed or went is said, not sent.
+    fn retry_fork(&mut self, index: usize, dir: PathBuf) {
+        let Some(intent) = self.forks.saved.get(index) else {
+            return;
+        };
+        let source = source_of(intent);
+        let target = intent.target.clone();
+        let path = intent.path(&dir);
+        let expected = intent.clone();
+        let result = self.fork_worker(move || {
+            Event::Prepared((|| {
+                let intent: ForkIntent = atomic::read_json(&path)
+                    .ok_or("The saved fork is no longer readable or pending.")?;
+                intent.validate().map_err(str::to_owned)?;
+                if intent != expected {
+                    return Err("The saved fork changed. Reopen the viewer to reload it.".into());
+                }
+                let images = read_images(&dir, &intent)?;
+                let request = request(&intent, images);
+                Ok((intent, request))
+            })())
+        });
+        match result {
+            Ok(()) => {
+                self.forks.active = Some(Attempt { source, target });
+            }
+            Err(error) => {
+                self.fork_notice(&source, format!("Could not recover fork: {error}"));
             }
         }
     }
@@ -407,36 +429,48 @@ impl Desk {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn fork_event(&mut self, event: Event) {
         self.again = true;
-        if let Event::Loaded(saved, invalid) = event {
-            self.forks.loading = false;
-            self.forks.saved = saved;
-            if invalid {
-                self.notify(
-                    "Some saved forks could not be read; their records were left in place.".into(),
-                );
-            }
-            return;
-        }
-        if let Event::Point(serial, ask, answer) = event {
-            // only the ask that holds the slot, for the tab that asked: a
-            // tab closed and opened again under the same session is another
-            if self.forks.looking != Some((serial, ask)) {
-                return;
-            }
-            self.forks.looking = None;
-            let Some(index) = self.tabs.find_serial(serial) else {
-                return;
-            };
-            match answer {
-                Ok(seq) => self.begin_fork(index, "", Some(seq), None),
-                Err(error) => {
-                    if let Some(tab) = self.tabs.get_mut(index) {
-                        tab.data.composer.say(format!("Could not fork: {error}"));
-                    }
+        match event {
+            Event::Loaded(saved, invalid) => {
+                self.forks.loading = false;
+                self.forks.saved = saved;
+                if invalid {
+                    self.notify(
+                        "Some saved forks could not be read; their records were left in place."
+                            .into(),
+                    );
                 }
             }
+            Event::Point(serial, answer) => self.fork_point_answered(serial, answer),
+            Event::Prepared(_) | Event::Sent(_) | Event::Removed(_) => self.outbox_reply(event),
+        }
+    }
+
+    /// Where a message's fork cuts arrived: the slot is freed, and the
+    /// fork starts there if its tab is still the one that asked.
+    fn fork_point_answered(&mut self, serial: u64, answer: Result<u64, String>) {
+        // a tab closed and opened again under the same session has another
+        // serial, and gets nothing
+        if self.forks.looking != Some(serial) {
             return;
         }
+        self.forks.looking = None;
+        let Some(index) = self.tabs.find_serial(serial) else {
+            return;
+        };
+        match answer {
+            Ok(seq) => self.begin_fork(index, "", Some(seq), None),
+            Err(error) => {
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    tab.data.composer.say(format!("Could not fork: {error}"));
+                }
+            }
+        }
+    }
+
+    /// A step of the active fork's outbox finished: prepared, sent or
+    /// removed. A failure frees the slot and says why.
+    #[allow(clippy::too_many_lines)] // one outbox's replies, in order
+    fn outbox_reply(&mut self, event: Event) {
         let Some(active) = &self.forks.active else {
             return;
         };
@@ -448,7 +482,8 @@ impl Desk {
             .clone()
             .expect("active fork has an outbox directory");
         let fail = match event {
-            Event::Loaded(..) | Event::Point(..) => unreachable!(),
+            // fork_event takes these itself
+            Event::Loaded(..) | Event::Point(..) => return,
             Event::Prepared(Ok((intent, mut request))) => {
                 self.forks.saved.retain(|old| old.target != target);
                 let created = intent.created;
@@ -485,14 +520,19 @@ impl Desk {
             }
             Event::Sent(Ok(forked)) => {
                 self.forks.open = Some((source.clone(), forked.target));
-                let Some(mut intent) = self
+                let intent = self
                     .forks
                     .saved
                     .iter()
                     .find(|intent| intent.target == target)
-                    .cloned()
-                else {
-                    return;
+                    .cloned();
+                // without its saved request the slot would stay held for good
+                let Some(mut intent) = intent else {
+                    return self.fork_failed(
+                        &source,
+                        &target,
+                        "Fork created, but its saved request went missing.".into(),
+                    );
                 };
                 if let Err(error) = forked.first_input {
                     format!(
@@ -539,16 +579,22 @@ impl Desk {
                 return;
             }
         };
+        self.fork_failed(&source, &target, fail);
+    }
+
+    /// Ends the active fork with `why`: the slot is free, and the draft's
+    /// capture goes with a target no saved intent keeps.
+    fn fork_failed(&mut self, source: &SessionKey, target: &str, why: String) {
         if !self
             .forks
             .saved
             .iter()
             .any(|intent| intent.target == target)
         {
-            self.forks.captures.retain(|(id, _)| *id != target);
+            self.forks.captures.retain(|(id, _)| id != target);
         }
         self.forks.active = None;
-        self.fork_notice(&source, fail);
+        self.fork_notice(source, why);
     }
 
     /// Whether a fork is being prepared, created or finished: another
