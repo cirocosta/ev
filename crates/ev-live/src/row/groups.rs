@@ -18,12 +18,7 @@ const NOUNS: usize = 14;
 /// The parts a tally keeps before it sums the rest.
 const PARTS: usize = 3;
 /// The memory actions a memory group tallies apart.
-const ACTIONS: [(&str, &str); 4] = [
-    ("add", "added"),
-    ("update", "updated"),
-    ("forget", "forgotten"),
-    ("search", "searched"),
-];
+const ACTIONS: [&str; 4] = ["add", "update", "forget", "search"];
 
 /// The index of a tool's noun, in the order of [`NOUN_NAMES`].
 fn noun_index(name: &str) -> u8 {
@@ -101,7 +96,7 @@ impl Contrib {
         let mem_action = if name == "memory" && ok {
             ACTIONS
                 .iter()
-                .position(|(a, _)| *a == action)
+                .position(|a| *a == action)
                 .map_or(0, |at| u8::try_from(at).map_or(0, |n| n + 1))
         } else {
             0
@@ -259,7 +254,7 @@ impl Agg {
             }
         };
         if self.non_memory == 0 {
-            for ((verb, _), count) in ACTIONS.iter().zip(self.actions) {
+            for (verb, count) in ACTIONS.iter().zip(self.actions) {
                 add(memory_words(verb), count);
             }
             add(memory_words(""), self.other - self.other_skipped);
