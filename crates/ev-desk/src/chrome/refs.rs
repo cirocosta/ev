@@ -144,6 +144,9 @@ pub(crate) struct Source {
     pub(crate) detail: String,
     /// The branch of a repository; empty means the remote's default.
     pub(crate) branch: String,
+    /// The full hash a repository is pinned to; empty means the branch's
+    /// tip when the session starts.
+    pub(crate) commit: String,
     /// What a pill says in the text: the repository, `repo#123`, the key.
     pub(crate) label: String,
     /// What the server copies: the Git endpoint, the pull request's or the
@@ -159,8 +162,16 @@ impl Source {
             name: name.into(),
             detail: detail.into(),
             branch: branch.into(),
+            commit: String::new(),
             label: name.into(),
             url: String::new(),
+        }
+    }
+
+    fn pinned(self, commit: &str) -> Self {
+        Self {
+            commit: commit.into(),
+            ..self
         }
     }
 
@@ -184,14 +195,19 @@ impl Source {
         };
         match self.kind {
             Kind::Git => {
+                // the short GitHub form has no room for a commit
                 let base = match self.detail.strip_prefix("github.com/") {
-                    Some(repo) if self.url.starts_with("https://github.com/") => repo.to_owned(),
+                    Some(repo)
+                        if self.url.starts_with("https://github.com/") && self.commit.is_empty() =>
+                    {
+                        repo.to_owned()
+                    }
                     _ => format!("git:{}", self.url),
                 };
-                named(if self.branch.is_empty() {
-                    base
-                } else {
-                    format!("{base}#{}", self.branch)
+                named(match (self.branch.is_empty(), self.commit.is_empty()) {
+                    (true, true) => base,
+                    (false, true) => format!("{base}#{}", self.branch),
+                    _ => format!("{base}#{}#{}", self.branch, self.commit),
                 })
             }
             _ => named(self.url.clone()),
@@ -208,6 +224,7 @@ impl Source {
             Kind::Git => {
                 input.repository.clone_from(&self.url);
                 input.branch.clone_from(&self.branch);
+                input.commit.clone_from(&self.commit);
             }
             Kind::Pull => input.pull_request.clone_from(&self.url),
             Kind::Jira if !self.url.is_empty() => input.jira.clone_from(&self.url),
@@ -225,7 +242,10 @@ impl Source {
 
     /// The same thing referenced twice is one source.
     pub(crate) fn same_as(&self, other: &Source) -> bool {
-        self.kind == other.kind && self.detail == other.detail && self.branch == other.branch
+        self.kind == other.kind
+            && self.detail == other.detail
+            && self.branch == other.branch
+            && self.commit == other.commit
     }
 
     pub(crate) fn removable(&self) -> bool {
@@ -488,6 +508,7 @@ pub(crate) fn read(token: &str) -> Reading {
             };
             Reading::Ready {
                 source: Source::new(Kind::Git, &folder, &shown, branch)
+                    .pinned(commit)
                     .labeled(&inferred)
                     .at(endpoint),
                 title: "Git repository".into(),
@@ -1110,8 +1131,10 @@ impl Refs {
         for pill in &mut self.pills {
             if pill.source.same_as(&source) {
                 pill.source.name.clone_from(&name);
-                if pill.source.kind == Kind::Git {
+                // a commit belongs to its branch: another branch drops it
+                if pill.source.kind == Kind::Git && pill.source.branch != branch {
                     pill.source.branch.clone_from(&branch);
+                    pill.source.commit.clear();
                 }
             }
         }
