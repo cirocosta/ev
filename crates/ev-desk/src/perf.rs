@@ -855,20 +855,32 @@ fn tab_catch_up(run: &mut Run) {
                     .all(|t| matches!(t.data.slot().load().status, Status::Live))
         });
         let (mut slowest, mut frames) = (0u64, 0u64);
+        // what the costliest frame of each switch prepared on this thread
+        // and drew: the rows in view, not the rows the tab missed
+        let (mut prepared, mut drawn) = (0u64, 0u64);
+        let inline = |bench: &mut dyn Bench| {
+            bench.desk().feed().map_or((0, 0), |f| {
+                let view = f.view();
+                let rows = view.layout().map_or(0, |l| u64::from(l.visible_rows));
+                (view.surface().stats().prepares_inline, rows)
+            })
+        };
         for tab in 1..TABS {
             bench.desk().activate_tab(tab);
             bench.nudge();
-            let mut costliest: Option<(ev_gauge::Sample, FrameStats)> = None;
+            let mut costliest: Option<(ev_gauge::Sample, FrameStats, u64, u64)> = None;
             let started = Instant::now();
             loop {
+                let (before, _) = inline(bench);
                 let (sample, stats) = bench.measured();
+                let (after, rows) = inline(bench);
                 frames += 1;
                 slowest = slowest.max(sample.nanos);
                 if costliest
                     .as_ref()
-                    .is_none_or(|(c, _)| sample.instructions > c.instructions)
+                    .is_none_or(|(c, ..)| sample.instructions > c.instructions)
                 {
-                    costliest = Some((sample, stats));
+                    costliest = Some((sample, stats, after.saturating_sub(before), rows));
                 }
                 let done = bench
                     .desk()
@@ -885,13 +897,18 @@ fn tab_catch_up(run: &mut Run) {
                 std::thread::sleep(Duration::from_millis(1));
                 bench.nudge();
             }
-            if let Some((sample, stats)) = costliest {
+            if let Some((sample, stats, inline_rows, rows)) = costliest {
                 sums.add(&stats, sample.allocs);
                 run.record(sample);
+                prepared += inline_rows;
+                drawn += rows;
             }
         }
         run.note("slowest_frame_us", slowest as f64 / 1000.0);
         run.note("frames_per_switch", frames as f64 / (TABS - 1) as f64);
+        let switches = (TABS - 1) as f64;
+        run.note("costliest_prepared_inline", prepared as f64 / switches);
+        run.note("costliest_visible_rows", drawn as f64 / switches);
         finish(bench, run, &sums);
     });
 }
