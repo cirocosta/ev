@@ -27,9 +27,12 @@ impl FeedTab {
             .filter(|(session, _)| *session == self.key)
             .map(|(_, id)| *id)
             .collect();
-        if ids.is_empty() {
-            return false;
-        }
+        !ids.is_empty() && self.bump_rows(&ids)
+    }
+
+    /// Prepares the shown rows among `ids` again, keeping each old chunk on
+    /// screen until its new one is ready; returns whether any was shown.
+    fn bump_rows(&mut self, ids: &[u64]) -> bool {
         let changes: Vec<Change> = ids
             .iter()
             .filter_map(|id| self.index_of(*id))
@@ -38,7 +41,7 @@ impl FeedTab {
         if changes.is_empty() {
             return false;
         }
-        self.list = self.list.with_bumped(&ids);
+        self.list = self.list.with_bumped(ids);
         self.view
             .surface_mut()
             .set_rows(self.list.clone(), &changes);
@@ -55,19 +58,7 @@ impl FeedTab {
     /// Prepares every row that holds a diagram again, in the theme now
     /// shown; the old tiles stay until the new ones are ready.
     pub fn theme_changed(&mut self, diagrams: &[u64]) {
-        let ids: Vec<u64> = diagrams.to_vec();
-        let changes: Vec<Change> = ids
-            .iter()
-            .filter_map(|id| self.index_of(*id))
-            .map(one)
-            .collect();
-        if changes.is_empty() {
-            return;
-        }
-        self.list = self.list.with_bumped(&ids);
-        self.view
-            .surface_mut()
-            .set_rows(self.list.clone(), &changes);
+        self.bump_rows(diagrams);
     }
 
     /// The ids of the rows of this feed that hold a diagram or an SVG
