@@ -183,6 +183,8 @@ final class PullChangesModel {
     private func loadChanges(refreshDiscussion: Bool) async -> Task<Void, Never>? {
         generation += 1
         let asked = generation
+        // the page shown keeps its placement if this load fails.
+        let retained = placing
         placing = asked
         refreshing = true
         defer {
@@ -244,15 +246,23 @@ final class PullChangesModel {
             }
         } catch {
             discussion.cancel()
-            failed(error, asked: asked)
+            failed(error, asked: asked, retained: retained)
             return nil
         }
     }
 
     /// A first page that failed. A load given up on says nothing, and
-    /// leaves the page as it was.
-    private func failed(_ error: any Error, asked: Int) {
-        guard asked == generation, let text = ErrorText(error) else { return }
+    /// leaves the page as it was, its placement included: `retained` is
+    /// the load whose threads the page shown may place.
+    private func failed(_ error: any Error, asked: Int, retained: Int) {
+        guard asked == generation else { return }
+        // an older page still being prepared commits after this; else the
+        // page shown is still the one placed (#1905 review).
+        let placeable = disclosed < asked && preparing != nil ? disclosed : retained
+        guard let text = ErrorText(error) else {
+            placing = placeable
+            return
+        }
         if (error as? EvError)?.status == 409 {
             // the server refused the newest read: the pair on screen, and
             // any older page still being prepared, are gone. The rows stay
@@ -262,9 +272,8 @@ final class PullChangesModel {
             preparing = nil
             disclosed = asked
             stale = true
-        } else if disclosed < asked, preparing != nil {
-            // an older page still being prepared commits after this.
-            placing = disclosed
+        } else {
+            placing = placeable
         }
         self.error = text
         loaded = true
