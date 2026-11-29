@@ -50,7 +50,9 @@ fn memory_opens_at_the_journal_file_size_limit() {
         r#"{{"id":"m0000000001","level":"machine","text":"fixture"}}"#
     )
     .unwrap();
-    let status = std::process::Command::new("sh")
+    // piped: under the childs file size limit, libtests own report
+    // fails to reach a stdout that is a regular file past that size.
+    let output = std::process::Command::new("sh")
         .args(["-c", "trap '' XFSZ; exec \"$@\"", "replay-file-limit"])
         .arg(std::env::current_exe().unwrap())
         .args([
@@ -59,9 +61,14 @@ fn memory_opens_at_the_journal_file_size_limit() {
             "--nocapture",
         ])
         .env(FIXTURE, dir.path())
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success());
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
