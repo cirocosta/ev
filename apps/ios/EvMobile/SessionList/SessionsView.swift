@@ -442,6 +442,9 @@ struct SessionRow: View {
             let more = (session.question?.questions.count ?? 1) - 1
             return "Asks: \(asked)" + (more > 0 ? " (and \(more) more)" : "")
         }
+        if session.planReady {
+            return "Plan ready for review"
+        }
         if session.status == "running", !session.activity.isEmpty {
             return session.activity.sentenceCased
         }
@@ -476,10 +479,13 @@ extension SessionInfo {
         return label.next.isEmpty ? stands : stands + " " + label.next
     }
 
-    /// The status a row's glyph shows: a setback of a session at rest has
-    /// a mark of its own.
+    /// The status a row's glyph shows: a plan that waits for review and a
+    /// setback of a session at rest each have a mark of their own.
     var glyph: String {
-        switch setback {
+        if planReady {
+            return "plan"
+        }
+        return switch setback {
         case .failed: "failed"
         case .blocked: "blocked"
         case nil: status
@@ -514,6 +520,9 @@ struct SessionPeek: View {
                         Text(query.hint).font(.footnote).foregroundStyle(Theme.inkDim)
                     }
                 }
+            } else if session.planReady {
+                Text("Plan ready for review")
+                    .font(.subheadline.weight(.medium))
             } else if let said = session.said {
                 // where it stands, in the server's words.
                 Text(inlineMarkdown(said))
