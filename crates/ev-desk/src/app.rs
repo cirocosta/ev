@@ -233,6 +233,7 @@ pub struct Desk {
     /// How many answers of attachments the window took.
     pub(crate) attach_consumed: u64,
     pub(crate) forks: crate::fork_ops::Forks,
+    pub(crate) questions: crate::question_ops::Questions,
     /// Saves of a title or description the server has not answered.
     pub(crate) details_saves: Vec<crate::details_ops::Save>,
     pub(crate) goal_sent: Vec<crate::details_ops::GoalSent>,
@@ -781,6 +782,7 @@ impl Desk {
             attach_worker: None,
             attach_consumed: 0,
             forks: crate::fork_ops::Forks::default(),
+            questions: crate::question_ops::Questions::default(),
             sidebar_drag: None,
             filters: Filters::default(),
             filter_dirty: false,
@@ -907,6 +909,7 @@ impl Desk {
             focused: crate::palette_ops::Focused::default(),
         };
         desk.load_forks();
+        desk.load_questions();
         desk.apply_seen();
         desk.restore(launch, &open);
         #[cfg(target_os = "macos")]
@@ -1289,6 +1292,9 @@ impl Desk {
         self.apply_pane_drop(ui);
         self.prepare_workbench(ui);
         self.sync(ui);
+        // after the snapshots moved: a session whose follow came back sends
+        // its lost card replies again. no work while none is on its way.
+        self.observe_questions();
         self.declare(ui);
         for serial in reloads {
             self.settle_file_reload(ui, serial);
@@ -1444,6 +1450,7 @@ impl Desk {
                     .observe_decision(hub, &self.requests, &tab.key, Some(&slot));
             }
         }
+        self.observe_questions();
     }
 
     /// The last generation the held sidebar refreshed, even if no facts

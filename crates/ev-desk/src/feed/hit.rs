@@ -46,6 +46,33 @@ pub enum Hit {
     Prompt,
     /// Jumps to the turn that received a delegated voice input.
     VoiceTurn,
+    /// A control of a nonblocking question card.
+    Card(CardAct),
+}
+
+/// What a control of a nonblocking question card asks for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CardAct {
+    /// Opens the reply panel in the composer.
+    Reply,
+    /// Folds the card to a line; it stays open on the owner.
+    Later,
+    /// Unfolds a card put away with Later.
+    Show,
+    /// Queues the saved answer again after its delivery was interrupted.
+    Resume,
+    /// Sends again, exactly, an operation whose answer was lost.
+    Retry,
+}
+
+impl CardAct {
+    const ALL: [Self; 5] = [
+        Self::Reply,
+        Self::Later,
+        Self::Show,
+        Self::Resume,
+        Self::Retry,
+    ];
 }
 
 // ready Mermaid canvas press; it carries no source or row index.
@@ -78,6 +105,7 @@ impl Hit {
             Self::VoiceTurn => (18, 0),
             Self::Fit => (15, 0),
             Self::ExpandSvg => (17, 0),
+            Self::Card(act) => (21, act as u64),
         };
         LINK | (kind << KIND_SHIFT) | payload
     }
@@ -104,6 +132,7 @@ impl Hit {
             18 if payload == 0 => Self::VoiceTurn,
             15 => Self::Fit,
             17 if payload == 0 => Self::ExpandSvg,
+            21 => Self::Card(*CardAct::ALL.get(usize::try_from(payload).ok()?)?),
             _ => return None,
         })
     }
@@ -134,6 +163,11 @@ mod tests {
             Hit::VoiceTurn,
             Hit::Fit,
             Hit::ExpandSvg,
+            Hit::Card(CardAct::Reply),
+            Hit::Card(CardAct::Later),
+            Hit::Card(CardAct::Show),
+            Hit::Card(CardAct::Resume),
+            Hit::Card(CardAct::Retry),
         ] {
             assert_eq!(Hit::decode(hit.id()), Some(hit));
             assert_ne!(hit.id() & LINK, 0, "{hit:?} shows the hand");

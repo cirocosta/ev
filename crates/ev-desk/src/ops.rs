@@ -874,6 +874,7 @@ impl Desk {
                 Mail::ProjectRepos(ticket, repos) => self.project_repositories(ticket, &repos),
                 Mail::Refreshed(serial, key, answer) => self.refreshed(serial, &key, answer),
                 Mail::Fork(event) => self.fork_event(event),
+                Mail::Question(event) => self.question_event(event),
                 Mail::Plan(key, generation, draft) => self.plan_answer(&key, generation, draft),
                 Mail::Review(serial, ticket, answer) => {
                     self.review_answer(ui, serial, ticket, answer);

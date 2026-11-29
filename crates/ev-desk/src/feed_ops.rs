@@ -148,6 +148,11 @@ impl Desk {
                 }
             }
             Hit::Composer => self.resume_question_at(tab_index, click, &row),
+            Hit::Card(act) => {
+                if click.hit.present {
+                    self.card_act(tab_index, &row, act);
+                }
+            }
         }
         self.again = true;
     }
@@ -375,7 +380,12 @@ impl Desk {
         let hub = self.wiring.hub();
         let snap = std::sync::Arc::clone(tab.data.facts());
         let key = tab.key.clone();
-        let question = snap.question.as_deref();
+        // a question that waits comes first; a card's reply panel only
+        // while none does
+        let replying = tab.data.composer.replying.clone();
+        let card = replying.as_deref().filter(|_| snap.question.is_none());
+        let question = snap.question.as_deref().or(card);
+        let mut card_reply = None;
         let composer = &mut tab.data.composer;
         // Enter steers a running turn; Cmd-Enter queues; with no turn
         // both start one
@@ -437,10 +447,21 @@ impl Desk {
             if let Some(delta) = out.answer.step
                 && let Some(replies) = composer.form.go(delta, question.questions.len())
             {
-                composer.send_answer(hub, &key, question, replies);
+                if card.is_some() {
+                    card_reply = Some((question.id.clone(), replies));
+                    composer.replying = None;
+                    composer.focus();
+                } else {
+                    composer.send_answer(hub, &key, question, replies);
+                }
             }
             if out.answer.message_mode {
-                composer.form.message_mode = true;
+                if card.is_some() {
+                    // the card stays open on the owner; the panel goes
+                    composer.replying = None;
+                } else {
+                    composer.form.message_mode = true;
+                }
                 composer.focus();
             }
         }
@@ -506,6 +527,9 @@ impl Desk {
         }
         if let Some(objective) = goal {
             self.run_slash_at(tab_index, crate::slash::Command::Goal, Some(&objective));
+        }
+        if let Some((question, replies)) = card_reply {
+            self.reply_card(key, &question, replies);
         }
         self.again = true;
     }

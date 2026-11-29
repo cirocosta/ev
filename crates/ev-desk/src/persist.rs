@@ -333,6 +333,10 @@ impl Persist {
         self.records.fork_intents()
     }
 
+    pub(crate) fn question_directory(&self) -> std::path::PathBuf {
+        self.records.question_operations()
+    }
+
     /// Reads the records of `records` and starts the writer.
     pub fn open(records: Records) -> std::io::Result<(Self, Restored)> {
         Self::open_inner(

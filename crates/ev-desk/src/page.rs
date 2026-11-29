@@ -825,6 +825,7 @@ impl Desk {
 
     /// The composer of the active tab, declared in the tab's scope so its
     /// state belongs to the session.
+    #[allow(clippy::too_many_lines)] // one tab composer: its waits, view and outcome
     fn composer_page(&mut self, ui: &mut Ui, index: usize, pane_height: f32) {
         let requests = std::sync::Arc::clone(&self.requests);
         let Some(serial) = self.tabs.get(index).map(|tab| tab.serial) else {
@@ -857,7 +858,8 @@ impl Desk {
             question: shown.question_row.filter(|_| !shown.closed),
             busy: tab.data.composer.decision_row(),
             note,
-            ..crate::feed::model::Waits::default()
+            cards: self.questions.cards(&tab.key),
+            revision: 0,
         };
         tab.data.set_waits(waits);
         let planning = snap.facts.planning.as_ref().is_some_and(|p| p.enabled);
@@ -867,10 +869,11 @@ impl Desk {
             .as_ref()
             .map(|goal| crate::slash::Stand::of(goal, snap.running));
         let state = self.voice.state();
+        let replying = tab.data.composer.replying.clone();
         let view = View {
             mode: composer::Mode::of(planning, stand),
             machine: Some(&tab.key.machine),
-            question: snap.question.as_deref(),
+            question: snap.question.as_deref().or(replying.as_deref()),
             running: snap.running,
             shell_running: snap.human_shell_running,
             closed: snap.closed,

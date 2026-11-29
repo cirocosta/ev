@@ -287,6 +287,9 @@ struct SlashSent {
 pub struct Composer {
     /// The text field's state: the draft.
     pub field: TextFieldState,
+    /// The nonblocking question card the reader chose to reply to: its
+    /// panel takes the box's place until it is sent or put away.
+    pub replying: Option<Arc<Question>>,
     sent: Option<Sent>,
     /// The input id of the last failed send, with what it carried (see
     /// [`fingerprint`]).
