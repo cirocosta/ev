@@ -1485,3 +1485,56 @@ fn a_press_on_the_dim_around_the_picture_closes_and_one_on_it_does_not() {
         "the dim closes it"
     );
 }
+
+#[test]
+fn a_picture_zoomed_past_the_window_fits_and_closes_with_the_pointer_alone() {
+    use ev_host::Magnify;
+    let mut rig = fixture();
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    let (x, y, w, h) = rig.rect_of("Expanded diagram").expect("modal");
+    let middle = ev_draw::geom::Point::new(x + w / 2.0, y + h / 2.0);
+    let fitted = modal_images(&rig);
+    assert!(!fitted.is_empty(), "the picture is drawn");
+    // zoomed until the picture covers the window: no dim is left
+    for _ in 0..6 {
+        rig.send(Event::Magnify(Magnify::new(1.0, (middle.x, middle.y))));
+        rig.pump();
+    }
+    let corner = ev_draw::geom::Point::new(x + 8.0, y + 8.0);
+    pointer(&mut rig, PointerKind::Down, Button::Left, corner);
+    pointer(&mut rig, PointerKind::Up, Button::Left, corner);
+    rig.pump();
+    assert!(
+        rig.rect_of("Expanded diagram").is_some(),
+        "the corner is picture now, not dim"
+    );
+    // a double click fits it again, and the dim closes it
+    let double = |kind| {
+        Event::Pointer(ev_host::Pointer {
+            kind,
+            position: (middle.x, middle.y),
+            button: Some(Button::Left),
+            clicks: 2,
+            modifiers: ev_host::Modifiers::NONE,
+            time: ev_host::Time::default(),
+        })
+    };
+    rig.send(double(PointerKind::Down));
+    rig.send(double(PointerKind::Up));
+    rig.pump();
+    assert_eq!(modal_images(&rig), fitted, "a double click fits");
+    pointer(&mut rig, PointerKind::Down, Button::Left, corner);
+    pointer(&mut rig, PointerKind::Up, Button::Left, corner);
+    rig.pump();
+    assert!(
+        rig.rect_of("Expanded diagram").is_none(),
+        "the dim closes it"
+    );
+}

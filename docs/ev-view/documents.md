@@ -36,8 +36,10 @@ the diagram, or while Tab has moved focus to one of the actions; their space
 stays reserved, so nothing moves. Scroll sideways or pinch on a diagram, in
 an answer or in the file preview, to pan and zoom it; **Fit** restores the
 whole drawing. **Source** shows the fence's text and **Diagram** switches
-back. Click a diagram or press **Expand** to expand it over the window, and
-press Esc or click outside to close it. A picture sits on a panel with its
+back. Click a diagram or press **Expand** to expand it over the window.
+There the drawing pans and zooms across the whole window; Home or a double
+click fits it again. Press Esc or click the dimmed area around the drawing
+to close it. A picture sits on a panel with its
 `svg` label and a **Source** switch, and shows at most 600 points tall.
 
 While an answer streams, a `mermaid` or `svg` fence stays a code block

@@ -179,6 +179,16 @@ impl Expanded {
                     self.viewport.scroll((s.delta.0 * unit, s.delta.1 * unit));
                 }
             }
+            // a double click fits the picture again: with it, a picture
+            // zoomed past the window's edges leaves dim to click once more
+            Event::Pointer(p)
+                if p.kind == ev_host::PointerKind::Down
+                    && p.clicks >= 2
+                    && p.button.is_none_or(|b| b == ev_host::Button::Left)
+                    && self.clip.contains(Point::new(p.position.0, p.position.1)) =>
+            {
+                self.viewport.fit();
+            }
             Event::Focus(false) => {
                 self.scroll_canvas = None;
             }
