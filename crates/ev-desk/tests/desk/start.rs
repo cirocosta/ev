@@ -930,3 +930,31 @@ fn a_broken_reference_still_blocks_start_after_home_reopens() {
     rig.pump();
     nothing_created(&ledger);
 }
+
+#[test]
+fn sources_started_with_come_back_first_on_a_bare_at() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("port the cache from @cirocosta/ev-fonts ");
+    rig.click_label("Start");
+    rig.settle("the session with the source opens", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    rig.settle("the session tab", |desk| desk.active_key().is_some());
+    // a new Home: a bare @ offers the repository used before, first
+    rig.cmd('n', code::N);
+    rig.pump();
+    rig.type_text("now @");
+    let rows = rig
+        .desk()
+        .start_picker()
+        .map(|(rows, _)| rows)
+        .unwrap_or_default();
+    assert_eq!(
+        rows.first().map(String::as_str),
+        Some("cirocosta/ev-fonts"),
+        "{rows:?}"
+    );
+    // Enter takes it: a pill at once
+    rig.enter(false);
+    assert_eq!(rig.desk().start_message(), Some("now ev-fonts "));
+}

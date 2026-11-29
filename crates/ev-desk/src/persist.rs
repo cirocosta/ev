@@ -1633,6 +1633,7 @@ mod tests {
             model: "gpt-6.2-sol".into(),
             effort: "high".into(),
             permission: "auto".into(),
+            ..Default::default()
         };
         {
             let (persist, restored) = Persist::open(records.clone()).expect("open");

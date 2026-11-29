@@ -31,7 +31,25 @@ fn walk(steps: &[&str]) {
     rig.ready();
     let _ = common::journal(&[]);
     for step in steps {
-        rig.type_text(step);
+        match *step {
+            "<tab>" => rig.key(
+                ev_host::Key::Tab,
+                ev_host::Modifiers::NONE,
+                ev_host::code::TAB,
+            ),
+            "<down>" => rig.key(
+                ev_host::Key::Down,
+                ev_host::Modifiers::NONE,
+                ev_host::code::ARROW_DOWN,
+            ),
+            "<enter>" => rig.enter(false),
+            "<esc>" => rig.key(
+                ev_host::Key::Escape,
+                ev_host::Modifiers::NONE,
+                ev_host::code::ESCAPE,
+            ),
+            typed => rig.type_text(typed),
+        }
         report(&mut rig, step);
     }
 }
@@ -51,6 +69,12 @@ fn home_walkthrough() {
         "ev",
         " ",
     ]);
+    println!("-- a kind by its first letters, then tab");
+    walk(&["work on ", "@", "g", "<tab>", "cirocosta/ev", " "]);
+    println!("-- a pull request by its word");
+    walk(&["review ", "@pr", "<tab>", "cirocosta/ev#9", "<enter>"]);
+    println!("-- a letter that matches no place");
+    walk(&["fix ", "@c", "<enter>"]);
     println!("-- the github shorthand");
     walk(&["fix ", "@", "c", "irocosta/ev#12", "3", " "]);
 }

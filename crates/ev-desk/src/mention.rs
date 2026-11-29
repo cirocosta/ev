@@ -26,7 +26,8 @@ pub const PINNED: &str = "Context is pinned to its executing server. Remove the 
 pub const ONE_MACHINE: &str =
     "Only one machine can run a session. Remove the existing machine mention first.";
 /// The picker's line when nothing matches.
-pub const NO_MATCH: &str = "No matches. Try a project, a machine, or a directory.";
+pub const NO_MATCH: &str =
+    "No matches. Try OWNER/REPO, a pull request, a ticket, a project or a machine.";
 /// The picker's line while a machine's projects are being asked for.
 pub const LOADING: &str = "Loading projects\u{2026}";
 
@@ -100,7 +101,40 @@ pub enum Pick {
     TypeDirectory,
     /// A line that names what to type; taking it says why it cannot.
     Hint,
+    /// A source kind (`gh:`, `gh-pr:`, `jira:`, `git:`): the query becomes
+    /// `@` and the kind, and the token stays open for the rest.
+    Kind(&'static str),
+    /// A source used before: the query becomes it, a pill at once.
+    Source(String),
 }
+
+/// A source used before, as the picker offers it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recent {
+    /// What the row says: `owner/repo`, `repo#123`, the ticket's key.
+    pub label: String,
+    /// The token it puts back, without the `@`.
+    pub token: String,
+    /// What kind of source it is, in words.
+    pub detail: &'static str,
+}
+
+/// The source kinds the picker offers, with the words a query may start
+/// with to find each.
+const SOURCE_KINDS: [(&str, &str, &[&str]); 4] = [
+    (
+        "gh:",
+        "GitHub repository",
+        &["gh", "github", "repo", "repository", "git"],
+    ),
+    (
+        "gh-pr:",
+        "Pull request",
+        &["gh-pr", "pr", "pull", "request", "github"],
+    ),
+    ("jira:", "Jira ticket", &["jira", "ticket", "issue"]),
+    ("git:", "Any Git URL", &["git", "url", "ssh", "https"]),
+];
 
 /// A row of the picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,6 +173,8 @@ pub struct Catalog<'a> {
     /// The kind a context chip opened the picker to change: a mention of
     /// it is replaced, not refused.
     pub replacing: Option<Kind>,
+    /// Sources used before, best first for the project chosen.
+    pub recents: &'a [Recent],
 }
 
 impl Catalog<'_> {
@@ -193,6 +229,7 @@ pub const MAX_ROWS: usize = 12;
 /// The rows for `typed` (the query after `@`): the projects and machines
 /// whose token holds it, best matches first, then a typed directory, then
 /// the actions. Matching ignores case.
+#[allow(clippy::too_many_lines)] // one ordered list of every kind of row
 pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
     if typed == "repo" || typed.starts_with(Kind::Repository.prefix()) {
         let spec = typed
@@ -218,9 +255,15 @@ pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
     let mut ranked: Vec<(u8, Entry)> = Vec::new();
     let rank = |kind: Kind, name: &str| -> Option<u8> {
         let name = name.to_lowercase();
-        let token = format!("{}{name}", kind.prefix());
+        // the kind's own word counts only once a `:` is typed: `@c` must
+        // not match every machine because "machine:" holds a c
         let bare = query.strip_prefix(kind.prefix()).unwrap_or(&query);
-        if !token.contains(&query) && !name.contains(bare) {
+        let matched = if query.contains(':') {
+            format!("{}{name}", kind.prefix()).starts_with(&query) || name.contains(bare)
+        } else {
+            name.contains(bare)
+        };
+        if !matched {
             return None;
         }
         Some(if name == bare {
@@ -279,7 +322,41 @@ pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
             refused: refusal.map(|(_, s)| s),
         });
     }
-    rows
+    // a chip opened the picker to change a place: only places
+    if catalog.replacing.is_some() || query.contains(':') || query.contains('/') {
+        return rows;
+    }
+    // sources used before come first, then the places, then the kinds of
+    // source: one list, so `@` never ends in nothing
+    let recents: Vec<Entry> = catalog
+        .recents
+        .iter()
+        .filter(|r| query.is_empty() || r.label.to_lowercase().contains(&query))
+        .take(if query.is_empty() { 5 } else { 3 })
+        .map(|r| Entry {
+            label: r.label.clone(),
+            detail: r.detail,
+            pick: Pick::Source(r.token.clone()),
+            refused: None,
+        })
+        .collect();
+    let kinds = SOURCE_KINDS
+        .iter()
+        .filter(|(_, _, words)| query.is_empty() || words.iter().any(|w| w.starts_with(&query)))
+        .map(|(prefix, what, _)| Entry {
+            label: (*prefix).to_owned(),
+            detail: what,
+            pick: Pick::Kind(prefix),
+            refused: None,
+        });
+    // a kind the letters begin comes before a place: the places have
+    // their chips, and `@` is mostly for sources
+    let mut all = recents;
+    all.extend(kinds);
+    all.extend(rows);
+    // nothing fits: the picker says so under its rows, and Enter takes
+    // nothing
+    all
 }
 
 /// Convert a GitHub mention to the named checkout the server prepares.
@@ -377,11 +454,16 @@ mod tests {
             projects: &p,
             taken: &[],
             replacing: None,
+            recents: &[],
         };
         let rows = entries("", &catalog);
         assert_eq!(
             labels(&rows),
             [
+                "gh:",
+                "gh-pr:",
+                "jira:",
+                "git:",
                 "Research",
                 "Website",
                 "Re",
@@ -407,8 +489,13 @@ mod tests {
             projects: &p,
             taken: &[],
             replacing: None,
+            recents: &[],
         };
-        assert_eq!(labels(&entries("re", &catalog)), ["Re", "Research"]);
+        // "re" begins "repository", a word of the GitHub kinds
+        assert_eq!(
+            labels(&entries("re", &catalog)),
+            ["gh:", "gh-pr:", "Re", "Research"]
+        );
         assert_eq!(labels(&entries("project:web", &catalog)), ["Website"]);
         assert_eq!(labels(&entries("BET", &catalog)), ["beta"]);
         assert_eq!(
@@ -426,6 +513,7 @@ mod tests {
             projects: &p,
             taken: &[],
             replacing: None,
+            recents: &[],
         };
         let rows = entries("dir:~/src/app", &catalog);
         assert_eq!(
@@ -452,9 +540,11 @@ mod tests {
             projects: &p,
             taken: &taken,
             replacing: None,
+            recents: &[],
         };
         let rows = entries("", &catalog);
-        assert_eq!(rows[0].refused, Some(ONE_PROJECT));
+        let project = rows.iter().find(|e| e.label == "Research").expect("Research");
+        assert_eq!(project.refused, Some(ONE_PROJECT));
         let machine = rows.iter().find(|e| e.label == "alpha").expect("alpha");
         assert_eq!(machine.refused, Some(PINNED));
         let action = rows.last().expect("the action");
@@ -466,6 +556,7 @@ mod tests {
         // a context chip that changes the project replaces it
         let replacing = Catalog {
             replacing: Some(Kind::Project),
+            recents: &[],
             ..catalog
         };
         assert_eq!(entries("", &replacing)[0].refused, None);

@@ -990,11 +990,13 @@ impl Desk {
         if replacing.is_none() {
             start.replacing = None;
         }
+        let recents = self.recents_for(start);
         let catalog = Catalog {
             machines: &self.side_machines,
             projects: &self.side_projects,
             taken: &start.mentions,
             replacing,
+            recents: &recents,
         };
         let at_token_end = start.message.text()[range.end..]
             .chars()
@@ -1251,6 +1253,23 @@ impl Desk {
                 }
             }
             Pick::Hint => {}
+            // a kind of source: the token stays open, its reading shows
+            Pick::Kind(prefix) => {
+                start.message.select(range.start, range.end);
+                start.message.insert(&format!("@{prefix}"));
+                start.picker = None;
+                start.focus = true;
+            }
+            // a source used before: a pill at once, the caret after it
+            Pick::Source(token) => {
+                start.message.select(range.start, range.end);
+                start.message.insert(&format!("@{token} "));
+                if let Some(region) = start.refs.follow_edits(&start.message) {
+                    start.refs.lift(&mut start.message, region, &|_| false);
+                }
+                start.picker = None;
+                start.focus = true;
+            }
         }
     }
 
@@ -1569,6 +1588,13 @@ impl Desk {
                 };
                 let home = start.kind == Kind::Home;
                 let aim = start.aim;
+                if home {
+                    let kept = std::mem::take(&mut self.start);
+                    if let Some(started) = &kept {
+                        self.remember_sources(started);
+                    }
+                    self.start = kept;
+                }
                 self.start = None;
                 self.open_started(&key);
                 let mut images = if home {
@@ -1891,6 +1917,80 @@ impl Desk {
         }
     }
 
+    /// Keeps the sources a session started with, most recent first, for
+    /// the picker to offer again; one entry per source, at most twenty.
+    fn remember_sources(&mut self, start: &Start) {
+        use crate::record::workbench::{HomePicks, RecentSource};
+        let project = self.context(start).project.unwrap_or_default();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let home = self.restored.home.get_or_insert_with(HomePicks::default);
+        for pill in &start.refs.pills {
+            let source = &pill.source;
+            if source.kind.is_place() || source.url.is_empty() {
+                continue;
+            }
+            home.recent
+                .retain(|r| r.url != source.url || r.token != source.token());
+            let (kind, label) = match source.kind {
+                crate::chrome::refs::Kind::Pull => ("pull request", source.label.clone()),
+                crate::chrome::refs::Kind::Jira => ("ticket", source.label.clone()),
+                _ => (
+                    "repository",
+                    source
+                        .detail
+                        .strip_prefix("github.com/")
+                        .unwrap_or(&source.detail)
+                        .to_owned(),
+                ),
+            };
+            home.recent.insert(
+                0,
+                RecentSource {
+                    token: source.token(),
+                    label,
+                    kind: kind.to_owned(),
+                    url: source.url.clone(),
+                    project: project.clone(),
+                    used: now,
+                },
+            );
+        }
+        home.recent.truncate(20);
+        let home = home.clone();
+        if let Some(persist) = &self.persist {
+            persist.home(&home);
+        }
+    }
+
+    /// The sources the picker offers again: those used with the project
+    /// chosen first, then the rest, newest first; none already attached.
+    fn recents_for(&self, start: &Start) -> Vec<crate::mention::Recent> {
+        let Some(home) = &self.restored.home else {
+            return Vec::new();
+        };
+        let project = self.context(start).project.unwrap_or_default();
+        let mut recent: Vec<&crate::record::workbench::RecentSource> = home
+            .recent
+            .iter()
+            .filter(|r| !start.refs.pills.iter().any(|p| p.source.url == r.url))
+            .collect();
+        recent.sort_by_key(|r| (r.project != project, std::cmp::Reverse(r.used)));
+        recent
+            .into_iter()
+            .map(|r| crate::mention::Recent {
+                label: r.label.clone(),
+                token: r.token.clone(),
+                detail: match r.kind.as_str() {
+                    "pull request" => "Pull request, used before",
+                    "ticket" => "Ticket, used before",
+                    _ => "Repository, used before",
+                },
+            })
+            .collect()
+    }
+
     /// Keeps Home's picks for its machine, in this run and the next.
     fn remember_home_picks(&mut self, start: &Start) {
         let Some(machine) = start.target.as_deref() else {
@@ -1902,6 +2002,12 @@ impl Desk {
             model: start.staged.model.clone(),
             effort: start.staged.effort.clone(),
             permission: start.permission.clone(),
+            recent: self
+                .restored
+                .home
+                .as_ref()
+                .map(|home| home.recent.clone())
+                .unwrap_or_default(),
         };
         if let Some(persist) = &self.persist {
             persist.home(&picks);

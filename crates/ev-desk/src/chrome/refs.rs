@@ -168,6 +168,36 @@ impl Source {
         Self { url, ..self }
     }
 
+    /// The token that brings this source back, without the `@`: the
+    /// short GitHub form where it fits, the address otherwise.
+    pub(crate) fn token(&self) -> String {
+        let named = |token: String| {
+            let read_name = match read(&token) {
+                Reading::Ready { source, .. } => source.name,
+                _ => String::new(),
+            };
+            if read_name == self.name {
+                token
+            } else {
+                format!("{}={token}", self.name)
+            }
+        };
+        match self.kind {
+            Kind::Git => {
+                let base = match self.detail.strip_prefix("github.com/") {
+                    Some(repo) if self.url.starts_with("https://github.com/") => repo.to_owned(),
+                    _ => format!("git:{}", self.url),
+                };
+                named(if self.branch.is_empty() {
+                    base
+                } else {
+                    format!("{base}#{}", self.branch)
+                })
+            }
+            _ => named(self.url.clone()),
+        }
+    }
+
     /// The input the server copies into the session, for a source.
     pub(crate) fn input(&self) -> Option<ev_protocol::VolumeInput> {
         let mut input = ev_protocol::VolumeInput {
