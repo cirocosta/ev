@@ -680,3 +680,47 @@ fn a_turn_shows_one_recall_line_with_the_union_of_its_facts() {
     assert!(!places.is_empty(), "{dump}");
     assert!(places.iter().all(|p| *p == Some(heads[0].0)), "{places:?}");
 }
+
+/// The texts and ids of the recalled fact rows, in order.
+fn fact_rows(rows: &Tree<Row>) -> Vec<(RowId, String)> {
+    rows.iter()
+        .filter_map(|r| match &*r.body {
+            RowBody::MemoryFact(f) => Some((r.id, f.source[f.range.clone()].to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_fact_revised_between_steps_shows_both_versions_under_one_line() {
+    let fact = |text: &str| json!({"id":"a","level":"project","text":text});
+    let recall = |facts: Vec<Value>| json!({"role":"user","text":"[ev memory] notes","memory":{"facts":facts}});
+    let mut events = vec![
+        ("session", json!({"id":"s","cwd":"/tmp"})),
+        ("turn.start", json!({"id":"t1"})),
+        ("message", recall(vec![fact("old words")])),
+        ("message", json!({"role":"user","text":"go"})),
+    ];
+    events.extend(shell_step("c1"));
+    // the same recall again changes nothing
+    events.push(("message", recall(vec![fact("old words")])));
+    events.extend(shell_step("c2"));
+    events.push(("message", recall(vec![fact("new words")])));
+    events.extend(shell_step("c3"));
+    let events = number(events);
+    let whole = same_every_way("revised", &events);
+    let facts = fact_rows(&whole.rows);
+    let texts: Vec<_> = facts.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(texts, ["old words", "new words"]);
+    // the first version keeps the row it had before the revision came
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(signals(&events[..events.len() - 3]));
+    let before = fact_rows(&snap(&mut folder).rows);
+    assert_eq!(before, facts[..1]);
+    let heads = whole
+        .rows
+        .iter()
+        .filter(|r| matches!(&*r.body, RowBody::Memory(_)))
+        .count();
+    assert_eq!(heads, 1);
+}

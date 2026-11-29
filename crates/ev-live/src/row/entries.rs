@@ -60,16 +60,17 @@ fn clipped(text: &str, chars: usize) -> std::borrow::Cow<'_, str> {
 ///
 /// The server recalls before each model step, so a long turn has many
 /// recalls, `recalls` in order, and its first is its one line: the union
-/// of their facts by id in the order first met, so a later recall appends
-/// facts and keeps the keys of those before. What else is available is
-/// the newest recall's word.
+/// of their facts in the order first met, so a later recall appends
+/// facts and keeps the keys of those before. A fact recalled again is
+/// one row; one revised between steps (same id, new words) shows both
+/// versions. What else is available is the newest recall's word.
 pub(super) fn memory_rows<'a>(recalls: impl Iterator<Item = &'a Recall>, out: &mut Vec<Piece>) {
     let mut facts: Vec<&Fact> = Vec::new();
     let mut more = 0;
     for recall in recalls {
         more = recall.more;
         for fact in &recall.facts {
-            let seen = !fact.id.is_empty() && facts.iter().any(|known| known.id == fact.id);
+            let seen = facts.iter().any(|known| same_fact(known, fact));
             if !seen {
                 facts.push(fact);
             }
@@ -116,6 +117,39 @@ pub(super) fn memory_rows<'a>(recalls: impl Iterator<Item = &'a Recall>, out: &m
             start = end;
         }
     }
+}
+
+/// The same recorded fact: its id, level and words. A fact with no id is
+/// never taken for another.
+fn same_fact(a: &Fact, b: &Fact) -> bool {
+    !a.id.is_empty() && a.id == b.id && a.level == b.level && a.text == b.text
+}
+
+/// Whether the recalls among the turn's items from `from` on may change
+/// the line of its first recall, `first`. A long turn recalls before every
+/// step, mostly what the step before recalled: a recall whose facts the
+/// recall before it had, with the same word on what else is available,
+/// leaves the line as it is. Comparing with the one recall before keeps
+/// the check to a recall's own facts; a fact met further back reads as a
+/// change, and rebuilding then keeps the rows as they were.
+pub(super) fn recalls_change(turn: &Turn, first: usize, from: usize) -> bool {
+    fn recall_of(item: &Item) -> Option<&Recall> {
+        match item {
+            Item::Memory { recall, .. } => Some(recall),
+            _ => None,
+        }
+    }
+    let Some(mut before) = turn.items[first..from].iter().rev().find_map(recall_of) else {
+        return true;
+    };
+    for recall in turn.items[from..].iter().filter_map(recall_of) {
+        let known = |fact: &Fact| before.facts.iter().any(|k| same_fact(k, fact));
+        if recall.more != before.more || !recall.facts.iter().all(known) {
+            return true;
+        }
+        before = recall;
+    }
+    false
 }
 
 /// A current stored fact fits one piece. Imported or historical text can be

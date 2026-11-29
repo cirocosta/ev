@@ -229,9 +229,7 @@ impl Deriver<'_> {
             // a new recall adds its facts to the turn's first recall line.
             if let Some(first) = items::first_memory(turn)
                 && first < from
-                && turn.items[from..]
-                    .iter()
-                    .any(|item| matches!(item, Item::Memory { .. }))
+                && entries::recalls_change(turn, first, from)
             {
                 self.rebuild_item(entry, first);
             }
