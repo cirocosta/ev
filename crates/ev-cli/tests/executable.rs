@@ -653,6 +653,30 @@ fn a_missing_viewer_is_named_however_it_would_start() {
     }
 }
 
+/// The installed app's viewer runs `ev __app-server` at launch: it starts
+/// an absent local server and leaves a running one alone, so a relaunch
+/// never restarts the server the sessions run on.
+#[test]
+fn the_app_server_command_starts_an_absent_server_and_reuses_a_running_one() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    local_home(dir.path());
+    let _guard = guard(dir.path());
+    let socket = dir.path().join("state/ev.sock");
+    assert!(!socket.exists());
+    checked(run(dir.path(), &["__app-server"]));
+    let started = fs::metadata(&socket).expect("the server listens").ino();
+    checked(run(dir.path(), &["__app-server"]));
+    assert_eq!(
+        fs::metadata(&socket).unwrap().ino(),
+        started,
+        "the running server was reused, not replaced"
+    );
+    let refused = run(dir.path(), &["__app-server", "extra"]);
+    assert_eq!(refused.status.code(), Some(2));
+}
+
 #[test]
 fn prompt_text_is_never_answered_with_help() {
     let dir = tempfile::tempdir().unwrap();
