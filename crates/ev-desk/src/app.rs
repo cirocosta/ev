@@ -357,6 +357,9 @@ pub struct Desk {
     pub(crate) keys: Keys,
     pub(crate) persist: Option<Persist>,
     pub(crate) restored: Restored,
+    /// Changes when Home's recent sources do: the picker's rows are
+    /// made again only then.
+    pub(crate) recent_rev: u64,
     pub(crate) owner: Option<Owner>,
     pub(crate) requests: Arc<Requests>,
     pub(crate) requests_seen: u64,
@@ -824,6 +827,7 @@ impl Desk {
             keys,
             persist,
             restored,
+            recent_rev: 0,
             owner,
             requests: Arc::new(Requests::default()),
             requests_seen: 0,

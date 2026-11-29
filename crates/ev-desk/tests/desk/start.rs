@@ -1156,3 +1156,30 @@ fn an_ordinary_edit_that_reads_like_a_redo_attaches_nothing() {
         "no repository is copied"
     );
 }
+
+#[test]
+fn a_recent_source_pinned_otherwise_is_still_offered_beside_its_pill() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("look at @acme/app#dev ");
+    rig.click_label("Start");
+    rig.settle("the session with the source opens", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    rig.settle("the session tab", |desk| desk.active_key().is_some());
+    let rows = |rig: &mut Rig| {
+        rig.desk()
+            .start_picker()
+            .map(|(rows, _)| rows)
+            .unwrap_or_default()
+    };
+    // the default branch attached: the dev branch is another source
+    rig.cmd('n', code::N);
+    rig.pump();
+    rig.type_text("now @acme/app and @");
+    assert_eq!(rows(&mut rig).first().map(String::as_str), Some("acme/app"));
+    // the same pin attached: it is not offered again
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.cmd('a', code::A);
+    rig.type_text("later @acme/app#dev please @");
+    assert_ne!(rows(&mut rig).first().map(String::as_str), Some("acme/app"));
+}

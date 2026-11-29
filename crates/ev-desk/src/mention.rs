@@ -223,6 +223,12 @@ impl Catalog<'_> {
     }
 }
 
+/// Whether the rows for `typed` include sources used before: not for a
+/// kind's query or a path, nor when a chip changes a place.
+pub fn lists_recents(typed: &str, replacing: bool) -> bool {
+    !replacing && !typed.contains(':') && !typed.contains('/')
+}
+
 /// The most rows of mentions the picker lists before its actions.
 pub const MAX_ROWS: usize = 12;
 
@@ -323,7 +329,7 @@ pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
         });
     }
     // a chip opened the picker to change a place: only places
-    if catalog.replacing.is_some() || query.contains(':') || query.contains('/') {
+    if !lists_recents(&query, catalog.replacing.is_some()) {
         return rows;
     }
     // sources used before come first, then the places, then the kinds of
