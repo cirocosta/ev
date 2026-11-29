@@ -51,4 +51,54 @@ fn two_sessions_and_details_fit_a_1400_point_window() {
     // the column
     let out = outside(&rig, 1400.0);
     assert!(out.is_empty(), "outside the column: {out:#?}");
+    // activating the left session from the keyboard brings its tab and
+    // composer whole into view, and the next pane brings Details back,
+    // with the sidebar left open. a click activates without scrolling, so
+    // what was clicked stays under the pointer
+    for _ in 0..2 {
+        rig.key(
+            ev_host::Key::char('['),
+            ev_host::Modifiers::META | ev_host::Modifiers::ALT,
+            ev_host::code::LEFT_BRACKET,
+        );
+        rig.nudge();
+    }
+    for _ in 0..4 {
+        rig.nudge();
+    }
+    let whole = |rig: &Rig, label: &str| {
+        let geometry = rig.script.handler().geometry();
+        let node = (0..geometry.len())
+            .filter_map(|i| geometry.node(i))
+            .filter(|n| n.label() == label)
+            .min_by(|a, b| {
+                (a.rect().x, -a.rect().w)
+                    .partial_cmp(&(b.rect().x, -b.rect().w))
+                    .unwrap()
+            })
+            .unwrap_or_else(|| panic!("{label} is drawn"));
+        let (r, clip) = (node.rect(), node.clip());
+        r.x >= clip.x - 0.5 && r.x + r.w <= clip.x + clip.w + 0.5
+    };
+    assert!(whole(&rig, "Close Tab"), "the left tab is in view");
+    assert!(
+        whole(&rig, "Send a message, or / for commands"),
+        "the left composer is in view"
+    );
+    for _ in 0..2 {
+        rig.key(
+            ev_host::Key::char(']'),
+            ev_host::Modifiers::META | ev_host::Modifiers::ALT,
+            ev_host::code::RIGHT_BRACKET,
+        );
+        rig.nudge();
+    }
+    for _ in 0..4 {
+        rig.nudge();
+    }
+    assert!(
+        rig.center_of("Copy the session directory").is_some(),
+        "Details is back in view"
+    );
+    assert!(rig.desk().sidebar_open(), "the sidebar stays open");
 }
