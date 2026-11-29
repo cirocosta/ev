@@ -187,8 +187,6 @@ fn bench_server_stream_open() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// Open after unloading the session each time, as a viewer opens one
-/// idle long enough to have unloaded.
 /// Times and reports the phone's view of a loaded session: the replay
 /// without what only a model reads back.
 fn compact(
@@ -223,6 +221,8 @@ fn compact(
     );
 }
 
+/// Open after unloading the session each time, as a viewer opens one
+/// idle long enough to have unloaded.
 fn unloaded(
     rt: &tokio::runtime::Runtime,
     app: &App,

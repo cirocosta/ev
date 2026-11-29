@@ -1288,8 +1288,9 @@ impl Manager {
         counts
     }
     /// The timing histograms, process totals and each loaded session's
-    /// turn-thread time by regime and subscriber counts. No session's own
-    /// lock is taken.
+    /// turn-thread time by regime and subscriber counts. Under the session
+    /// map's lock it briefly takes each session's subscriber list, never
+    /// the session's state.
     pub fn timing(&self) -> ev_protocol::timing::Timing {
         let mut timing = timing::snapshot();
         // an id is cloned only for a session that has charged time, counted
