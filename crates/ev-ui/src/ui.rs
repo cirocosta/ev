@@ -701,14 +701,6 @@ impl Ui<'_> {
         core.states.get::<T>(&core.chain[core.chain_start..], full)
     }
 
-    /// Keeps the state of node `id` (of every type, scroll offset
-    /// included) alive for this frame without reading it, for a widget
-    /// that is hidden for a while.
-    pub fn keep(&mut self, id: Id) {
-        let full = self.core.scoped(id);
-        self.core.states.keep(full);
-    }
-
     /// Keeps all state that lives under the scope `id` (a container or
     /// `scope` of this frame's or an earlier frame's tree) alive for this
     /// frame, whether or not its nodes are declared. Call it every frame
