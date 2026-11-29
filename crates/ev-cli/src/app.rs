@@ -103,6 +103,7 @@ pub fn run(input: &[String]) -> Result<()> {
         "remote" => App::remote(rest),
         "pair" => crate::pair::run(rest),
         "view" => App::view(rest),
+        crate::view::APP_SERVER => App::app_server(rest),
         crate::login_path::REFRESH => Ok(crate::login_path::refresh(
             &Paths::find()?.state,
             rest == ["--notify-ready"],
@@ -976,6 +977,23 @@ impl App {
             }
         }
         app.start_viewer(&forwarded, replace)
+    }
+
+    /// The installed app's launch, run by its viewer off the main thread:
+    /// the login shell's `PATH` when the launch asks for it, then the
+    /// local server, started when absent and reused, never replaced,
+    /// when running.
+    fn app_server(input: &[String]) -> Result<()> {
+        if !input.is_empty() {
+            return Err(Error::Usage(format!(
+                "{} takes no arguments",
+                crate::view::APP_SERVER
+            )));
+        }
+        let mut app = Self::find()?;
+        app.paths.path = crate::login_path::launch(&app.paths.state);
+        app.paths.local(&app.client_id, false)?;
+        Ok(())
     }
 
     fn start_viewer(&self, args: &[String], replace: bool) -> Result<()> {

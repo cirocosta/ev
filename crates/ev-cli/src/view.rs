@@ -13,6 +13,13 @@ pub struct Directory {
     pub resume: String,
 }
 
+/// The hidden command that the installed app's viewer runs at launch.
+/// ev-view is the bundle's executable, so the CLI is no longer in the
+/// app's exec chain; this is where it still gives the server the login
+/// shell's `PATH` and starts it when absent. ev-view names the same
+/// word (`bootstrap::COMMAND`).
+pub const APP_SERVER: &str = "__app-server";
+
 pub fn linux_preview(input: &[String]) -> bool {
     cfg!(target_os = "linux") && input.first().is_some_and(|word| word == "--linux-preview")
 }
