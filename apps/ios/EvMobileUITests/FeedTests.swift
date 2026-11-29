@@ -63,13 +63,13 @@ final class FeedTests: XCTestCase {
             else {
                 return XCTFail("\(at): swipe \(round) did not show the control")
             }
+            // a swipe that reached the keyboard would put it away, and
+            // the rest of the launch would test the other state.
+            guard app.keyboards.firstMatch.exists == keyboard else {
+                return XCTFail("\(at): before tap \(round) the keyboard is \(keyboard ? "down" : "up")")
+            }
             place = toEnd.frame
-            // the middle of the round control, where a finger goes. At
-            // times XCTest's own hit point for this button is 5 points in
-            // from its frame's corner, outside the circle, and the touch
-            // goes to the feed behind it: what looked like the control
-            // dropping taps, with either button style (#1920).
-            toEnd.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            tapMiddle(of: toEnd)
             // a miss leaves the control showing, and the check below would
             // tap the control itself rather than its empty place.
             guard XCTWaiter.wait(for: [expectation(for: unhittable, evaluatedWith: toEnd)], timeout: 5) == .completed
@@ -89,6 +89,15 @@ final class FeedTests: XCTestCase {
         XCTAssertFalse(toEnd.exists && toEnd.isHittable, "\(at): a tap where the control was showed it")
         XCTAssertTrue(shows(end, above: composer), "\(at): a tap where the control was moved the end away")
         XCTAssertEqual(end.frame.minY, before.minY, accuracy: 1, "\(at): a tap where the control was moved the feed")
+    }
+
+    /// Taps the middle of the round control, where a finger goes. At
+    /// times XCTest's own hit point for this button is 5 points in from
+    /// its frame's corner, outside the circle, and the touch goes to the
+    /// feed behind it: what looked like the control dropping taps, with
+    /// either button style (#1920).
+    private func tapMiddle(of toEnd: XCUIElement) {
+        toEnd.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
     /// Whether `end` is on screen and wholly above the composer's top.
@@ -133,7 +142,7 @@ final class FeedTests: XCTestCase {
         feed.swipeDown()
         let toEnd = app.buttons["Scroll to the end"]
         wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: toEnd)], timeout: 5)
-        toEnd.tap()
+        tapMiddle(of: toEnd)
         XCTAssertTrue(shows(end, within: 5), "the feed did not return to the end of its last turn")
     }
 
