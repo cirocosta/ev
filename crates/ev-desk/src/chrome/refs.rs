@@ -198,7 +198,8 @@ impl Source {
                 // the short GitHub form has no room for a commit
                 let base = match self.detail.strip_prefix("github.com/") {
                     Some(repo)
-                        if self.url.starts_with("https://github.com/") && self.commit.is_empty() =>
+                        if self.url.starts_with("https://github.com/")
+                            && self.commit.is_empty() =>
                     {
                         repo.to_owned()
                     }
