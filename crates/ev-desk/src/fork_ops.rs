@@ -23,6 +23,10 @@ pub(crate) struct Forks {
     // only the original in-memory capture proves draft identity; matching
     // saved contents could identify a later edit with the same bytes.
     captures: Vec<(String, Capture)>,
+    /// A message's Fork asked where to cut: the one fork slot is taken
+    /// from the click, for that tab and that ask alone.
+    looking: Option<(u64, u64)>,
+    asks: u64,
 }
 
 struct Capture {
@@ -45,8 +49,9 @@ pub enum Event {
     Prepared(Result<(ForkIntent, ForkRequest), String>),
     Sent(Result<Forked, RequestError>),
     Removed(Result<(), String>),
-    /// Where a message's Fork button cuts its session.
-    Point(SessionKey, Result<u64, String>),
+    /// Where a message's Fork button cuts its session: for the tab of
+    /// that serial, answering that ask.
+    Point(u64, u64, Result<u64, String>),
 }
 
 fn source_of(intent: &ForkIntent) -> SessionKey {
@@ -150,17 +155,26 @@ impl Desk {
     /// A message's Fork button: asks where the message cuts the session,
     /// then forks there with no first input; the composer is left alone.
     pub(crate) fn fork_message(&mut self, index: usize, row: u64) {
-        let Some(tab) = self.tabs.get(index) else {
+        let busy = self.fork_busy() || self.forks.loading;
+        let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
-        let key = tab.key.clone();
+        if busy {
+            tab.data
+                .composer
+                .say("Wait for the fork operation to finish.");
+            return;
+        }
+        let (key, serial) = (tab.key.clone(), tab.serial);
+        self.forks.asks += 1;
+        let ask = self.forks.asks;
+        self.forks.looking = Some((serial, ask));
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-        let reply = key.clone();
         self.wiring
             .hub()
             .fork_point(&key, ev_live::RowId(row), move |answer| {
                 let answer = answer.map_err(|e| e.to_string());
-                inbox.push(Mail::Fork(Event::Point(reply, answer)), &waker);
+                inbox.push(Mail::Fork(Event::Point(serial, ask, answer)), &waker);
             });
     }
 
@@ -184,7 +198,7 @@ impl Desk {
             composer.say("Forking needs a writable viewer state directory.");
             return;
         };
-        if self.forks.loading || self.forks.active.is_some() {
+        if self.forks.loading || self.forks.active.is_some() || self.forks.looking.is_some() {
             composer.say("Wait for the fork operation to finish.");
             return;
         }
@@ -401,11 +415,23 @@ impl Desk {
             }
             return;
         }
-        if let Event::Point(source, answer) = event {
-            match (answer, self.tabs.find(&source)) {
-                (Ok(seq), Some(index)) => self.begin_fork(index, "", Some(seq), None),
-                (Ok(_), None) => {}
-                (Err(error), _) => self.fork_notice(&source, format!("Could not fork: {error}")),
+        if let Event::Point(serial, ask, answer) = event {
+            // only the ask that holds the slot, for the tab that asked: a
+            // tab closed and opened again under the same session is another
+            if self.forks.looking != Some((serial, ask)) {
+                return;
+            }
+            self.forks.looking = None;
+            let Some(index) = self.tabs.find_serial(serial) else {
+                return;
+            };
+            match answer {
+                Ok(seq) => self.begin_fork(index, "", Some(seq), None),
+                Err(error) => {
+                    if let Some(tab) = self.tabs.get_mut(index) {
+                        tab.data.composer.say(format!("Could not fork: {error}"));
+                    }
+                }
             }
             return;
         }
@@ -526,7 +552,7 @@ impl Desk {
     /// Whether a fork is being prepared, created or finished: another
     /// waits for it.
     pub fn fork_busy(&self) -> bool {
-        self.forks.active.is_some()
+        self.forks.active.is_some() || self.forks.looking.is_some()
     }
 
     pub(crate) fn place_completed_fork(&mut self) {
