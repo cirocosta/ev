@@ -1201,3 +1201,45 @@ fn escape_keeps_one_reference_as_text_not_the_same_words_elsewhere() {
     });
     assert_eq!(ledger.volumes.lock().unwrap()[0].1.inputs.len(), 1);
 }
+
+#[test]
+fn a_mention_and_a_pill_of_one_repository_send_it_once_and_a_folder_clash_sends_nothing() {
+    use ev_desk::mention::Mention;
+    // the same repository mentioned and pilled: one input
+    let (mut first, ledger) = rig();
+    let rig_one = &mut first;
+    rig_one
+        .desk()
+        .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
+    rig_one.nudge();
+    rig_one.type_text("fix @acme/app ");
+    rig_one.click_label("Start");
+    rig_one.settle("the inputs were sent", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    let names: Vec<String> = ledger.volumes.lock().unwrap()[0]
+        .1
+        .inputs
+        .iter()
+        .map(|i| i.name.clone())
+        .collect();
+    assert_eq!(names, ["app"]);
+    // another repository under the same folder: nothing is sent, and the
+    // reader is told how to fix it
+    let (mut second, ledger) = rig();
+    let rig = &mut second;
+    rig.desk()
+        .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
+    rig.nudge();
+    rig.type_text("compare ");
+    rig.type_text("@app=git:https://example.com/other/app.git ");
+    rig.click_label("Start");
+    rig.pump();
+    nothing_created(&ledger);
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+    assert!(
+        rig.desk().notice().is_some_and(|n| n.contains("./app")),
+        "{:?}",
+        rig.desk().notice()
+    );
+}

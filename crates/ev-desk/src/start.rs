@@ -404,7 +404,20 @@ fn home_inputs(start: &Start) -> Result<Vec<ev_protocol::VolumeInput>, String> {
             "Remove the directory to copy sources: a session runs in its directory or with copied sources.".to_owned()
         });
     }
-    inputs.extend(pills);
+    // a mention and a pill of the same repository are one source; two
+    // sources under one folder are the reader's to rename
+    for pill in pills {
+        match inputs.iter().find(|input| input.name == pill.name) {
+            Some(input) if *input == pill => {}
+            Some(_) => {
+                return Err(format!(
+                    "Two sources would be ./{}: press Enter on the pill to rename its folder",
+                    pill.name
+                ));
+            }
+            None => inputs.push(pill),
+        }
+    }
     Ok(inputs)
 }
 
