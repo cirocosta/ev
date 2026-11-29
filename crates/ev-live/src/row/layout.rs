@@ -25,6 +25,26 @@ pub(super) enum EntryKind {
     Turn,
 }
 
+impl EntryKind {
+    pub(super) fn of(entry: &ev_protocol::Entry) -> Self {
+        match entry {
+            ev_protocol::Entry::Turn(_) => Self::Turn,
+            ev_protocol::Entry::Setup(_) => Self::Setup,
+            ev_protocol::Entry::Note(_) => Self::Note,
+        }
+    }
+
+    /// The row kind of a setup line or a note; a turn's rows have their
+    /// own kinds.
+    pub(super) fn line_kind(self) -> super::Kind {
+        if self == Self::Setup {
+            super::Kind::Setup
+        } else {
+            super::Kind::Note
+        }
+    }
+}
+
 /// Where one item's rows are in its turn.
 pub(super) struct ItemRows {
     /// The offset of its first row from the turn's head row.

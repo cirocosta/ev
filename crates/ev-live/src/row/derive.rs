@@ -353,11 +353,7 @@ impl Deriver<'_> {
                 entry.turn = st;
             }
             other => {
-                entry.kind = if matches!(other, Entry::Setup(_)) {
-                    EntryKind::Setup
-                } else {
-                    EntryKind::Note
-                };
+                entry.kind = EntryKind::of(other);
                 let cwd = &transcript.state.session.cwd;
                 let body = if entries::continues_run(transcript, at) {
                     // an edit of the file the last ones edited counts on
@@ -380,12 +376,7 @@ impl Deriver<'_> {
                     entries::plain_entry(other, cwd)
                 };
                 if let Some(body) = body {
-                    let kind = if entry.kind == EntryKind::Setup {
-                        Kind::Setup
-                    } else {
-                        Kind::Note
-                    };
-                    let id = RowId::of(kind, at as u64);
+                    let id = RowId::of(entry.kind.line_kind(), at as u64);
                     rows.push(new_row(&mut self.index.clock, id, 0, Fold::None, body));
                 }
             }
@@ -456,13 +447,7 @@ impl Deriver<'_> {
             return;
         };
         let kind = self.index.entries[entry].kind;
-        let same_kind = matches!(
-            (current, kind),
-            (Entry::Turn(_), EntryKind::Turn)
-                | (Entry::Setup(_), EntryKind::Setup)
-                | (Entry::Note(_), EntryKind::Note)
-        );
-        if !same_kind {
+        if EntryKind::of(current) != kind {
             self.replace_entry(entry);
             return;
         }
@@ -480,14 +465,7 @@ impl Deriver<'_> {
                 if self.rows.get(at).is_some_and(|old| *old.body == body) {
                     return;
                 }
-                let id = RowId::of(
-                    if kind == EntryKind::Setup {
-                        Kind::Setup
-                    } else {
-                        Kind::Note
-                    },
-                    entry as u64,
-                );
+                let id = RowId::of(kind.line_kind(), entry as u64);
                 let row = new_row(&mut self.index.clock, id, 0, Fold::None, body);
                 self.detach();
                 self.rows.set(at, row);
