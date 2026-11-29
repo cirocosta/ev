@@ -890,7 +890,9 @@ impl Desk {
                 Mail::Settings(answer) => self.settings_answer(answer, ui),
                 Mail::Archives(ticket, answer) => self.archives_answer(ticket, answer),
                 Mail::ArchivesStep(ticket, done) => self.archives_step(ticket, done),
-                Mail::Archived(host, key, report) => self.archived(host, &key, &report),
+                Mail::Archived(host, key, name, report) => {
+                    self.archived(host, &key, &name, &report);
+                }
                 Mail::Found(found) => self.found_sessions(found, ui.frame_time().now),
             }
             // budget between completions: one oversized answer still makes progress
