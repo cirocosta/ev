@@ -149,7 +149,7 @@ to see the command, its output, and a status:
 
 | Status | Meaning |
 | --- | --- |
-| **Completed** | The process ended with exit code 0, or without a code. |
+| (none) | The process ended with exit code 0, or without a code; the row stays quiet. |
 | **Failed · exit N** | The process ended with a nonzero exit code. |
 | **Running when last observed** | The last report said that the process still ran. |
 | **Status not reported** | A report arrived without a running state. |
