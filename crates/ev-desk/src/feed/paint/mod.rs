@@ -508,15 +508,10 @@ impl<'a, 'b> Canvas<'a, 'b> {
     /// A rectangle filled with palette color `fill` and bordered with
     /// `border`.
     pub fn framed(&mut self, rect: Rect, fill: u8, border: u8, radius: f32) {
-        self.framed_with(rect, fill, Paint::indexed(border), radius);
-    }
-
-    /// [`Canvas::framed`] with any paint for the border.
-    pub fn framed_with(&mut self, rect: Rect, fill: u8, border: Paint, radius: f32) {
         self.cx.builder.back(
             Instance::quad(rect, Paint::indexed(fill))
                 .radius(radius)
-                .border(1.0, border),
+                .border(1.0, Paint::indexed(border)),
         );
     }
 
