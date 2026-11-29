@@ -98,10 +98,11 @@ fn bench_server_stream_open() {
         let case = format!("{mix:?} {}", records.len());
         let (count, size) = (records.len() as u64, bytes.len() as u64);
         // the HTTP replay may be shorter than the private journal.
-        let wire_bytes = super::project_lines(&bytes, super::EventView::Full)
+        let matchers = super::Matchers::new();
+        let wire_bytes = super::project_lines(&bytes, super::EventView::Full, &matchers)
             .unwrap()
             .map_or(bytes.len(), |projected| projected.len());
-        let compact_bytes = super::project_lines(&bytes, super::EventView::Compact)
+        let compact_bytes = super::project_lines(&bytes, super::EventView::Compact, &matchers)
             .unwrap()
             .map_or(bytes.len(), |projected| projected.len());
         drop(records);
