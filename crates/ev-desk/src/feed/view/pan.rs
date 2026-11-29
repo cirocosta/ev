@@ -87,7 +87,23 @@ impl FeedTab {
         by: f32,
         retirement: TileRetirement<'_>,
     ) -> bool {
-        self.poses.pan_by(&self.view, scene, by, retirement)
+        self.poses.pan_by(&self.view, scene, (by, 0.0), retirement)
+    }
+
+    /// Whether the keyboard is on a header action of a drawing here.
+    pub(crate) fn diagram_keyed(&self, focused: Id) -> bool {
+        self.poses.keyed(focused)
+    }
+
+    /// Pans the drawing whose header action has keyboard focus; returns
+    /// whether it moved.
+    pub(crate) fn key_pan(
+        &mut self,
+        focused: Id,
+        by: (f32, f32),
+        retirement: TileRetirement<'_>,
+    ) -> bool {
+        self.poses.key_pan(&self.view, focused, by, retirement)
     }
 
     pub(crate) fn magnify_scene(

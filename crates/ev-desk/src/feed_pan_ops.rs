@@ -195,6 +195,59 @@ impl Desk {
         true
     }
 
+    /// Pans a ready drawing with the arrow keys while one of its header
+    /// actions has keyboard focus. The key is taken only when the drawing
+    /// moves; at an edge, or when nothing is zoomed vertically, it goes on
+    /// to ordinary handling.
+    pub(crate) fn diagram_key_input(
+        &mut self,
+        cx: &mut EventCx,
+        target: Option<Id>,
+        event: &Event,
+    ) -> bool {
+        let (Event::Key(key), Some(focused)) = (event, target) else {
+            return false;
+        };
+        let Some(by) = crate::md_preview::expanded::viewport::arrow(key) else {
+            return false;
+        };
+        if self.covered() {
+            return false;
+        }
+        let retirement = self.md_retirement.tiles(self.wiring.hub());
+        let feed = self
+            .tabs
+            .iter()
+            .find(|tab| {
+                tab.data.diagram_keyed(focused)
+                    && self.resource_visible(Resource::Session(tab.serial))
+            })
+            .map(|tab| tab.serial);
+        let moved = if let Some(serial) = feed {
+            self.tabs
+                .find_serial(serial)
+                .and_then(|i| self.tabs.get_mut(i))
+                .is_some_and(|tab| tab.data.key_pan(focused, by, retirement))
+        } else {
+            let source = self.views.iter().find_map(|view| {
+                let source = self.preview_file_serial(view.serial)?;
+                let preview = self.views.file(source)?.preview.as_deref()?;
+                (self.resource_visible(Resource::View(view.serial))
+                    && preview.diagram_keyed(focused))
+                .then_some(source)
+            });
+            source
+                .and_then(|source| self.views.file_mut(source))
+                .and_then(|tab| tab.preview.as_deref_mut())
+                .is_some_and(|preview| preview.key_pan(focused, by, retirement))
+        };
+        if moved {
+            cx.handled();
+            cx.request_frame();
+        }
+        moved
+    }
+
     fn feed_pinch_input(
         &mut self,
         cx: &mut EventCx,

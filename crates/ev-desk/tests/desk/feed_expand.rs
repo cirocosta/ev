@@ -677,3 +677,66 @@ fn disappearing_feed_owner_keeps_release_capture_and_does_not_revive() {
     rig.pump();
     assert!(rig.rect_of("Expanded diagram").is_none());
 }
+
+#[test]
+fn expanded_modal_arrows_pan_a_zoomed_picture_and_home_fits() {
+    use ev_host::{Magnify, Modifiers};
+    use std::time::Duration;
+
+    // the keyboard alone opens the modal: Tab to Expand, then Enter
+    let mut rig = crate::common::timeline::TimelineRig::new(&journal(&[("draw it", ANSWER)]));
+    rig.wait("ready inline canvas", ready);
+    let (x, y, w, h) = rig.rect_of("Expand").expect("Expand place");
+    let expand = ev_draw::geom::Rect::new(x, y, w, h);
+    let slot = ev_live::Slot::new(std::sync::Arc::new(None), &ev_live::Wakes::new(|| {}));
+    rig.desk().set_script(Box::new(FocusProbe(slot.clone())));
+    let on_expand = |rig: &Rig, id: Option<ev_ui::Id>| {
+        id.and_then(|id| rig.script.handler().geometry().rect(id)) == Some(expand)
+    };
+    for _ in 0..100 {
+        rig.key(Key::Tab, Modifiers::NONE, 0);
+        if on_expand(&rig, *slot.load()) {
+            break;
+        }
+    }
+    assert!(on_expand(&rig, *slot.load()));
+    rig.key(Key::Enter, Modifiers::NONE, 0);
+    assert!(rig.rect_of("Expanded diagram").is_some(), "Enter expands");
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.nudge();
+    let first = |rig: &Rig| modal_images(rig)[0].rect;
+    let fitted = first(&rig);
+
+    // a fitted picture has no room to move
+    rig.key(Key::Right, Modifiers::NONE, 0);
+    assert_eq!(first(&rig), fitted, "fitted picture stays");
+
+    // zoom about the picture's middle so it overflows on every side
+    let middle = (fitted.x + fitted.w / 2.0, fitted.y + fitted.h / 2.0);
+    rig.send(Event::Magnify(Magnify::new(31.0, middle)));
+    rig.pump();
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.nudge();
+    assert!(first(&rig).w > fitted.w);
+    for (key, (dx, dy)) in [
+        (Key::Right, (-240.0, 0.0)),
+        (Key::Down, (0.0, -240.0)),
+        (Key::Left, (240.0, 0.0)),
+        (Key::Up, (0.0, 240.0)),
+    ] {
+        let before = first(&rig);
+        rig.key(key, Modifiers::NONE, 0);
+        let after = first(&rig);
+        assert!(
+            (after.x - before.x - dx).abs() < 0.01 && (after.y - before.y - dy).abs() < 0.01,
+            "{key:?} pans the picture: {before:?} then {after:?}"
+        );
+    }
+    assert_rests(&mut rig, "keyboard modal pan");
+    rig.key(Key::Home, Modifiers::NONE, 0);
+    assert_eq!(first(&rig), fitted, "Home fits");
+    assert!(
+        rig.rect_of("Expanded diagram").is_some(),
+        "arrows keep it open"
+    );
+}

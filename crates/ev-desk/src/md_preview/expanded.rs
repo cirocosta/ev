@@ -195,6 +195,12 @@ impl Expanded {
             Event::Key(k) if k.state == ev_host::KeyState::Down && k.key == ev_host::Key::Home => {
                 self.viewport.fit();
             }
+            // the keyboard pans a picture wider or taller than the window
+            Event::Key(k) => {
+                if let Some((x, y)) = viewport::arrow(k) {
+                    self.viewport.scroll((-x, -y));
+                }
+            }
             _ => {}
         }
         (self.viewport.zoom, self.viewport.pan) != before

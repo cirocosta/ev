@@ -24,6 +24,25 @@ impl Default for Viewport {
     }
 }
 
+/// How far one arrow key moves a drawing, as the old pan buttons did.
+const ARROW_STEP: f32 = 240.0;
+
+/// The move an unmodified arrow press asks of a drawing: positive x shows
+/// more of its right, positive y more of its bottom.
+pub(crate) fn arrow(key: &ev_host::KeyEvent) -> Option<(f32, f32)> {
+    use ev_host::{Key, KeyState};
+    if key.state != KeyState::Down || !key.modifiers.is_empty() {
+        return None;
+    }
+    match key.key {
+        Key::Left => Some((-ARROW_STEP, 0.0)),
+        Key::Right => Some((ARROW_STEP, 0.0)),
+        Key::Up => Some((0.0, -ARROW_STEP)),
+        Key::Down => Some((0.0, ARROW_STEP)),
+        _ => None,
+    }
+}
+
 impl Viewport {
     pub fn resize(&mut self, size: Size, overview: Size) {
         // scale pan from the centered fit so the same diagram point stays
