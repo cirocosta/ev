@@ -438,8 +438,8 @@ fn home_inputs(start: &Start) -> Result<Vec<ev_protocol::VolumeInput>, String> {
 }
 
 impl Desk {
-    /// Whether a page covers the conversation: Settings, or a page that
-    /// starts a session.
+    /// Whether a page covers the conversation: the archives, a machine or
+    /// project page, or the gallery.
     pub(crate) fn covered(&self) -> bool {
         self.archives.is_some()
             || self.machine_page.is_some()
