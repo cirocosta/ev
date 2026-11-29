@@ -326,7 +326,8 @@ impl Deriver<'_> {
                 } else {
                     EntryKind::Note
                 };
-                if let Some(body) = entries::plain_entry(other, &transcript.state.session.cwd) {
+                let cwd = &transcript.state.session.cwd;
+                if let Some(body) = entries::entry_body(transcript, at, cwd) {
                     let kind = if entry.kind == EntryKind::Setup {
                         Kind::Setup
                     } else {
@@ -347,6 +348,11 @@ impl Deriver<'_> {
         } else {
             self.index.entries.push(entry);
         }
+        // a further edit of the same file counts on the run's first row
+        let head = entries::edit_head(transcript, at);
+        if head != at {
+            self.refresh_entry(head);
+        }
     }
 
     /// The rows of a whole turn and where they are. `old` holds the rows
@@ -359,6 +365,13 @@ impl Deriver<'_> {
             self.rows.truncate(cut);
             self.index.entries.truncate(have);
             self.index.waits.truncate(have);
+            // a run of edits cut short counts only what is left
+            if let Some(last) = have.checked_sub(1) {
+                let head = entries::edit_head(self.transcript, last);
+                if head != last {
+                    self.refresh_entry(head);
+                }
+            }
         }
     }
 
@@ -381,7 +394,7 @@ impl Deriver<'_> {
         }
         let Entry::Turn(turn) = current else {
             let cwd = &transcript.state.session.cwd;
-            if let Some(body) = entries::plain_entry(current, cwd) {
+            if let Some(body) = entries::entry_body(transcript, entry, cwd) {
                 let at = self.index.entries[entry].start;
                 if self.rows.get(at).is_some_and(|old| *old.body == body) {
                     return;
