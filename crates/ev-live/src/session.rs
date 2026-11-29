@@ -56,6 +56,7 @@ use tokio_util::sync::CancellationToken;
 use crate::changes::{EditLog, Edits};
 use crate::directory::SessionKey;
 use crate::facts::SessionFacts;
+use crate::facts::{shared, shared_str};
 use crate::hub::ChildHandle;
 use crate::pace::Pace;
 use crate::request::{RequestError, SubmitMode};
@@ -1371,24 +1372,6 @@ fn mode_of(mode: &str) -> SubmitMode {
         SubmitMode::Steer
     } else {
         SubmitMode::Queue
-    }
-}
-
-/// The `Arc` of `now`: the previous one when it holds an equal value, so
-/// consecutive snapshots share it and nothing is cloned.
-fn shared<T: PartialEq + Clone>(now: Option<&T>, prev: Option<&Arc<T>>) -> Option<Arc<T>> {
-    let now = now?;
-    match prev {
-        Some(prev) if **prev == *now => Some(Arc::clone(prev)),
-        _ => Some(Arc::new(now.clone())),
-    }
-}
-
-/// The same for a string.
-fn shared_str(now: &str, prev: Option<&Arc<str>>) -> Arc<str> {
-    match prev {
-        Some(prev) if **prev == *now => Arc::clone(prev),
-        _ => now.into(),
     }
 }
 
