@@ -513,6 +513,9 @@ impl App {
         if prompt.is_empty() {
             return Err(Error::Usage("ask requires a prompt".into()));
         }
+        if plan_prompt(&prompt) == Some("") {
+            return Err(Error::Usage("/plan needs words to plan".into()));
+        }
         let (client, session) = if args.continues() {
             let (client, session, _) = app.locate(&args, args.get("id"))?;
             (client, session)
@@ -567,6 +570,17 @@ impl App {
             configure(client, &session.id, args)?;
         }
         say!("ev: session {}", session.id);
+        // as in the viewer, `/plan WORDS` turns Plan mode on and sends
+        // the words; the server refuses it unless the session is idle.
+        let prompt = match plan_prompt(prompt) {
+            Some(words) => {
+                client
+                    .set_planning(&session.id, true)
+                    .map_err(|e| Error::Message(format!("Plan mode: {e}")))?;
+                words
+            }
+            None => prompt,
+        };
         run_ask(self, client, args, &session.id, prompt)
     }
 
@@ -1778,6 +1792,17 @@ fn session_prompt(args: &Args) -> Result<String> {
     Ok(prompt)
 }
 
+/// The words after a leading `/plan` and whitespace, or empty after a
+/// bare `/plan`; `None` when the prompt is no Plan command, as
+/// `/planner` is not.
+fn plan_prompt(prompt: &str) -> Option<&str> {
+    let rest = prompt.strip_prefix("/plan")?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(rest.trim_start())
+}
+
 fn check_prompt_length(bytes: usize) -> Result<()> {
     if bytes > ev_protocol::MAX_INPUT_TEXT {
         return Err(Error::Usage(format!(
@@ -2019,6 +2044,16 @@ mod prompt_tests {
         assert!(session_stdin("   é".as_bytes(), &instruction).is_err());
         assert!(session_stdin(&b"x"[..], &"i".repeat(ev_protocol::MAX_INPUT_TEXT - 2)).is_err());
         assert!(session_stdin((&b"    "[..]).chain(StillOpen), &instruction).is_err());
+    }
+
+    #[test]
+    fn plan_prompt_takes_the_command_only_before_whitespace() {
+        assert_eq!(plan_prompt("/plan Add a flag"), Some("Add a flag"));
+        assert_eq!(plan_prompt("/plan\n  Add a flag"), Some("Add a flag"));
+        assert_eq!(plan_prompt("/plan"), Some(""));
+        assert_eq!(plan_prompt("/planner is a word"), None);
+        assert_eq!(plan_prompt("plan /plan"), None);
+        assert_eq!(plan_prompt("/goal ship"), None);
     }
 
     #[test]
