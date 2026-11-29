@@ -501,21 +501,23 @@ impl Summarizer {
         let mut items = 0;
         let mut finishing = true;
         let mut number = self.memo.turns;
-        // human saves between turns: they join the memo with the next
-        // finished turn, so the walk that stops short counts them once.
-        let mut notes = EditTotals::default();
+        // saves between turns join the memo as walked, and the cursor
+        // passes them: a long run of saves is walked once
         for (at, entry) in t.entries.iter().enumerate().skip(self.memo.cursor) {
             if let Entry::Note(ev_protocol::Note::FileEdit { edit, .. }) = entry
                 && in_workspace(&edit.edit.path, cwd)
             {
                 let sink = if finishing {
-                    &mut notes
+                    &mut self.memo.acc.edits
                 } else {
                     &mut open.edits
                 };
                 sink.take(edit.edit.added, edit.edit.removed);
             }
-            let Entry::Turn(turn) = entry else { continue };
+            let Entry::Turn(turn) = entry else {
+                self.memo.cursor = if finishing { at + 1 } else { self.memo.cursor };
+                continue;
+            };
             number += 1;
             if finishing && turn.end.is_some() {
                 if self.before_subagents.is_none() && has_subagent(turn) {
@@ -534,7 +536,6 @@ impl Summarizer {
                 if self.watching {
                     record_turn(&mut memo.acc, turn, at);
                 }
-                memo.acc.edits = memo.acc.edits.plus(std::mem::take(&mut notes));
                 memo.files = None;
                 memo.children = None;
                 memo.turns += 1;
@@ -586,7 +587,7 @@ impl Summarizer {
             tools: tools.into(),
             files,
             children,
-            edits: memo.acc.edits.plus(open.edits).plus(notes),
+            edits: memo.acc.edits.plus(open.edits),
             calls,
             calls_watched: self.watching,
             reads: Arc::clone(&memo.reads),

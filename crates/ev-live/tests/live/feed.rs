@@ -1486,17 +1486,110 @@ fn edits_of_one_file_in_a_row_read_as_one_row_that_counts_them() {
         "{}",
         dump_of(&snap)
     );
-    // another file, or another author, starts a row of its own
+    // another file, or another client, starts a row of its own, even one
+    // that reads the same
     save(&mut feed, desk, "/work/q.md", 1);
+    save(&mut feed, "ev-desk-9-9", "/work/q.md", 1);
     save(&mut feed, "ev-cli-7", "/work/q.md", 2);
+    save(&mut feed, "ev-cli-8", "/work/q.md", 2);
     save(&mut feed, desk, "/work/p.md", 1);
     assert_eq!(
         edits(&feed.snap()),
         [
             ("You edited ./p.md · 3 edits".into(), (11, 3)),
             ("You edited ./q.md".into(), (1, 1)),
+            ("You edited ./q.md".into(), (1, 1)),
+            ("Edited outside the session: ./q.md".into(), (2, 1)),
             ("Edited outside the session: ./q.md".into(), (2, 1)),
             ("You edited ./p.md".into(), (1, 1)),
         ]
     );
+}
+
+/// A session whose turn is followed by `n` saves of one file.
+fn saves(n: usize) -> Vec<Signal> {
+    let mut events = vec![
+        event(1, "session", json!({"id": "s", "cwd": "/work"})),
+        event(2, "turn.start", json!({"id": "t1"})),
+        event(
+            3,
+            "message",
+            json!({"role": "user", "text": "go", "input": ""}),
+        ),
+        event(4, "turn.end", json!({"id": "t1", "status": "done"})),
+    ];
+    for i in 0..n {
+        events.push(event(
+            5 + i as u64,
+            "file.edit",
+            json!({"client": "ev-desk-1-2", "edit": {"path": "/work/p.md", "added": 1, "removed": 0,
+                "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}),
+        ));
+    }
+    events
+}
+
+fn rows_of(folder: &mut Folder) -> Vec<(RowId, String)> {
+    folder
+        .snapshot(Duration::ZERO)
+        .rows
+        .iter()
+        .map(|r| (r.id, format!("{:?}", r.body)))
+        .collect()
+}
+
+#[test]
+fn a_run_of_edits_reads_the_same_appended_one_by_one_or_replayed_cold() {
+    for n in [1, 2, 3, 50] {
+        let events = saves(n);
+        let mut cold = Folder::new(Arc::from("s"));
+        cold.apply(events.clone());
+        let mut warm = Folder::new(Arc::from("s"));
+        for event in events {
+            warm.apply(vec![event]);
+            // a snapshot per append, as a live window takes them
+            let _ = warm.snapshot(Duration::ZERO);
+        }
+        assert_eq!(rows_of(&mut warm), rows_of(&mut cold), "{n} saves");
+        let last = edits(&cold.snapshot(Duration::ZERO));
+        let want = if n == 1 {
+            "You edited ./p.md".to_owned()
+        } else {
+            format!("You edited ./p.md · {n} edits")
+        };
+        assert_eq!(last, [(want, (n as u64, 0))]);
+    }
+}
+
+/// Appending and replaying long runs of edits: each edit costs the same
+/// whatever the run's length. A measurement, not a gate:
+/// `cargo test --release -p ev-live --test live -- --ignored --nocapture edit_runs`
+#[test]
+#[ignore = "a measurement; run it in Release with --nocapture"]
+#[allow(clippy::cast_precision_loss)] // counts far below 2^52
+fn edit_runs_cost_the_same_per_edit_at_any_length() {
+    use std::time::Instant;
+    let sizes: Vec<usize> = std::env::var("SIZES").map_or(vec![1_000, 10_000, 50_000], |v| {
+        v.split(',').filter_map(|n| n.parse().ok()).collect()
+    });
+    for n in sizes {
+        let events = saves(n);
+        let started = Instant::now();
+        let mut cold = Folder::new(Arc::from("s"));
+        cold.apply(events.clone());
+        let _ = cold.snapshot(Duration::ZERO);
+        let cold_us = started.elapsed().as_secs_f64() * 1e6;
+        let mut warm = Folder::new(Arc::from("s"));
+        let started = Instant::now();
+        for event in events {
+            warm.apply(vec![event]);
+            let _ = warm.snapshot(Duration::ZERO);
+        }
+        let warm_us = started.elapsed().as_secs_f64() * 1e6;
+        println!(
+            "{n:>6} saves: cold {:>8.3} us/edit, appended {:>8.3} us/edit",
+            cold_us / n as f64,
+            warm_us / n as f64
+        );
+    }
 }
