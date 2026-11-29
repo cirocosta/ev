@@ -4,7 +4,7 @@ use super::{
     SessionError, Started, Value, duration, io, json, lock, session_pod, validate_microvm_image,
 };
 use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec, SessionPod};
-use ev_vm::pool::{Generation, Pool as VmPool, wire::Admission};
+use ev_vm::pool::{AtCapacity, Generation, Pool as VmPool, wire::Admission};
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -203,14 +203,14 @@ impl Microvm {
         disk: u64,
         progress: &dyn Fn(&str),
         cancelled: &dyn Fn() -> bool,
-    ) -> Outcome<Generation> {
+    ) -> Result<Generation> {
         let started = Instant::now();
         let deadline = started + Duration::from_secs(90);
         let cancelled = || cancelled() || Instant::now() >= deadline;
         let generation = self
             .pool
             .launch_session_vm(name, &self.config, disk, &cancelled)
-            .map_err(string)?;
+            .map_err(|error| launch_error(error.as_ref()))?;
         let launched = Instant::now();
         progress("Waiting for the microVM supervisor");
         let ready = self.runtime().block_on(async {
@@ -227,8 +227,10 @@ impl Microvm {
         });
         if let Err(error) = ready {
             return match self.pool.reap(&generation) {
-                Ok(()) => Err(error),
-                Err(cleanup) => Err(format!("{error}; cleanup: {cleanup}")),
+                Ok(()) => Err(SessionError::unavailable(error)),
+                Err(cleanup) => Err(SessionError::unavailable(format!(
+                    "{error}; cleanup: {cleanup}"
+                ))),
             };
         }
         eprintln!(
@@ -328,6 +330,24 @@ impl Drop for Microvm {
     }
 }
 
+fn launch_error(error: &(dyn std::error::Error + 'static)) -> SessionError {
+    let mut failure = SessionError::unavailable(error.to_string());
+    if error.is::<AtCapacity>() {
+        failure.reason = Some(crate::error::POOL_CAPACITY);
+    }
+    failure
+}
+
+#[test]
+fn launch_classifies_only_the_typed_capacity_error() {
+    let full = launch_error(&AtCapacity);
+    assert_eq!(full.code, crate::ErrorCode::Unavailable);
+    assert_eq!(full.reason, Some("pool_capacity"));
+    let unrelated = launch_error(&io::Error::other(full.message));
+    assert_eq!(unrelated.code, crate::ErrorCode::Unavailable);
+    assert_eq!(unrelated.reason, None);
+}
+
 impl Pods for Microvm {
     fn microvm_spec(&self, pool: &str) -> Option<MicrovmSpec> {
         (pool == self.name).then(|| self.pins())
@@ -346,9 +366,10 @@ impl Pods for Microvm {
         pod: &Pod,
         progress: &dyn Fn(&str),
         cancelled: &dyn Fn() -> bool,
-    ) -> Outcome<Started> {
-        self.compatible_worker()?;
-        let spec = self.checked(pod)?;
+    ) -> Result<Started> {
+        self.compatible_worker()
+            .map_err(SessionError::unavailable)?;
+        let spec = self.checked(pod).map_err(SessionError::unavailable)?;
         let entry = Arc::new(Mutex::new(None));
         let mut state = lock(&entry);
         let existing = {
@@ -369,7 +390,9 @@ impl Pods for Microvm {
                 generation,
                 admission,
                 ..
-            } = state.as_ref().ok_or("microVM start did not finish")?;
+            } = state
+                .as_ref()
+                .ok_or_else(|| SessionError::unavailable("microVM start did not finish"))?;
             return Ok(Started {
                 uid: generation.name().into(),
                 unpacked: admission.is_some(),

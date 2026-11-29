@@ -62,7 +62,7 @@ pub trait Pods: Send + Sync {
         pod: &Pod,
         progress: &dyn Fn(&str),
         cancelled: &dyn Fn() -> bool,
-    ) -> std::result::Result<Started, String>;
+    ) -> Result<Started>;
     fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> std::result::Result<(), String>;
     fn unpack_with_cancel(
         &self,
@@ -191,12 +191,17 @@ impl Pods for Compute {
         pod: &Pod,
         progress: &dyn Fn(&str),
         cancelled: &dyn Fn() -> bool,
-    ) -> std::result::Result<Started, String> {
+    ) -> Result<Started> {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         if pod.provider == ev_protocol::MICROVM_PROVIDER {
-            return self.vm(pod)?.start(pod, progress, cancelled);
+            return self
+                .vm(pod)
+                .map_err(SessionError::unavailable)?
+                .start(pod, progress, cancelled);
         }
-        compute::start(self.provider(pod)?, &self.worker, pod, progress, cancelled).map_err(|e| e.0)
+        let provider = self.provider(pod).map_err(SessionError::unavailable)?;
+        compute::start(provider, &self.worker, pod, progress, cancelled)
+            .map_err(|error| SessionError::unavailable(error.0))
     }
     fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> std::result::Result<(), String> {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -742,9 +747,7 @@ impl Manager {
             pod.environment = environment;
         }
         let pod = &pod;
-        let Started { uid, unpacked } = pods
-            .start(pod, progress, cancelled)
-            .map_err(SessionError::unavailable)?;
+        let Started { uid, unpacked } = pods.start(pod, progress, cancelled)?;
         // a close or a request given up need not wait for a whole copy.
         if cancelled() {
             return Err(SessionError::conflict("starting the pod was cancelled"));
