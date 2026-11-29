@@ -46,6 +46,10 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     /// The volume is filled and the session can run; false while the
     /// server still prepares it.
     public var isProvisioned: Bool
+    /// Why the last attempt to set the workspace up failed, while it is
+    /// not ready (#1444). The status stays `provisioning`, and the same
+    /// session is retried by its id; a successful setup clears it.
+    public var setupError: SetupError?
     public var projectID: String
     /// A chat in a server-allocated directory rather than a checkout.
     public var general: Bool
@@ -184,8 +188,26 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         let volume = c.lenient(.volume, Volume?.none)
         inputs = volume?.inputs.map(\.name) ?? []
         hasVolume = volume != nil
-        struct Provisioning: Decodable { var ready: Bool }
-        isProvisioned = c.lenient(.provisioning, Provisioning?.none)?.ready ?? false
+        let provisioning = c.lenient(.provisioning, Provisioning?.none)
+        isProvisioned = provisioning?.ready ?? false
+        setupError = provisioning?.ready == false ? provisioning?.error : nil
+    }
+
+    /// A managed workspace's setup: done or not, and the last attempt's
+    /// failure.
+    private struct Provisioning: Decodable {
+        var ready: Bool
+        var error: SetupError?
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ready = try c.decode(Bool.self, forKey: .ready)
+            // an older server's general error is a bare message.
+            error = c.lenient(.error, SetupError?.none)
+                ?? c.lenient(.error, String?.none).map { SetupError(code: nil, message: $0) }
+        }
+
+        enum CodingKeys: String, CodingKey { case ready, error }
     }
 
     /// The part of a goal the list shows.
@@ -240,14 +262,39 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
 
     /// Whether the session is busy: running a turn, or preparing its
     /// volume to. What the app calls running, in every list and count.
+    /// A setup whose last attempt failed is not under way: nothing says
+    /// it is being tried again (#1444).
     public var isAtWork: Bool {
-        status == "running" || status == "provisioning"
+        status == "running" || (status == "provisioning" && setupError == nil)
+    }
+
+    /// The last setup attempt's failure: a code to tell kinds apart, such
+    /// as `pool_capacity` when no MicroVM slot was free, and the message.
+    public struct SetupError: Decodable, Hashable, Sendable {
+        public var code: String?
+        public var message: String
+
+        public init(code: String?, message: String) {
+            self.code = code
+            self.message = message
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            code = c.lenient(.code, String?.none)
+            message = c.lenient(.message, "")
+        }
+
+        enum CodingKeys: String, CodingKey { case code, message }
     }
 
     /// Why a session at rest did not finish its work, in words for a row:
     /// its last turn failed, or it says it cannot go on. Nil for a session
     /// at work, one that waits on an answer, and one that is done.
     public var setback: Setback? {
+        if status == "provisioning", let setupError {
+            return .setupFailed(setupError.message)
+        }
         guard status == "idle" else { return nil }
         if let ended, ended.status == "error" {
             // the first line: a provider's error can run to a paragraph.
@@ -263,6 +310,8 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public enum Setback: Equatable, Sendable {
         case failed(String)
         case blocked(String)
+        /// The last attempt to set the workspace up failed.
+        case setupFailed(String)
     }
 }
 

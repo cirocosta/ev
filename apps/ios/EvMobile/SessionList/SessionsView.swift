@@ -455,6 +455,8 @@ struct SessionRow: View {
         switch session.setback {
         case let .failed(why): return why.isEmpty ? "Failed" : "Failed: \(Self.plain(why))"
         case let .blocked(why): return why.isEmpty ? "Blocked" : "Blocked: \(Self.plain(why))"
+        case let .setupFailed(why):
+            return why.isEmpty ? "Last setup attempt failed" : "Last setup attempt failed: \(Self.plain(why))"
         case nil: return nil
         }
     }
@@ -488,6 +490,7 @@ extension SessionInfo {
         return switch setback {
         case .failed: "failed"
         case .blocked: "blocked"
+        case .setupFailed: "setup-failed"
         case nil: status
         }
     }
