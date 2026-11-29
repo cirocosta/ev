@@ -134,12 +134,9 @@ public extension EvClient {
                 handed = last.seq
             }
             if slice.count < lines.count {
-                // a line checked but not decodable: the rest is read to note
-                // where the log ends, and handed over no further.
-                whole = false
-                while !reading.done {
-                    _ = log.next(key, &reading, records: .max, bytes: .max)
-                }
+                // a line checked but not decodable: the log is cut back to
+                // the records before it, which the server goes on from.
+                log.cut(key, &reading, at: slice.count, of: lines)
             }
         }
         // the stream goes on from where the kept log ends, so the log stays

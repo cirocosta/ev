@@ -120,6 +120,58 @@ func aStoppedReaderHoldsTheDiskReadBack(count: Int) async throws {
     #expect(seqs == Array(1 ... UInt64(count)))
 }
 
+/// [dot]'s case on #1941: kept seq 2 is `{"seq":2,"type":17}`, which
+/// passes the seq check but is no event, and a long valid suffix
+/// follows. The log is cut back at seq 2, the server is asked after 1,
+/// and its good copies are kept: the file then holds the server's 1 to
+/// n, and a cold open hands all of them over from disk, asking only
+/// after n.
+@Test func aKeptLineThatIsNoEventIsCutAndRepaired() async throws {
+    let dir = scratch()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
+    let count: UInt64 = 600
+    let good = (1 ... count).map { big($0, size: 300) }
+    let seed = EventLog(directory: dir)
+    var kept = good.enumerated().map { (UInt64($0 + 1), Data($1.utf8)) }
+    kept[1].1 = Data(#"{"seq":2,"type":17}"#.utf8)
+    seed.keep(key, kept, in: seed.kept(key).generation)
+
+    func open() async -> (seqs: [UInt64], asked: [String]) {
+        let client = ServerStub.client(log: EventLog(directory: dir)) { _, request in
+            let after = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+                .queryItems?.first { $0.name == "after" }?.value.flatMap { Int($0) } ?? 0
+            return .lines(Array(good[after...]) + [live])
+        }
+        var seqs: [UInt64] = []
+        for await element in client.follow("s") {
+            if case let .events(events) = element {
+                seqs += events.map(\.seq)
+            }
+            if case let .event(e) = element {
+                if case .live = e.payload {
+                    break
+                }
+                seqs.append(e.seq)
+            }
+        }
+        let asked = ServerStub.requests(of: client).compactMap { request in
+            request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+                .queryItems?.first { $0.name == "after" }?.value
+        }
+        return (seqs, asked)
+    }
+
+    let repaired = await open()
+    #expect(repaired.seqs == Array(1 ... count))
+    #expect(repaired.asked.first == "1")
+    let file = dir.appending(path: key + ".ndjson")
+    #expect(try Data(contentsOf: file) == Data((good.joined(separator: "\n") + "\n").utf8), "not repaired on disk")
+    let cold = await open()
+    #expect(cold.seqs == Array(1 ... count))
+    #expect(cold.asked.first == "\(count)", "the repaired suffix was fetched again")
+}
+
 /// A kept line that is valid JSON with the next seq, but no record this
 /// app can decode: the records before it are handed over, and the
 /// server is asked from the last of them, not from the end of the file.
