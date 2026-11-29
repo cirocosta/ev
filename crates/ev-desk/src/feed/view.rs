@@ -57,9 +57,10 @@ pub use catch_up::CatchGate;
 /// What the records say of the session when it opens.
 #[derive(Clone, Debug, Default)]
 pub struct Restore {
-    /// Where the feed was scrolled to: a row and the row's offset. `None`
-    /// follows the tail.
+    /// Where the feed was scrolled to: a row and the row's offset.
     pub anchor: Option<(u64, f32)>,
+    /// The reader followed the end of the feed: it opens following it.
+    pub follow: bool,
     /// The rows the reader opened although they default to closed.
     pub expanded: Vec<u64>,
     /// The rows the reader closed although they default to open.
@@ -319,6 +320,11 @@ impl FeedTab {
         tab.track_latest();
         let all = tab.list.rows().len();
         tab.recut(std::slice::from_ref(&(0..all)));
+        // a reader who followed the end follows it again: the intent is
+        // kept, not inferred from where the view is
+        if restore.follow && restore.anchor.is_none() {
+            tab.follow_latest();
+        }
         // nothing is on screen yet: the surface lays out at its first
         // paint, and the tab's first frame is asked for by whoever opens it
         tab.settle_restore(&mut NoFrame);
