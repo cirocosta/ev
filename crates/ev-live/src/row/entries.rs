@@ -53,15 +53,20 @@ fn clipped(text: &str, chars: usize) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// The recall always keeps its heading id. The disclosure owns a stable part id
-/// and covers only the facts past the preview.
+/// A recall is one closed line, "Recalled 3 memories", as quiet as the
+/// iOS app, which shows none: its facts nest under it and show when the
+/// reader opens it. The heading keeps key 0 and the facts' keys start
+/// at 2, the ids they had beside the old disclosure.
 pub(super) fn memory_rows(recall: &Recall, out: &mut Vec<Piece>) {
-    const PREVIEW: usize = 3;
     let count = tools::plural(recall.facts.len(), "memory", "memories");
     out.push(Piece {
         key: 0,
         depth: 0,
-        fold: Fold::None,
+        fold: if recall.facts.is_empty() {
+            Fold::None
+        } else {
+            Fold::Closed
+        },
         body: RowBody::Memory(MemoryRow {
             label: format!("Recalled {count}").into(),
             available: (recall.more > 0).then(|| {
@@ -75,18 +80,7 @@ pub(super) fn memory_rows(recall: &Recall, out: &mut Vec<Piece>) {
         }),
     });
     let mut key = 2;
-    let mut disclosure = None;
-    for (index, fact) in recall.facts.iter().enumerate() {
-        if index == PREVIEW {
-            let hidden = recall.facts.len() - PREVIEW;
-            disclosure = Some(out.len());
-            out.push(Piece {
-                key: 1,
-                depth: 1,
-                fold: Fold::Closed,
-                body: RowBody::MemoryMore(format!("View more ({hidden})").into()),
-            });
-        }
+    for fact in &recall.facts {
         let level: Arc<str> = fact.level.as_str().into();
         let source: Arc<str> = fact.text.as_str().into();
         let mut start = 0;
@@ -94,15 +88,12 @@ pub(super) fn memory_rows(recall: &Recall, out: &mut Vec<Piece>) {
             let end = start + fact_piece_end(&source[start..]);
             out.push(Piece {
                 key,
-                depth: if index < PREVIEW { 1 } else { 2 },
+                depth: 1,
                 fold: Fold::None,
                 body: RowBody::MemoryFact(MemoryFact {
                     level: Arc::clone(&level),
                     source: Arc::clone(&source),
                     range: start..end,
-                    disclosure_offset: disclosure
-                        .filter(|_| index + 1 == recall.facts.len() && end == source.len())
-                        .map(|at| out.len() - at),
                 }),
             });
             key += 1;

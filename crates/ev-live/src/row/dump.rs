@@ -505,9 +505,6 @@ fn body(body: &RowBody, out: &mut String) {
             };
             let _ = write!(out, "[memory fact] {level}: {}", escape(fact.text()));
         }
-        RowBody::MemoryMore(label) => {
-            let _ = write!(out, "[memory more] {label}");
-        }
         RowBody::Note(n) => {
             let _ = write!(out, "[note {:?}] {}", n.kind, escape(&n.text));
             if !n.detail.is_empty() {

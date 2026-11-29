@@ -265,7 +265,6 @@ fn kind(row: &FeedRow) -> &'static str {
         RowBody::Child(_) => "child",
         RowBody::Memory(_) => "memory",
         RowBody::MemoryFact(_) => "memory-fact",
-        RowBody::MemoryMore(_) => "memory-more",
         RowBody::Originals(_) => "originals",
         RowBody::Attachments(_) => "attachments",
         RowBody::Note(_) => "note",

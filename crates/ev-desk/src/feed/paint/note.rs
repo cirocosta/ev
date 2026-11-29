@@ -11,7 +11,7 @@ use ev_ui::slot;
 
 use super::{Canvas, LABEL, LEVEL, lines_guess, tint};
 use crate::feed::hit::Hit;
-use crate::theme::{height, slots, space};
+use crate::theme::{slots, space};
 
 /// The workspace line's height.
 pub const ESTIMATE_SETUP: f32 = LABEL;
@@ -29,13 +29,6 @@ pub fn estimate_note(n: &NoteRow, width: f32) -> f32 {
 
 /// Room for the level label and the gap before a fact's text.
 const FACT_INSET: f32 = space::S48 + space::S16;
-
-pub fn estimate_memory(m: &MemoryRow, width: f32) -> f32 {
-    HEAD + m
-        .available
-        .as_deref()
-        .map_or(0.0, |text| space::S4 + lines_guess(text, width, 6.4) * 16.0)
-}
 
 pub fn estimate_fact(fact: &MemoryFact, width: f32) -> f32 {
     (lines_guess(fact.text(), width - FACT_INSET, 6.4) * 16.0).max(LABEL)
@@ -109,20 +102,25 @@ fn rule_note(c: &mut Canvas, text: &str) -> f32 {
     top + LABEL
 }
 
-/// A recall's heading and the count of other searchable memories.
+/// A recall's one line, as quiet as a thinking head: the chevron, "Recalled
+/// 3 memories" and the count of other searchable memories, cut to the room.
 pub fn memory(c: &mut Canvas, memory: &MemoryRow) -> f32 {
     let st = c.st;
-    let x = c.left + LEVEL;
-    c.label(&memory.label, tint(st.row_title, slot::TEXT_DIM), x, 0.0);
-    HEAD + memory.available.as_deref().map_or(0.0, |text| {
-        space::S4
-            + c.put(
-                text,
-                st.small,
-                Point::new(x, HEAD + space::S4),
-                Some(c.w - LEVEL),
-            )
-    })
+    let (x, right) = (c.left, c.right());
+    let foldable = c.row.foldable();
+    if foldable {
+        c.gutter_chevron(c.row.open(), x, (0.0, HEAD));
+    }
+    let at = x + LEVEL;
+    let at = at + c.label(&memory.label, tint(st.row_title, slot::TEXT_DIM), at, 0.0) + space::S8;
+    if let Some(text) = memory.available.as_deref() {
+        let shown = c.fit(text, st.faint, (right - at).max(0.0));
+        c.label(&shown, st.faint, at, 0.0);
+    }
+    if foldable {
+        c.hit(Rect::new(x - 4.0, -2.0, c.w + 8.0, HEAD + 4.0), Hit::Fold);
+    }
+    HEAD
 }
 
 pub fn memory_fact(c: &mut Canvas, fact: &MemoryFact) -> f32 {
@@ -143,15 +141,6 @@ pub fn memory_fact(c: &mut Canvas, fact: &MemoryFact) -> f32 {
     );
     c.cx.builder.select_last_text(0);
     used.max(LABEL)
-}
-
-/// Reserve the geometry for the feed's real keyboard-focusable control.
-pub fn memory_control(c: &mut Canvas, top: f32) -> f32 {
-    c.cx.builder.hit(
-        Rect::new(c.left, top, c.w, height::CONTROL),
-        crate::feed::recall::CONTROL_BOUNDS,
-    );
-    top + height::CONTROL
 }
 
 /// The workspace line before the first turn.

@@ -2,8 +2,7 @@
 15 rows · 11 events
 
 v [turn] Turn 1  done  05:09:48  "Run the tests."
-    [memory] Recalled 1 memory
-      [memory fact] project: Tests require UTC: run `TZ=UTC make test`. scripts/check.sh checks `date +%Z` and fails in other time zones; no file edits are needed.
+  > [memory] Recalled 1 memory
     [user p] Run the tests.
   v [group] 2 commands  2.1s
     > [tool] Ran pwd; ls -a; cat Makefile · +1 more  0.0s  13 lines  [Completed]

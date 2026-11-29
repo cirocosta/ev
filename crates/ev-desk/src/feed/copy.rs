@@ -276,7 +276,6 @@ pub fn row_text(body: &RowBody) -> String {
         RowBody::TestCase(case) => case.name.to_string(),
         RowBody::Memory(memory) => memory.label.to_string(),
         RowBody::MemoryFact(fact) => fact.text().to_owned(),
-        RowBody::MemoryMore(label) => label.to_string(),
         RowBody::Setup(setup) => setup.cwd.to_string(),
         RowBody::Originals(_) => "Original observations".to_owned(),
         RowBody::Attachments(row) => row

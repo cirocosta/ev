@@ -144,7 +144,7 @@ fn every_note_has_a_row_with_the_products_words() {
 }
 
 #[test]
-fn recall_rows_keep_the_fact_count_and_exact_source_at_the_preview_boundary() {
+fn recall_rows_fold_every_fact_under_one_closed_line() {
     let source = "café\n".repeat(250);
     for count in [0, 1, 3, 4] {
         let recall = Recall {
@@ -167,32 +167,26 @@ fn recall_rows_keep_the_fact_count_and_exact_source_at_the_preview_boundary() {
             head.available.as_deref(),
             Some("2 other memories available")
         );
+        // the heading starts closed: a recall takes one line of the feed
+        let fold = if count == 0 { Fold::None } else { Fold::Closed };
+        assert_eq!(pieces[0].fold, fold);
 
         let mut facts = 0;
         let mut rebuilt = String::new();
-        let mut disclosure = None;
         for piece in &pieces[1..] {
-            match &piece.body {
-                RowBody::MemoryFact(fact) => {
-                    let text = fact.text();
-                    assert!(text.len() <= 1200 && text.lines().count() <= 40);
-                    if fact.range.start == 0 {
-                        facts += 1;
-                    }
-                    assert_eq!(piece.depth, if facts <= 3 { 1 } else { 2 });
-                    rebuilt.push_str(text);
-                }
-                RowBody::MemoryMore(label) => {
-                    assert_eq!(facts, 3);
-                    assert_eq!(piece.fold, Fold::Closed);
-                    disclosure = Some(&**label);
-                }
-                _ => panic!("unexpected recall row"),
+            let RowBody::MemoryFact(fact) = &piece.body else {
+                panic!("unexpected recall row");
+            };
+            let text = fact.text();
+            assert!(text.len() <= 1200 && text.lines().count() <= 40);
+            if fact.range.start == 0 {
+                facts += 1;
             }
+            assert_eq!(piece.depth, 1);
+            rebuilt.push_str(text);
         }
         assert_eq!(facts, count);
         assert_eq!(rebuilt, source.repeat(count));
-        assert_eq!(disclosure, (count == 4).then_some("View more (1)"));
     }
 }
 
@@ -213,7 +207,6 @@ fn recall_rows_compare_only_the_piece_they_display() {
         level: "project".into(),
         source: source.into(),
         range: 5..10,
-        disclosure_offset: None,
     };
     assert_eq!(piece("old: café"), piece("new: café"));
     assert_ne!(piece("old: café"), piece("old: abced"));

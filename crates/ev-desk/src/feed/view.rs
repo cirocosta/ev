@@ -37,7 +37,7 @@ use ev_ui::{Context, FrameRequest, Id, SurfaceView, Ui};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::model::{FeedList, Folds, Waits, convert, one};
-use super::{copy, paint::FeedPrepare, recall::RecallControls};
+use super::{copy, paint::FeedPrepare};
 use crate::chrome::composer::Composer;
 use crate::chrome::snapshot_dot;
 use crate::pictures::Pictures;
@@ -137,7 +137,6 @@ pub struct FeedTab {
     end_below: bool,
     /// The code headers whose chunks the visible surface presented.
     code_headers: copy::CodeHeaders,
-    recall_controls: RecallControls,
     pans: FxHashMap<u64, pan::Pose>,
     active_pans: Vec<u64>,
     pan_controls: Vec<(u64, ev_draw::geom::Rect)>,
@@ -291,7 +290,6 @@ impl FeedTab {
             pan_controls: Vec::new(),
             diagram_headers: Vec::new(),
             code_headers: copy::CodeHeaders::default(),
-            recall_controls: RecallControls::default(),
             pans: FxHashMap::default(),
             active_pans: Vec::new(),
             presented_tiles: Vec::new(),
@@ -698,7 +696,6 @@ impl FeedTab {
         }
         // answers that were laid out may be taller than their preview
         let headers_changed = self.code_headers.track(self.view.surface(), view);
-        let recall_changed = self.recall_controls.track(self.view.surface());
         let pan_changed = self.track_pan_controls(scale);
         let layout_width = self.view.surface().shown_viewport().w;
         self.judge_answers(if layout_width > 0.0 {
@@ -707,7 +704,6 @@ impl FeedTab {
             view.w
         }) || changed
             || headers_changed
-            || recall_changed
             || pan_changed
     }
 
@@ -729,12 +725,6 @@ impl FeedTab {
             },
         )?;
         Some((order, copy::code_text(rows, at)?))
-    }
-
-    /// Declares the recall disclosures in view and returns the activated row.
-    pub(crate) fn recall_controls(&mut self, ui: &mut Ui, styles: &Styles) -> Option<usize> {
-        self.recall_controls
-            .declare(ui, styles, self.view.surface(), &self.list)
     }
 
     /// The scroll anchor, for the records: the recorded one while it
@@ -987,15 +977,6 @@ impl FeedTab {
             }],
         );
         surface.toggle_folded(fold.id, !open);
-        if !open
-            && self
-                .list
-                .rows()
-                .get(index)
-                .is_some_and(|row| matches!(&*row.body, RowBody::MemoryMore(_)))
-        {
-            surface.reveal(fold.id);
-        }
         Some((fold.key, open))
     }
 

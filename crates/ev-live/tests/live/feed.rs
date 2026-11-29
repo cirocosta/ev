@@ -113,7 +113,7 @@ fn shape(snap: &SessionSnap) -> String {
                 RowBody::Child(_) => 'C',
                 RowBody::Attachments(_) => 'F',
                 RowBody::Originals(_) => 'g',
-                RowBody::Memory(_) | RowBody::MemoryFact(_) | RowBody::MemoryMore(_) => 'M',
+                RowBody::Memory(_) | RowBody::MemoryFact(_) => 'M',
                 RowBody::Note(_) => 'N',
                 RowBody::TurnEnd(_) => 'E',
             };

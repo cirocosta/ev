@@ -90,8 +90,6 @@ pub enum RowBody {
     Memory(MemoryRow),
     /// One bounded piece of a recorded recall's fact.
     MemoryFact(MemoryFact),
-    /// The label of a recall's disclosure when closed.
-    MemoryMore(Arc<str>),
     /// Errors, compaction, mail, discards, interruptions.
     Note(NoteRow),
     /// "Worked for 2m 5s" with its tokens, or the error that ended a turn.
@@ -782,8 +780,6 @@ pub struct MemoryFact {
     pub level: Arc<str>,
     pub source: Arc<str>,
     pub range: Range<usize>,
-    /// Distance back to the fold row, on the last piece of an expandable recall.
-    pub disclosure_offset: Option<usize>,
 }
 
 impl PartialEq for MemoryFact {
@@ -791,7 +787,6 @@ impl PartialEq for MemoryFact {
         // a rebuilt recall can allocate a fresh source for every fact.
         // compare this piece once, regardless of the full fact's size.
         self.range == other.range
-            && self.disclosure_offset == other.disclosure_offset
             && self.level == other.level
             && (Arc::ptr_eq(&self.source, &other.source) || self.text() == other.text())
     }
