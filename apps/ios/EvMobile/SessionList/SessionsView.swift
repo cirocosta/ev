@@ -48,7 +48,9 @@ struct SessionsView: View {
         // sections, Select and the empty state all read it (#1544).
         let shown = model.sessions.sections(in: scope, query: search)
         let hasMatches = !shown.isEmpty
-        List(selection: Bindable(bulk).picked) {
+        // a selection only while picking: a list that holds one at rest
+        // took the first Back after any sheet on the session it opened.
+        List(selection: bulk.selecting ? Bindable(bulk).picked : nil) {
             if !bulk.selecting, case let .machine(url) = scope,
                let index = model.machines.firstIndex(where: { $0.id == url })
             {
