@@ -848,3 +848,27 @@ fn pane_repairs_secondary_grid_click_keeps_the_composer_command_owner() {
             .searching()
     );
 }
+
+#[test]
+fn a_terminal_takes_the_windows_ground_text_and_accent() {
+    let (mut rig, _source) = rig();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    rig.pump();
+    let theme = rig.desk().theme().palette;
+    let rgb = |slot: u8| {
+        let c = theme.get(ev_draw::color::PaletteIndex(slot));
+        u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)
+    };
+    let colors = rig
+        .desk()
+        .terms()
+        .shown_tab()
+        .expect("a terminal")
+        .view()
+        .colors();
+    // the server's warm default ground, text and caret are the window's
+    assert_eq!(colors.background, rgb(ev_desk::theme::role::BG));
+    assert_eq!(colors.foreground, rgb(ev_desk::theme::role::TEXT));
+    assert_eq!(colors.cursor, rgb(ev_ui::slot::ACCENT));
+}
