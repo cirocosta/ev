@@ -72,6 +72,28 @@ fn matching_is_exact_and_case_sensitive_over_messages_and_answers() {
 }
 
 #[test]
+fn while_searching_a_letter_before_n_in_one_frame_hands_nothing_to_the_box() {
+    let mut rig = Rig::with_journal(&journal(&[("one a", "two a"), ("three a", "four a")]));
+    search_for(&mut rig, "a");
+    assert_eq!(count(&mut rig), "1 of 4");
+    rig.desk().focus_feed();
+    rig.nudge();
+    // `x`, then `n`, before one frame: the search keeps its keys
+    for (c, hardware) in [('x', code::X), ('n', code::N)] {
+        rig.send(ev_host::Event::Key(
+            ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::Char { base: c, typed: c })
+                .with_code(hardware)
+                .with_text(&c.to_string()),
+        ));
+    }
+    rig.pump();
+    assert_eq!(count(&mut rig), "2 of 4", "`n` moved to the next match");
+    let feed = rig.desk().feed().expect("feed");
+    assert!(feed.searching());
+    assert_eq!(feed.composer.field.text(), "", "nothing went to the box");
+}
+
+#[test]
 fn enter_and_shift_enter_move_n_and_shift_n_move_in_the_feed_and_escape_closes() {
     let mut rig = Rig::with_journal(&journal(&[("one a", "two a"), ("three a", "four a")]));
     // a draft that search leaves alone
