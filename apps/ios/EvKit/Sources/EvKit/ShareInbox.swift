@@ -84,14 +84,27 @@ public struct ShareInbox: Sendable {
             }
         }
         // still there: marked, so no page takes it back.
-        return stuck.compactMap { name, file in
+        return mark(Array(stuck.values))
+    }
+
+    /// Marks these pictures as safe elsewhere without removing them:
+    /// `waiting` leaves them out from now on, across launches, until
+    /// they are gone. A caller about to forget the only other record of
+    /// them marks them first (#1893). Returns those still there that
+    /// could not be marked.
+    public func mark(_ files: [URL]) -> [URL] {
+        let fm = FileManager.default
+        return files.filter { file in
+            guard let name = name(of: file), fm.fileExists(atPath: file.path(percentEncoded: false)) else {
+                return false
+            }
             let marker = markers.appending(path: name)
             do {
                 try fm.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Data().write(to: marker, options: .atomic)
-                return nil
+                return false
             } catch {
-                return file
+                return true
             }
         }
     }

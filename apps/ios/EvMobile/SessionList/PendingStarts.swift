@@ -25,7 +25,7 @@ struct PendingStart: Codable, Equatable {
     let photos: [StagedPhoto]
     /// Each photo's shared file in the inbox (`ShareInbox.name(of:)`),
     /// so a start kept after a relaunch can still acknowledge it.
-    let sources: [String?]
+    var sources: [String?]
     /// Empty for a folder of its own.
     let repositories: [EvClient.Repository]
     let issues: [EvClient.GitHubIssueInput]
@@ -34,6 +34,9 @@ struct PendingStart: Codable, Equatable {
     let settings: StartSettings
     let permissions: String?
     let at: Date
+    /// Its first message was handed off, and only its shared photos'
+    /// cleanup is left: it is never offered for its input again (#1893).
+    var retiring: Bool?
 
     init?(_ attempt: Attempt, inbox: ShareInbox? = nil, now: Date = .now) {
         guard let settings = attempt.settings, let pairing = attempt.pairing, !attempt.photos.isEmpty else {
@@ -113,9 +116,12 @@ actor PendingStarts {
     #endif
 
     private let directory: URL
+    /// Where the starts' shared photos are.
+    nonisolated let inbox: ShareInbox?
 
-    init(directory: URL) {
+    init(directory: URL, inbox: ShareInbox? = ShareInbox()) {
         self.directory = directory
+        self.inbox = inbox
     }
 
     /// On disk when it returns.
@@ -141,7 +147,37 @@ actor PendingStarts {
         guard let data = try? Data(contentsOf: url),
               let start = try? JSONDecoder().decode(PendingStart.self, from: data), start.firstInput == input
         else { return }
-        try? FileManager.default.removeItem(at: url)
+        retire(server: server, session: session)
+    }
+
+    /// The start's first message was handed off, and its shared photos
+    /// are safe elsewhere. They are marked in the inbox, which hides them
+    /// across launches, before the record goes: until then it is the only
+    /// durable record of them (#1893). Photos no marker could be written
+    /// for keep the record, as a start for their cleanup only. Gives the
+    /// photos' files, for a caller that also unlinks them.
+    @discardableResult
+    func retire(server: URL, session: String) -> [URL] {
+        let url = file(server, session)
+        guard let data = try? Data(contentsOf: url), var start = try? JSONDecoder().decode(
+            PendingStart.self,
+            from: data
+        )
+        else { return [] }
+        guard let inbox else {
+            try? FileManager.default.removeItem(at: url)
+            return []
+        }
+        let files = start.sources.compactMap(\.self).map(inbox.file(named:))
+        let unmarked = Set(inbox.mark(files).compactMap(inbox.name(of:)))
+        if unmarked.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+        } else {
+            start.retiring = true
+            start.sources = start.sources.map { $0.flatMap { unmarked.contains($0) ? $0 : nil } }
+            try? save(start)
+        }
+        return files
     }
 
     /// The start's message is kept elsewhere now, or it never reached
@@ -167,26 +203,31 @@ extension PendingStarts {
     /// claimed before anything is awaited, so no page takes them back,
     /// and one neither removed nor recorded stays taken.
     func offered(
-        in model: SessionsModel, firsts: FirstInputs = .shared, inbox: ShareInbox? = ShareInbox(),
+        in model: SessionsModel, firsts: FirstInputs = .shared, inbox: ShareInbox? = nil,
         cleanup: ShareIntake.Cleanup? = nil
     ) async -> (PendingStart, EvClient)? {
+        let inbox = inbox ?? self.inbox
         for start in await all() {
-            guard let client = model.client(for: start.server), client.endpoint.pairing == start.pairing else {
-                continue
-            }
-            let ref = SessionRef(server: start.server, id: start.session)
-            if let kept = await firsts.pending(ref, pairing: start.pairing), kept.input.id == start.firstInput {
-                let retiring = inbox.map { inbox in
-                    ShareIntake.retire(
-                        start.sources.compactMap(\.self).map(inbox.file(named:)),
-                        cleanup: cleanup ?? { files in await Task.detached { inbox.acknowledge(files) }.value }
-                    )
+            // a start left for its photos' cleanup only is never offered
+            // for its input: its cleanup is tried again.
+            if start.retiring != true {
+                guard let client = model.client(for: start.server), client.endpoint.pairing == start.pairing else {
+                    continue
                 }
-                await remove(server: start.server, session: start.session)
-                await retiring?.value
-                continue
+                let ref = SessionRef(server: start.server, id: start.session)
+                guard let kept = await firsts.pending(ref, pairing: start.pairing), kept.input.id == start.firstInput
+                else { return (start, client) }
             }
-            return (start, client)
+            // claimed in this process at once, marked on disk before the
+            // record goes, then unlinked.
+            let retiring = inbox.map { inbox in
+                ShareIntake.retire(
+                    start.sources.compactMap(\.self).map(inbox.file(named:)),
+                    cleanup: cleanup ?? { files in await Task.detached { inbox.acknowledge(files) }.value }
+                )
+            }
+            await retire(server: start.server, session: start.session)
+            await retiring?.value
         }
         return nil
     }
