@@ -888,8 +888,11 @@ fn message_box(
             response
         };
         refs.asked(&asked);
+        // while the session is being made its sources are fixed: a
+        // reference typed now stays words of the first message
         if (response.changed || asked.attached)
             && let Some(region) = refs.follow_edits(message)
+            && !facts.locked
             && refs.lift(message, region, &|_| false)
         {
             ui.request_frame();
