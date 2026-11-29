@@ -430,6 +430,9 @@ pub enum Mode {
     Fork,
     Goal,
     GoalPaused,
+    /// The goal used its token budget: the box says so, as the iOS goal
+    /// bar does, and takes messages and commands as it does with no goal.
+    GoalSpent,
     Shell,
 }
 
@@ -441,6 +444,7 @@ impl Mode {
             _ if planning => Self::Plan,
             Some(Stand::Working) => Self::Goal,
             Some(Stand::Paused) => Self::GoalPaused,
+            Some(Stand::BudgetLimited) => Self::GoalSpent,
             _ => Self::Compose,
         }
     }
@@ -455,10 +459,10 @@ impl Mode {
             return Self::Fork;
         }
         match aim {
-            _ if self != Self::Compose => self,
+            _ if !matches!(self, Self::Compose | Self::GoalSpent) => self,
             Some(Aim::Plan) => Self::Plan,
             Some(Aim::Goal) => Self::Goal,
-            None => Self::Compose,
+            None => self,
         }
     }
 
@@ -471,6 +475,7 @@ impl Mode {
             Self::Fork => Some((Some("Fork · Files stay shared"), role::MODE_FORK)),
             Self::Goal => Some((Some("Goal mode"), role::MODE_GOAL)),
             Self::GoalPaused => Some((Some("Goal paused"), role::MODE_GOAL)),
+            Self::GoalSpent => Some((Some("Goal budget reached"), role::MODE_GOAL)),
             Self::Shell => Some((Some("Shell mode"), role::MODE_SHELL)),
         }
     }
@@ -2698,6 +2703,13 @@ mod tests {
             Mode::GoalPaused
         );
         assert_eq!(Mode::Compose.typed("x", Some(Aim::Plan)), Mode::Plan);
+        // a spent goal names itself, and a new plan or goal can still start
+        let spent = Mode::of(false, Some(Stand::BudgetLimited));
+        assert_eq!(spent, Mode::GoalSpent);
+        assert_eq!(spent.look().and_then(|l| l.0), Some("Goal budget reached"));
+        assert_eq!(spent.typed("x", None), Mode::GoalSpent);
+        assert_eq!(spent.typed("x", Some(Aim::Goal)), Mode::Goal);
+        assert_eq!(Mode::of(true, Some(Stand::BudgetLimited)), Mode::Plan);
     }
 
     #[test]
