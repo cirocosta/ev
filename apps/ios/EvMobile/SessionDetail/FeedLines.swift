@@ -453,15 +453,19 @@ enum HeldPlace {
         return measured.y + visible - peek
     }
 
-    /// Whether a new measure `y` of the held message is news: the first
-    /// for `target`, or a move of half a point or more. The floor is made
-    /// from the measure, and a floor that changed by a rounding error
-    /// moved the row by another, so an exact comparison chased
-    /// 5203.222222222221 and ...223 for minutes, the main thread at a
-    /// full core, and Back could not draw the page under it (#1839).
+    /// A half-point deadband on the held message's place: a measure `y`
+    /// is news when it is the first for `target`, or when it lies half a
+    /// point or more from `was`, the last one accepted (not the last one
+    /// seen, so creeping moves still add up). The floor is made from the
+    /// measure, and a floor that changed by a rounding error moved the
+    /// row by another, so an exact comparison chased 5203.222222222221
+    /// and ...223 for minutes, the main thread at a full core, and Back
+    /// could not draw the page under it (#1839).
+    static let deadband: CGFloat = 0.5
+
     static func remeasured(_ was: (id: String, y: CGFloat)?, target: String, y: CGFloat) -> Bool {
         guard let was, was.id == target else { return true }
-        return abs(was.y - y) >= 0.5
+        return abs(was.y - y) >= deadband
     }
 
     /// A drag of the feed has ended, as one that puts the keyboard away
