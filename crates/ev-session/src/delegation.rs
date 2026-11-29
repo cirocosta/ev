@@ -1446,8 +1446,8 @@ impl Session {
                     weak.upgrade()
                         .map_or(Ok(false), |session| session.claim_remote_dispatch(&id))
                 };
-                let launched = prepared.and_then(|launch| launch(cancel.flag(), &claim_dispatch));
-                match launched {
+                let result = prepared.and_then(|launch| launch(cancel.flag(), &claim_dispatch));
+                match result {
                     Ok(Some(handle)) => break (handle, false),
                     Ok(None) => {}
                     Err(error) => {

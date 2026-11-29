@@ -1665,7 +1665,7 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
             "comment_id",
             r.comment_id.is_some(),
             r.comment_id.is_some_and(|n| {
-                n > 0 && (r.kind != "review_thread.set_resolution" || n <= i64::MAX as u64)
+                n > 0 && (r.kind != "review_thread.set_resolution" || i64::try_from(n).is_ok())
             }),
         ),
         (

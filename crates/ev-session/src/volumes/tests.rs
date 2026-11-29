@@ -64,6 +64,8 @@ impl Drop for Fixture {
 #[test]
 fn fenced_stored_blob_never_opens_writer_or_publishes() {
     use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
     let fixture = Fixture::new();
     let id = new_id();
     let session = fixture.create(&id, &json!([])).unwrap();
@@ -88,7 +90,6 @@ fn fenced_stored_blob_never_opens_writer_or_publishes() {
     journal.extend_from_slice(format!("{close}\n{armed}\n{{\"type\":").as_bytes());
     fs::write(&path, &journal).unwrap();
     let manager = Manager::open(config).unwrap();
-    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     let hashes = Arc::new(AtomicUsize::new(0));
     let folds = Arc::new(AtomicUsize::new(0));
     *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
@@ -107,10 +108,10 @@ fn fenced_stored_blob_never_opens_writer_or_publishes() {
         }
     }));
     std::thread::scope(|scope| {
-        let reads: Vec<_> = (0..8)
+        let workers: Vec<_> = (0..8)
             .map(|_| scope.spawn(|| manager.stored_blob(&id, &reference)))
             .collect();
-        for read in reads {
+        for read in workers {
             assert_eq!(read.join().unwrap().unwrap(), bytes);
         }
     });
@@ -418,7 +419,7 @@ fn creation_ownership_denied_by_filesystem_still_replays_and_reuses() {
                 matches!(error, Errno::ACCESS | Errno::PERM),
                 "unexpected xattr refusal: {error}"
             );
-        })))
+        })));
     });
     let session = fixture.create(&id, &inputs).unwrap();
     assert!(BEFORE_PUBLISH.with(|hook| hook.take().is_none()));

@@ -189,7 +189,7 @@ async fn input_receipt_recovery_uses_durable_input_ids() {
             .filter(|event| event["type"] == "input" && event["input"]["id"] == id)
             .collect::<Vec<_>>()
     };
-    assert!(inputs(&blank_id).is_empty());
+    assert_eq!(inputs(&blank_id), [] as [&Value; 0]);
     let original = inputs(&input_id);
     assert_eq!(original.len(), 1);
     assert_eq!(original[0]["input"]["attachments"][0]["ref"], blob_ref);

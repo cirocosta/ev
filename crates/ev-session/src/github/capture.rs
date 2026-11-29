@@ -248,7 +248,7 @@ pub(super) fn full_database_id(value: &Value) -> Option<u64> {
         }
         _ => value.as_u64()?,
     };
-    (id > 0 && id <= i64::MAX as u64).then_some(id)
+    (id > 0 && i64::try_from(id).is_ok()).then_some(id)
 }
 
 pub(super) fn valid_thread_id(id: &str) -> bool {

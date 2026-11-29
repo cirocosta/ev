@@ -64,6 +64,7 @@ pub fn window(input: &[String]) -> bool {
 
 /// Whether `ev view` was asked for the window of one pull request, which an
 /// installed app starts through Launch Services.
+#[cfg(any(target_os = "macos", test))]
 pub fn monitor(input: &[String]) -> bool {
     input.first().is_some_and(|word| word == "monitor")
 }

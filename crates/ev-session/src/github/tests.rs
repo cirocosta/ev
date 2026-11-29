@@ -1253,7 +1253,8 @@ fn explicit_cli_refresh_publishes_rotation_inside_normal_ttl() {
     run(async {
         assert_eq!(service.gh_token(false).await.unwrap(), "gho_a");
         fake_gh(home.path(), "gho_b", 0);
-        service.gh_token.lock().await.as_mut().unwrap().1 = Instant::now() - Duration::from_secs(2);
+        service.gh_token.lock().await.as_mut().unwrap().1 =
+            Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
         assert_eq!(service.gh_token(false).await.unwrap(), "gho_a");
         let (a, b) = tokio::join!(service.gh_token(true), service.gh_token(true));
         assert_eq!(a.unwrap(), "gho_b");

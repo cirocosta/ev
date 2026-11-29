@@ -74,6 +74,8 @@ const CREATION_XATTR: &str = "user.ev.creation-ownership";
 /// Inspect existing store state without initializing directories or locks.
 pub fn confirms_creation(root: &Path, binding: &CreationOwnership) -> bool {
     fn inspect(root: &Path, binding: &CreationOwnership) -> Option<()> {
+        use rustix::fs::{Mode, OFlags, open, openat};
+
         if binding.version != 1 {
             return None;
         }
@@ -82,7 +84,6 @@ pub fn confirms_creation(root: &Path, binding: &CreationOwnership) -> bool {
         if root.join("live").join(&binding.handle).join("data") != binding.path {
             return None;
         }
-        use rustix::fs::{Mode, OFlags, open, openat};
         let read = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
         let dir = read | OFlags::DIRECTORY;
         let mode = Mode::empty();

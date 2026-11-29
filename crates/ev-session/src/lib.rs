@@ -1697,7 +1697,7 @@ impl Session {
                 turn_goal: None,
                 observed_goal: None,
                 forwarding: false,
-                remote_stop_generations: Default::default(),
+                remote_stop_generations: HashMap::default(),
                 stopping: false,
                 closing: false,
                 cascading: false,

@@ -39,7 +39,7 @@ async fn github_pull_discussion_checks_revision() {
         }))
         .route("/repos/o/r/pulls/{number}/reviews", get(|| async { Json(json!([])) }))
         .route("/repos/o/r/pulls/{number}/comments", get(|Path(number): Path<u64>| async move {
-            Json(json!([{"id": if number == 3 {17} else {3123456789u64}, "path": "src.rs", "side": "RIGHT", "line": 3}]))
+            Json(json!([{"id": if number == 3 {17} else {3_123_456_789u64}, "path": "src.rs", "side": "RIGHT", "line": 3}]))
         }))
         .route("/graphql", post({
             let moved = moved.clone();
@@ -111,7 +111,7 @@ async fn github_pull_discussion_checks_revision() {
         assert_eq!(detail["base_sha"], detail["item"]["base"]["sha"]);
         assert_eq!(detail["threads"][0]["line"], 3);
         assert_eq!(detail["threads"][0]["resolved"], true);
-        assert_eq!(detail["threads"][0]["id"], 3123456789u64);
+        assert_eq!(detail["threads"][0]["id"], 3_123_456_789u64);
         assert_eq!(
             detail["threads"][0]["resolution_target"],
             json!({"thread_id":"thread-17", "viewer_can_resolve":false,"viewer_can_unresolve":true})

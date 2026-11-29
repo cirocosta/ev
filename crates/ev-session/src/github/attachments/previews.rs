@@ -564,7 +564,7 @@ mod tests {
                     .collect_images("scope", &original, vec!["A".into(), "B".into()], fetch)
                     .await;
                 assert_eq!(results.len(), 2);
-                assert!(seen.take().is_empty());
+                assert_eq!(seen.take(), [] as [String; 0]);
                 let results = cache
                     .collect_images(
                         "scope",

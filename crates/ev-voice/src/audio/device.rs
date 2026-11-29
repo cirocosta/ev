@@ -49,8 +49,8 @@ pub async fn request_microphone() -> Result<(), Error> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub async fn request_microphone() -> Result<(), Error> {
-    Err("Live Voice needs a macOS microphone".into())
+pub fn request_microphone() -> impl Future<Output = Result<(), Error>> {
+    std::future::ready(Err("Live Voice needs a macOS microphone".into()))
 }
 
 #[derive(Clone, Debug, Default)]
