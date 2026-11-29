@@ -13,7 +13,7 @@ fn info_tells_another_api_apart_from_an_unreadable_answer() {
     let body = format!(r#"{{"api":{other},"build":"abd9a26","host":7}}"#);
     let error = decode_info(body.as_bytes()).unwrap_err().to_string();
     assert!(
-        error.contains(&format!("speaks API {other} (build abd9a26)")) && error.contains("update"),
+        error.contains(&format!("(build abd9a26) speaks API {other},")) && error.contains("update"),
         "{error}"
     );
     // the same API with a field this client cannot read: named by its
@@ -57,6 +57,30 @@ fn info_tells_another_api_apart_from_an_unreadable_answer() {
     assert_eq!(info.build, "b1");
     // not an ev server's answer at all
     assert!(matches!(decode_info(b"<html>"), Err(Error::Decode(_))));
+}
+
+#[test]
+fn an_api_mismatch_says_which_side_needs_updating() {
+    let api = ev_protocol::API;
+    // an older server: the server needs updating, named by its build,
+    // whether its answer decodes or not
+    let older = format!(r#"{{"api":{},"build":"abd9a26","host":7}}"#, api - 1);
+    let error = decode_info(older.as_bytes()).unwrap_err().to_string();
+    assert!(
+        error.contains("(build abd9a26)") && error.ends_with("update the ev server"),
+        "{error}"
+    );
+    let readable: Info =
+        serde_json::from_str(&format!(r#"{{"api":{},"build":"abd9a26"}}"#, api - 1)).unwrap();
+    let error = discovery::check_api(&readable).unwrap_err().to_string();
+    assert!(
+        error.contains("(build abd9a26)") && error.ends_with("update the ev server"),
+        "{error}"
+    );
+    // a newer server: this client is the one behind
+    let newer = format!(r#"{{"api":{},"host":7}}"#, api + 1);
+    let error = decode_info(newer.as_bytes()).unwrap_err().to_string();
+    assert!(error.ends_with("update this client"), "{error}");
 }
 
 #[test]

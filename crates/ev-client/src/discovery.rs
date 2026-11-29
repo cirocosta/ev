@@ -71,11 +71,7 @@ fn discover_with(local: &Client, fresh: bool) -> Result<Vec<Server>, Error> {
 /// Fails when the local server speaks another API than this client.
 pub(crate) fn check_api(info: &Info) -> Result<(), Error> {
     if info.api != ev_protocol::API {
-        return Err(Error::Invalid(format!(
-            "the local ev server speaks API {}, and this client speaks API {}; update one of them",
-            info.api,
-            ev_protocol::API
-        )));
+        return Err(crate::api_mismatch(info.api.into(), &info.build));
     }
     Ok(())
 }
