@@ -173,6 +173,7 @@ pub(crate) fn home(
     picks: &picker::Facts,
     pickers: (&mut Option<Which>, &mut Option<Which>),
     message: &mut TextFieldState,
+    refs: &mut super::refs::Refs,
     focus: &mut bool,
     mut sources: Option<&mut super::sources::Draft>,
     marks: &mut Vec<Mark>,
@@ -228,11 +229,6 @@ pub(crate) fn home(
                         false,
                     );
                 });
-                let in_row = control_row(ui, styles, facts, picks, pickers, marks, &mut out);
-                if facts.show_line && !in_row {
-                    (out.change, out.remove) =
-                        mentions::line(ui, styles, facts.line, true, !facts.locked, marks);
-                }
                 if let Some(prep) = &facts.prep {
                     prep_line(ui, styles, prep);
                 }
@@ -249,12 +245,30 @@ pub(crate) fn home(
                         });
                     }
                 }
+            });
+            // one card: where it runs, the images, the message with its
+            // pills, what a source token means, the settings and Start
+            let card = card_frame(ui, facts);
+            ui.container(Id::new("card"), &card, |ui| {
+                if facts.show_line {
+                    (out.change, out.remove) =
+                        mentions::line(ui, styles, facts.line, true, !facts.locked, marks);
+                }
+                out.images = super::chips::show(ui, facts.images, |_| !facts.locked, thumbs, marks);
+                // the form for what a typed reference cannot say: a volume, a
+                // folder, a pinned commit, many lines at once; above the box,
+                // so opening it leaves the box where it is
                 if let Some(sources) = sources.as_deref_mut() {
                     super::sources::show(ui, styles, sources, facts.mentions, facts.locked, focus);
                 }
-                out.images = super::chips::show(ui, facts.images, |_| !facts.locked, thumbs, marks);
+                message_box(ui, facts, message, refs, focus, &mut out);
+                if std::mem::take(&mut refs.refocus) {
+                    *focus = true;
+                }
+                super::refs::editor(ui, styles, marks, refs, message, &|_| false);
+                super::refs::strip(ui, styles, marks, refs, message);
+                control_row(ui, styles, facts, picks, pickers, marks, &mut out);
             });
-            message_box(ui, facts, message, focus, &mut out);
             if out.escaped && sources.is_some_and(super::sources::Draft::dismiss) {
                 out.escaped = false;
                 ui.request_frame();
@@ -288,7 +302,8 @@ pub(crate) fn home(
             };
             if let Some(view) = painted {
                 out.painted_route = view.directory.map(|_| view.route);
-                let picked = mentions::picker(ui, styles, Id::new("message"), &view);
+                // the picker hangs from the card the box is in
+                let picked = mentions::picker(ui, styles, Id::new("card"), &view);
                 // clicks are interpreted against the rows that preceded this
                 // frame's field edits.
                 out.clicked = picked
@@ -300,6 +315,46 @@ pub(crate) fn home(
         });
     });
     out
+}
+
+/// The card's frame: the box's fill, and its edge, focused or in a mode's
+/// tint, as the message's own box had it.
+fn card_frame(ui: &Ui, facts: &HomeFacts) -> Style {
+    let mut field = composer::field_style(ui);
+    if let Some((_, slot)) = facts
+        .aim
+        .map(composer::Aim::mode)
+        .and_then(composer::Mode::look)
+    {
+        let tint = |alpha: u8| Paint::Indexed {
+            index: ev_draw::color::PaletteIndex(slot),
+            alpha,
+        };
+        field.border = Some((1.0, tint(77)));
+        field.focus_border = Some((super::controls::FOCUS_EDGE, tint(140)));
+    }
+    // the message's field: card, then its box, then the field
+    let message = Id::within(
+        Id::within(ui.scoped(Id::new("card")), Id::new("message")),
+        Id::new("message-field"),
+    );
+    let edge = if ui.focused() == Some(message) {
+        field.focus_border
+    } else {
+        field.border
+    };
+    let mut style = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::all(space::S8))
+        .gap(space::S8)
+        .radius(field.radius);
+    if let Some(fill) = field.fill {
+        style = style.fill(fill);
+    }
+    if let Some((width, paint)) = edge {
+        style = style.border(width, paint);
+    }
+    style
 }
 
 /// What the control row measured of itself, for the next frame to tell
@@ -385,7 +440,8 @@ fn control_row(
     let widths = *ui.state::<RowWidths>(Id::new("row-widths"));
     let room = ui.rect(Id::new("controls")).map(|r| r.w + 0.5);
     let known = widths.pickers > 0.0 && widths.start > 0.0;
-    let line = facts.show_line.then_some(facts.line.width);
+    // in the card, the line has its own row at the top
+    let line = None::<f32>.filter(|_| facts.show_line);
     let layout = match room {
         Some(room) if known => fit(room, &widths, line),
         _ => Fit::OneRow,
@@ -470,9 +526,6 @@ fn control_row(
                 });
             }
             Fit::Stacked { .. } => {
-                if facts.show_line {
-                    context = mentions::line(ui, styles, facts.line, true, !facts.locked, marks);
-                }
                 let last = Style::row()
                     .size(Sizing::GROW, Sizing::Fixed(metrics::CONTROLS))
                     .align(Align::End, Align::Center);
@@ -482,7 +535,10 @@ fn control_row(
             }
         }
     });
-    (out.change, out.remove) = context;
+    // the card's top row has the line now; this row adds to what it said
+    if context.0.is_some() || context.1.is_some() {
+        (out.change, out.remove) = context;
+    }
     let kept = ui.state::<RowWidths>(Id::new("row-widths"));
     let moved = (kept.pickers, kept.start) != (measured.pickers, measured.start);
     (kept.pickers, kept.start) = (measured.pickers, measured.start);
@@ -755,6 +811,7 @@ fn message_box(
     ui: &mut Ui,
     facts: &HomeFacts,
     message: &mut TextFieldState,
+    refs: &mut super::refs::Refs,
     focus: &mut bool,
     out: &mut HomeOut,
 ) {
@@ -791,17 +848,12 @@ fn message_box(
     } else {
         field.border
     };
-    let mut style = Style::row()
+    // the card around it draws the frame (see `card_frame`)
+    let _ = edge;
+    let style = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
-        .radius(field.radius)
-        .padding(field.padding)
+        .padding(Edges::xy(space::S4, space::S4))
         .align(Align::Start, Align::Start);
-    if let Some(fill) = field.fill {
-        style = style.fill(fill);
-    }
-    if let Some((width, paint)) = edge {
-        style = style.border(width, paint);
-    }
     ui.group(id, Role::Group, "New session message", &style, |ui| {
         if ui.focus_requests_allowed() && std::mem::take(focus) {
             ui.focus(Id::new("message-field"));
@@ -832,10 +884,22 @@ fn message_box(
         }
         let id = Id::new("message-field");
         let mut held_send = false;
+        // sources typed with @ become pills; the pills' keys go first, so a
+        // pill is one unit and a source token's strip has its keys
+        refs.paint_marks(message);
+        let asked;
         let response = if let Some(with) = facts.directories {
             let claimed = inner.wants_tabs;
             let mut keys = DirectoryKeys::new(with, message, claimed);
-            let response = ui.text_field_with_hook(id, message, placeholder, &inner, &mut keys);
+            let mut pills = refs.keys(message);
+            let response = ui.text_field_with_hook(
+                id,
+                message,
+                placeholder,
+                &inner,
+                &mut super::refs::Both(&mut pills, &mut keys),
+            );
+            asked = std::mem::take(&mut pills.asked);
             keys.follow(message);
             let dismissed =
                 keys.dismissed != with.dismissed && keys.dismissed == Some(message.revision());
@@ -846,8 +910,29 @@ fn message_box(
             held_send = keys.held_send;
             response
         } else {
-            ui.text_field(id, message, placeholder, &inner)
+            let mut pills = refs.keys(message);
+            let response = ui.text_field_with_hook(id, message, placeholder, &inner, &mut pills);
+            asked = std::mem::take(&mut pills.asked);
+            response
         };
+        refs.asked(&asked);
+        if (response.changed || asked.attached)
+            && let Some(region) = refs.follow_edits(message)
+            && refs.lift(message, region, &|_| false)
+        {
+            ui.request_frame();
+        }
+        if refs.clicked_inside(message) {
+            ui.request_frame();
+        }
+        // a reference that does not read keeps Enter from starting: the
+        // caret goes to it, and its strip says why
+        let broken = refs.unresolved_all(message);
+        if response.submitted
+            && let Some(first) = broken.first()
+        {
+            message.select(first.end, first.end);
+        }
         // as in a session's box: `/plan` or `/goal` and a space leave the
         // text and become the box's mode
         if response.changed
@@ -907,6 +992,7 @@ fn message_box(
                 && facts.picker.is_some_and(|view| view.directory.is_some())
             || response.changed && directory_query(message).is_some();
         out.submitted = response.submitted
+            && broken.is_empty()
             && (facts.locked || !using_directory)
             && (!message.text().trim().is_empty() || !facts.images.is_empty());
         // Escape that closed the picker does not close the page

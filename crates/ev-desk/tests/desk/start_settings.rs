@@ -669,9 +669,11 @@ fn a_narrow_window_puts_start_on_a_row_of_its_own_before_cutting_anything() {
         start.1 > permission.1 + permission.3,
         "Start wraps under the pickers: {start:?} {permission:?}"
     );
+    // in the card the line has its row above the box, the controls under it
     let line = rig.rect_of("Runs on alpha").expect("the line");
+    let field = rig.rect_of("New session message").expect("the box");
     assert!(
-        line.1 > permission.1 + permission.3 && start.1 >= line.1 + line.3,
-        "the line takes a row of its own between them and Start: {line:?} {start:?}"
+        line.1 + line.3 <= field.1 && permission.1 >= field.1 + field.3,
+        "the line above the box, the controls under it: {line:?} {field:?} {permission:?}"
     );
 }
