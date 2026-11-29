@@ -3746,6 +3746,18 @@ fn summarize_durable(state: &AuthoritativeState) -> Value {
     summarize(state, "", 0, "")
 }
 
+/// Lists the presented plan, which waits for review only while no turn
+/// runs.
+fn list_proposal(state: &AuthoritativeState, object: &mut serde_json::Map<String, Value>) {
+    if let Some(planning) = &state.view.planning
+        && let Some(proposal) = &planning.proposal
+        && planning.enabled
+        && state.turn.is_none()
+    {
+        object.insert("proposal".into(), json!(proposal));
+    }
+}
+
 fn summarize(
     state: &AuthoritativeState,
     controller: &str,
@@ -3831,16 +3843,7 @@ fn summarize(
     if let Some(plan) = state.plan() {
         object.insert("plan".into(), plan);
     }
-    // a presented plan waits for review only while no turn runs.
-    if let Some(proposal) = state
-        .view
-        .planning
-        .as_ref()
-        .filter(|p| p.enabled && state.turn.is_none())
-        .and_then(|p| p.proposal.as_ref())
-    {
-        object.insert("proposal".into(), json!(proposal));
-    }
+    list_proposal(state, object);
     if let Some(workspace) = &state.workspace {
         object.insert("provisioning".into(), workspace.clone());
     }
