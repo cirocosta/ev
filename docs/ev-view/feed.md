@@ -285,6 +285,10 @@ While following, the end stays in view as rows arrive, stream, grow or
 shrink (an approval card that collapses). Without it, new rows and
 streaming text leave your place where it is.
 
+Typing while the feed has focus starts a message: the message box takes
+the keyboard and the typed words. Space still scrolls, and while a
+search runs `n` and `N` move between its matches.
+
 ## Search
 
 Press Cmd-F, or `/` while the feed has focus, or run `/search`. The
