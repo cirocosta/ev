@@ -1292,7 +1292,7 @@ impl Folder {
             model: shared_str(&settings.model, prev.map(|p| &p.model)),
             effort: shared_str(&settings.effort, prev.map(|p| &p.effort)),
             parent: self.parent(prev.and_then(|p| p.parent.as_ref())),
-            latest_user_row: self.index.latest_user_row(&self.rows),
+            latest_user_row: self.index.latest_user_row(&self.transcript, &self.rows),
             reset_epoch: self.reset_epoch,
             generation: self.generation,
             changes,
@@ -1371,13 +1371,14 @@ fn shared_str(now: &str, prev: Option<&Arc<str>>) -> Arc<str> {
 }
 
 /// The title of a session: its first prompt, as the server titles it.
+/// Asked on every snapshot until there is one, so only turns are walked,
+/// not the notes between them.
 fn first_prompt(transcript: &Transcript) -> Option<Arc<str>> {
-    transcript.entries.iter().find_map(|entry| match entry {
-        Entry::Turn(turn) => turn.items.iter().find_map(|item| match item {
+    transcript.indexed_turns().find_map(|turn| {
+        turn.items.iter().find_map(|item| match item {
             Item::User { text, .. } => Some(ev_protocol::title(text).into()),
             _ => None,
-        }),
-        _ => None,
+        })
     })
 }
 
