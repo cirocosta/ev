@@ -461,10 +461,6 @@ extension Question: @retroactive Identifiable {}
 /// Returns to the end of the feed. It is always in the hierarchy and only
 /// fades: inserting a glass button builds its effect on the spot, which
 /// dropped frames the first time a feed was scrolled away from its end.
-///
-/// Bordered, not glass: with the glass button style, the first tap after
-/// a tap that hid the button never reached its action, so only every
-/// other tap went back to the end (#1891 qa).
 private struct ScrollToEnd: View {
     let hidden: Bool
     let action: () -> Void
@@ -474,7 +470,7 @@ private struct ScrollToEnd: View {
         Button("Scroll to the end", systemImage: "arrow.down", action: action)
             .labelStyle(.iconOnly)
             .font(.body.weight(.semibold))
-            .buttonStyle(.bordered)
+            .buttonStyle(.glass)
             .buttonBorderShape(.circle)
             .controlSize(.large)
             .padding(16)
