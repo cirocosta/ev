@@ -1155,42 +1155,51 @@ impl Refs {
         let (from, old_end, new_len) = edit_between(&self.known, new);
         // an undo that brings a pill's token back makes it that token again,
         // kept for a redo: the pill the edit covered, or the one left as the
-        // tail of the @ word the edit restored before it. any other edit
-        // leaves a pill a pill, an @ typed before it included
+        // tail of the @ word the edit restored just before it. the token
+        // must read as the pill's source. any other edit leaves a pill a
+        // pill, an @ typed before it included
         let mut undone = Vec::new();
         if message.undone() {
-            let token = |at: usize| {
+            let sources_only = self.sources_only;
+            let token = |at: usize, pill: &Pill| {
                 let word = word_start(new, at);
                 let end = new[word..]
                     .find(char::is_whitespace)
                     .map_or(new.len(), |end| word + end);
-                new[word..].starts_with('@').then_some(word..end)
+                let reads_back = new[word..].starts_with('@')
+                    && matches!(
+                        read_in(&new[word + 1..end], sources_only),
+                        Some(Reading::Ready { source, .. }) if source.same_as(&pill.source)
+                    );
+                reads_back.then_some(word..end)
+            };
+            let back = |word: Range<usize>, pill: &Pill| {
+                let token = new[word.clone()].to_owned();
+                (
+                    token,
+                    Pill {
+                        range: word,
+                        ..pill.clone()
+                    },
+                )
             };
             for pill in &self.pills {
                 let covered = pill.range.start < old_end && pill.range.end > from;
-                if covered && let Some(word) = token(from) {
-                    undone.push((
-                        new[word.clone()].to_owned(),
-                        Pill {
-                            range: word,
-                            ..pill.clone()
-                        },
-                    ));
+                if covered && let Some(word) = token(from, pill) {
+                    undone.push(back(word, pill));
                 }
             }
             shift(&mut self.pills, pill_range, (from, old_end, new_len));
-            self.pills.retain(|pill| match token(pill.range.start) {
-                Some(word) if word.start < pill.range.start => {
-                    undone.push((
-                        new[word.clone()].to_owned(),
-                        Pill {
-                            range: word,
-                            ..pill.clone()
-                        },
-                    ));
-                    false
+            let restored_end = from + new_len;
+            self.pills.retain(|pill| {
+                let tail = pill.range.start == restored_end;
+                match token(pill.range.start, pill).filter(|word| tail && word.start <= from) {
+                    Some(word) => {
+                        undone.push(back(word, pill));
+                        false
+                    }
+                    None => true,
                 }
-                _ => true,
             });
         } else {
             shift(&mut self.pills, pill_range, (from, old_end, new_len));
@@ -2047,6 +2056,22 @@ mod tests {
         message.insert("@");
         refs.follow_edits(&message);
         assert_eq!(refs.pills.len(), 1, "an @ is no undo");
+        // an unrelated edit after it, undone and redone, leaves the pill
+        let (id, source) = (refs.pills[0].id, refs.pills[0].source.clone());
+        let end = message.text().len();
+        message.select(end, end);
+        message.insert("x");
+        refs.follow_edits(&message);
+        assert_eq!(message.text(), "see @app x");
+        message.undo_step();
+        refs.follow_edits(&message);
+        assert_eq!(message.text(), "see @app ");
+        assert_eq!(refs.pills.len(), 1, "undoing x keeps the pill");
+        message.redo_step();
+        refs.follow_edits(&message);
+        assert_eq!(refs.pills.len(), 1, "redoing x keeps the pill");
+        assert_eq!(refs.pills[0].id, id);
+        assert_eq!(refs.pills[0].source, source);
     }
 
     #[test]
