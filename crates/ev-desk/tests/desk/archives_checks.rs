@@ -14,6 +14,36 @@ fn records(ids: &[(&str, i64)]) -> Vec<ev_live::Summary> {
     all
 }
 
+#[test]
+fn an_archive_clears_only_its_own_notice_when_titles_repeat() {
+    let a = session("a", "Review", SessionStatus::Idle, 300);
+    let b = session("b", "Review", SessionStatus::Idle, 200);
+    let (key_a, key_b) = (a.key.clone(), b.key.clone());
+    let (mut rig, world) = rig(vec![a, b]);
+    rig.desk().open_session(&key_a);
+    rig.desk().open_session(&key_b);
+    rig.settle("both tabs", |desk| desk.tabs().len() == 2);
+    let pending = "Archiving \u{201c}Review\u{201d}...";
+    // A's request is answered, and its answer waits in the inbox
+    rig.desk().archive(&key_a);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !world.calls().iter().any(|c| c.starts_with("archive a ")) {
+        assert!(std::time::Instant::now() < deadline, "A was not asked");
+        std::thread::yield_now();
+    }
+    // B, of the same title, starts and is held: its notice shows
+    world.hold_requests(true);
+    rig.desk().archive(&key_b);
+    assert_eq!(rig.desk().notice(), Some(pending));
+    // A's answer does not clear B's notice
+    rig.settle("A's tab closes", |desk| desk.tabs().len() == 1);
+    assert_eq!(rig.desk().notice(), Some(pending), "B is still archiving");
+    world.hold_requests(false);
+    rig.settle("B's own answer clears it", |desk| {
+        desk.tabs().is_empty() && desk.notice().is_none()
+    });
+}
+
 fn three() -> (Rig, World) {
     rig(records(&[("a", 300), ("b", 200), ("c", 100)]))
 }

@@ -801,6 +801,7 @@ impl Desk {
         let host = self.notice_host();
         let name = self.archive_name(key);
         self.notify_at(host, archive_pending(&name));
+        self.archive_noticed = Some(key.clone());
         self.wiring.hub().archive_session(key, mode, move |report| {
             inbox.push(Mail::Archived(host, asked, name, report), &waker);
         });
@@ -886,6 +887,7 @@ impl Desk {
                 .notice
                 .as_ref()
                 .is_some_and(|notice| notice.host == host && notice.text == archive_pending(name))
+                && self.archive_noticed.as_ref() == Some(key)
             {
                 self.notice = None;
             }

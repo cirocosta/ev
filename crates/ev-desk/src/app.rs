@@ -319,6 +319,9 @@ pub struct Desk {
     /// The session whose archive another client's control refused: the
     /// next archive of it takes control.
     pub(crate) archive_armed: Option<SessionKey>,
+    /// The session whose "Archiving ..." notice shows: titles repeat, so
+    /// only its own completion clears the notice.
+    pub(crate) archive_noticed: Option<SessionKey>,
     /// The deletion of archived sessions that runs, and the last ticket
     /// given to one: both outlive the page, which may close meanwhile.
     pub(crate) deleting: Option<crate::archives::Running>,
@@ -791,6 +794,7 @@ impl Desk {
             project_page: None,
             project_asks: 0,
             archive_armed: None,
+            archive_noticed: None,
             deleting: None,
             delete_ticket: 0,
             row_menu: None,
