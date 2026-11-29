@@ -298,6 +298,23 @@ struct PullChangesTests {
         #expect(shared.eligibleRevision == receipt)
     }
 
+    /// Review of #1941: a page loaded and placed, then a refresh whose
+    /// first page fails with a 502. The page shown is still the one
+    /// placed, so its placement actions come back once the refresh ends.
+    @Test func aFailedRefreshKeepsTheShownPagesPlacement() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1"))
+        let shared = PullDiscussion(fetch: { try detail(head: "h1") }, isOwner: { true })
+        let model = model(server)
+        model.shared = shared
+        await model.open()
+        let placement = try #require(model.structuralPlacementTicket)
+        server.refuse(1, status: 502)
+        await model.load(refreshDiscussion: false)
+        #expect(!model.refreshing && !model.stale)
+        #expect(model.structuralPlacementTicket == placement, "placement never came back after a failed refresh")
+    }
+
     @Test func explicitReloadRetriesDiscussionAndRecoversAtTheNewPair() async throws {
         let server = Server()
         try server.answer(1, files(["a.swift"], head: "h2"))
