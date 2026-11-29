@@ -691,7 +691,7 @@ fn a_cut_that_lands_after_its_tab_closed_forks_nothing() {
 }
 
 #[test]
-fn a_saved_retry_waits_while_a_message_fork_holds_the_slot() {
+fn a_message_fork_of_a_source_with_a_saved_intent_is_refused_at_once() {
     use ev_live::row::model::Role;
     let dir = tempfile::tempdir().unwrap();
     let (mut rig, bus) = rig(dir.path());
@@ -701,21 +701,17 @@ fn a_saved_retry_waits_while_a_message_fork_holds_the_slot() {
     lose_creation(&mut rig, &bus);
     rig.settle("the slot is free", |desk| !desk.fork_busy());
     assert!(rig.center_of("Retry saved fork").is_some());
-    // a message's fork takes the slot while its cut is looked up
+    // a message's fork of the same source is refused before it holds the
+    // slot or asks where to cut, so Retry stays offered
     rig.cmd('l', code::L);
     let answer = message_row(&mut rig, Role::Answer);
     click_control_in_frames(&mut rig, answer, "Fork from this answer");
-    let held = hold_fork_reply(&mut rig);
     rig.pump();
-    assert!(
-        rig.center_of("Retry saved fork").is_none(),
-        "Retry is not offered while the slot is held"
+    assert!(!rig.desk().fork_busy(), "no slot is held");
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.notice(),
+        Some("Use Retry saved fork to resume the existing request.")
     );
-    let waker = rig.script.host().waker();
-    rig.desk().inbox().push(held, &waker);
-    rig.pump();
-    // the message's fork is refused: the saved intent's source is this one
-    assert_eq!(bus.forks.lock().unwrap().len(), 1, "no second create");
-    rig.settle("the slot is free again", |desk| !desk.fork_busy());
     assert!(rig.center_of("Retry saved fork").is_some());
+    assert_eq!(bus.forks.lock().unwrap().len(), 1, "no second create");
 }
