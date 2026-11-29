@@ -102,9 +102,6 @@ fn bench_server_stream_open() {
         let wire_bytes = super::project_lines(&bytes, super::EventView::Full, &matchers)
             .unwrap()
             .map_or(bytes.len(), |projected| projected.len());
-        let compact_bytes = super::project_lines(&bytes, super::EventView::Compact, &matchers)
-            .unwrap()
-            .map_or(bytes.len(), |projected| projected.len());
         drop(records);
         let app = app(&root);
         let session = app.sessions.get(&id).unwrap();
@@ -152,26 +149,7 @@ fn bench_server_stream_open() {
             &samples,
         );
 
-        // the phone's view: replay without what only a model reads back
-        let samples = perf::repeat(2, 5, budget, || {
-            let timer = Timer::start();
-            let received = rt.block_on(async {
-                let response = super::events(app.clone(), id.clone(), 0, super::EventView::Compact)
-                    .await
-                    .unwrap();
-                replayed(response.into_body(), compact_bytes).await
-            });
-            let sample = timer.stop();
-            assert!(received > compact_bytes);
-            sample
-        });
-        perf::report(
-            "stream.open",
-            &format!("{case} local, compact"),
-            count,
-            size,
-            &samples,
-        );
+        compact(&rt, &app, &id, &bytes, (&case, count, size), budget);
 
         let samples = network(&rt, &app, &id, wire_bytes, budget);
         perf::report(
@@ -211,6 +189,40 @@ fn bench_server_stream_open() {
 
 /// Open after unloading the session each time, as a viewer opens one
 /// idle long enough to have unloaded.
+/// Times and reports the phone's view of a loaded session: the replay
+/// without what only a model reads back.
+fn compact(
+    rt: &tokio::runtime::Runtime,
+    app: &App,
+    id: &str,
+    journal: &[u8],
+    (case, count, size): (&str, u64, u64),
+    budget: Duration,
+) {
+    let wire = super::project_lines(journal, super::EventView::Compact, &super::Matchers::new())
+        .unwrap()
+        .map_or(journal.len(), |projected| projected.len());
+    let samples = perf::repeat(2, 5, budget, || {
+        let timer = Timer::start();
+        let received = rt.block_on(async {
+            let response = super::events(app.clone(), id.to_owned(), 0, super::EventView::Compact)
+                .await
+                .unwrap();
+            replayed(response.into_body(), wire).await
+        });
+        let sample = timer.stop();
+        assert!(received > wire);
+        sample
+    });
+    perf::report(
+        "stream.open",
+        &format!("{case} local, compact"),
+        count,
+        size,
+        &samples,
+    );
+}
+
 fn unloaded(
     rt: &tokio::runtime::Runtime,
     app: &App,
