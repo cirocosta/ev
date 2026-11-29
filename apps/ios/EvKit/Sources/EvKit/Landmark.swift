@@ -9,13 +9,18 @@ public struct Landmark: Identifiable, Equatable, Sendable {
         case message, plan, milestone
     }
 
+    /// The most characters of a title.
+    public static let titleLimit = 160
+
     /// The row's id, which a jump scrolls to.
     public let id: String
     public let kind: Kind
     /// The first line of what it says.
     public let title: String
 
-    public static func of(_ rows: [FeedItem]) -> [Landmark] {
+    /// One pass over `rows`, which may be lazy: the caller need not
+    /// gather them first, and a worker can run it off the main actor.
+    public static func of(_ rows: some Sequence<FeedItem>) -> [Landmark] {
         rows.compactMap { row in
             switch row.kind {
             case let .user(user):
@@ -30,9 +35,32 @@ public struct Landmark: Identifiable, Equatable, Sendable {
     }
 
     private static func mark(_ id: String, _ kind: Kind, _ text: String) -> Landmark? {
-        let line = text.split(whereSeparator: \.isNewline)
-            .first { !$0.allSatisfy(\.isWhitespace) }
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-        return line.map { Landmark(id: id, kind: kind, title: $0) }
+        title(of: text).map { Landmark(id: id, kind: kind, title: $0) }
+    }
+
+    /// The first nonblank line of `text`, at most `titleLimit` characters
+    /// of it: a long pasted prompt is read no further than that.
+    static func title(of text: String) -> String? {
+        var title = ""
+        var count = 0
+        for character in text {
+            if character.isNewline {
+                if count > 0 {
+                    break
+                }
+                title = ""
+                continue
+            }
+            if count == 0, character.isWhitespace {
+                continue
+            }
+            title.append(character)
+            count += 1
+            if count == titleLimit {
+                break
+            }
+        }
+        let trimmed = title.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }

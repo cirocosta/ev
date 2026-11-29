@@ -11,6 +11,21 @@ private func user(_ id: String, _ fields: String, _ state: UserItem.State = .del
     return item(id, .user(UserItem(input: input, state: state)))
 }
 
+/// A long pasted prompt (#1423 review): only a bounded prefix of its
+/// first nonblank line is read for the title, not every line of it.
+@Test func aLandmarkReadsOnlyABoundedTitle() throws {
+    let long = String(repeating: "x", count: 1 << 20)
+    let pasted = "\n  \n" + long + "\n" + String(repeating: "more\n", count: 10000)
+    let input = try JSONDecoder().decode(
+        Input.self,
+        from: JSONSerialization.data(withJSONObject: ["id": "u1", "text": pasted])
+    )
+    let marks = Landmark.of([item("u1", .user(UserItem(input: input, state: .delivered)))])
+    #expect(marks.count == 1)
+    #expect((marks.first?.title.count ?? .max) <= Landmark.titleLimit, "the whole line was read for a title")
+    #expect(marks.first?.title.hasPrefix("xxx") == true)
+}
+
 /// The landmarks of a long session (#1423): what the person sent, the
 /// plans accepted and the parts of the goal finished, read from the rows
 /// already folded, by their stable row ids, so a jump lands on the
