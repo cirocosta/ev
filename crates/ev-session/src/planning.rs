@@ -786,7 +786,7 @@ mod tests {
                     "control" => owner.controller = "other".into(),
                     "goal" => {
                         owner.state.view.goal = Some(ev_protocol::Goal {
-                            status: "auditing".into(),
+                            status: ev_protocol::GOAL_WORKING.into(),
                             ..Default::default()
                         });
                     }
@@ -819,8 +819,16 @@ mod tests {
                 }
                 saved
             };
-            assert!(f.session.submit("human", input.clone()).is_err(), "{gate}");
+            let error = f.session.submit("human", input.clone()).expect_err(gate);
+            if gate == "goal" {
+                assert_eq!(error.code, crate::ErrorCode::Conflict);
+                assert_eq!(
+                    error.message,
+                    "Pause or clear the goal before changing Plan mode"
+                );
+            }
             let mut owner = lock(&f.session.inner);
+            assert_eq!(owner.state.last_seq, before, "{gate}");
             owner.state = saved;
             owner.saving = false;
             owner.controller.clear();
