@@ -854,6 +854,62 @@ struct PullChangesTests {
         await refreshB.value
         #expect(model.first?.headSha == "h2")
         #expect(model.anchor(for: line, path: "a.swift")?.commit == "h2")
+        // and B's own discussion, read at h2, is placed under its lines:
+        // the failed refresh after it is no newer pair.
+        #expect(await eventually { model.threads["a.swift"] != nil }, "B's threads were never placed")
+        #expect(model.threadsHidden == nil)
+    }
+
+    /// A first page refused with 409 says the pair on screen is gone
+    /// (#1905): A stays readable, its lines take no comment, and A's
+    /// held page 2, answered after, is neither parsed nor appended. A
+    /// 502 after that keeps it stale; a page of the new pair, committed,
+    /// clears it.
+    @Test func aFirstPageConflictMakesTheDiffReadOnly() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1", next: 2))
+        try server.answer(2, files(["a2.swift"], head: "h1"))
+        try server.discussion(detail(head: "h1"))
+        let model = model(server)
+        await model.load()
+        let line = try #require(model.rows["a.swift"]?.first { $0.kind == .added })
+
+        server.hold(2)
+        let page2 = Task { await model.more() }
+        #expect(await eventually { server.waits(2) })
+        server.refuse(1, status: 409)
+        await model.load()
+        #expect(model.stale)
+        #expect(model.rows["a.swift"] != nil && model.first?.headSha == "h1")
+        #expect(model.anchor(for: line, path: "a.swift") == nil)
+        #expect(model.pageTicket == nil)
+        server.release(2)
+        await page2.value
+        #expect(model.files.map(\.path) == ["a.swift"], "a page of the retired pair was appended")
+        #expect(model.rows["a2.swift"] == nil)
+
+        server.refuse(1, status: 502)
+        await model.load()
+        #expect(model.stale, "a transient failure cleared the conflict")
+
+        try server.answer(1, files(["b.swift"], head: "h2"))
+        try server.discussion(detail(head: "h2"))
+        await model.load()
+        #expect(!model.stale && model.first?.headSha == "h2")
+    }
+
+    /// The control: a 502 alone on a fresh A is no proof the pair moved.
+    @Test func aTransientFirstPageFailureIsNotStale() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1"))
+        try server.discussion(detail(head: "h1"))
+        let model = model(server)
+        await model.load()
+        server.refuse(1, status: 502)
+        await model.load()
+        #expect(!model.stale)
+        let line = try #require(model.rows["a.swift"]?.first { $0.kind == .added })
+        #expect(model.anchor(for: line, path: "a.swift") != nil)
     }
 }
 
