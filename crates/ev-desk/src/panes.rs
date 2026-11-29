@@ -576,7 +576,6 @@ impl Arrangement {
         Some(target)
     }
 
-    /// Removes placement after the caller has accepted the resource's close.
     /// Puts `new` where `old` is, in the same pane and position, selected
     /// if `old` was: a Home tab becoming the session it started. When
     /// `new` is already placed, `old` only leaves and that is false.
@@ -599,6 +598,7 @@ impl Arrangement {
         true
     }
 
+    /// Removes placement after the caller has accepted the resource's close.
     pub fn remove(&mut self, resource: Resource) -> bool {
         if self.placement(resource).is_none() {
             return false;

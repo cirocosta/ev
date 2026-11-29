@@ -180,11 +180,6 @@ impl Desk {
         }
     }
 
-    /// Makes the sidebar list the session being opened: it clears only the
-    /// filters that exclude it (the machine, the project, the search, each
-    /// judged alone, as the old viewer's `reveal` does) and opens the
-    /// branches that hide it. A closed session is archived, not listed,
-    /// whatever the filters say.
     /// Puts `resource` in place of the Home tab when Home is what `pane`
     /// shows and holds nothing: no words, no request on its way.
     fn replace_blank_home(
@@ -215,6 +210,11 @@ impl Desk {
         true
     }
 
+    /// Makes the sidebar list the session being opened: it clears only the
+    /// filters that exclude it (the machine, the project, the search, each
+    /// judged alone, as the old viewer's `reveal` does) and opens the
+    /// branches that hide it. A closed session is archived, not listed,
+    /// whatever the filters say.
     pub(crate) fn reveal(&mut self, key: &SessionKey) {
         let snap = Arc::clone(self.sidebar.snapshot());
         let Some(found) = snap.find(key).filter(|f| f.shown.is_none()) else {
