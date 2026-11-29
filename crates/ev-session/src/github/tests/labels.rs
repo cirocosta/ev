@@ -35,11 +35,10 @@ fn route(world: &mut World, request: &Request, _: &str) -> Reply {
             }
             _ => json!([world.extra]),
         },
-        ("GET", "/repos/o/r/pulls/9") => json!({"number":9}),
         ("GET", "/repos/o/r/issues/9") if world.listed == Some(9) => {
             json!({"number":9,"pull_request":{}})
         }
-        ("GET", "/repos/o/r/issues/9") => json!({"number":9}),
+        ("GET", "/repos/o/r/pulls/9" | "/repos/o/r/issues/9") => json!({"number":9}),
         ("POST", PUT_LABEL) if world.after_apply == Some("refuse") => {
             return Reply::Json(403, json!({"message":"no"}));
         }
@@ -365,11 +364,12 @@ fn unlabeled_create_keeps_legacy_wire_and_journal() {
             assert_eq!(fixture.count("GET", "/repos/o/r"), 0);
             assert_eq!(fixture.count("POST", PUT_LABEL), 0);
             checkpoint(home.path(), |record| {
+                use sha2::{Digest, Sha256};
+
                 assert!(record.get("label_steps").is_none());
                 if request.labels.is_none() {
                     assert!(record["request"].get("labels").is_none());
                     let legacy = br#"["o/r",{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"pull.create","title":"change","head":"feature","base":"main"}]"#;
-                    use sha2::{Digest, Sha256};
                     assert_eq!(record["fingerprint"], hex(&Sha256::digest(legacy)));
                 }
             });
@@ -437,7 +437,7 @@ fn late_marker_recovers_stale_pr_without_dispatching_labels() {
             .unwrap();
         assert_eq!(result["phase"], "unknown");
         checkpoint(home.path(), |record| {
-            record["created"] = json!("2000-01-01T00:00:00Z")
+            record["created"] = json!("2000-01-01T00:00:00Z");
         });
         let restarted = service(&fixture, home.path(), "token");
         assert_eq!(restarted.recover().await, 1);

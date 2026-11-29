@@ -81,7 +81,7 @@ mod tests {
 
     use super::*;
 
-    fn conversation(comments: serde_json::Value, reviews: serde_json::Value) -> PullConversation {
+    fn conversation(comments: &serde_json::Value, reviews: &serde_json::Value) -> PullConversation {
         serde_json::from_value(json!({
             "repository": "example/ev",
             "item": {
@@ -164,8 +164,8 @@ mod tests {
     #[test]
     fn payloads_written_before_times_still_read() {
         let read = conversation(
-            json!([{"author": {"login": "eli"}, "body": "A note."}]),
-            json!([{"author": {"login": "riley"}, "state": "COMMENTED", "body": ""}]),
+            &json!([{"author": {"login": "eli"}, "body": "A note."}]),
+            &json!([{"author": {"login": "riley"}, "state": "COMMENTED", "body": ""}]),
         );
         assert_eq!(read.comments[0].time(), None);
         assert_eq!(read.reviews[0].time(), None);

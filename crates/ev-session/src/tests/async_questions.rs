@@ -214,7 +214,7 @@ fn repair_and_repeated_interruptions_preserve_answer_and_receipts() {
     {
         let mut owner = lock(&session.inner);
         assert!(!owner.journal.pending());
-        assert!(owner.state.queue().is_empty());
+        assert_eq!(owner.state.queue().len(), 0);
         assert_eq!(
             owner
                 .state

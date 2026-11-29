@@ -31,7 +31,7 @@ impl Default for Previews {
             worker: Arc::new(Semaphore::new(1)),
             cache: Mutex::default(),
             #[cfg(test)]
-            renders: Default::default(),
+            renders: std::sync::atomic::AtomicUsize::default(),
         }
     }
 }

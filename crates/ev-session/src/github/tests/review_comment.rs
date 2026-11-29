@@ -143,7 +143,7 @@ fn review_comment_rejects_bad_or_misplaced_anchor_fields() {
     assert!(!home.path().join("state/operations").exists());
 }
 
-const ROOT: u64 = 3123456789;
+const ROOT: u64 = 3_123_456_789;
 
 fn resolution_fixture(world: &mut World, request: &Request, url: &str) -> Reply {
     if request.path != "/graphql" {

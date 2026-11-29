@@ -85,7 +85,7 @@ fn captures_two_github_issues_beside_one_checkout_and_retries_offline() {
             input.github_issue,
             format!("{web}/team/app/issues/{number}")
         );
-        assert!(input.repository.is_empty());
+        assert_eq!(input.repository, "");
         let issue: Value = serde_json::from_slice(
             &fs::read(cwd(&session).join(&input.name).join(ISSUE_FILE)).unwrap(),
         )
@@ -166,7 +166,7 @@ fn refuses_wrong_origin_or_unlisted_github_issues_before_any_upstream_read() {
         assert_eq!(error.code, code, "{error}");
         assert!(!fixture.manager.path(&id).exists());
     }
-    assert!(http.world.lock().unwrap().seen.is_empty());
+    assert_eq!(http.world.lock().unwrap().seen.len(), 0);
 }
 
 #[test]
@@ -185,7 +185,10 @@ fn refuses_a_pull_or_echoed_credential_as_a_github_issue() {
         assert_eq!(error.code, code, "{error}");
         assert!(!error.message.contains(TOKEN));
         assert!(!fixture.manager.path(&id).exists());
-        assert!(fixture.manager.list_volumes().unwrap().is_empty());
+        assert_eq!(
+            fixture.manager.list_volumes().unwrap(),
+            [] as [ev_store::volume::Volume; 0]
+        );
     }
 }
 

@@ -2939,13 +2939,13 @@ fn stored_blob_before_delete(recreate: bool) {
             let (manager, id, root, reference) = (&manager, &id, &root, &reference);
             move || {
                 queued.wait();
-                manager.delete(&id).unwrap();
+                manager.delete(id).unwrap();
                 if !recreate {
                     return;
                 }
                 let replacement = manager
                     .create(
-                        &id,
+                        id,
                         root.to_str().unwrap(),
                         Vec::new(),
                         settings_for_test(),

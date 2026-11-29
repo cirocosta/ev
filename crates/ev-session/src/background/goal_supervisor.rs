@@ -104,10 +104,10 @@ impl Scheduler {
     }
 
     fn finish(&mut self, success: bool) {
-        if let Some((goal, key)) = self.in_flight.take() {
-            if success {
-                self.last.insert(goal, key);
-            }
+        if let Some((goal, key)) = self.in_flight.take()
+            && success
+        {
+            self.last.insert(goal, key);
         }
     }
 }
@@ -308,7 +308,7 @@ mod tests {
     #[test]
     fn request_is_bounded_and_tool_free() {
         let req = request("abc", &capture()).unwrap();
-        assert!(req.tools.is_empty());
+        assert_eq!(req.tools.len(), 0);
         assert!(req.single_attempt);
         assert_eq!(req.max_output_tokens, Some(2048));
         assert!(req.messages[0].text.contains("working"));
