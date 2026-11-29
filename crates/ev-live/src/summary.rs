@@ -377,10 +377,14 @@ struct Finished {
     /// walked after them.
     cursor: usize,
     /// Where the notes after the last finished turn start, and their
-    /// edits: kept apart, as a trailing note can be dropped (a legacy voice
-    /// end) and another entry take its place.
+    /// edits: kept apart, as a note there can change in place (a revised
+    /// room utterance) or be dropped (a legacy voice end).
     notes_from: usize,
     notes: EditTotals,
+    /// The notes' edits before some of their entries, one every
+    /// [`NOTE_STRIDE`]: a change among the notes walks again from the
+    /// checkpoint before it, not from the last finished turn.
+    checkpoints: Vec<(usize, EditTotals)>,
     acc: Acc,
     reads: Arc<FxHashMap<Arc<str>, ReadActivity>>,
     /// The published lists, kept while the turns added nothing to them.
@@ -394,13 +398,30 @@ impl Finished {
     /// lists are made again.
     fn close_turn(&mut self, at: usize) {
         self.acc.edits = self.acc.edits.plus(std::mem::take(&mut self.notes));
+        self.checkpoints.clear();
         self.files = None;
         self.children = None;
         self.turns += 1;
         self.cursor = at + 1;
         self.notes_from = at + 1;
     }
+
+    /// Walks the notes again from the checkpoint at or before entry `at`,
+    /// which changed.
+    fn rewind_notes(&mut self, at: usize) {
+        let keep = self.checkpoints.partition_point(|&(from, _)| from <= at);
+        self.checkpoints.truncate(keep);
+        (self.cursor, self.notes) = self
+            .checkpoints
+            .last()
+            .copied()
+            .unwrap_or((self.notes_from, EditTotals::default()));
+    }
 }
+
+/// Entries between two checkpoints of the notes after the last finished
+/// turn: what a change among them walks again at most.
+const NOTE_STRIDE: usize = 32;
 
 /// The follow's keeper of the summary: the memo, and when the summary
 /// was last computed.
@@ -499,10 +520,7 @@ impl Summarizer {
         } else if let Some(at) =
             touched.filter(|at| (self.memo.notes_from..self.memo.cursor).contains(at))
         {
-            // past the finished turns, the only change is a trailing note
-            // dropped (a legacy voice end): it carried no edits, so only
-            // its slot is walked again, whatever came into it
-            self.memo.cursor = at;
+            self.memo.rewind_notes(at);
             due = true;
         }
         // a turn that started or ended is worth a new summary at once.
@@ -538,6 +556,13 @@ impl Summarizer {
             #[cfg(test)]
             {
                 self.walked += 1;
+            }
+            if finishing
+                && at > self.memo.notes_from
+                && at - self.memo.checkpoints.last().map_or(self.memo.notes_from, |c| c.0)
+                    >= NOTE_STRIDE
+            {
+                self.memo.checkpoints.push((at, self.memo.notes));
             }
             if let Entry::Note(ev_protocol::Note::FileEdit { edit, .. }) = entry
                 && in_workspace(&edit.edit.path, cwd)
@@ -1297,6 +1322,43 @@ mod tests {
     }
 
     #[test]
+    fn a_revised_utterance_before_a_save_counts_the_save_once() {
+        let event = |seq: u64, kind: &str, body: serde_json::Value| -> Event {
+            let mut line = json!({"seq": seq, "time": "2026-10-18T10:00:00Z", "type": kind});
+            line[kind.replace('.', "_")] = body;
+            serde_json::from_value(line).unwrap()
+        };
+        let utterance = |seq, text: &str| {
+            event(
+                seq,
+                "voice",
+                json!({"action": "utterance", "room": "r", "generation": 1,
+                    "utterance_id": "1", "role": "user", "text": text}),
+            )
+        };
+        let events = [
+            event(1, "session", json!({"id": "s", "cwd": "/w"})),
+            event(2, "turn.start", json!({"id": "t1"})),
+            event(3, "message", json!({"role": "user", "text": "go"})),
+            event(4, "turn.end", json!({"id": "t1", "status": "done"})),
+            utterance(5, "yeah"),
+            event(
+                6,
+                "file.edit",
+                json!({"client": "ev-desk-1", "edit": {"path": "/w/a.rs", "added": 2, "removed": 1,
+                    "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}),
+            ),
+            // the room revises the utterance before the save, in its place
+            utterance(7, "yeah, that one"),
+        ];
+        let mut follow = Follow::new();
+        for e in &events {
+            let got = follow.push(e);
+            assert_eq!(*got, summarize(&follow.t, now()), "after event {}", e.seq);
+        }
+    }
+
+    #[test]
     fn dropping_a_trailing_voice_note_walks_no_save_again() {
         let event = |seq: u64, kind: &str, body: serde_json::Value| -> Event {
             let mut line = json!({"seq": seq, "time": "2026-10-18T10:00:00Z", "type": kind});
@@ -1334,7 +1396,7 @@ mod tests {
             follow.push(&next("voice", json!({"action": "start", "by": "me"})));
         }
         assert!(
-            follow.z.walked - walked < 50,
+            follow.z.walked - walked < 5 * 2 * NOTE_STRIDE,
             "the saves were walked again: {} entries",
             follow.z.walked - walked
         );
