@@ -786,6 +786,8 @@ impl Session {
         };
         let mut usage = Usage::default();
         let mut empty = 0;
+        // the last tool calls asked the user, and ask returns only with a reply.
+        let mut answered = false;
         let mut commentary = 0;
         let mut failed_compaction = false;
         let goal_continuation = self.is_goal_continuation();
@@ -948,7 +950,9 @@ impl Session {
                     wrap_up = true;
                     continue;
                 }
-                if goal_continuation {
+                // silence after the user's answer is the end the prompt asked
+                // for, as in "ask me ... and stop"; a retry only repeats it.
+                if goal_continuation || answered {
                     return (usage, None);
                 }
                 empty += 1;
@@ -958,6 +962,7 @@ impl Session {
                 continue;
             }
             empty = 0;
+            answered = false;
             let mut recorded = serde_json::to_value(&message).expect("model message serializes");
             recorded["call"] = model_call(
                 &started,
@@ -1003,6 +1008,7 @@ impl Session {
                 if let Err(error) = called {
                     return (usage, Some(error.to_string()));
                 }
+                answered = message.tool_calls.iter().any(|call| call.name == "ask");
                 continue;
             }
             if message.phase == "commentary" && commentary < 3 {

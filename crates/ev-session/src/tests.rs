@@ -1845,6 +1845,80 @@ fn native_question_schema_accepts_model_output_and_records_answer() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The model that asked a question and then ends without words has
+/// finished: "ask me ... and stop" ends there. Other empty responses are
+/// still retried, and fail after three.
+#[test]
+fn an_empty_response_after_an_answered_question_ends_the_turn() {
+    let empty = || Message {
+        role: "assistant".into(),
+        ..Default::default()
+    };
+    let script = Script::new(vec![
+        Message {
+            role: "assistant".into(),
+            tool_calls: vec![ToolCall {
+                id: "question-call".into(),
+                name: "ask".into(),
+                arguments: json!({"questions":[{"question":"Which pet?","options":[{"title":"cat"},{"title":"dog"}]}]}),
+            }],
+            ..Default::default()
+        },
+        empty(),
+        empty(),
+        empty(),
+    ]);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("ask me and stop")).unwrap();
+    wait(|| session.info()["status"] == "question");
+    let question = session.info()["question"].clone();
+    session
+        .answer_raw(
+            "client",
+            json!({"question":question["id"],"answers":[{"options":[1]}]}),
+            false,
+        )
+        .unwrap();
+    done(&session);
+    let ends: Vec<_> = session
+        .events()
+        .into_iter()
+        .filter(|event| text(event, "type") == "turn.end")
+        .collect();
+    assert_eq!(ends[0]["turn_end"]["status"], "done", "{ends:?}");
+    assert_eq!(
+        lock(&script.requests).len(),
+        2,
+        "no retry of the ended turn"
+    );
+
+    // the same silence with no question before it is retried, then fails.
+    for _ in 0..3 {
+        script.reply(empty());
+    }
+    session.submit("client", input("say something")).unwrap();
+    wait(|| {
+        session
+            .events()
+            .iter()
+            .filter(|event| text(event, "type") == "turn.end")
+            .count()
+            == 2
+    });
+    let end = session
+        .events()
+        .into_iter()
+        .rfind(|event| text(event, "type") == "turn.end")
+        .unwrap();
+    assert_eq!(
+        end["turn_end"]["error"],
+        "the model returned empty responses"
+    );
+    assert_eq!(lock(&script.requests).len(), 5);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[derive(Clone)]
 struct FailingRecordProvider {
     session: Arc<Mutex<std::sync::Weak<Session>>>,
