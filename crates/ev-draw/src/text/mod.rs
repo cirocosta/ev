@@ -107,6 +107,7 @@ pub struct TextStyle {
 impl TextStyle {
     /// This style in `paint`, as a label in another colour is.
     #[must_use]
+    #[inline]
     pub fn with_paint(self, paint: Paint) -> Self {
         Self { paint, ..self }
     }
