@@ -858,6 +858,10 @@ pub(crate) struct Asked {
 /// prefix list, Tab and Enter insert the lit prefix or attach a ready
 /// token, and Escape keeps the token as plain text.
 pub(crate) struct StripKeys<'a> {
+    /// The text revision and caret the hook was made at, and whether the
+    /// token there takes Tab: a frame whose events changed neither reads
+    /// nothing again.
+    read_at: (u64, usize, bool),
     pills: &'a [Pill],
     literal: &'a [Range<usize>],
     sources_only: bool,
@@ -985,11 +989,17 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
     /// picker has rows) or while it means insert or attach here; asked
     /// after the frame's events, so a token typed this frame counts.
     fn wants_tabs(&mut self, state: &TextFieldState, style: bool) -> bool {
-        style
-            || matches!(
-                reading_of(state, self.literal, self.sources_only),
-                Some((_, Reading::Prefixes(_) | Reading::Ready { .. }))
-            )
+        let (revision, caret, takes_tab) = self.read_at;
+        if style {
+            return true;
+        }
+        if (state.revision(), state.selection().1) == (revision, caret) {
+            return takes_tab;
+        }
+        matches!(
+            reading_of(state, self.literal, self.sources_only),
+            Some((_, Reading::Prefixes(_) | Reading::Ready { .. }))
+        )
     }
 }
 
@@ -1564,14 +1574,17 @@ impl Refs {
 
     /// The keys hook for the message's field, before it is declared.
     pub(crate) fn keys(&mut self, message: &TextFieldState) -> StripKeys<'_> {
-        if let Some((token, _)) = self.reading(message)
-            && token != self.pick_for
-        {
-            self.pick_for.clear();
-            self.pick_for.push_str(token);
-            self.pick = 0;
+        let mut takes_tab = false;
+        if let Some((token, reading)) = self.reading(message) {
+            takes_tab = matches!(reading, Reading::Prefixes(_) | Reading::Ready { .. });
+            if token != self.pick_for {
+                self.pick_for.clear();
+                self.pick_for.push_str(token);
+                self.pick = 0;
+            }
         }
         StripKeys {
+            read_at: (message.revision(), message.selection().1, takes_tab),
             pills: &self.pills,
             literal: &self.literal,
             sources_only: self.sources_only,
