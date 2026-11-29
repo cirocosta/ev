@@ -1103,6 +1103,16 @@ fn home_picker() -> Rig {
     rig
 }
 
+/// Home with the caret in a reference that reads: its strip is shown and
+/// Tab would attach it.
+fn home_ready_token() -> Rig {
+    let mut rig = home();
+    rig.type_text("look at @acme/app#dev");
+    rig.pump();
+    assert!(rig.desk().home_strip().is_some_and(|s| s.contains("acme/app")));
+    rig
+}
+
 /// Home with its lists in and the permission picker open.
 fn home_permission_picker() -> Rig {
     let mut rig = home();
@@ -1443,6 +1453,7 @@ states! {
     a_closed_session_allocates_nothing => closed_session();
     home_allocates_nothing => home();
     home_with_a_chip_and_the_picker_open_allocates_nothing => home_picker();
+    home_with_the_caret_in_a_ready_reference_allocates_nothing => home_ready_token();
     home_with_the_permission_picker_open_allocates_nothing => home_permission_picker();
     home_after_a_refused_start_allocates_nothing => home_refused();
     a_goal_mode_footer_allocates_nothing => goal_mode();
