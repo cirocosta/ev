@@ -3,8 +3,8 @@
 //! switch replaces the palette and nothing else: no chunk is rebuilt, no
 //! text is shaped again (rule 3 of the design).
 //!
-//! The colors follow the product (`ev-view-ui`'s warm palettes); the type
-//! is the old viewer's IBM Plex Sans and Mono, which the window registers
+//! Graphite and paper surfaces keep amber reserved for attention. The type
+//! is IBM Plex Sans and Mono, which the window registers
 //! with the CoreText shaper; a shaper without them draws the system fonts.
 
 use ev_draw::color::{Paint, Palette, PaletteIndex, Rgba};
@@ -15,8 +15,7 @@ use ev_ui::{Theme, slot};
 pub mod slots {
     /// Faint ink: tool targets, the muted marks.
     pub const FAINT: u8 = 16;
-    /// The quiet fill, the text color at 6 to 7 percent: one role for a
-    /// bubble, a code block, inline code, a hunk header and a hover.
+    /// The quiet fill: one role for code, a hunk header and a hover.
     pub const FILL_1: u8 = 40;
     /// The fill of a selected row and of a hovered control: the text
     /// color at 10 to 11 percent.
@@ -24,8 +23,10 @@ pub mod slots {
     /// The edge of an input and of the jump button: stronger than the
     /// border.
     pub const LINE_STRONG: u8 = 42;
-    /// A user message's tint: [`FILL_1`].
-    pub const BUBBLE: u8 = FILL_1;
+    /// A prompt's cool tint distinguishes it from neutral code and output.
+    pub const BUBBLE: u8 = 59;
+    /// The selected tab in the pane that receives commands.
+    pub const ACTIVE_TAB: u8 = 60;
     /// Code and tool output blocks: [`FILL_1`].
     pub const CODE_BG: u8 = FILL_1;
     /// The code fill over the preview background, opaque across chunk joins.
@@ -113,7 +114,7 @@ pub mod role {
     pub const BG_SIDE: u8 = slot::SURFACE;
     /// Floating surfaces and the composer's field only.
     pub const BG_RAISED: u8 = slot::RAISED;
-    /// The quiet fill: a bubble, a code block, a hunk header, a hover.
+    /// The quiet fill: a code block, a hunk header, a hover.
     pub const FILL_1: u8 = slots::FILL_1;
     /// The fill of a selected row and of a hovered control.
     pub const FILL_2: u8 = slots::FILL_2;
@@ -183,24 +184,26 @@ pub mod role {
 /// `(slot, dark rgba, light rgba)` for the window and its controls.
 const COLORS: &[(u8, u32, u32)] = &[
     // toolkit colors and status inks
-    (slot::BACKGROUND, 0x1b1a_19ff, 0xf7f6_f2ff),
-    (slot::SURFACE, 0x1615_14ff, 0xefee_e9ff),
-    (slot::RAISED, 0x2423_21ff, 0xffff_ffff),
-    (slot::TEXT, 0xe8e6_e1ff, 0x2a29_26ff),
-    (slot::TEXT_DIM, 0xa6a2_99ff, 0x5c59_52ff),
+    (slot::BACKGROUND, 0x1819_1cff, 0xfafb_fcff),
+    (slot::SURFACE, 0x2021_25ff, 0xeff1_f5ff),
+    (slot::RAISED, 0x2526_2bff, 0xffff_ffff),
+    (slot::TEXT, 0xeeeef1ff, 0x24262dff),
+    (slot::TEXT_DIM, 0xb0b2_bbff, 0x535762ff),
     (slot::ACCENT, 0xdca5_5cff, 0x975f_17ff),
-    (slot::BORDER, 0x2f2d_2aff, 0xe2df_d8ff),
-    (slot::HOVER, 0xe8e6_e112, 0x2a29_260f),
-    (slot::PRESS, 0xe8e6_e129, 0x2a29_2626),
+    (slot::BORDER, 0x3435_3bff, 0xdde0_e6ff),
+    (slot::HOVER, 0xeeee_f112, 0x2426_2d0f),
+    (slot::PRESS, 0xeeee_f129, 0x2426_2d26),
     (slot::FOCUS, 0x8ab4_f8ff, 0x3567_adff),
-    (slots::FAINT, 0x7a76_6fff, 0x837f_78ff),
-    (slots::FILL_1, 0xe8e6_e112, 0x2a29_260f),
+    (slots::FAINT, 0x8d90_9bff, 0x737984ff),
+    (slots::FILL_1, 0xeeee_f112, 0x2426_2d0f),
+    (slots::BUBBLE, 0x929f_c52b, 0x5d77_b21a),
+    (slots::ACTIVE_TAB, 0x3a3c_45ff, 0xd2db_eaff),
     (slots::RUNNING, 0x86c7_9aff, 0x287a_45ff),
     (slots::WAITING, 0xdca5_5cff, 0x975f_17ff),
     (slots::FAILED, 0xee8f_86ff, 0xb843_3aff),
     // states, selection and accents
-    (slots::IDLE, 0x7a76_6fff, 0x837f_78ff),
-    (slots::FILL_2, 0xe8e6_e11c, 0x2a29_261a),
+    (slots::IDLE, 0x8d90_9bff, 0x737984ff),
+    (slots::FILL_2, 0xeeee_f11c, 0x2426_2d1a),
     (slots::LINK, 0x8ab4_f8ff, 0x3567_adff),
     (slots::ON_ACCENT, 0x1b1a_19ff, 0xffff_ffff),
     (slots::ADDED, 0x86c7_9a17, 0x287a_4517),
@@ -208,7 +211,7 @@ const COLORS: &[(u8, u32, u32)] = &[
     (slots::MATCH, 0xdca5_5c59, 0xe3b8_4f8c),
     (slots::MATCH_CURRENT, 0xdca5_5cd9, 0xf0a0_2ae0),
     (slots::MATCH_CURRENT_TEXT, 0x1b1a_19ff, 0x2a29_26ff),
-    (slots::LINE_STRONG, 0x3d3b_37ff, 0xd6d2_c9ff),
+    (slots::LINE_STRONG, 0x4244_4dff, 0xcbcf_d8ff),
     (slots::ADDED_WORD, 0x86c7_9a40, 0x287a_4540),
     (slots::REMOVED_WORD, 0xee8f_8640, 0xb843_3a40),
     (slots::MODEL, 0x5561_78ff, 0xa9b3_c6ff),
@@ -235,8 +238,18 @@ pub fn palette(dark: bool) -> Palette {
         mix(background, code, f32::from(code.a) / 255.0),
     );
     solid_states(&mut palette);
-    // the file editor's slots, clear of the window's
+    // embed the editor on the same ground without changing its standalone theme.
+    use ev_edit::palette::slot as edit;
     ev_edit::palette::set_palette(&mut palette, dark);
+    for (target, source) in [
+        (edit::BODY, role::BG),
+        (edit::GUTTER_BG, role::BG),
+        (edit::GUTTER_TEXT, role::TEXT_3),
+        (edit::GUTTER_ACTIVE, role::TEXT),
+        (edit::CARET, role::TEXT),
+    ] {
+        palette.set(PaletteIndex(target), palette.get(PaletteIndex(source)));
+    }
     palette
 }
 
@@ -981,7 +994,7 @@ mod tests {
             let p = palette(dark);
             let text = p.get(PaletteIndex(role::TEXT));
             let fill = |slot: u8| p.get(PaletteIndex(slot));
-            for slot in [slots::BUBBLE, slots::CODE_BG, slots::CODE_TINT, slots::HUNK] {
+            for slot in [slots::CODE_BG, slots::CODE_TINT, slots::HUNK] {
                 assert_eq!(slot, role::FILL_1);
             }
             assert_eq!(fill(slot::HOVER), fill(role::FILL_1), "hover is fill_1");
@@ -998,6 +1011,28 @@ mod tests {
                 assert_eq!((f.r, f.g, f.b), (text.r, text.g, text.b), "{slot}");
                 assert!((lo..=hi).contains(&f.a), "{slot} alpha {}", f.a);
             }
+        }
+    }
+
+    #[test]
+    fn active_tabs_and_prompts_have_distinct_readable_surfaces() {
+        for dark in [false, true] {
+            let p = palette(dark);
+            let at = |slot: u8| p.get(PaletteIndex(slot));
+            let side = at(role::BG_SIDE);
+            let active = at(slots::ACTIVE_TAB);
+            assert!(contrast(active, side) >= 1.1);
+            assert!(contrast(active, over(at(slot::HOVER), side)) >= 1.05);
+            assert!(contrast(at(role::TEXT), active) >= 4.5);
+            for state in [slot::HOVER, slot::PRESS] {
+                let engaged = over(at(state), active);
+                assert!(contrast(engaged, side) >= 1.1);
+                assert!(contrast(at(role::TEXT), engaged) >= 4.5);
+            }
+            let bg = at(role::BG);
+            let prompt = over(at(slots::BUBBLE), bg);
+            assert_ne!(prompt, over(at(slots::CODE_BG), bg));
+            assert!(contrast(at(role::TEXT), prompt) >= 4.5);
         }
     }
 

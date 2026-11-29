@@ -16,7 +16,10 @@ use super::tool::right_side;
 use super::{Canvas, LABEL, LEVEL, LINE, fmt, tint};
 use crate::feed::hit::Hit;
 use crate::icons::Icon;
-use crate::theme::{slots, space};
+use crate::theme::{role, slots, space};
+
+const PAD: f32 = space::S4;
+pub(super) const HEIGHT: f32 = LINE + 2.0 * PAD;
 
 /// The group's header line: disclosure, label, status and tally, then
 /// the failures, lines changed and time at the right. The state mark
@@ -24,7 +27,10 @@ use crate::theme::{slots, space};
 pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     let st = c.st;
     let (x, right) = (c.left, c.right());
-    let (top, bottom) = (0.0, 0.0);
+    let top = PAD;
+    let bounds = Rect::new(x - PAD, 0.0, c.w + 2.0 * PAD, HEIGHT);
+    // frame only the disclosure; the expanded rows stay on the reading ground.
+    c.framed(bounds, role::BG, role::LINE, crate::theme::radius::CONTROL);
     let text = top + (LINE - LABEL) / 2.0;
     // one glyph in the gutter: the fold chevron
     c.gutter_chevron(c.row.open(), x, (top, LINE));
@@ -107,9 +113,6 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
         let shown = c.fit(words, style, room);
         c.label(&shown, style, at, text);
     }
-    c.hit(
-        Rect::new(x - 4.0, top - 2.0, c.w + 8.0, LINE + 4.0),
-        Hit::Fold,
-    );
-    top + LINE + bottom
+    c.hit(bounds, Hit::Fold);
+    HEIGHT
 }

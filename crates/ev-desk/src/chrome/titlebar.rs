@@ -1,5 +1,5 @@
 //! The tab strip: the one row at the top of the content column, 36
-//! points tall, on the page's own ground. It replaces the title bar: the
+//! points tall, on the sidebar's ground. It replaces the title bar: the
 //! sidebar's toggle (while the sidebar is hidden), the tabs and the view
 //! menu's "+" are all it holds, and its empty space is the window's drag
 //! region.
@@ -11,7 +11,8 @@
 //! selected one, with its room kept. A tab is as wide as its label, 112 (the
 //! selected one 160) to 200 points; they shrink together to those widths
 //! and below them the strip scrolls. The
-//! selected tab has the `fill_2` tone and nothing else: no underline.
+//! selected tab has a raised fill in the command pane and a quieter fill
+//! in the other panes: no underline.
 //!
 //! There is no line under the strip at rest: a hairline shows only while
 //! content sits under it ([`Facts::edge`]).
@@ -265,7 +266,7 @@ pub fn strip(
     out: &mut Vec<TabAction>,
 ) -> Option<StripSpan> {
     let t = ui.theme();
-    let (background, border) = (t.background, t.border);
+    let (background, border) = (Paint::indexed(role::BG_SIDE), t.border);
     let bar = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
         .fill(background)
@@ -395,7 +396,7 @@ pub(crate) fn paint_fades(cx: &mut PaintCx, spans: &[StripSpan]) {
         let y = clip.y - blur;
         let h = clip.h + 2.0 * blur;
         let w = 1.5 * blur;
-        let fill = Paint::indexed(role::BG);
+        let fill = Paint::indexed(role::BG_SIDE);
         let frame = cx.frame();
         let slot = frame.slot(Slot::new(Point::default(), clip, 1.0));
         if left {
@@ -518,7 +519,7 @@ fn one_tab(
         .align(Align::Start, Align::Center);
     if tab.selected {
         style = style.fill(Paint::indexed(if focused {
-            role::FILL_3
+            slots::ACTIVE_TAB
         } else {
             role::FILL_2
         }));

@@ -2481,6 +2481,8 @@ pub fn field_style(ui: &Ui) -> TextFieldStyle {
     style.padding = Edges::all(bleed::READING);
     style.fill = Some(Paint::indexed(role::BG_RAISED));
     controls::field_edge(&mut style);
+    // change the contrast, not the weight: the focused composer stays quiet.
+    style.focus_border = Some((controls::EDGE, Paint::indexed(role::TEXT_2)));
     let prose = TextStyle {
         size: Type::PROSE.size,
         line_height: Type::PROSE.line,
