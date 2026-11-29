@@ -31,7 +31,7 @@ use rustc_hash::FxHashSet;
 
 use crate::chrome::attach::ReadyImage;
 use crate::chrome::controls::{Button, Kind, button};
-use crate::chrome::popup::Popup;
+use crate::chrome::popup::{self, Popup};
 use crate::icons::FloatMarks;
 use crate::pane_ops::Origin;
 use crate::pictures::Pictures;
@@ -53,6 +53,43 @@ const MIN_DRAG: f32 = 5.0;
 const PAPER: Paint = Paint::Literal(Rgba::new(255, 255, 255, 255));
 const SHEET: Id = Id::new("drawing-sheet");
 const MODAL: Id = Id::new("drawing");
+const LABEL_FLOAT: Id = Id::new("label-editor");
+const LABEL_FIELD: Id = Id::new("annotation-text");
+/// Between the editor's edge and its text.
+const LABEL_PAD: f32 = 3.0;
+
+/// The label editor's field: the label's text, a hairline in the focus
+/// color, no fill, Enter to place it.
+fn label_field_style(theme: &ev_ui::Theme, text: TextStyle) -> TextFieldStyle {
+    let border = Some((1.0, Paint::indexed(ev_ui::slot::FOCUS)));
+    TextFieldStyle {
+        text,
+        // the box and caret mark an empty label; the placeholder only names it
+        placeholder: TextStyle {
+            paint: Paint::Literal(Rgba::TRANSPARENT),
+            ..text
+        },
+        max_lines: u32::try_from(text::MAX_LINES).unwrap_or(u32::MAX),
+        padding: Edges::all(LABEL_PAD),
+        fill: None,
+        border,
+        focus_border: border,
+        radius: 2.0,
+        caret: text.paint,
+        submit: Submit::Enter,
+        ..TextFieldStyle::from_theme(theme)
+    }
+}
+
+/// A label's text style at its source size.
+fn label_style(base: TextStyle, brush: Brush) -> TextStyle {
+    let size = brush.weight.label_size();
+    TextStyle {
+        size,
+        line_height: size * 1.25,
+        ..base
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shape {
@@ -224,7 +261,7 @@ impl Weight {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Brush {
     ink: Ink,
     weight: Weight,
@@ -527,9 +564,11 @@ struct Settled {
     raster: Option<settled::Raster>,
 }
 
-/// While dragging, three ordered chunks retain the paint before, at, and
-/// after the label. The document still owns its original mark.
-struct MovingInk {
+/// While a label is dragged or typed, three ordered chunks retain the
+/// paint before, at, and after it: a drag shifts the middle one, the
+/// label editor stands in for it. The document still owns its mark.
+struct SplitInk {
+    index: usize,
     scale: [u32; 3],
     chunks: [Chunk; 3],
 }
@@ -542,7 +581,6 @@ struct LabelMove {
     scale: Size,
     started: bool,
     delta: Point,
-    ink: Option<MovingInk>,
 }
 
 impl LabelMove {
@@ -569,13 +607,51 @@ pub(crate) enum Destination {
     },
 }
 
+// independent facts about one label being typed
+#[allow(clippy::struct_excessive_bools)]
 struct LabelDraft {
     field: TextFieldState,
     editing: Option<usize>,
     origin: Point,
     brush: Brush,
+    /// The toolbar's brush the draft last followed.
+    toolbar: Brush,
     focus: bool,
+    /// Cmd-Enter asked to place it, once its field has seen the batch.
+    commit: bool,
+    /// A press elsewhere on the sheet asked to place it.
+    leave: bool,
     issue: Option<&'static str>,
+    /// The source-pixel size of the text at a field revision.
+    extent: Option<(u64, Size)>,
+    /// Frames still to draw while the box and its wrap catch up with typing.
+    settle: u8,
+}
+
+impl LabelDraft {
+    /// Where the text lands and what it covers, in source pixels: wrapped
+    /// at the image's width and moved off the far edges as
+    /// `Canvas::finish_label` places it.
+    fn placed(&mut self, shaper: &dyn Shaper, style: TextStyle, pixels: Size) -> (Point, Size) {
+        let revision = self.field.revision();
+        let extent = match self.extent {
+            Some((seen, extent)) if seen == revision => extent,
+            _ => {
+                let extent = text::extent(shaper, style, self.field.text(), pixels.w);
+                self.extent = Some((revision, extent));
+                extent
+            }
+        };
+        let limit = Point::new(
+            (pixels.w - extent.w).floor().max(0.0),
+            (pixels.h - extent.h).floor().max(0.0),
+        );
+        let at = Point::new(
+            self.origin.x.round().min(limit.x),
+            self.origin.y.round().min(limit.y),
+        );
+        (at, extent)
+    }
 }
 
 pub(crate) struct Canvas {
@@ -600,9 +676,11 @@ pub(crate) struct Canvas {
     label_move: Option<LabelMove>,
     motion_pending: bool,
     sheet: Option<Id>,
+    scrim: Option<Id>,
     float: Option<Id>,
     shown: Option<Rect>,
     settled: Option<Settled>,
+    split: Option<SplitInk>,
     warm: text::Warm,
 }
 
@@ -634,9 +712,11 @@ impl Canvas {
             label_move: None,
             motion_pending: false,
             sheet: None,
+            scrim: None,
             float: None,
             shown: None,
             settled: None,
+            split: None,
             warm: text::Warm::default(),
         }
     }
@@ -794,8 +874,12 @@ impl Canvas {
             self.cancel = true;
             return Some(true);
         }
+        if self.scrim == Some(id) {
+            self.escape();
+            return Some(true);
+        }
         let tool = self.toolbar.tool;
-        let enabled = self.can_change_marks();
+        let enabled = self.can_change_tools();
         let changed = self.toolbar.activate(id, enabled);
         if self.toolbar.tool != tool {
             self.clear_selection();
@@ -809,7 +893,7 @@ impl Canvas {
 
     pub(crate) fn choose_tool(&mut self, tool: Tool) -> bool {
         let previous = self.toolbar.tool;
-        let enabled = self.can_change_marks();
+        let enabled = self.can_change_tools();
         let changed = self.toolbar.choose_tool(tool, enabled);
         if self.toolbar.tool != previous {
             self.clear_selection();
@@ -819,6 +903,18 @@ impl Canvas {
 
     pub(crate) fn close_brush_menu(&mut self) -> bool {
         self.toolbar.dismiss(true)
+    }
+
+    /// Escape backs out one level: it discards the label being typed,
+    /// else closes the brush menu, else drops a stroke or drag in
+    /// progress, else clears the selection, else closes the canvas. A
+    /// click on the dimmed window around the panel does the same.
+    pub(crate) fn escape(&mut self) {
+        if self.label_draft.take().is_some() {
+            self.toolbar.focus_tool(Tool::Text);
+        } else if !self.close_brush_menu() && !self.cancel_gesture() && !self.clear_selection() {
+            self.cancel = true;
+        }
     }
 
     pub(crate) fn undo(&mut self) -> bool {
@@ -893,6 +989,7 @@ impl Canvas {
         };
         self.clear_selection();
         self.settled = None;
+        self.split = None;
         self.save = Save::Idle;
         inverse
     }
@@ -963,11 +1060,16 @@ impl Canvas {
     }
 
     fn can_change_marks(&self) -> bool {
+        self.can_change_tools() && self.label_draft.is_none()
+    }
+
+    /// The tools and brushes stay live while a label is typed: another
+    /// tool places it, another brush restyles it.
+    fn can_change_tools(&self) -> bool {
         !self.cancel
             && self.editable()
             && !self.save.busy()
             && self.live.is_none()
-            && self.label_draft.is_none()
             && self.label_move.is_none()
     }
 
@@ -1005,9 +1107,7 @@ impl Canvas {
         if let Some(settled) = &mut self.settled {
             settled.vectors = None;
         }
-        if let Some(moving) = &mut self.label_move {
-            moving.ink = None;
-        }
+        self.split = None;
     }
 
     pub(crate) fn sync_settled(&mut self) -> bool {
@@ -1021,7 +1121,11 @@ impl Canvas {
     // keep gesture routing and state transitions in event order
     #[allow(clippy::too_many_lines)]
     pub(crate) fn pointer(&mut self, target: Option<Id>, p: &Pointer) -> bool {
-        if p.kind == PointerKind::Down && self.toolbar.outside_press(target) && target == self.sheet
+        // a press on the dim keeps the menu: its click is Escape, which closes it
+        if p.kind == PointerKind::Down
+            && target != self.scrim
+            && self.toolbar.outside_press(target)
+            && target == self.sheet
         {
             return true;
         }
@@ -1072,7 +1176,6 @@ impl Canvas {
                                     scale,
                                     started: false,
                                     delta: Point::default(),
-                                    ink: None,
                                 });
                             }
                         }
@@ -1154,13 +1257,32 @@ impl Canvas {
             editing,
             origin,
             brush,
+            toolbar: self.toolbar.brush,
             focus: true,
+            commit: false,
+            leave: false,
             issue: None,
+            extent: None,
+            settle: 0,
         });
     }
 
     pub(crate) fn editing_label(&self) -> bool {
         self.label_draft.is_some()
+    }
+
+    /// The showcase's pose: an arrow to a spot, and `text` typed in a new
+    /// label at `at`, in source pixels.
+    pub(crate) fn pose_label(&mut self, at: Point, text: &str) {
+        let tip = Point::new(at.x - 24.0, at.y + 64.0);
+        let tail = Point::new(tip.x - 160.0, tip.y + 160.0);
+        let arrow = Mark::shape(Shape::Arrow, self.toolbar.brush, tail, tip);
+        self.edit(Edit::Insert(self.marks.len(), arrow));
+        self.toolbar.tool = Tool::Text;
+        self.start_label(at, Point::new(f32::MIN, f32::MIN), Size::new(1.0, 1.0));
+        if let Some(draft) = &mut self.label_draft {
+            draft.field.set_text(text);
+        }
     }
 
     pub(crate) fn label_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
@@ -1171,11 +1293,32 @@ impl Canvas {
             && !draft.focus
             && target != self.label_field
         {
-            self.label_draft = None;
-            self.toolbar.focus_tool(Tool::Text);
+            self.escape();
             cx.handled();
             cx.request_frame();
             return;
+        }
+        match event {
+            // a press elsewhere on the image places the label, as in Preview
+            Event::Pointer(Pointer {
+                kind: PointerKind::Down,
+                button: Some(MouseButton::Left) | None,
+                ..
+            }) if target.is_some() && target == self.sheet => {
+                draft.leave = true;
+                cx.request_frame();
+            }
+            // Cmd-Enter places it too; Enter is the field's own submit
+            Event::Key(key)
+                if key.state == KeyState::Down
+                    && key.key == Key::Enter
+                    && key.modifiers.meta()
+                    && !key.modifiers.alt() =>
+            {
+                draft.commit = true;
+                cx.request_frame();
+            }
+            _ => {}
         }
         if !draft.focus {
             return;
@@ -1221,12 +1364,7 @@ impl Canvas {
         }) {
             return;
         }
-        let size = draft.brush.weight.label_size();
-        let style = TextStyle {
-            size,
-            line_height: size * 1.25,
-            ..style
-        };
+        let style = label_style(style, draft.brush);
         let glyphs: usize = self
             .marks
             .iter()
@@ -1264,57 +1402,103 @@ impl Canvas {
         }
     }
 
-    fn declare_label(&mut self, ui: &mut Ui, styles: &Styles, shaper: &dyn Shaper) {
-        let id = Id::new("annotation-text");
-        self.label_field = Some(ui.scoped(id));
+    /// The label being edited, as a text field over the sheet where it
+    /// will land: the label's font, size and ink at the sheet's scale,
+    /// wrapped and pushed off the far edges as placing it will.
+    fn declare_label(&mut self, ui: &mut Ui, styles: &Styles, shaper: &dyn Shaper, paper: Size) {
+        let float = ui.scoped(LABEL_FLOAT);
+        self.label_field = Some(Id::within(float, LABEL_FIELD));
+        let pixels = self.pixels();
+        if self
+            .label_draft
+            .as_ref()
+            .is_some_and(|draft| self.toolbar.brush != draft.toolbar)
+        {
+            // a stroke or ink chosen while typing restyles the label
+            let draft = self.label_draft.as_mut().expect("a label draft");
+            draft.brush = self.toolbar.brush;
+            draft.toolbar = self.toolbar.brush;
+            draft.focus = true;
+            draft.extent = None;
+        }
         let Some(draft) = &mut self.label_draft else {
             return;
         };
-        let mut style = TextFieldStyle::from_theme(ui.theme());
-        style.max_lines = 3;
-        style.submit = Submit::CmdEnter;
-        crate::chrome::controls::field_edge(&mut style);
-        if std::mem::take(&mut draft.focus) {
-            ui.focus(id);
-        }
-        let response = ui.text_field(id, &mut draft.field, "Label", &style);
+        let source = label_style(styles.label, draft.brush);
+        let revision = draft.field.revision();
+        let (at, extent) = draft.placed(shaper, source, pixels);
+        let scale = (paper.w / pixels.w).min(paper.h / pixels.h);
+        let text = TextStyle {
+            size: source.size * scale,
+            line_height: source.line_height * scale,
+            paint: Paint::Literal(draft.brush.ink.color()),
+            ..source
+        };
+        let edge = LABEL_PAD + 1.0;
+        // room for the next character, so typing never wraps a frame early;
+        // a full-width label wraps where it will be placed
+        let room = (extent.w * scale + text.size).min(paper.w);
+        let style = label_field_style(ui.theme(), text);
+        let anchor = Anchor::Inside {
+            id: SHEET,
+            x: Align::Start,
+            y: Align::Start,
+            offset: Point::new(at.x * scale - edge, at.y * scale - edge),
+        };
+        let column = Style::column()
+            .size(Sizing::Fixed(room + 2.0 * edge), Sizing::FIT)
+            .gap(space::S4);
+        let mut response = None;
+        ui.floating(LABEL_FLOAT, anchor, &column, |ui| {
+            if std::mem::take(&mut draft.focus) {
+                ui.focus(LABEL_FIELD);
+            }
+            response = Some(ui.text_field(LABEL_FIELD, &mut draft.field, "Label", &style));
+            // the box is sized from the text before this frame's typing, and
+            // the field wraps at the width it had on screen: two more frames
+            // settle both
+            if draft.field.revision() != revision {
+                draft.settle = 2;
+            }
+            if draft.settle > 0 {
+                draft.settle -= 1;
+                ui.request_frame();
+            }
+            if let Some(issue) = draft.issue {
+                // over the image, on the panel's raised ground so it reads
+                let note = Style::row()
+                    .size(Sizing::FIT, Sizing::FIT)
+                    .padding(Edges::xy(space::S4, 2.0))
+                    .radius(2.0)
+                    .fill(Paint::indexed(role::BG_RAISED));
+                ui.container(Id::new("issue"), &note, |ui| {
+                    ui.label(Id::new("text"), issue, &styles.label, false);
+                });
+            }
+        });
+        let response = response.expect("the label field is declared");
         if response.changed {
             draft.issue = None;
         }
         if draft.field.take_limit_hit() {
             draft.issue = Some("Label text exceeds 512 bytes");
         }
-        let mut discard = response.escaped;
-        let mut done = response.submitted && draft.field.composition().is_none();
-        let actions = Style::row().size(Sizing::GROW, Sizing::FIT).gap(space::S8);
-        ui.container(Id::new("label-actions"), &actions, |ui| {
-            if let Some(issue) = draft.issue {
-                ui.label_truncated(Id::new("label-limit"), issue, &styles.label);
-            }
-            discard |= button(
-                ui,
-                styles,
-                None,
-                Id::new("discard-label"),
-                Button::new(Kind::Ghost, "Discard label"),
-            );
-            done |= button(
-                ui,
-                styles,
-                None,
-                Id::new("done-label"),
-                Button::new(Kind::Primary, "Done").enabled(draft.field.composition().is_none()),
-            );
-        });
-        if discard {
+        let typed = draft.field.composition().is_none() && (response.submitted || draft.commit);
+        let place = typed || draft.leave || self.toolbar.tool != Tool::Text;
+        if response.escaped {
             self.label_draft = None;
             self.toolbar.focus_tool(Tool::Text);
             ui.request_frame();
-        } else if done {
+        } else if place {
+            let field = self.label_field.expect("the label field");
             self.finish_label(shaper, styles.label);
-            if self.label_draft.is_some() {
-                ui.focus(id);
-            } else {
+            if let Some(draft) = &mut self.label_draft {
+                // it does not fit: keep editing it with the Text tool
+                draft.commit = false;
+                draft.leave = false;
+                self.toolbar.tool = Tool::Text;
+                ui.focus_node(field);
+            } else if typed {
                 self.toolbar.focus_tool(Tool::Text);
             }
             ui.request_frame();
@@ -1348,15 +1532,7 @@ impl Canvas {
         } else {
             0.0
         };
-        let label_room = if self.editing_label() {
-            3.0 * ui.theme().body.line_height
-                + 2.0 * ui.theme().padding
-                + height::CONTROL
-                + 2.0 * gap
-        } else {
-            0.0
-        };
-        let room_h = (size.h - chrome - extra - label_room).max(1.0);
+        let room_h = (size.h - chrome - extra).max(1.0);
         let expected = self
             .photo
             .as_ref()
@@ -1370,13 +1546,17 @@ impl Canvas {
         } else {
             shell
         };
-        let cover = Style::column()
+        let covering = Style::column()
             .size(Sizing::Fixed(size.w), Sizing::Fixed(size.h))
-            .align(Align::Center, Align::Center)
-            .fill(Rgba::new(0, 0, 0, 184));
+            .align(Align::Center, Align::Center);
         let float = ui.scoped(MODAL);
         self.float = Some(float);
         let mut action = None;
+        let title = if self.photo.is_some() {
+            "Annotate"
+        } else {
+            "Draw"
+        };
         ui.modal(
             MODAL,
             Anchor::Window {
@@ -1384,7 +1564,7 @@ impl Canvas {
                 y: Align::Start,
                 offset: Point::default(),
             },
-            &cover,
+            &covering.fill(Rgba::new(0, 0, 0, 184)),
             |ui| {
                 let panel = Popup::PALETTE
                     .panel()
@@ -1392,77 +1572,89 @@ impl Canvas {
                     .padding(Edges::all(padding))
                     .gap(gap)
                     .align(Align::Start, Align::Center);
-                ui.container(Id::new("panel"), &panel, |ui| {
-                    let tool = self.toolbar.tool;
-                    let title = if self.photo.is_some() {
-                        "Annotate"
-                    } else {
-                        "Draw"
-                    };
-                    let enabled = self.can_change_marks();
-                    self.toolbar
-                        .declare(ui, styles, icons.marks(), title, enabled);
-                    if self.toolbar.tool != tool {
-                        self.clear_selection();
-                    }
-                    let backdrop = if self.photo.is_some() && !self.editable() {
-                        Paint::indexed(role::FILL_1)
-                    } else {
-                        PAPER
-                    };
-                    let mut sheet = Style::column()
-                        .size(Sizing::Fixed(paper.w), Sizing::Fixed(paper.h))
-                        .align(Align::Center, Align::Center)
-                        .fill(backdrop)
-                        .border(1.0, Paint::indexed(role::LINE));
-                    if self.editable() && !self.save.busy() && self.can_draw() {
-                        sheet = sheet.cursor(Cursor::Crosshair);
-                    }
-                    let mut declare_sheet = |ui: &mut Ui| {
-                        self.sheet = Some(
-                            ui.control(SHEET, Role::Group, "Drawing surface", &sheet, |ui, _| {
-                                if self.photo.is_none()
-                                    && self.marks.is_empty()
-                                    && self.live.is_none()
-                                {
-                                    let hint = ev_draw::text::TextStyle {
-                                        paint: Rgba::new(92, 89, 82, 255).into(),
-                                        ..styles.label
-                                    };
-                                    ui.label(
-                                        Id::new("hint"),
-                                        self.toolbar.tool.hint(),
-                                        &hint,
-                                        false,
-                                    );
-                                }
-                            })
-                            .id(),
-                        );
-                    };
-                    if paper.h < shell.h {
-                        let stage = Style::column()
-                            .size(Sizing::GROW, Sizing::Fixed(shell.h))
-                            .align(Align::Center, Align::Center);
-                        ui.container(Id::new("stage"), &stage, declare_sheet);
-                    } else {
-                        declare_sheet(ui);
-                    }
-                    self.declare_label(ui, styles, shaper);
-                    if let Some((text, ink)) = self.status() {
-                        let style = ev_draw::text::TextStyle {
-                            paint: Paint::indexed(ink),
-                            ..styles.label
+                // a click on the dimmed window is Escape (`Canvas::escape`)
+                let shown = popup::backdrop(
+                    ui,
+                    "Close canvas",
+                    &covering,
+                    "Drawing panel",
+                    &panel,
+                    |ui| {
+                        let tool = self.toolbar.tool;
+                        let enabled = self.can_change_tools();
+                        self.toolbar
+                            .declare(ui, styles, icons.marks(), title, enabled);
+                        if self.toolbar.tool != tool {
+                            self.clear_selection();
+                        }
+                        let backdrop = if self.photo.is_some() && !self.editable() {
+                            Paint::indexed(role::FILL_1)
+                        } else {
+                            PAPER
                         };
-                        let line = Style::column().size(Sizing::GROW, Sizing::Fixed(status_height));
-                        ui.scroll(Id::new("status-scroll"), &line, |ui| {
-                            ui.label(Id::new("status"), text, &style, true);
-                        });
-                    } else if status_height > 0.0 {
-                        ui.spacer(Sizing::GROW, Sizing::Fixed(status_height));
-                    }
-                    action = self.actions(ui, styles);
-                });
+                        let mut sheet = Style::column()
+                            .size(Sizing::Fixed(paper.w), Sizing::Fixed(paper.h))
+                            .align(Align::Center, Align::Center)
+                            .fill(backdrop)
+                            .border(1.0, Paint::indexed(role::LINE));
+                        if self.editable() && !self.save.busy() && self.can_draw() {
+                            sheet = sheet.cursor(Cursor::Crosshair);
+                        }
+                        let mut declare_sheet = |ui: &mut Ui| {
+                            self.sheet = Some(
+                                ui.control(
+                                    SHEET,
+                                    Role::Group,
+                                    "Drawing surface",
+                                    &sheet,
+                                    |ui, _| {
+                                        if self.photo.is_none()
+                                            && self.marks.is_empty()
+                                            && self.live.is_none()
+                                        {
+                                            let hint = ev_draw::text::TextStyle {
+                                                paint: Rgba::new(92, 89, 82, 255).into(),
+                                                ..styles.label
+                                            };
+                                            ui.label(
+                                                Id::new("hint"),
+                                                self.toolbar.tool.hint(),
+                                                &hint,
+                                                false,
+                                            );
+                                        }
+                                    },
+                                )
+                                .id(),
+                            );
+                            // the editor anchors to the sheet: same scope, after it
+                            self.declare_label(ui, styles, shaper, paper);
+                        };
+                        if paper.h < shell.h {
+                            let stage = Style::column()
+                                .size(Sizing::GROW, Sizing::Fixed(shell.h))
+                                .align(Align::Center, Align::Center);
+                            ui.container(Id::new("stage"), &stage, declare_sheet);
+                        } else {
+                            declare_sheet(ui);
+                        }
+                        if let Some((text, ink)) = self.status() {
+                            let style = ev_draw::text::TextStyle {
+                                paint: Paint::indexed(ink),
+                                ..styles.label
+                            };
+                            let line =
+                                Style::column().size(Sizing::GROW, Sizing::Fixed(status_height));
+                            ui.scroll(Id::new("status-scroll"), &line, |ui| {
+                                ui.label(Id::new("status"), text, &style, true);
+                            });
+                        } else if status_height > 0.0 {
+                            ui.spacer(Sizing::GROW, Sizing::Fixed(status_height));
+                        }
+                        action = self.actions(ui, styles);
+                    },
+                );
+                self.scrim = Some(shown.scrim.id());
             },
         );
         icons.seal(float);
@@ -1504,18 +1696,13 @@ impl Canvas {
                 .photo
                 .as_ref()
                 .is_some_and(|photo| matches!(photo.state, PhotoState::Failed(_)));
-            let help = Style::row().size(Sizing::GROW, Sizing::FIT);
-            ui.container(Id::new("help"), &help, |ui| {
+            let line = Style::row().size(Sizing::GROW, Sizing::FIT);
+            ui.container(Id::new("help"), &line, |ui| {
                 let label = TextStyle {
                     paint: Paint::indexed(role::TEXT_2),
                     ..styles.label
                 };
-                let help = if self.editing_label() {
-                    "⌘↵ Done · Esc Discard"
-                } else {
-                    self.toolbar.help(ui)
-                };
-                ui.label_truncated(Id::new("shortcut"), help, &label);
+                ui.label_truncated(Id::new("shortcut"), self.toolbar.help(ui), &label);
             });
             if self.cancel_button.is_none() {
                 ui.focus(Id::new("cancel"));
@@ -1625,40 +1812,48 @@ impl Canvas {
             .slot(Slot::new(Point::new(rect.x, rect.y), clip, 1.0));
         let paper = Size::new(rect.w, rect.h);
         let synchronous = self.warm.synchronous().then_some(&*context.shaper);
-        let moving = self
+        let shift = self
             .label_move
-            .as_mut()
-            .filter(|moving| moving.delta != Point::default());
+            .as_ref()
+            .filter(|moving| moving.delta != Point::default())
+            .map(|moving| {
+                let delta = Point::new(moving.delta.x * scale.w, moving.delta.y * scale.h);
+                (moving.index, Some(delta))
+            });
+        let editing = self.label_draft.as_ref().and_then(|draft| draft.editing);
         let mut offset = Point::default();
-        if let Some(moving) = moving {
-            if moving.ink.as_ref().is_none_or(|ink| {
-                ink.scale != scale_key
+        if let Some((index, delta)) = shift.or(editing.map(|index| (index, None))) {
+            if self.split.as_ref().is_none_or(|ink| {
+                ink.index != index
+                    || ink.scale != scale_key
                     || ink
                         .chunks
                         .iter()
                         .any(|chunk| chunk.is_stale(&context.atlas))
             }) {
-                let index = moving.index;
                 let marks = [
                     &self.marks[..index],
                     &self.marks[index..=index],
                     &self.marks[index + 1..],
                 ];
-                moving.ink = Some(MovingInk {
+                self.split = Some(SplitInk {
+                    index,
                     scale: scale_key,
                     chunks: marks
                         .map(|marks| mark_chunk(marks, context, paper, scale, synchronous)),
                 });
             }
-            offset = Point::new(moving.delta.x * scale.w, moving.delta.y * scale.h);
-            let [before, label, after] = &moving.ink.as_ref().expect("drag ink").chunks;
-            let shifted = cx.frame().slot(Slot::new(
-                Point::new(rect.x + offset.x, rect.y + offset.y),
-                clip,
-                1.0,
-            ));
+            let [before, label, after] = &self.split.as_ref().expect("split ink").chunks;
             cx.frame().draw(before, slot);
-            cx.frame().draw(label, shifted);
+            if let Some(delta) = delta {
+                offset = delta;
+                let shifted = cx.frame().slot(Slot::new(
+                    Point::new(rect.x + offset.x, rect.y + offset.y),
+                    clip,
+                    1.0,
+                ));
+                cx.frame().draw(label, shifted);
+            }
             cx.frame().draw(after, slot);
         } else if !self.marks.is_empty() {
             if self
@@ -1722,21 +1917,6 @@ impl Canvas {
             for instance in mark.instances(scale) {
                 cx.frame().over(instance, slot);
             }
-        }
-        if let Some(draft) = self
-            .label_draft
-            .as_ref()
-            .filter(|draft| draft.editing.is_none())
-        {
-            let dot = 8.0;
-            let x = (draft.origin.x * scale.w - dot / 2.0).clamp(0.0, (rect.w - dot).max(0.0));
-            let y = (draft.origin.y * scale.h - dot / 2.0).clamp(0.0, (rect.h - dot).max(0.0));
-            cx.frame().over(
-                Instance::quad(Rect::new(x, y, dot, dot), PAPER)
-                    .radius(dot / 2.0)
-                    .border(2.0, Paint::indexed(ev_ui::slot::FOCUS)),
-                slot,
-            );
         }
         if motion
             || (self.warm.epoch_changed(&context.atlas)

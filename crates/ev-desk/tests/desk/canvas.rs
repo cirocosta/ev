@@ -10,7 +10,8 @@ use ev_desk::chrome::composer::Outcome;
 use ev_desk::wiring::Mail;
 use ev_draw::atlas::{Bitmap, GlyphKey};
 use ev_draw::color::{Paint, Rgba};
-use ev_draw::instance::SEGMENT;
+use ev_draw::geom::Point;
+use ev_draw::instance::{GLYPH_IMAGE, SEGMENT};
 use ev_draw::text::{FixedShaper, FontError, FontId, FontMetrics, ShapedGlyph, Shaper, StyleRun};
 use ev_host::{
     Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, Scroll, ScrollUnit,
@@ -430,6 +431,8 @@ fn annotating_a_ready_chip_preserves_it_on_refusal_and_replaces_it_on_retry() {
         assert!(x >= 0.0 && x + width <= 640.0 && y >= 0.0 && y + height <= 420.0);
     }
     rig.click_label("Select");
+    // back over the dimmed window's own stop, around to Retry
+    rig.key(Key::Tab, Modifiers::SHIFT, code::TAB);
     rig.key(Key::Tab, Modifiers::SHIFT, code::TAB);
     rig.enter(false);
     rig.settle("the chip was replaced", |desk| {
@@ -1179,7 +1182,7 @@ fn a_multiline_label_can_move_and_edit_as_separate_undo_steps() {
     );
     rig.type_text(&"界".repeat(200));
     assert!(rig.center_of("Label text exceeds 512 bytes").is_some());
-    rig.click_label("Done");
+    rig.enter(false);
     let original = wait_for_ink(&mut rig, 2);
     assert!(original[0].1 < original[1].1, "explicit line break");
 
@@ -1194,7 +1197,7 @@ fn a_multiline_label_can_move_and_edit_as_separate_undo_steps() {
 
     rig.key(Key::char('t'), Modifiers::NONE, code::T);
     pick_mark(&mut rig, 0.54, 0.55);
-    rig.click_label("Done");
+    rig.enter(false);
     assert_eq!(
         glyphs(&rig),
         moved,
@@ -1204,7 +1207,7 @@ fn a_multiline_label_can_move_and_edit_as_separate_undo_steps() {
     pick_mark(&mut rig, 0.54, 0.55);
     rig.cmd('a', code::A);
     rig.type_text("X");
-    rig.click_label("Done");
+    rig.enter(false);
     let edited = wait_for_ink(&mut rig, 1);
 
     rig.cmd('z', code::Z);
@@ -1248,7 +1251,10 @@ fn a_label_stays_reachable_at_the_bottom_corner() {
         KeyEvent::new(KeyState::Down, Key::Enter).with_modifiers(Modifiers::META),
     ));
     rig.pump();
-    assert!(rig.center_of("Done").is_none(), "queued Cmd+Enter submits");
+    assert!(
+        rig.center_of("Label").is_none(),
+        "queued Cmd+Enter places it"
+    );
     pick_mark(&mut rig, 0.994, 0.987);
     rig.cmd('a', code::A);
     rig.cmd('c', code::C);
@@ -1256,7 +1262,7 @@ fn a_label_stays_reachable_at_the_bottom_corner() {
 
     rig.key(Key::Tab, Modifiers::NONE, code::TAB);
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    assert!(rig.center_of("Discard label").is_none());
+    assert!(rig.center_of("Label").is_none());
     assert!(rig.center_of("Drawing surface").is_some());
 
     let (x, y, w, h) = rig.rect_of("Drawing surface").unwrap();
@@ -1271,10 +1277,10 @@ fn a_label_stays_reachable_at_the_bottom_corner() {
         Time::default(),
     ));
     rig.key(Key::Tab, Modifiers::NONE, code::TAB);
-    rig.click_label("Done");
+    pick_mark(&mut rig, 0.1, 0.1);
     assert!(
-        rig.center_of("Discard label").is_none(),
-        "a composition forwarded before Tab cannot leave Done disabled"
+        rig.center_of("Label").is_none(),
+        "a composition forwarded before Tab cannot keep the label open"
     );
 }
 
@@ -1340,7 +1346,7 @@ fn apply_exports_a_cold_label_before_its_preview_and_ignores_its_late_reply() {
     rig.click_label("Text");
     pick_mark(&mut rig, 0.25, 0.25);
     rig.type_text("界");
-    rig.click_label("Done");
+    rig.enter(false);
     let cold_key = preview_started
         .recv_timeout(Duration::from_secs(20))
         .expect("the cold preview entered the worker");
@@ -1600,4 +1606,206 @@ fn long_freehand_uses_the_settled_layer_when_its_backing_fits() {
     );
     rig.cmd('z', code::Z);
     assert_eq!(segments(&rig), 0);
+}
+
+/// The red glyphs of placed labels (drawn from source-size bitmaps,
+/// `placed`) or of the label editor's text, as window points.
+fn red_glyphs(rig: &Rig, placed: bool) -> Vec<(f32, f32)> {
+    let ink = Paint::Literal(Rgba::new(239, 68, 68, 255));
+    rig.script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .filter(|(instance, _)| {
+            instance.glyph != 0
+                && instance.fill_paint() == ink
+                && (instance.flags() & GLYPH_IMAGE != 0) == placed
+        })
+        .map(|(instance, slot)| {
+            let rect = instance.rect();
+            (rect.x + slot.offset[0], rect.y + slot.offset[1])
+        })
+        .collect()
+}
+
+fn label_ink(rig: &Rig) -> Vec<(f32, f32)> {
+    red_glyphs(rig, true)
+}
+
+/// Pumps until `count` placed label glyphs show.
+fn wait_for_label_ink(rig: &mut Rig, count: usize) -> Vec<(f32, f32)> {
+    let started = Instant::now();
+    loop {
+        rig.pump();
+        let ink = label_ink(rig);
+        if ink.len() == count {
+            return ink;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "expected {count} label glyphs, saw {}",
+            ink.len()
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A blank canvas with the Text tool: where a click at `(u, v)` of the
+/// sheet lands, after the click opened its editor.
+fn open_label_at(rig: &mut Rig, across: f32, down: f32) -> (f32, f32) {
+    rig.resize(900.0, 640.0);
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    rig.key(Key::char('t'), Modifiers::NONE, code::T);
+    let (left, top, width, height) = rig.rect_of("Drawing surface").unwrap();
+    let at = (left + width * across, top + height * down);
+    rig.click(at.0, at.1);
+    at
+}
+
+#[test]
+fn the_text_tool_edits_a_label_in_place_and_enter_places_it_there() {
+    let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+    let at = open_label_at(&mut rig, 0.25, 0.3);
+    let (fx, fy, _, _) = rig.rect_of("Label").expect("an editor on the sheet");
+    // the field's text starts at the click: its edge is the padding and
+    // the hairline before it
+    assert!((fx + 4.0 - at.0).abs() <= 1.0, "editor x {fx} for {at:?}");
+    assert!((fy + 4.0 - at.1).abs() <= 1.0, "editor y {fy} for {at:?}");
+    for gone in ["Discard label", "Done", "⌘↵ Done · Esc Discard"] {
+        assert!(rig.center_of(gone).is_none(), "{gone} is gone");
+    }
+    rig.type_text("Hi");
+    rig.pump();
+    assert!(label_ink(&rig).is_empty(), "typing places nothing yet");
+    let typed = red_glyphs(&rig, false);
+    assert_eq!(typed.len(), 2, "the text shows in the label's ink");
+    rig.enter(false);
+    assert!(rig.center_of("Label").is_none(), "Enter closed the editor");
+    assert!(red_glyphs(&rig, false).is_empty(), "nor its text");
+    let placed = wait_for_label_ink(&mut rig, 2);
+    for (editor, label) in typed.iter().zip(&placed) {
+        // the same glyphs, rastered at another size: a pixel or two apart
+        assert!(
+            (editor.0 - label.0).abs() <= 3.0 && (editor.1 - label.1).abs() <= 3.0,
+            "typed at {editor:?}, placed at {label:?}"
+        );
+    }
+    for &(x, y) in &placed {
+        assert!(
+            x >= at.0 - 1.0 && x < at.0 + 80.0,
+            "glyph x {x} near {at:?}"
+        );
+        assert!(
+            y >= at.1 - 1.0 && y < at.1 + 40.0,
+            "glyph y {y} near {at:?}"
+        );
+    }
+
+    rig.cmd('z', code::Z);
+    assert!(label_ink(&rig).is_empty(), "undo removes the label");
+    rig.key(Key::char('Z'), Modifiers::META | Modifiers::SHIFT, code::Z);
+    assert_eq!(wait_for_label_ink(&mut rig, 2), placed, "redo puts it back");
+
+    // a click on the label reopens it in place, with its text
+    rig.click(placed[0].0 + 2.0, placed[0].1 + 4.0);
+    let (rx, ry, _, _) = rig.rect_of("Label").expect("the label reopened");
+    assert!((rx - fx).abs() <= 1.0 && (ry - fy).abs() <= 1.0);
+    rig.cmd('a', code::A);
+    rig.cmd('c', code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("Hi"));
+    assert!(label_ink(&rig).is_empty(), "the editor stands in for it");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(wait_for_label_ink(&mut rig, 2), placed, "Escape kept it");
+}
+
+#[test]
+fn escape_or_an_empty_label_places_nothing_and_a_click_elsewhere_places_it() {
+    let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+    open_label_at(&mut rig, 0.25, 0.3);
+    rig.type_text("Gone");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.center_of("Label").is_none(), "Escape discards");
+    assert!(
+        rig.center_of("Drawing surface").is_some(),
+        "and keeps the canvas"
+    );
+    rig.pump();
+    assert!(label_ink(&rig).is_empty(), "no label was placed");
+
+    pick_mark(&mut rig, 0.5, 0.5);
+    assert!(rig.center_of("Label").is_some());
+    rig.enter(false);
+    assert!(rig.center_of("Label").is_none(), "an empty label closes");
+    rig.pump();
+    assert!(label_ink(&rig).is_empty(), "and leaves no mark");
+
+    pick_mark(&mut rig, 0.25, 0.3);
+    rig.type_text("Kept");
+    pick_mark(&mut rig, 0.7, 0.7);
+    assert!(
+        rig.center_of("Label").is_none(),
+        "a click elsewhere places it"
+    );
+    wait_for_label_ink(&mut rig, 4);
+
+    pick_mark(&mut rig, 0.6, 0.2);
+    rig.type_text("Two");
+    rig.click_label("Arrow");
+    assert!(rig.center_of("Label").is_none(), "another tool places it");
+    wait_for_label_ink(&mut rig, 7);
+    rig.cmd('z', code::Z);
+    assert_eq!(
+        wait_for_label_ink(&mut rig, 4).len(),
+        4,
+        "the empty label left no undo step of its own"
+    );
+}
+
+#[test]
+fn a_click_on_the_dim_around_the_canvas_is_escape() {
+    let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+    open_label_at(&mut rig, 0.25, 0.3);
+    rig.type_text("Gone");
+    rig.click(4.0, 4.0);
+    assert!(
+        rig.center_of("Label").is_none(),
+        "the dim discards the label"
+    );
+    assert!(rig.center_of("Drawing surface").is_some(), "like Escape");
+    rig.pump();
+    assert!(label_ink(&rig).is_empty(), "no label was placed");
+
+    rig.key(Key::char('a'), Modifiers::NONE, code::A);
+    draw_arrow(&mut rig);
+    assert_eq!(segments(&rig), 3);
+    // a press on the panel released on the dim is no click, nor the reverse
+    let (px, py, _, _) = rig.rect_of("Drawing panel").expect("the panel");
+    rig.drag_text(Point::new(px + 4.0, py + 4.0), Point::new(4.0, 4.0));
+    rig.drag_text(Point::new(4.0, 4.0), Point::new(px + 4.0, py + 4.0));
+    assert!(
+        rig.center_of("Drawing surface").is_some(),
+        "a drag dismisses nothing"
+    );
+
+    rig.key(Key::char('v'), Modifiers::NONE, code::V);
+    pick_mark(&mut rig, 0.5, 0.5);
+    rig.click(4.0, 4.0);
+    assert!(
+        rig.center_of("Drawing surface").is_some(),
+        "the first click clears the selection, as Escape does"
+    );
+    rig.click(4.0, 4.0);
+    assert!(
+        rig.center_of("Drawing surface").is_none(),
+        "the next closes it"
+    );
+    assert!(
+        rig.desk()
+            .feed()
+            .is_some_and(|feed| feed.composer.attach.is_empty()),
+        "nothing was attached"
+    );
 }

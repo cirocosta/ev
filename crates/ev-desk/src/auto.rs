@@ -740,6 +740,9 @@ enum Pose {
     Svg,
     /// A synthetic room publication over an ordinary typed draft.
     Voice(crate::voice::Phase),
+    /// The canvas over the window: an arrow, and a label being typed in
+    /// place on the sheet.
+    CanvasLabel,
     /// Text in the field of the composer.
     Typed,
     /// Missing-key recovery and its ordinary summary: prompt or /compact.
@@ -1030,6 +1033,8 @@ static SHOTS: &[Shot] = &[
         false,
         Pose::Preview(true),
     ),
+    shot("canvas-label-light", MESSAGES, false, Pose::CanvasLabel),
+    shot("canvas-label-dark", MESSAGES, true, Pose::CanvasLabel),
     shot("40-diagram-light", DIAGRAMS, false, Pose::Diagram(0)),
     shot("41-diagram-dark", DIAGRAMS, true, Pose::Diagram(0)),
     shot(
@@ -3177,6 +3182,17 @@ impl Auto {
                     feed.composer
                         .field
                         .set_text("Keep this draft while we talk.");
+                }
+            }
+            Pose::CanvasLabel => {
+                if let Some(at) = desk.tabs.active()
+                    && desk.begin_canvas(at)
+                    && let Some(canvas) = &mut desk.canvas
+                {
+                    canvas.pose_label(
+                        ev_draw::geom::Point::new(420.0, 180.0),
+                        "Retry keeps the input id",
+                    );
                 }
             }
             Pose::Typed => {
