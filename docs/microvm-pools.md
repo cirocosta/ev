@@ -105,6 +105,12 @@ server volume and that cleanup releases the original generation's slot.
 A successful restart control does not replace the authenticated remote smoke
 above.
 
+If every slot is occupied, a new session's setup attempt fails. Session
+GET and list still report `provisioning`, with `provisioning.error.code`
+set to `pool_capacity`. Use that code to distinguish refusal from pending
+setup; show `provisioning.error.message` for details. Once a slot frees up,
+retry with the same session ID (`--id`); successful setup clears the error.
+
 A pool cannot be selected by labels or used as a default. No arbitrary OCI
 images, guest network, or direct `ev pod ID` login. The CLI refuses pool
 logins locally; there is no server-side login check. Older clients that

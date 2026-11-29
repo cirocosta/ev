@@ -549,7 +549,14 @@ impl Manager {
                     &mut owner,
                     "workspace_error",
                     "workspace_error",
-                    json!({"phase":"composing","message":message}),
+                    serde_json::to_value(ev_protocol::WorkspaceError {
+                        phase: "composing".into(),
+                        message,
+                        code: error
+                            .reason
+                            .filter(|reason| *reason == crate::error::POOL_CAPACITY)
+                            .map(str::to_owned),
+                    })?,
                     AppendClass::Finalization,
                 )?;
             }

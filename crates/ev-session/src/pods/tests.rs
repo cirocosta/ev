@@ -17,6 +17,7 @@ struct Fake {
     root: PathBuf,
     uids: Mutex<HashMap<String, String>>,
     fail_starts: AtomicUsize,
+    refuse_capacity: AtomicBool,
     unpacks: AtomicUsize,
     /// Make the next pack fail after streaming its archive.
     fail_pack: AtomicBool,
@@ -55,16 +56,17 @@ impl Fake {
 }
 
 impl Pods for Fake {
-    fn start(
-        &self,
-        pod: &Pod,
-        progress: &dyn Fn(&str),
-        _: &dyn Fn() -> bool,
-    ) -> std::result::Result<Started, String> {
+    fn start(&self, pod: &Pod, progress: &dyn Fn(&str), _: &dyn Fn() -> bool) -> Result<Started> {
+        if self.refuse_capacity.swap(false, Ordering::Relaxed) {
+            return Err(SessionError {
+                reason: Some(crate::error::POOL_CAPACITY),
+                ..SessionError::unavailable("the fake pool has no free slots")
+            });
+        }
         let unpacked = self.pod_dir(pod).join("unpacked").exists();
         if self.fail_starts.load(Ordering::Relaxed) > 0 {
             self.fail_starts.fetch_sub(1, Ordering::Relaxed);
-            return Err("the cluster is unreachable".into());
+            return Err(SessionError::unavailable("the cluster is unreachable"));
         }
         progress("starting the fake pod");
         self.started.lock().unwrap().push(pod.clone());
@@ -76,7 +78,7 @@ impl Pods for Fake {
             });
         }
         let workspace = self.workspace(pod);
-        fs::create_dir_all(&workspace).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&workspace)?;
         let socket = self.pod_dir(pod).join("sock");
         let worker = std::thread::spawn(move || {
             serve_socket(ev_tools::ToolSet::new(workspace, BTreeMap::new()), &socket)
@@ -84,7 +86,10 @@ impl Pods for Fake {
         while !self.pod_dir(pod).join("sock").exists() {
             // a worker that cannot bind ends; waiting on would hang the test.
             if worker.is_finished() {
-                return Err(format!("the fake worker ended: {:?}", worker.join()));
+                return Err(SessionError::unavailable(format!(
+                    "the fake worker ended: {:?}",
+                    worker.join()
+                )));
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -916,9 +921,45 @@ fn a_session_whose_pod_never_started_reports_provisioning() {
     assert!(fixture.create(&id, "kind-ev").is_err());
     let info = fixture.manager.get(&id).unwrap().info();
     assert_eq!(info["status"], "provisioning", "{info}");
-    assert!(info["provisioning"]["error"].is_object(), "{info}");
+    let error = &info["provisioning"]["error"];
+    assert!(error.is_object(), "{info}");
+    assert!(error.get("code").is_none(), "{error}");
     fixture.create(&id, "kind-ev").unwrap();
     assert_eq!(fixture.manager.get(&id).unwrap().info()["status"], "idle");
+}
+
+#[test]
+fn pool_capacity_refusal_survives_replay_and_clears_on_retry() {
+    let mut fixture = Fixture::new();
+    let id = new_id();
+    fixture.pods.refuse_capacity.store(true, Ordering::Relaxed);
+    let failure = fixture.create(&id, "kind-ev").err().expect("pool full");
+    assert_eq!(failure.code, ErrorCode::Unavailable);
+    assert_eq!(failure.reason, Some("pool_capacity"));
+
+    let check_summaries = |manager: &Manager, status, ready, error| {
+        let row = manager.listed(&id).unwrap();
+        let listing = manager.list().unwrap();
+        let listed = listing.iter().find(|row| row["id"] == id).unwrap();
+        for summary in [row.as_ref(), listed] {
+            assert_eq!(summary["id"], id);
+            assert_eq!(summary["status"], status, "{summary}");
+            assert_eq!(summary["provisioning"]["ready"], ready, "{summary}");
+            assert_eq!(summary["provisioning"]["error"], error, "{summary}");
+        }
+    };
+    let refused = json!({
+        "phase": "composing",
+        "code": "pool_capacity",
+        "message": "Volume composition failed: the fake pool has no free slots",
+    });
+    check_summaries(&fixture.manager, "provisioning", false, refused.clone());
+    fixture.reopen();
+    assert!(fixture.manager.loaded(&id).is_none());
+    check_summaries(&fixture.manager, "provisioning", false, refused);
+
+    fixture.create(&id, "kind-ev").unwrap();
+    check_summaries(&fixture.manager, "idle", true, Value::Null);
 }
 
 #[test]
@@ -2380,7 +2421,7 @@ fn missing_microvm_owner_refuses_roots_and_never_falls_back() {
         "{check}"
     );
     let start = compute.start(&pod, &|_| {}, &|| false).err().unwrap();
-    assert_eq!(check, start);
+    assert_eq!(start, SessionError::unavailable(&check));
     let connection = compute.connect(&pod).err().unwrap().to_string();
     assert_eq!(check, connection);
     let finalized = compute

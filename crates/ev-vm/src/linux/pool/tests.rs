@@ -93,7 +93,12 @@ fn uncertain_spawn_and_ready_generation_both_hold_capacity_until_empty() {
             panic!("prepared beyond capacity")
         })
         .unwrap_err();
-        assert!(error.to_string().contains("at capacity"));
+        assert!(error.is::<AtCapacity>(), "{error}");
+        assert_eq!(supervisor.starts.load(SeqCst), 1);
+        assert_eq!(
+            generations(root.path()).unwrap().as_slice(),
+            std::slice::from_ref(&reservation)
+        );
         supervisor.live.store(false, SeqCst);
         reap(root.path(), &supervisor, &reservation).unwrap();
         assert_eq!(generations(root.path()).unwrap(), []);

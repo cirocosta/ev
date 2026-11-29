@@ -79,6 +79,20 @@ fn managed_setup_tracks_base_failure_and_retry_ready() {
 }
 
 #[test]
+fn provisioning_error_code_survives_typed_decoding() {
+    let error = json!({
+        "phase": "composing", "message": "no free slots", "code": "pool_capacity",
+    });
+    let failed = event(2, "workspace_error", error.clone());
+    let event_error = failed.workspace_error.unwrap();
+    assert_eq!(event_error.code.as_deref(), Some("pool_capacity"));
+    let summary: ev_protocol::WorkspaceState =
+        serde_json::from_value(json!({"ready":false, "error":error})).unwrap();
+    assert_eq!(summary.error.as_ref(), Some(event_error.as_ref()));
+    assert_eq!(serde_json::to_value(summary.error).unwrap(), error);
+}
+
+#[test]
 fn ready_setup_keeps_skill_metadata_without_loading_bodies() {
     let events = [
         session(true),

@@ -1,5 +1,7 @@
 use std::fmt;
 
+pub(crate) const POOL_CAPACITY: &str = "pool_capacity";
+
 /// The closed set of failures produced by session operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {

@@ -18,13 +18,8 @@ struct Slow {
 }
 
 impl Pods for Slow {
-    fn start(
-        &self,
-        _: &Pod,
-        _: &dyn Fn(&str),
-        _: &dyn Fn() -> bool,
-    ) -> std::result::Result<Started, String> {
-        Err("unused".into())
+    fn start(&self, _: &Pod, _: &dyn Fn(&str), _: &dyn Fn() -> bool) -> crate::Result<Started> {
+        Err(crate::SessionError::unavailable("unused"))
     }
     fn unpack(&self, _: &Pod, _: &mut dyn Read) -> std::result::Result<(), String> {
         Err("unused".into())

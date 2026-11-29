@@ -309,6 +309,18 @@ fn generations(root: &Path) -> Result<Vec<Generation>> {
     Ok(entries)
 }
 
+/// Every slot is still owned by a generation in the pool ledger.
+#[derive(Debug)]
+pub struct AtCapacity;
+
+impl std::fmt::Display for AtCapacity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("microVM pool is at capacity; wait for an owned generation to be reaped")
+    }
+}
+
+impl std::error::Error for AtCapacity {}
+
 fn launch(
     root: &Path,
     capacity: NonZeroUsize,
@@ -317,9 +329,7 @@ fn launch(
 ) -> Result<Generation> {
     let ledger = lock(root)?;
     if generations(root)?.len() >= capacity.get() {
-        return Err(
-            "microVM pool is at capacity; wait for an owned generation to be reaped".into(),
-        );
+        return Err(AtCapacity.into());
     }
     let id = fs::read_to_string("/proc/sys/kernel/random/uuid")?
         .trim()
