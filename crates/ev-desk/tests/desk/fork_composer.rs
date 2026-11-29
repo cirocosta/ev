@@ -526,3 +526,48 @@ fn a_message_fork_button_forks_after_its_turn_and_leaves_the_draft() {
     assert_eq!(request.seq, 9);
     assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
 }
+
+/// The id of the first row of the message of `role` whose text holds
+/// `needle`.
+fn message_with(rig: &mut Rig, role: ev_live::row::model::Role, needle: &str) -> u64 {
+    rig.desk()
+        .feed()
+        .unwrap()
+        .snapshot()
+        .rows
+        .iter()
+        .find(|r| matches!(&*r.body, ev_live::RowBody::Text(t) if t.role == role && t.text.contains(needle)))
+        .unwrap_or_else(|| panic!("a message with {needle}"))
+        .id
+        .0
+}
+
+#[test]
+fn an_earlier_answer_forks_before_its_turns_prompt_button_would() {
+    use ev_live::row::model::Role;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    // a turn with an answer, a call, and a later answer
+    bus.append(concat!(
+        r#"{"seq":11,"time":"2026-10-18T10:06:32Z","type":"input","input":{"id":"i2","text":"second","mode":"queue"}}"#, "\n",
+        r#"{"seq":12,"time":"2026-10-18T10:06:32Z","type":"turn.start","turn_start":{"id":"t2"}}"#, "\n",
+        r#"{"seq":13,"time":"2026-10-18T10:06:32Z","type":"message","message":{"role":"user","text":"second","input":"i2"}}"#, "\n",
+        r#"{"seq":14,"time":"2026-10-18T10:06:35Z","type":"message","message":{"role":"assistant","text":"Looking first.","tool_calls":[{"id":"c2","name":"read_file","arguments":{"path":"/w/a.go"}}]}}"#, "\n",
+        r#"{"seq":15,"time":"2026-10-18T10:06:36Z","type":"message","message":{"role":"tool","text":"package a","tool_call_id":"c2"}}"#, "\n",
+        r#"{"seq":16,"time":"2026-10-18T10:06:40Z","type":"message","message":{"role":"assistant","text":"Done later."}}"#, "\n",
+        r#"{"seq":17,"time":"2026-10-18T10:06:40Z","type":"turn.end","turn_end":{"id":"t2","status":"done","usage":{"input_tokens":200,"output_tokens":20}}}"#,
+    ));
+    rig.settle("the second turn", |desk| {
+        desk.feed().unwrap().facts().fork_seq() == Some(16)
+    });
+    // the earlier answer cuts at its own message
+    let early = message_with(&mut rig, Role::Answer, "Looking first.");
+    click_control(&mut rig, early, "Fork from this answer");
+    assert_eq!(called(&mut rig, &bus, 0).seq, 14);
+    confirm(&bus, 0, Ok(()));
+    rig.settle("the fork finished", |desk| !desk.fork_busy());
+    // the turn's prompt cuts after everything the turn said
+    let prompt = message_with(&mut rig, Role::User, "second");
+    click_control(&mut rig, prompt, "Fork from this turn");
+    assert_eq!(called(&mut rig, &bus, 1).seq, 16);
+}
