@@ -332,6 +332,9 @@ fn restored_picks_wait_for_the_models_through_a_permission_edit_and_a_start() {
         rig.pump();
     }
     assert!(!rig.desk().start_lists_in(), "the models are held");
+    // Home shows what Start would send: the server's default model
+    assert!(rig.center_of("gpt-a").is_some(), "the default shows");
+    assert!(rig.center_of("gpt-b").is_none(), "not the unchecked pick");
     // a permission edit while the models are held keeps the model unchecked
     rig.click_label("Permissions: ask");
     rig.click_label("read-only");
@@ -345,6 +348,44 @@ fn restored_picks_wait_for_the_models_through_a_permission_edit_and_a_start() {
         ("", ""),
         "an unchecked model is not sent"
     );
+}
+
+#[test]
+fn a_restored_model_shows_once_the_models_confirm_it() {
+    let picks = {
+        let (mut rig, _ledger) = rig();
+        rig.click_label("gpt-a");
+        rig.click_label("gpt-b");
+        rig.desk()
+            .home_picks()
+            .cloned()
+            .expect("the picks are kept")
+    };
+    let ledger = Arc::new(Ledger::default());
+    ledger.hold_models.store(true, Ordering::SeqCst);
+    let mut setup = Setup::new(Arc::new(Server(Arc::clone(&ledger))));
+    setup.restored.home = Some(picks);
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    for _ in 0..20 {
+        rig.pump();
+    }
+    assert!(
+        rig.center_of("gpt-a").is_some(),
+        "the default while checking"
+    );
+    ledger.hold_models.store(false, Ordering::SeqCst);
+    rig.settle("Home has its machine's lists", |desk| desk.start_lists_in());
+    rig.pump();
+    assert!(rig.center_of("gpt-b").is_some(), "the confirmed pick");
+    rig.type_text("fix the build");
+    rig.click_label("Start");
+    rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
+    let (_, create) = created(&ledger).remove(0);
+    assert_eq!(&*create.model, "gpt-b");
 }
 
 #[test]

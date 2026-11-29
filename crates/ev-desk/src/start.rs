@@ -1557,9 +1557,16 @@ impl Desk {
         let (model, effort, permissions) = settings.map_or(("", "", ""), |s| {
             (s.model.as_str(), s.effort.as_str(), s.permissions.as_str())
         });
+        // what Start sends is what shows: unchecked restored picks wait
+        // behind the server's defaults until the machine's models confirm
+        let unchecked = picker::Staged::default();
         let picks = picker::Facts {
             models: start.models.as_deref(),
-            staged: &start.staged,
+            staged: if start.picks_unchecked {
+                &unchecked
+            } else {
+                &start.staged
+            },
             model,
             effort,
             blocked: &start.blocked,
