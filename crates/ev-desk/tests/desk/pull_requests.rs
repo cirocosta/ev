@@ -190,7 +190,14 @@ fn late_same_number_detail_does_not_cross_worktrees() {
     assert!(b.seen_where("POST", CREATE).is_empty());
     rig.click_label("Start session");
     assert!(b.seen_where("POST", CREATE).is_empty());
-    inspect_pinned_sources(&mut rig);
+    // the pinned pull request is a pill at the box's start
+    assert!(
+        rig.desk()
+            .start_message()
+            .is_some_and(|m| m.starts_with("beta-only#42 ")),
+        "{:?}",
+        rig.desk().start_message()
+    );
     rig.type_text("Address the review");
     rig.enter(false);
     rig.settle("preparation reached B", |_| {
@@ -205,13 +212,6 @@ fn late_same_number_detail_does_not_cross_worktrees() {
             .to_string()
             .contains("https://github.com/example/beta-only/pull/42")
     );
-}
-
-fn inspect_pinned_sources(rig: &mut Rig) {
-    rig.click_label("Sources (1)");
-    rig.click_label("Advanced");
-    rig.click_label("Edit batch");
-    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
 }
 
 #[test]

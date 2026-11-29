@@ -39,6 +39,8 @@ fn home(width: f32) -> Rig {
     rig.ready();
     rig.resize(width, Rig::window_size().1);
     rig.cmd('n', ev_host::code::N);
+    // the chips come with the machines' listing; under load it is later
+    rig.settle("Home's chips", |desk| desk.start_line().is_some());
     rig.nudge();
     rig.nudge();
     rig
@@ -69,7 +71,7 @@ fn nothing_past_the_edge(rig: &Rig, width: f32) {
             r.x + r.w
         );
     }
-    let line = rect(rig, "Change directory");
+    let line = rect(rig, "Change machine");
     assert!(
         line.y + line.h <= field.y,
         "the line above the field at {width}"
@@ -81,13 +83,13 @@ fn nothing_past_the_edge(rig: &Rig, width: f32) {
 }
 
 #[test]
-fn with_less_room_start_takes_the_row_under_the_pickers() {
+fn with_less_room_the_hint_gives_way_and_the_controls_keep_a_row() {
     let rig = home(820.0);
     nothing_past_the_edge(&rig, 820.0);
     let (picker, start, line) = (
         rect(&rig, "synthetic"),
         rect(&rig, "Start"),
-        rect(&rig, "Runs on alpha"),
+        rect(&rig, "Change machine"),
     );
     for label in PICKERS {
         assert!(
@@ -95,8 +97,18 @@ fn with_less_room_start_takes_the_row_under_the_pickers() {
             "{label} on the pickers' row"
         );
     }
-    assert!(start.y >= picker.y + picker.h, "Start under the pickers");
-    // the line is the card's top row, over the box
+    // with less room the hint goes first; the controls keep one row
+    let middle = |r: Rect| r.y + r.h / 2.0;
+    assert!(
+        near(middle(start), middle(picker)),
+        "Start beside the pickers"
+    );
+    assert!(
+        rig.rect_of("@ adds a repository, pull request or ticket")
+            .is_none(),
+        "the hint gave way"
+    );
+    // the chips are the card's top row, over the box
     assert!(
         line.y + line.h <= message_box(&rig).y,
         "the line over the box"
@@ -110,7 +122,7 @@ fn at_the_narrowest_each_control_takes_a_row_and_start_sits_at_the_right() {
     nothing_past_the_edge(&rig, 760.0);
     let (picker, line, start) = (
         rect(&rig, "synthetic"),
-        rect(&rig, "Runs on alpha"),
+        rect(&rig, "Change machine"),
         rect(&rig, "Start"),
     );
     for label in PICKERS {

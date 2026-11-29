@@ -865,6 +865,10 @@ enum HomeScene {
     Chips,
     /// Sources typed into the box: pills in the sentence.
     Pills,
+    /// A source token being typed: the strip says what it is.
+    Typing,
+    /// A reference that does not read, the caret past it.
+    Broken,
     /// Sent: the server prepares the session, the box takes more words.
     Preparing,
     /// The server refused: the words stay, a line says why, Retry.
@@ -2171,6 +2175,20 @@ static SHOTS: &[Shot] = &[
         WIDE,
     ),
     sized(
+        "192-home-typing-dark",
+        CALM,
+        true,
+        Pose::Home(HomeScene::Typing),
+        WIDE,
+    ),
+    sized(
+        "193-home-broken-light",
+        CALM,
+        false,
+        Pose::Home(HomeScene::Broken),
+        WIDE,
+    ),
+    sized(
         "195-home-empty-light",
         CALM,
         false,
@@ -2745,6 +2763,10 @@ impl Auto {
                          @https://acme.atlassian.net/browse/EV-212 describes and fix it the way \
                          @cirocosta/ev#4127 started ",
                     ),
+                    HomeScene::Typing => {
+                        (Vec::new(), "Port the glyph cache from @cirocosta/ev-fonts")
+                    }
+                    HomeScene::Broken => (Vec::new(), "Review @gh-pr:cirocosta/ev#tip and ship it"),
                     HomeScene::Preparing | HomeScene::Failed => (
                         vec![Mention::Project {
                             id: "p-research".into(),
@@ -2762,7 +2784,12 @@ impl Auto {
                     HomeScene::PickerFailed => {
                         desk.stage_catalog_failed("beta", "connection refused");
                     }
-                    HomeScene::Empty | HomeScene::Picker | HomeScene::Chips | HomeScene::Pills => {}
+                    HomeScene::Empty
+                    | HomeScene::Picker
+                    | HomeScene::Chips
+                    | HomeScene::Pills
+                    | HomeScene::Typing
+                    | HomeScene::Broken => {}
                 }
             }
             Pose::Details | Pose::Memory(_) => desk.show_details(),

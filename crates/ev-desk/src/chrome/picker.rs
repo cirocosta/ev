@@ -20,12 +20,11 @@
 
 use ev_host::{Event, Key, KeyState};
 use ev_live::{Command, Models};
-use ev_ui::{Align, Anchor, Id, Side, Sizing, Style, Ui};
+use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
 
-use crate::chrome::controls::{Button, Kind, button};
 use crate::chrome::metrics;
 use crate::chrome::popup::{self, Item, Popup};
-use crate::icons::Mark;
+use crate::icons::{Icon, Mark};
 use crate::theme::{Styles, space};
 
 /// Which picker is open.
@@ -277,10 +276,11 @@ pub fn show(
     out
 }
 
-/// A picker's trigger: a ghost menu button (the `ui` role, a 12-point
-/// chevron, the pressed fill while its menu is open). Its box hangs a
-/// reading bleed before the label, so the first trigger's label is on
-/// the box's text edge.
+/// A picker's trigger, quiet in the composer's footer: its value in the
+/// second ink with a small chevron, the fill only under the pointer or
+/// while its menu is open. The effort leads with the brain; full access
+/// is in the danger ink with an alert mark, a warning that is not color
+/// alone. The accessible name stays the whole label.
 fn trigger(
     ui: &mut Ui,
     styles: &Styles,
@@ -290,17 +290,61 @@ fn trigger(
     facts: &Facts,
     marks: &mut Vec<Mark>,
 ) {
+    use crate::theme::{height, icon, radius, role};
     let is_open = *open == Some(which);
     let id = trigger_id(which);
     let scoped = ui.scoped(id);
-    let mut spec = Button::new(Kind::Ghost, label)
-        .menu()
-        .on(is_open)
-        .enabled(!facts.disabled);
-    if facts.truncate {
-        spec = spec.truncate();
+    let (shown, lead, ink) = match (which, label) {
+        (Which::Permission, "Permissions: full-access") => {
+            ("Full access", Some(Icon::CircleAlert), role::DANGER)
+        }
+        (Which::Permission, "Permissions: ask") => ("Ask first", None, role::TEXT_2),
+        (Which::Permission, "Permissions: read-only") => ("Read-only", None, role::TEXT_2),
+        (Which::Effort, _) => (label, Some(Icon::Brain), role::TEXT_2),
+        _ => (label, None, role::TEXT_2),
+    };
+    let ink = if facts.disabled { role::TEXT_3 } else { ink };
+    let mut look = Style::row()
+        .size(Sizing::FIT, Sizing::Fixed(height::SMALL))
+        .padding(Edges::xy(space::S8, 0.0))
+        .gap(space::S4)
+        .radius(radius::CONTROL)
+        .align(Align::Start, Align::Center);
+    if is_open {
+        look = look.fill(ev_draw::color::Paint::indexed(role::FILL_2));
+    } else if ui.hovered() == Some(scoped) && !facts.disabled {
+        look = look.fill(ev_draw::color::Paint::indexed(role::FILL_1));
     }
-    if button(ui, styles, Some(marks), id, spec) {
+    let text = ev_draw::text::TextStyle {
+        paint: ev_draw::color::Paint::indexed(ink),
+        ..styles.label
+    };
+    let draw = |ui: &mut Ui, marks: &mut Vec<Mark>| {
+        if let Some(lead) = lead {
+            crate::icons::declare(ui, marks, Id::new("lead"), lead, icon::SMALL, ink);
+        }
+        if facts.truncate {
+            ui.label_truncated(Id::new("l"), shown, &text);
+        } else {
+            ui.label(Id::new("l"), shown, &text, false);
+        }
+        crate::icons::declare(
+            ui,
+            marks,
+            Id::new("chevron"),
+            Icon::ChevronDown,
+            icon::SMALL,
+            role::TEXT_3,
+        );
+    };
+    let clicked = if facts.disabled {
+        ui.group(id, Role::Button, label, &look, |ui| draw(ui, marks));
+        false
+    } else {
+        ui.control(id, Role::Button, label, &look, |ui, _| draw(ui, marks))
+            .clicked()
+    };
+    if clicked {
         *open = if is_open { None } else { Some(which) };
     }
     // Escape on the trigger closes the menu
