@@ -48,6 +48,9 @@ pub struct ScriptWindow {
     cursor: Cursor,
     text_input: Option<TextInput>,
     text_input_sets: u32,
+    semantics: Option<Arc<crate::Semantics>>,
+    semantics_sets: u32,
+    announcements: Vec<String>,
     composition_ends: u32,
     focused: bool,
     visible: bool,
@@ -128,6 +131,21 @@ impl ScriptWindow {
     /// The input method description the handler set, if enabled.
     pub fn text_input(&self) -> Option<&TextInput> {
         self.text_input.as_ref()
+    }
+
+    /// The screen reader snapshot the handler last set.
+    pub fn semantics(&self) -> Option<&Arc<crate::Semantics>> {
+        self.semantics.as_ref()
+    }
+
+    /// What the snapshots set so far asked to say, in order.
+    pub fn announcements(&self) -> &[String] {
+        &self.announcements
+    }
+
+    /// How many times the handler called `set_semantics`.
+    pub fn semantics_updates(&self) -> u32 {
+        self.semantics_sets
     }
 
     /// How many times the handler called `set_text_input`.
@@ -221,6 +239,14 @@ impl Window for ScriptWindow {
     fn set_text_input(&mut self, input: Option<TextInput>) {
         self.text_input_sets += 1;
         self.text_input = input;
+    }
+
+    fn set_semantics(&mut self, semantics: Option<Arc<crate::Semantics>>) {
+        self.semantics_sets += 1;
+        if let Some(said) = semantics.as_ref().filter(|s| !s.announcement.is_empty()) {
+            self.announcements.push(said.announcement.clone());
+        }
+        self.semantics = semantics;
     }
 
     fn end_composition(&mut self) {
@@ -455,6 +481,9 @@ impl Host for ScriptHost {
             cursor: Cursor::Arrow,
             text_input: None,
             text_input_sets: 0,
+            semantics: None,
+            semantics_sets: 0,
+            announcements: Vec::new(),
             composition_ends: 0,
             focused: true,
             secure_wanted: false,

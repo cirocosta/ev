@@ -1058,6 +1058,14 @@ impl Ui<'_> {
         self.core.text_input = Some((self.core.scoped(id), input));
     }
 
+    /// Replaces what a screen reader sees of the window with `semantics`
+    /// (`None`: the content alone). The driver hands it to the host after
+    /// the frame. Publish it when its meaning or focus changed, not every
+    /// frame; see [`ev_host::Window::set_semantics`].
+    pub fn set_semantics(&mut self, semantics: Option<std::sync::Arc<ev_host::Semantics>>) {
+        self.core.semantics = Some(semantics);
+    }
+
     /// Whether a pointer button went down since the last frame outside
     /// node `id`'s subtree and outside the floats anchored to it, which
     /// is how a menu or a popover learns to close.

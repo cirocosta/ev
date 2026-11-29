@@ -15,6 +15,7 @@ mod keys;
 #[cfg(target_os = "macos")]
 pub mod mac;
 mod script;
+mod semantics;
 mod types;
 mod waker;
 
@@ -32,6 +33,7 @@ pub use event::{
 };
 pub use keys::{Key, Modifiers};
 pub use script::{Script, ScriptHost, ScriptWindow, SecureCount};
+pub use semantics::{SemanticAction, SemanticNode, SemanticRole, Semantics};
 pub use types::{
     Appearance, ClipboardImage, Command, Cursor, ImageSource, Menu, MenuItem, Rect, Shortcut,
     TextInput, Time, WindowId, WindowOptions,
@@ -174,6 +176,13 @@ pub trait Window {
     /// stops being key, closes, or the host goes away. Asking twice for
     /// the same state does nothing.
     fn set_secure_input(&mut self, on: bool);
+    /// Replaces what a screen reader sees of the window's content with
+    /// `semantics`, or with the content alone for `None`. Call it when the
+    /// snapshot's meaning or focus changed, not every frame: the host
+    /// builds its platform elements here, and says the snapshot's
+    /// announcement once. Readers' actions come back as
+    /// [`Event::Semantic`].
+    fn set_semantics(&mut self, _semantics: Option<std::sync::Arc<Semantics>>) {}
     /// Whether the window is the key window.
     fn is_focused(&self) -> bool;
     /// False when the window is hidden, fully occluded or minimized.
