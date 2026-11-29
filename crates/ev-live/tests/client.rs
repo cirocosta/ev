@@ -1287,7 +1287,7 @@ fn an_api_mismatch_is_the_local_machines_lost_reason() {
     alpha.set_api(ev_protocol::API + 1);
     let rig = rig(config(&alpha));
     let want = format!(
-        "the ev server speaks API {} (build fake), and this client speaks API {}; update one of them",
+        "the local ev server speaks API {}, and this client speaks API {}; update one of them",
         ev_protocol::API + 1,
         ev_protocol::API
     );

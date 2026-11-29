@@ -24,6 +24,35 @@ fn info_tells_another_api_apart_from_an_unreadable_answer() {
         error.contains(&format!("same API {api} (build b1) does not decode")),
         "{error}"
     );
+    // another API whose labels changed shape still gets the version
+    // message, and only `api` decides
+    for body in [
+        format!(r#"{{"api":{other},"build":{{"sha":"abc"}},"host":7}}"#),
+        format!(r#"{{"api":{other},"name":null,"host":7}}"#),
+    ] {
+        let failed = decode_info_named(body.as_bytes()).unwrap_err();
+        assert!(
+            failed
+                .error
+                .to_string()
+                .contains(&format!("speaks API {other},")),
+            "{body}: {}",
+            failed.error
+        );
+        assert_eq!(failed.name, None);
+    }
+    // the name of an unreadable answer is kept, for the machine it names
+    let body = format!(r#"{{"api":{other},"name":"alpha","host":7}}"#);
+    assert_eq!(
+        decode_info_named(body.as_bytes())
+            .unwrap_err()
+            .name
+            .as_deref(),
+        Some("alpha")
+    );
+    // a readable answer of another API decodes; the caller checks it
+    let info = decode_info(format!(r#"{{"api":{other}}}"#).as_bytes()).unwrap();
+    assert_eq!(info.api, other);
     let info = decode_info(format!(r#"{{"api":{api},"build":"b1"}}"#).as_bytes()).unwrap();
     assert_eq!(info.build, "b1");
     // not an ev server's answer at all
