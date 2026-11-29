@@ -218,6 +218,7 @@ impl Toolbar {
         icons: &mut Vec<Mark>,
         title: &str,
         enabled: bool,
+        keep_focus: Option<Id>,
     ) {
         if let Some(id) = self.return_focus.take() {
             ui.focus_node(id);
@@ -241,6 +242,10 @@ impl Toolbar {
                     && self.choose_tool(tool, enabled)
                 {
                     ui.request_frame();
+                }
+                if let Some(field) = keep_focus {
+                    // a press on a tool leaves the keyboard with that field
+                    ui.pointer_focus(id, field);
                 }
             }
             self.brush_controls(ui, styles, icons, enabled && self.tool != Tool::Select);

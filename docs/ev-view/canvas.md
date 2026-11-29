@@ -71,7 +71,13 @@ the label. Shift-Enter inserts a line break.
 
 Enter or Cmd-Enter places the label, and so does a click elsewhere on the
 image or choosing another tool. Escape discards it and keeps the drawing
-as it was. A label with no text leaves no mark.
+as it was. A label with no text leaves no mark. Changing only the ink or
+size of a label you reopened is an edit too, with its own undo step.
+
+While an input method is composing (marked text, as when typing Chinese
+or Japanese), a click elsewhere on the image or on another tool does not
+cut the text short: the label stays open with the keyboard, and it is
+placed as soon as you commit or cancel the composition.
 
 With **Text** active, click a label to edit it in place. To move it,
 switch to **Select** and drag. To remove it, select it and press Delete,
