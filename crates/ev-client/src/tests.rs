@@ -589,6 +589,23 @@ fn a_person_s_title_wins_over_the_label() {
 }
 
 #[test]
+fn decodes_a_plan_waiting_for_review() {
+    let listed = |extra: &str| -> SessionInfo {
+        serde_json::from_str(&format!(
+            r#"{{"id":"a","cwd":"/w","status":"idle","updated":"2026-10-19T10:00:00Z"{extra}}}"#
+        ))
+        .unwrap()
+    };
+    assert_eq!(listed("").proposal, None);
+    assert_eq!(
+        listed(r#","proposal":{"version":"v1"}"#).proposal,
+        Some(ev_protocol::PlanProposal {
+            version: "v1".into()
+        })
+    );
+}
+
+#[test]
 fn decodes_archive_with_missing_fields() {
     for (archive, keep_workspace, complete) in [
         (serde_json::json!({"complete": true}), false, true),

@@ -901,6 +901,34 @@ mod tests {
     }
 
     #[test]
+    fn planning_summary_lists_a_presented_plan_until_it_is_revised() {
+        let f = Fixture::new();
+        assert!(f.session.info().get("proposal").is_none());
+        let call = f.call(json!({}));
+        f.session
+            .present_plan(&call, &AtomicBool::new(false))
+            .unwrap();
+        // still in the presenting turn: not yet waiting for the reader.
+        assert!(f.session.info().get("proposal").is_none());
+        f.append(
+            "turn.end",
+            "turn_end",
+            json!({"id":"planning","status":"done"}),
+        );
+        let file = f.session.read_file(&f.path).unwrap().0;
+        let info = f.session.info();
+        assert_eq!(info["status"], "idle");
+        assert_eq!(info["proposal"], json!({"version":file["version"]}));
+        f.session
+            .save_file(
+                "human",
+                json!({"path":f.path,"version":file["version"],"content":"# Revised"}),
+            )
+            .unwrap();
+        assert!(f.session.info().get("proposal").is_none());
+    }
+
+    #[test]
     fn planning_human_save_clears_readiness_using_absolute_edit_path() {
         let f = Fixture::new();
         f.present();

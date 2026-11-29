@@ -253,6 +253,7 @@ instead of following the event stream.
 | `ended` | Present after a turn ended: `turn`, `status`, `time`, `error`, and `usage` of the last one. |
 | `companion_usage` | Present once a session label recorded its model call: what those calls used, which no turn's `usage` includes. It holds `calls`, their summed `usage`, and `models`, a list with `model`, `calls`, and `usage` for each model. A `usage` leaves out `cost_usd` when the provider reported no cost. See [Companion usage](context.md#companion-usage). |
 | `approval`, `question` | Present while one waits: the payload of the waiting record, including its `id`. |
+| `proposal` | Present while a plan presented in Plan mode waits for review and no turn runs: `version`, the revision of the saved plan. |
 | `project_id`, `project_revision` | The work project of the session and the revision that `project.move` expects. |
 | `watchers`, `shells` | The number of open event streams and of running shells. |
 
