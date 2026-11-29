@@ -34,8 +34,9 @@ is local state that the viewer saves with your reading position.
 Each turn starts with a header: **Turn N**, the start time, and a state
 when the turn is not finished normally: `running`, `failed`, or
 `interrupted`. Click the header to fold the turn into one line that shows
-the first line of its prompt. **Prompt** at the right of the header opens
-the instructions and prompt the model received for that turn.
+the first line of its prompt. In ev-desk, the Prompt button in a prompt's
+hover controls opens the instructions and prompt the model received for
+that turn.
 
 A finished turn ends with a line such as **Worked for 2m 5s** (an
 example), followed by the input and output token counts and, when the
