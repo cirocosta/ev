@@ -18,7 +18,7 @@
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
+use ev_ui::{Align, Edges, Id, Response, Role, Sizing, Style, Ui};
 
 use crate::theme::{FLOAT_SHADOW, Styles, height, radius, role, space};
 
@@ -114,6 +114,53 @@ impl Popup {
         ui.container(id, &row, |ui| {
             ui.label_truncated(Id::new("l"), text, &styles.caption);
         });
+    }
+}
+
+/// What [`backdrop`] declared.
+pub struct Backdrop {
+    /// The dimmed window. Its click is the modal's Escape.
+    pub scrim: Response,
+    /// The panel on it.
+    pub panel: Response,
+}
+
+/// A modal's dimmed window with its panel on it, for every modal that
+/// Escape dismisses. `covering` is the scrim: the window's size, and
+/// where the panel sits in it. A click on the scrim, a press and its
+/// release both off the panel, is the modal's Escape: the owner does on
+/// `scrim.clicked()` what its Escape does. The panel takes its own
+/// presses, so a drag that starts on it and ends on the dim, or the
+/// reverse, clicks nothing. Neither draws a hover. The scrim is a button
+/// a screen reader names, so it is also a Tab stop whose Enter is the
+/// same Escape.
+pub fn backdrop(
+    ui: &mut Ui,
+    scrim_label: &str,
+    covering: &Style,
+    panel_label: &str,
+    panel: &Style,
+    body: impl FnOnce(&mut Ui),
+) -> Backdrop {
+    let mut inner = None;
+    let scrim = ui.control(
+        Id::new("scrim"),
+        Role::Button,
+        scrim_label,
+        covering,
+        |ui, _| {
+            inner = Some(ui.control(
+                Id::new("panel"),
+                Role::Group,
+                panel_label,
+                panel,
+                |ui, _| body(ui),
+            ));
+        },
+    );
+    Backdrop {
+        scrim,
+        panel: inner.expect("the panel is declared"),
     }
 }
 

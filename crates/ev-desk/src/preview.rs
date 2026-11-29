@@ -25,7 +25,7 @@ use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
 
 use crate::app::Desk;
 use crate::chrome::controls::{Button, Kind, button};
-use crate::chrome::popup::Popup;
+use crate::chrome::popup::{self, Popup};
 use crate::feed::paint::fmt;
 use crate::md_preview::expanded::viewport::Viewport;
 use crate::pane_ops::Origin;
@@ -582,56 +582,36 @@ impl Desk {
             },
             &covering.fill(SCRIM),
             |ui| {
+                let panel = Popup::PALETTE
+                    .panel()
+                    .size(
+                        Sizing::Fixed((window.0 - inset).max(1.0)),
+                        Sizing::Fixed((window.1 - inset).max(1.0)),
+                    )
+                    .padding(Edges::all(space::S12))
+                    .gap(space::S12);
                 // the scrim: a click on it dismisses
-                let scrim = ui.control(
-                    Id::new("scrim"),
-                    Role::Button,
-                    "Close preview",
-                    &covering,
-                    |ui, _| {
-                        let panel = Popup::PALETTE
-                            .panel()
-                            .size(
-                                Sizing::Fixed((window.0 - inset).max(1.0)),
-                                Sizing::Fixed((window.1 - inset).max(1.0)),
-                            )
-                            .padding(Edges::all(space::S12))
-                            .gap(space::S12);
-                        // the panel absorbs its own clicks
-                        let mut picture = None;
-                        let shown = ui.control(
-                            Id::new("panel"),
-                            Role::Group,
-                            "Preview",
-                            &panel,
-                            |ui, _| {
-                                self.declare_image_caption(ui, annotatable, &mut placed);
-                                picture = Some(
-                                    ui.reserve(
-                                        Id::new("picture"),
-                                        Role::Image,
-                                        Sizing::GROW,
-                                        Sizing::GROW,
-                                    )
-                                    .id(),
-                                );
-                                placed.retry =
-                                    can_retry.then(|| ui.button(Id::new("retry"), "Retry").id());
-                                if let Some(reason) = &failed {
-                                    let error = ev_draw::text::TextStyle {
-                                        paint: Paint::indexed(slots::FAILED),
-                                        ..caption
-                                    };
-                                    ui.label(Id::new("error"), reason, &error, true);
-                                }
-                            },
+                let mut picture = None;
+                let shown =
+                    popup::backdrop(ui, "Close preview", &covering, "Preview", &panel, |ui| {
+                        self.declare_image_caption(ui, annotatable, &mut placed);
+                        picture = Some(
+                            ui.reserve(Id::new("picture"), Role::Image, Sizing::GROW, Sizing::GROW)
+                                .id(),
                         );
-                        // the panel's own id: asked for inside the panel it
-                        // would name a child of the panel
-                        placed.nodes = picture.map(|picture| (shown.id(), picture));
-                    },
-                );
-                placed.dismiss[0] = Some(scrim.id());
+                        placed.retry = can_retry.then(|| ui.button(Id::new("retry"), "Retry").id());
+                        if let Some(reason) = &failed {
+                            let error = ev_draw::text::TextStyle {
+                                paint: Paint::indexed(slots::FAILED),
+                                ..caption
+                            };
+                            ui.label(Id::new("error"), reason, &error, true);
+                        }
+                    });
+                // the panel's own id: asked for inside the panel it would
+                // name a child of the panel
+                placed.nodes = picture.map(|picture| (shown.panel.id(), picture));
+                placed.dismiss[0] = Some(shown.scrim.id());
             },
         );
         self.preview_frame = placed;

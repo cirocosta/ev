@@ -534,3 +534,26 @@ fn a_refresh_that_finds_a_new_subagent_sends_no_delete_and_says_so() {
     assert!(detail.contains("new subagent"), "{detail}");
     assert_eq!(world.calls(), Vec::<String>::new(), "zero DELETEs went out");
 }
+
+#[test]
+fn a_drag_between_the_dialog_and_the_dim_keeps_the_dialog() {
+    let (mut rig, _world) = three();
+    open_page(&mut rig, 3);
+    click_box(&mut rig, 0);
+    rig.click_label("Delete");
+    rig.settle("asking", |desk| desk.archive_dialog() == Some("asking"));
+    rig.pump();
+    let inside = rig
+        .center_of("Delete this archived session?")
+        .expect("the title");
+    let outside = ev_draw::geom::Point::new(4.0, 4.0);
+    rig.drag_text(inside, outside);
+    rig.drag_text(outside, inside);
+    assert_eq!(rig.desk().archive_dialog(), Some("asking"), "no click");
+    rig.click(outside.x, outside.y);
+    assert_eq!(
+        rig.desk().archive_dialog(),
+        None,
+        "a click on the dim cancels"
+    );
+}
