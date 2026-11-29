@@ -571,9 +571,8 @@ fn read_grammar(token: &str) -> Reading {
             if let Some(read) = pull_url(body, name) {
                 return read;
             }
-            let body = body
-                .strip_prefix("https://github.com/")
-                .map_or_else(|| body.to_owned(), |rest| rest.replacen("/pull/", "#", 1));
+            let url = body.strip_prefix("https://github.com/");
+            let body = url.map_or_else(|| body.to_owned(), |rest| rest.replacen("/pull/", "#", 1));
             let partial = Reading::Partial {
                 kind: Kind::Pull,
                 what: "GitHub pull request",
@@ -581,6 +580,13 @@ fn read_grammar(token: &str) -> Reading {
             };
             let Some((repo, number)) = body.split_once('#') else {
                 return partial;
+            };
+            // a pasted URL may go on past the number: its files tab, a query,
+            // a comment's anchor
+            let number = if url.is_some() {
+                number.split(['/', '?', '#']).next().unwrap_or(number)
+            } else {
+                number
             };
             let Some((owner, repo_name)) = split_repo(repo) else {
                 return partial;
@@ -619,7 +625,9 @@ fn read_grammar(token: &str) -> Reading {
         "jira" => {
             let (site, key) = match body.split_once("/browse/") {
                 Some((site, key)) => (
-                    site.trim_start_matches("https://").to_owned(),
+                    site.trim_start_matches("https://")
+                        .trim_start_matches("http://")
+                        .to_owned(),
                     key.to_owned(),
                 ),
                 None => (String::new(), body.to_owned()),
@@ -1912,6 +1920,31 @@ impl<A: ev_ui::TextFieldHook, B: ev_ui::TextFieldHook> ev_ui::TextFieldHook for 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pasted_pull_request_url_reads_past_its_number() {
+        for url in [
+            "gh-pr:https://github.com/acme/app/pull/12/files",
+            "gh-pr:https://github.com/acme/app/pull/12?w=1",
+            "gh-pr:https://github.com/acme/app/pull/12#discussion_r1",
+        ] {
+            let Reading::Ready { source, .. } = read(url) else {
+                panic!("{url} reads");
+            };
+            assert_eq!(source.url, "https://github.com/acme/app/pull/12", "{url}");
+        }
+        // the short form keeps its strict number
+        assert!(matches!(read("gh-pr:acme/app#tip"), Reading::Wrong(_)));
+    }
+
+    #[test]
+    fn a_jira_url_on_http_keeps_one_scheme() {
+        let Reading::Ready { source, .. } = read("jira:http://acme.atlassian.net/browse/EV-1")
+        else {
+            panic!("reads");
+        };
+        assert!(!source.url.contains("http://"), "{}", source.url);
+    }
 
     #[test]
     fn a_source_whose_folder_the_server_refuses_does_not_read() {
