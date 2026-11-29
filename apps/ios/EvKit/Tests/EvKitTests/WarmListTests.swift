@@ -407,6 +407,26 @@ struct WarmListTests {
         #expect(model.phase.failure == "No access.")
     }
 
+    /// The #1936 acceptance for #1514: a new pull request lands on
+    /// GitHub between page 1 and page 2 of one run, so page 2 repeats B.
+    /// Each pull request is listed once, in the run's order, and paging
+    /// asks once per page: one check, then page 2.
+    @Test func aPageThatRepeatsARowListsItOnce() throws {
+        var model = GitHub.ListModel()
+        model.apply(model.open(pulls()), .success(reply([a, b], "warm")))
+        var asked: [GitHub.ListTicket] = []
+        let check = try model.paged()
+        asked.append(check)
+        model.apply(check, .success(reply([a, b], "live", next: 2, paging: "p1")))
+        let second = try model.paged()
+        asked.append(second)
+        model.apply(second, .success(reply([b, c], "live", page: 2, paging: "p1")))
+        #expect(model.rows.map(\.id) == [a, b, c])
+        #expect(Set(model.rows.map(\.id)).count == model.rows.count)
+        #expect(asked.map(\.cursor) == [1, 2] && asked.map(\.refresh) == [true, false])
+        #expect(model.more(atEnd: true) == nil)
+    }
+
     @Test func aColdListKeepsItsFirstPageWhileItRefreshes() throws {
         var model = GitHub.ListModel()
         let first = model.open(pulls(warm: false))
