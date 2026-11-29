@@ -102,6 +102,10 @@ impl Touched {
 struct Changes {
     on: bool,
     touched: Vec<Touched>,
+    /// The lowest entry changed in a way that can change a session's
+    /// summary since it was last taken; `usize::MAX` once the transcript
+    /// was replaced, which stays until taken.
+    summary: Option<usize>,
 }
 
 impl Clone for Changes {
@@ -120,6 +124,21 @@ impl Changes {
     /// Records a change; one branch and nothing else while tracking is off.
     #[inline]
     fn mark(&mut self, entry: usize, item: Option<usize>) {
+        if self.on {
+            self.record(Touched { entry, item });
+            self.summary = Some(match self.summary {
+                Some(usize::MAX) => usize::MAX,
+                _ if entry == usize::MAX => usize::MAX,
+                low => low.map_or(entry, |low| low.min(entry)),
+            });
+        }
+    }
+
+    /// Records a change that no summary total depends on, such as a voice
+    /// line's words revised in place: its row is shown again, and the
+    /// summary walks nothing again for it.
+    #[inline]
+    fn mark_neutral(&mut self, entry: usize, item: Option<usize>) {
         if self.on {
             self.record(Touched { entry, item });
         }
@@ -524,6 +543,13 @@ impl Transcript {
     /// change to `entries`; see [`Touched`] for what a record means.
     pub fn take_touched(&mut self, out: &mut Vec<Touched>) {
         out.append(&mut self.changes.touched);
+    }
+
+    /// The lowest entry changed since the last call in a way that can
+    /// change a session's summary, `usize::MAX` when the transcript was
+    /// replaced; `None` when nothing that counts changed.
+    pub fn take_summary_touch(&mut self) -> Option<usize> {
+        self.changes.summary.take()
     }
 
     /// Empties the transcript, as a replay from zero starts. Tracking
@@ -1026,7 +1052,8 @@ impl Transcript {
                     && previous != voice
                 {
                     previous.clone_from(voice);
-                    self.changes.mark(entry, item);
+                    // the words of a voice line count in no summary
+                    self.changes.mark_neutral(entry, item);
                 }
                 return;
             }
