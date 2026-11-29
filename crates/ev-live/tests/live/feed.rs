@@ -824,7 +824,8 @@ fn thoughts_count_in_a_group_and_a_group_can_be_only_thoughts() {
     let head = group(&snap, 2);
     assert_eq!(
         (&*head.label, head.thoughts, head.calls),
-        ("Ran a command", 2, 1)
+        ("Ran a command and thought", 2, 1),
+        "the thinking is said too"
     );
     // a segment that still receives text is live.
     feed.push(
