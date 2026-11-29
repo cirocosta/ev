@@ -1611,7 +1611,15 @@ fn long_freehand_uses_the_settled_layer_when_its_backing_fits() {
 /// The red glyphs of placed labels (drawn from source-size bitmaps,
 /// `placed`) or of the label editor's text, as window points.
 fn red_glyphs(rig: &Rig, placed: bool) -> Vec<(f32, f32)> {
-    let ink = Paint::Literal(Rgba::new(239, 68, 68, 255));
+    glyphs_in(rig, RED, placed)
+}
+
+const RED: [u8; 4] = [239, 68, 68, 255];
+const BLUE: [u8; 4] = [59, 130, 246, 255];
+
+/// Like [`red_glyphs`], in the ink `rgba`.
+fn glyphs_in(rig: &Rig, [r, g, b, a]: [u8; 4], placed: bool) -> Vec<(f32, f32)> {
+    let ink = Paint::Literal(Rgba::new(r, g, b, a));
     rig.script
         .handler()
         .presenter()
@@ -1808,4 +1816,152 @@ fn a_click_on_the_dim_around_the_canvas_is_escape() {
             .is_some_and(|feed| feed.composer.attach.is_empty()),
         "nothing was attached"
     );
+}
+
+#[test]
+fn a_new_ink_alone_restyles_a_reopened_label_with_one_undo_step() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    let at = open_label_at(&mut rig, 0.25, 0.3);
+    rig.type_text("Hi");
+    rig.enter(false);
+    let placed = wait_for_label_ink(&mut rig, 2);
+
+    rig.click(at.0 + 2.0, at.1 + 4.0);
+    assert!(rig.center_of("Label").is_some(), "the label reopened");
+    rig.click_label("Ink color");
+    rig.click_label("Blue ink");
+    rig.pump();
+    assert!(rig.center_of("Label").is_some(), "a new ink keeps it open");
+    assert_eq!(
+        glyphs_in(&rig, BLUE, false).len(),
+        2,
+        "the editor previews it"
+    );
+    rig.enter(false);
+    assert!(rig.center_of("Label").is_none());
+    let started = Instant::now();
+    while glyphs_in(&rig, BLUE, true).len() != 2 {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the label turned blue"
+        );
+        rig.pump();
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(label_ink(&rig).is_empty(), "no red copy stays");
+    assert_eq!(glyphs_in(&rig, BLUE, true), placed, "same text, same place");
+
+    rig.cmd('z', code::Z);
+    assert_eq!(
+        wait_for_label_ink(&mut rig, 2),
+        placed,
+        "undo brings red back"
+    );
+    assert!(glyphs_in(&rig, BLUE, true).is_empty(), "no blue copy stays");
+    rig.key(Key::char('Z'), Modifiers::META | Modifiers::SHIFT, code::Z);
+    rig.pump();
+    assert!(label_ink(&rig).is_empty(), "redo is blue again");
+
+    rig.click_label("Attach drawing");
+    rig.settle("the drawing was attached", |desk| {
+        desk.feed()
+            .is_some_and(|feed| !feed.composer.attach.is_empty())
+    });
+    let pixels = drawing_pixels(&bus);
+    assert!(
+        pixels.as_chunks::<4>().0.contains(&BLUE),
+        "the PNG has the blue label"
+    );
+    assert!(!pixels.as_chunks::<4>().0.contains(&RED), "and no red one");
+}
+
+/// Types `ab` and holds `候` as marked text in the open label editor.
+fn hold_preedit(rig: &mut Rig) {
+    rig.type_text("ab");
+    rig.send(Event::Text(
+        TextEvent::Compose {
+            text: "候".into(),
+            selection: (1, 1),
+            replacement: None,
+        },
+        Time::default(),
+    ));
+    rig.pump();
+}
+
+fn commit_preedit(rig: &mut Rig) {
+    rig.send(Event::Text(TextEvent::Commit("候".into()), Time::default()));
+}
+
+#[test]
+fn a_click_elsewhere_while_composing_waits_for_the_input_method() {
+    let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+    open_label_at(&mut rig, 0.25, 0.3);
+    hold_preedit(&mut rig);
+    pick_mark(&mut rig, 0.7, 0.7);
+    assert!(rig.center_of("Label").is_some(), "the editor waits");
+    assert!(
+        label_ink(&rig).is_empty(),
+        "nothing placed from marked text"
+    );
+    commit_preedit(&mut rig);
+    rig.pump();
+    assert!(rig.center_of("Label").is_none(), "the commit places it");
+    wait_for_label_ink(&mut rig, 3);
+
+    // a cancel places what was committed before it
+    pick_mark(&mut rig, 0.25, 0.6);
+    hold_preedit(&mut rig);
+    pick_mark(&mut rig, 0.7, 0.2);
+    assert!(rig.center_of("Label").is_some());
+    rig.send(Event::Text(
+        TextEvent::Compose {
+            text: String::new(),
+            selection: (0, 0),
+            replacement: None,
+        },
+        Time::default(),
+    ));
+    rig.pump();
+    assert!(rig.center_of("Label").is_none(), "the cancel places it");
+    wait_for_label_ink(&mut rig, 5);
+}
+
+#[test]
+fn a_click_and_the_commit_in_one_batch_place_the_whole_label() {
+    let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+    open_label_at(&mut rig, 0.25, 0.3);
+    hold_preedit(&mut rig);
+    let (x, y, w, h) = rig.rect_of("Drawing surface").unwrap();
+    let elsewhere = (x + w * 0.7, y + h * 0.7);
+    queue_stroke(&mut rig, elsewhere, elsewhere);
+    commit_preedit(&mut rig);
+    rig.pump();
+    assert!(rig.center_of("Label").is_none());
+    wait_for_label_ink(&mut rig, 3);
+}
+
+#[test]
+fn another_tool_while_composing_waits_for_the_input_method() {
+    let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+    let at = open_label_at(&mut rig, 0.25, 0.3);
+    rig.type_text("Hi");
+    rig.enter(false);
+    wait_for_label_ink(&mut rig, 2);
+
+    // reopen it, hold more text, then pick another tool
+    rig.click(at.0 + 2.0, at.1 + 4.0);
+    hold_preedit(&mut rig);
+    rig.click_label("Arrow");
+    assert!(rig.center_of("Label").is_some(), "the editor waits");
+    assert!(
+        label_ink(&rig).is_empty(),
+        "the old label stays hidden, not replaced"
+    );
+    commit_preedit(&mut rig);
+    rig.pump();
+    assert!(rig.center_of("Label").is_none(), "the commit places it");
+    wait_for_label_ink(&mut rig, 5);
+    rig.cmd('z', code::Z);
+    assert_eq!(wait_for_label_ink(&mut rig, 2).len(), 2, "one undo step");
 }

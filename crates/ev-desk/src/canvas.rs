@@ -1357,10 +1357,14 @@ impl Canvas {
             }
             return;
         }
+        // an unchanged label keeps its mark and adds no undo step; a new
+        // ink or size alone is a change
         if draft.editing.is_some_and(|index| {
-            self.marks[index]
-                .label()
-                .is_some_and(|label| &*label.layout.source == draft.field.text())
+            let mark = &self.marks[index];
+            mark.brush == draft.brush
+                && mark
+                    .label()
+                    .is_some_and(|label| &*label.layout.source == draft.field.text())
         }) {
             return;
         }
@@ -1402,6 +1406,19 @@ impl Canvas {
         }
     }
 
+    /// A stroke or ink chosen while a label is typed restyles the label.
+    fn follow_brush(&mut self) {
+        let brush = self.toolbar.brush;
+        if let Some(draft) = &mut self.label_draft
+            && draft.toolbar != brush
+        {
+            draft.brush = brush;
+            draft.toolbar = brush;
+            draft.focus = true;
+            draft.extent = None;
+        }
+    }
+
     /// The label being edited, as a text field over the sheet where it
     /// will land: the label's font, size and ink at the sheet's scale,
     /// wrapped and pushed off the far edges as placing it will.
@@ -1409,18 +1426,7 @@ impl Canvas {
         let float = ui.scoped(LABEL_FLOAT);
         self.label_field = Some(Id::within(float, LABEL_FIELD));
         let pixels = self.pixels();
-        if self
-            .label_draft
-            .as_ref()
-            .is_some_and(|draft| self.toolbar.brush != draft.toolbar)
-        {
-            // a stroke or ink chosen while typing restyles the label
-            let draft = self.label_draft.as_mut().expect("a label draft");
-            draft.brush = self.toolbar.brush;
-            draft.toolbar = self.toolbar.brush;
-            draft.focus = true;
-            draft.extent = None;
-        }
+        self.follow_brush();
         let Some(draft) = &mut self.label_draft else {
             return;
         };
@@ -1483,8 +1489,26 @@ impl Canvas {
         if draft.field.take_limit_hit() {
             draft.issue = Some("Label text exceeds 512 bytes");
         }
-        let typed = draft.field.composition().is_none() && (response.submitted || draft.commit);
-        let place = typed || draft.leave || self.toolbar.tool != Tool::Text;
+        // placement waits for the input method. Enter, Cmd-Enter, a press
+        // elsewhere on the image or another tool asks to place the label;
+        // while a composition is open the editor stays open and keeps the
+        // keyboard (those presses leave focus here, see `pointer_focus`),
+        // and the label is placed once the input method commits or
+        // cancels. Nothing is placed from marked text, and nothing typed is
+        // lost to a click.
+        let typed = response.submitted || draft.commit;
+        let switched = self.toolbar.tool != Tool::Text;
+        let asked = typed || draft.leave || switched;
+        let composing = draft.field.composition().is_some();
+        if asked && composing && !response.escaped {
+            // Enter belongs to the input method while it composes
+            draft.commit = false;
+            draft.leave |= switched;
+            if !response.focused {
+                ui.focus_node(self.label_field.expect("the label field"));
+            }
+        }
+        let place = asked && !composing;
         if response.escaped {
             self.label_draft = None;
             self.toolbar.focus_tool(Tool::Text);
@@ -1498,6 +1522,8 @@ impl Canvas {
                 draft.leave = false;
                 self.toolbar.tool = Tool::Text;
                 ui.focus_node(field);
+            } else if switched {
+                self.toolbar.focus_tool(self.toolbar.tool);
             } else if typed {
                 self.toolbar.focus_tool(Tool::Text);
             }
@@ -1582,8 +1608,9 @@ impl Canvas {
                     |ui| {
                         let tool = self.toolbar.tool;
                         let enabled = self.can_change_tools();
+                        let keep = self.label_draft.as_ref().and(self.label_field);
                         self.toolbar
-                            .declare(ui, styles, icons.marks(), title, enabled);
+                            .declare(ui, styles, icons.marks(), title, enabled, keep);
                         if self.toolbar.tool != tool {
                             self.clear_selection();
                         }
@@ -1627,6 +1654,11 @@ impl Canvas {
                                 )
                                 .id(),
                             );
+                            if let Some(field) = self.label_draft.as_ref().and(self.label_field) {
+                                // a press elsewhere on the image leaves the
+                                // keyboard with the label: see `declare_label`
+                                ui.pointer_focus(SHEET, field);
+                            }
                             // the editor anchors to the sheet: same scope, after it
                             self.declare_label(ui, styles, shaper, paper);
                         };
