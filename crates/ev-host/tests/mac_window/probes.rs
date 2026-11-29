@@ -257,6 +257,145 @@ pub fn accessibility_group(env: &Env) {
     );
 }
 
+/// The snapshot [`semantic_snapshot`] describes: a message, a list of one
+/// attachment that offers Edit and Remove, and Start.
+pub fn semantic_snapshot() -> ev_host::Semantics {
+    use ev_host::{Rect, SemanticAction, SemanticNode, SemanticRole};
+    let node = |key, role, parent, label: &str, actions: Vec<SemanticAction>| SemanticNode {
+        key,
+        role,
+        parent,
+        label: label.into(),
+        value: String::new(),
+        rect: Rect {
+            x: 20.0,
+            y: 30.0,
+            width: 200.0,
+            height: 40.0,
+        },
+        actions,
+        focused: key == 1,
+    };
+    ev_host::Semantics {
+        nodes: vec![
+            node(
+                1,
+                SemanticRole::TextArea,
+                None,
+                "New session message",
+                vec![],
+            ),
+            node(2, SemanticRole::List, None, "Attached sources", vec![]),
+            node(
+                (1 << 40) | 7,
+                SemanticRole::Item,
+                Some(1),
+                "core",
+                vec![SemanticAction::Edit, SemanticAction::Remove],
+            ),
+            node(3, SemanticRole::Button, None, "Start", vec![]),
+        ],
+        announcement: "Attached core".into(),
+    }
+}
+
+/// After `set_semantics(semantic_snapshot())`: the content view's children
+/// are the snapshot's elements, with their roles, labels and frames, and
+/// pressing Start or an attachment's named action posts
+/// `Event::Semantic` with the node's key.
+pub fn semantic_elements(env: &Env) {
+    use ev_host::SemanticAction;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2_foundation::{NSArray, NSRect};
+    let view: &AnyObject = env.view.as_ref();
+    // SAFETY: NSAccessibility getters of a view and of its elements, with
+    // the types AppKit declares.
+    #[allow(unsafe_code)]
+    unsafe {
+        let children: Option<Retained<NSArray<AnyObject>>> =
+            objc2::msg_send![view, accessibilityChildren];
+        let Some(children) = children else {
+            fail("the content view has no accessibility children".into());
+            return;
+        };
+        let text = |object: &AnyObject, getter: &str| -> String {
+            let value: Option<Retained<NSString>> = match getter {
+                "role" => objc2::msg_send![object, accessibilityRole],
+                _ => objc2::msg_send![object, accessibilityLabel],
+            };
+            value.map(|s| s.to_string()).unwrap_or_default()
+        };
+        let top: Vec<(String, String)> = children
+            .iter()
+            .map(|c| (text(&c, "role"), text(&c, "label")))
+            .collect();
+        check(
+            top == [
+                ("AXTextArea".into(), "New session message".into()),
+                ("AXList".into(), "Attached sources".into()),
+                ("AXButton".into(), "Start".into()),
+            ],
+            || format!("top-level elements: {top:?}"),
+        );
+        let message = children.objectAtIndex(0);
+        let frame: NSRect = objc2::msg_send![&*message, accessibilityFrame];
+        check(
+            (frame.size.width - 200.0).abs() < 1.0 && (frame.size.height - 40.0).abs() < 1.0,
+            || format!("the message's screen frame: {frame:?}"),
+        );
+        let focused: bool = objc2::msg_send![&*message, isAccessibilityFocused];
+        check(focused, || "the message is focused".into());
+        let list = children.objectAtIndex(1);
+        let items: Option<Retained<NSArray<AnyObject>>> =
+            objc2::msg_send![&*list, accessibilityChildren];
+        let items = items.map(|i| i.to_vec()).unwrap_or_default();
+        check(items.len() == 1, || format!("{} attachments", items.len()));
+        let Some(item) = items.first() else { return };
+        check(text(item, "label") == "core", || {
+            "the attachment's label".into()
+        });
+        let actions: Option<Retained<NSArray<AnyObject>>> =
+            objc2::msg_send![&**item, accessibilityCustomActions];
+        let actions = actions.map(|a| a.to_vec()).unwrap_or_default();
+        let names: Vec<String> = actions
+            .iter()
+            .map(|a| {
+                let name: Retained<NSString> = objc2::msg_send![&**a, name];
+                name.to_string()
+            })
+            .collect();
+        check(names == ["Edit", "Remove"], || {
+            format!("named actions: {names:?}")
+        });
+        let mark = log_len();
+        let start = children.objectAtIndex(2);
+        let pressed: bool = objc2::msg_send![&*start, accessibilityPerformPress];
+        check(pressed, || "Start took the press".into());
+        if let Some(remove) = actions.get(1) {
+            let handler: *mut block2::DynBlock<dyn Fn() -> Bool> =
+                objc2::msg_send![&**remove, handler];
+            if let Some(handler) = handler.as_ref() {
+                handler.call(());
+            }
+        }
+        let asked: Vec<(u64, SemanticAction)> = since(mark)
+            .iter()
+            .filter_map(|e| match e {
+                Event::Semantic { key, action } => Some((*key, *action)),
+                _ => None,
+            })
+            .collect();
+        check(
+            asked
+                == [
+                    (3, SemanticAction::Press),
+                    ((1 << 40) | 7, SemanticAction::Remove),
+                ],
+            || format!("what the reader asked reached the handler: {asked:?}"),
+        );
+    }
+}
+
 /// `selectedRange` with a backwards selection, and one past the end of the
 /// text, answers an ordered range inside the text instead of panicking.
 pub fn selection_range(env: &Env, want: (usize, usize)) {

@@ -38,11 +38,14 @@
 //! event type is known; the view's own guard still covers a mistake.
 //!
 //! Accessibility: the content view is one `AXGroup` named for the window,
-//! with its frame, and no children. A full implementation exposes one
-//! element per node from the toolkit's geometry table (its rectangles,
-//! roles, labels and focus order), answers `accessibilityHitTest:` from
-//! it, posts focus and value-changed notifications, and exposes the text
-//! field's value, selection and `AXPress` through the same table.
+//! with its frame. Its children are the elements of the application's
+//! last `Window::set_semantics` snapshot (see `semantics`), built when the
+//! snapshot arrives; a reader's press, focus or named action comes back as
+//! `Event::Semantic`. Only what the application describes is exposed (in
+//! ev-desk, Home's composer); a full implementation would also derive
+//! elements from the toolkit's geometry table, answer
+//! `accessibilityHitTest:`, post focus and value-changed notifications,
+//! and expose a text field's selection.
 //!
 //! Scripted input: events posted with `CGEvent::post_to_pid` skip the
 //! window server's routing. Measured on macOS 26 with a bare window: mouse
@@ -76,6 +79,7 @@ mod probe;
 mod secure;
 #[cfg(feature = "perf")]
 mod selection_input;
+mod semantics;
 mod synth;
 mod timers;
 mod usage;

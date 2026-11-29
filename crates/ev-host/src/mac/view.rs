@@ -10,7 +10,7 @@
 use std::rc::Rc;
 
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{
     AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
 };
@@ -70,12 +70,12 @@ define_class!(
             guard(|| true)
         }
 
-        // the minimum Accessibility surface: the view is one group named
-        // for the window. AppKit supplies its frame (so a scripted click
-        // can find the content rectangle) and no children; a screen reader
-        // or System Events then gets a stable answer to the standard
-        // queries instead of a bare view. Per-node elements need the
-        // toolkit's geometry table (see the module docs of `mac`).
+        // the view is one group named for the window. AppKit supplies its
+        // frame (so a scripted click can find the content rectangle); a
+        // screen reader or System Events then gets a stable answer to the
+        // standard queries instead of a bare view. Its children are the
+        // application's snapshot, when it gave one (see the module docs
+        // of `mac`).
         #[unsafe(method(isAccessibilityElement))]
         fn is_accessibility_element(&self) -> bool {
             guard(|| true)
@@ -90,6 +90,13 @@ define_class!(
         #[unsafe(method_id(accessibilityLabel))]
         fn accessibility_label(&self) -> Option<Retained<NSString>> {
             guard(|| self.window().map(|window| window.title()))
+        }
+
+        // the application's snapshot of the active page, when it gave one
+        // (see `semantics`): built when it arrived, not here
+        #[unsafe(method_id(accessibilityChildren))]
+        fn accessibility_children(&self) -> Option<Retained<NSArray<AnyObject>>> {
+            guard(|| self.ivars().elements.borrow().clone())
         }
 
         // top-left origin, so view coordinates are the handler's.
