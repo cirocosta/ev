@@ -1821,6 +1821,9 @@ impl Desk {
         // a screen reader's action goes through the same operations as
         // the composer's own controls, before the frame shows the draft
         let home = start.kind == Kind::Home && !locked;
+        if locked {
+            self.home_semantics.locked();
+        }
         let press_start = home
             && self
                 .home_semantics

@@ -193,3 +193,35 @@ fn another_tab_clears_the_snapshot_and_drops_its_actions() {
     assert_eq!(items.len(), 1, "the stale Remove was dropped");
     assert_eq!(items[0].key, pill, "the pill keeps its key");
 }
+
+#[test]
+fn coming_back_to_home_does_not_announce_its_sources_again() {
+    let mut rig = home();
+    rig.type_text("fix @gh:a/core ");
+    rig.pump();
+    let attached = |rig: &Rig| {
+        said(rig)
+            .iter()
+            .filter(|s| s.starts_with("Attached"))
+            .count()
+    };
+    assert_eq!(attached(&rig), 1);
+    let session = key_of(&rig, 0);
+    rig.desk().open_session(&session);
+    rig.pump();
+    rig.pump();
+    rig.desk().run(ev_desk::keys::Action::NewSession);
+    rig.pump();
+    rig.pump();
+    assert!(semantics(&rig).is_some(), "Home is back");
+    assert_eq!(
+        attached(&rig),
+        1,
+        "the kept pill was said once: {:?}",
+        said(&rig)
+    );
+    // a source attached after coming back is still said
+    rig.type_text("and @gh:b/lib ");
+    rig.pump();
+    assert_eq!(attached(&rig), 2, "{:?}", said(&rig));
+}
