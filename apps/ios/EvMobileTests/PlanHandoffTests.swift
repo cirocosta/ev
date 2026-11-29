@@ -166,6 +166,8 @@ private func until(_ model: SessionModel, _ phase: PlanHandoff.Phase) async {
     let traits = UITraitCollection(preferredContentSizeCategory: .large)
     let code = PlanSelectableText(text: "call `stream.set_nonblocking(false).unwrap()`", style: .body, comment: nil)
         .attributed(compatibleWith: traits)
+    // the text itself is untouched: a copy of the wrapped span is the token.
+    #expect(code.string == "call stream.set_nonblocking(false).unwrap()")
     let at = (code.string as NSString).range(of: "unwrap").location
     #expect(code.attribute(PlanSelectableText.language, at: at, effectiveRange: nil) as? String == "zxx")
     #expect(code.attribute(PlanSelectableText.language, at: 0, effectiveRange: nil) == nil, "prose keeps its language")
