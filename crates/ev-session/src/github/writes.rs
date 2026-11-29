@@ -23,7 +23,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::{ops::ControlFlow, path::PathBuf};
 
 /// The longest title and body the server sends.
 const MAX_TITLE: usize = 256;
@@ -469,7 +469,7 @@ impl Service {
                         record.receipt = receipt;
                         record.reconciled = true;
                         record.error = Value::Null;
-                        self.prepare_created_labels(&mut record);
+                        Self::prepare_created_labels(&mut record);
                         self.save(&record).await?;
                         self.invalidate_after_write(&record);
                         if record.pending_label_step().is_some() {
@@ -478,169 +478,188 @@ impl Service {
                     }
                     return Ok(record);
                 }
-                Phase::Queued => {
-                    if stale && record.request.uses_startup_admission() {
-                        return self.reject(record, &SessionError::unavailable(
-                            "the server restarted long after this write was submitted; nothing was sent",
-                        )).await;
-                    }
-                    let (owner, name) = record.repository.split_once('/').unwrap_or_default();
-                    let access = match self.access(owner, name).await {
-                        Ok(access) => access,
-                        Err(error) if definitive_error(&error) => {
-                            return self.reject(record, &error).await;
-                        }
-                        Err(error) => return Err(retryable(error)),
-                    };
-                    if access.credential != record.credential {
-                        let error = SessionError::new(
-                            ErrorCode::Forbidden,
-                            "the server's GitHub credential or API address changed after this write was submitted; nothing was sent",
-                        );
-                        return self.reject(record, &error).await;
-                    }
-                    if record.request.explicit_labels() || record.request.labeled_create() {
-                        let check = if record.request.explicit_labels() {
-                            self.label_target(
-                                &access,
-                                &record,
-                                record.request.number.unwrap_or_default(),
-                            )
-                            .await
-                        } else {
-                            self.label_permission(&access).await
-                        };
-                        if let Err(error) = check {
-                            if definitive_error(&error) {
-                                return self.reject(record, &error).await;
-                            }
-                            return Err(retryable(error));
-                        }
-                        if record.request.explicit_labels() {
-                            record.receipt = json!({"number": record.request.number});
-                            record.label_steps = record.request.label_steps();
-                            self.save(&record).await?;
-                            continue;
-                        }
-                    }
-                    if record.request.kind == "pull.mark_ready" {
-                        let target = match self.ready_target(&access, &record.request).await {
-                            Ok(target) => target,
-                            Err(error) => return self.reject(record, &error).await,
-                        };
-                        if target["state"] != "OPEN" || target["viewerCanUpdate"] != true {
-                            let error = SessionError::new(
-                                ErrorCode::Forbidden,
-                                format!(
-                                    "Cannot mark this pull request ready (GitHub state: {})",
-                                    target["state"]
-                                ),
-                            );
-                            return self.reject(record, &error).await;
-                        }
-                        if target["isDraft"] == false {
-                            record.receipt = ready_receipt(&record.request, "already_ready");
-                            record.phase = Phase::Applied;
-                            record.finished = now();
-                            self.save(&record).await?;
-                            self.fence_ready_pull_list(&record.repository);
-                            return Ok(record);
-                        }
-                    }
-                    if record.request.kind == "review_thread.set_resolution" {
-                        let request = &record.request;
-                        let target = match self.review_thread(&access, request).await {
-                            Ok(target) => target,
-                            Err(error) => return self.reject(record, &error).await,
-                        };
-                        let desired = request.resolved.unwrap();
-                        if target["isResolved"] == desired {
-                            record.receipt = thread_receipt(request, desired);
-                            record.phase = Phase::Applied;
-                            record.finished = now();
-                            self.save(&record).await?;
-                            return Ok(record);
-                        }
-                        let permission = if desired {
-                            "viewerCanResolve"
-                        } else {
-                            "viewerCanUnresolve"
-                        };
-                        if target[permission] != true {
-                            return self
-                                .reject(
-                                    record,
-                                    &SessionError::new(
-                                        ErrorCode::Forbidden,
-                                        "the GitHub viewer cannot change this thread's resolution",
-                                    ),
-                                )
-                                .await;
-                        }
-                    }
-                    let checked = match self.conflict(&access, &record.request).await {
-                        Ok(checked) => checked,
-                        // GitHub refused the read: nothing was sent, and the
-                        // client hears a refusal, so the record says so too.
-                        Err(error) if definitive_error(&error) => {
-                            return self.reject(record, &error).await;
-                        }
-                        // still queued: the answer must not read as a refusal.
-                        Err(error) => return Err(retryable(error)),
-                    };
-                    if let Some(current) = checked {
-                        record.current = current;
-                        let error = SessionError::conflict(
-                            "GitHub's copy changed since this edit began; nothing was sent",
-                        );
-                        return self.reject(record, &error).await;
-                    }
-                    if record.request.kind == "review.create"
-                        && let Err(error) = self.prepare_review(&access, &mut record).await
-                    {
-                        return self.reject(record, &error).await;
-                    }
-                    record.phase = Phase::Claimed;
-                    record.claimed = now();
-                    // the claim is durable before anything leaves.
-                    self.save(&record).await?;
-                    match self.dispatch(&access, &record).await {
-                        Outcome::Applied(receipt) => {
-                            record.phase = Phase::Applied;
-                            record.receipt = receipt;
-                            self.prepare_created_labels(&mut record);
-                        }
-                        Outcome::Rejected(error) => {
-                            record.phase = Phase::Rejected;
-                            record.error = failure(&error);
-                            record.finished = now();
-                        }
-                        Outcome::Unknown(message) => {
-                            record.phase = Phase::Unknown;
-                            record.error = json!({"code": "unknown", "message": message});
-                        }
-                    }
-                    self.save(&record).await?;
-                    if record.phase != Phase::Unknown {
-                        if record.phase == Phase::Applied {
-                            self.invalidate_after_write(&record);
-                            if record.pending_label_step().is_some() {
-                                continue;
-                            }
-                        }
-                        return Ok(record);
-                    }
-                    if record.request.kind == "pull.mark_ready" {
-                        return Ok(record);
-                    }
-                    // a lost reply is looked for once at once; GitHub may
-                    // not list it yet, and a later read looks again.
-                }
+                Phase::Queued => match self.drive_queued(record, stale).await? {
+                    ControlFlow::Break(done) => return Ok(done),
+                    ControlFlow::Continue(next) => record = next,
+                },
             }
         }
     }
 
-    fn prepare_created_labels(&self, record: &mut Record) {
+    async fn drive_queued(
+        &self,
+        mut record: Record,
+        stale: bool,
+    ) -> Result<ControlFlow<Record, Record>> {
+        if stale && record.request.uses_startup_admission() {
+            return self.reject(record, &SessionError::unavailable(
+                "the server restarted long after this write was submitted; nothing was sent",
+            )).await.map(ControlFlow::Break);
+        }
+        let (owner, name) = record.repository.split_once('/').unwrap_or_default();
+        let access = match self.access(owner, name).await {
+            Ok(access) => access,
+            Err(error) if definitive_error(&error) => {
+                return self.reject(record, &error).await.map(ControlFlow::Break);
+            }
+            Err(error) => return Err(retryable(error)),
+        };
+        if access.credential != record.credential {
+            let error = SessionError::new(
+                ErrorCode::Forbidden,
+                "the server's GitHub credential or API address changed after this write was submitted; nothing was sent",
+            );
+            return self.reject(record, &error).await.map(ControlFlow::Break);
+        }
+        if record.request.explicit_labels() || record.request.labeled_create() {
+            let check = if record.request.explicit_labels() {
+                self.label_target(&access, &record, record.request.number.unwrap_or_default())
+                    .await
+            } else {
+                self.label_permission(&access).await
+            };
+            if let Err(error) = check {
+                if definitive_error(&error) {
+                    return self.reject(record, &error).await.map(ControlFlow::Break);
+                }
+                return Err(retryable(error));
+            }
+            if record.request.explicit_labels() {
+                record.receipt = json!({"number": record.request.number});
+                record.label_steps = record.request.label_steps();
+                self.save(&record).await?;
+                return Ok(ControlFlow::Continue(record));
+            }
+        }
+        record = match self.check_queued_target(&access, record).await? {
+            ControlFlow::Break(done) => return Ok(ControlFlow::Break(done)),
+            ControlFlow::Continue(next) => next,
+        };
+        record.phase = Phase::Claimed;
+        record.claimed = now();
+        // the claim is durable before anything leaves.
+        self.save(&record).await?;
+        match self.dispatch(&access, &record).await {
+            Outcome::Applied(receipt) => {
+                record.phase = Phase::Applied;
+                record.receipt = receipt;
+                Self::prepare_created_labels(&mut record);
+            }
+            Outcome::Rejected(error) => {
+                record.phase = Phase::Rejected;
+                record.error = failure(&error);
+                record.finished = now();
+            }
+            Outcome::Unknown(message) => {
+                record.phase = Phase::Unknown;
+                record.error = json!({"code": "unknown", "message": message});
+            }
+        }
+        self.save(&record).await?;
+        if record.phase != Phase::Unknown {
+            if record.phase == Phase::Applied {
+                self.invalidate_after_write(&record);
+                if record.pending_label_step().is_some() {
+                    return Ok(ControlFlow::Continue(record));
+                }
+            }
+            return Ok(ControlFlow::Break(record));
+        }
+        if record.request.kind == "pull.mark_ready" {
+            return Ok(ControlFlow::Break(record));
+        }
+        // a lost reply is looked for once at once; GitHub may
+        // not list it yet, and a later read looks again.
+        Ok(ControlFlow::Continue(record))
+    }
+
+    async fn check_queued_target(
+        &self,
+        access: &Access,
+        mut record: Record,
+    ) -> Result<ControlFlow<Record, Record>> {
+        if record.request.kind == "pull.mark_ready" {
+            let target = match self.ready_target(access, &record.request).await {
+                Ok(target) => target,
+                Err(error) => return self.reject(record, &error).await.map(ControlFlow::Break),
+            };
+            if target["state"] != "OPEN" || target["viewerCanUpdate"] != true {
+                let error = SessionError::new(
+                    ErrorCode::Forbidden,
+                    format!(
+                        "Cannot mark this pull request ready (GitHub state: {})",
+                        target["state"]
+                    ),
+                );
+                return self.reject(record, &error).await.map(ControlFlow::Break);
+            }
+            if target["isDraft"] == false {
+                record.receipt = ready_receipt(&record.request, "already_ready");
+                record.phase = Phase::Applied;
+                record.finished = now();
+                self.save(&record).await?;
+                self.fence_ready_pull_list(&record.repository);
+                return Ok(ControlFlow::Break(record));
+            }
+        }
+        if record.request.kind == "review_thread.set_resolution" {
+            let request = &record.request;
+            let target = match self.review_thread(access, request).await {
+                Ok(target) => target,
+                Err(error) => return self.reject(record, &error).await.map(ControlFlow::Break),
+            };
+            let desired = request.resolved.unwrap();
+            if target["isResolved"] == desired {
+                record.receipt = thread_receipt(request, desired);
+                record.phase = Phase::Applied;
+                record.finished = now();
+                self.save(&record).await?;
+                return Ok(ControlFlow::Break(record));
+            }
+            let permission = if desired {
+                "viewerCanResolve"
+            } else {
+                "viewerCanUnresolve"
+            };
+            if target[permission] != true {
+                return self
+                    .reject(
+                        record,
+                        &SessionError::new(
+                            ErrorCode::Forbidden,
+                            "the GitHub viewer cannot change this thread's resolution",
+                        ),
+                    )
+                    .await
+                    .map(ControlFlow::Break);
+            }
+        }
+        let checked = match self.conflict(access, &record.request).await {
+            Ok(checked) => checked,
+            // GitHub refused the read: nothing was sent, and the
+            // client hears a refusal, so the record says so too.
+            Err(error) if definitive_error(&error) => {
+                return self.reject(record, &error).await.map(ControlFlow::Break);
+            }
+            // still queued: the answer must not read as a refusal.
+            Err(error) => return Err(retryable(error)),
+        };
+        if let Some(current) = checked {
+            record.current = current;
+            let error = SessionError::conflict(
+                "GitHub's copy changed since this edit began; nothing was sent",
+            );
+            return self.reject(record, &error).await.map(ControlFlow::Break);
+        }
+        if record.request.kind == "review.create"
+            && let Err(error) = self.prepare_review(access, &mut record).await
+        {
+            return self.reject(record, &error).await.map(ControlFlow::Break);
+        }
+        Ok(ControlFlow::Continue(record))
+    }
+
+    fn prepare_created_labels(record: &mut Record) {
         if record.request.labeled_create() {
             record.label_steps = record.request.label_steps();
         } else {
@@ -1611,9 +1630,11 @@ fn thread_receipt(request: &OperationRequest, resolved: bool) -> Value {
     json!({"number": request.number, "comment_id": request.comment_id, "thread_id": request.thread_id, "resolved": resolved})
 }
 
-fn validate_fields(r: &OperationRequest) -> Result<()> {
+type FieldNames = &'static [&'static str];
+
+fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
     // the fields each kind takes, and those it needs.
-    let (takes, needs): (&[&str], &[&str]) = match r.kind.as_str() {
+    let fields: (FieldNames, FieldNames) = match kind {
         "issue.create" => (&["title", "body"], &["title"]),
         "pull.create" => (
             &["title", "body", "head", "base", "draft", "labels"],
@@ -1648,6 +1669,11 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
         }
         _ => return Err(SessionError::invalid("unknown write kind")),
     };
+    Ok(fields)
+}
+
+fn validate_fields(r: &OperationRequest) -> Result<()> {
+    let (takes, needs) = write_fields(&r.kind)?;
     if r.kind == "review.create"
         && r.event.as_deref() != Some("APPROVE")
         && r.body.as_deref().is_none_or(|body| body.trim().is_empty())
