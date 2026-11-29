@@ -101,12 +101,13 @@ fn modal_ready(desk: &Desk, width: f32, height: f32) -> bool {
     let Some(scene) = desk.pictures.ready_layout(expected.key) else {
         return false;
     };
-    // the fitted picture, centred in the window
+    // the fitted picture, centred in the canvas, which is the window
     let (w, h) = scene.size();
     let (w, h) = (w * expected.fit, h * expected.fit);
+    let canvas = expected.canvas;
     view.drawn.is_some_and(|picture| {
-        near(picture.x, (width - w) / 2.0)
-            && near(picture.y, (height - h) / 2.0)
+        near(picture.x, canvas.x + (canvas.w - w) / 2.0)
+            && near(picture.y, canvas.y + (canvas.h - h) / 2.0)
             && near(picture.w, w)
             && near(picture.h, h)
     }) && view.pose_ready(expected.key, preview.document())
