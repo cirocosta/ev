@@ -104,6 +104,11 @@ pub(crate) struct Poses {
     /// The header button with keyboard focus: its id, its row, and which
     /// of [`HEADER_LABELS`] it is.
     keyed: Option<(Id, u64, usize)>,
+    /// Every Expand button the headers declared, with its row: the
+    /// keyboard can move onto one between frames, before it is painted
+    /// focused. Cleared and refilled each declaration, so it keeps its
+    /// room.
+    expands: Vec<(Id, u64)>,
 }
 
 /// The current scene of the presented ready drawing in `row`.
@@ -285,15 +290,17 @@ impl Poses {
     /// The row whose Expand button is `focused`, if it is one of this
     /// surface's.
     pub(crate) fn keyed_expand(&self, focused: Id) -> Option<u64> {
-        self.keyed
-            .filter(|&(id, _, action)| id == focused && action == EXPAND_ACTION)
-            .map(|(_, row, _)| row)
+        self.expands
+            .iter()
+            .find(|&&(id, _)| id == focused)
+            .map(|&(_, row)| row)
     }
 
     /// Forgets the focused header action, as when the headers are not
     /// declared.
     pub(crate) fn unkey(&mut self) {
         self.keyed = None;
+        self.expands.clear();
     }
 
     pub(crate) fn magnify<L, P>(
@@ -594,6 +601,7 @@ impl Poses {
 
         let mut activated = None;
         self.keyed = None;
+        self.expands.clear();
         for n in 0..self.headers.len() {
             let header = self.headers[n];
             if ui.input().scale != header.scale
@@ -631,6 +639,9 @@ impl Poses {
                 if ui.focused() == Some(response.id()) {
                     focused = true;
                     self.keyed = Some((response.id(), header.id, action));
+                }
+                if action == EXPAND_ACTION {
+                    self.expands.push((response.id(), header.id));
                 }
                 // Expand establishes the modal barrier in pre-input, like the canvas press.
                 if action < 2

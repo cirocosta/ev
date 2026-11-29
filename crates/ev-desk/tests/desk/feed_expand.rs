@@ -163,6 +163,20 @@ fn inline_diagram_header_is_keyboard_accessible() {
     assert!(rig.rect_of("Expanded diagram").is_none());
     assert_eq!(focused(&mut rig), Some(expand));
 
+    // Tab onto Expand and Enter before a frame paints the new focus
+    rig.key(Key::Tab, ev_host::Modifiers::SHIFT, 0);
+    assert_eq!(focused(&mut rig), Some(source));
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Tab)));
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Enter)));
+    rig.pump();
+    assert!(
+        rig.rect_of("Expanded diagram").is_some(),
+        "Enter on Expand opens it though no frame painted it focused"
+    );
+    rig.key(Key::Escape, ev_host::Modifiers::NONE, 0);
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert_eq!(focused(&mut rig), Some(expand), "Escape returns to the opener");
+
     for key in [Key::Enter, Key::Escape] {
         rig.send(Event::Key(KeyEvent::new(KeyState::Down, key)));
     }
