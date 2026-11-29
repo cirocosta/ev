@@ -379,7 +379,7 @@ pub fn check_path(path: &str) -> Result<(), &'static str> {
 /// The token a recent puts back: a repository's mended if it was saved
 /// before short tokens were checked.
 fn recent_token(recent: &crate::record::workbench::RecentSource) -> std::borrow::Cow<'_, str> {
-    if recent.kind == "repository" {
+    if recent.kind == crate::record::workbench::RecentKind::Repository {
         crate::chrome::refs::repository_token(&recent.token, &recent.url)
     } else {
         std::borrow::Cow::Borrowed(&recent.token)
@@ -2018,7 +2018,7 @@ impl Desk {
     /// Keeps the sources a session started with, most recent first, for
     /// the picker to offer again; one entry per source, at most twenty.
     fn remember_sources(&mut self, start: &Start) {
-        use crate::record::workbench::{HomePicks, RecentSource};
+        use crate::record::workbench::{HomePicks, RecentKind, RecentSource};
         let project = self.context(start).project.unwrap_or_default();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2039,10 +2039,10 @@ impl Desk {
                     )
             });
             let (kind, label) = match source.kind {
-                crate::chrome::refs::Kind::Pull => ("pull request", source.label.clone()),
-                crate::chrome::refs::Kind::Jira => ("ticket", source.label.clone()),
+                crate::chrome::refs::Kind::Pull => (RecentKind::Pull, source.label.clone()),
+                crate::chrome::refs::Kind::Jira => (RecentKind::Ticket, source.label.clone()),
                 _ => (
-                    "repository",
+                    RecentKind::Repository,
                     source
                         .detail
                         .strip_prefix("github.com/")
@@ -2055,7 +2055,7 @@ impl Desk {
                 RecentSource {
                     token: source.token(),
                     label,
-                    kind: kind.to_owned(),
+                    kind,
                     url: source.url.clone(),
                     project: project.clone(),
                     used: now,
@@ -2098,11 +2098,7 @@ impl Desk {
             .map(|(r, token)| crate::mention::Recent {
                 label: r.label.clone(),
                 token: token.into_owned(),
-                detail: match r.kind.as_str() {
-                    "pull request" => "Pull request, used before",
-                    "ticket" => "Ticket, used before",
-                    _ => "Repository, used before",
-                },
+                detail: r.kind.detail(),
             })
             .collect()
     }

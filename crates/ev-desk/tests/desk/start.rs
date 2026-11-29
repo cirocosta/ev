@@ -1032,11 +1032,12 @@ fn a_numeric_branch_comes_back_from_recents_as_that_branch() {
     let ledger = Arc::new(Ledger::default());
     let mut setup = Setup::new(Arc::new(Starter(Arc::clone(&ledger))));
     setup.restored.sidebar_open = true;
-    let recent = |token: &str, label: &str, kind: &str, url: &str, used| {
+    use ev_desk::record::workbench::RecentKind;
+    let recent = |token: &str, label: &str, kind: RecentKind, url: &str, used| {
         ev_desk::record::workbench::RecentSource {
             token: token.into(),
             label: label.into(),
-            kind: kind.into(),
+            kind,
             url: url.into(),
             project: String::new(),
             used,
@@ -1047,14 +1048,14 @@ fn a_numeric_branch_comes_back_from_recents_as_that_branch() {
             recent(
                 "app=acme/app#123",
                 "acme/app",
-                "repository",
+                RecentKind::Repository,
                 "https://github.com/acme/app.git",
                 2,
             ),
             recent(
                 "acme/app#7",
                 "app#7",
-                "pull request",
+                RecentKind::Pull,
                 "https://github.com/acme/app/pull/7",
                 1,
             ),

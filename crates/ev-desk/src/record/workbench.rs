@@ -745,8 +745,7 @@ pub struct RecentSource {
     pub token: String,
     /// What the picker's row says.
     pub label: String,
-    /// "repository", "pull request" or "ticket".
-    pub kind: String,
+    pub kind: RecentKind,
     /// What the server copies from, to tell one source from another.
     pub url: String,
     /// The project it was attached with; empty for none.
@@ -754,6 +753,31 @@ pub struct RecentSource {
     pub project: String,
     /// When, in seconds since the epoch.
     pub used: u64,
+}
+
+/// What a recent source is. Kept in the record as the words the picker
+/// first wrote; a word it does not know reads as a repository, so one odd
+/// row does not lose the others.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecentKind {
+    #[serde(rename = "pull request")]
+    Pull,
+    #[serde(rename = "ticket")]
+    Ticket,
+    #[default]
+    #[serde(rename = "repository", other)]
+    Repository,
+}
+
+impl RecentKind {
+    /// What the picker's row says it is.
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Repository => "Repository, used before",
+            Self::Pull => "Pull request, used before",
+            Self::Ticket => "Ticket, used before",
+        }
+    }
 }
 
 /// An unsent message.
