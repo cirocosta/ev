@@ -290,54 +290,18 @@ fn a_remote_parents_task_is_not_a_persons_and_its_retry_is_the_same() {
 }
 
 #[test]
-fn an_input_journaled_before_origins_folds_and_retries_unchanged() {
+fn a_retry_from_another_origin_is_refused_without_mutation() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
-    let id = session.id();
-    let task = json!({"id":new_id(),"text":"delegated work","mode":"queue"});
-    let task_id = text(&task, "id").to_owned();
-    {
-        let mut owner = lock(&session.inner);
-        for (kind, field, payload) in [
-            ("input", "input", task.clone()),
-            ("turn.start", "turn_start", json!({"id":"turn-one"})),
-            (
-                "message",
-                "message",
-                json!({"role":"user","text":"delegated work","input":task_id}),
-            ),
-            (
-                "message",
-                "message",
-                json!({"role":"assistant","text":"done"}),
-            ),
-            (
-                "turn.end",
-                "turn_end",
-                json!({"id":"turn-one","status":"done"}),
-            ),
-        ] {
-            session
-                .append(&mut owner, kind, field, payload, AppendClass::Normal)
-                .unwrap();
-        }
-    }
-    manager.shutdown().unwrap();
-    drop(session);
-    drop(manager);
-    let manager = Manager::open(private_config(root.join("sessions"))).unwrap();
-    let session = manager.get(&id).unwrap();
-    assert_eq!(input_events(&session)[0]["input"], task);
-    assert_eq!(
-        crate::peers::origin(&message_of(&session, &task_id)),
-        "human"
-    );
-    // the parent retries the task it sent before the server learned origins.
-    let parent = crate::remote_children::parent_client(&id);
-    session
-        .submit(&parent, serde_json::from_value(task).unwrap())
-        .unwrap();
-    assert_eq!(input_events(&session).len(), 1);
+    let task = input("delegated work");
+    session.submit("human", task.clone()).unwrap();
+    done(&session);
+    let before = session.events();
+    // the server records who wrote an input; a parent cannot claim a human's id.
+    let parent = crate::remote_children::parent_client(&session.id());
+    let error = session.submit(&parent, task).unwrap_err();
+    assert_eq!(error.code, crate::ErrorCode::Conflict);
+    assert_eq!(session.events(), before);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
