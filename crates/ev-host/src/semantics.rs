@@ -60,6 +60,9 @@ pub struct SemanticNode {
     pub actions: Vec<SemanticAction>,
     /// The keyboard is on it.
     pub focused: bool,
+    /// It takes its actions now; a disabled one is shown and read, and
+    /// pressing it does nothing.
+    pub enabled: bool,
 }
 
 /// The elements of the active page, parents before their children.

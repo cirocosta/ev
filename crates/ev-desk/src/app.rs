@@ -2381,9 +2381,16 @@ impl App for Desk {
         match event {
             Event::Browser(event) => self.browser_event(cx, event),
             Event::Semantic { key, action } => {
-                // Home applies it in its next frame, as its own controls
-                self.home_semantics.asked(*key, *action);
-                cx.request_frame();
+                // Home applies it in its next frame, as its own controls;
+                // a locked Home takes none, rather than one later
+                if self
+                    .start
+                    .as_ref()
+                    .is_some_and(crate::start::Start::home_takes_reader)
+                {
+                    self.home_semantics.asked(*key, *action);
+                    cx.request_frame();
+                }
             }
             Event::Appearance(appearance) => {
                 let dark = *appearance == ev_host::Appearance::Dark;

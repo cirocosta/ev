@@ -35,6 +35,7 @@ pub(super) struct Node {
     shared: Weak<WindowShared>,
     key: u64,
     focused: bool,
+    enabled: bool,
     /// The content view, and the node's rectangle in its space.
     view: objc2::rc::Weak<NSView>,
     rect: NSRect,
@@ -82,7 +83,7 @@ define_class!(
 
         #[unsafe(method(accessibilityPerformPress))]
         fn perform_press(&self) -> bool {
-            guard(|| self.ivars().ask(SemanticAction::Press))
+            guard(|| self.ivars().enabled && self.ivars().ask(SemanticAction::Press))
         }
 
         #[unsafe(method(accessibilityFrame))]
@@ -180,6 +181,7 @@ fn element(
         shared: Rc::downgrade(shared),
         key: node.key,
         focused: node.focused,
+        enabled: node.enabled,
         view: view.clone(),
         rect,
     });
@@ -192,6 +194,7 @@ fn element(
     unsafe {
         let _: () = msg_send![&*element, setAccessibilityRole: &*role];
         let _: () = msg_send![&*element, setAccessibilityLabel: &*label];
+        let _: () = msg_send![&*element, setAccessibilityEnabled: node.enabled];
         if !node.value.is_empty() {
             let value = NSString::from_str(&node.value);
             let _: () = msg_send![&*element, setAccessibilityValue: &*value];

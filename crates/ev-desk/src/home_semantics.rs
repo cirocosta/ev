@@ -38,9 +38,18 @@ const PILL: u64 = 1 << 40;
 /// this bit.
 const BROKEN: u64 = 1 << 41;
 
+/// Where a key holds the draft it was made for: an element a reader kept
+/// from a draft already started acts on nothing in the next one.
+const DRAFT_SHIFT: u32 = 48;
+
 /// The key of the attachment element for the pill `id`.
 pub fn pill_key(id: u64) -> u64 {
     PILL | id
+}
+
+/// `key` without its draft: what it names in any draft.
+pub fn base(key: u64) -> u64 {
+    key & ((1 << DRAFT_SHIFT) - 1)
 }
 
 /// What a snapshot was made from; equal signatures make equal snapshots.
@@ -99,6 +108,9 @@ pub(crate) struct HomeSemantics {
     announce: Option<String>,
     /// A reader's action, for Home's next frame.
     pending: Option<(u64, SemanticAction)>,
+    /// The presentation the keys are made for, counted up as each launch
+    /// of a draft begins.
+    draft: u64,
 }
 
 impl HomeSemantics {
@@ -125,9 +137,20 @@ impl HomeSemantics {
         self.pending = None;
     }
 
-    /// A reader asked `key` for `action`; Home applies it next frame.
+    /// A reader asked `key` for `action`; Home applies it next frame, if
+    /// the key is of the draft shown now.
     pub(crate) fn asked(&mut self, key: u64, action: SemanticAction) {
-        self.pending = Some((key, action));
+        if key >> DRAFT_SHIFT == self.draft {
+            self.pending = Some((base(key), action));
+        }
+    }
+
+    /// A launch of the draft began: the elements published before act on
+    /// nothing from now on, and the next snapshot has new keys.
+    pub(crate) fn retire(&mut self) {
+        self.draft = (self.draft + 1) & ((1 << (64 - DRAFT_SHIFT)) - 1);
+        self.pending = None;
+        self.published = None;
     }
 
     /// Start refused because of the reference at `range`: said once, with
@@ -213,6 +236,9 @@ impl HomeSemantics {
         self.published = Some(signature);
         let broken = frame.refs.unresolved_all(frame.message).to_vec();
         let mut semantics = snapshot(frame, &broken);
+        for node in &mut semantics.nodes {
+            node.key |= self.draft << DRAFT_SHIFT;
+        }
         let newest = frame.refs.pills.iter().map(|p| p.id).max();
         if let Some(why) = self.announce.take() {
             semantics.announcement = why;
@@ -264,6 +290,7 @@ fn snapshot(frame: &Frame<'_>, broken: &[Range<usize>]) -> Semantics {
         rect: field,
         actions: Vec::new(),
         focused: frame.refs.open.is_none(),
+        enabled: true,
     }];
     let list = nodes.len();
     let mut items: Vec<(usize, SemanticNode)> = Vec::new();
@@ -296,6 +323,7 @@ fn snapshot(frame: &Frame<'_>, broken: &[Range<usize>]) -> Semantics {
                 rect: field,
                 actions: vec![SemanticAction::Edit, SemanticAction::Remove],
                 focused: frame.refs.open == Some(pill.id),
+                enabled: true,
             },
         ));
     }
@@ -313,6 +341,7 @@ fn snapshot(frame: &Frame<'_>, broken: &[Range<usize>]) -> Semantics {
                 rect: field,
                 actions: vec![SemanticAction::KeepAsText],
                 focused: false,
+                enabled: true,
             },
         ));
     }
@@ -331,6 +360,7 @@ fn snapshot(frame: &Frame<'_>, broken: &[Range<usize>]) -> Semantics {
         rect: field,
         actions: Vec::new(),
         focused: false,
+        enabled: true,
     });
     nodes.extend(items.into_iter().map(|(_, node)| node));
     nodes.push(SemanticNode {
@@ -338,14 +368,11 @@ fn snapshot(frame: &Frame<'_>, broken: &[Range<usize>]) -> Semantics {
         role: SemanticRole::Button,
         parent: None,
         label: "Start".into(),
-        value: if frame.can_start {
-            String::new()
-        } else {
-            "dimmed".into()
-        },
+        value: String::new(),
         rect: host_rect(frame.start),
         actions: Vec::new(),
         focused: false,
+        enabled: frame.can_start,
     });
     Semantics {
         nodes,

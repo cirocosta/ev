@@ -1450,3 +1450,83 @@ fn a_mention_and_a_pill_of_one_repository_send_it_once_and_a_folder_clash_sends_
         rig.desk().notice()
     );
 }
+
+/// The key Home's screen reader snapshot gives the node named `base`.
+fn reader_key(rig: &Rig, base: u64) -> u64 {
+    rig.script
+        .window(rig.window)
+        .and_then(|w| w.semantics().cloned())
+        .and_then(|s| {
+            s.nodes
+                .iter()
+                .find(|n| ev_desk::home_semantics::base(n.key) == base)
+                .map(|n| n.key)
+        })
+        .expect("Home published its snapshot")
+}
+
+#[test]
+fn a_reader_press_on_start_while_a_launch_runs_starts_nothing_later() {
+    use ev_desk::home_semantics::START;
+    let (mut rig, ledger) = rig();
+    rig.type_text("fix @acme/app ");
+    let start = reader_key(&rig, START);
+    ledger
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(RequestError::new("no room"));
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.click_label("Start");
+    rig.pump();
+    // the reader presses Start during the launch; the launch then fails
+    // and its answer waits for the next build
+    rig.send(Event::Semantic {
+        key: start,
+        action: ev_host::SemanticAction::Press,
+    });
+    ledger.hold.store(false, Ordering::SeqCst);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    rig.settle("the refusal shows", |desk| desk.start_failure().is_some());
+    for _ in 0..4 {
+        rig.pump();
+    }
+    assert_eq!(
+        ledger.volumes.lock().unwrap().len(),
+        1,
+        "the press during the launch was not kept for later"
+    );
+}
+
+#[test]
+fn a_reader_element_of_a_started_draft_cannot_start_the_next() {
+    use ev_desk::home_semantics::START;
+    let (mut rig, ledger) = rig();
+    rig.type_text("first task");
+    let old = reader_key(&rig, START);
+    rig.send(Event::Semantic {
+        key: old,
+        action: ev_host::SemanticAction::Press,
+    });
+    rig.settle("the first session is made", |_| {
+        ledger.created.lock().unwrap().len() == 1
+    });
+    rig.settle("the session tab", |desk| desk.active_key().is_some());
+    rig.cmd('n', code::N);
+    rig.pump();
+    rig.type_text("second task");
+    assert_ne!(reader_key(&rig, START), old, "a new draft, new keys");
+    rig.send(Event::Semantic {
+        key: old,
+        action: ev_host::SemanticAction::Press,
+    });
+    for _ in 0..6 {
+        rig.pump();
+    }
+    assert_eq!(
+        ledger.created.lock().unwrap().len(),
+        1,
+        "the old draft's Start acts on nothing"
+    );
+    assert_eq!(rig.desk().start_message(), Some("second task"));
+}

@@ -275,6 +275,7 @@ pub fn semantic_snapshot() -> ev_host::Semantics {
         },
         actions,
         focused: key == 1,
+        enabled: true,
     };
     ev_host::Semantics {
         nodes: vec![
