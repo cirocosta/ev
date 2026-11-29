@@ -13,6 +13,7 @@ struct GoalBar: View {
     var body: some View {
         let title = Self.title(of: goal.objective)
         let standing = Self.standing(goal, step: step)
+        let (head, caption) = Self.lines(goal, title: title, standing: standing)
         HStack(spacing: Space.close) {
             // the words open the goal whole: a bar has room for a line of
             // it, and for the turn it is on, but not for what a turn is.
@@ -26,21 +27,23 @@ struct GoalBar: View {
                         .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                         .frame(width: 20)
                     VStack(alignment: .leading, spacing: Space.hair) {
-                        Text(title)
+                        Text(head)
                             .font(.subheadline.weight(.medium))
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        Text(standing)
-                            .font(.meta)
-                            .foregroundStyle(Theme.inkDim)
-                            .lineLimit(2)
-                            .contentTransition(.opacity)
+                        if let caption {
+                            Text(caption)
+                                .font(.meta)
+                                .foregroundStyle(Theme.inkDim)
+                                .lineLimit(2)
+                                .contentTransition(.opacity)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // room above and below the words: with a reason of two lines
                     // they are taller than the menu beside them, and without this
-                    // they ran to the bar's edges.
-                    .padding(.vertical, Space.block)
+                    // they ran to the bar's edges. one line fits beside it.
+                    .padding(.vertical, caption == nil ? Space.hair : Space.block)
                 }
                 .contentShape(.rect)
             }
@@ -116,6 +119,14 @@ struct GoalBar: View {
             remaining = remaining[remaining.index(after: end)...]
         }
         return objective
+    }
+
+    /// The bar's line and the caption under it. A goal that is done
+    /// takes one line: its work is over, and the bar should not keep
+    /// the room of one at work above the composer. Its reason is in the
+    /// goal it opens.
+    nonisolated static func lines(_ goal: Goal, title: String, standing: String) -> (String, String?) {
+        goal.status == .done ? ("Done · \(title)", nil) : (title, standing)
     }
 
     /// The step of the session's plan that is being worked on.
