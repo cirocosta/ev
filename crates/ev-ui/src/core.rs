@@ -599,7 +599,9 @@ impl Core {
             let rects =
                 &prev.flow_overlay_rects[overlay.rects.start as usize..overlay.rects.end as usize];
             let mut copied = overlay.clone();
-            if let Some(claim) = prev.text_claim.filter(|c| c.viewport == overlay.viewport) {
+            if !overlay.marks
+                && let Some(claim) = prev.text_claim.filter(|c| c.viewport == overlay.viewport)
+            {
                 copied.caret = if !self.input_suppressed
                     && self.presentation_visible
                     && Some(claim.owner) == self.inter.focus

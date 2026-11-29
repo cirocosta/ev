@@ -153,6 +153,10 @@ pub(crate) struct FieldOverlay {
     /// not wrap. A different width of the viewport asks for a frame.
     pub wrapped_to: Option<f32>,
     pub wraps: bool,
+    /// The corner radius of the rectangles: 0 for a selection.
+    pub radius: f32,
+    /// Inline marks, which never carry the caret.
+    pub marks: bool,
 }
 
 fn same_width(a: Option<f32>, b: Option<f32>) -> bool {
