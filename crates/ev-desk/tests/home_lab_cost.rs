@@ -43,17 +43,35 @@ fn home() -> Rig {
     rig
 }
 
-/// Allocations and microseconds per frame over `n` frames of `step`.
-fn per_frame(rig: &mut Rig, n: u32, mut step: impl FnMut(&mut Rig) -> u32) -> (f64, f64) {
+/// Allocations and microseconds per frame over `n` frames with no edit.
+fn idle(rig: &mut Rig, n: u32) -> (f64, f64) {
     let before = thread_counts().0;
     let started = Instant::now();
     let mut frames = 0;
     for _ in 0..n {
-        frames += step(rig).max(1);
+        frames += rig.nudge().max(1);
     }
     let micros = started.elapsed().as_secs_f64() * 1e6;
     let allocs = (thread_counts().0 - before) as f64;
     (allocs / f64::from(frames), micros / f64::from(frames))
+}
+
+/// One paste into a fresh draft of `pills` pills, settled: its
+/// allocations, microseconds and frames. Each sample starts from the
+/// same draft, so N stays what it says.
+fn paste(pills: usize) -> (u64, f64, u32) {
+    let mut rig = home();
+    rig.type_text(&draft(pills));
+    rig.pump();
+    rig.send(ev_host::Event::Text(
+        ev_host::TextEvent::Commit("@gh:paste/x ".into()),
+        ev_host::Time::default(),
+    ));
+    let before = thread_counts().0;
+    let started = Instant::now();
+    let frames = rig.pump();
+    let micros = started.elapsed().as_secs_f64() * 1e6;
+    (thread_counts().0 - before, micros, frames)
 }
 
 fn draft(pills: usize) -> String {
@@ -69,14 +87,18 @@ fn frames_with_few_and_many_pills() {
         let mut rig = home();
         rig.type_text(&draft(pills));
         rig.pump();
-        let (idle_allocs, idle_us) = per_frame(&mut rig, 200, Rig::nudge);
-        let (paste_allocs, paste_us) = per_frame(&mut rig, 20, |rig| {
-            rig.type_text("@gh:paste/x ");
-            rig.pump()
-        });
+        let (idle_allocs, idle_us) = idle(&mut rig, 200);
+        let mut samples: Vec<(u64, f64, u32)> = (0..20).map(|_| paste(pills)).collect();
+        samples.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let median = samples[samples.len() / 2];
+        let mut frames: Vec<u32> = samples.iter().map(|s| s.2).collect();
+        frames.sort_unstable();
+        frames.dedup();
         println!(
-            "{pills:>4} pills: no edit {idle_allocs:>8.1} allocs {idle_us:>8.1} us/frame; \
-             paste {paste_allocs:>8.1} allocs {paste_us:>8.1} us/frame"
+            "{pills:>4} pills: no edit {idle_allocs:>6.1} allocs {idle_us:>7.1} us/frame; \
+             paste (median of 20, settled) {:>6} allocs {:>8.1} us in {} frames; \
+             frame counts seen {frames:?}",
+            median.0, median.1, median.2
         );
     }
 }
