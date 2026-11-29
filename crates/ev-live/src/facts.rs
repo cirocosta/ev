@@ -107,10 +107,10 @@ impl SessionFacts {
         let (root, skills) = transcript.skills();
         let (_, sources) = transcript.instructions();
         Self {
-            provider: str_of(&settings.provider, prev.map(|p| &p.provider)),
-            permissions: str_of(&settings.permissions, prev.map(|p| &p.permissions)),
+            provider: shared_str(&settings.provider, prev.map(|p| &p.provider)),
+            permissions: shared_str(&settings.permissions, prev.map(|p| &p.permissions)),
             created: session.created,
-            cwd: str_of(&session.cwd, prev.map(|p| &p.cwd)),
+            cwd: shared_str(&session.cwd, prev.map(|p| &p.cwd)),
             native_file_root: session.created.is_some()
                 && session.cwd.starts_with('/')
                 && session.pod.is_none()
@@ -118,7 +118,7 @@ impl SessionFacts {
                 && session.volume.is_none()
                 && session.discovery.is_none(),
             pod_workspace: session.pod.as_ref().map(|pod| {
-                str_of(
+                shared_str(
                     pod.workspace(&session.cwd),
                     prev.and_then(|p| p.pod_workspace.as_ref()),
                 )
@@ -134,7 +134,7 @@ impl SessionFacts {
                 .meta
                 .description
                 .as_ref()
-                .map(|e| str_of(&e.text, prev.and_then(|p| p.meta_description.as_ref()))),
+                .map(|e| shared_str(&e.text, prev.and_then(|p| p.meta_description.as_ref()))),
             goal: shared(state.goal.as_ref(), prev.and_then(|p| p.goal.as_ref())),
             label: shared(state.label.as_ref(), prev.and_then(|p| p.label.as_ref())),
             source_seq: state.source_seq(),
@@ -162,7 +162,7 @@ impl SessionFacts {
                 prev.and_then(|p| p.planning.as_ref()),
             ),
             planning_busy: state.planning_switch_blocker(),
-            waiting: str_of(&waiting(transcript), prev.map(|p| &p.waiting)),
+            waiting: shared_str(&waiting(transcript), prev.map(|p| &p.waiting)),
             started: last
                 .filter(|turn| turn.end.is_none())
                 .map(|turn| turn.start),
@@ -211,14 +211,20 @@ fn waiting(transcript: &Transcript) -> String {
         .unwrap_or_default()
 }
 
-fn str_of(now: &str, prev: Option<&Arc<str>>) -> Arc<str> {
+/// The same for a string.
+pub(crate) fn shared_str(now: &str, prev: Option<&Arc<str>>) -> Arc<str> {
     match prev {
         Some(prev) if **prev == *now => Arc::clone(prev),
         _ => now.into(),
     }
 }
 
-fn shared<T: PartialEq + Clone>(now: Option<&T>, prev: Option<&Arc<T>>) -> Option<Arc<T>> {
+/// The `Arc` of `now`: the previous one when it holds an equal value, so
+/// consecutive snapshots share it and nothing is cloned.
+pub(crate) fn shared<T: PartialEq + Clone>(
+    now: Option<&T>,
+    prev: Option<&Arc<T>>,
+) -> Option<Arc<T>> {
     let now = now?;
     match prev {
         Some(prev) if **prev == *now => Some(Arc::clone(prev)),
