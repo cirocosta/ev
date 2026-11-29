@@ -1310,6 +1310,61 @@ fn a_pill_follows_text_added_before_it_outside_the_field() {
 }
 
 #[test]
+fn an_arrow_up_into_a_pill_does_not_open_its_editor() {
+    let (mut rig, _ledger) = rig();
+    rig.type_text("see @acme/app ");
+    rig.enter(true);
+    // the second line's caret sits under the pill's middle
+    rig.type_text("see ap");
+    rig.key(Key::Up, Modifiers::NONE, code::ARROW_UP);
+    rig.pump();
+    assert!(
+        rig.rect_of("Done").is_none(),
+        "an arrow is no click: the pill's editor stays shut"
+    );
+    // a click inside the pill still opens it: the pill has no node of
+    // its own, so walk clicks along the first line until one lands on it
+    let (x, y, _, _) = rig
+        .rect_of("Send a message. Type @ to add context")
+        .expect("the message field");
+    let opened = (0..120).any(|step| {
+        rig.click(x + 2.0 * step as f32, y + 12.0);
+        rig.pump();
+        rig.rect_of("Done").is_some()
+    });
+    assert!(opened, "a click on the pill opens its editor");
+}
+
+#[test]
+fn a_reference_is_not_attached_while_an_input_method_composes() {
+    use ev_host::{TextEvent, Time};
+    let (mut rig, _ledger) = rig();
+    rig.type_text("see @acme/app");
+    // marked text that starts with a space would end the token
+    rig.send(Event::Text(
+        TextEvent::Compose {
+            text: " ni".to_owned(),
+            selection: (3, 3),
+            replacement: None,
+        },
+        Time::default(),
+    ));
+    rig.pump();
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("see @acme/app ni"),
+        "the token stays words while the input method composes"
+    );
+    // the committed text attaches it
+    rig.send(Event::Text(
+        TextEvent::Commit(" 你".to_owned()),
+        Time::default(),
+    ));
+    rig.pump();
+    assert_eq!(rig.desk().start_message(), Some("see app 你"));
+}
+
+#[test]
 fn a_recent_source_pinned_otherwise_is_still_offered_beside_its_pill() {
     let (mut rig, ledger) = rig();
     rig.type_text("look at @acme/app#dev ");

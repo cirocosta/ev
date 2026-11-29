@@ -541,7 +541,7 @@ fn card(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, draft: &mut Draft) 
                 ui.request_frame();
             }
         }
-        if draft.refs.clicked_inside(&mut draft.message) {
+        if response.response.clicked && draft.refs.open_clicked_pill(&mut draft.message) {
             ui.request_frame();
         }
         // Start and Enter check the draft as it is after this frame's edits,
