@@ -2,6 +2,7 @@
 import EvKit
 import Foundation
 import Testing
+import UIKit
 
 /// Stands in for the server's command route for plan handoffs: records
 /// each body sent and holds its answer until the test gives one.
@@ -156,4 +157,16 @@ private func until(_ model: SessionModel, _ phase: PlanHandoff.Phase) async {
     handoffs.answer()
     try await task.value
     await until(model, .settled)
+}
+
+/// Code in a plan is never hyphenated: a wrapped `.unwrap()` read
+/// `.un-wrap()` in a real plan review.
+@MainActor
+@Test func planCodeIsNotHyphenated() {
+    let traits = UITraitCollection(preferredContentSizeCategory: .large)
+    let code = PlanSelectableText(text: "call `stream.set_nonblocking(false).unwrap()`", style: .body, comment: nil)
+        .attributed(compatibleWith: traits)
+    let at = (code.string as NSString).range(of: "unwrap").location
+    #expect(code.attribute(PlanSelectableText.language, at: at, effectiveRange: nil) as? String == "zxx")
+    #expect(code.attribute(PlanSelectableText.language, at: 0, effectiveRange: nil) == nil, "prose keeps its language")
 }

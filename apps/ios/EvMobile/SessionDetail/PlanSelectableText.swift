@@ -60,7 +60,9 @@ struct PlanSelectableText: UIViewRepresentable {
         return CGSize(width: width, height: ceil(size.height))
     }
 
-    private func attributed(compatibleWith traits: UITraitCollection) -> NSAttributedString {
+    static let language = NSAttributedString.Key(kCTLanguageAttributeName as String)
+
+    func attributed(compatibleWith traits: UITraitCollection) -> NSAttributedString {
         let parsed = MarkdownText.styled(text)
         let result = NSMutableAttributedString(string: "")
         let base = UIFont.preferredFont(forTextStyle: style.font, compatibleWith: traits)
@@ -80,6 +82,9 @@ struct PlanSelectableText: UIViewRepresentable {
             if intent.contains(.code) {
                 attributes[.font] = UIFont.monospacedSystemFont(ofSize: codeSize, weight: .regular)
                 attributes[.backgroundColor] = UIColor(Theme.fill)
+                // code is no language: typeset as English, a wrapped
+                // `.unwrap()` read `.un-wrap()` in a real plan review.
+                attributes[Self.language] = "zxx"
             }
             if intent.contains(.strikethrough) {
                 attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
