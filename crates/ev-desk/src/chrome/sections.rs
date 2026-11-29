@@ -351,7 +351,7 @@ struct Rows {
     /// calls list showed, when the rows were built.
     cwd: usize,
     calls: u64,
-    goal_turn: String,
+    goal_usage: String,
     next: String,
     plan_progress: String,
     instructions: String,
@@ -455,10 +455,12 @@ impl Rows {
 
         if facts_part(|o, n| !same(o.goal.as_ref(), n.goal.as_ref())) {
             any = true;
-            self.goal_turn.clear();
-            if let Some(goal) = &facts.goal {
-                self.goal_turn = format!("Turn {} of {}", goal.used, goal.budget);
-            }
+            self.goal_usage = facts.goal.as_ref().map_or_else(String::new, |goal| {
+                goal.token_budget.map_or_else(
+                    || "No token limit".into(),
+                    |cap| format!("{} of {cap} tokens used", goal.tokens_used),
+                )
+            });
         }
         if facts_part(|o, n| !same(o.label.as_ref(), n.label.as_ref())) {
             any = true;
@@ -1142,7 +1144,12 @@ fn goal(
         .align(Align::Start, Align::Center);
     ui.container(Id::new("status"), &status, |ui| {
         ui.label(Id::new("word"), word, &ink(&look.medium, paint), false);
-        ui.label(Id::new("turn"), &rows.goal_turn, &look.small, false);
+        ui.label(
+            Id::new("token-budget"),
+            &rows.goal_usage,
+            &look.small,
+            false,
+        );
     });
     let controls = Style::row()
         .size(Sizing::GROW, Sizing::FIT)

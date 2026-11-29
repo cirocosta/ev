@@ -5742,57 +5742,34 @@ async fn async_question_routes_fence_identical_cards_on_other_owners_and_archive
 }
 
 #[tokio::test]
-async fn goal_extension_routes_publish_eligibility_and_exact_receipts() {
-    let (root, app) = fixture(true);
+async fn retired_goal_turn_budget_requests_do_not_change_state() {
+    let (_root, app) = fixture(true);
     let id = "d".repeat(32);
-    let goal = "a".repeat(32);
-    let operation = "b".repeat(32);
-    let commands = format!("/v1/sessions/{id}/commands");
-    let preview = format!("/v1/sessions/{id}/goal/extension");
-    let journal = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
-    let records = [
-        json!({"type":"session","session":{"id":id,"cwd":root.path(),"settings":{"provider":"unconfigured-goal-test"}}}),
-        json!({"type":"goal","goal":{"action":"set","id":goal,"objective":"Ship","budget":1}}),
-        json!({"type":"turn.start","turn_start":{"id":"t"}}),
-        json!({"type":"turn.end","turn_end":{"id":"t","status":"done","goal":goal}}),
-        json!({"type":"goal","goal":{"action":"limit","id":goal,"limit":"turns"}}),
-    ];
-    let mut contents = String::new();
-    for (i, mut record) in records.into_iter().enumerate() {
-        record["seq"] = json!(i + 1);
-        record["time"] = json!("2026-11-23T10:00:00Z");
-        contents.push_str(&record.to_string());
-        contents.push('\n');
-    }
-    std::fs::write(journal, contents).unwrap();
-    let response = request(app.clone(), "GET", &preview, "").await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["cache-control"], "no-store");
+    let create = json!({"id":id,"general":true}).to_string();
     assert_eq!(
-        value(response).await,
-        json!({"goal_id":goal,"revision":5,"objective":"Ship","turn_limit":1,"turns_used":1,"min_additional_turns":1,"max_additional_turns":99})
-    );
-    let mut command = json!({"type":"goal.extend","goal_id":goal,"revision":4,"additional_turns":3,"operation_id":operation});
-    let response = request(app.clone(), "POST", &commands, &command.to_string()).await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(value(response).await["reason"], "goal_extend_stale");
-    command["revision"] = json!(5);
-    let mut unknown = command.clone();
-    unknown["budget"] = json!(42);
-    assert_eq!(
-        request(app.clone(), "POST", &commands, &unknown.to_string())
+        request(app.clone(), "POST", "/v1/sessions", &create)
             .await
             .status(),
-        StatusCode::BAD_REQUEST
+        StatusCode::CREATED
     );
-    for _ in 0..2 {
-        let response = request(app.clone(), "POST", &commands, &command.to_string()).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            value(response).await,
-            json!({"seq":6,"goal_extension":{"operation_id":operation,"goal_id":goal,"turn_limit":4}})
-        );
+    let session = app.sessions.get(&id).unwrap();
+    let before = session.last_seq();
+    let commands = format!("/v1/sessions/{id}/commands");
+    let goal = "a".repeat(32);
+    let operation = "b".repeat(32);
+    for body in [
+        json!({"type":"goal.set","id":goal,"objective":"Ship","budget":8}),
+        json!({"type":"goal.edit","budget":8}),
+        json!({"type":"goal.extend","goal_id":goal,"revision":4,"additional_turns":3,"operation_id":operation}),
+        json!({"type":"input.submit","id":operation,"text":"Continue","mode":"queue","goal_extension":{}}),
+    ] {
+        let response = request(app.clone(), "POST", &commands, &body.to_string()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
     }
+    let preview = format!("/v1/sessions/{id}/goal/extension");
+    let response = request(app.clone(), "GET", &preview, "").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(session.last_seq(), before);
     app.sessions.shutdown().unwrap();
 }
 

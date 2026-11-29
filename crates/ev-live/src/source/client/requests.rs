@@ -199,19 +199,13 @@ async fn send(
 /// The wire form of a goal change.
 fn goal_command(goal: GoalCommand) -> Wire {
     match goal {
-        GoalCommand::Set {
+        GoalCommand::Set { id, objective } => Wire::GoalSet(command::GoalSet {
             id,
             objective,
-            budget,
-        } => Wire::GoalSet(command::GoalSet {
-            id,
-            objective,
-            budget,
             token_budget: None,
         }),
-        GoalCommand::Edit { objective, budget } => Wire::GoalEdit(command::GoalEdit {
+        GoalCommand::Edit { objective } => Wire::GoalEdit(command::GoalEdit {
             objective,
-            budget,
             token_budget: None,
         }),
         GoalCommand::Pause => Wire::GoalPause(command::Empty {}),

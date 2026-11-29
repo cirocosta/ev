@@ -1749,7 +1749,7 @@ fn restart_pauses_goal_even_when_crash_precedes_first_input() {
                 &mut owner,
                 "goal",
                 "goal",
-                json!({"id":new_id(),"action":"set","objective":"unfinished","budget":3}),
+                json!({"id":new_id(),"action":"set","objective":"unfinished"}),
                 AppendClass::Normal,
             )
             .unwrap();
@@ -3331,7 +3331,7 @@ fn goal_call(name: &str, arguments: Value) -> Message {
 }
 
 #[test]
-fn a_milestone_keeps_the_goal_working_and_renews_its_turns() {
+fn a_milestone_keeps_the_goal_working_without_resetting_usage() {
     let script = Script::new(vec![]);
     let script = Script {
         disable: Some(script.release.clone()),
@@ -3348,11 +3348,11 @@ fn a_milestone_keeps_the_goal_working_and_renews_its_turns() {
     session
         .goal(
             "client",
-            json!({"id":id,"action":"set","objective":"Triage every batch","budget":2}),
+            json!({"id":id,"action":"set","objective":"Triage every batch","token_budget":2000}),
         )
         .unwrap();
     let since = session.info()["goal"]["since"].as_u64().unwrap();
-    // the first turn ends without a word on the goal: one turn used.
+    // the first turn ends without recording a milestone.
     wait(|| script.requests().len() == 2);
     script.reply(goal_call("get_goal", json!({})));
     script.release.store(true, Ordering::Release);
@@ -3364,7 +3364,8 @@ fn a_milestone_keeps_the_goal_working_and_renews_its_turns() {
     assert_eq!(goal["status"], "working");
     assert_eq!(goal["milestones"], 1);
     assert_eq!(goal["milestone"], "Triaged the first batch");
-    assert_eq!(goal["used"], 0, "a milestone starts the turn count again");
+    assert_eq!(goal["tokens_used"], 5);
+    assert_eq!(goal["token_budget"], 2000);
     let answer = script.requests()[3]
         .messages
         .iter()
@@ -3470,7 +3471,6 @@ fn working_model_completes_only_the_goal_revision_it_observed() {
     wait(|| script.requests().len() == 6);
     script.release.store(true, Ordering::Release);
     done(&session);
-    wait(|| session.info()["goal"]["used"] == 2);
     let goal = session.info()["goal"].clone();
     assert_eq!(goal["status"], "complete");
     let events = session.events();
@@ -3510,7 +3510,7 @@ fn goal_blocks_after_three_empty_continuations() {
         )
         .unwrap();
     wait(|| session.info()["goal"]["status"] == "blocked");
-    assert_eq!(session.info()["goal"]["used"], 4);
+    assert_eq!(session.info()["goal"]["tokens_used"], 20);
     assert_eq!(script.requests().len(), 4);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -3565,7 +3565,7 @@ fn goal_token_budget_skips_effects_and_requests_a_wrap_up() {
     assert_eq!(session.info()["goal"]["status"], "budget_limited");
     assert_eq!(session.info()["status"], "running");
     script.release.store(true, Ordering::Release);
-    wait(|| session.info()["goal"]["used"] == 1);
+    done(&session);
     assert_eq!(session.info()["goal"]["tokens_used"], 10);
     let requests = script.requests();
     assert_eq!(requests.len(), 2);

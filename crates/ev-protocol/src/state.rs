@@ -649,13 +649,6 @@ impl State {
     fn apply_input(&mut self, seq: u64, input: Option<Cow<'_, Input>>) -> Result<(), String> {
         self.check_input_event(input.as_deref())?;
         let input = input.expect("validated input");
-        if let Some(extension) = &input.goal_extension {
-            self.goal
-                .as_mut()
-                .expect("validated goal extension")
-                .extend(extension.turn_limit);
-            self.last_goal_change = seq;
-        }
         // a compaction request answers no plan and resumes no delegation:
         // its turn sends the model nothing.
         if !input.compact {
@@ -908,7 +901,6 @@ impl State {
             .as_mut()
             .filter(|g| !end.goal.is_empty() && g.id == end.goal)
         {
-            goal.used = goal.used.saturating_add(1);
             let tokens = u64::try_from(end.usage.input_tokens.max(0)).unwrap_or_default()
                 + u64::try_from(end.usage.output_tokens.max(0)).unwrap_or_default();
             goal.tokens_used = goal.tokens_used.saturating_add(tokens);

@@ -331,18 +331,14 @@ impl std::error::Error for UploadError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GoalCommand {
     /// Sets the goal. The `id` makes a repeat start no second goal; take
-    /// it from [`GoalCommand::set`]. A `budget` of zero takes the
-    /// server's default.
+    /// it from [`GoalCommand::set`].
     Set {
         id: String,
         objective: String,
-        budget: u32,
     },
-    /// Changes the objective, the budget, or both; an empty objective and
-    /// a zero budget keep theirs.
+    /// Changes the objective without changing the token budget.
     Edit {
         objective: String,
-        budget: u32,
     },
     Pause,
     Resume,
@@ -351,11 +347,10 @@ pub enum GoalCommand {
 
 impl GoalCommand {
     /// A new goal with a fresh id.
-    pub fn set(objective: &str, budget: u32) -> Self {
+    pub fn set(objective: &str) -> Self {
         Self::Set {
             id: ev_client::new_input_id(),
             objective: objective.into(),
-            budget,
         }
     }
 }

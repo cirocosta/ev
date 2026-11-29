@@ -257,7 +257,6 @@ impl Desk {
             },
             Field::Goal => Command::Goal(GoalCommand::Edit {
                 objective: text.clone(),
-                budget: 0,
             }),
         };
         let request = hub.request(key, command);

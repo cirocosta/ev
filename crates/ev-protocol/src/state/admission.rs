@@ -170,41 +170,6 @@ impl State {
         input.check_plan_revision()?;
         input.check_compact()?;
         input.check_turn()?;
-        if let Some(extension) = &input.goal_extension {
-            let goal = self.goal.as_ref().ok_or("no goal to extend")?;
-            if input.from != crate::INPUT_FROM_GOAL
-                || !valid_id(&input.id)
-                || input.mode != QUEUE
-                || input.text.is_empty()
-                || input.implementation.is_some()
-                || input.plan_revision.is_some()
-                || input.compact
-                || input.resume.is_some()
-                || input.review.is_some()
-                || input.voice.is_some()
-                || !input.attachments.is_empty()
-                || self.closed
-                || self.turn.is_some()
-                || !self.queue.is_empty()
-                || self.planning.as_ref().is_some_and(|p| p.enabled)
-                || self
-                    .delegations()
-                    .iter()
-                    .any(|d| !d.paused && (!d.terminal() || !d.delivered))
-                || extension.goal_id != goal.id
-                || extension.revision != self.goal_revision()
-                || goal.status != crate::GOAL_BUDGET_LIMITED
-                || goal.tokens_exhausted()
-                || goal.limit == Some(crate::GoalLimit::Tokens)
-                || goal.used < goal.budget
-                || extension.additional_turns == 0
-                || goal.budget.checked_add(extension.additional_turns) != Some(extension.turn_limit)
-                || extension.turn_limit > crate::MAX_GOAL_BUDGET
-                || extension.turn_limit <= goal.used
-            {
-                return Err("invalid goal extension input".into());
-            }
-        }
         if self.seen.contains_key(&input.id) {
             return Err(format!("duplicate input {}", input.id));
         }

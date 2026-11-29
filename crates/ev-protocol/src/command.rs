@@ -13,7 +13,6 @@
 //! taking control on acceptance.
 use serde::{Deserialize, Serialize};
 
-use crate::event::is_zero;
 use crate::{
     Attachment, Edited, PlanImplementation, ProjectAssociationAck, Reply, Review, VoiceInput,
 };
@@ -57,8 +56,6 @@ pub enum Command {
     GoalPause(Empty),
     #[serde(rename = "goal.resume")]
     GoalResume(Empty),
-    #[serde(rename = "goal.extend")]
-    GoalExtend(GoalExtend),
     #[serde(rename = "goal.clear")]
     GoalClear(Empty),
     /// Moves the session to another work project.
@@ -78,16 +75,6 @@ pub const MAX_SHELL_COMMAND_BYTES: usize = 64 << 10;
 pub struct ShellCommand {
     pub id: String,
     pub command: String,
-}
-
-/// Extend the exact goal the client reviewed; the operation id also names its input.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GoalExtend {
-    pub goal_id: String,
-    pub revision: u64,
-    pub additional_turns: u32,
-    pub operation_id: String,
 }
 
 /// A command with no fields.
@@ -145,7 +132,6 @@ impl From<InputCommand> for crate::Input {
             voice: value.voice,
             compact: value.compact,
             from: String::new(),
-            goal_extension: None,
         }
     }
 }
@@ -321,8 +307,6 @@ pub struct Planning {
 pub struct GoalSet {
     pub id: String,
     pub objective: String,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub budget: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_budget: Option<u64>,
 }
@@ -332,8 +316,6 @@ pub struct GoalSet {
 pub struct GoalEdit {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub objective: String,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub budget: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_budget: Option<u64>,
 }
@@ -406,9 +388,6 @@ pub struct Accepted {
     /// Clearing the title records an explicit null inside the receipt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title_edit: Option<TitleEdit>,
-    /// The original acceptance of `goal.extend`; `seq` names its input.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub goal_extension: Option<crate::GoalExtensionReceipt>,
 }
 
 #[cfg(test)]

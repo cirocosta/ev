@@ -744,11 +744,7 @@ impl Transcript {
                 }
             }
         }
-        let mode = modes::Before::capture(
-            &self.state,
-            e,
-            moved.input.as_deref().or(e.input.as_deref()),
-        );
+        let mode = modes::Before::capture(&self.state, e);
         if let Err(err) = self.state.apply_with(e, moved) {
             // step over an event that the fold refused, so the rest still
             // shows.

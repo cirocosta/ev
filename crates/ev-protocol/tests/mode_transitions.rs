@@ -175,16 +175,31 @@ fn audits_emit_only_actual_lifecycle_changes_including_return_to_working() {
 }
 
 #[test]
-fn exhausted_budget_records_the_pause_once() {
-    let transcript = replay(&history([
-        json!({"type":"goal","goal":{"action":"set","id":"g","objective":"Scope","budget":1}}),
-        audit("not_done"),
-        audit("not_done"),
-    ]));
+fn token_limit_edit_and_resume_agree_in_owned_and_borrowed_transcripts() {
+    let events = history([
+        json!({"type":"goal","goal":{"action":"set","id":"g","objective":"Scope","token_budget":1}}),
+        json!({"type":"turn.start","turn_start":{"id":"t"}}),
+        json!({"type":"turn.end","turn_end":{"id":"t","status":"done","goal":"g","usage":{"input_tokens":1}}}),
+        goal("limit"),
+        json!({"type":"goal","goal":{"action":"edit","id":"g","token_budget":0}}),
+        goal("resume"),
+    ]);
+    let borrowed = replay(&events);
+    let mut owned = Transcript::default();
+    for e in events {
+        owned.push_owned(Box::new(e));
+    }
+    assert_eq!(owned, borrowed);
     assert_eq!(
-        transitions(&transcript),
-        [Mode::GoalStarted, Mode::GoalPaused]
+        transitions(&owned),
+        [
+            Mode::GoalStarted,
+            Mode::GoalBudgetLimited,
+            Mode::GoalResumed
+        ]
     );
+    let goal = owned.state.goal.unwrap();
+    assert_eq!((goal.tokens_used, goal.token_budget), (1, None));
 }
 
 #[test]
