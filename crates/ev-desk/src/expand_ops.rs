@@ -462,10 +462,11 @@ impl Desk {
             if !tab.data.contains_presented(point) {
                 return None;
             }
+            let keyed = tab.data.diagram_keyed_expand(opener);
             let surface = tab.data.view().surface();
             let hit = surface.hit(point)?;
             (hit.hit == Some(crate::feed::hit::EXPAND_CONTROL)
-                && opener == crate::feed::FeedTab::diagram_expand_id(tab.serial, hit.id)
+                && keyed == Some(hit.id)
                 && surface.hit_is_current(&hit))
             .then_some((tab.serial, hit.id))
         });
@@ -491,6 +492,7 @@ impl Desk {
             let surface = preview.view.surface();
             let hit = surface.hit(point)?;
             (hit.hit == Some(crate::feed::hit::EXPAND_CONTROL)
+                && preview.diagram_keyed_expand(opener) == Some(hit.id)
                 && surface.hit_is_current(&hit)
                 && !preview.list().feed().sources().contains(&hit.id))
             .then_some((view.serial, hit.id))

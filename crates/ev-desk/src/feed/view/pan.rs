@@ -54,10 +54,9 @@ impl FeedTab {
         self.poses.track_headers(self.view.surface(), scale)
     }
 
-    pub(crate) fn diagram_expand_id(serial: u64, row: u64) -> Id {
-        let resource = crate::pane_ops::resource_node(crate::panes::Resource::Session(serial));
-        let scope = Id::within(resource, Id::new("tab").with(serial));
-        Id::within(scope, Id::new("diagram-header").with(row).with(2))
+    /// The row whose drawing's Expand button has keyboard focus `focused`.
+    pub(crate) fn diagram_keyed_expand(&self, focused: Id) -> Option<u64> {
+        self.poses.keyed_expand(focused)
     }
 
     pub(crate) fn diagram_header_controls(

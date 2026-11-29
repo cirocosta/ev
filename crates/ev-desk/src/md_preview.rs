@@ -938,6 +938,11 @@ impl MdPreview {
         self.poses.keyed(focused)
     }
 
+    /// The row whose drawing's Expand button has keyboard focus `focused`.
+    pub(crate) fn diagram_keyed_expand(&self, focused: Id) -> Option<u64> {
+        self.poses.keyed_expand(focused)
+    }
+
     /// Pans the drawing whose header action has keyboard focus; returns
     /// whether it moved.
     pub(crate) fn key_pan(
