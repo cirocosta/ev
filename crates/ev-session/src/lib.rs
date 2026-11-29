@@ -3831,6 +3831,16 @@ fn summarize(
     if let Some(plan) = state.plan() {
         object.insert("plan".into(), plan);
     }
+    // a presented plan waits for review only while no turn runs.
+    if let Some(proposal) = state
+        .view
+        .planning
+        .as_ref()
+        .filter(|p| p.enabled && state.turn.is_none())
+        .and_then(|p| p.proposal.as_ref())
+    {
+        object.insert("proposal".into(), json!(proposal));
+    }
     if let Some(workspace) = &state.workspace {
         object.insert("provisioning".into(), workspace.clone());
     }

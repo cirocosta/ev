@@ -245,6 +245,10 @@ pub struct SessionInfo {
     /// The question that waits for the reader.
     #[serde(default)]
     pub question: Option<Question>,
+    /// The plan presented in Plan mode that waits for review while no
+    /// turn runs.
+    #[serde(default)]
+    pub proposal: Option<ev_protocol::PlanProposal>,
     /// Jev's verdict on the last turn, or `checking` while one is due.
     #[serde(default)]
     pub jev: Option<Verdict>,
