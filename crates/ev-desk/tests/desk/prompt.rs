@@ -329,3 +329,52 @@ fn a_turn_with_no_prompt_bubble_keeps_prompt_on_its_end_line() {
         });
     assert_eq!(end, Some(true));
 }
+
+#[test]
+fn a_prompt_sent_while_its_turn_runs_acts_on_that_turn() {
+    use common::screen::{self, rows_where};
+    use ev_host::{Event, Pointer, PointerKind};
+
+    // the turn runs, and a second prompt steers it
+    let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
+    let mut running = text.lines().take(9).collect::<Vec<_>>().join("\n");
+    running.push_str(concat!(
+        "\n",
+        r#"{"seq":10,"time":"2026-10-18T10:00:33Z","type":"input","input":{"id":"i2","text":"also check the docs","mode":"steer"}}"#,
+        "\n",
+        r#"{"seq":11,"time":"2026-10-18T10:00:33Z","type":"message","message":{"role":"user","text":"also check the docs","input":"i2"}}"#,
+    ));
+    let mut rig = Rig::with_journal(&running);
+    let users = |rig: &mut Rig| {
+        rows_where(
+            rig,
+            |b| matches!(b, RowBody::Text(t) if t.role == ev_live::row::model::Role::User),
+        )
+    };
+    rig.settle("both prompts are in", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot()
+                .rows
+                .iter()
+                .filter(|row| matches!(&*row.body, RowBody::Text(b) if b.role == ev_live::row::model::Role::User))
+                .count()
+                == 2
+        })
+    });
+    let turn = rows_where(&mut rig, |b| matches!(b, RowBody::Turn(_)))[0];
+    let steered = users(&mut rig)[1];
+    let rect = screen::row(&mut rig, steered.1)
+        .expect("the steered prompt on screen")
+        .rect;
+    let at = (rect.x + rect.w - 40.0, rect.y + rect.h / 2.0);
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, at)));
+    rig.pump();
+    rig.pump();
+    rig.click_label("Collapse turn");
+    rig.nudge();
+    assert_eq!(
+        rig.desk().feed().unwrap().fold_open(turn.0),
+        Some(false),
+        "the steered prompt's Collapse folds its turn"
+    );
+}
