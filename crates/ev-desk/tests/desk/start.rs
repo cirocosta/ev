@@ -1096,3 +1096,43 @@ fn undo_and_redo_of_a_pill_keep_its_source() {
     assert_eq!(inputs.len(), 1, "the redone pill is a source");
     assert_eq!(inputs[0].repository, "https://github.com/cirocosta/ev.git");
 }
+
+#[test]
+fn two_sources_with_one_short_name_get_two_folders_and_a_rename_cannot_collide() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("compare @acme/app with @other/app ");
+    // onto the second pill: its editor refuses the first one's folder
+    rig.key(Key::Left, Modifiers::NONE, code::ARROW_LEFT);
+    rig.key(Key::Left, Modifiers::NONE, code::ARROW_LEFT);
+    rig.enter(false);
+    rig.pump();
+    rig.cmd('a', code::A);
+    rig.type_text("app");
+    rig.enter(false);
+    rig.pump();
+    let drawn = labels(&rig);
+    assert!(
+        drawn.iter().any(|l| l == "Another source is already ./app"),
+        "{drawn:?}"
+    );
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.pump();
+    rig.click_label("Start");
+    rig.settle("the inputs were sent", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    let volumes = ledger.volumes.lock().unwrap();
+    let got: Vec<_> = volumes[0]
+        .1
+        .inputs
+        .iter()
+        .map(|i| (i.name.as_str(), i.repository.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("app", "https://github.com/acme/app.git"),
+            ("other-app", "https://github.com/other/app.git")
+        ]
+    );
+}

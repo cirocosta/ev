@@ -1572,8 +1572,9 @@ pub(crate) fn editor(
     });
     if remove {
         refs.remove_open(message);
-    } else if done {
-        refs.apply(taken);
+    } else if done && !refs.apply(taken) {
+        // its reason shows in the next frame, not at the next key
+        ui.request_frame();
     } else if close {
         refs.close_editor();
     }
