@@ -155,8 +155,8 @@ pub(crate) fn page(
         response = Some(declared);
     });
     match header {
-        Some((index, crate::feed::pose::Action::Fit)) => out.fit = Some(index),
-        Some((index, crate::feed::pose::Action::Source)) => {
+        Some((index, crate::diagram::pose::Action::Fit)) => out.fit = Some(index),
+        Some((index, crate::diagram::pose::Action::Source)) => {
             preview.toggle_source(index);
             ui.request_frame();
         }

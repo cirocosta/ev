@@ -11,7 +11,6 @@ pub mod copy;
 pub mod hit;
 pub mod model;
 pub mod paint;
-pub(crate) mod pose;
 pub mod search;
 pub mod view;
 

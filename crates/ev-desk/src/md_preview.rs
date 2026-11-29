@@ -136,11 +136,11 @@ impl Row for PreviewRow {
     }
 }
 
-impl crate::feed::pose::PoseRow for PreviewRow {
+impl crate::diagram::pose::PoseRow for PreviewRow {
     fn diagram_rev(&self) -> Option<u32> {
         match self {
             PreviewRow::Feed(row, _) => {
-                crate::feed::pose::PoseRow::diagram_rev(row).map(|_| self.rev())
+                crate::diagram::pose::PoseRow::diagram_rev(row).map(|_| self.rev())
             }
             _ => None,
         }
@@ -631,7 +631,7 @@ pub struct MdPreview {
     list: PreviewList,
     code_headers: crate::feed::copy::CodeHeaders,
     /// The ready diagrams' poses and headers.
-    poses: crate::feed::pose::Poses,
+    poses: crate::diagram::pose::Poses,
     /// The last paint presented the poses; a preview off screen lets
     /// their detail go.
     poses_painted: bool,
@@ -717,7 +717,7 @@ impl MdPreview {
             view,
             list,
             code_headers: crate::feed::copy::CodeHeaders::default(),
-            poses: crate::feed::pose::Poses::default(),
+            poses: crate::diagram::pose::Poses::default(),
             poses_painted: false,
             waker: cx.waker.clone(),
             diagram_keys: Arc::default(),
@@ -890,7 +890,7 @@ impl MdPreview {
         &mut self,
         ui: &mut ev_ui::Ui,
         styles: &Styles,
-    ) -> Option<(usize, crate::feed::pose::Action)> {
+    ) -> Option<(usize, crate::diagram::pose::Action)> {
         // the expanded drawing covers the page and owns its own actions
         if self.expanded.is_some() {
             self.poses.unkey();
@@ -909,24 +909,24 @@ impl MdPreview {
     }
 
     /// The ready drawing whose body is under `point`.
-    pub(crate) fn diagram_at(&self, point: Point) -> Option<crate::feed::pose::Scene> {
-        crate::feed::pose::Poses::diagram_at(&self.view, point)
+    pub(crate) fn diagram_at(&self, point: Point) -> Option<crate::diagram::pose::Scene> {
+        crate::diagram::pose::Poses::diagram_at(&self.view, point)
     }
 
     /// The drawing under `point` when it is wider than its body now.
-    pub(crate) fn pan_at(&self, point: Point) -> Option<crate::feed::pose::Scene> {
+    pub(crate) fn pan_at(&self, point: Point) -> Option<crate::diagram::pose::Scene> {
         self.poses.pan_at(&self.view, point)
     }
 
     /// Whether `scene` is still the presented drawing of its row.
-    pub(crate) fn scene_current(&self, scene: crate::feed::pose::Scene) -> bool {
-        crate::feed::pose::scene(&self.view, scene.row) == Some(scene)
+    pub(crate) fn scene_current(&self, scene: crate::diagram::pose::Scene) -> bool {
+        crate::diagram::pose::scene(&self.view, scene.row) == Some(scene)
     }
 
     /// Moves a ready drawing sideways under its body; returns whether it moved.
     pub(crate) fn pan_scene_by(
         &mut self,
-        scene: crate::feed::pose::Scene,
+        scene: crate::diagram::pose::Scene,
         by: f32,
         retirement: TileRetirement<'_>,
     ) -> bool {
@@ -957,7 +957,7 @@ impl MdPreview {
     /// Zooms a ready drawing about `point`; returns whether it changed.
     pub(crate) fn magnify_scene(
         &mut self,
-        scene: crate::feed::pose::Scene,
+        scene: crate::diagram::pose::Scene,
         amount: f32,
         point: Point,
         retirement: TileRetirement<'_>,

@@ -47,7 +47,7 @@ pub(crate) struct Observer {
     #[cfg(test)]
     sampled_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
-    pub(super) published_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(crate) published_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Observer {

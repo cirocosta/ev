@@ -15,8 +15,7 @@ use super::MdPreview;
 // both decoded and ready handles. the shared batch cap bounds themed trees,
 // whose heap sizes are not reported by usvg.
 const TILE_SIDE: usize = ev_raster::diagram::TILE as usize;
-const TILE_BYTES: usize =
-    super::expanded::refine::MAX_RETIRED_TILES * TILE_SIDE * TILE_SIDE * 4 * 2;
+const TILE_BYTES: usize = crate::diagram::refine::MAX_RETIRED_TILES * TILE_SIDE * TILE_SIDE * 4 * 2;
 
 #[derive(Default)]
 pub(crate) struct RetiredTiles {
@@ -97,7 +96,7 @@ enum Payload {
         _view: Box<super::expanded::Expanded>,
     },
     Keys {
-        _keys: Arc<super::expanded::observe::Keys>,
+        _keys: Arc<crate::diagram::observe::Keys>,
     },
     Tiles {
         tiles: RetiredTiles,
@@ -169,7 +168,7 @@ impl Retirement {
         self.enqueue(hub, Payload::Expanded { _view: view });
     }
 
-    pub(super) fn keys(&self, hub: &Hub, keys: Arc<super::expanded::observe::Keys>) {
+    pub(super) fn keys(&self, hub: &Hub, keys: Arc<crate::diagram::observe::Keys>) {
         self.enqueue(hub, Payload::Keys { _keys: keys });
     }
 
@@ -264,7 +263,7 @@ mod tests {
             ev_live::Wakes::new(|| {}),
             ev_live::Config::default(),
         );
-        let keys = Arc::new(super::super::expanded::observe::Keys(Vec::new()));
+        let keys = Arc::new(crate::diagram::observe::Keys(Vec::new()));
         let weak = Arc::downgrade(&keys);
         retirement.keys(&hub, keys);
         assert!(weak.upgrade().is_none());

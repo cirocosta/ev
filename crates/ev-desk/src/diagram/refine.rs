@@ -113,12 +113,12 @@ impl Refinement {
         changed
     }
 
-    pub(super) fn admission_changed(&self, pictures: &Pictures) -> bool {
+    pub(crate) fn admission_changed(&self, pictures: &Pictures) -> bool {
         self.denied_at
             .is_some_and(|seen| seen != pictures.refinement.release_generation())
     }
 
-    pub(super) fn close(&mut self, retired: &mut Vec<RetiredImage>) {
+    pub(crate) fn close(&mut self, retired: &mut Vec<RetiredImage>) {
         self.denied_at = None;
         // cancel pending registrations before handing ready ones to retirement.
         let mut ready = |tile: &mut Tile| tile.registration.retain_ready(retired);

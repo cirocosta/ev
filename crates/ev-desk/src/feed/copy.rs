@@ -188,7 +188,7 @@ impl CodeHeaders {
 }
 
 /// The reserved position of the live control in a prepared code chunk.
-pub(super) const CODE_HEADER: u64 = 1;
+pub(crate) const CODE_HEADER: u64 = 1;
 
 /// The first row of a fenced block eligible for a prepared Copy code action.
 pub(crate) fn code_head(body: &RowBody) -> bool {

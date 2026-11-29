@@ -17,14 +17,12 @@ use super::{Retirement, TileRetirement};
 use crate::pictures::Pictures;
 use crate::theme::Styles;
 
-pub(crate) mod observe;
 #[cfg(any(target_os = "macos", feature = "perf"))]
-mod pose;
+mod capture;
 mod prepare;
-pub(crate) mod refine;
 #[cfg(all(test, feature = "probe"))]
 mod tests;
-pub(crate) mod viewport;
+use crate::diagram::{observe, refine, viewport};
 use observe::{Keys, Observer};
 use prepare::{Canvas, CanvasList, CanvasPrepare, Scene};
 

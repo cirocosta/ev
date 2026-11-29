@@ -1,8 +1,8 @@
 //! The feed's ready diagrams: poses and quiet headers over retained rows.
 
 use super::FeedTab;
+use crate::diagram::pose::{Action, PoseRow, Poses, Scene};
 use crate::feed::model::FeedRow;
-use crate::feed::pose::{Action, PoseRow, Poses, Scene};
 use crate::md_preview::TileRetirement;
 use ev_draw::geom::Point;
 use ev_ui::{Id, PaintCx, surface::Row};
@@ -30,7 +30,7 @@ impl FeedTab {
     }
 
     pub(crate) fn pan_scene(&self, row: u64) -> Option<Scene> {
-        crate::feed::pose::scene(&self.view, row)
+        crate::diagram::pose::scene(&self.view, row)
     }
 
     pub(crate) fn contains_presented(&self, point: Point) -> bool {

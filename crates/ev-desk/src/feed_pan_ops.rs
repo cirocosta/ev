@@ -208,7 +208,7 @@ impl Desk {
         let (Event::Key(key), Some(focused)) = (event, target) else {
             return false;
         };
-        let Some(by) = crate::md_preview::expanded::viewport::arrow(key) else {
+        let Some(by) = crate::diagram::viewport::arrow(key) else {
             return false;
         };
         if self.covered() {
