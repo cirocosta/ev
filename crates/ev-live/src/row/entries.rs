@@ -249,8 +249,7 @@ pub fn note_row(note_: &Note, turn: Option<&Turn>, cwd: &str) -> NoteRow {
             let path = hints::workspace_path(&edit.edit.path, cwd);
             // the server records which client saved; a viewer's save is
             // the reader's own, and an id means nothing to a reader
-            let text = if edit.client.starts_with("ev-desk-") || edit.client.starts_with("ev-view-")
-            {
+            let text = if viewer(&edit.client) {
                 format!("You edited {path}")
             } else {
                 format!("Edited outside the session: {path}")
@@ -353,6 +352,61 @@ pub fn turn_end(turn: &Turn, key: u64, machine: &Arc<str>) -> Option<RowBody> {
 }
 
 /// The row of an entry that is not a turn.
+/// The row of entry `at`, which is not a turn. Edits of one file by one
+/// author in a row read as one: the first edit's row counts them and
+/// sums their lines, and the others have no row.
+pub fn entry_body(transcript: &Transcript, at: usize, cwd: &str) -> Option<RowBody> {
+    let entries = &transcript.entries;
+    let entry = entries.get(at)?;
+    if at > 0 && same_edit(&entries[at - 1], entry) {
+        return None;
+    }
+    let mut body = plain_entry(entry, cwd)?;
+    if let RowBody::Note(row) = &mut body {
+        let more = entries[at + 1..]
+            .iter()
+            .zip(&entries[at..])
+            .take_while(|(next, prev)| same_edit(prev, next));
+        let mut count = 1;
+        for (next, _) in more {
+            if let Entry::Note(Note::FileEdit { edit, .. }) = next {
+                row.lines.0 += edit.edit.added;
+                row.lines.1 += edit.edit.removed;
+                count += 1;
+            }
+        }
+        if count > 1 {
+            row.text = format!("{} · {count} edits", row.text).into();
+        }
+    }
+    Some(body)
+}
+
+/// The first entry of the run of edits `at` belongs to: where its row is.
+pub fn edit_head(transcript: &Transcript, mut at: usize) -> usize {
+    let entries = &transcript.entries;
+    while at > 0 && at < entries.len() && same_edit(&entries[at - 1], &entries[at]) {
+        at -= 1;
+    }
+    at
+}
+
+/// Whether `next` edits the file `prev` edits, by the same author.
+fn same_edit(prev: &Entry, next: &Entry) -> bool {
+    match (prev, next) {
+        (
+            Entry::Note(Note::FileEdit { edit: a, .. }),
+            Entry::Note(Note::FileEdit { edit: b, .. }),
+        ) => a.edit.path == b.edit.path && viewer(&a.client) == viewer(&b.client),
+        _ => false,
+    }
+}
+
+/// Whether a desk or viewer saved: the reader's own edit.
+fn viewer(client: &str) -> bool {
+    client.starts_with("ev-desk-") || client.starts_with("ev-view-")
+}
+
 pub fn plain_entry(entry: &Entry, cwd: &str) -> Option<RowBody> {
     match entry {
         Entry::Setup(setup) => Some(setup_line(setup)),

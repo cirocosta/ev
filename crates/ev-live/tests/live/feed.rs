@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use ev_live::row::internals::{output_rows, verb};
 use ev_live::row::{
-    BlockKind, Decision, DiffKind, Fold, OutputKind, Role, RowBody, ToolState, TurnState,
+    BlockKind, Decision, DiffKind, Fold, NoteKind, OutputKind, Role, RowBody, ToolState, TurnState,
 };
 use ev_live::{Firehose, Folder, Params, Row, RowId, SessionSnap, Signal, Source, Tree, dump};
 use ev_protocol::{Event, ToolCall, ToolResult};
@@ -1413,7 +1413,11 @@ fn a_plan_call_with_no_recorded_plan_is_no_row_and_ends_no_run() {
     feed.push("turn.end", json!({"id": "t1", "status": "done"}));
     let ended = feed.snap();
     assert_eq!(rows(&ended)[4].id, rows(&snap)[4].id);
-    assert_eq!(rows(&ended)[4].fold, Fold::Open, "stays open after the turn");
+    assert_eq!(
+        rows(&ended)[4].fold,
+        Fold::Open,
+        "stays open after the turn"
+    );
 }
 
 #[test]
@@ -1446,4 +1450,53 @@ fn a_group_of_many_kinds_names_two_and_sums_the_rest_with_its_skips() {
         "Ran 2 commands, read a file, 3 other calls"
     );
     assert_eq!(head.tally.as_ref(), "", "no tests ran");
+}
+
+/// The `(text, lines)` of each file edit's row, in order.
+fn edits(snap: &SessionSnap) -> Vec<(String, (u64, u64))> {
+    snap.rows
+        .iter()
+        .filter_map(|row| match &*row.body {
+            RowBody::Note(n) if n.kind == NoteKind::FileEdit => Some((n.text.to_string(), n.lines)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn edits_of_one_file_in_a_row_read_as_one_row_that_counts_them() {
+    let mut feed = Feed::new();
+    feed.push("turn.end", json!({"id": "t1", "status": "done"}));
+    let save = |feed: &mut Feed, client: &str, path: &str, added: u64| {
+        feed.push(
+            "file.edit",
+            json!({"client": client, "edit": {"path": path, "added": added, "removed": 1,
+                "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}),
+        );
+    };
+    let desk = "ev-desk-1-2";
+    save(&mut feed, desk, "/work/p.md", 5);
+    assert_eq!(edits(&feed.snap()), [("You edited ./p.md".into(), (5, 1))]);
+    save(&mut feed, desk, "/work/p.md", 3);
+    save(&mut feed, desk, "/work/p.md", 3);
+    let snap = feed.snap();
+    assert_eq!(
+        edits(&snap),
+        [("You edited ./p.md · 3 edits".into(), (11, 3))],
+        "{}",
+        dump_of(&snap)
+    );
+    // another file, or another author, starts a row of its own
+    save(&mut feed, desk, "/work/q.md", 1);
+    save(&mut feed, "ev-cli-7", "/work/q.md", 2);
+    save(&mut feed, desk, "/work/p.md", 1);
+    assert_eq!(
+        edits(&feed.snap()),
+        [
+            ("You edited ./p.md · 3 edits".into(), (11, 3)),
+            ("You edited ./q.md".into(), (1, 1)),
+            ("Edited outside the session: ./q.md".into(), (2, 1)),
+            ("You edited ./p.md".into(), (1, 1)),
+        ]
+    );
 }
