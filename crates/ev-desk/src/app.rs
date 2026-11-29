@@ -1465,7 +1465,7 @@ impl Desk {
                 Anchor::Tail => None,
                 Anchor::Row { id, offset } => Some((id, offset)),
             };
-            anchors_saved &= persist.anchor(&tab.key, anchor);
+            anchors_saved &= persist.anchor(&tab.key, anchor, tab.data.following());
         }
         anchors_saved
     }
