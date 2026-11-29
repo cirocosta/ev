@@ -898,6 +898,42 @@ struct PullChangesTests {
         #expect(!model.stale && model.first?.headSha == "h2")
     }
 
+    /// The reviewer's sequence (#1905): A shows, B's parse is held, then
+    /// a newer refresh's first page is refused with 409. B is retired:
+    /// released late, it commits nothing, A stays readable and its lines
+    /// take no comment. With a 502 instead, B still commits, as a
+    /// transient failure says nothing of the pair.
+    @Test(arguments: [409, 502])
+    func aConflictWhileAPageIsPreparedRetiresIt(status: Int) async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1"))
+        try server.discussion(detail(head: "h1"))
+        let gate = PrepareGate()
+        let model = gated(server, gate)
+        await model.load()
+        let line = try #require(model.rows["a.swift"]?.first { $0.kind == .added })
+
+        try server.answer(1, files(["a.swift"], head: "h2"))
+        try server.discussion(detail(head: "h2"))
+        gate.hold(2)
+        let refreshB = Task { await model.load() }
+        #expect(await eventually { gate.waiting(2) })
+        server.refuse(1, status: status)
+        await model.load()
+        gate.release(2)
+        await refreshB.value
+
+        if status == 409 {
+            #expect(model.first?.headSha == "h1", "B committed after the newer read was refused")
+            #expect(model.stale)
+            #expect(model.rows["a.swift"] != nil)
+            #expect(model.anchor(for: line, path: "a.swift") == nil)
+        } else {
+            #expect(model.first?.headSha == "h2")
+            #expect(!model.stale && model.anchor(for: line, path: "a.swift")?.commit == "h2")
+        }
+    }
+
     /// The control: a 502 alone on a fresh A is no proof the pair moved.
     @Test func aTransientFirstPageFailureIsNotStale() async throws {
         let server = Server()
