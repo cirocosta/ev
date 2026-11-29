@@ -150,9 +150,7 @@ impl Desk {
             page.scrolled = out.scrolled;
             self.again = true;
         }
-        if let Some((from, area)) = out.marks {
-            self.mark_clips.push((from, self.marks.len(), area));
-        }
+        crate::icons::clip_view_marks(&mut self.mark_clips, self.marks.len(), out.marks);
         let owner = out
             .memory
             .as_ref()
