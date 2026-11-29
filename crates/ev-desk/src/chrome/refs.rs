@@ -290,7 +290,7 @@ fn split_repo(body: &str) -> Option<(&str, &str)> {
 }
 
 /// Whether the server takes `name` as an input's folder.
-pub(crate) fn valid_name(name: &str) -> bool {
+fn valid_name(name: &str) -> bool {
     ev_protocol::valid_input_name(name, false)
 }
 
@@ -731,7 +731,7 @@ fn kept_at(literal: &[Range<usize>], start: usize, end: usize) -> bool {
 /// Whether `token` (the text after `@`) is plainly a source: a URL, a
 /// source kind, or OWNER/REPO. Places, `repo:` and plain words are the
 /// mention picker's on Home.
-pub(crate) fn is_source_token(token: &str) -> bool {
+fn is_source_token(token: &str) -> bool {
     let spec = match token.split_once('=') {
         Some((name, spec)) if !name.contains(':') => spec,
         _ => token,
@@ -769,7 +769,7 @@ pub(crate) fn read_in(token: &str, sources_only: bool) -> Option<Reading> {
 
 /// Puts prefix `at` in the token under the caret, keeping a `name=`, as
 /// one edit that undo takes back.
-pub(crate) fn complete_in(field: &mut TextFieldState, at: usize) {
+fn complete_in(field: &mut TextFieldState, at: usize) {
     let text = field.text().to_owned();
     let Some((start, end)) = token_at(&text, field.selection().1) else {
         return;
@@ -958,26 +958,16 @@ pub(crate) struct Pill {
     pub(crate) source: Source,
 }
 
-/// Moves `pills` for one edit that replaced `old[from..old_end]` with
+/// Moves `items` for one edit that replaced `old[from..old_end]` with
 /// `new_len` bytes: those after it shift, those it touched are dropped.
-pub(crate) fn shift(pills: &mut Vec<Pill>, from: usize, old_end: usize, new_len: usize) {
-    pills.retain_mut(|pill| {
-        if pill.range.end <= from {
-            return true;
-        }
-        if pill.range.start >= old_end {
-            pill.range = pill.range.start + new_len - (old_end - from)
-                ..pill.range.end + new_len - (old_end - from);
-            return true;
-        }
-        false
-    });
-}
-
-/// [`shift`] for bare ranges: those after the edit move, those it
-/// touched are dropped.
-fn shift_ranges(ranges: &mut Vec<Range<usize>>, from: usize, old_end: usize, new_len: usize) {
-    ranges.retain_mut(|r| {
+/// `range` is where an item keeps its bytes: a pill's, or a bare range.
+fn shift<T>(
+    items: &mut Vec<T>,
+    range: fn(&mut T) -> &mut Range<usize>,
+    (from, old_end, new_len): (usize, usize, usize),
+) {
+    items.retain_mut(|item| {
+        let r = range(item);
         if r.end <= from {
             return true;
         }
@@ -989,9 +979,19 @@ fn shift_ranges(ranges: &mut Vec<Range<usize>>, from: usize, old_end: usize, new
     });
 }
 
+/// Where a pill keeps its bytes, for [`shift`].
+fn pill_range(pill: &mut Pill) -> &mut Range<usize> {
+    &mut pill.range
+}
+
+/// A bare range, for [`shift`].
+fn bare(range: &mut Range<usize>) -> &mut Range<usize> {
+    range
+}
+
 /// The one edit between `old` and `new`: where it starts, where it ends
 /// in `old`, and how many bytes it put there.
-pub(crate) fn edit_between(old: &str, new: &str) -> (usize, usize, usize) {
+fn edit_between(old: &str, new: &str) -> (usize, usize, usize) {
     let mut start = old
         .bytes()
         .zip(new.bytes())
@@ -1095,8 +1095,9 @@ impl Refs {
     fn replace(&mut self, message: &mut TextFieldState, range: Range<usize>, with: &str) {
         message.select(range.start, range.end);
         message.insert(with);
-        shift(&mut self.pills, range.start, range.end, with.len());
-        shift_ranges(&mut self.literal, range.start, range.end, with.len());
+        let edit = (range.start, range.end, with.len());
+        shift(&mut self.pills, pill_range, edit);
+        shift(&mut self.literal, bare, edit);
         message.text().clone_into(&mut self.known);
     }
 
@@ -1108,8 +1109,8 @@ impl Refs {
             return None;
         }
         let (from, old_end, new_len) = edit_between(&self.known, new);
-        shift(&mut self.pills, from, old_end, new_len);
-        shift_ranges(&mut self.literal, from, old_end, new_len);
+        shift(&mut self.pills, pill_range, (from, old_end, new_len));
+        shift(&mut self.literal, bare, (from, old_end, new_len));
         // a pill that became the tail of an @ word (an undo bringing its
         // token back) is that token again; it is kept for a redo
         let mut undone = Vec::new();
