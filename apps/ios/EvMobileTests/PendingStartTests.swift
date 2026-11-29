@@ -113,6 +113,49 @@ struct PendingStartTests {
         #expect(await firsts.pending(ref, pairing: pairing.pairing) != nil)
     }
 
+    /// A start handed off before the app ended lets its shared photos go
+    /// as a page does (#1893): claimed before the cleanup is awaited, so
+    /// no New Session page takes them back while it is held, and a file
+    /// the cleanup could neither remove nor record stays taken.
+    @Test func aRecoveredHandoffClaimsItsSharedFilesFirst() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "share-\(UUID().uuidString)")
+        let inbox = ShareInbox(root: root)
+        let source = root.deletingLastPathComponent().appending(path: "src-\(UUID().uuidString)")
+        try Data("picture".utf8).write(to: source)
+        var share = try inbox.stage()
+        try share.add(fileAt: source)
+        try share.publish()
+        let file = try #require(inbox.waiting().first)
+
+        var attempt = sent(photos: 1)
+        attempt.photos[0].source = file
+        let starts = PendingStarts(directory: directory)
+        try await starts.save(#require(PendingStart(attempt, inbox: inbox)))
+        let firsts = FirstInputs(directory: firstsDirectory, starts: starts)
+        let ref = SessionRef(server: server, id: attempt.id)
+        _ = await firsts.start("look", id: attempt.firstInput, pairing: pairing.pairing, for: ref)
+        let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
+
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let offered = Task {
+            await starts.offered(in: model, firsts: firsts, inbox: inbox) { files in
+                for await _ in released {
+                    break
+                }
+                return files // neither removed nor recorded
+            }
+        }
+        for _ in 0 ..< 200 where !ShareIntake.isClaimed(file) {
+            await Task.yield()
+        }
+        #expect(ShareIntake.isClaimed(file), "not claimed while its cleanup is held")
+        #expect(await ShareIntake(inbox: inbox).available().isEmpty)
+        release.yield()
+        #expect(await offered.value == nil)
+        #expect(ShareIntake.isClaimed(file), "a file neither removed nor recorded was given back")
+        #expect(await ShareIntake(inbox: inbox).available().isEmpty)
+    }
+
     /// Killed after the first message was kept and before the pending
     /// start went: the start defers to that message's recovery, and
     /// settling the message from the session settles the start too, so
