@@ -317,7 +317,14 @@ fn question_header(c: &mut Canvas, q: &QuestionRow, state: &str, pending: bool) 
     let st = c.st;
     let (x, w) = (c.left, c.w);
     if pending {
-        c.label("?", st.faint, x, 0.0);
+        // a kind icon in the gutter, as a call's: a "?" glyph sat off the
+        // icon column and smaller than the icons around it
+        c.gutter_kind(
+            crate::icons::Icon::MessageSquareText,
+            slots::FAINT,
+            x,
+            (0.0, LABEL),
+        );
     } else {
         c.gutter_chevron(c.row.open(), x, (0.0, LABEL));
     }
