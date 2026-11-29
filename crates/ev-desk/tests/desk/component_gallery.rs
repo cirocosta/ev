@@ -724,6 +724,33 @@ fn the_home_prefix_list_keeps_focus_in_the_message() {
 }
 
 #[test]
+fn a_resting_pointer_leaves_the_prefix_lists_arrow_keys_alone() {
+    use ev_host::{Event, Key, Modifiers, Pointer, PointerKind};
+
+    let (mut rig, _) = gallery_at(Section::Home);
+    rig.pump();
+    let chips = rig.rect_of("Add context").expect("the + of the chips");
+    rig.click(chips.0 + 500.0, chips.1 + 44.0);
+    // the pointer comes to rest on gh-pr:, which lights it
+    let (x, y, w, h) = rig.rect_of("gh-pr:").expect("the prefix list");
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Moved,
+        (x + w / 2.0, y + h / 2.0),
+    )));
+    rig.pump();
+    // down moves past it to jira:, and the still pointer does not take
+    // the light back
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    rig.pump();
+    rig.pump();
+    rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    assert!(
+        rig.rect_of("Jira ticket").is_some(),
+        "tab inserted jira:, the row down lit"
+    );
+}
+
+#[test]
 fn a_broken_reference_pasted_with_enter_in_one_frame_does_not_start() {
     use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, TextEvent, Time};
 

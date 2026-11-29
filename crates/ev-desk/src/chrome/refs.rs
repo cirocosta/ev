@@ -1091,6 +1091,10 @@ pub(crate) struct Refs {
     pub(crate) literal: Vec<Range<usize>>,
     /// The highlighted row of the prefix list, for the token `pick_for`.
     pub(crate) pick: usize,
+    /// The prefix row the pointer was last over: the pointer lights a row
+    /// when it comes onto it, and a pointer at rest leaves the arrow keys'
+    /// choice alone.
+    hovered: Option<usize>,
     pick_for: String,
     scan: Option<Scan>,
     caret_read: Option<CaretRead>,
@@ -1869,7 +1873,7 @@ pub(crate) fn strip(
                         .gap(space::S8)
                         .radius(radius::CONTROL)
                         .align(Align::Start, Align::Center);
-                    if ui.hovered() == Some(node) && !lit {
+                    if ui.hovered() == Some(node) {
                         hovered = Some(row_at);
                     }
                     if lit {
@@ -2001,10 +2005,13 @@ pub(crate) fn strip(
             }
         }
     });
-    // the pointer lights the row it is over, as the arrows would
-    if let Some(row) = hovered {
-        refs.pick = row;
-        ui.request_frame();
+    // the pointer lights the row it comes onto, as the arrows would
+    if hovered != refs.hovered {
+        refs.hovered = hovered;
+        if let Some(row) = hovered.filter(|&row| row != pick) {
+            refs.pick = row;
+            ui.request_frame();
+        }
     }
     if let Some(at) = picked {
         complete_in(message, at);
