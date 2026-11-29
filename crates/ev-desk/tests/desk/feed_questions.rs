@@ -43,7 +43,7 @@ fn closed_and_inline_pending_questions_wait_without_a_composer_hit() {
 }
 
 #[test]
-fn answered_and_withdrawn_questions_start_closed_and_disclose_full_wrapped_details() {
+fn answered_and_withdrawn_questions_start_open_and_fold_away_on_a_click() {
     for (width, reason) in [
         (640.0, None),
         (1200.0, None),
@@ -68,14 +68,20 @@ fn answered_and_withdrawn_questions_start_closed_and_disclose_full_wrapped_detai
         prepared(&mut h);
         let shown = screen::painted(&mut h.rig, row);
         let index = shown.index;
+        // settled questions start open: what was asked is read in place
         assert_eq!(
             h.rig.desk().feed().expect("feed").fold_open(index),
-            Some(false)
+            Some(true)
         );
         assert_eq!(
             shown.text("Asked 2 questions").expect("question count").ink,
             Some(role::TEXT_2)
         );
+        assert!(shown.has(query));
+        // a click folds it to its one line, and another opens it again
+        screen::click_on(&mut h.rig, row, Hit::Fold);
+        prepared(&mut h);
+        let shown = screen::painted(&mut h.rig, row);
         assert!(!shown.has(query) && !shown.has(reply));
         if let Some(reason) = reason {
             let words = if reason.is_empty() {

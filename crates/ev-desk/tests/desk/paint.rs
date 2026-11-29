@@ -1202,7 +1202,7 @@ fn approvals_and_questions_show_the_request_and_then_the_outcome() {
     let answered = list.get(at).expect("answered row");
     let painted = bench.paint(&answered, 780.0, 1.0);
     assert!(painted.has_text("Asked"), "{:?}", painted.texts());
-    assert!(!answered.open() && answered.foldable());
+    assert!(answered.open() && answered.foldable());
     let expanded = opened(&list, &answered)
         .get(at)
         .expect("explicitly opened answer");
