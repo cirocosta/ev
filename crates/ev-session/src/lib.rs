@@ -2024,6 +2024,28 @@ impl Session {
         self.submit_input(client, input, Some(lineage))
     }
 
+    fn prepare_input(input: &mut Input) -> Result<()> {
+        if input.mode != "steer" && input.mode != "queue" {
+            return Err(SessionError::invalid("input mode must be steer or queue"));
+        }
+        if input.text.len() > ev_protocol::MAX_INPUT_TEXT {
+            return Err(SessionError::invalid(
+                "input must have nonempty text or an attachment and fit within 1 MB",
+            ));
+        }
+        if let Some(review) = &input.review {
+            review.check().map_err(SessionError::invalid)?;
+            input.text = review.text();
+        }
+        // a voice delegation needs its text; acknowledging an empty one would lose it.
+        voice::prepare_voice_input(input)?;
+        // structured input expands into model text, so bound the final payload too.
+        if input.text.len() > ev_protocol::MAX_INPUT_TEXT {
+            return Err(SessionError::invalid("rendered input must fit within 1 MB"));
+        }
+        Ok(())
+    }
+
     fn submit_input(
         self: &Arc<Self>,
         client: &str,
@@ -2046,24 +2068,7 @@ impl Session {
         if input.implementation.is_some() {
             return self.implement_plan(client, &input);
         }
-        if input.mode != "steer" && input.mode != "queue" {
-            return Err(SessionError::invalid("input mode must be steer or queue"));
-        }
-        if input.text.len() > ev_protocol::MAX_INPUT_TEXT {
-            return Err(SessionError::invalid(
-                "input must have nonempty text or an attachment and fit within 1 MB",
-            ));
-        }
-        if let Some(review) = &input.review {
-            review.check().map_err(SessionError::invalid)?;
-            input.text = review.text();
-        }
-        // a voice delegation needs its text; acknowledging an empty one would lose it.
-        voice::prepare_voice_input(&mut input)?;
-        // structured input expands into model text, so bound the final payload too.
-        if input.text.len() > ev_protocol::MAX_INPUT_TEXT {
-            return Err(SessionError::invalid("rendered input must fit within 1 MB"));
-        }
+        Self::prepare_input(&mut input)?;
         if !input.compact && input.text.trim().is_empty() && input.attachments.is_empty() {
             return Ok(());
         }
