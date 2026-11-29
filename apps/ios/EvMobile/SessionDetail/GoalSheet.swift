@@ -40,7 +40,7 @@ struct GoalSheet: View {
                         }
                     }
                     if now.status == .spent {
-                        Text("Raise or remove the token budget through the EV API, then resume the Goal.")
+                        Text("If the token budget is still spent, raise or remove it through the EV API before resuming.")
                             .font(.callout)
                             .foregroundStyle(Theme.inkDim)
                     }
@@ -183,12 +183,15 @@ struct GoalSheet: View {
                     // step when it stopped, and takes the accent.
                     Button { act(.pauseGoal) } label: { wide("Pause Goal") }
                         .buttonStyle(.glass)
-                case .paused, .blocked:
+                case .paused, .blocked, .spent:
                     Button { act(.resumeGoal) } label: {
                         wide("Resume Goal").foregroundStyle(Theme.onAccent)
                     }
                     .buttonStyle(.glassProminent)
-                case .spent, .done:
+                case .done:
+                    EmptyView()
+                }
+                if now.status == .spent || now.status == .done {
                     Button { act(.clearGoal) } label: { wide("Dismiss Goal") }
                         .buttonStyle(.glass)
                 }
