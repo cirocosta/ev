@@ -42,6 +42,7 @@ struct EvMobileApp: App {
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
     @State private var offered = false
 
     var body: some View {
@@ -52,18 +53,34 @@ struct RootView: View {
                 // screen, its draft and its place stay (#1541).
                 Board(clients: model.clients)
                     .transition(.opacity)
+                    .safeAreaInset(edge: .top) {
+                        if !model.unreadable.isEmpty {
+                            UnreadableCredentials()
+                        }
+                    }
             } else if model.restoring {
                 // while the saved machines are read, the paper alone: the
                 // page to pair a first machine is not for someone who has
                 // some. a view all the same, for the links and the
                 // background below to hold on to.
                 Color.clear
+            } else if !model.unreadable.isEmpty {
+                // saved machines whose credential could not be read are
+                // still paired: not the page to pair a first one.
+                UnreadableCredentials(page: true)
             } else {
                 ConnectView()
                     .transition(.opacity)
             }
         }
         .animation(Motion.arrive(reduceMotion), value: model.clients.isEmpty)
+        .onChange(of: phase) { _, phase in
+            // a keychain locked at launch may be readable once the
+            // person is back in the app.
+            if phase == .active {
+                Task { await model.retryCredentials() }
+            }
+        }
         .onChange(of: model.restoring) { _, restoring in
             // a pairing link that came while the saved machines were
             // read: they are here now, so it opens the sheet that adds one.

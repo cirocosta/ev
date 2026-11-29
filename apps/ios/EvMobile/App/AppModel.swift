@@ -18,6 +18,10 @@ final class AppModel {
     /// machines, and they are not in `clients` yet. The first page waits
     /// rather than offer to pair a first machine.
     private(set) var restoring = false
+    /// Saved machines whose credential the keychain failed to read, as a
+    /// locked device's can: not in `clients`, so nothing contacts one
+    /// without its token, and kept saved for `retryCredentials` (#1904).
+    private(set) var unreadable: [Unread] = []
     private let vault: Vault
     private let defaults: UserDefaults
     @ObservationIgnored private var restoration: Task<Void, Never>?
@@ -116,9 +120,10 @@ final class AppModel {
         let address = endpoint.baseURL.absoluteString
         let retired = (defaults.dictionary(forKey: Self.pairingsKey) as? [String: String])?[address]
         setPairing(endpoint.pairing, for: address)
+        unreadable.removeAll { $0.url == endpoint.baseURL }
         let rest = clients.filter { $0.endpoint.baseURL != endpoint.baseURL }
-        defaults.set((rest.map(\.endpoint) + [endpoint]).map(\.baseURL.absoluteString), forKey: Self.listKey)
         clients = rest + [EvClient(endpoint: endpoint)]
+        saveList(added: address)
         // what the pairing this replaces kept goes, off the main actor
         // and unwaited: the new one's logs are named apart from it.
         if let retired {
@@ -132,10 +137,10 @@ final class AppModel {
         await restoration?.value
         try await vault.delete(account: url.absoluteString)
         let retired = (defaults.dictionary(forKey: Self.pairingsKey) as? [String: String])?[url.absoluteString]
-        let rest = clients.filter { $0.endpoint.baseURL != url }
-        defaults.set(rest.map(\.endpoint.baseURL.absoluteString), forKey: Self.listKey)
         setPairing(nil, for: url.absoluteString)
-        clients = rest
+        unreadable.removeAll { $0.url == url }
+        clients = clients.filter { $0.endpoint.baseURL != url }
+        saveList()
         // and what this device kept of its sessions, off the main actor.
         if let retired {
             await Task { [purge] in await purge(url, retired) }.value
@@ -179,18 +184,64 @@ final class AppModel {
         return "dev-" + digest.withUnsafeBytes(Hex.encode)
     }
 
+    /// Saves the machines listed and those waiting for their credential,
+    /// which are still paired, in the order saved; `added`, paired just
+    /// now, goes last.
+    private func saveList(added: String? = nil) {
+        let paired = clients.map(\.endpoint.baseURL.absoluteString) + unreadable.map(\.url.absoluteString)
+        var list = savedAddresses().filter { $0 != added && paired.contains($0) }
+        list += paired.filter { !list.contains($0) }
+        defaults.set(list, forKey: Self.listKey)
+    }
+
     /// Reads the saved machines' tokens, off the main actor, and shows
-    /// the machines. An unreadable credential loads as an empty token for
-    /// this launch only: nothing is written back, so the stored one
-    /// survives.
+    /// the machines. An unreadable credential is not an empty token: that
+    /// machine waits in `unreadable`, and nothing is written back, so
+    /// the stored one survives.
     private func restore(_ saved: [String]) async {
-        let tokens = await vault.tokens(of: saved)
-        clients = zip(saved, tokens).compactMap { raw, token in
-            URL(string: raw).map { EvClient(endpoint: Endpoint(baseURL: $0, token: token, pairing: pairing(for: raw))) }
+        let read = await vault.tokens(of: saved)
+        for (raw, credential) in zip(saved, read) {
+            guard let url = URL(string: raw) else { continue }
+            switch credential {
+            case let .token(token):
+                clients.append(EvClient(endpoint: Endpoint(baseURL: url, token: token, pairing: pairing(for: raw))))
+            case .unreadable:
+                unreadable.append(Unread(url: url, pairing: pairing(for: raw)))
+            }
         }
         restoring = false
         settleLaunch()
     }
+
+    /// Reads again the credentials that could not be read, as when the
+    /// app comes to the front or the person asks, and lists each machine
+    /// read. A machine forgotten or paired again while the read waited
+    /// is not brought back: only the pairing still waiting is listed.
+    func retryCredentials() async {
+        let asked = unreadable
+        guard !asked.isEmpty else { return }
+        let read = await vault.tokens(of: asked.map(\.url.absoluteString))
+        for (unread, credential) in zip(asked, read) {
+            guard case let .token(token) = credential, unreadable.contains(unread) else { continue }
+            unreadable.removeAll { $0 == unread }
+            clients.append(EvClient(endpoint: Endpoint(baseURL: unread.url, token: token, pairing: unread.pairing)))
+        }
+    }
+
+    /// A saved machine, as paired, whose credential could not be read.
+    struct Unread: Hashable {
+        var url: URL
+        var pairing: String
+    }
+}
+
+/// What the credential store gave for one machine.
+enum Credential: Sendable, Equatable {
+    /// Its token; empty when it has none, as a tailnet machine.
+    case token(String)
+    /// There is an item the store could not read now, as a locked
+    /// keychain's: not the same as none.
+    case unreadable
 }
 
 /// Where pairing tokens live, one item per endpoint; production uses the
@@ -214,10 +265,16 @@ actor Vault {
         self.store = store
     }
 
-    /// The token of each account, empty for one that has none or cannot
-    /// be read.
-    func tokens(of accounts: [String]) -> [String] {
-        accounts.map { (try? store.read(account: $0)) ?? "" }
+    /// The token of each account, empty for one that has none; a read
+    /// that fails says so rather than pass for none.
+    func tokens(of accounts: [String]) -> [Credential] {
+        accounts.map { account in
+            do {
+                return try .token(store.read(account: account) ?? "")
+            } catch {
+                return .unreadable
+            }
+        }
     }
 
     /// Writes one pairing's token, or clears it for a machine that needs

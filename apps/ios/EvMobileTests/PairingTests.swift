@@ -105,7 +105,7 @@ func addingAMachineLeavesTheOthersCredentialsAlone() async throws {
 
     let model = AppModel(store: store, defaults: defaults, environment: [:])
     await restored(model)
-    #expect(model.endpoints.map(\.baseURL.absoluteString) == [a])
+    #expect(model.endpoints.isEmpty, "not contacted as tokenless")
 
     try await model.keep(Endpoint(baseURL: b, token: "token-b"))
     #expect(store.changes == ["write \(b.absoluteString)"])
@@ -116,8 +116,86 @@ func addingAMachineLeavesTheOthersCredentialsAlone() async throws {
     store.failing = [b.absoluteString]
     await #expect(throws: Credentials.Refused.self) { try await model.keep(Endpoint(baseURL: b, token: "other")) }
     await #expect(throws: Credentials.Refused.self) { try await model.remove(b) }
-    #expect(model.endpoints.map(\.baseURL.absoluteString) == [a, b.absoluteString])
+    #expect(model.endpoints.map(\.baseURL.absoluteString) == [b.absoluteString])
+    #expect(defaults.stringArray(forKey: "servers") == [a, b.absoluteString])
     #expect(!store.changes.contains { $0.hasSuffix(a) })
+}
+
+/// A credential the keychain fails to read is not a tokenless machine:
+/// A is not listed, so nothing contacts it without its token, while B,
+/// readable, and C, saved with no token, open at once. A retry that
+/// reads A lists it with its token and its saved pairing (#1904).
+@MainActor
+@Test
+func anUnreadableCredentialWaitsForARetryNotAnEmptyToken() async throws {
+    let (a, b, c) = ("http://a.test:7448", "http://b.test:7448", "http://c.test:7448")
+    let defaults = try #require(UserDefaults(suiteName: "pairing-\(UUID())"))
+    defaults.set([a, b, c], forKey: "servers")
+    let store = Credentials()
+    store.items = [a: "token-a", b: "token-b"]
+    store.unreadable = [a]
+
+    let model = AppModel(store: store, defaults: defaults, environment: [:])
+    await restored(model)
+    #expect(model.endpoints.map(\.baseURL.absoluteString) == [b, c])
+    #expect(model.endpoints.map(\.token) == ["token-b", ""])
+    #expect(store.changes.isEmpty, "nothing rewritten")
+    #expect(defaults.stringArray(forKey: "servers") == [a, b, c])
+    #expect(model.unreadable.map(\.url.absoluteString) == [a])
+    let saved = try #require(model.unreadable.first?.pairing)
+
+    // still locked: a retry changes nothing.
+    await model.retryCredentials()
+    #expect(model.endpoints.map(\.baseURL.absoluteString) == [b, c])
+
+    store.unreadable = []
+    await model.retryCredentials()
+    #expect(model.unreadable.isEmpty)
+    #expect(model.endpoints.map(\.baseURL.absoluteString) == [b, c, a])
+    #expect(model.endpoints.last?.token == "token-a")
+    #expect(model.endpoints.last?.pairing == saved, "the same pairing, not a new one")
+    #expect(store.changes.isEmpty)
+}
+
+/// A retry held in the keychain while the machine is forgotten, or
+/// paired again, does not bring the old pairing back (#1904).
+@MainActor
+@Test(arguments: [false, true])
+func aHeldCredentialRetryDoesNotRestoreARetiredPairing(pairedAgain: Bool) async throws {
+    let a = try #require(URL(string: "http://a.test:7448"))
+    let defaults = try #require(UserDefaults(suiteName: "pairing-\(UUID())"))
+    defaults.set([a.absoluteString], forKey: "servers")
+    let store = Credentials()
+    store.items = [a.absoluteString: "token-a"]
+    store.unreadable = [a.absoluteString]
+    let model = AppModel(store: store, defaults: defaults, environment: [:]) { _, _ in }
+    await restored(model)
+    let old = try #require(model.unreadable.first?.pairing)
+
+    store.unreadable = []
+    store.hold()
+    let retry = Task { await model.retryCredentials() }
+    for _ in 0 ..< 100 {
+        await Task.yield()
+    }
+    let change = Task {
+        if pairedAgain {
+            try await model.keep(Endpoint(baseURL: a, token: "token-b"))
+        } else {
+            try await model.remove(a)
+        }
+    }
+    for _ in 0 ..< 100 {
+        await Task.yield()
+    }
+    store.release()
+    await retry.value
+    try await change.value
+
+    #expect(model.unreadable.isEmpty)
+    #expect(!model.endpoints.contains { $0.pairing == old })
+    #expect(model.endpoints.map(\.token) == (pairedAgain ? ["token-b"] : []))
+    #expect(defaults.stringArray(forKey: "servers") == (pairedAgain ? [a.absoluteString] : []))
 }
 
 /// The widget's "Dictate a task" on a phone with no machine leads to
