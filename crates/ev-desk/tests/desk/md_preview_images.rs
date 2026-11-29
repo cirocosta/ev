@@ -17,7 +17,7 @@ use ev_live::{
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-const RETRY: u64 = ev_ui::LINK | (15 << 32);
+const RETRY: u64 = ev_ui::LINK | (19 << 32);
 type Requests = Arc<Mutex<Vec<DocumentImageRequest>>>;
 type Held = (&'static str, oneshot::Receiver<Arc<[u8]>>);
 
