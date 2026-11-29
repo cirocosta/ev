@@ -924,13 +924,15 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
         true
     }
 
-    /// Tab belongs to the field only while it means insert or attach;
-    /// asked after the frame's events, so a token typed this frame counts.
-    fn wants_tabs(&mut self, state: &TextFieldState, _: bool) -> bool {
-        matches!(
-            reading_of(state, self.literal, self.sources_only),
-            Some((_, Reading::Prefixes(_) | Reading::Ready { .. }))
-        )
+    /// Tab belongs to the field while the style claims it (the mention
+    /// picker has rows) or while it means insert or attach here; asked
+    /// after the frame's events, so a token typed this frame counts.
+    fn wants_tabs(&mut self, state: &TextFieldState, style: bool) -> bool {
+        style
+            || matches!(
+                reading_of(state, self.literal, self.sources_only),
+                Some((_, Reading::Prefixes(_) | Reading::Ready { .. }))
+            )
     }
 }
 
@@ -1886,6 +1888,8 @@ impl<A: ev_ui::TextFieldHook, B: ev_ui::TextFieldHook> ev_ui::TextFieldHook for 
     }
 
     fn wants_tabs(&mut self, state: &TextFieldState, style: bool) -> bool {
+        // the style's claim is the second hook's to keep or decline (the
+        // directory keys decline it while composing); the first adds its own
         let first = self.0.wants_tabs(state, false);
         let second = self.1.wants_tabs(state, style);
         first || second
