@@ -481,10 +481,6 @@ mod tests {
             state: root.join("state"),
             config: root.join("ev"),
             codex: root.join("codex"),
-            theme: None,
-            sounds: true,
-            dictation: true,
-            trace: None,
         }
     }
 
