@@ -164,7 +164,7 @@ impl Manager {
         let (bytes, digest, count) = if possible_hit {
             let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
             let mut reader = (&mut file).take(JOURNAL_LIMIT + 1);
-            let mut buffer = vec![0; 64 * 1024];
+            let mut buffer = [0; 16 * 1024];
             loop {
                 let n = reader.read(&mut buffer)?;
                 if n == 0 {
