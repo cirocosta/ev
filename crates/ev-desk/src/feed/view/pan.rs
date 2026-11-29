@@ -9,12 +9,7 @@ use ev_ui::{Id, PaintCx, surface::Row};
 
 impl PoseRow for FeedRow {
     fn diagram_rev(&self) -> Option<u32> {
-        let ev_live::RowBody::Text(block) = self.body() else {
-            return None;
-        };
-        (!self.source()
-            && matches!(&block.kind, ev_live::row::model::BlockKind::Diagram { lang } if &**lang == "mermaid"))
-        .then(|| self.rev())
+        self.mermaid_text().map(|_| self.rev())
     }
 }
 
