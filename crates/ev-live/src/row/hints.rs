@@ -406,7 +406,9 @@ pub fn full_hint(call: &ToolCall, cwd: &str) -> String {
         .unwrap_or_default()
         .to_string(),
         "experiment" => argument(call, "hypothesis").to_string(),
-        "session_self" => String::new(),
+        "session_self" | "get_goal" | "present_plan" => String::new(),
+        // why the goal stands as it does, not the call's JSON
+        "update_goal" => argument(call, "reason").to_string(),
         "session_list" => match argument(call, "scope") {
             "machine" => format!(
                 "on {}",
