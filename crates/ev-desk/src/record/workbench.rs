@@ -678,6 +678,9 @@ pub struct State {
     /// The explicit group preference, absent before the first bulk toggle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_groups: Option<super::Compact>,
+    /// What Home last picked to start a session with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<HomePicks>,
     /// The open file tabs, left to right.
     #[serde(
         default,
@@ -708,11 +711,28 @@ impl Default for State {
             surfaces: empty_array(),
             sessions: Sessions::default(),
             activity_groups: None,
+            home: None,
             files: Vec::new(),
             views: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
+}
+
+/// The model, effort and permission mode Home last picked, and the
+/// machine they were picked on: picks are a machine's, so another
+/// machine starts from its own defaults. An empty part is not picked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomePicks {
+    pub machine: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub permission: String,
 }
 
 /// An unsent message.

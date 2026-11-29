@@ -32,6 +32,21 @@ impl Desk {
         let Some(machine) = start.target.clone() else {
             return;
         };
+        // the picks last made on this machine, kept across relaunches; the
+        // model is checked against the machine's list when it comes
+        if let Some(saved) = self
+            .restored
+            .home
+            .as_ref()
+            .filter(|s| *s.machine == *machine)
+        {
+            start.staged = crate::chrome::picker::Staged {
+                provider: saved.provider.clone(),
+                model: saved.model.clone(),
+                effort: saved.effort.clone(),
+            };
+            start.permission.clone_from(&saved.permission);
+        }
         let hub = self.wiring.hub();
         hub.ask_server_defaults(&machine);
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
