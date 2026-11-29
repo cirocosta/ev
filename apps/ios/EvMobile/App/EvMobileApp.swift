@@ -3,7 +3,14 @@ import SwiftUI
 
 @main
 struct EvMobileApp: App {
-    @State private var model = AppModel()
+    @State private var model: AppModel = {
+        #if DEBUG
+            if CredentialFixture.isOn {
+                return CredentialFixture.model()
+            }
+        #endif
+        return AppModel()
+    }()
 
     init() {
         HangWatch.start()
