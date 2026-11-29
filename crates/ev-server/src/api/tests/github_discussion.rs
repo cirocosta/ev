@@ -9,11 +9,8 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-#[tokio::test]
-async fn github_pull_discussion_checks_revision() {
-    let moved = Arc::new(AtomicBool::new(false));
-    let resolution_reads = Arc::new(AtomicUsize::new(0));
-    let upstream = Router::new()
+fn discussion_upstream(moved: &Arc<AtomicBool>, resolution_reads: &Arc<AtomicUsize>) -> Router {
+    Router::new()
         .route("/user", get(|| async { Json(json!({"login": "owner"})) }))
         .route("/repos/o/r", get(|| async { Json(json!({"permissions": {"pull": true}})) }))
         .route("/repos/o/r/pulls/{number}", get({
@@ -83,7 +80,14 @@ async fn github_pull_discussion_checks_revision() {
                 }}}}}))
                 }
             }
-        }));
+        }))
+}
+
+#[tokio::test]
+async fn github_pull_discussion_checks_revision() {
+    let moved = Arc::new(AtomicBool::new(false));
+    let resolution_reads = Arc::new(AtomicUsize::new(0));
+    let upstream = discussion_upstream(&moved, &resolution_reads);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api_url = format!("http://{}", listener.local_addr().unwrap());
     let upstream = tokio::spawn(async { axum::serve(listener, upstream).await.unwrap() });

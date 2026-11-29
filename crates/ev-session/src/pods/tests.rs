@@ -1321,6 +1321,22 @@ impl Fixture {
     }
 }
 
+fn assert_unreadable_recorded_alias(
+    session: &Session,
+    volume: &Path,
+    instance: &Path,
+    expected: &str,
+) {
+    // a recorded name now pointing outside the server copy is no longer readable.
+    let saved = volume.join("saved.md");
+    let recorded = volume.join("notes.md");
+    fs::rename(&recorded, &saved).unwrap();
+    std::os::unix::fs::symlink(instance.join("notes.md"), &recorded).unwrap();
+    assert_eq!(session.file_change(expected), json!({"files":[]}));
+    fs::remove_file(&recorded).unwrap();
+    fs::rename(saved, recorded).unwrap();
+}
+
 #[test]
 fn a_pod_with_a_directory_of_its_own_journals_the_volumes_paths() {
     let (fixture, script) = Fixture::scripted(ev_protocol::model::ToolCall {
@@ -1410,14 +1426,7 @@ fn a_pod_with_a_directory_of_its_own_journals_the_volumes_paths() {
     assert_eq!(changes["files"][0]["added"], 1, "{changes}");
 
     assert_eq!(session.file_change(&expected), changes);
-    // a recorded name now pointing outside the server copy is no longer readable.
-    let saved = volume.join("saved.md");
-    let recorded = volume.join("notes.md");
-    fs::rename(&recorded, &saved).unwrap();
-    std::os::unix::fs::symlink(instance.join("notes.md"), &recorded).unwrap();
-    assert_eq!(session.file_change(&expected), json!({"files":[]}));
-    fs::remove_file(&recorded).unwrap();
-    fs::rename(saved, recorded).unwrap();
+    assert_unreadable_recorded_alias(&session, &volume, &instance, &expected);
 
     // closing brings back what the turn's copy lacks and frees the
     // directory with the pod.

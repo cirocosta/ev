@@ -57,44 +57,48 @@ fn journal_events(app: &App, id: &str) -> Vec<Value> {
         .collect()
 }
 
-#[tokio::test]
-async fn input_receipt_recovery_uses_durable_input_ids() {
-    use std::{
-        sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
-        time::Duration,
-    };
+use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
 
-    #[derive(Clone)]
-    struct HeldModel(Arc<tokio::sync::Notify>, Arc<Mutex<mpsc::Receiver<()>>>);
-    impl ev_session::RuntimeFactory for HeldModel {
-        fn provider(
-            &self,
-            _: &ev_protocol::Settings,
-        ) -> Result<Box<dyn ev_provider::Provider>, ev_provider::Error> {
-            Ok(Box::new(self.clone()))
-        }
+#[derive(Clone)]
+struct HeldModel(Arc<tokio::sync::Notify>, Arc<Mutex<mpsc::Receiver<()>>>);
+impl ev_session::RuntimeFactory for HeldModel {
+    fn provider(
+        &self,
+        _: &ev_protocol::Settings,
+    ) -> Result<Box<dyn ev_provider::Provider>, ev_provider::Error> {
+        Ok(Box::new(self.clone()))
     }
-    impl ev_provider::Provider for HeldModel {
-        fn model(&self) -> &'static str {
-            "held-fixture"
-        }
-
-        fn complete(
-            &self,
-            _: &ev_provider::Request,
-            _: &AtomicBool,
-            _: &mut dyn FnMut(ev_provider::Progress),
-        ) -> Result<ev_provider::Response, ev_provider::Error> {
-            self.0.notify_one();
-            self.1
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap();
-            Err(ev_provider::Error::Transport("fixture disconnected".into()))
-        }
+}
+impl ev_provider::Provider for HeldModel {
+    fn model(&self) -> &'static str {
+        "held-fixture"
     }
 
+    fn complete(
+        &self,
+        _: &ev_provider::Request,
+        _: &AtomicBool,
+        _: &mut dyn FnMut(ev_provider::Progress),
+    ) -> Result<ev_provider::Response, ev_provider::Error> {
+        self.0.notify_one();
+        self.1
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        Err(ev_provider::Error::Transport("fixture disconnected".into()))
+    }
+}
+
+fn input_receipt_fixture(
+    id: &str,
+) -> (
+    tempfile::TempDir,
+    App,
+    Arc<ev_session::Session>,
+    Arc<HeldModel>,
+    mpsc::Sender<()>,
+) {
     let (root, mut app) = fixture(true);
     let (release, gate) = mpsc::channel();
     let model = Arc::new(HeldModel(
@@ -106,11 +110,10 @@ async fn input_receipt_recovery_uses_durable_input_ids() {
     config.config_directory = root.path().into();
     config.runtime = Some(model.clone());
     app.shared_mut().sessions = Arc::new(ev_session::Manager::open(config).unwrap());
-    let id = "a".repeat(32);
     let session = app
         .sessions
         .create(
-            &id,
+            id,
             root.path().to_str().unwrap(),
             vec![],
             ev_protocol::Settings {
@@ -122,6 +125,13 @@ async fn input_receipt_recovery_uses_durable_input_ids() {
             None,
         )
         .unwrap();
+    (root, app, session, model, release)
+}
+
+#[tokio::test]
+async fn input_receipt_recovery_uses_durable_input_ids() {
+    let id = "a".repeat(32);
+    let (_root, app, session, model, release) = input_receipt_fixture(&id);
     let commands = format!("/v1/sessions/{id}/commands");
     let send = async |body: &str| request(app.clone(), "POST", &commands, body).await;
 

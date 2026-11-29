@@ -3897,30 +3897,11 @@ fn a_failed_peer_is_named_while_a_newer_catalog_is_still_held() {
     peer.join().unwrap();
 }
 
-#[test]
-fn session_listing_applies_advisory_filters_and_unicode_search() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let id = "0123456789abcdef0123456789abcdef";
-    let (listener, info, sessions) = fixture_server(root, id);
-    let mut rows: Vec<Value> = serde_json::from_str(&sessions).unwrap();
-    rows[0]["title"] = json!("Résumé review ΟΣΤ Straße\nprivate second line");
-    rows[0]["permissions"] = json!("full-access");
-    let mut checkout = rows[0].clone();
-    checkout["id"] = json!("matching-directory");
-    checkout["title"] = json!("maintenance");
-    checkout["cwd"] = json!("/repos/résumé review");
-    let mut unrelated = rows[0].clone();
-    unrelated["id"] = json!("other-work");
-    unrelated["title"] = json!("more review\nrésumé review");
-    let mut child = rows[0].clone();
-    child["id"] = json!("child");
-    child["parent"] = json!({"session":id,"call":"child"});
-    let mut running = rows[0].clone();
-    running["id"] = json!("wrong-status");
-    running["status"] = json!("running");
-    rows.extend([checkout, unrelated, child, running]);
-    let sessions = serde_json::to_string(&rows).unwrap();
+fn listing_fixture_responses(
+    listener: std::os::unix::net::UnixListener,
+    info: String,
+    sessions: String,
+) -> mpsc::Receiver<String> {
     let (asked, requests) = mpsc::channel();
     std::thread::spawn(move || {
         for socket in listener.incoming() {
@@ -3945,6 +3926,34 @@ fn session_listing_applies_advisory_filters_and_unicode_search() {
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         }
     });
+    requests
+}
+
+#[test]
+fn session_listing_applies_advisory_filters_and_unicode_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let id = "0123456789abcdef0123456789abcdef";
+    let (listener, info, sessions) = fixture_server(root, id);
+    let mut rows: Vec<Value> = serde_json::from_str(&sessions).unwrap();
+    rows[0]["title"] = json!("Résumé review ΟΣΤ Straße\nprivate second line");
+    rows[0]["permissions"] = json!("full-access");
+    let mut checkout = rows[0].clone();
+    checkout["id"] = json!("matching-directory");
+    checkout["title"] = json!("maintenance");
+    checkout["cwd"] = json!("/repos/résumé review");
+    let mut unrelated = rows[0].clone();
+    unrelated["id"] = json!("other-work");
+    unrelated["title"] = json!("more review\nrésumé review");
+    let mut child = rows[0].clone();
+    child["id"] = json!("child");
+    child["parent"] = json!({"session":id,"call":"child"});
+    let mut running = rows[0].clone();
+    running["id"] = json!("wrong-status");
+    running["status"] = json!("running");
+    rows.extend([checkout, unrelated, child, running]);
+    let sessions = serde_json::to_string(&rows).unwrap();
+    let requests = listing_fixture_responses(listener, info, sessions);
     let header = "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS";
     for (search, last, sends_last, expected) in [
         (
