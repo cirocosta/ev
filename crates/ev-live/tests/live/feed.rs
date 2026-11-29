@@ -1593,3 +1593,67 @@ fn edit_runs_cost_the_same_per_edit_at_any_length() {
         );
     }
 }
+
+/// A mix of runs: two saves of A, one of B, a save of B by another client,
+/// a mode note between saves of A, then two more of A.
+fn mixed() -> Vec<Signal> {
+    let mut events = vec![
+        event(1, "session", json!({"id": "s", "cwd": "/work"})),
+        event(2, "turn.start", json!({"id": "t1"})),
+        event(
+            3,
+            "message",
+            json!({"role": "user", "text": "go", "input": ""}),
+        ),
+        event(4, "turn.end", json!({"id": "t1", "status": "done"})),
+    ];
+    let save = |seq: u64, client: &str, path: &str, added: u64| {
+        event(
+            seq,
+            "file.edit",
+            json!({"client": client, "edit": {"path": path, "added": added, "removed": 0,
+                "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}),
+        )
+    };
+    events.push(save(5, "ev-desk-1-2", "/work/a.md", 1));
+    events.push(save(6, "ev-desk-1-2", "/work/a.md", 2));
+    events.push(save(7, "ev-desk-1-2", "/work/b.md", 4));
+    events.push(save(8, "ev-desk-9-9", "/work/b.md", 8));
+    events.push(save(9, "ev-desk-1-2", "/work/a.md", 16));
+    events.push(event(10, "planning", json!({"enabled": true})));
+    events.push(save(11, "ev-desk-1-2", "/work/a.md", 32));
+    events.push(save(12, "ev-desk-1-2", "/work/a.md", 64));
+    events
+}
+
+#[test]
+fn edit_runs_read_the_same_however_the_events_are_batched() {
+    let events = mixed();
+    let mut cold = Folder::new(Arc::from("s"));
+    cold.apply(events.clone());
+    let want = rows_of(&mut cold);
+    assert_eq!(
+        edits(&cold.snapshot(Duration::ZERO)),
+        [
+            ("You edited ./a.md · 2 edits".to_owned(), (3, 0)),
+            ("You edited ./b.md".to_owned(), (4, 0)),
+            ("You edited ./b.md".to_owned(), (8, 0)),
+            ("You edited ./a.md".to_owned(), (16, 0)),
+            ("You edited ./a.md · 2 edits".to_owned(), (96, 0)),
+        ]
+    );
+    // one by one, and split in two at every boundary
+    let mut warm = Folder::new(Arc::from("s"));
+    for event in events.clone() {
+        warm.apply(vec![event]);
+        let _ = warm.snapshot(Duration::ZERO);
+    }
+    assert_eq!(rows_of(&mut warm), want, "one event at a time");
+    for cut in 1..events.len() {
+        let mut split = Folder::new(Arc::from("s"));
+        split.apply(events[..cut].to_vec());
+        let _ = split.snapshot(Duration::ZERO);
+        split.apply(events[cut..].to_vec());
+        assert_eq!(rows_of(&mut split), want, "split at {cut}");
+    }
+}
