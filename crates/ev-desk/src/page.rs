@@ -670,15 +670,18 @@ impl Desk {
                 {
                     fork_at = Some(head);
                 }
-                // a prompt's turn actions: its turn is the row above it
+                // a prompt's turn actions act on the turn that holds it: the
+                // row above a turn's first prompt, further up for one sent
+                // while the turn ran. walked only on a click
                 if let Some(head) = tab.data.hovered_message()
                     && let Some(act) = message::turn_act(ui, head)
                     && let Some(at) = tab.data.view().surface().row_index(head)
-                    && let Some(turn) = at.checked_sub(1)
-                    && let Some(row) = tab.data.row(turn)
-                    && matches!(&*row.body, ev_live::RowBody::Turn(_))
+                    && let Some((turn, id)) = (0..at).rev().find_map(|i| {
+                        let row = tab.data.row(i)?;
+                        matches!(&*row.body, ev_live::RowBody::Turn(_)).then_some((i, row.id.0))
+                    })
                 {
-                    turn_act = Some((act, turn, row.id.0));
+                    turn_act = Some((act, turn, id));
                 }
                 // the message under the pointer shows its controls
                 let over = response
