@@ -538,7 +538,7 @@ fn directory_creation_does_not_consume_or_send_the_retained_home_draft() {
 }
 
 #[test]
-fn a_creation_callback_for_a_closed_origin_preserves_local_images_without_upload() {
+fn a_creation_callback_for_a_closed_home_tab_preserves_local_images_without_upload() {
     use ev_desk::keys::{Action, PaneAction};
     let (mut rig, ledger) = rig();
     let first = SessionKey::new("alpha", "first");
@@ -555,10 +555,14 @@ fn a_creation_callback_for_a_closed_origin_preserves_local_images_without_upload
     rig.settle("create entered", |_| {
         ledger.creates.lock().unwrap().len() == 1
     });
-    let at = rig.desk().tabs().find(&second).unwrap();
-    rig.desk().close_tab(at);
+    // Home is a tab: closing it while its session is made drops the answer
+    rig.desk().run(Action::CloseTab);
+    rig.pump();
+    assert!(rig.desk().start_page().is_none());
     ledger.create_hold.store(false, Ordering::SeqCst);
-    rig.settle("stale origin rejected", |d| d.start_page().is_none());
+    rig.settle("the late answer is dropped", |d| {
+        d.start_page().is_none() && d.tabs().find(&second).is_some()
+    });
     assert!(ledger.uploads.lock().unwrap().is_empty());
     assert_eq!(submissions(&ledger), []);
     rig.cmd('n', code::N);

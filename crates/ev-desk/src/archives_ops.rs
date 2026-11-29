@@ -48,8 +48,6 @@ impl Desk {
     /// Shows the Archives page (More > Archives, the sidebar's Archive
     /// row). A page that is open keeps its words and takes the focus.
     pub fn open_archives(&mut self) {
-        self.set_settings_open(false);
-        self.start = None;
         if let Some(page) = &mut self.archives {
             page.focus = true;
         } else {
@@ -301,11 +299,6 @@ impl Desk {
     /// Takes the data plane's newest snapshot, when the page is open.
     pub(crate) fn sync_archives(&mut self) {
         if self.archives.is_none() {
-            return;
-        }
-        // another page took the window: this one is closed
-        if self.settings_open || self.start.is_some() {
-            self.close_archives();
             return;
         }
         let slot = self.wiring.hub().archives();

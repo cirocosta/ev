@@ -10,6 +10,8 @@ use ev_live::SessionKey;
 impl Desk {
     fn resource_record(&self, resource: Resource) -> Option<Tab> {
         match resource {
+            // Home and Settings open fresh; their tabs are not restored
+            Resource::Page(_) => None,
             Resource::Session(serial) => self
                 .tabs
                 .find_serial(serial)
@@ -297,7 +299,7 @@ impl Desk {
                 .unwrap_or(target);
             match resource {
                 Resource::View(serial) => self.register_view_in(owner_pane, serial),
-                Resource::Session(_) => {
+                Resource::Session(_) | Resource::Page(_) => {
                     self.panes.insert_after(owner_pane, resource, None);
                 }
             }

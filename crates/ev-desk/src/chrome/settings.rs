@@ -168,6 +168,7 @@ where
         action: None,
         secondary_action: None,
         notice: None,
+        back: false,
     };
     let width = shell.content_width();
     let (mut listed, mut segmented) = (None, None);

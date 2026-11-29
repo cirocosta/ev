@@ -22,6 +22,7 @@ pub(crate) fn resource_scope(resource: Resource) -> Id {
     match resource {
         Resource::Session(serial) => Id::new("tab").with(serial),
         Resource::View(serial) => Id::new("view").with(serial),
+        Resource::Page(serial) => Id::new("page").with(serial),
     }
 }
 
@@ -68,6 +69,7 @@ impl Desk {
                 .get(serial)
                 .filter(|view| !matches!(view.body, crate::views::Body::Review(_)))
                 .map(|view| &view.owner),
+            Resource::Page(_) => None,
         }
     }
 
@@ -75,20 +77,32 @@ impl Desk {
         match resource {
             Resource::Session(serial) => self.tabs.find_serial(serial).is_some(),
             Resource::View(serial) => self.views.get(serial).is_some(),
+            Resource::Page(serial) => self.pages.kind(serial).is_some(),
         }
     }
 
     /// Projects only the command selection for legacy command/API readers.
     pub(crate) fn derive_selection(&mut self) {
         let selected = self.command_resource();
-        let owner = selected
-            .and_then(|resource| self.resource_owner(resource))
-            .and_then(|owner| self.tabs.find(owner));
-        self.tabs.derive_active(owner);
+        // a page (Home, Settings) leaves the last conversation active, as
+        // it was when pages covered the column: commands and the menus
+        // still name it, though it does not show
+        if !matches!(selected, Some(Resource::Page(_))) {
+            let owner = selected
+                .and_then(|resource| self.resource_owner(resource))
+                .and_then(|owner| self.tabs.find(owner));
+            self.tabs.derive_active(owner);
+        }
         self.views.shown = match selected.filter(|_| !self.covered()) {
             Some(Resource::View(serial)) => Some(serial),
             _ => None,
         };
+        let page = match selected {
+            Some(Resource::Page(serial)) => self.pages.kind(serial),
+            _ => None,
+        };
+        self.settings_open = page == Some(crate::pages::Page::Settings);
+        self.home_shown = page == Some(crate::pages::Page::Home);
     }
 
     /// Registers a new view after its owner's last tab in the originating pane.
@@ -151,10 +165,11 @@ impl Desk {
         for serial in unplaced {
             self.register_view(serial);
         }
-        let (tabs, views) = (&self.tabs, &self.views);
+        let (tabs, views, pages) = (&self.tabs, &self.views, &self.pages);
         self.content_focus.retain(|(resource, _)| match resource {
             Resource::Session(serial) => tabs.find_serial(*serial).is_some(),
             Resource::View(serial) => views.get(*serial).is_some(),
+            Resource::Page(serial) => pages.kind(*serial).is_some(),
         });
         self.derive_selection();
     }
@@ -181,6 +196,10 @@ impl Desk {
                 }
             }
             Resource::View(serial) => self.show_view(serial),
+            Resource::Page(_) => {
+                self.panes.select(resource);
+                self.derive_selection();
+            }
         }
     }
 
@@ -296,6 +315,16 @@ impl Desk {
                 }
             }
             Resource::View(serial) => self.close_view(serial),
+            Resource::Page(serial) => match self.pages.kind(serial) {
+                Some(crate::pages::Page::Home) => self.close_start(),
+                Some(crate::pages::Page::Settings) => {
+                    // edits that would be lost ask first, in view
+                    self.panes.select(resource);
+                    self.derive_selection();
+                    self.request_close_settings();
+                }
+                None => {}
+            },
         }
     }
 
@@ -486,6 +515,13 @@ impl Desk {
                 Some(_) => self.focus_view = true,
                 None => {}
             },
+            Some(Resource::Page(_)) => {
+                if self.home_shown
+                    && let Some(start) = &mut self.start
+                {
+                    start.focus = true;
+                }
+            }
             None => {}
         }
     }

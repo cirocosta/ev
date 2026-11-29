@@ -50,7 +50,7 @@ impl Desk {
         if self.machine_page.is_none() {
             return;
         }
-        if self.settings_open || self.start.is_some() || self.archives.is_some() {
+        if self.archives.is_some() {
             self.close_machine_page();
             return;
         }

@@ -159,6 +159,7 @@ impl Desk {
             && (self.covered()
                 || !self.resource_visible(owner)
                 || !match owner {
+                    Resource::Page(_) => false,
                     Resource::View(serial) => self
                         .preview_file_serial(serial)
                         .and_then(|source| self.views.file(source))
@@ -547,6 +548,7 @@ impl Desk {
 
     fn expanded_mut(&mut self) -> Option<&mut Expanded> {
         match self.expansion.owner? {
+            Resource::Page(_) => None,
             Resource::Session(_) => Some(&mut self.expansion.feed.as_mut()?.view),
             Resource::View(serial) => {
                 let source = self.preview_file_serial(serial)?;
@@ -670,6 +672,7 @@ impl Desk {
             && self.resource_visible(owner)
         {
             let node = match owner {
+                Resource::Page(_) => None,
                 Resource::View(serial) => self
                     .preview_file_serial(serial)
                     .and_then(|source| self.views.file(source))
@@ -764,7 +767,7 @@ impl Desk {
                 Resource::View(serial) => self
                     .preview_file_serial(serial)
                     .and_then(|source| self.views.file(source)),
-                Resource::Session(_) => None,
+                Resource::Session(_) | Resource::Page(_) => None,
             })
             .and_then(|tab| tab.preview.as_ref())
             .and_then(|p| p.expanded.as_ref())

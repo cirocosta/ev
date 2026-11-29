@@ -99,10 +99,7 @@ impl Desk {
         if self.project_page.is_none() {
             return;
         }
-        let taken = self.settings_open
-            || self.start.is_some()
-            || self.archives.is_some()
-            || self.machine_page.is_some();
+        let taken = self.archives.is_some() || self.machine_page.is_some();
         if taken {
             self.close_project_page();
             return;

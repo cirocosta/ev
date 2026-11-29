@@ -920,7 +920,7 @@ fn what_was_typed_on_home_survives_closing_the_page() {
 }
 
 #[test]
-fn split_panes_keep_the_home_message_when_its_async_origin_pane_closes() {
+fn a_home_tab_outlives_its_neighbor_and_becomes_the_session_it_started() {
     use ev_desk::keys::{Action, PaneAction};
     let (mut rig, ledger) = rig();
     let first = SessionKey::new("alpha", "first");
@@ -934,16 +934,25 @@ fn split_panes_keep_the_home_message_when_its_async_origin_pane_closes() {
     rig.type_text("keep this first message");
     rig.enter(false);
     assert_eq!(page(&mut rig), Some("starting"));
+    // the session beside Home closes; Home is a tab of its own and stays
     let at = rig.desk().tabs().find(&second).unwrap();
     rig.desk().close_tab(at);
+    assert_eq!(page(&mut rig), Some("starting"));
     ledger.hold.store(false, Ordering::SeqCst);
-    rig.settle("the completion rejects the vanished pane", |desk| {
+    rig.settle("the started session takes Home's tab", |desk| {
         !created(&ledger).is_empty() && desk.start_page().is_none()
     });
-    assert_eq!(rig.desk().active_key(), Some(&first));
-    assert!(ledger.sent.lock().unwrap().is_empty());
-    rig.cmd('n', code::N);
-    assert_eq!(rig.desk().start_message(), Some("keep this first message"));
+    let started = rig
+        .desk()
+        .active_key()
+        .cloned()
+        .expect("the started session");
+    assert!(started != first && started != second);
+    rig.settle("the message is sent", |_| {
+        ledger.sent.lock().unwrap().iter().any(
+            |(_, c)| matches!(c, Command::Submit { text, .. } if text == "keep this first message"),
+        )
+    });
 }
 
 /// The events of turn `n` of a started session: `prompt` and `answer`.

@@ -153,7 +153,7 @@ fn spawn_worker() -> Option<mpsc::Sender<Job>> {
 
 impl Desk {
     pub(crate) fn home_visible(&self) -> bool {
-        !self.settings_open
+        self.home_shown
             && self
                 .start
                 .as_ref()

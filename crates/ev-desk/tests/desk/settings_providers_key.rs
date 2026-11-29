@@ -191,8 +191,9 @@ fn leaving_the_tab_the_connection_or_the_page_clears_the_key() {
     rig.click_label("Router");
     focus_key(rig);
     rig.type_text(KEY);
-    bring(rig, "Back to app");
-    rig.click_label("Back to app");
+    // Settings is a tab: closing it is closing the tab
+    rig.desk().run(ev_desk::keys::Action::CloseTab);
+    rig.pump();
     assert_eq!(rig.desk().providers_key(), (0, 0), "the page closed");
     assert!(rig.firehose.provider_keys().is_empty(), "nothing was sent");
 }

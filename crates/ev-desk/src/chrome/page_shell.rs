@@ -65,6 +65,9 @@ pub struct Shell<'a> {
     /// A line under the description, in `label` and `text_2`: what went
     /// wrong while the page keeps what it had.
     pub notice: Option<&'a str>,
+    /// "Back to app" ends the title's row; a page that is a tab of its own
+    /// closes as a tab does and has none.
+    pub back: bool,
 }
 
 impl Shell<'_> {
@@ -269,8 +272,10 @@ fn head(ui: &mut Ui, styles: &Styles, shell: &Shell, out: &mut Out) {
                 let action = Button::new(Kind::Ghost, label).enabled(enabled);
                 out.action = button(ui, styles, None, Id::new("action"), action);
             }
-            let back = Button::new(Kind::Ghost, "Back to app");
-            out.back = button(ui, styles, None, Id::new("back"), back);
+            if shell.back {
+                let back = Button::new(Kind::Ghost, "Back to app");
+                out.back = button(ui, styles, None, Id::new("back"), back);
+            }
         });
         if let Some(description) = shell.description {
             words(

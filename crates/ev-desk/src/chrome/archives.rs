@@ -121,6 +121,7 @@ pub fn declare(ui: &mut Ui, styles: &Styles, lib: &mut Library, width: f32) -> O
         action: None,
         secondary_action: None,
         notice: None,
+        back: true,
     };
     let list = |ui: &mut Ui, (lib, out): &mut (&mut Library, &mut Out)| {
         // the list moves between layout parents when the window resizes

@@ -691,6 +691,8 @@ impl Desk {
         use crate::chrome::tabmenu::{CopyPath, TabMenu};
         use crate::panes::Resource;
         let (title, place, copy_path) = match entry {
+            // Home's and Settings' tabs have nothing to copy or reveal
+            Resource::Page(_) => return,
             Resource::Session(serial) => {
                 let Some(tab) = self
                     .tabs
