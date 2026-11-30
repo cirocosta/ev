@@ -238,7 +238,7 @@ fn git() -> impl Fn(&str) -> String + Sync {
 
 /// The origin of each directory, and when it was read. A listing looks
 /// up every session's directory, so the map hashes with foldhash: its
-/// seeded hash costs a fraction of SipHash's on paths.
+/// seeded hash costs a fraction of `SipHash`'s on paths.
 type Kept = HashMap<String, (Instant, String), foldhash::fast::RandomState>;
 
 /// The cached origins, held for a listing.

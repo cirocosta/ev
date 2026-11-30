@@ -412,7 +412,8 @@ fn rebuild(
         refresh(kept);
     }
     let mut until = started + MAX_AGE;
-    let mut entries = HashMap::with_capacity_and_hasher(infos.len(), Default::default());
+    let mut entries =
+        HashMap::with_capacity_and_hasher(infos.len(), foldhash::fast::RandomState::default());
     let mut rows = Vec::with_capacity(infos.len());
     let mut body = Vec::with_capacity(kept.listed.as_ref().map_or(0, |l| l.body.len()));
     body.push(b'[');
