@@ -87,7 +87,7 @@ fn last_kind(text: &str) -> Option<&str> {
 /// key: a `Value` reads an object keyed by one as a number or raw JSON,
 /// where a type decoding the text reads an object. Only a `\u00` escape
 /// of a printable character could spell one without writing it out.
-pub(super) fn private_token(text: &str) -> bool {
+pub fn private_token(text: &str) -> bool {
     // `contains` searches far faster than `match_indices`.
     text.contains("$serde_json::private::")
         || text.contains("\\u00")
