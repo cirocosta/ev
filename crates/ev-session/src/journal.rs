@@ -229,8 +229,10 @@ impl Journal {
     /// their lines; the cursor after them; and the byte where they end.
     /// It stops at a line that is not the next record, as one still being
     /// written; the first `checked` records an earlier read already found
-    /// whole are only counted. `ended` hears of each record it passes: how
-    /// many records end there, and the byte where it ends.
+    /// whole are only counted, and any other record it passes is checked
+    /// too, so each end it reports is a whole record's. `ended` hears of
+    /// each record it passes: how many records end there, and the byte
+    /// where it ends.
     pub(crate) fn read_records(
         file: &File,
         offset: u64,
@@ -245,13 +247,19 @@ impl Journal {
         reader.read_to_end(&mut bytes)?;
         let mut start = 0;
         let mut count = base;
+        let shorter = || {
+            SessionError::new(
+                ErrorCode::Cursor,
+                "the session log is shorter than the client's; attach again",
+            )
+        };
         while count < after {
-            let Some(newline) = memchr::memchr(b'\n', &bytes[start..]) else {
-                return Err(SessionError::new(
-                    ErrorCode::Cursor,
-                    "the session log is shorter than the client's; attach again",
-                ));
-            };
+            let newline = memchr::memchr(b'\n', &bytes[start..]).ok_or_else(shorter)?;
+            // marked ends are trusted as whole records: a cursor past an
+            // unchecked line must not mark it so.
+            if count >= checked && !is_record(&bytes[start..=start + newline], count + 1) {
+                return Err(shorter());
+            }
             start += newline + 1;
             count += 1;
             ended(count, offset + start as u64);
@@ -1339,6 +1347,33 @@ mod tests {
                 (got, want) => panic!("case {n}: {:?} for {want:?}", got.map(|j| j.len())),
             }
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_cursor_past_a_line_no_read_checked_does_not_mark_it() {
+        let dir = std::env::temp_dir().join(format!("ev-read-records-{}", crate::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("journal.jsonl");
+        std::fs::write(&path, "{\"seq\":1}\n{\"seq\":2}\nhello\n{\"seq\":4}\n").unwrap();
+        let file = open_bounded(&path).unwrap();
+        let read = |after, checked| {
+            let mut ends = Vec::new();
+            let read = Journal::read_records(&file, 0, 0, after, checked, |records, _| {
+                ends.push(records);
+            });
+            (
+                read.map(|(_, next, _)| next).map_err(|error| error.code),
+                ends,
+            )
+        };
+        // reading from the start stops at the line that is not a record.
+        assert_eq!(read(0, 0), (Ok(2), vec![1, 2]));
+        // a cursor beyond it is not taken on trust, so nothing past it is
+        // reported as a record's end.
+        assert_eq!(read(4, 2), (Err(ErrorCode::Cursor), vec![1, 2]));
+        assert_eq!(read(3, 0), (Err(ErrorCode::Cursor), vec![1, 2]));
+        // records already checked are counted as they are.
+        assert_eq!(read(2, 2), (Ok(2), vec![1, 2]));
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
