@@ -97,6 +97,18 @@ fn bench_server_requests() {
         let name = format!("{}, on a worker", case.name);
         perf::report("request", &name, 1, case.body.len() as u64, &samples);
     }
+    // the same listing with the directory changed before each request,
+    // outside the timing: every request reads it, as a cold pane does.
+    let samples = perf::repeat(50, 2000, Duration::from_secs(1), || {
+        std::fs::write(rows.join("changed"), "").unwrap();
+        std::fs::remove_file(rows.join("changed")).unwrap();
+        let timer = Timer::start();
+        let (status, _) = rt.block_on(send(&local, "GET", &files, "", &[]));
+        let sample = timer.stop();
+        assert_eq!(status, StatusCode::OK);
+        sample
+    });
+    perf::report("request", "files, 2000 rows, changed", 1, 0, &samples);
     local.sessions.shutdown().unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
