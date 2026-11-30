@@ -307,7 +307,6 @@ impl Deriver<'_> {
     /// Replaces rows `range`, which belong to `entry`, with `new`, and
     /// moves the later entries. An equal row stays as it is.
     pub(super) fn replace(&mut self, entry: usize, range: Range<usize>, new: Vec<Row>) {
-        self.detach();
         if new.len() == range.len() {
             for (at, row) in range.zip(new) {
                 if self.rows.get(at).is_some_and(|old| old.same(&row)) {
@@ -317,6 +316,7 @@ impl Deriver<'_> {
             }
             return;
         }
+        self.detach();
         let delta = new.len().cast_signed() - range.len().cast_signed();
         self.rows.splice(range, new);
         let rows = &mut self.index.entries[entry];
@@ -659,4 +659,106 @@ pub(crate) fn derive(
 pub fn duplicate_id(rows: &Tree<Row>) -> Option<RowId> {
     let mut seen = FxHashSet::default();
     rows.iter().map(|row| row.id).find(|id| !seen.insert(*id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::row::model::RowBody;
+    use crate::row::{NoteKind, NoteRow};
+
+    fn note(id: u64, rev: u32, text: &str) -> Row {
+        Row {
+            id: RowId(id),
+            rev,
+            depth: 0,
+            fold: Fold::None,
+            body: Arc::new(RowBody::Note(NoteRow {
+                kind: NoteKind::Close,
+                text: text.into(),
+                detail: "".into(),
+                lines: (0, 0),
+            })),
+        }
+    }
+
+    #[test]
+    fn equal_length_replacements_do_not_rewrite_the_attached_stream() {
+        for item_count in [64, 4096] {
+            let transcript = Transcript::default();
+            let machine = "local".into();
+            let mut index = EntryIndex::default();
+            index.entries.push(EntryRows {
+                start: 0,
+                len: 1,
+                kind: EntryKind::Note,
+                key: 0,
+                turn: TurnRows::default(),
+            });
+            let mut streamed = Streamed {
+                text: "- stable item\n".repeat(item_count),
+                gap: false,
+            };
+            let original = note(1, 1, "original");
+            let mut rows = Tree::new();
+            rows.push(original.clone());
+            let mut d = Deriver {
+                transcript: &transcript,
+                machine: &machine,
+                rows: &mut rows,
+                index: &mut index,
+                prior_items: (0, 0),
+                origins: Vec::new(),
+            };
+            d.finish_stream(&streamed, true);
+            let retained = d.rows.clone();
+            let mut edits = Vec::new();
+            d.rows.take_changes(&mut edits);
+
+            d.replace(0, 0..1, vec![original.clone()]);
+            d.finish_stream(&streamed, false);
+            assert!(d.rows.ptr_eq(&retained), "unchanged touch rebuilt the tree");
+            assert!(d.rows.take_changes(&mut edits) && edits.is_empty());
+
+            let replacement = note(1, 2, "updated");
+            d.replace(0, 0..1, vec![replacement.clone()]);
+            d.finish_stream(&streamed, false);
+            assert!(d.rows.take_changes(&mut edits));
+            assert_eq!(edits.len(), 1);
+            assert_eq!(edits[0].old, 0..1);
+            assert_eq!(edits[0].new, 0..1);
+            assert!(d.rows.get(0).unwrap().same(&replacement));
+            assert!(retained.get(0).unwrap().same(&original));
+            assert!(
+                d.rows
+                    .range(1..d.rows.len())
+                    .zip(retained.range(1..retained.len()))
+                    .all(|(a, b)| a.same(b))
+            );
+
+            // An appended live row in the same pass still follows the updated entry.
+            streamed.text.push_str("- another item\n");
+            d.replace(0, 0..1, vec![original.clone()]);
+            d.finish_stream(&streamed, true);
+            assert!(d.rows.take_changes(&mut edits));
+            assert!(
+                edits
+                    .iter()
+                    .all(|edit| edit.old == (0..1) || edit.old.start >= item_count)
+            );
+            assert_eq!(d.rows.len(), item_count + 2);
+
+            // A structural replacement changes where the stream is attached.
+            d.replace(0, 0..1, vec![original, note(2, 3, "inserted")]);
+            d.finish_stream(&streamed, false);
+            assert_eq!(d.index.rows_end(), 2);
+            assert_eq!(d.rows.len(), item_count + 3);
+            assert!(
+                d.rows
+                    .range(2..d.rows.len())
+                    .zip(d.index.stream.rows())
+                    .all(|(a, b)| a.same(b))
+            );
+        }
+    }
 }
