@@ -2657,7 +2657,7 @@ impl Session {
         let event = Self::next_event(owner, kind, payload, value);
         let encoded = owner.journal.encode_checked(&event, class)?;
         let line = encoded.line().clone();
-        let prepared = owner.state.prepare_line(&event, &line)?;
+        let prepared = owner.state.prepare_text(&event, &line)?;
         let line = match owner.journal.append_encoded(encoded) {
             Ok(line) => line,
             Err(error) => {
@@ -2729,7 +2729,7 @@ impl Session {
                 refused = Some(error);
                 break;
             }
-            let prepared = match owner.state.prepare_line(&event, &line) {
+            let prepared = match owner.state.prepare_text(&event, &line) {
                 Ok(prepared) => prepared,
                 Err(error) => {
                     refused = Some(error.into());

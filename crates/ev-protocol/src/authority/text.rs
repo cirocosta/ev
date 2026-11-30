@@ -39,6 +39,29 @@ impl AuthoritativeState {
         })?;
         self.apply_line(&raw, line)
     }
+
+    /// [`Self::prepare_line`] for `raw`, whose journal line is `line`:
+    /// the event and a message's fields decode from the line's text, as
+    /// [`Self::apply_text`] reads them, without copying the strings of
+    /// `raw`. A record the text does not decode alike, or one refused,
+    /// is prepared from `raw`, so the result and errors are those of
+    /// [`Self::prepare_line`].
+    pub fn prepare_text<'a>(
+        &self,
+        raw: &'a Value,
+        line: &'a Bytes,
+    ) -> Result<PreparedEvent<'a>, AuthorityError> {
+        if let Ok(text) = std::str::from_utf8(line)
+            && let Some((event, message)) = decode(text)
+            && let Ok(prepared) = self.prepare_event(raw, event, message)
+        {
+            return Ok(PreparedEvent {
+                line: Some(line),
+                ..prepared
+            });
+        }
+        self.prepare_line(raw, line)
+    }
 }
 
 /// A record's type, read without decoding the rest of it.
@@ -333,10 +356,17 @@ mod tests {
             );
         }
         let fast = decoded.is_some();
+        // an append prepares from the line too, with the record it holds.
+        let mut prepared = state.clone();
+        let from_prepared = prepared
+            .prepare_text(&raw, &line)
+            .and_then(|event| prepared.apply_prepared(event));
         let from_text = by_text.apply_text(text, &line);
         let from_value = state.apply_line(&raw, &line);
         assert_eq!(from_text, from_value, "{text}");
+        assert_eq!(from_prepared, from_value, "{text}");
         assert_eq!(format!("{by_text:?}"), format!("{state:?}"), "{text}");
+        assert_eq!(format!("{prepared:?}"), format!("{state:?}"), "{text}");
         fast && from_value.is_ok()
     }
 
