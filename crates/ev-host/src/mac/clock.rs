@@ -103,6 +103,8 @@ pub(super) struct Clock {
     running: Cell<bool>,
     link: RefCell<Option<Link>>,
     live_resize: Cell<bool>,
+    #[cfg(feature = "perf")]
+    pub(super) resize_gesture: Cell<(usize, Option<Time>)>,
     deferred: Cell<Option<Deferred>>,
     /// Most recent wheel demand and whether its burst has switched to the clock.
     last_wheel_request: Cell<Option<(Time, bool)>>,
@@ -129,6 +131,8 @@ impl Clock {
             running: Cell::new(false),
             link: RefCell::new(None),
             live_resize: Cell::new(false),
+            #[cfg(feature = "perf")]
+            resize_gesture: Cell::new((0, None)),
             deferred: Cell::new(None),
             last_wheel_request: Cell::new(None),
             wheel_dispatch: Cell::new(None),
@@ -484,7 +488,16 @@ impl WindowShared {
 
     /// A live resize starts or ends.
     pub(super) fn set_live_resize(&self, on: bool) {
-        self.clock.live_resize.set(on);
+        let _was_live = self.clock.live_resize.replace(on);
+        #[cfg(feature = "perf")]
+        if _was_live != on {
+            let (sequence, _) = self.clock.resize_gesture.get();
+            self.clock.resize_gesture.set(if on {
+                (sequence + 1, None)
+            } else {
+                (sequence, Some(now()))
+            });
+        }
         if !on {
             self.layer.setPresentsWithTransaction(false);
         }

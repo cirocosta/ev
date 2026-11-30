@@ -60,18 +60,32 @@ the command prints `ready`.
 EV_DESK_WINDOW=1000x650 EV_DESK_RESIZE_MEASURE=on target/release/ev-view showcase
 ```
 
-Repeat the gesture if the command asks for another resize. The run ends
-after at least three frames that change size, followed by an ordinary frame
-at the settled size. A short gesture can end before the first frame draws
-its new size. The report counts frames drawn while AppKit is still tracking
-the edge, and checks that the feed continues to follow new output. It
-matches drawable acquisition, any transactional scheduling wait, and
-reported presentation times to the draw attempts. Callback-to-display
-timing starts at the host frame callback. Display gaps and feed progress
-within a gesture require multiple frames in that gesture.
+The default trial checks the settled size after at least three geometry
+frames. A short gesture can end before the first frame draws its new size.
+Repeat the gesture if the command asks for another resize.
+
+For continuous tracking, add `EV_DESK_RESIZE_TRIAL=continuous` and keep
+`EV_DESK_RESIZE_MEASURE=on`. Drag an edge slowly, pause with the button
+held while output advances, then release. The trial requires at least
+three geometry frames from one native gesture with Metal presentation
+timestamps before release, and feed progress at a held size. It reports
+tracking presentation gaps separately from the settled presentation.
 
 Use `EV_DESK_RESIZE_MEASURE=off` for frame timing without the detailed
 draw trace, and `EV_DESK_RESIZE_MEASURE_STAY=1` to inspect the final window.
+
+## Native covered capture and reveal
+
+```sh
+cargo run --locked --release -p ev-ui --features perf --example covered_capture
+```
+
+The probe opens a larger window over its own test window, updates three
+paint markers under cover, and requests one offscreen capture. It checks
+the final marker's BGRA bytes and the screen trace for all three covered
+updates. It closes the cover with the producer stopped and checks the
+first Metal-reported presentation against the last marker built.
+Set `EV_COVERED_CAPTURE_STAY=1` to inspect that one visible submission.
 
 ## Workbench divider release replay
 
