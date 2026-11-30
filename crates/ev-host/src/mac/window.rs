@@ -416,6 +416,13 @@ impl MacWindow {
         )
     }
 
+    /// The latest live resize number and the time `AppKit` ended it.
+    /// Sequence zero indicates that no native resize gesture has started.
+    #[cfg(feature = "perf")]
+    pub fn measured_resize_gesture(&self) -> (usize, Option<Time>) {
+        self.shared.clock.resize_gesture.get()
+    }
+
     #[cfg(feature = "perf")]
     pub(super) fn window_number(&self) -> isize {
         self.window.windowNumber()

@@ -22,6 +22,12 @@ const FRAME_LIMIT: usize = 8192;
 const MIN_RESIZE_FRAMES: usize = 3;
 
 pub fn run(args: &Showcase, capture: bool) -> ! {
+    let continuous = match std::env::var("EV_DESK_RESIZE_TRIAL").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("settled") => false,
+        Ok("continuous") if capture => true,
+        Ok("continuous") => fail("continuous resize needs EV_DESK_RESIZE_MEASURE=on"),
+        _ => fail("EV_DESK_RESIZE_TRIAL expects settled or continuous"),
+    };
     let mut params = crate::showcase::params(args);
     params.sessions = 1;
     params.replay_events = 20_000;
@@ -34,10 +40,11 @@ pub fn run(args: &Showcase, capture: bool) -> ! {
     };
     let script = ResizeRun {
         capture,
+        continuous,
         hose,
         stage: Stage::Waiting,
-        gesture: 0,
         resize_frames: 0,
+        live_geometry: 0,
         timer_armed: false,
         next: None,
         frames: Vec::with_capacity(FRAME_LIMIT),
@@ -49,17 +56,17 @@ pub fn run(args: &Showcase, capture: bool) -> ! {
 enum Stage {
     Waiting,
     Watching,
-    Resizing,
     Draining { deadline: Time },
     Finished,
 }
 
 struct ResizeRun {
     capture: bool,
+    continuous: bool,
     hose: Arc<Firehose>,
     stage: Stage,
-    gesture: usize,
     resize_frames: usize,
+    live_geometry: usize,
     timer_armed: bool,
     next: Option<Frame>,
     frames: Vec<Frame>,
@@ -74,6 +81,8 @@ struct Frame {
     live: bool,
     transaction: bool,
     gesture: usize,
+    geometry: bool,
+    released: Option<Time>,
     sample: Option<FrameSample>,
 }
 
@@ -119,6 +128,8 @@ impl Script for ResizeRun {
             live: false,
             transaction: false,
             gesture: 0,
+            geometry: false,
+            released: None,
             sample: None,
         });
     }
@@ -139,6 +150,7 @@ impl Script for ResizeRun {
             fail("measurement window is unavailable");
         };
         (frame.live, frame.transaction) = window.measured_resize_state();
+        (frame.gesture, frame.released) = window.measured_resize_gesture();
         if self.stage == Stage::Waiting {
             if frame.tail.is_none() || !frame.following || !frame.normal() {
                 return;
@@ -153,32 +165,33 @@ impl Script for ResizeRun {
             );
         }
         // a fast drag can end before the clock draws the new size.
-        let changed = self
-            .frames
-            .last()
-            .is_some_and(|previous| previous.size != frame.size);
-        if self.stage == Stage::Watching && changed {
-            self.stage = Stage::Resizing;
-            self.gesture += 1;
-        }
-        if self.stage == Stage::Resizing && changed {
-            frame.gesture = self.gesture;
-            self.resize_frames += 1;
-        }
-        if self.stage == Stage::Resizing && !changed && frame.normal() {
-            if self.resize_frames < MIN_RESIZE_FRAMES {
-                self.stage = Stage::Watching;
-                println!(
-                    "recorded {} resize frames; resize again from {:?} points",
-                    self.resize_frames, frame.size
-                );
+        if self.stage == Stage::Watching && frame.gesture != 0 {
+            let previous = self.frames.last();
+            if previous.is_some_and(|p| p.gesture != frame.gesture) {
+                self.live_geometry = 0;
+            }
+            frame.geometry = previous.is_some_and(|p| p.size != frame.size);
+            self.resize_frames += usize::from(frame.geometry);
+            self.live_geometry += usize::from(frame.geometry && frame.live);
+            let enough = if self.continuous {
+                self.live_geometry >= MIN_RESIZE_FRAMES
             } else {
+                self.resize_frames >= MIN_RESIZE_FRAMES
+            };
+            if frame.normal() && frame.released.is_some() && enough {
                 self.hose.pause_live();
                 self.stage = Stage::Draining {
                     deadline: cx.now() + MAX_DRAIN,
                 };
                 let at = cx.now() + DRAIN;
                 cx.host().set_timer(at, DRAIN_TIMER);
+            } else if frame.released.is_some()
+                && previous.is_none_or(|p| p.gesture != frame.gesture || p.released.is_none())
+            {
+                println!(
+                    "gesture {} ended with {} tracking geometry frames; resize again from {:?} points",
+                    frame.gesture, self.live_geometry, frame.size
+                );
             }
         }
         if self.frames.len() == FRAME_LIMIT {
@@ -202,7 +215,7 @@ impl Script for ResizeRun {
             return;
         }
         let trace = selection_measure::stop();
-        report(&self.frames, trace.as_ref());
+        report(&self.frames, trace.as_ref(), self.continuous);
         println!("quiet before report (ns)={}", quiet.as_nanos());
         if quiet < QUIET {
             fail("live output did not settle before the report");
@@ -225,13 +238,22 @@ fn tail_progress(resize: &[&Frame]) -> (usize, usize) {
     });
     let changed = tail_pairs.clone().count();
     let within_gesture = tail_pairs
-        .filter(|pair| pair[0].gesture == pair[1].gesture && pair[0].seq < pair[1].seq)
+        .filter(|pair| {
+            pair[0].live
+                && pair[1].live
+                && pair[0].gesture == pair[1].gesture
+                && pair[0].seq < pair[1].seq
+        })
         .count();
     (changed, within_gesture)
 }
 
-fn report(frames: &[Frame], trace: Option<&Report>) {
-    let resize: Vec<_> = frames.iter().filter(|frame| frame.gesture != 0).collect();
+fn report(frames: &[Frame], trace: Option<&Report>, continuous: bool) {
+    let gesture = frames.last().expect("recorded frames").gesture;
+    let resize: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame.geometry && (!continuous || frame.gesture == gesture))
+        .collect();
     let [first, .., last] = resize.as_slice() else {
         fail("too few frames with changes to the native window size");
     };
@@ -254,14 +276,15 @@ fn report(frames: &[Frame], trace: Option<&Report>) {
     }
     let normal: Vec<_> = frames
         .iter()
-        .filter(|frame| frame.time.now > last.time.now && frame.normal())
+        .filter(|frame| frame.time.now >= last.time.now && frame.normal())
         .collect();
     let Some(resumed) = normal.first() else {
         fail("no normal frame followed the live resize");
     };
     println!(
-        "capture={} geometry frames={} during drag={} transactional={} gestures={} size changes={size_changes} first resize={:?} last resize={:?} first normal={:?} stream seq {}..{} visible tail changes={tail_changes} within gesture={within_gesture}",
+        "capture={} continuous={} geometry frames={} during drag={} transactional={} last gesture={} size changes={size_changes} first resize={:?} last resize={:?} first normal={:?} stream seq {}..{} visible tail changes={tail_changes} within gesture={within_gesture}",
         trace.is_some(),
+        continuous,
         resize.len(),
         resize.iter().filter(|frame| frame.live).count(),
         resize.iter().filter(|frame| frame.transaction).count(),
@@ -276,7 +299,7 @@ fn report(frames: &[Frame], trace: Option<&Report>) {
         "host frame gap during live resize (ns)",
         resize
             .windows(2)
-            .filter(|pair| pair[0].gesture == pair[1].gesture)
+            .filter(|pair| pair[0].live && pair[1].live && pair[0].gesture == pair[1].gesture)
             .map(|pair| (pair[1].time.now - pair[0].time.now).as_nanos()),
     );
     metrics(
@@ -296,11 +319,17 @@ fn report(frames: &[Frame], trace: Option<&Report>) {
             .filter_map(|f| Some(u128::from(f.sample?.present))),
     );
     if let Some(trace) = trace {
-        report_draws(trace, &resize, &normal);
+        report_draws(trace, &resize, &normal, frames, continuous);
     }
 }
 
-fn report_draws(trace: &Report, resize: &[&Frame], normal: &[&Frame]) {
+fn report_draws(
+    trace: &Report,
+    resize: &[&Frame],
+    normal: &[&Frame],
+    frames: &[Frame],
+    continuous: bool,
+) {
     if trace.overflow != 0 || !trace.received.is_empty() || !trace.applied.is_empty() {
         fail("draw-only trace overflowed or retained pointer packets");
     }
@@ -364,19 +393,9 @@ fn report_draws(trace: &Report, resize: &[&Frame], normal: &[&Frame]) {
             Some(elapsed.as_nanos())
         }),
     );
-    let mut presented: Vec<_> = resize
-        .iter()
-        .zip(&draws)
-        .filter_map(|(frame, draw)| Some((frame.gesture, draw.presented?)))
-        .collect();
-    presented.sort_unstable();
-    metrics(
-        "resize drawable display gap (ns)",
-        presented
-            .windows(2)
-            .filter(|pair| pair[0].0 == pair[1].0)
-            .map(|pair| (pair[1].1 - pair[0].1).as_nanos()),
-    );
+    if continuous {
+        report_tracking(resize, &draws, frames, trace);
+    }
     metrics(
         "resize callback to reported display (ns)",
         draws.iter().filter_map(|draw| {
@@ -400,6 +419,82 @@ fn report_draws(trace: &Report, resize: &[&Frame], normal: &[&Frame]) {
     );
 }
 
+fn report_tracking(
+    resize: &[&Frame],
+    draws: &[&selection_measure::Draw],
+    frames: &[Frame],
+    trace: &Report,
+) {
+    let gesture = resize[0].gesture;
+    let released = frames
+        .iter()
+        .find_map(|frame| {
+            (frame.gesture == gesture)
+                .then_some(frame.released)
+                .flatten()
+        })
+        .unwrap_or_else(|| fail("continuous gesture has no native end marker"));
+    let tracking = resize
+        .iter()
+        .zip(draws)
+        .filter_map(|(frame, draw)| frame.live.then_some(*draw));
+    let mut presented: Vec<_> = tracking
+        .clone()
+        .filter_map(|draw| draw.presented.filter(|at| *at <= released))
+        .collect();
+    presented.sort_unstable();
+    let visible: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame.live && frame.gesture == gesture)
+        .filter_map(|frame| {
+            let at = trace
+                .draws
+                .iter()
+                .find(|draw| draw.time == frame.time)?
+                .presented?;
+            (at <= released).then_some((frame, at))
+        })
+        .collect();
+    let held = visible
+        .windows(2)
+        .filter(|pair| {
+            let (a, b) = (pair[0].0, pair[1].0);
+            a.size == b.size && a.seq < b.seq && a.tail.zip(b.tail).is_some_and(|(a, b)| a != b)
+        })
+        .count();
+    let attempted = tracking.clone().count();
+    let unsubmitted = tracking
+        .clone()
+        .filter(|draw| draw.serial.is_none())
+        .count();
+    let unreported = tracking
+        .clone()
+        .filter(|draw| draw.serial.is_some() && draw.presented.is_none())
+        .count();
+    let after_release = attempted - presented.len() - unsubmitted - unreported;
+    println!(
+        "tracking geometry attempts={attempted} before release={} after release={after_release} unsubmitted={unsubmitted} unreported={unreported} presented held-size feed advances={held}",
+        presented.len()
+    );
+    metrics(
+        "tracking geometry presentation gap (ns)",
+        presented
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).as_nanos()),
+    );
+    let mut all: Vec<_> = visible.into_iter().map(|(_, at)| at).collect();
+    all.sort_unstable();
+    metrics(
+        "all tracking presentation gaps (ns)",
+        all.windows(2).map(|pair| (pair[1] - pair[0]).as_nanos()),
+    );
+    if presented.len() < MIN_RESIZE_FRAMES || held == 0 {
+        fail(
+            "continuous trial needs three presented tracking sizes and feed progress during the hold",
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,11 +513,15 @@ mod tests {
                 live: true,
                 transaction: true,
                 gesture,
+                geometry: true,
+                released: None,
                 sample: None,
             }
         });
         assert_eq!(tail_progress(&[&frames[0], &frames[1], &frames[2]]), (2, 0));
         frames[2].gesture = frames[1].gesture;
         assert_eq!(tail_progress(&[&frames[0], &frames[1], &frames[2]]), (2, 1));
+        frames[2].live = false;
+        assert_eq!(tail_progress(&[&frames[0], &frames[1], &frames[2]]), (2, 0));
     }
 }
