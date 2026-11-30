@@ -574,3 +574,86 @@ fn records_read_as_members_project_as_decoded_records_do() {
         );
     }
 }
+
+/// A reopen reuses what earlier opens projected only while it still
+/// holds: from a later cursor, after the journal grew, and not once a
+/// replaced journal starts another lineage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kept_projections_follow_growth_and_lineage() {
+    let compact = |records: &[Value]| -> Vec<Value> {
+        let mut records = records.to_vec();
+        for event in &mut records {
+            if let Some(message) = event.get_mut("message").and_then(Value::as_object_mut) {
+                message.remove("replay");
+                if let Some(edit) = message.get_mut("facts").and_then(|f| f.get_mut("edit")) {
+                    *edit = json!({"path":edit["path"]});
+                }
+            }
+        }
+        records
+    };
+    let root = tempfile::tempdir().unwrap();
+    let app = test_app(&root);
+    let fixture = include_bytes!("../../../../ev-protocol/tests/fixtures/multiturn.jsonl");
+    let id = records(fixture).next().unwrap()["session"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let journals = app.config.state_dir.join("sessions");
+    std::fs::create_dir_all(&journals).unwrap();
+    let path = journals.join(format!("{id}.jsonl"));
+    // the first turn: an open session, which loads to recover the input
+    // it left queued.
+    let lines: Vec<&[u8]> = fixture.split_inclusive(|&b| b == b'\n').collect();
+    let first = 1 + lines
+        .iter()
+        .position(|line| serde_json::from_slice::<Value>(line).unwrap()["type"] == "turn.end")
+        .unwrap();
+    std::fs::write(&path, lines[..first].concat()).unwrap();
+    // what the journal holds now, as the compact view shows it.
+    let journal = || compact(&records(&std::fs::read(&path).unwrap()).collect::<Vec<_>>());
+    let opened = |query: &'static str| {
+        let (app, id) = (app.clone(), id.clone());
+        async move { records(&replay(&app, &id, query).await).collect::<Vec<_>>() }
+    };
+    // a later cursor keeps nothing; the first open from 0 keeps all.
+    assert_eq!(opened("?after=5&view=compact").await, journal()[5..]);
+    assert_eq!(opened("?view=compact").await, journal());
+    // titles append to the loaded session: a reopen reuses the kept
+    // records and projects the new ones.
+    let session = app.sessions.get(&id).unwrap();
+    let before = journal().len();
+    super::title(&session, "kept-a");
+    super::title(&session, "kept-b");
+    let grown = journal();
+    assert!(
+        grown.len() > before,
+        "{} records, then {}",
+        before,
+        grown.len()
+    );
+    assert_eq!(opened("?view=compact").await, grown);
+    assert_eq!(opened("?after=10&view=compact").await, grown[10..]);
+    drop(session);
+    while !app.sessions.loaded_infos().is_empty() {
+        app.sessions.unload_idle(Duration::ZERO);
+    }
+    // a journal replaced by another file is another lineage: here one
+    // with a replay where the kept projections pass the record as logged.
+    let mut replaced: Vec<Value> = records(&std::fs::read(&path).unwrap()).collect();
+    let changed = replaced
+        .iter()
+        .position(|event| event["message"]["role"] == "assistant")
+        .unwrap();
+    replaced[changed]["message"]["replay"] = json!({"items":[{"type":"message"}]});
+    let mut bytes = Vec::new();
+    for record in &replaced {
+        serde_json::to_writer(&mut bytes, record).unwrap();
+        bytes.push(b'\n');
+    }
+    let temporary = journals.join("replacement");
+    std::fs::write(&temporary, bytes).unwrap();
+    std::fs::rename(&temporary, &path).unwrap();
+    assert_eq!(opened("?view=compact").await, compact(&replaced));
+    app.sessions.shutdown().unwrap();
+}
