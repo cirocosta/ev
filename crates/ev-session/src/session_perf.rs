@@ -65,8 +65,11 @@ fn generated_journals_fold_alike_from_text() {
     for mix in [Mix::Real, Mix::Small] {
         let records = perf::journal(&perf::id(1), "/work", 2000, mix);
         let bytes = Bytes::from(perf::encode(&records));
-        let (mut by_text, mut by_value) =
-            (AuthoritativeState::default(), AuthoritativeState::default());
+        let (mut by_text, mut by_value, mut prepared) = (
+            AuthoritativeState::default(),
+            AuthoritativeState::default(),
+            AuthoritativeState::default(),
+        );
         for (record, text) in records
             .iter()
             .zip(std::str::from_utf8(&bytes).unwrap().split_inclusive('\n'))
@@ -74,9 +77,13 @@ fn generated_journals_fold_alike_from_text() {
             let line = bytes.slice_ref(text.as_bytes());
             by_text.apply_text(text, &line).unwrap();
             by_value.apply_line(record, &line).unwrap();
+            // as an append prepares it, from the line and its record.
+            let event = prepared.prepare_text(record, &line).unwrap();
+            prepared.apply_prepared(event).unwrap();
         }
         // the views' hash maps print in their own orders, so compare.
         assert!(by_text == by_value, "{mix:?}");
+        assert!(prepared == by_value, "{mix:?}");
         let lines = |state: &AuthoritativeState| -> Vec<_> {
             let records = state.message_records.iter();
             records
@@ -84,6 +91,7 @@ fn generated_journals_fold_alike_from_text() {
                 .collect()
         };
         assert_eq!(lines(&by_text), lines(&by_value));
+        assert_eq!(lines(&prepared), lines(&by_value));
     }
 }
 
