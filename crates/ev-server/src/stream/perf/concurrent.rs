@@ -60,8 +60,12 @@ fn bench_server_stream_concurrent() {
             // interleaved with the base by `make server-perf-compare`.
             let rounds = std::env::var("EV_PERF_ROUNDS")
                 .ok()
-                .and_then(|rounds| rounds.parse().ok())
-                .unwrap_or(6usize);
+                .map_or(6, |rounds| rounds.parse::<usize>().unwrap_or(0));
+            // the first round only warms, so one more is needed to measure.
+            assert!(
+                rounds >= 2,
+                "EV_PERF_ROUNDS takes a whole number of at least 2"
+            );
             for round in 0..rounds {
                 while !app.sessions.loaded_infos().is_empty() {
                     app.sessions.unload_idle(Duration::ZERO);
