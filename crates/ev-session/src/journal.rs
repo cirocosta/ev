@@ -140,6 +140,9 @@ pub(crate) struct Journal {
     ends: Vec<u64>,
     /// The records of an uncertain write, one or a group, in order.
     pending: Option<Vec<Bytes>>,
+    /// An empty list kept from the last single append for the next one,
+    /// which most appends are.
+    spare: Vec<Bytes>,
     /// The longest sync of written records, in nanoseconds, shared so the
     /// timing route reads it without the session's lock.
     worst_sync: Arc<AtomicU64>,
@@ -176,6 +179,7 @@ impl Journal {
             lines,
             ends,
             pending: None,
+            spare: Vec::new(),
             worst_sync: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             fail_sync: false,
@@ -402,8 +406,12 @@ impl Journal {
     /// Write and sync `record`, then hand back the bytes written: one JSON
     /// line that subscribers can forward without encoding it again.
     pub(crate) fn append_encoded(&mut self, record: EncodedRecord<'_>) -> Result<Bytes> {
-        let mut lines = self.append_lines(vec![record.bytes], record.class)?;
-        Ok(lines.pop().expect("one record"))
+        let mut lines = std::mem::take(&mut self.spare);
+        lines.push(record.bytes);
+        let mut lines = self.append_lines(lines, record.class)?;
+        let line = lines.pop().expect("one record");
+        self.spare = lines;
+        Ok(line)
     }
     /// Write `lines`, records [`encode`] encoded that one step admits
     /// together, with one write and one sync, then hand them back. Each
