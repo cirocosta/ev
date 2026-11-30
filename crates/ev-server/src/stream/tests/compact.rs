@@ -435,6 +435,73 @@ fn decoded(line: &[u8], view: EventView) -> Option<Value> {
     })
 }
 
+/// The projection of `line` read as members, parsed, or `Err` where it
+/// takes the decoded path.
+fn raw(line: &[u8], view: EventView) -> Result<Option<Value>, ()> {
+    let plan = super::raw::plan(line, view).map_err(|_| ())?;
+    Ok(plan.map(|plan| {
+        let mut out = Vec::new();
+        plan.write(&mut out).unwrap();
+        serde_json::from_slice(&out).unwrap()
+    }))
+}
+
+#[test]
+fn records_a_decoded_record_reads_otherwise_take_the_decoded_path() {
+    // a key twice that matters takes the decoded projection, which keeps
+    // the last; one that does not still projects as decoding would.
+    let mut fallbacks = 0;
+    for line in [
+        r#"{"type":"message","type":"meta","message":{"replay":{}}}"#,
+        r#"{"type":"message","message":{"replay":{"items":[{"type":"reasoning","type":"message"}]}}}"#,
+        r#"{"type":"message","message":{"facts":{"edit":{"path":"a","path":"b"}}}}"#,
+    ] {
+        for view in [EventView::Full, EventView::Compact] {
+            match raw(line.as_bytes(), view) {
+                Ok(actual) => {
+                    assert_eq!(actual, decoded(line.as_bytes(), view), "{view:?}: {line}");
+                }
+                Err(()) => fallbacks += 1,
+            }
+        }
+    }
+    // the type twice in both views, an item's in the full view, a path in
+    // the compact one.
+    assert_eq!(fallbacks, 4);
+    // an object keyed by one of serde_json's private tokens is a number or
+    // raw JSON to a decoded record, so such a record is decoded, failing
+    // as it always has.
+    for line in [
+        r#"{"type":"message","message":{"$serde_json::private::Number":"1","replay":{}}}"#,
+        r#"{"type":"message","message":{"\u0024serde_json::private::RawValue":"1","replay":{}}}"#,
+        r#"{"type":"message","message":{"facts":{"edit":{"$serde_json::private::Number":"1"}}}}"#,
+    ] {
+        for view in [EventView::Full, EventView::Compact] {
+            assert_eq!(raw(line.as_bytes(), view), Err(()), "{line}");
+        }
+    }
+    // a wide object is checked for repeats by sorting, not pair by pair.
+    let wide = |repeat: bool| {
+        let mut message: Vec<String> = (0..40).map(|n| format!(r#""k{n}":{n}"#)).collect();
+        if repeat {
+            message.push(r#""k7":0"#.to_owned());
+        }
+        message.push(r#""replay":{"items":[{"type":"reasoning"}]}"#.to_owned());
+        format!(
+            r#"{{"type":"message","message":{{{}}}}}"#,
+            message.join(",")
+        )
+    };
+    assert_eq!(raw(wide(true).as_bytes(), EventView::Full), Err(()));
+    let distinct = wide(false);
+    let projected = decoded(distinct.as_bytes(), EventView::Full);
+    assert!(projected.is_some());
+    assert_eq!(raw(distinct.as_bytes(), EventView::Full), Ok(projected));
+    let marked =
+        br#"{"type":"message","message":{"$serde_json::private::Number":"1","replay":{}}}"#;
+    assert!(project_lines(marked, EventView::Compact, &Matchers::new()).is_err());
+}
+
 #[test]
 fn records_read_as_members_project_as_decoded_records_do() {
     let mut lines: Vec<String> = [
@@ -450,6 +517,9 @@ fn records_read_as_members_project_as_decoded_records_do() {
         r#"{"type":"compact","seq":9,"compact":{"summary":"s","replay":{"items":[{"type":"compaction","encrypted_content":"x"}]}}}"#,
         r#"{"type":"compact","seq":10,"compact":{"summary":"s","replay":{"items":[{"type":"message"}]}}}"#,
         r#"{"type":"compact","seq":11,"compact":[{"replay":{"items":[{"type":"reasoning"}]}}]}"#,
+        // a checkpoint summary alone, which the prefilter must also let in.
+        r#"{"type":"message","seq":23,"message":{"replay":{"items":[{"type":"compaction_summary","text":"s"}]}}}"#,
+        r#"{"type":"compact","seq":24,"compact":{"replay":{"items":[{"type":"compaction_summary"}]}}}"#,
         // an edit keeps only its path in the compact view.
         r#"{"type":"message","seq":12,"message":{"facts":{"edit":{"path":"a","before":"x","after":"y"},"other":1}}}"#,
         r#"{"type":"message","seq":13,"message":{"facts":{"edit":{"path":"a"}}}}"#,
@@ -475,56 +545,9 @@ fn records_read_as_members_project_as_decoded_records_do() {
     for line in &lines {
         for view in [EventView::Full, EventView::Compact] {
             let expected = decoded(line.as_bytes(), view);
-            let Ok(plan) = super::raw::plan(line.as_bytes(), view) else {
-                panic!("{line} took the decoded projection");
-            };
-            let actual = plan.map(|plan| {
-                let mut out = Vec::new();
-                plan.write(&mut out).unwrap();
-                serde_json::from_slice::<Value>(&out).unwrap()
-            });
-            assert_eq!(actual, expected, "{view:?}: {line}");
+            assert_eq!(raw(line.as_bytes(), view), Ok(expected), "{view:?}: {line}");
         }
     }
-    // a key twice that matters takes the decoded projection, which keeps
-    // the last; one that does not still projects as decoding would.
-    let mut fallbacks = 0;
-    for line in [
-        r#"{"type":"message","type":"meta","message":{"replay":{}}}"#,
-        r#"{"type":"message","message":{"replay":{"items":[{"type":"reasoning","type":"message"}]}}}"#,
-        r#"{"type":"message","message":{"facts":{"edit":{"path":"a","path":"b"}}}}"#,
-    ] {
-        for view in [EventView::Full, EventView::Compact] {
-            let Ok(plan) = super::raw::plan(line.as_bytes(), view) else {
-                fallbacks += 1;
-                continue;
-            };
-            let actual = plan.map(|plan| {
-                let mut out = Vec::new();
-                plan.write(&mut out).unwrap();
-                serde_json::from_slice::<Value>(&out).unwrap()
-            });
-            assert_eq!(actual, decoded(line.as_bytes(), view), "{view:?}: {line}");
-        }
-    }
-    // the type twice in both views, an item's in the full view, a path in
-    // the compact one.
-    assert_eq!(fallbacks, 4);
-    // an object keyed by one of serde_json's private tokens is a number or
-    // raw JSON to a decoded record, so such a record is decoded, failing
-    // as it always has.
-    for line in [
-        r#"{"type":"message","message":{"$serde_json::private::Number":"1","replay":{}}}"#,
-        r#"{"type":"message","message":{"\u0024serde_json::private::RawValue":"1","replay":{}}}"#,
-        r#"{"type":"message","message":{"facts":{"edit":{"$serde_json::private::Number":"1"}}}}"#,
-    ] {
-        for view in [EventView::Full, EventView::Compact] {
-            assert!(super::raw::plan(line.as_bytes(), view).is_err(), "{line}");
-        }
-    }
-    let marked =
-        br#"{"type":"message","message":{"$serde_json::private::Number":"1","replay":{}}}"#;
-    assert!(project_lines(marked, EventView::Compact, &Matchers::new()).is_err());
     let piece = lines.join("\n") + "\n";
     let matchers = Matchers::new();
     for view in [EventView::Full, EventView::Compact] {
@@ -538,5 +561,16 @@ fn records_read_as_members_project_as_decoded_records_do() {
             })
             .collect();
         assert_eq!(records(projected).collect::<Vec<_>>(), expected, "{view:?}");
+    }
+    for summary in [r#""seq":23"#, r#""seq":24"#] {
+        let line = lines.iter().find(|line| line.contains(summary)).unwrap();
+        assert!(
+            matchers.may_project(line.as_bytes(), EventView::Full),
+            "{line}"
+        );
+        assert!(
+            decoded(line.as_bytes(), EventView::Full).is_some(),
+            "{line}"
+        );
     }
 }
