@@ -34,6 +34,9 @@ fn bench_server_requests() {
     for i in 0..2000 {
         std::fs::write(rows.join(format!("f{i:04}")), "").unwrap();
     }
+    // a pane lists a directory that settled: one changed within the
+    // last two seconds is read again on every request.
+    std::thread::sleep(Duration::from_secs(2));
     let files = format!("{session}/files?path=rows");
     let listed = rt.block_on(send(&local, "GET", "/v1/sessions", "", &[]));
     let tag = listed.1;
