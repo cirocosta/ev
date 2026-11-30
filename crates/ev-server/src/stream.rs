@@ -138,7 +138,7 @@ impl Matchers {
         }
         match view {
             EventView::Compact => has(&self.replay) || has(&self.edit),
-            _ => {
+            EventView::Full => {
                 has(&self.replay)
                     && (has(&self.reasoning) || has(&self.encrypted) || has(&self.checkpoint))
             }
