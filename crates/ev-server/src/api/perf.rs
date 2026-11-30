@@ -69,6 +69,33 @@ fn bench_server_requests() {
             sample
         });
         perf::report("request", case.name, 1, case.body.len() as u64, &samples);
+        // timed inside a task, as the listener runs each connection on a
+        // runtime worker; the caller thread above wakes from outside.
+        let samples = perf::repeat(50, 2000, Duration::from_secs(1), || {
+            let app = case.app.clone();
+            let owned = |s: &str| s.to_owned();
+            let (method, path, body) = (owned(case.method), owned(case.path), owned(case.body));
+            let headers: Vec<_> = case
+                .headers
+                .iter()
+                .map(|(n, v)| (owned(n), owned(v)))
+                .collect();
+            let (sample, status) = rt
+                .block_on(rt.spawn(async move {
+                    let headers: Vec<_> = headers
+                        .iter()
+                        .map(|(n, v)| (n.as_str(), v.as_str()))
+                        .collect();
+                    let timer = Timer::start();
+                    let (status, _) = send(&app, &method, &path, &body, &headers).await;
+                    (timer.stop(), status)
+                }))
+                .unwrap();
+            assert_eq!(status, case.status, "{}", case.name);
+            sample
+        });
+        let name = format!("{}, on a worker", case.name);
+        perf::report("request", &name, 1, case.body.len() as u64, &samples);
     }
     local.sessions.shutdown().unwrap();
     std::fs::remove_dir_all(root).unwrap();
