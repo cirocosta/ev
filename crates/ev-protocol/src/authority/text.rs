@@ -79,15 +79,14 @@ fn decode(text: &str) -> Option<(Event, Option<MessageFields<'_>>)> {
         Some(kind) => Cow::Borrowed(kind),
         None => serde_json::from_str::<Kind>(text).ok()?.kind,
     };
-    if private_token(text) {
+    // a kind that is always decoded as a `Value` skips the token scan.
+    let message = kind == crate::TYPE_MESSAGE;
+    if !message && !super::EVENT_ONLY.contains(&&*kind) || private_token(text) {
         return None;
     }
-    if kind == crate::TYPE_MESSAGE {
+    if message {
         let (event, message) = super::message::decode(text)?;
         return Some((event, Some(message)));
-    }
-    if !super::EVENT_ONLY.contains(&&*kind) {
-        return None;
     }
     let event = serde_json::from_str(text).ok().filter(decodes_alike)?;
     Some((event, None))
