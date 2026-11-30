@@ -130,7 +130,17 @@ pub(crate) fn blocking<T: Send + 'static>(
         .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
     let (done, task) = if in_place {
         let _permit = permit;
-        (Some(tokio::task::block_in_place(work)), None)
+        // a panic answers 500, as a pool worker's did, rather than ending
+        // the connection's task with no answer.
+        let work = std::panic::AssertUnwindSafe(work);
+        let done =
+            tokio::task::block_in_place(|| std::panic::catch_unwind(work)).unwrap_or_else(|_| {
+                eprintln!("ev: request worker panicked");
+                Err(ServerError::internal(
+                    "the request's worker failed; see the server log",
+                ))
+            });
+        (Some(done), None)
     } else {
         let task = tokio::task::spawn_blocking(move || {
             // held until the work ends, even if the caller has left.
