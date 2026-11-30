@@ -6630,10 +6630,10 @@ async fn host_directories_reports_a_partial_list_and_has_its_own_slots() {
     app.sessions.shutdown().unwrap();
 }
 
-/// On a runtime worker a blocking handler runs in place: it still
-/// answers, and gives its permit back before the response.
+/// On a runtime worker a blocking handler answers, and gives its
+/// permit back before the response.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_blocking_route_runs_in_place_on_a_worker() {
+async fn a_blocking_route_answers_on_a_worker() {
     let (_root, app) = fixture(true);
     let spawned = tokio::spawn(request(app.clone(), "GET", "/v1/info", ""));
     let response = spawned.await.unwrap();
@@ -6645,10 +6645,10 @@ async fn a_blocking_route_runs_in_place_on_a_worker() {
     app.sessions.shutdown().unwrap();
 }
 
-/// A handler that panics in place still answers 500, as one on the
-/// blocking pool did, rather than ending its connection unanswered.
+/// A handler that panics answers 500 rather than ending its
+/// connection unanswered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_panicking_handler_in_place_answers_500() {
+async fn a_panicking_handler_answers_500() {
     let (_root, app) = fixture(true);
     let permit = app.handlers.clone().acquire_owned().await;
     let reply = tokio::spawn(crate::api::blocking(
