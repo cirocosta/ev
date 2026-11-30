@@ -142,6 +142,8 @@ struct Shared {
     /// GitHub reads and writes with the server's credential.
     github: Arc<ev_session::github::Service>,
     listing: Arc<listing::Cache>,
+    /// Directory listings of the files panes, kept while unchanged.
+    listings: Arc<files::Listings>,
     previews: Arc<visual_preview::Previews>,
     ssh: Arc<ev_remote::ssh::Onboarding>,
     daemon: Arc<ev_remote::tailnet::Daemon>,
@@ -538,6 +540,7 @@ fn make_app(
         repositories: Arc::new(repositories::Cache::default()),
         github,
         listing: Arc::default(),
+        listings: Arc::default(),
         previews: Arc::default(),
         ssh: Arc::new(ev_remote::ssh::Onboarding::default()),
         shutdown,
