@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -239,7 +239,14 @@ fn scan_host_directories(call: &crate::routes::Call) -> crate::routes::Reply {
 /// 2000 entries costs the kernel most of a millisecond; checking the
 /// directory's stamp costs one `fstat`.
 #[derive(Default)]
-pub(crate) struct Listings(Mutex<HashMap<(i128, i128), Listed>>);
+pub(crate) struct Listings(Mutex<Kept>);
+#[derive(Default)]
+struct Kept {
+    listed: HashMap<(i128, i128), Listed>,
+    /// The kept directories, least recently used first.
+    order: VecDeque<(i128, i128)>,
+    bytes: usize,
+}
 struct Listed {
     stamp: Stamp,
     path: String,
@@ -252,11 +259,85 @@ struct Stamp {
     ctime: (i64, i64),
     size: i64,
 }
-/// How many directories the listings keep: about 60 KiB each at the cap.
+/// The most directories the listings keep.
 const KEPT_LISTINGS: usize = 64;
+/// The most listing bytes kept: 2000 names of 255 bytes make about
+/// 560 KiB, so the count alone does not bound them.
+const KEPT_BYTES: usize = 16 << 20;
 /// A directory changed this recently may change again within its
 /// filesystem's timestamp granularity, unseen by its stamp.
 const SETTLE: Duration = Duration::from_secs(2);
+
+impl Kept {
+    fn hit(&mut self, key: (i128, i128), stamp: Stamp, path: &str) -> Option<Bytes> {
+        let listed = self.listed.get(&key)?;
+        if listed.stamp != stamp || listed.path != path {
+            return None;
+        }
+        let body = listed.body.clone();
+        self.touch(key);
+        Some(body)
+    }
+    fn touch(&mut self, key: (i128, i128)) {
+        if let Some(at) = self.order.iter().position(|kept| *kept == key) {
+            self.order.remove(at);
+        }
+        self.order.push_back(key);
+    }
+    /// Keeps `listed`, dropping the least recently used directories it
+    /// needs room from; a body past the whole budget is not kept.
+    fn keep(&mut self, key: (i128, i128), listed: Listed) {
+        if listed.body.len() > KEPT_BYTES {
+            return;
+        }
+        if let Some(old) = self.listed.remove(&key) {
+            self.bytes -= old.body.len();
+        }
+        while self.listed.len() >= KEPT_LISTINGS || self.bytes + listed.body.len() > KEPT_BYTES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.listed.remove(&oldest) {
+                self.bytes -= old.body.len();
+            }
+        }
+        self.bytes += listed.body.len();
+        self.listed.insert(key, listed);
+        self.touch(key);
+    }
+}
+
+/// Whether `file` is on a filesystem known to be local. A network or
+/// FUSE mount may answer `fstat` from directory attributes it cached
+/// (see nfs(5)), so a listing kept by its stamp could outlive a change.
+fn local_filesystem(file: &File) -> bool {
+    let Ok(stat) = rustix::fs::fstatfs(file) else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let name: Vec<u8> = stat
+            .f_fstypename
+            .iter()
+            .take_while(|&&c| c != 0)
+            .map(|&c| c.cast_unsigned())
+            .collect();
+        matches!(name.as_slice(), b"apfs" | b"hfs")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // ext2-4, xfs, btrfs, tmpfs, f2fs, zfs.
+        const LOCAL: [i128; 6] = [
+            0xEF53,
+            0x5846_5342,
+            0x9123_683E,
+            0x0102_1994,
+            0xF2F5_2010,
+            0x2FC1_2FC1,
+        ];
+        LOCAL.contains(&i128::from(stat.f_type))
+    }
+}
 
 pub(crate) fn list(listings: &Listings, root: &str, path: &str) -> Result<Response, ServerError> {
     list_at(listings, root, path, std::time::SystemTime::now())
@@ -277,14 +358,13 @@ fn list_at(
         ctime: (stat.st_ctime, stat.st_ctime_nsec),
         size: stat.st_size,
     };
-    let kept = listings.0.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(listed) = kept.get(&key)
-        && listed.stamp == stamp
-        && listed.path == path
-    {
-        return Ok(listing_response(listed.body.clone()));
+    let local = local_filesystem(&file);
+    if local {
+        let mut kept = listings.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(body) = kept.hit(key, stamp, path) {
+            return Ok(listing_response(body));
+        }
     }
-    drop(kept);
     let settled = now
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -313,18 +393,14 @@ fn list_at(
         })
         .map_err(|e| ServerError::internal(e.to_string()))?,
     );
-    if settled {
-        let mut kept = listings.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if kept.len() >= KEPT_LISTINGS && !kept.contains_key(&key) {
-            kept.clear();
-        }
-        let path = path.to_owned();
+    if local && settled {
         let listed = Listed {
             stamp,
-            path,
+            path: path.to_owned(),
             body: body.clone(),
         };
-        kept.insert(key, listed);
+        let mut kept = listings.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.keep(key, listed);
     }
     Ok(listing_response(body))
 }
@@ -955,12 +1031,12 @@ mod tests {
         // a directory changed just now is read every time.
         let fresh = body(list_at(&listings, root, "rows", now).unwrap());
         assert_eq!(fresh.entries.len(), 1);
-        assert!(listings.0.lock().unwrap().is_empty());
+        assert!(listings.0.lock().unwrap().listed.is_empty());
         // once settled it is kept, and a new entry moves its stamp.
         let later = now + 2 * SETTLE;
         let kept = body(list_at(&listings, root, "rows", later).unwrap());
         assert_eq!(kept, fresh);
-        assert_eq!(listings.0.lock().unwrap().len(), 1);
+        assert_eq!(listings.0.lock().unwrap().listed.len(), 1);
         // backdate the stamp so the next entry cannot share its tick.
         let past = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         File::open(&rows).unwrap().set_modified(past).unwrap();
@@ -977,5 +1053,44 @@ mod tests {
             .map(|e| (e.name.as_str(), e.directory))
             .collect();
         assert_eq!(names, [("b", true), ("a", false)]);
+    }
+
+    #[test]
+    fn a_new_listing_evicts_one_old_one_within_the_byte_budget() {
+        let stamp = Stamp {
+            mtime: (1, 0),
+            ctime: (1, 0),
+            size: 0,
+        };
+        let listed = |len: usize| Listed {
+            stamp,
+            path: String::new(),
+            body: Bytes::from(vec![b' '; len]),
+        };
+        let key = |n: i128| (1, n);
+        let mut kept = Kept::default();
+        for n in 0..64 {
+            kept.keep(key(n), listed(100));
+        }
+        // a cold directory takes one place, not the whole warm set.
+        kept.keep(key(64), listed(100));
+        let hits = (0..64)
+            .rev()
+            .filter(|&n| kept.hit(key(n), stamp, "").is_some())
+            .count();
+        assert_eq!(hits, 63);
+        assert_eq!(kept.bytes, 64 * 100);
+        // bytes bound what is kept, too: a large body evicts the least
+        // recently used until it fits, and one past the budget is served
+        // without evicting anything.
+        kept.keep(key(65), listed(KEPT_BYTES - 10 * 100));
+        assert_eq!(kept.listed.len(), 11);
+        assert!(kept.bytes <= KEPT_BYTES);
+        kept.keep(key(66), listed(KEPT_BYTES + 1));
+        assert_eq!(kept.listed.len(), 11);
+        assert!(kept.hit(key(66), stamp, "").is_none());
+        // replacing a kept directory's body counts its new size only.
+        kept.keep(key(65), listed(100));
+        assert_eq!(kept.bytes, 11 * 100);
     }
 }
