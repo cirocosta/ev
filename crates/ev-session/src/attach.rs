@@ -118,6 +118,12 @@ impl Synced {
             .max()
             .unwrap_or((0, 0))
     }
+    /// How many records a read or the unloaded session found whole: the
+    /// marks are only ever set where one ends.
+    fn checked(&self) -> u64 {
+        let last = |marks: &[(u64, u64)]| marks.last().map_or(0, |(records, _)| *records);
+        last(&self.marks).max(last(&self.sparse))
+    }
     /// Keep where `records` records end if they are a multiple of `SPARSE`.
     fn sparse(&mut self, records: u64, end: u64) {
         if !records.is_multiple_of(SPARSE as u64) {
@@ -377,8 +383,9 @@ impl Manager {
             }
             // a viewer reads from the last mark it has passed.
             let (base, offset) = synced.base(after);
+            let checked = synced.checked();
             let (replay, next, end) =
-                Journal::read_records(&file, offset, base, after, |records, end| {
+                Journal::read_records(&file, offset, base, after, checked, |records, end| {
                     synced.sparse(records, end);
                 })?;
             #[cfg(test)]
