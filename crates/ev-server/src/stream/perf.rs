@@ -129,27 +129,11 @@ fn bench_server_stream_open() {
             &samples,
         );
 
-        let samples = perf::repeat(2, 5, budget, || {
-            let timer = Timer::start();
-            let received = rt.block_on(async {
-                let response = super::events(app.clone(), id.clone(), 0, super::EventView::Full)
-                    .await
-                    .unwrap();
-                replayed(response.into_body(), wire_bytes).await
-            });
-            let sample = timer.stop();
-            assert!(received > wire_bytes);
-            sample
-        });
-        perf::report(
-            "stream.open",
-            &format!("{case} local"),
-            count,
-            size,
-            &samples,
-        );
-
-        compact(&rt, &app, &id, &bytes, (&case, count, size), budget);
+        let reported = (case.as_str(), count, size);
+        let full = (super::EventView::Full, "local");
+        opens(&rt, &app, &id, &bytes, full, reported, budget);
+        let compact = (super::EventView::Compact, "local, compact");
+        opens(&rt, &app, &id, &bytes, compact, reported, budget);
 
         let samples = network(&rt, &app, &id, wire_bytes, budget);
         perf::report(
@@ -187,38 +171,47 @@ fn bench_server_stream_open() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// Times and reports the phone's view of a loaded session: the replay
-/// without what only a model reads back.
-fn compact(
+/// Times and reports opens of a loaded session in `view`: reopens, and
+/// first opens with no projection kept, as after a start.
+fn opens(
     rt: &tokio::runtime::Runtime,
     app: &App,
     id: &str,
     journal: &[u8],
+    (view, label): (super::EventView, &str),
     (case, count, size): (&str, u64, u64),
     budget: Duration,
 ) {
-    let wire = super::project_lines(journal, super::EventView::Compact, &super::Matchers::new())
+    let wire = super::project_lines(journal, view, &super::Matchers::new())
         .unwrap()
         .map_or(journal.len(), |projected| projected.len());
-    let samples = perf::repeat(2, 5, budget, || {
-        let timer = Timer::start();
-        let received = rt.block_on(async {
-            let response = super::events(app.clone(), id.to_owned(), 0, super::EventView::Compact)
-                .await
-                .unwrap();
-            replayed(response.into_body(), wire).await
+    for (first, warmup, name) in [
+        (false, 2, label.to_owned()),
+        (true, 1, format!("{label}, first")),
+    ] {
+        let samples = perf::repeat(warmup, 5, budget, || {
+            if first {
+                app.projections.clear();
+            }
+            let timer = Timer::start();
+            let received = rt.block_on(async {
+                let response = super::events(app.clone(), id.to_owned(), 0, view)
+                    .await
+                    .unwrap();
+                replayed(response.into_body(), wire).await
+            });
+            let sample = timer.stop();
+            assert!(received > wire);
+            sample
         });
-        let sample = timer.stop();
-        assert!(received > wire);
-        sample
-    });
-    perf::report(
-        "stream.open",
-        &format!("{case} local, compact"),
-        count,
-        size,
-        &samples,
-    );
+        perf::report(
+            "stream.open",
+            &format!("{case} {name}"),
+            count,
+            size,
+            &samples,
+        );
+    }
 }
 
 /// Open after unloading the session each time, as a viewer opens one
