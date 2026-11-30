@@ -117,21 +117,37 @@ async fn execute(
 }
 
 /// Runs `work` on a blocking worker under one of the `handlers` permits.
+/// On a runtime worker the work runs in place, while the runtime moves
+/// that worker's other tasks to another thread: the request skips a
+/// hop to a pool thread and back, which costs more than most handlers.
 /// The work starts here, not at the first poll: the future keeps only its
-/// handle, as each request allocates what its future keeps.
+/// result or handle, as each request allocates what its future keeps.
 pub(crate) fn blocking<T: Send + 'static>(
     permit: Result<OwnedSemaphorePermit, AcquireError>,
     work: impl FnOnce() -> Result<T, ServerError> + Send + 'static,
 ) -> impl Future<Output = Result<T, ServerError>> {
-    let task = tokio::task::spawn_blocking(move || {
-        // held until the work ends, even if the caller has left.
+    let in_place = tokio::runtime::Handle::try_current()
+        .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    let (done, task) = if in_place {
         let _permit = permit;
-        work()
-    });
-    async {
-        task.await
-            .map_err(ServerError::from)
-            .and_then(|reply| reply)
+        (Some(tokio::task::block_in_place(work)), None)
+    } else {
+        let task = tokio::task::spawn_blocking(move || {
+            // held until the work ends, even if the caller has left.
+            let _permit = permit;
+            work()
+        });
+        (None, Some(task))
+    };
+    async move {
+        match (done, task) {
+            (Some(done), _) => done,
+            (None, Some(task)) => task
+                .await
+                .map_err(ServerError::from)
+                .and_then(|reply| reply),
+            (None, None) => unreachable!("work either ran or was spawned"),
+        }
     }
 }
 
