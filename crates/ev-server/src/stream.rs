@@ -26,6 +26,7 @@ pub(crate) fn heartbeat(jitter: &mut Jitter) -> tokio::time::Interval {
 
 #[cfg(all(test, feature = "perf"))]
 pub(crate) mod perf;
+mod raw;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -47,7 +48,7 @@ impl Source {
         }
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum EventView {
     Full,
     Compact,
@@ -160,18 +161,32 @@ fn project_lines(
     let mut output = None;
     let mut offset = 0;
     for bytes in piece.split_inclusive(|&b| b == b'\n') {
-        if may_project(bytes)
-            && let mut event = serde_json::from_slice(bytes)?
-            && needs_projection(&event, view)
-        {
-            project_event(&mut event, view);
-            let out = output.get_or_insert_with(|| piece[..offset].to_vec());
-            serde_json::to_writer(&mut *out, &event)?;
-            out.push(b'\n');
-        } else if let Some(out) = &mut output {
+        let start = offset;
+        offset += bytes.len();
+        if may_project(bytes) {
+            match raw::plan(bytes, view) {
+                Ok(Some(plan)) => {
+                    let out = output.get_or_insert_with(|| piece[..start].to_vec());
+                    plan.write(out)?;
+                    out.push(b'\n');
+                    continue;
+                }
+                Ok(None) => {}
+                Err(raw::Fallback) => {
+                    let mut event = serde_json::from_slice(bytes)?;
+                    if needs_projection(&event, view) {
+                        project_event(&mut event, view);
+                        let out = output.get_or_insert_with(|| piece[..start].to_vec());
+                        serde_json::to_writer(&mut *out, &event)?;
+                        out.push(b'\n');
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(out) = &mut output {
             out.extend_from_slice(bytes);
         }
-        offset += bytes.len();
     }
     Ok(output)
 }
