@@ -2,7 +2,7 @@
 //! while the journal's lineage holds. A journal only grows within its
 //! lineage, so a record's projection never changes: a reopen copies what
 //! an earlier open projected and projects only the records after it.
-use super::{EventView, Matchers, project_lines};
+use super::{EventView, Matchers, project_record};
 use axum::body::Bytes;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -262,7 +262,8 @@ impl Walk {
                 _ => None,
             });
         }
-        let projected = project_lines(line, view, matchers)?.map(Bytes::from);
+        let mut out = Vec::new();
+        let projected = project_record(line, view, matchers, &mut out)?.then(|| Bytes::from(out));
         if self.extends
             && let Some(bytes) = &projected
         {
@@ -371,7 +372,7 @@ mod tests {
         let matchers = Matchers::new();
         let line = br#"{"type":"message","seq":1,"message":{"text":"t","replay":{"items":[]}}}
 "#;
-        let projected = project_lines(line, EventView::Compact, &matchers)
+        let projected = super::super::project_lines(line, EventView::Compact, &matchers)
             .unwrap()
             .unwrap();
         let mut walk = Walk::new(Kept::default(), 0);
