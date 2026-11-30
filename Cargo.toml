@@ -11,7 +11,7 @@ publish = false
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 serde = { version = "1", features = ["derive", "rc"] }
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "raw_value"] }
 sha2 = "0.10"
 ev-client = { path = "crates/ev-client" }
 ev-draw = { path = "crates/ev-draw" }

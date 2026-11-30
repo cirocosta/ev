@@ -424,3 +424,104 @@ async fn compact_live_keeps_path_and_proposal_without_advancing_past_a_gap() {
     drop(subscription);
     app.sessions.shutdown().unwrap();
 }
+
+/// The decoded projection of `line`, as the stream made it before reading
+/// records as members.
+fn decoded(line: &[u8], view: EventView) -> Option<Value> {
+    let mut event: Value = serde_json::from_slice(line).unwrap();
+    needs_projection(&event, view).then(|| {
+        project_event(&mut event, view);
+        event
+    })
+}
+
+#[test]
+fn records_read_as_members_project_as_decoded_records_do() {
+    let mut lines: Vec<String> = [
+        // a replay with an item only a model reads back, or without one.
+        r#"{"type":"message","seq":1,"message":{"role":"assistant","text":"a","replay":{"items":[{"type":"message"},{"type":"reasoning","summary":[]}]}}}"#,
+        r#"{"type":"message","seq":2,"message":{"text":"a","replay":{"items":[{"type":"message","text":"b"}]}}}"#,
+        r#"{"type":"message","seq":3,"message":{"replay":{"items":[{"type":"function_call","encrypted_content":null}]}}}"#,
+        r#"{"type":"message","seq":4,"message":{"replay":{"items":[1,"reasoning",[{"type":"reasoning"}]]}}}"#,
+        r#"{"type":"message","seq":5,"message":{"replay":{"items":{"type":"reasoning"}}}}"#,
+        r#"{"type":"message","seq":6,"message":{"replay":"reasoning"}}"#,
+        r#"{"type":"message","seq":7,"message":{"replay":null}}"#,
+        r#"{"type":"message","seq":8,"message":"replay"}"#,
+        r#"{"type":"compact","seq":9,"compact":{"summary":"s","replay":{"items":[{"type":"compaction","encrypted_content":"x"}]}}}"#,
+        r#"{"type":"compact","seq":10,"compact":{"summary":"s","replay":{"items":[{"type":"message"}]}}}"#,
+        r#"{"type":"compact","seq":11,"compact":[{"replay":{"items":[{"type":"reasoning"}]}}]}"#,
+        // an edit keeps only its path in the compact view.
+        r#"{"type":"message","seq":12,"message":{"facts":{"edit":{"path":"a","before":"x","after":"y"},"other":1}}}"#,
+        r#"{"type":"message","seq":13,"message":{"facts":{"edit":{"path":"a"}}}}"#,
+        r#"{"type":"message","seq":14,"message":{"facts":{"edit":"a"}}}"#,
+        r#"{"type":"message","seq":15,"message":{"facts":["edit"],"replay":{}}}"#,
+        r#"{"type":"message","seq":16,"message":{"facts":{"edit":{"before":"x"}},"replay":{"items":[]}}}"#,
+        // escapes in keys, in the type, and in values kept as written.
+        r#"{"type":"message","seq":17,"message":{"edit":1,"facts":{"edit":{"path":"é\n","before":"\"q\""}}}}"#,
+        r#"{"type":"message","seq":18,"message":{"text":"😀 \\ \/","replay":{"items":[{"type":"reasoning"}]}}}"#,
+        // spacing, other types, numbers kept exactly.
+        "{ \"type\" : \"message\" , \"seq\" : 19 , \"message\" : { \"n\" : 1.000000000000000000001 , \"replay\" : { \"items\" : [ { \"type\" : \"reasoning\" } ] } } }",
+        r#"{"type":"meta","seq":20,"message":{"replay":{"items":[{"type":"reasoning"}]}}}"#,
+        r#"{"seq":21,"message":{"replay":{"items":[{"type":"reasoning"}]}}}"#,
+        r#"{"type":1,"seq":22}"#,
+    ]
+    .map(str::to_owned)
+    .into();
+    lines.extend(
+        include_str!("tool-preambles.jsonl")
+            .lines()
+            .map(str::to_owned),
+    );
+    for line in &lines {
+        for view in [EventView::Full, EventView::Compact] {
+            let expected = decoded(line.as_bytes(), view);
+            let Ok(plan) = super::raw::plan(line.as_bytes(), view) else {
+                panic!("{line} took the decoded projection");
+            };
+            let actual = plan.map(|plan| {
+                let mut out = Vec::new();
+                plan.write(&mut out).unwrap();
+                serde_json::from_slice::<Value>(&out).unwrap()
+            });
+            assert_eq!(actual, expected, "{view:?}: {line}");
+        }
+    }
+    // a key twice that matters takes the decoded projection, which keeps
+    // the last; one that does not still projects as decoding would.
+    let mut fallbacks = 0;
+    for line in [
+        r#"{"type":"message","type":"meta","message":{"replay":{}}}"#,
+        r#"{"type":"message","message":{"replay":{"items":[{"type":"reasoning","type":"message"}]}}}"#,
+        r#"{"type":"message","message":{"facts":{"edit":{"path":"a","path":"b"}}}}"#,
+    ] {
+        for view in [EventView::Full, EventView::Compact] {
+            let Ok(plan) = super::raw::plan(line.as_bytes(), view) else {
+                fallbacks += 1;
+                continue;
+            };
+            let actual = plan.map(|plan| {
+                let mut out = Vec::new();
+                plan.write(&mut out).unwrap();
+                serde_json::from_slice::<Value>(&out).unwrap()
+            });
+            assert_eq!(actual, decoded(line.as_bytes(), view), "{view:?}: {line}");
+        }
+    }
+    // the type twice in both views, an item's in the full view, a path in
+    // the compact one.
+    assert_eq!(fallbacks, 4);
+    let piece = lines.join("\n") + "\n";
+    let matchers = Matchers::new();
+    for view in [EventView::Full, EventView::Compact] {
+        let projected = project_lines(piece.as_bytes(), view, &matchers).unwrap();
+        let projected = projected.as_deref().unwrap_or(piece.as_bytes());
+        let expected: Vec<Value> = lines
+            .iter()
+            .map(|line| {
+                decoded(line.as_bytes(), view)
+                    .unwrap_or_else(|| serde_json::from_str(line).unwrap())
+            })
+            .collect();
+        assert_eq!(records(projected).collect::<Vec<_>>(), expected, "{view:?}");
+    }
+}
