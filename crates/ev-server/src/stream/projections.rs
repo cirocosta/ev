@@ -149,13 +149,6 @@ impl Projections {
             if !run.is_empty() {
                 kept.runs.push(Arc::new(run));
             }
-            if kept.bytes > BUDGET {
-                let lineage = std::mem::take(&mut kept.lineage);
-                *kept = Kept {
-                    lineage,
-                    ..Kept::default()
-                };
-            }
             entry.bytes.store(kept.bytes, Ordering::Relaxed);
         }
         drop(kept);
@@ -211,6 +204,8 @@ struct Walk {
     extends: bool,
     run: Vec<(u64, Bytes)>,
     bytes: usize,
+    /// The most bytes kept in all, past which this walk keeps nothing.
+    budget: usize,
 }
 
 impl Walk {
@@ -229,6 +224,7 @@ impl Walk {
             extends,
             run: Vec::new(),
             bytes: 0,
+            budget: BUDGET,
         }
     }
 
@@ -262,8 +258,16 @@ impl Walk {
         if self.extends
             && let Some(bytes) = &projected
         {
-            self.bytes += bytes.len();
-            self.run.push((index, bytes.clone()));
+            if self.kept.bytes + self.bytes + bytes.len() > self.budget {
+                // what this entry cannot keep is let go at once, not held
+                // to the end of a replay that may be far larger.
+                self.extends = false;
+                self.run = Vec::new();
+                self.bytes = 0;
+            } else {
+                self.bytes += bytes.len();
+                self.run.push((index, bytes.clone()));
+            }
         }
         Ok(projected)
     }
@@ -352,5 +356,25 @@ mod tests {
             let expected: Vec<u64> = [1, 3, 6].into_iter().filter(|&i| i >= after).collect();
             assert_eq!(reused, expected, "after {after}");
         }
+    }
+
+    #[test]
+    fn a_walk_past_the_budget_keeps_nothing_and_still_projects() {
+        let matchers = Matchers::new();
+        let line = br#"{"type":"message","seq":1,"message":{"text":"t","replay":{"items":[]}}}
+"#;
+        let projected = project_lines(line, EventView::Compact, &matchers)
+            .unwrap()
+            .unwrap();
+        let mut walk = Walk::new(Kept::default(), 0);
+        walk.budget = 2 * projected.len();
+        for n in 0..5 {
+            let out = walk.next(line, EventView::Compact, &matchers).unwrap();
+            assert_eq!(out.as_deref(), Some(projected.as_slice()), "record {n}");
+            assert!(walk.bytes <= walk.budget);
+        }
+        // the third record would pass the budget: nothing is kept.
+        assert!(walk.run.is_empty());
+        assert!(walk.extension().is_none());
     }
 }
