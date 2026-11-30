@@ -221,11 +221,13 @@ impl Journal {
     /// `after`, as their lines, and the cursor after them.
     #[cfg(test)]
     pub(crate) fn read_after(path: &Path, after: u64) -> Result<(Vec<u8>, u64)> {
-        let (lines, next, _) = Self::read_records(&open_bounded(path)?, 0, 0, after, 0, |_, _| {})?;
+        let (lines, next, _) =
+            Self::read_records(&open_bounded(path)?, 0, u64::MAX, 0, after, 0, |_, _| {})?;
         Ok((lines, next))
     }
     /// The records of a journal no session holds after the first `after`,
-    /// read from byte `offset` of `file`, where record `base` ends, as
+    /// read from byte `offset` of `file` up to byte `limit`, where record
+    /// `base` ends, as
     /// their lines; the cursor after them; and the byte where they end.
     /// It stops at a line that is not the next record, as one still being
     /// written; the first `checked` records an earlier read already found
@@ -236,6 +238,7 @@ impl Journal {
     pub(crate) fn read_records(
         file: &File,
         offset: u64,
+        limit: u64,
         base: u64,
         after: u64,
         checked: u64,
@@ -244,7 +247,9 @@ impl Journal {
         let mut bytes = Vec::new();
         let mut reader = file;
         reader.seek(std::io::SeekFrom::Start(offset))?;
-        reader.read_to_end(&mut bytes)?;
+        reader
+            .take(limit.saturating_sub(offset))
+            .read_to_end(&mut bytes)?;
         let mut start = 0;
         let mut count = base;
         let shorter = || {
@@ -1358,9 +1363,10 @@ mod tests {
         let file = open_bounded(&path).unwrap();
         let read = |after, checked| {
             let mut ends = Vec::new();
-            let read = Journal::read_records(&file, 0, 0, after, checked, |records, _| {
-                ends.push(records);
-            });
+            let read =
+                Journal::read_records(&file, 0, u64::MAX, 0, after, checked, |records, _| {
+                    ends.push(records);
+                });
             (
                 read.map(|(_, next, _)| next).map_err(|error| error.code),
                 ends,

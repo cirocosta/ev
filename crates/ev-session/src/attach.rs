@@ -99,8 +99,11 @@ impl Synced {
         }
     }
 
+    /// Whether these marks still describe the journal: the same file, no
+    /// shorter than any byte they vouch for.
     fn matches(&self, file: (u64, u64), size: u64) -> bool {
-        self.file == file && self.durable <= size
+        let end = |marks: &[(u64, u64)]| marks.last().map_or(0, |(_, end)| *end);
+        self.file == file && self.durable <= size && end(&self.marks).max(end(&self.sparse)) <= size
     }
 
     /// The last mark at or before cursor `after`, else the start.
@@ -381,11 +384,14 @@ impl Manager {
                 self.dormancy.syncs.fetch_add(1, Ordering::Relaxed);
                 synced.durable = metadata.len();
             }
+            self.dormancy.step(id, "synced");
             // a viewer reads from the last mark it has passed.
             let (base, offset) = synced.base(after);
             let checked = synced.checked();
             let (replay, next, end) =
-                Journal::read_records(&file, offset, base, after, checked, |records, end| {
+                // bytes appended after the sync are not durable: the next
+                // read syncs and returns them.
+                Journal::read_records(&file, offset, synced.durable, base, after, checked, |records, end| {
                     synced.sparse(records, end);
                 })?;
             #[cfg(test)]

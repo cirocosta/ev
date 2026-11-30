@@ -593,6 +593,43 @@ fn a_dormant_read_decodes_only_records_no_read_has_seen() {
 }
 
 #[test]
+fn a_dormant_read_stops_at_the_length_it_synced() {
+    let (root, manager, id) = unloaded();
+    let records = manager.raw_events(&id).unwrap().len();
+    let record = json!({"seq":records + 1,"time":now(),"type":"meta","meta":{"title":"appended"}});
+    let line = crate::journal::encode(&record).unwrap();
+    // another process appends a whole line after the read synced.
+    let (path, appended) = (manager.path(&id), Arc::new(AtomicBool::new(false)));
+    let flag = Arc::clone(&appended);
+    *lock(&manager.dormancy.hook) = Some(Arc::new(move |_, at| {
+        if at == "synced" && !flag.swap(true, Ordering::AcqRel) {
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(&line)
+                .unwrap();
+        }
+    }));
+    let first = dormant(&manager, &id, 0);
+    *lock(&manager.dormancy.hook) = None;
+    assert!(appended.load(Ordering::Acquire));
+    assert_eq!(lines(&first.replay).len(), records);
+    assert_eq!(first.next, records as u64);
+    // the next read syncs it, then returns it once.
+    let syncs = manager.dormancy.syncs.load(Ordering::Relaxed);
+    let next = dormant(&manager, &id, first.next);
+    assert_eq!(manager.dormancy.syncs.load(Ordering::Relaxed), syncs + 1);
+    assert_eq!(lines(&next.replay).len(), 1);
+    assert_eq!(next.next, records as u64 + 1);
+    let all = dormant(&manager, &id, 0);
+    assert_eq!(lines(&all.replay).len(), records + 1);
+    drop((first, next, all));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn many_viewers_attach_again_from_the_end_without_reading_the_journal() {
     let (root, manager, id) = unloaded();
     let viewers: Vec<_> = (0..8).map(|_| dormant(&manager, &id, 0)).collect();
