@@ -445,10 +445,7 @@ pub(crate) fn save_file(call: &Call) -> Reply {
 }
 pub(crate) fn list_files(call: &Call) -> Reply {
     let session = workspace(call)?;
-    Ok(json_response(crate::files::list(
-        &session.cwd(),
-        call.query("path"),
-    )?))
+    crate::files::list(&call.app.listings, &session.cwd(), call.query("path"))
 }
 pub(crate) fn file_status(call: &Call) -> Reply {
     let session = workspace(call)?;
@@ -518,10 +515,7 @@ pub(crate) fn save_skill_file(call: &Call) -> Reply {
 }
 pub(crate) fn list_skill_files(call: &Call) -> Reply {
     let root = skill(call)?;
-    Ok(json_response(crate::files::list(
-        root.path(),
-        call.query("path"),
-    )?))
+    crate::files::list(&call.app.listings, root.path(), call.query("path"))
 }
 pub(crate) fn skill_file_status(call: &Call) -> Reply {
     let root = skill(call)?;

@@ -1,9 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use axum::body::Bytes;
+use axum::response::{IntoResponse, Response};
 use ev_protocol::{DirectoryListing, FileEntry};
 use rustix::fs::{Dir, FileType, Mode, OFlags};
 use serde_json::{Value, json};
@@ -232,8 +235,63 @@ fn scan_host_directories(call: &crate::routes::Call) -> crate::routes::Reply {
     }))
 }
 
-pub(crate) fn list(root: &str, path: &str) -> Result<DirectoryListing, ServerError> {
+/// Directory listings kept while their directory is unchanged. Reading
+/// 2000 entries costs the kernel most of a millisecond; checking the
+/// directory's stamp costs one `fstat`.
+#[derive(Default)]
+pub(crate) struct Listings(Mutex<HashMap<(u64, u64), Listed>>);
+struct Listed {
+    stamp: Stamp,
+    path: String,
+    body: Bytes,
+}
+/// What changes when a directory gains, loses or renames an entry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+    size: i64,
+}
+/// How many directories the listings keep: about 60 KiB each at the cap.
+const KEPT_LISTINGS: usize = 64;
+/// A directory changed this recently may change again within its
+/// filesystem's timestamp granularity, unseen by its stamp.
+const SETTLE: Duration = Duration::from_secs(2);
+
+pub(crate) fn list(listings: &Listings, root: &str, path: &str) -> Result<Response, ServerError> {
+    list_at(listings, root, path, std::time::SystemTime::now())
+}
+/// [`list`] as of `now`, which decides whether the directory settled.
+fn list_at(
+    listings: &Listings,
+    root: &str,
+    path: &str,
+    now: std::time::SystemTime,
+) -> Result<Response, ServerError> {
     let file = open(root, path, true)?;
+    let stat = rustix::fs::fstat(&file).map_err(std::io::Error::from)?;
+    let key = (stat.st_dev as u64, stat.st_ino as u64);
+    let stamp = Stamp {
+        mtime: (stat.st_mtime as i64, stat.st_mtime_nsec as i64),
+        ctime: (stat.st_ctime as i64, stat.st_ctime_nsec as i64),
+        size: stat.st_size as i64,
+    };
+    let kept = listings.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(listed) = kept.get(&key)
+        && listed.stamp == stamp
+        && listed.path == path
+    {
+        return Ok(listing_response(listed.body.clone()));
+    }
+    drop(kept);
+    let settled = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|now| now.checked_sub(SETTLE))
+        .is_some_and(|line| {
+            let line = (line.as_secs() as i64, i64::from(line.subsec_nanos()));
+            stamp.mtime < line && stamp.ctime < line
+        });
     let mut entries = directory(&file)?;
     let truncated = entries.len() > MAX_ENTRIES;
     entries.truncate(MAX_ENTRIES);
@@ -245,12 +303,32 @@ pub(crate) fn list(root: &str, path: &str) -> Result<DirectoryListing, ServerErr
             git_status: String::new(),
         })
         .collect();
-    Ok(DirectoryListing {
-        path: path.to_owned(),
-        entries,
-        truncated,
-        git_deferred: true,
-    })
+    let body = Bytes::from(
+        serde_json::to_vec(&DirectoryListing {
+            path: path.to_owned(),
+            entries,
+            truncated,
+            git_deferred: true,
+        })
+        .map_err(|e| ServerError::internal(e.to_string()))?,
+    );
+    if settled {
+        let mut kept = listings.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.len() >= KEPT_LISTINGS && !kept.contains_key(&key) {
+            kept.clear();
+        }
+        let path = path.to_owned();
+        let listed = Listed {
+            stamp,
+            path,
+            body: body.clone(),
+        };
+        kept.insert(key, listed);
+    }
+    Ok(listing_response(body))
+}
+fn listing_response(body: Bytes) -> Response {
+    ([("Content-Type", "application/json")], body).into_response()
 }
 pub(crate) fn status(root: &str, path: &str) -> Result<Value, ServerError> {
     let entries = directory(&open(root, path, true)?)?;
@@ -851,5 +929,52 @@ mod tests {
         assert_eq!(folder_by_stat(mode(FileType::RegularFile)), Some(false));
         assert_eq!(folder_by_stat(Err(Errno::NOENT)), Some(false));
         assert_eq!(folder_by_stat(Err(Errno::IO)), None);
+    }
+
+    #[test]
+    fn kept_listing_follows_a_new_entry() {
+        use http_body_util::BodyExt as _;
+        let body = |response: Response| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let bytes = rt
+                .block_on(response.into_body().collect())
+                .unwrap()
+                .to_bytes();
+            serde_json::from_slice::<DirectoryListing>(&bytes).unwrap()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let rows = root.path().join("rows");
+        std::fs::create_dir(&rows).unwrap();
+        std::fs::write(rows.join("a"), "").unwrap();
+        let root = root.path().to_str().unwrap();
+        let listings = Listings::default();
+        let now = std::time::SystemTime::now();
+        // a directory changed just now is read every time.
+        let fresh = body(list_at(&listings, root, "rows", now).unwrap());
+        assert_eq!(fresh.entries.len(), 1);
+        assert!(listings.0.lock().unwrap().is_empty());
+        // once settled it is kept, and a new entry moves its stamp.
+        let later = now + 2 * SETTLE;
+        let kept = body(list_at(&listings, root, "rows", later).unwrap());
+        assert_eq!(kept, fresh);
+        assert_eq!(listings.0.lock().unwrap().len(), 1);
+        // backdate the stamp so the next entry cannot share its tick.
+        let past = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        File::open(&rows).unwrap().set_modified(past).unwrap();
+        let later = std::time::SystemTime::now() + 2 * SETTLE;
+        assert_eq!(
+            body(list_at(&listings, root, "rows", later).unwrap()),
+            fresh
+        );
+        std::fs::create_dir(rows.join("b")).unwrap();
+        let changed = body(list_at(&listings, root, "rows", later).unwrap());
+        let names: Vec<_> = changed
+            .entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.directory))
+            .collect();
+        assert_eq!(names, [("b", true), ("a", false)]);
     }
 }
