@@ -6644,3 +6644,24 @@ async fn a_blocking_route_runs_in_place_on_a_worker() {
     );
     app.sessions.shutdown().unwrap();
 }
+
+/// A handler that panics in place still answers 500, as one on the
+/// blocking pool did, rather than ending its connection unanswered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panicking_handler_in_place_answers_500() {
+    let (_root, app) = fixture(true);
+    let permit = app.handlers.clone().acquire_owned().await;
+    let reply = tokio::spawn(crate::api::blocking(
+        permit,
+        || -> Result<(), ServerError> { panic!("a handler bug") },
+    ))
+    .await
+    .expect("the request task survives the handler's panic");
+    let response = reply.unwrap_err().into_response();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        app.handlers.available_permits(),
+        crate::api::BLOCKING_HANDLERS
+    );
+    app.sessions.shutdown().unwrap();
+}
