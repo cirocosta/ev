@@ -14,7 +14,7 @@ const LIMIT: usize = 1 << 16;
 
 #[derive(Default)]
 pub(crate) struct Cache(
-    Mutex<HashMap<String, (Instant, String)>>,
+    Mutex<Kept>,
     // directories never read whose first read is running: their readers
     // wait for it rather than each starting a git of their own. each
     // read has its own signal, for the readers that wait holding no
@@ -236,8 +236,13 @@ fn git() -> impl Fn(&str) -> String + Sync {
     }
 }
 
+/// The origin of each directory, and when it was read. A listing looks
+/// up every session's directory, so the map hashes with foldhash: its
+/// seeded hash costs a fraction of SipHash's on paths.
+type Kept = HashMap<String, (Instant, String), foldhash::fast::RandomState>;
+
 /// The cached origins, held for a listing.
-pub(crate) struct Origins<'a>(MutexGuard<'a, HashMap<String, (Instant, String)>>);
+pub(crate) struct Origins<'a>(MutexGuard<'a, Kept>);
 
 impl Origins<'_> {
     /// The origin `decorate` gives `info`.

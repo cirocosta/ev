@@ -11,6 +11,7 @@ chrono.workspace = true
 ev-protocol.workspace = true
 ev-provider = { path = "../ev-provider" }
 ev-session = { path = "../ev-session" }
+foldhash = "0.2"
 ev-raster = { path = "../ev-raster" }
 ev-validate = { path = "../ev-validate" }
 png = "0.18"
