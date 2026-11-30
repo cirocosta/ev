@@ -255,9 +255,9 @@ struct Listed {
 /// What changes when a directory gains, loses or renames an entry.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
-    mtime: (i64, i64),
-    ctime: (i64, i64),
-    size: i64,
+    mtime: (i128, i128),
+    ctime: (i128, i128),
+    size: i128,
 }
 /// The most directories the listings keep.
 const KEPT_LISTINGS: usize = 64;
@@ -351,12 +351,12 @@ fn list_at(
 ) -> Result<Response, ServerError> {
     let file = open(root, path, true)?;
     let stat = rustix::fs::fstat(&file).map_err(std::io::Error::from)?;
-    // device and inode types differ by platform; i128 holds each.
+    // the field types differ by platform and backend; i128 holds each.
     let key = (i128::from(stat.st_dev), i128::from(stat.st_ino));
     let stamp = Stamp {
-        mtime: (stat.st_mtime, stat.st_mtime_nsec),
-        ctime: (stat.st_ctime, stat.st_ctime_nsec),
-        size: stat.st_size,
+        mtime: (i128::from(stat.st_mtime), i128::from(stat.st_mtime_nsec)),
+        ctime: (i128::from(stat.st_ctime), i128::from(stat.st_ctime_nsec)),
+        size: i128::from(stat.st_size),
     };
     let local = local_filesystem(&file);
     if local {
@@ -370,7 +370,7 @@ fn list_at(
         .ok()
         .and_then(|now| now.checked_sub(SETTLE))
         .is_some_and(|line| {
-            let line = (line.as_secs().cast_signed(), i64::from(line.subsec_nanos()));
+            let line = (i128::from(line.as_secs()), i128::from(line.subsec_nanos()));
             stamp.mtime < line && stamp.ctime < line
         });
     let mut entries = directory(&file)?;
