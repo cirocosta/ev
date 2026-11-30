@@ -61,14 +61,14 @@ EV_DESK_WINDOW=1000x650 EV_DESK_RESIZE_MEASURE=on target/release/ev-view showcas
 ```
 
 Repeat the gesture if the command asks for another resize. The run ends
-after recording at least three frames with AppKit live resize and the
-Metal layer transaction flag both set, followed by a normal frame once
-the drag ends. The feed must continue following new output during the
-trial. The report matches the resize scheduling waits and presentation
-times to their draw serials. Callback-to-display timing starts at the
-host frame callback. Single-frame gestures verify the transaction
-path. Display gaps and feed progress within a gesture require multiple
-frames in that gesture.
+after at least three frames that change size, followed by an ordinary frame
+at the settled size. A short gesture can end before the first frame draws
+its new size. The report counts frames drawn while AppKit is still tracking
+the edge, and checks that the feed continues to follow new output. It
+matches drawable acquisition, any transactional scheduling wait, and
+reported presentation times to the draw attempts. Callback-to-display
+timing starts at the host frame callback. Display gaps and feed progress
+within a gesture require multiple frames in that gesture.
 
 Use `EV_DESK_RESIZE_MEASURE=off` for frame timing without the detailed
 draw trace, and `EV_DESK_RESIZE_MEASURE_STAY=1` to inspect the final window.

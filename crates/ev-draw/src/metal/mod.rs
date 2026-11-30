@@ -522,6 +522,13 @@ impl MetalRenderer {
         }
     }
 
+    /// Clears a frame after its last CPU reader, including offscreen capture.
+    pub fn discard_frame(&mut self, frame: &mut Frame) {
+        frame.begin(frame.size(), frame.scale(), frame.clear());
+        let completed = self.completion.serial.load(Ordering::Acquire);
+        self.arena.collect_after_discard(Completed::new(completed));
+    }
+
     /// Draws `frame` into `target`. Never waits for the GPU, except for
     /// [`Present::InTransaction`], which waits until the work is
     /// scheduled. A failure skips the frame, returns empty stats, and is

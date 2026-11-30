@@ -13,12 +13,9 @@
 //! - A request while the link runs waits for its tick. With a frame lead
 //!   the tick arms a timer for `target - lead`. Overdue wheel bursts draw
 //!   at the tick to give the input a full refresh to catch up.
-//! - A live size change delivers a `Resize` frame at once, in the same
-//!   transaction as the window edge. Other external size changes wait for
-//!   the display link, so bursts cannot exhaust transaction drawables or
-//!   block the window manager inside a resize callback. During a live resize
-//!   resize frames drive size changes; ticks can refine content between them
-//!   using ordinary presentation at the current size.
+//! - External size changes wait for the display link, including during
+//!   live resize. `AppKit` can update the edge without waiting for Metal.
+//!   A resize without a usable display link presents in a transaction.
 //! - A recent immediate frame suppresses a tick only when both target the
 //!   same refresh and no new request has arrived since.
 //!
@@ -283,8 +280,7 @@ impl WindowShared {
             return;
         }
         if clock.live_resize.get() {
-            // size changes draw synchronously; the link can refine rows
-            // when the window stays at the same size.
+            // the link draws both geometry changes and held-size updates.
             self.resume();
             return;
         }
@@ -371,12 +367,11 @@ impl WindowShared {
         self.clock.fallback_pending.replace(false)
     }
 
-    /// Defers an external resize to the display clock unless it is a live
-    /// drag or no clock is available. Pre-arm before sending `Resized`, so
-    /// a handler's request cannot draw inside the `AppKit` callback.
+    /// Defers an external resize when a display clock is available. Pre-arm
+    /// before sending `Resized`, so the handler cannot draw in the callback.
     pub(super) fn defer_resize_frame(&self, displayed: bool) -> bool {
         let clock = &self.clock;
-        if !displayed || clock.live_resize.get() || clock.link.borrow().is_none() {
+        if !displayed || clock.link.borrow().is_none() {
             return false;
         }
         clock.deferred.set(Some(Deferred::Resize));
@@ -446,7 +441,10 @@ impl WindowShared {
                 self.layer.setPresentsWithTransaction(true);
             }
             FrameKind::Immediate if clock.deferred.get() == Some(Deferred::Resize) => return false,
-            FrameKind::Clock if clock.live_resize.get() && clock.deferred.get().is_some() => {
+            FrameKind::Clock
+                if clock.live_resize.get()
+                    && matches!(clock.deferred.get(), Some(Deferred::Wheel { .. })) =>
+            {
                 return false;
             }
             FrameKind::Immediate | FrameKind::Clock => {
@@ -454,8 +452,7 @@ impl WindowShared {
                     return false;
                 }
                 clock.deferred.set(None);
-                // a live resize frame leaves the flag on for AppKit's
-                // transaction. Clear it before the next ordinary draw.
+                // a fallback can leave the flag on until the next ordinary draw.
                 if clock.live_resize.get() && self.layer.presentsWithTransaction() {
                     self.layer.setPresentsWithTransaction(false);
                 }
@@ -474,7 +471,7 @@ impl WindowShared {
         let clock = &self.clock;
         clock.in_frame.set(false);
         clock.fresh_request.set(false);
-        // during a drag the resize's AppKit transaction can still be open.
+        // during a drag a fallback can still be inside AppKit's transaction.
         if !clock.live_resize.get() {
             self.layer.setPresentsWithTransaction(false);
         }
@@ -488,7 +485,9 @@ impl WindowShared {
     /// A live resize starts or ends.
     pub(super) fn set_live_resize(&self, on: bool) {
         self.clock.live_resize.set(on);
-        self.layer.setPresentsWithTransaction(on);
+        if !on {
+            self.layer.setPresentsWithTransaction(false);
+        }
     }
 
     /// One tick of the display link, about one refresh before `target`.
@@ -517,7 +516,7 @@ impl WindowShared {
             return;
         }
         if clock.live_resize.get() {
-            if clock.deferred.get().is_none() {
+            if !matches!(clock.deferred.get(), Some(Deferred::Wheel { .. })) {
                 self.deliver_clock(target, interval);
             }
             return;

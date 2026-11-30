@@ -441,6 +441,17 @@ pub fn metal_layer(window: &mut dyn Window) -> Option<Retained<CAMetalLayer>> {
         .map(|w| w.metal_layer())
 }
 
+/// Whether `AppKit` has reported occlusion and the native window is still covered.
+pub fn is_confirmed_occluded(window: &mut dyn Window) -> bool {
+    window
+        .as_any()
+        .downcast_mut::<MacWindow>()
+        .is_some_and(|w| {
+            // an initial native visibility read can precede the first notification.
+            !w.shared.is_visible() && !window_visible(&w.window)
+        })
+}
+
 impl Window for MacWindow {
     fn size(&self) -> (f32, f32) {
         let size = self.view.bounds().size;

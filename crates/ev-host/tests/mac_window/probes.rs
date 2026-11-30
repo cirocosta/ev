@@ -17,9 +17,7 @@ use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit, CGScrollPhas
 use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSString};
 use objc2_quartz_core::CACurrentMediaTime;
 
-use super::window_test::{
-    PRIMARY_TITLE, WHEEL_PEER_TITLE, frame_modes_since, frame_routes_since, frames_since,
-};
+use super::window_test::{PRIMARY_TITLE, WHEEL_PEER_TITLE, frame_routes_since, frames_since};
 use super::{LOG, REACT, React, fail, log_len, since};
 
 /// What a probe works on.
@@ -513,8 +511,7 @@ pub fn terminate_app(env: &Env) {
     env.app.terminate(None);
 }
 
-/// A pending external resize yields to live resize: the live frame uses
-/// the transaction and no deferred frame runs inside either callback.
+/// A live resize joins pending geometry without drawing in either callback.
 pub fn live_resize_start(env: &Env) {
     let mark = log_len();
     env.window
@@ -522,33 +519,31 @@ pub fn live_resize_start(env: &Env) {
     env.view.viewWillStartLiveResize();
     env.window
         .setContentSize(objc2_foundation::NSSize::new(520.0, 360.0));
-    check_live_resize(mark, &["resized", "resized", "frame"]);
-}
-
-fn check_live_resize(mark: usize, want: &[&str]) {
     let events = since(mark);
-    let shape: Vec<&str> = events
+    let sizes: Vec<_> = events
         .iter()
-        .filter_map(|e| match e {
-            Event::Resized { .. } => Some("resized"),
-            Event::Frame(_) => Some("frame"),
+        .filter_map(|event| match event {
+            Event::Resized { size, .. } => Some(*size),
             _ => None,
         })
         .collect();
-    check(shape == want, || format!("live resize step: {shape:?}"));
-    let frames = frame_modes_since(mark);
-    check(frames == [(FrameKind::Resize, true)], || {
-        format!("live resize frame: {frames:?}")
+    check(sizes == [(500.0, 350.0), (520.0, 360.0)], || {
+        format!("live resize sizes: {sizes:?}")
+    });
+    check(frames_since(mark).is_empty(), || {
+        "visible live resize drew before returning".into()
     });
 }
 
-/// Changing size again must restore the transaction before release.
+/// Releasing before a pending tick must leave the settled size owed.
 pub fn live_resize_move_and_end(env: &Env) {
     let mark = log_len();
     env.window
         .setContentSize(objc2_foundation::NSSize::new(540.0, 370.0));
-    check_live_resize(mark, &["resized", "frame"]);
     env.view.viewDidEndLiveResize();
+    check(frames_since(mark).is_empty(), || {
+        "resize release drew before the pending tick".into()
+    });
 }
 
 /// External size changes must return before drawing, so a burst cannot

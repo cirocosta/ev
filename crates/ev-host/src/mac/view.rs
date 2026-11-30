@@ -144,8 +144,7 @@ define_class!(
             });
         }
 
-        // mark the tracking interval so size changes draw in AppKit's
-        // transaction and clock ticks can answer demand at a held size.
+        // use the display clock while AppKit tracks the edge.
         #[unsafe(method(viewWillStartLiveResize))]
         fn will_start_live_resize(&self) {
             guard(|| {
@@ -162,7 +161,7 @@ define_class!(
                 let _: () = unsafe { msg_send![super(self), viewDidEndLiveResize] };
                 let shared = self.ivars();
                 shared.set_live_resize(false);
-                // one frame without the transaction, now that the edge rests.
+                // give the settled size a frame if one is not already owed.
                 shared.request_frame(|| false);
                 if !shared.is_visible() || !self.display_link_can_tick() {
                     shared.release_deferred_frame();
@@ -472,8 +471,8 @@ impl EvView {
     }
 
     /// Makes the layer match the view: frame, scale and drawable size, then
-    /// tells the handler. Live drags get a transactional resize frame;
-    /// other external changes wait for the display clock.
+    /// tells the handler. External size changes wait for the display clock
+    /// when it can tick.
     pub(super) fn sync_layer(&self) {
         self.keep_traffic_lights();
         let shared = self.ivars();
@@ -506,7 +505,7 @@ impl EvView {
                 size,
                 scale: reported.1,
             });
-            // A live drag presents with the window edge. The program's own
+            // an unavailable clock needs a transaction. The program's own
             // set_size uses the frame requested by its Resized event instead.
             if !deferred && !shared.programmatic.get() {
                 shared.post_resize_frame();
