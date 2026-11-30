@@ -110,37 +110,49 @@ impl Projections {
         }
         let matchers = Matchers::new();
         let mut walk = Walk::new(&mut kept, after);
-        match attached {
-            ev_session::Attached::Live(subscription) => {
-                for piece in &mut subscription.replay {
-                    if let Some(bytes) = walk.next(piece, view, &matchers)? {
-                        *piece = bytes;
-                    }
-                }
-            }
-            ev_session::Attached::Dormant(dormant) => {
-                let mut output: Option<Vec<u8>> = None;
-                let mut offset = 0;
-                for line in dormant.replay.split_inclusive(|&b| b == b'\n') {
-                    if let Some(bytes) = walk.next(line, view, &matchers)? {
-                        let out = output.get_or_insert_with(|| dormant.replay[..offset].to_vec());
-                        out.extend_from_slice(&bytes);
-                    } else if let Some(out) = &mut output {
-                        out.extend_from_slice(line);
-                    }
-                    offset += line.len();
-                }
-                if let Some(output) = output {
-                    dormant.replay = output;
-                }
-            }
-        }
+        // what a failed walk kept still counts against the budget.
+        let projected = replay(&mut walk, attached, view, &matchers);
         walk.finish();
         entry.bytes.store(kept.bytes, Ordering::Relaxed);
         drop(kept);
         self.trim(&key);
-        Ok(())
+        projected
     }
+}
+
+/// Walks `attached`'s replay, putting each projected record in place.
+fn replay(
+    walk: &mut Walk<'_>,
+    attached: &mut ev_session::Attached,
+    view: EventView,
+    matchers: &Matchers,
+) -> Result<(), serde_json::Error> {
+    match attached {
+        ev_session::Attached::Live(subscription) => {
+            for piece in &mut subscription.replay {
+                if let Some(bytes) = walk.next(piece, view, matchers)? {
+                    *piece = bytes;
+                }
+            }
+        }
+        ev_session::Attached::Dormant(dormant) => {
+            let mut output: Option<Vec<u8>> = None;
+            let mut offset = 0;
+            for line in dormant.replay.split_inclusive(|&b| b == b'\n') {
+                if let Some(bytes) = walk.next(line, view, matchers)? {
+                    let out = output.get_or_insert_with(|| dormant.replay[..offset].to_vec());
+                    out.extend_from_slice(&bytes);
+                } else if let Some(out) = &mut output {
+                    out.extend_from_slice(line);
+                }
+                offset += line.len();
+            }
+            if let Some(output) = output {
+                dormant.replay = output;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One pass over a replay's records in order, reusing and extending
