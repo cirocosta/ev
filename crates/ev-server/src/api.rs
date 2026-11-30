@@ -117,47 +117,21 @@ async fn execute(
 }
 
 /// Runs `work` on a blocking worker under one of the `handlers` permits.
-/// On a runtime worker the work runs in place, while the runtime moves
-/// that worker's other tasks to another thread: the request skips a
-/// hop to a pool thread and back, which costs more than most handlers.
 /// The work starts here, not at the first poll: the future keeps only its
-/// result or handle, as each request allocates what its future keeps.
+/// handle, as each request allocates what its future keeps.
 pub(crate) fn blocking<T: Send + 'static>(
     permit: Result<OwnedSemaphorePermit, AcquireError>,
     work: impl FnOnce() -> Result<T, ServerError> + Send + 'static,
 ) -> impl Future<Output = Result<T, ServerError>> {
-    let in_place = tokio::runtime::Handle::try_current()
-        .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-    let (done, task) = if in_place {
+    let task = tokio::task::spawn_blocking(move || {
+        // held until the work ends, even if the caller has left.
         let _permit = permit;
-        // a panic answers 500, as a pool worker's did, rather than ending
-        // the connection's task with no answer.
-        let work = std::panic::AssertUnwindSafe(work);
-        let done =
-            tokio::task::block_in_place(|| std::panic::catch_unwind(work)).unwrap_or_else(|_| {
-                eprintln!("ev: request worker panicked");
-                Err(ServerError::internal(
-                    "the request's worker failed; see the server log",
-                ))
-            });
-        (Some(done), None)
-    } else {
-        let task = tokio::task::spawn_blocking(move || {
-            // held until the work ends, even if the caller has left.
-            let _permit = permit;
-            work()
-        });
-        (None, Some(task))
-    };
-    async move {
-        match (done, task) {
-            (Some(done), _) => done,
-            (None, Some(task)) => task
-                .await
-                .map_err(ServerError::from)
-                .and_then(|reply| reply),
-            (None, None) => unreachable!("work either ran or was spawned"),
-        }
+        work()
+    });
+    async {
+        task.await
+            .map_err(ServerError::from)
+            .and_then(|reply| reply)
     }
 }
 
