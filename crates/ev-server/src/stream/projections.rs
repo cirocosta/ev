@@ -62,6 +62,23 @@ impl Entries {
     }
 }
 
+impl Entry {
+    /// A copy of what is kept for `lineage`. A new lineage drops what the
+    /// old one kept, and its bytes leave the budget at once: an open that
+    /// keeps nothing would otherwise leave them counted.
+    fn snapshot(&self, lineage: String) -> Kept {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.lineage != lineage {
+            *kept = Kept {
+                lineage,
+                ..Kept::default()
+            };
+            self.bytes.store(0, Ordering::Relaxed);
+        }
+        kept.clone()
+    }
+}
+
 impl Projections {
     /// The entry of `key`, now the most recently used; a new one takes
     /// the place of the least recently used once `KEPT` are kept.
@@ -123,16 +140,7 @@ impl Projections {
         }
         let key = (id.to_owned(), view);
         let entry = self.entry(&key);
-        let snapshot = {
-            let mut kept = entry.kept.lock().unwrap_or_else(PoisonError::into_inner);
-            if kept.lineage != lineage {
-                *kept = Kept {
-                    lineage,
-                    ..Kept::default()
-                };
-            }
-            kept.clone()
-        };
+        let snapshot = entry.snapshot(lineage);
         // the walk copies and projects outside the lock: opens of one
         // session wait on each other only to read and extend what is kept.
         let mut walk = Walk::new(snapshot, after);
@@ -376,5 +384,35 @@ mod tests {
         // the third record would pass the budget: nothing is kept.
         assert_eq!(walk.run, Vec::new());
         assert!(walk.extension().is_none());
+    }
+
+    #[test]
+    fn a_new_lineage_takes_its_bytes_out_of_the_budget() {
+        let projections = Projections::default();
+        let entry = |id: &str, bytes: usize| {
+            let entry = projections.entry(&key(id));
+            entry.kept.lock().unwrap().lineage = "old".into();
+            entry.kept.lock().unwrap().bytes = bytes;
+            entry.bytes.store(bytes, Ordering::Relaxed);
+            entry
+        };
+        // a 32 MiB entry resets to a new lineage and keeps nothing yet.
+        let reset = entry("reset", 32 << 20);
+        let hot = entry("hot", 16 << 20);
+        drop(reset.snapshot("new".into()));
+        assert_eq!(reset.bytes.load(Ordering::Relaxed), 0);
+        // 40 MiB are kept, not 72: a third key's 24 MiB run fits beside
+        // the hot entry.
+        entry("third", 24 << 20);
+        projections.trim(&key("third"));
+        assert!(
+            projections
+                .0
+                .lock()
+                .unwrap()
+                .entries
+                .contains_key(&key("hot"))
+        );
+        drop(hot);
     }
 }
