@@ -239,7 +239,7 @@ fn scan_host_directories(call: &crate::routes::Call) -> crate::routes::Reply {
 /// 2000 entries costs the kernel most of a millisecond; checking the
 /// directory's stamp costs one `fstat`.
 #[derive(Default)]
-pub(crate) struct Listings(Mutex<HashMap<(u64, u64), Listed>>);
+pub(crate) struct Listings(Mutex<HashMap<(i128, i128), Listed>>);
 struct Listed {
     stamp: Stamp,
     path: String,
@@ -270,11 +270,12 @@ fn list_at(
 ) -> Result<Response, ServerError> {
     let file = open(root, path, true)?;
     let stat = rustix::fs::fstat(&file).map_err(std::io::Error::from)?;
-    let key = (stat.st_dev as u64, stat.st_ino as u64);
+    // device and inode types differ by platform; i128 holds each.
+    let key = (i128::from(stat.st_dev), i128::from(stat.st_ino));
     let stamp = Stamp {
-        mtime: (stat.st_mtime as i64, stat.st_mtime_nsec as i64),
-        ctime: (stat.st_ctime as i64, stat.st_ctime_nsec as i64),
-        size: stat.st_size as i64,
+        mtime: (stat.st_mtime, stat.st_mtime_nsec),
+        ctime: (stat.st_ctime, stat.st_ctime_nsec),
+        size: stat.st_size,
     };
     let kept = listings.0.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(listed) = kept.get(&key)
@@ -289,7 +290,7 @@ fn list_at(
         .ok()
         .and_then(|now| now.checked_sub(SETTLE))
         .is_some_and(|line| {
-            let line = (line.as_secs() as i64, i64::from(line.subsec_nanos()));
+            let line = (line.as_secs().cast_signed(), i64::from(line.subsec_nanos()));
             stamp.mtime < line && stamp.ctime < line
         });
     let mut entries = directory(&file)?;
