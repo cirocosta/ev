@@ -98,4 +98,4 @@ pub use probe::{accessibility, input_client, remove_frame_clock, set_marked_text
 pub use selection_input::{DragEvent, PointerInjector, PointerReceipt};
 pub use synth::ScrollInjector;
 pub use usage::{ProcessUsage, process_usage};
-pub use window::{MacWindow, metal_layer};
+pub use window::{MacWindow, is_confirmed_occluded, metal_layer};

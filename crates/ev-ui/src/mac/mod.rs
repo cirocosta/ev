@@ -23,7 +23,7 @@ use ev_draw::render::RenderStats;
 #[cfg(feature = "perf")]
 use ev_draw::render::RenderTiming;
 use ev_draw::text::{CoreTextShaper, DEFAULT_CACHE_BYTES, ShapeCache, Shaper};
-use ev_host::mac::metal_layer;
+use ev_host::mac::{is_confirmed_occluded, metal_layer};
 use ev_host::{
     Command, Event, FrameKind, FrameTime, Handler, Host, Time, Window, WindowId, WindowOptions,
 };
@@ -50,6 +50,7 @@ pub struct MetalPresenter {
     offscreen: Option<OffscreenTarget>,
     /// The target `capture` reads back, kept while the size holds.
     scratch: Option<OffscreenTarget>,
+    covered: bool,
 }
 
 impl MetalPresenter {
@@ -62,6 +63,7 @@ impl MetalPresenter {
             layer: None,
             offscreen: None,
             scratch: None,
+            covered: false,
         }
     }
 
@@ -110,6 +112,7 @@ impl MetalPresenter {
         time: &FrameTime,
         #[cfg(feature = "perf")] timing: Option<&mut RenderTiming>,
     ) -> RenderStats {
+        self.covered = false;
         let present = if time.kind == FrameKind::Resize {
             Present::InTransaction
         } else {
@@ -119,6 +122,13 @@ impl MetalPresenter {
         let (target, present) = if let Some(target) = &mut self.offscreen {
             (Target::Offscreen(target), Present::Now)
         } else {
+            if time.kind != FrameKind::Resize && is_confirmed_occluded(window) {
+                self.covered = true;
+                return RenderStats {
+                    skipped: true,
+                    ..RenderStats::default()
+                };
+            }
             let Some(window_layer) = metal_layer(window) else {
                 return RenderStats::default();
             };
@@ -151,6 +161,12 @@ impl MetalPresenter {
 }
 
 impl Presenter for MetalPresenter {
+    fn finish_frame(&mut self, frame: &mut Frame) {
+        if self.covered {
+            self.renderer.discard_frame(frame);
+        }
+    }
+
     fn present(
         &mut self,
         frame: &Frame,
@@ -209,8 +225,12 @@ impl Presenter for MetalPresenter {
             self.scratch = Some(self.renderer.create_offscreen(w, h).ok()?);
         }
         let target = self.scratch.as_mut()?;
+        let submitted_before = self.renderer.submitted_serial();
         self.renderer
             .render_to(frame, palette, Target::Offscreen(target), Present::Now);
+        if self.renderer.submitted_serial() == submitted_before {
+            return None;
+        }
         // the target waits for its own frame
         let bgra = target.read().ok()?;
         Some(Capture {

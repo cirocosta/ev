@@ -1,8 +1,7 @@
 //! Opens a real window and checks what only a real window shows: layer
 //! sizes agree with the view, frames come only on request and of the right
 //! kind, a late latch lands near its lead, the frame path allocates
-//! nothing, live resizes arrive as `Resized` then a `Resize` frame, external
-//! resize bursts wait for the clock, and
+//! nothing, external resize bursts wait for the clock, and
 //! synthesized key, text and pointer events reach the handler as the
 //! contract says. It has its own `main` because a window needs the process
 //! main thread, which the default test harness does not give. It skips,
@@ -29,7 +28,7 @@ mod window_test {
 
     use dispatch2::DispatchQueue;
     use ev_gauge::alloc::{Counting, thread_counts};
-    use ev_host::mac::{metal_layer, run};
+    use ev_host::mac::{is_confirmed_occluded, metal_layer, run};
     use ev_host::{
         Appearance, Command, Event, FrameKind, FrameTime, Handler, Host, KeyState, Modifiers, Rect,
         TextEvent, TextInput, Time, Waker, WindowId, WindowOptions,
@@ -616,6 +615,13 @@ mod window_test {
                     });
                 }
                 6 => {
+                    let frames = frame_modes_since(self.log_mark);
+                    if frames.last() != Some(&(FrameKind::Clock, false)) && self.poll(host) {
+                        return;
+                    }
+                    check(frames.last() == Some(&(FrameKind::Clock, false)), || {
+                        format!("live resize did not draw on the clock: {frames:?}")
+                    });
                     // refine the held size on demand, without a new size event.
                     self.log_mark = log_len();
                     self.request(host);
@@ -649,20 +655,12 @@ mod window_test {
                 }
                 9 => {
                     let frames = frame_modes_since(self.log_mark);
-                    if frames.iter().all(|&(kind, _)| kind == FrameKind::Resize) && self.poll(host)
-                    {
+                    if frames.is_empty() && self.poll(host) {
                         return;
                     }
-                    check(
-                        matches!(
-                            frames.as_slice(),
-                            [
-                                (FrameKind::Resize, true),
-                                (FrameKind::Clock | FrameKind::Immediate, false)
-                            ]
-                        ),
-                        || format!("frames on resize and release: {frames:?}"),
-                    );
+                    check(frames == [(FrameKind::Clock, false)], || {
+                        format!("frames on resize and release: {frames:?}")
+                    });
                     let off = self
                         .window_of(host)
                         .and_then(metal_layer)
@@ -749,7 +747,7 @@ mod window_test {
                     self.wait(host);
                 }
                 23 => {
-                    let hidden = self.window_of(host).is_some_and(|w| !w.is_visible());
+                    let hidden = self.window_of(host).is_some_and(is_confirmed_occluded);
                     if !hidden && self.poll(host) {
                         return;
                     }
@@ -766,6 +764,9 @@ mod window_test {
                     }
                     check(up, || "activate left the window hidden or not key".into());
                     if let Some(w) = self.window_of(host) {
+                        check(!is_confirmed_occluded(w), || {
+                            "the revealed window still suppresses presentation".into()
+                        });
                         w.set_traffic_lights((20.0, 24.0));
                         w.set_appearance(Appearance::Dark);
                     }

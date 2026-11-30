@@ -49,7 +49,7 @@ pub struct RenderStats {
     /// What resolving and encoding the frame's images cost the render
     /// thread, in nanoseconds.
     pub image_nanos: u64,
-    /// Nothing was drawn: the target could not supply a drawable.
+    /// Nothing was drawn because a screen drawable was unavailable or unnecessary.
     pub skipped: bool,
 }
 

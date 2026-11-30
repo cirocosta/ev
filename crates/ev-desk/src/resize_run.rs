@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ev_host::mac::MacWindow;
-use ev_host::{FrameKind, FrameTime};
+use ev_host::{FrameKind, FrameTime, Time};
 use ev_live::{Firehose, Status};
 use ev_ui::selection_measure::{self, DRAIN_TIMER, Report};
 use ev_ui::{EventCx, Ui};
@@ -16,6 +16,8 @@ use crate::selection_run::metrics;
 
 const WATCHDOG: Duration = Duration::from_secs(30);
 const DRAIN: Duration = Duration::from_millis(250);
+const QUIET: Duration = Duration::from_millis(75);
+const MAX_DRAIN: Duration = Duration::from_secs(2);
 const FRAME_LIMIT: usize = 8192;
 const MIN_RESIZE_FRAMES: usize = 3;
 
@@ -48,7 +50,7 @@ enum Stage {
     Waiting,
     Watching,
     Resizing,
-    Draining,
+    Draining { deadline: Time },
     Finished,
 }
 
@@ -76,10 +78,6 @@ struct Frame {
 }
 
 impl Frame {
-    fn resizing(&self) -> bool {
-        self.time.kind == FrameKind::Resize && self.live && self.transaction
-    }
-
     fn normal(&self) -> bool {
         self.time.kind != FrameKind::Resize && !self.live && !self.transaction
     }
@@ -154,15 +152,20 @@ impl Script for ResizeRun {
                 frame.size
             );
         }
-        if self.stage == Stage::Watching && frame.resizing() {
+        // a fast drag can end before the clock draws the new size.
+        let changed = self
+            .frames
+            .last()
+            .is_some_and(|previous| previous.size != frame.size);
+        if self.stage == Stage::Watching && changed {
             self.stage = Stage::Resizing;
             self.gesture += 1;
         }
-        if self.stage == Stage::Resizing && frame.resizing() {
+        if self.stage == Stage::Resizing && changed {
             frame.gesture = self.gesture;
             self.resize_frames += 1;
         }
-        if self.stage == Stage::Resizing && frame.normal() {
+        if self.stage == Stage::Resizing && !changed && frame.normal() {
             if self.resize_frames < MIN_RESIZE_FRAMES {
                 self.stage = Stage::Watching;
                 println!(
@@ -171,7 +174,9 @@ impl Script for ResizeRun {
                 );
             } else {
                 self.hose.pause_live();
-                self.stage = Stage::Draining;
+                self.stage = Stage::Draining {
+                    deadline: cx.now() + MAX_DRAIN,
+                };
                 let at = cx.now() + DRAIN;
                 cx.host().set_timer(at, DRAIN_TIMER);
             }
@@ -186,16 +191,22 @@ impl Script for ResizeRun {
         if self.stage == Stage::Finished {
             return;
         }
-        if self.stage != Stage::Draining {
+        let Stage::Draining { deadline } = self.stage else {
             fail(&format!("watchdog expired in {:?}", self.stage));
+        };
+        let now = cx.now();
+        let quiet = now - self.frames.last().expect("last frame").time.now;
+        if quiet < QUIET && now < deadline {
+            cx.host()
+                .set_timer((now + DRAIN).min(deadline), DRAIN_TIMER);
+            return;
         }
         let trace = selection_measure::stop();
-        let quiet = cx.now() - self.frames.last().expect("last frame").time.now;
-        if quiet < Duration::from_millis(75) {
-            fail("live output did not settle before the report");
-        }
         report(&self.frames, trace.as_ref());
         println!("quiet before report (ns)={}", quiet.as_nanos());
+        if quiet < QUIET {
+            fail("live output did not settle before the report");
+        }
         self.stage = Stage::Finished;
         if std::env::var_os("EV_DESK_RESIZE_MEASURE_STAY").is_none() {
             cx.host().quit();
@@ -222,7 +233,7 @@ fn tail_progress(resize: &[&Frame]) -> (usize, usize) {
 fn report(frames: &[Frame], trace: Option<&Report>) {
     let resize: Vec<_> = frames.iter().filter(|frame| frame.gesture != 0).collect();
     let [first, .., last] = resize.as_slice() else {
-        fail("too few AppKit live-resize frames with transaction enabled");
+        fail("too few frames with changes to the native window size");
     };
     let size_changes = resize
         .windows(2)
@@ -249,9 +260,11 @@ fn report(frames: &[Frame], trace: Option<&Report>) {
         fail("no normal frame followed the live resize");
     };
     println!(
-        "capture={} live transactional frames={} gestures={} size changes={size_changes} first resize={:?} last resize={:?} first normal={:?} stream seq {}..{} visible tail changes={tail_changes} within gesture={within_gesture}",
+        "capture={} geometry frames={} during drag={} transactional={} gestures={} size changes={size_changes} first resize={:?} last resize={:?} first normal={:?} stream seq {}..{} visible tail changes={tail_changes} within gesture={within_gesture}",
         trace.is_some(),
         resize.len(),
+        resize.iter().filter(|frame| frame.live).count(),
+        resize.iter().filter(|frame| frame.transaction).count(),
         last.gesture,
         first.size,
         last.size,
@@ -301,8 +314,10 @@ fn report_draws(trace: &Report, resize: &[&Frame], normal: &[&Frame]) {
     let draws: Vec<_> = resize.iter().map(find_draw).collect();
     let wait =
         |draw: &selection_measure::Draw| draw.render_timing.and_then(|timing| timing.resize_wait);
-    for draw in &draws {
-        if draw.serial.is_some() != wait(draw).is_some() {
+    for (frame, draw) in resize.iter().zip(&draws) {
+        if frame.transaction != (draw.time.kind == FrameKind::Resize)
+            || (frame.transaction && draw.serial.is_some()) != wait(draw).is_some()
+        {
             fail("the resize scheduling stage does not match transactional submissions");
         }
         if let Some(scheduled) = wait(draw) {
@@ -324,23 +339,20 @@ fn report_draws(trace: &Report, resize: &[&Frame], normal: &[&Frame]) {
     }
     let submitted = draws.iter().filter(|draw| draw.serial.is_some()).count();
     let reported = draws.iter().filter(|draw| draw.presented.is_some()).count();
-    let (frame, resumed) = normal
-        .iter()
-        .map(|frame| (*frame, find_draw(frame)))
-        .find(|(_, draw)| draw.presented.is_some() && wait(draw).is_none())
-        .unwrap_or_else(|| fail("missing a subsequent normal presentation"));
     println!(
-        "resize attempts={} submitted={submitted} reported={reported} missing={} skipped={} trace evictions={} ordinary resume serial={:?} size={:?}",
+        "resize attempts={} submitted={submitted} reported={reported} missing={} skipped={} trace evictions={}",
         draws.len(),
         submitted - reported,
         draws.iter().filter(|draw| draw.skipped).count(),
         trace.evicted,
-        resumed.serial,
-        frame.size,
     );
-    if reported == 0 {
-        fail("missing all Metal resize presentation reports");
-    }
+    metrics(
+        "Metal drawable acquisition (ns)",
+        draws.iter().filter_map(|draw| {
+            let interval = draw.render_timing?.drawable?;
+            Some(interval.end.checked_sub(interval.begin)?.as_nanos())
+        }),
+    );
     metrics(
         "Metal resize scheduling wait (ns)",
         draws.iter().filter_map(|draw| {
@@ -375,12 +387,21 @@ fn report_draws(trace: &Report, resize: &[&Frame], normal: &[&Frame]) {
             Some((at - draw.time.now).as_nanos())
         }),
     );
+    let final_resize = *resize.last().expect("resize frame");
+    let (frame, resumed) = std::iter::once(&final_resize)
+        .chain(normal)
+        .filter(|frame| frame.normal() && frame.size == final_resize.size)
+        .map(|frame| (*frame, find_draw(frame)))
+        .find(|(_, draw)| draw.presented.is_some())
+        .unwrap_or_else(|| fail("missing a normal presentation at the final resize size"));
+    println!(
+        "ordinary resume serial={:?} size={:?}",
+        resumed.serial, frame.size
+    );
 }
 
 #[cfg(test)]
 mod tests {
-    use ev_host::Time;
-
     use super::*;
 
     #[test]

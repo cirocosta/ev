@@ -98,15 +98,14 @@ pub enum FrameKind {
     /// callback and events queued behind it. `target` estimates the next
     /// refresh. Present it normally.
     Immediate,
-    /// A live size change, or a resize whose display clock is unavailable,
-    /// uses a frame with the layer's `presentsWithTransaction` set. The
-    /// fallback can also run when a pending resize loses its display.
+    /// A resize whose display clock is unavailable uses a frame with the
+    /// layer's `presentsWithTransaction` set. This can also run when a
+    /// pending resize loses its display.
     /// The renderer must draw at the size of the latest `Resized`,
     /// `commit` the command buffer, call
     /// `waitUntilScheduled`, and then call `present` on the drawable itself
     /// (not `presentDrawable` on the command buffer), so that the new
     /// frame and the new window edge reach the screen in one transaction.
-    /// Presenting any other way makes the content lag the edge or flicker.
     /// The flag is off during `Clock` and `Immediate` callbacks, including
     /// redraws at a held size during a live resize.
     Resize,
