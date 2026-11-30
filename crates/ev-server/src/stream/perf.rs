@@ -11,6 +11,8 @@ use std::path::Path;
 use std::time::Duration;
 use tower::ServiceExt as _;
 
+mod concurrent;
+
 pub(crate) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
