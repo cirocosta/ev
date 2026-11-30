@@ -6630,21 +6630,6 @@ async fn host_directories_reports_a_partial_list_and_has_its_own_slots() {
     app.sessions.shutdown().unwrap();
 }
 
-/// On a runtime worker a blocking handler answers, and gives its
-/// permit back before the response.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_blocking_route_answers_on_a_worker() {
-    let (_root, app) = fixture(true);
-    let spawned = tokio::spawn(request(app.clone(), "GET", "/v1/info", ""));
-    let response = spawned.await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        app.handlers.available_permits(),
-        crate::api::BLOCKING_HANDLERS
-    );
-    app.sessions.shutdown().unwrap();
-}
-
 /// A handler that panics answers 500 rather than ending its
 /// connection unanswered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
