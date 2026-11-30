@@ -33,6 +33,8 @@ mod items;
 mod layout;
 mod links;
 mod markdown;
+#[cfg(feature = "perf")]
+pub(crate) use markdown::work as markdown_work;
 pub mod model;
 mod process;
 mod shell;

@@ -88,7 +88,32 @@ pub(super) fn plain_prose(text: &str) -> bool {
 
 /// The rows of Markdown `src`.
 pub fn parse(src: &str, role: Role) -> Parsed {
+    #[cfg(feature = "perf")]
+    work::add(src.len(), 0);
     prose(src, role).unwrap_or_else(|| parse_with_parser(src, role))
+}
+
+#[cfg(feature = "perf")]
+pub(crate) mod work {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ACTIVE: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    }
+
+    pub fn start() {
+        ACTIVE.set(Some((0, 0)));
+    }
+
+    pub fn finish() -> (usize, usize) {
+        ACTIVE.take().expect("Markdown measurement started")
+    }
+
+    pub(super) fn add(bytes: usize, cells: usize) {
+        if let Some((read, visited)) = ACTIVE.get() {
+            ACTIVE.set(Some((read + bytes, visited + cells)));
+        }
+    }
 }
 
 /// The rows of Markdown `src` by the parser alone.
@@ -484,6 +509,8 @@ impl Builder {
 
     fn row_end(&mut self) {
         let Some(table) = &self.table else { return };
+        #[cfg(feature = "perf")]
+        work::add(0, self.cells.len());
         let kind = BlockKind::TableRow {
             header: table.header,
             cells: std::mem::take(&mut self.cells).into(),
