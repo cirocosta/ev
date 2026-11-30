@@ -1805,16 +1805,22 @@ impl AuthoritativeState {
     /// Track the tool calls and answers of a retained message, as
     /// [`Self::open_calls`] finds them among the turn's messages.
     fn track_calls(&mut self, m: &MessageFields<'_>) {
+        // a set's owned key is built only for an id it does not hold yet.
+        let insert = |set: &mut BTreeSet<String>, id: &str| {
+            if !set.contains(id) {
+                set.insert(id.to_owned());
+            }
+        };
         let answers = &*m.tool_call_id;
         if !answers.is_empty() {
-            self.turn_call_ids.insert(answers.into());
+            insert(&mut self.turn_call_ids, answers);
         }
         if m.role == "tool" {
             self.turn_open.retain(|(id, _)| id != answers);
-            self.turn_answered.insert(answers.into());
+            insert(&mut self.turn_answered, answers);
         }
         for (id, name) in m.tool_calls.iter() {
-            self.turn_call_ids.insert(id.into());
+            insert(&mut self.turn_call_ids, id);
             if !self.turn_answered.contains(id) {
                 self.turn_open.insert((id.into(), name.into()));
             }
