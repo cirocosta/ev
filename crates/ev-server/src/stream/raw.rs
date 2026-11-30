@@ -205,15 +205,27 @@ fn object_of(raw: &RawValue) -> Result<Option<Object<'_>>, Fallback> {
 /// The object `text` holds, read as members.
 fn object(text: &str) -> Result<Object<'_>, Fallback> {
     let object = serde_json::from_str::<Object<'_>>(text).map_err(|_| Fallback)?;
-    let keys = &object.0;
-    if keys
-        .iter()
-        .enumerate()
-        .any(|(at, (key, _))| keys[..at].iter().any(|(other, _)| other == key))
-    {
+    if repeats(&object.0) {
         return Err(Fallback);
     }
     Ok(object)
+}
+
+/// Objects up to this wide are checked for a repeated key pair by pair,
+/// without allocating; wider ones sort their keys.
+const PAIRWISE: usize = 16;
+
+/// Whether any key of `members` appears twice.
+fn repeats(members: &[(Cow<'_, str>, &RawValue)]) -> bool {
+    if members.len() <= PAIRWISE {
+        return members
+            .iter()
+            .enumerate()
+            .any(|(at, (key, _))| members[..at].iter().any(|(other, _)| other == key));
+    }
+    let mut keys: Vec<&str> = members.iter().map(|(key, _)| key.as_ref()).collect();
+    keys.sort_unstable();
+    keys.windows(2).any(|pair| pair[0] == pair[1])
 }
 
 /// The string `raw` holds, unescaped only if it must be.
