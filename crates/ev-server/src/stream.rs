@@ -3,10 +3,12 @@ use axum::body::{Body, Bytes};
 use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
 use ev_protocol::Jitter;
+pub(crate) use projections::Projections;
 use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::time::Duration;
 use tokio_stream::wrappers::ReceiverStream;
+
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a stream sends a `ping`. The clients give up on a stream
 /// that is silent for 45 seconds.
@@ -26,6 +28,7 @@ pub(crate) fn heartbeat(jitter: &mut Jitter) -> tokio::time::Interval {
 
 #[cfg(all(test, feature = "perf"))]
 pub(crate) mod perf;
+mod projections;
 mod raw;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -48,7 +51,7 @@ impl Source {
         }
     }
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum EventView {
     Full,
     Compact,
@@ -71,37 +74,18 @@ async fn attach(
     view: EventView,
 ) -> Result<ev_session::Attached, ServerError> {
     let sessions = app.sessions.clone();
+    let projections = app.projections.clone();
     let id = id.to_owned();
     tokio::task::spawn_blocking(move || {
         let mut attached = sessions.attach(&id, after)?;
-        project_replay(&mut attached, view).map_err(|error| {
-            ServerError::internal(format!("cannot project session replay: {error}"))
-        })?;
+        projections
+            .project(&id, after, &mut attached, view)
+            .map_err(|error| {
+                ServerError::internal(format!("cannot project session replay: {error}"))
+            })?;
         Ok(attached)
     })
     .await?
-}
-
-fn project_replay(
-    attached: &mut ev_session::Attached,
-    view: EventView,
-) -> Result<(), serde_json::Error> {
-    let matchers = Matchers::new();
-    match attached {
-        ev_session::Attached::Live(subscription) => {
-            for piece in &mut subscription.replay {
-                if let Some(bytes) = project_lines(piece, view, &matchers)? {
-                    *piece = Bytes::from(bytes);
-                }
-            }
-        }
-        ev_session::Attached::Dormant(dormant) => {
-            if let Some(bytes) = project_lines(&dormant.replay, view, &matchers)? {
-                dormant.replay = bytes;
-            }
-        }
-    }
-    Ok(())
 }
 
 /// The substrings that say a logged record may need projecting, built

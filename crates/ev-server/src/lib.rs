@@ -144,6 +144,8 @@ struct Shared {
     listing: Arc<listing::Cache>,
     /// Directory listings of the files panes, kept while unchanged.
     listings: Arc<files::Listings>,
+    /// Replay records as each view projected them, per session.
+    projections: Arc<stream::Projections>,
     previews: Arc<visual_preview::Previews>,
     ssh: Arc<ev_remote::ssh::Onboarding>,
     daemon: Arc<ev_remote::tailnet::Daemon>,
@@ -541,6 +543,7 @@ fn make_app(
         github,
         listing: Arc::default(),
         listings: Arc::default(),
+        projections: Arc::default(),
         previews: Arc::default(),
         ssh: Arc::new(ev_remote::ssh::Onboarding::default()),
         shutdown,
