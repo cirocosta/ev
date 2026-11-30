@@ -340,14 +340,17 @@ fn local_filesystem(file: &File) -> bool {
 }
 
 pub(crate) fn list(listings: &Listings, root: &str, path: &str) -> Result<Response, ServerError> {
-    list_at(listings, root, path, std::time::SystemTime::now())
+    let now = std::time::SystemTime::now();
+    list_at(listings, root, path, now, local_filesystem)
 }
-/// [`list`] as of `now`, which decides whether the directory settled.
+/// [`list`] as of `now`, which decides whether the directory settled,
+/// keeping listings of directories that `eligible` admits.
 fn list_at(
     listings: &Listings,
     root: &str,
     path: &str,
     now: std::time::SystemTime,
+    eligible: fn(&File) -> bool,
 ) -> Result<Response, ServerError> {
     let file = open(root, path, true)?;
     let stat = rustix::fs::fstat(&file).map_err(std::io::Error::from)?;
@@ -358,7 +361,7 @@ fn list_at(
         ctime: (i128::from(stat.st_ctime), i128::from(stat.st_ctime_nsec)),
         size: i128::from(stat.st_size),
     };
-    let local = local_filesystem(&file);
+    let local = eligible(&file);
     if local {
         let mut kept = listings.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(body) = kept.hit(key, stamp, path) {
@@ -1008,8 +1011,9 @@ mod tests {
         assert_eq!(folder_by_stat(Err(Errno::IO)), None);
     }
 
-    #[test]
-    fn kept_listing_follows_a_new_entry() {
+    /// Lists `rows` across a settle and a change, keeping listings only
+    /// when `eligible` admits the directory; the answers are the same.
+    fn listings_across_a_change(eligible: fn(&File) -> bool) -> Listings {
         use http_body_util::BodyExt as _;
         let body = |response: Response| {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -1027,32 +1031,43 @@ mod tests {
         std::fs::write(rows.join("a"), "").unwrap();
         let root = root.path().to_str().unwrap();
         let listings = Listings::default();
+        let list = |now| body(list_at(&listings, root, "rows", now, eligible).unwrap());
+        let kept = || listings.0.lock().unwrap().listed.len();
         let now = std::time::SystemTime::now();
         // a directory changed just now is read every time.
-        let fresh = body(list_at(&listings, root, "rows", now).unwrap());
+        let fresh = list(now);
         assert_eq!(fresh.entries.len(), 1);
-        assert!(listings.0.lock().unwrap().listed.is_empty());
-        // once settled it is kept, and a new entry moves its stamp.
+        assert_eq!(kept(), 0);
+        // once settled it may be kept, and a new entry moves its stamp.
         let later = now + 2 * SETTLE;
-        let kept = body(list_at(&listings, root, "rows", later).unwrap());
-        assert_eq!(kept, fresh);
-        assert_eq!(listings.0.lock().unwrap().listed.len(), 1);
+        assert_eq!(list(later), fresh);
+        let admitted = kept();
         // backdate the stamp so the next entry cannot share its tick.
         let past = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         File::open(&rows).unwrap().set_modified(past).unwrap();
         let later = std::time::SystemTime::now() + 2 * SETTLE;
-        assert_eq!(
-            body(list_at(&listings, root, "rows", later).unwrap()),
-            fresh
-        );
+        assert_eq!(list(later), fresh);
         std::fs::create_dir(rows.join("b")).unwrap();
-        let changed = body(list_at(&listings, root, "rows", later).unwrap());
-        let names: Vec<_> = changed
+        let names: Vec<_> = list(later)
             .entries
             .iter()
-            .map(|e| (e.name.as_str(), e.directory))
+            .map(|e| (e.name.clone(), e.directory))
             .collect();
-        assert_eq!(names, [("b", true), ("a", false)]);
+        assert_eq!(names, [("b".to_owned(), true), ("a".to_owned(), false)]);
+        assert_eq!(kept(), admitted);
+        listings
+    }
+
+    #[test]
+    fn kept_listing_follows_a_new_entry() {
+        let listings = listings_across_a_change(|_| true);
+        assert_eq!(listings.0.lock().unwrap().listed.len(), 1);
+    }
+
+    #[test]
+    fn an_ineligible_directory_is_never_kept() {
+        let listings = listings_across_a_change(|_| false);
+        assert_eq!(listings.0.lock().unwrap().listed.len(), 0);
     }
 
     #[test]
