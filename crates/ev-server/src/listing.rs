@@ -50,7 +50,9 @@ struct Kept {
     listed: Option<Listed>,
     /// Keyed by the address of each summary the listed generation holds.
     /// Reuse needs no lookup of fields within the summary.
-    entries: HashMap<usize, Entry>,
+    /// By the address of the summary each was decorated from; a
+    /// rebuild moves every entry, so the map hashes with foldhash.
+    entries: HashMap<usize, Entry, foldhash::fast::RandomState>,
     /// When the sessions' origins are read again; `None` reads them now.
     origins_due: Option<Instant>,
     #[cfg(test)]
@@ -410,7 +412,7 @@ fn rebuild(
         refresh(kept);
     }
     let mut until = started + MAX_AGE;
-    let mut entries = HashMap::with_capacity(infos.len());
+    let mut entries = HashMap::with_capacity_and_hasher(infos.len(), Default::default());
     let mut rows = Vec::with_capacity(infos.len());
     let mut body = Vec::with_capacity(kept.listed.as_ref().map_or(0, |l| l.body.len()));
     body.push(b'[');
