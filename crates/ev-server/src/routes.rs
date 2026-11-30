@@ -579,6 +579,71 @@ mod tests {
     }
 
     #[test]
+    fn route_index_matches_dispatcher() {
+        use std::collections::BTreeMap;
+
+        let docs = include_str!("../../../docs/http-api-routes.md");
+        let mut indexed = BTreeMap::new();
+        let mut problems = Vec::new();
+        // only endpoint index tables, not access legends or stream summaries.
+        for table in docs
+            .split("| Method and path | Access | Purpose |\n")
+            .skip(1)
+        {
+            for row in table
+                .lines()
+                .skip(1)
+                .take_while(|line| line.starts_with('|'))
+            {
+                let mut cells = row.split('|').skip(1).map(str::trim);
+                let label = cells.next().unwrap().trim_matches('`');
+                let access = cells.next().unwrap();
+                let (method, path) = label.split_once(' ').expect("method and path");
+                let path = path.split('?').next().unwrap();
+                let normalized = path
+                    .split('/')
+                    .map(|segment| {
+                        if segment.starts_with('{') && segment.ends_with('}') {
+                            "{}"
+                        } else {
+                            segment
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let key = format!("{method} {normalized}");
+                if let Some((previous, _)) = indexed.insert(key, (label, access)) {
+                    problems.push(format!("duplicate index row: {label} (also {previous})"));
+                }
+            }
+        }
+        for route in all() {
+            let key = format!("{} {}", route.method, route.path);
+            let expected = match route.access {
+                OPEN => "open",
+                OPEN_LOCAL => "open, local",
+                CLIENT => "client",
+                LOCAL => "local",
+            };
+            match indexed.remove(&key) {
+                None => problems.push(format!("missing index row: {key} ({expected})")),
+                Some((label, access)) if access != expected => problems.push(format!(
+                    "access mismatch: {label}: index says {access:?}, dispatcher says {expected:?}"
+                )),
+                Some(_) => {}
+            }
+        }
+        for (label, _) in indexed.into_values() {
+            problems.push(format!("extra index row: {label}"));
+        }
+        assert!(
+            problems.is_empty(),
+            "HTTP route index drift:\n{}",
+            problems.join("\n")
+        );
+    }
+
+    #[test]
     fn literals_win_over_parameters_and_parameters_decode() {
         let (route, params) = find(&Method::POST, "/v1/volumes/pull").unwrap();
         assert_eq!((route.path, params.len()), ("/v1/volumes/pull", 0));
