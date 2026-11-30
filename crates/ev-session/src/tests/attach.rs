@@ -565,6 +565,34 @@ fn a_listing_that_takes_the_last_rows_follows_watchers_and_refolds() {
 }
 
 #[test]
+fn a_dormant_read_decodes_only_records_no_read_has_seen() {
+    let (root, manager, id) = unloaded();
+    let decoded = || crate::journal::DECODED.with(std::cell::Cell::get);
+    let records = manager.raw_events(&id).unwrap().len();
+    // the unload marked where every record ends.
+    let before = decoded();
+    let viewer = dormant(&manager, &id, 0);
+    assert_eq!(lines(&viewer.replay).len(), records);
+    assert_eq!(decoded() - before, 0);
+    drop(viewer);
+    // a record another process appended is checked once, then known.
+    let record = json!({"seq":records + 1,"time":now(),"type":"meta","meta":{"title":"appended"}});
+    fs::OpenOptions::new()
+        .append(true)
+        .open(manager.path(&id))
+        .unwrap()
+        .write_all(&crate::journal::encode(&record).unwrap())
+        .unwrap();
+    let before = decoded();
+    let viewer = dormant(&manager, &id, 0);
+    assert_eq!(lines(&viewer.replay).len(), records + 1);
+    assert_eq!(decoded() - before, 1);
+    drop(viewer);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn many_viewers_attach_again_from_the_end_without_reading_the_journal() {
     let (root, manager, id) = unloaded();
     let viewers: Vec<_> = (0..8).map(|_| dormant(&manager, &id, 0)).collect();

@@ -113,6 +113,19 @@ struct Seq {
     seq: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The lines this thread's journal reads decoded to find a record.
+    pub(crate) static DECODED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether `line` is a whole record numbered `seq`.
+fn is_record(line: &[u8], seq: u64) -> bool {
+    #[cfg(test)]
+    DECODED.with(|decoded| decoded.set(decoded.get() + 1));
+    serde_json::from_slice::<Seq>(line).is_ok_and(|record| record.seq == seq)
+}
+
 pub(crate) struct Journal {
     storage: Box<dyn Storage>,
     pub(crate) file: (u64, u64),
@@ -208,20 +221,22 @@ impl Journal {
     /// `after`, as their lines, and the cursor after them.
     #[cfg(test)]
     pub(crate) fn read_after(path: &Path, after: u64) -> Result<(Vec<u8>, u64)> {
-        let (lines, next, _) = Self::read_records(&open_bounded(path)?, 0, 0, after, |_, _| {})?;
+        let (lines, next, _) = Self::read_records(&open_bounded(path)?, 0, 0, after, 0, |_, _| {})?;
         Ok((lines, next))
     }
     /// The records of a journal no session holds after the first `after`,
     /// read from byte `offset` of `file`, where record `base` ends, as
     /// their lines; the cursor after them; and the byte where they end.
     /// It stops at a line that is not the next record, as one still being
-    /// written. `ended` hears of each record it passes: how many records
-    /// end there, and the byte where it ends.
+    /// written; the first `checked` records an earlier read already found
+    /// whole are only counted. `ended` hears of each record it passes: how
+    /// many records end there, and the byte where it ends.
     pub(crate) fn read_records(
         file: &File,
         offset: u64,
         base: u64,
         after: u64,
+        checked: u64,
         mut ended: impl FnMut(u64, u64),
     ) -> Result<(Vec<u8>, u64, u64)> {
         let mut bytes = Vec::new();
@@ -243,12 +258,9 @@ impl Journal {
         }
         let mut end = start;
         while let Some(newline) = memchr::memchr(b'\n', &bytes[end..]) {
+            // decoding is most of a read's cost: a known record is counted.
             let line = &bytes[end..=end + newline];
-            if serde_json::from_slice::<Seq>(line)
-                .ok()
-                .map(|line| line.seq)
-                != Some(count + 1)
-            {
+            if count >= checked && !is_record(line, count + 1) {
                 break;
             }
             end += newline + 1;
