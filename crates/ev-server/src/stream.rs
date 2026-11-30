@@ -138,41 +138,62 @@ fn project_lines(
     view: EventView,
     matchers: &Matchers,
 ) -> Result<Option<Vec<u8>>, serde_json::Error> {
-    let may_project = |bytes: &[u8]| matchers.may_project(bytes, view);
-    if !may_project(piece) {
+    if !matchers.may_project(piece, view) {
         return Ok(None);
     }
-    let mut output = None;
+    let mut output: Option<Vec<u8>> = None;
     let mut offset = 0;
     for bytes in piece.split_inclusive(|&b| b == b'\n') {
         let start = offset;
         offset += bytes.len();
-        if may_project(bytes) {
-            match raw::plan(bytes, view) {
-                Ok(Some(plan)) => {
-                    let out = output.get_or_insert_with(|| piece[..start].to_vec());
-                    plan.write(out)?;
-                    out.push(b'\n');
-                    continue;
-                }
-                Ok(None) => {}
-                Err(raw::Fallback) => {
-                    let mut event = serde_json::from_slice(bytes)?;
-                    if needs_projection(&event, view) {
-                        project_event(&mut event, view);
-                        let out = output.get_or_insert_with(|| piece[..start].to_vec());
-                        serde_json::to_writer(&mut *out, &event)?;
-                        out.push(b'\n');
-                        continue;
-                    }
-                }
-            }
-        }
         if let Some(out) = &mut output {
-            out.extend_from_slice(bytes);
+            if !project_record(bytes, view, matchers, out)? {
+                out.extend_from_slice(bytes);
+            }
+            continue;
+        }
+        let mut record = Vec::new();
+        if project_record(bytes, view, matchers, &mut record)? {
+            let mut out = Vec::with_capacity(piece.len());
+            out.extend_from_slice(&piece[..start]);
+            out.extend_from_slice(&record);
+            output = Some(out);
         }
     }
     Ok(output)
+}
+
+/// Writes the record `bytes` as `view` shows it to `out` and returns
+/// true, or returns false and writes nothing when the view leaves it as
+/// logged. It scans the record once: a replay sends each record as its
+/// own piece.
+fn project_record(
+    bytes: &[u8],
+    view: EventView,
+    matchers: &Matchers,
+    out: &mut Vec<u8>,
+) -> Result<bool, serde_json::Error> {
+    if !matchers.may_project(bytes, view) {
+        return Ok(false);
+    }
+    match raw::plan(bytes, view) {
+        Ok(Some(plan)) => {
+            plan.write(out)?;
+            out.push(b'\n');
+            Ok(true)
+        }
+        Ok(None) => Ok(false),
+        Err(raw::Fallback) => {
+            let mut event = serde_json::from_slice(bytes)?;
+            if !needs_projection(&event, view) {
+                return Ok(false);
+            }
+            project_event(&mut event, view);
+            serde_json::to_writer(&mut *out, &event)?;
+            out.push(b'\n');
+            Ok(true)
+        }
+    }
 }
 
 fn needs_projection(event: &Value, view: EventView) -> bool {
