@@ -56,7 +56,13 @@ fn bench_server_stream_concurrent() {
             );
             let mut seen = Vec::new();
             let mut allocs = Vec::new();
-            for round in 0..6 {
+            // six rounds smoke-test the arms; a comparison takes more,
+            // interleaved with the base by `make server-perf-compare`.
+            let rounds = std::env::var("EV_PERF_ROUNDS")
+                .ok()
+                .and_then(|rounds| rounds.parse().ok())
+                .unwrap_or(6usize);
+            for round in 0..rounds {
                 while !app.sessions.loaded_infos().is_empty() {
                     app.sessions.unload_idle(Duration::ZERO);
                 }
@@ -66,17 +72,19 @@ fn bench_server_stream_concurrent() {
                 let before = alloc::counted();
                 let round_seen = rt.block_on(open_all(&app, opened));
                 let after = alloc::counted();
-                // the first round warms what a reopen reuses.
+                // the first round warms what a reopen reuses. a round's
+                // allocations are one total, shared by its viewers.
                 if round > 0 {
                     let each = opened.len() as u64;
-                    allocs.push(alloc::Count {
+                    let shared = alloc::Count {
                         allocs: (after.allocs - before.allocs) / each,
                         bytes: (after.bytes - before.bytes) / each,
-                    });
+                    };
+                    allocs.extend(std::iter::repeat_n(shared, round_seen.len()));
                     seen.extend(round_seen);
                 }
             }
-            report(&case, (count, size), &seen, &allocs);
+            report(&case, (count, size), &seen, &allocs, rounds - 1);
         }
     }
     app.sessions.shutdown().unwrap();
@@ -155,10 +163,16 @@ async fn open(app: App, id: String) -> Seen {
     }
 }
 
-fn report(case: &str, (count, size): (u64, u64), seen: &[Seen], allocs: &[alloc::Count]) {
+fn report(
+    case: &str,
+    (count, size): (u64, u64),
+    seen: &[Seen],
+    allocs: &[alloc::Count],
+    bursts: usize,
+) {
     let samples = |time: fn(&Seen) -> Duration| -> Vec<Sample> {
         seen.iter()
-            .zip(allocs.iter().cycle())
+            .zip(allocs)
             .map(|(seen, alloc)| Sample {
                 elapsed: time(seen),
                 alloc: *alloc,
@@ -166,10 +180,11 @@ fn report(case: &str, (count, size): (u64, u64), seen: &[Seen], allocs: &[alloc:
             })
             .collect()
     };
+    // nearest rank: with few samples it is the slowest, not one below it.
     let p95 = |time: fn(&Seen) -> Duration| {
         let mut times: Vec<_> = seen.iter().map(time).collect();
         times.sort_unstable();
-        times[(times.len() - 1) * 95 / 100]
+        times[(times.len() * 95).div_ceil(100) - 1]
     };
     perf::report(
         "stream.concurrent",
@@ -187,7 +202,8 @@ fn report(case: &str, (count, size): (u64, u64), seen: &[Seen], allocs: &[alloc:
     );
     let compressed = seen.iter().map(|s| s.compressed).sum::<usize>() / seen.len();
     println!(
-        "   p95 first record {:.2?}, p95 live {:.2?}, {compressed} compressed bytes per viewer",
+        "   {} samples in {bursts} bursts: p95 first record {:.2?}, p95 live {:.2?}, {compressed} compressed bytes per viewer",
+        seen.len(),
         p95(|s| s.first),
         p95(|s| s.live)
     );
