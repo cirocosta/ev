@@ -374,7 +374,7 @@ mod tests {
             assert!(walk.bytes <= walk.budget);
         }
         // the third record would pass the budget: nothing is kept.
-        assert!(walk.run.is_empty());
+        assert_eq!(walk.run, Vec::new());
         assert!(walk.extension().is_none());
     }
 }
