@@ -26,6 +26,7 @@ use crate::{Event, Fact, Input, State, Time, is_lower_hex as hex, model, peer};
 use message::MessageFields;
 pub use shape::Any;
 use shape::MessageShape;
+pub use text::private_token;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AuthoritativeState {

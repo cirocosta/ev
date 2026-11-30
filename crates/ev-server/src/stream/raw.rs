@@ -10,8 +10,9 @@ use std::borrow::Cow;
 use std::fmt;
 
 /// The record takes the decoded projection instead: it is not an object,
-/// is not JSON, or holds a key twice, which a decoded record keeps the
-/// last of.
+/// is not JSON, holds a key twice, which a decoded record keeps the last
+/// of, or may name a `serde_json` private token, which a decoded record
+/// reads as a number or raw JSON rather than an object.
 pub(super) struct Fallback;
 
 /// What projecting one record changes.
@@ -34,6 +35,9 @@ pub(super) enum Plan<'a> {
 /// How `line` changes in `view`, if it does.
 pub(super) fn plan(line: &[u8], view: EventView) -> Result<Option<Plan<'_>>, Fallback> {
     let text = std::str::from_utf8(line).map_err(|_| Fallback)?;
+    if ev_protocol::authority::private_token(text) {
+        return Err(Fallback);
+    }
     let event = object(text)?;
     let plan = match event.get("type").and_then(string).as_deref() {
         Some("compact") => match member(&event, "compact")? {

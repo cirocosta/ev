@@ -510,6 +510,21 @@ fn records_read_as_members_project_as_decoded_records_do() {
     // the type twice in both views, an item's in the full view, a path in
     // the compact one.
     assert_eq!(fallbacks, 4);
+    // an object keyed by one of serde_json's private tokens is a number or
+    // raw JSON to a decoded record, so such a record is decoded, failing
+    // as it always has.
+    for line in [
+        r#"{"type":"message","message":{"$serde_json::private::Number":"1","replay":{}}}"#,
+        r#"{"type":"message","message":{"\u0024serde_json::private::RawValue":"1","replay":{}}}"#,
+        r#"{"type":"message","message":{"facts":{"edit":{"$serde_json::private::Number":"1"}}}}"#,
+    ] {
+        for view in [EventView::Full, EventView::Compact] {
+            assert!(super::raw::plan(line.as_bytes(), view).is_err(), "{line}");
+        }
+    }
+    let marked =
+        br#"{"type":"message","message":{"$serde_json::private::Number":"1","replay":{}}}"#;
+    assert!(project_lines(marked, EventView::Compact, &Matchers::new()).is_err());
     let piece = lines.join("\n") + "\n";
     let matchers = Matchers::new();
     for view in [EventView::Full, EventView::Compact] {
