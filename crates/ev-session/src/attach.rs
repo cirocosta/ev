@@ -348,15 +348,18 @@ impl Manager {
         let (changed, watch) = self.watch(id);
         let (replay, next, lineage) = self.read_dormant(id, after)?;
         self.dormancy.step(id, "read");
+        // A load can remove the parked controller once we release the ID.
+        let controller = self.dormancy.controller(id);
         drop(running);
         drop(reservation);
+        self.dormancy.step(id, "released");
         Ok(Ok(Dormant {
             replay,
             next,
             live: frame(
                 "live",
                 "live",
-                json!({"lineage":lineage,"controller":self.dormancy.controller(id),"status":{"activity":""},"text":""}),
+                json!({"lineage":lineage,"controller":controller,"status":{"activity":""},"text":""}),
             ),
             changed,
             _watch: watch,
