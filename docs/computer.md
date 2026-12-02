@@ -46,6 +46,34 @@ ask you before those actions run; see [sessions](sessions.md).
 | `record` | supported | replies `UNSUPPORTED` |
 | You must provide | Xcode command-line tools, Accessibility and Screen Recording permission | a graphical session with the accessibility bus; X11 for input and capture |
 
+## iOS Simulator
+
+Device Hub is a macOS window, not the iOS app's accessibility tree. If
+`computer` cannot see guest controls or capture that window, use the simulator
+UDID instead of retrying host focus or clicking through the window.
+
+List booted devices with `xcrun simctl list devices booted`. To capture the
+selected device, run `xcrun simctl io <UDID> screenshot <workspace-path>` and
+open the image with `view_artifact`. Use `--display` if simctl reports multiple
+displays. Use a file path, not `-`: some Xcode versions write a literal file
+named `-` instead of sending the PNG to stdout.
+
+For guest input, install [agent-device](https://github.com/callstack/agent-device)
+separately on the execution host. ev does not install or start it automatically.
+Use a unique session name and the same name for subsequent commands:
+
+```sh
+agent-device open com.apple.Preferences --platform ios --udid "$UDID" --session ev-settings --foreground
+agent-device snapshot -i --session ev-settings
+```
+
+Run `agent-device press <ref> --settle --session ev-settings` with a ref from
+the latest snapshot, then snapshot again to verify the change before sending
+more input. Use `agent-device close --session ev-settings` when finished with
+the automation session. These commands run through `shell`, with shell
+approvals, and change the selected simulator's UI without moving the Mac
+pointer. Guest observations are still untrusted.
+
 ## Mental model
 
 The tool is accessibility-first. It reads the same tree of controls that
