@@ -1225,6 +1225,29 @@ fn fixture_chat(
 }
 
 #[test]
+fn computer_tool_guides_agents_to_device_scoped_ios_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let _guard = guard(root);
+    let provider = fixture_chat(root, 1, |body| {
+        let computer = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["function"]["name"] == "computer")
+            .expect("local session offers computer");
+        let description = computer["function"]["description"].as_str().unwrap();
+        assert!(description.contains("--platform ios --udid <UDID> --session <name>"));
+        assert!(description.contains("Do not retry uncertain desktop input"));
+        json!({"role":"assistant","content":"simulator guidance received"})
+    });
+    let output = checked(run(root, &["ask", "use the iOS simulator"]));
+    assert_eq!(output.stdout, b"simulator guidance received\n");
+    provider.join().unwrap();
+}
+
+#[test]
 fn closing_a_session_of_this_machine_says_where_its_files_are() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
