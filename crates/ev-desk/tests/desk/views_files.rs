@@ -862,6 +862,88 @@ fn refresh_skips_collapsed_descendants_and_revalidates_on_reveal() {
 }
 
 #[test]
+fn a_collapsed_folder_defers_a_joined_refresh_until_reveal() {
+    for (cached, picker) in [(true, false), (false, false), (false, true)] {
+        let (mut rig, bus) = listed(&["child/"]);
+
+        let starts = |path: &str| {
+            bus.dir_polled
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, at)| at == path)
+                .count()
+        };
+        let serial = rig.desk().views().shown.unwrap();
+        click(&mut rig, "child");
+        rig.settle("first child GET starts", |_| starts("child") == 1);
+        if cached {
+            bus.answer_dir(1, Ok(&["cached.txt"]));
+            rig.until_shown("cached.txt");
+            rig.desk().show_view(serial);
+            rig.settle("child refresh GET starts", |_| starts("child") == 2);
+        }
+        rig.desk().show_view(serial);
+        rig.settle("root refresh GET starts", |_| starts("") == 2);
+        click(&mut rig, "child");
+        rig.pump();
+        let before = starts("child");
+        let index = bus
+            .dir_calls()
+            .iter()
+            .rposition(|path| path == "child")
+            .unwrap();
+        let consumed = rig.desk().listings_consumed();
+        bus.answer_dir(index, Ok(&["superseded.txt"]));
+        rig.settle("hidden child reply consumed", |desk| {
+            desk.listings_consumed() == consumed + 1
+        });
+        // The fixture records submission separately from polling the transport.
+        // If broken code submitted a GET, wait for it to actually start.
+        if bus
+            .dir_calls()
+            .iter()
+            .filter(|path| *path == "child")
+            .count()
+            > before
+        {
+            rig.settle("unexpected hidden GET starts", |_| starts("child") > before);
+        }
+        assert_eq!(
+            starts("child"),
+            before,
+            "hidden child GETs (cached={cached})"
+        );
+
+        if picker {
+            rig.cmd('p', code::P);
+        } else {
+            click(&mut rig, "child");
+        }
+        rig.pump();
+        assert_eq!(tree_node(&rig, "cached.txt").is_some(), cached);
+        assert!(tree_node(&rig, "superseded.txt").is_none());
+        rig.settle("visible tree or picker starts one child GET", |_| {
+            starts("child") == before + 1
+        });
+        let index = bus
+            .dir_calls()
+            .iter()
+            .rposition(|path| path == "child")
+            .unwrap();
+        bus.answer_dir(index, Ok(&["current.txt"]));
+        if picker {
+            rig.settle("picker discovers the child file", |desk| {
+                desk.palette().is_some_and(|palette| palette.len() == 1)
+            });
+        } else {
+            rig.until_shown("current.txt");
+        }
+        assert_eq!(starts("child"), before + 1);
+    }
+}
+
+#[test]
 fn a_refresh_before_the_replacement_starts_uses_its_first_listing() {
     refresh_across_retarget(false, true);
 }
@@ -976,7 +1058,106 @@ fn refresh_across_retarget(refresh_after_start: bool, replacement_succeeds: bool
 }
 
 #[test]
+fn revealing_a_child_joins_the_pickers_held_read_across_a_retarget() {
+    use std::sync::Arc;
+
+    use crate::fake_server::{FakeServer, machine};
+    use ev_desk::{app::Setup, staged_feed::ID};
+    use ev_live::{ClientConfig, ClientSource, Firehose, SessionKey, Source};
+
+    let (local, local_addr) = FakeServer::start_loopback("alpha");
+    let (a, a_addr) = FakeServer::start_loopback("beta");
+    let (b, b_addr) = FakeServer::start_loopback("beta");
+    let (c, c_addr) = FakeServer::start_loopback("beta");
+    let mut config = ClientConfig::new("ev-desk-picker-route-test");
+    config.local = ev_client::Endpoint::Tcp(local_addr.to_string());
+    config.discover_interval = Duration::from_secs(60);
+    let source = Arc::new(ClientSource::new(config));
+    let retarget = |address: std::net::SocketAddr| {
+        let mut remote = machine("beta", false, None);
+        remote["url"] = serde_json::json!(format!("http://{address}"));
+        local.set_machines(vec![machine("alpha", true, None), remote]);
+        local
+            .block_on(source.refresh_machine("beta".into()))
+            .unwrap();
+    };
+    let listing = |path, name, directory| {
+        serde_json::json!({
+            "path": path, "entries": [{"name": name, "directory": directory}], "truncated": false
+        })
+    };
+    a.set_dir(ID, "", listing("", "child", true));
+    a.set_dir(ID, "child", listing("child", "obsolete-a.txt", false));
+    b.set_dir(ID, "child", listing("child", "obsolete-b.txt", false));
+    c.set_dir(ID, "child", listing("child", "current.txt", false));
+    retarget(a_addr);
+    let mut setup = Setup::new(source.clone());
+    setup.open = vec![SessionKey::new("beta", ID)];
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(common::calm())));
+    rig.desk().open_files_view();
+    rig.nudge();
+    rig.until_shown("child");
+
+    let mut held_a = a.hold_next_dir(ID, "child");
+    click(&mut rig, "child");
+    rig.settle("Files starts A's child GET", |_| {
+        held_a.entered.try_recv().is_ok()
+    });
+    let serial = rig.desk().views().shown.unwrap();
+    rig.desk().show_view(serial);
+    click(&mut rig, "child");
+    rig.pump();
+    held_a.release.send(()).unwrap();
+    rig.settle("collapsed child's superseded reply is consumed", |desk| {
+        desk.listings_consumed() == 3
+    });
+
+    let mut held_picker = a.hold_next_dir(ID, "child");
+    rig.desk().toggle_palette(ev_desk::palette::Scope::Files);
+    assert!(rig.desk().palette().is_some());
+    rig.nudge();
+    rig.settle("picker starts a child GET", |_| {
+        held_picker.entered.try_recv().is_ok()
+    });
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.pump();
+    assert!(rig.desk().palette().is_none());
+    click(&mut rig, "child");
+    rig.until_shown("Loading...");
+    rig.nudge();
+
+    // The transport carries the same ticket across one route change.
+    // Lose that replacement too, so Files must take over the retry.
+    let mut held_b = b.hold_next_dir(ID, "child");
+    retarget(b_addr);
+    rig.settle("transport replays the held picker GET on B", |_| {
+        held_b.entered.try_recv().is_ok()
+    });
+    let mut held_c = c.hold_next_dir(ID, "child");
+    retarget(c_addr);
+    rig.settle("Files replaces the obsolete picker GET", |_| {
+        held_c.entered.try_recv().is_ok()
+    });
+    held_c.release.send(()).unwrap();
+    rig.until_shown("current.txt");
+    held_picker.release.send(()).unwrap();
+    held_b.release.send(()).unwrap();
+    rig.pump();
+    assert!(tree_node(&rig, "obsolete-a.txt").is_none());
+    assert!(tree_node(&rig, "obsolete-b.txt").is_none());
+}
+
+#[test]
 fn a_second_retarget_keeps_the_shown_rows_until_the_current_read_finishes() {
+    second_retarget(false);
+}
+
+#[test]
+fn a_second_retarget_does_not_restart_a_hidden_files_view() {
+    second_retarget(true);
+}
+
+fn second_retarget(hidden: bool) {
     use std::sync::Arc;
 
     use crate::fake_server::{FakeServer, machine};
@@ -1025,11 +1206,27 @@ fn a_second_retarget_keeps_the_shown_rows_until_the_current_read_finishes() {
     let mut held_b = b.hold_next_dir(ID, "");
     retarget(b_addr);
     rig.settle("B has started", |_| held_b.entered.try_recv().is_ok());
+    if hidden {
+        use ev_desk::keys::{Action, PaneAction};
+
+        rig.desk().run(Action::Pane(PaneAction::Merge));
+        rig.desk().activate_tab(0);
+        rig.nudge();
+        assert!(tree_node(&rig, "shown.txt").is_none());
+    }
     let mut held_c = c.hold_next_dir(ID, "");
     retarget(c_addr);
     rig.settle("B's route loss consumed", |desk| {
         desk.listings_consumed() == 2
     });
+    let url = format!("/v1/sessions/{ID}/files");
+    if hidden {
+        // C records actual HTTP starts on its own runtime.
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(c.seen_where("GET", &url).len(), 0, "GET while hidden");
+        rig.desk().show_view(serial);
+        rig.nudge();
+    }
     assert!(tree_node(&rig, "shown.txt").is_some());
     rig.settle("C starts before A and B are released", |_| {
         held_c.entered.try_recv().is_ok()
@@ -1042,7 +1239,6 @@ fn a_second_retarget_keeps_the_shown_rows_until_the_current_read_finishes() {
     rig.pump();
     assert!(tree_node(&rig, "obsolete-a.txt").is_none());
     assert!(tree_node(&rig, "obsolete-b.txt").is_none());
-    let url = format!("/v1/sessions/{ID}/files");
     assert_eq!(c.seen_where("GET", &url).len(), 1);
 }
 
