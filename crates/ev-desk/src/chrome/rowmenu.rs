@@ -39,6 +39,7 @@ pub struct RowMenu {
     pub toggle: Option<Toggle>,
     /// The words of the archive item, when the session offers one.
     pub archive: Option<&'static str>,
+    keep_pending_volume: bool,
     /// Where the pointer was.
     pub at: Point,
 }
@@ -67,6 +68,13 @@ impl RowMenu {
             updated_ms: summary.updated_ms,
             toggle,
             archive: archive_label(summary),
+            keep_pending_volume: summary
+                .extra
+                .as_ref()
+                .and_then(|extra| extra.archive.as_ref())
+                .is_some_and(|archive| {
+                    archive.reclaim_incarnation.is_some() && !archive.volume_retired
+                }),
             at,
         })
     }
@@ -100,6 +108,7 @@ pub enum Pick {
     CopyId(usize),
     CopyDirectory(usize),
     Toggle(Toggle),
+    ArchiveKeepWorkspace,
     /// "Archive": starts at once, with no confirmation.
     Archive,
 }
@@ -180,6 +189,11 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &RowMenu, window: (f32, f32)) -
             && item(ui, styles, 4, label, true)
         {
             out.pick = Some(Pick::Archive);
+        }
+        if (state.archive == Some("Archive") || state.keep_pending_volume)
+            && item(ui, styles, 7, "Archive and Keep Workspace", true)
+        {
+            out.pick = Some(Pick::ArchiveKeepWorkspace);
         }
     });
     out

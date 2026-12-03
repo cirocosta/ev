@@ -824,17 +824,40 @@ impl App {
             ));
         }
         let (client, session, machine) = app.locate(&args, &args.words[0])?;
-        client.claim(&session.id)?;
+        let reclaim_volume = args.flag("discard-workspace")
+            && session.pod.is_none()
+            && session
+                .volume
+                .as_ref()
+                .is_some_and(|v| v.inputs.iter().any(|input| !input.repository.is_empty()));
+        let expected_incarnation = if reclaim_volume {
+            Some(session.incarnation.clone().ok_or_else(|| {
+                Error::Message(
+                    "the server did not identify this checkout; keep the workspace".into(),
+                )
+            })?)
+        } else {
+            None
+        };
+        if !reclaim_volume || session.status != "closed" {
+            client.claim(&session.id)?;
+        }
         client.close(
             &session.id,
             &ev_client::Close {
                 keep_workspace: args.flag("keep-workspace"),
                 force: args.flag("discard-workspace"),
+                reclaim_volume,
+                expected_incarnation,
                 review: None,
             },
         )?;
         // last and a prefix do not say which session this was.
         say!("ev: closed {}", session.id);
+        if reclaim_volume {
+            say!("ev: removed the session workspace; history is retained");
+            return Ok(());
+        }
         if let Some(volume) = &session.volume
             && !machine.is_empty()
             && !app.local_client(&client)

@@ -1,4 +1,6 @@
 //! Durable session ownership, execution, recovery, and cursor subscriptions.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod archive_reclaim;
 mod background;
 mod blobs;
 pub mod bugs;
@@ -185,6 +187,10 @@ mod manager_state {
         pub(super) jira: super::jira::Service,
         pub(crate) sessions: Mutex<HashMap<String, Arc<Session>>>,
         pub(crate) operations: operations::Operations,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        pub(crate) reclaim_gates: Mutex<Vec<super::archive_reclaim::Gate>>,
+        #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+        pub(crate) reclaim_inspection_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
         pub(crate) blob_proofs: Mutex<crate::blobs::Proofs>,
         pub(crate) stopped: AtomicBool,
         /// Summaries of unloaded sessions, kept across restarts.
@@ -260,6 +266,10 @@ impl Manager {
             config: Arc::new(config),
             sessions: Mutex::default(),
             operations: operations::Operations::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            reclaim_gates: Mutex::default(),
+            #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+            reclaim_inspection_hook: Mutex::default(),
             blob_proofs: Mutex::default(),
             stopped: AtomicBool::new(false),
             summaries: Mutex::new(summaries::KeptSummaries {
@@ -398,6 +408,12 @@ impl Manager {
             }
             break (reservation, running, parent);
         };
+        self.check_reclaim_admission(&description)?;
+        if !managed(&description) && !Path::new(text(&description, "cwd")).is_dir() {
+            return Err(SessionError::invalid(
+                "session directory is no longer available",
+            ));
+        }
         // discovery reads files and runs `git` under the slot; the journal
         // needs no bound, since each loaded session keeps it open anyway.
         self.discover(&mut description)?;
@@ -455,6 +471,7 @@ impl Manager {
                 None => self.load_locked(parent_id)?,
             });
         }
+        self.check_reclaim_admission(&description)?;
         self.discover(&mut description)?;
         if let Some(parent) = &parent {
             admit_child(parent, &description)?;
@@ -1419,6 +1436,7 @@ struct Inner {
     closing: bool,
     cascading: bool,
     resource_cleanup: ResourceCleanup,
+    archive_draining: bool,
     saving: bool,
     broken: Option<SessionError>,
     /// A refused opening has no worker, even if its prefix needs repair.
@@ -1706,6 +1724,7 @@ impl Session {
                 closing: false,
                 cascading: false,
                 resource_cleanup: ResourceCleanup::Pending,
+                archive_draining: false,
                 saving: false,
                 broken: None,
                 opening_refusal: None,
@@ -3863,6 +3882,12 @@ fn summarize(
     }
     if let Some(archive) = &state.archive {
         object.insert("archive".into(), archive.clone());
+    } else if state.archive_reclaim.is_some() {
+        // A crash may leave the durable close before the armed record.
+        object.insert(
+            "archive".into(),
+            json!({"reclaim_phase":"pending","complete":false}),
+        );
     }
     if let Some(goal) = &state.view.goal {
         object.insert("goal".into(), json!(goal));

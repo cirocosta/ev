@@ -776,6 +776,10 @@ impl Desk {
     /// attempt that another client's control refused arms the session:
     /// archiving it again takes control.
     pub fn archive(&mut self, key: &SessionKey) {
+        self.archive_with_workspace_choice(key, false);
+    }
+
+    pub(crate) fn archive_with_workspace_choice(&mut self, key: &SessionKey, keep_workspace: bool) {
         // the server removes the workspace under an open file: refuse while
         // a file of the session or of a subagent under it has unsaved edits
         // or a save in flight, as a delete does
@@ -788,6 +792,7 @@ impl Desk {
         let mode = ArchiveMode {
             claim,
             discard: None,
+            keep_workspace,
         };
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
         let asked = key.clone();

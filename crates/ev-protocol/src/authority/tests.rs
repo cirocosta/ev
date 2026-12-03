@@ -2456,7 +2456,7 @@ mod admission_tests {
 }
 
 #[test]
-fn reclaim_fence_is_private_and_cannot_be_replaced_or_deleted() {
+fn reclaim_fence_is_private_and_prevents_replacement_and_pending_delete() {
     let mut s = AuthoritativeState::default();
     let id = "a".repeat(32);
     let handle = "b".repeat(32);
@@ -2535,5 +2535,5 @@ fn reclaim_fence_is_private_and_cannot_be_replaced_or_deleted() {
             json!({"reclaim_phase":phase,"complete":complete}),
         );
     }
-    assert!(s.apply(&event(&s, "delete", "delete", json!({}))).is_err());
+    assert!(s.apply(&event(&s, "delete", "delete", json!({}))).is_ok());
 }

@@ -339,11 +339,44 @@ fn nonempty(value: &str) -> Option<&str> {
 }
 /// Archives the session: its turn stops and it takes no more input.
 pub(crate) fn archive(call: &Call) -> Reply {
-    let session = call.app.sessions.get(call.param(0))?;
-    let request = if call.body.is_empty() {
+    let request: ArchiveRequest = if call.body.is_empty() {
         ArchiveRequest::default()
     } else {
         call.json()?
+    };
+    let session = match call.app.sessions.get(call.param(0)) {
+        Ok(session) => session,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Err(error)
+            if error.reason == Some("archive_reclaim_disabled")
+                && request.reclaim_volume
+                && !request.keep_workspace =>
+        {
+            let incarnation = request.expected_incarnation.as_deref().ok_or_else(|| {
+                SessionError::invalid("volume reclaim retry requires expected_incarnation")
+            })?;
+            call.app
+                .sessions
+                .resume_volume_reclaim(call.param(0), incarnation, request.force)?;
+            return Ok(done());
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Err(error)
+            if error.reason == Some("archive_reclaim_disabled")
+                && request.keep_workspace
+                && !request.reclaim_volume
+                && !request.force
+                && request.review.is_none() =>
+        {
+            let incarnation = request.expected_incarnation.as_deref().ok_or_else(|| {
+                SessionError::invalid("keeping a pending workspace requires expected_incarnation")
+            })?;
+            call.app
+                .sessions
+                .keep_volume_reclaim(call.param(0), incarnation)?;
+            return Ok(done());
+        }
+        Err(error) => return Err(error.into()),
     };
     call.app
         .sessions

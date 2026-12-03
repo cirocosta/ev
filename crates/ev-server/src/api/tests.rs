@@ -2881,7 +2881,12 @@ async fn info_advertises_route_capabilities() {
     let (_root, local) = fixture(true);
     let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
     let capabilities = info["capabilities"].as_array().unwrap();
-    assert!(capabilities.iter().all(|c| c == "goals-v2"), "{info}");
+    assert_eq!(
+        capabilities
+            .iter()
+            .any(|c| c == ev_protocol::ARCHIVE_VOLUME_RECLAIM),
+        cfg!(any(target_os = "linux", target_os = "macos"))
+    );
     local.sessions.shutdown().unwrap();
 }
 
@@ -4856,7 +4861,12 @@ async fn info_keeps_the_provider_row_schema() {
         info["defaults"],
         json!({"provider":"codex","model":"gpt-6.1-terra","effort":"low","permissions":"full-access"})
     );
-    assert_eq!(info["capabilities"], json!(["goals-v2"]));
+    assert!(
+        info["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("goals-v2"))
+    );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     let common = [
         "adapter",
@@ -4904,7 +4914,12 @@ async fn info_reads_credentials_on_every_request() {
         &json!({"tokens":{"access_token":INFO_TOKEN}}),
     );
     let signed_in = info_now(&app).await;
-    assert_eq!(signed_in["capabilities"], json!(["goals-v2"]));
+    assert!(
+        signed_in["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("goals-v2"))
+    );
     let audit = provider_row(&signed_in, "audit");
     assert_eq!(
         (
@@ -4952,7 +4967,12 @@ async fn info_applies_overrides_to_defaults_and_goals() {
         .set_auth(&revision, "audit", "key", INFO_KEY)
         .unwrap();
     let info = info_now(&app).await;
-    assert_eq!(info["capabilities"], json!(["goals-v2"]));
+    assert!(
+        info["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("goals-v2"))
+    );
     assert_eq!(info["defaults"]["effort"], "high");
     assert_eq!(info["service_defaults"]["work"]["effort"], "high");
     assert_eq!(info["service_defaults"]["decisions"]["enabled"], false);

@@ -39,6 +39,9 @@ use crate::request::{RequestError, client_error_text};
 pub struct ArchiveStep {
     /// Take control of the session first: the user confirmed it.
     pub claim: bool,
+    /// Retry a durable volume cleanup for this exact journal.
+    pub reclaim_retry: Option<Arc<str>>,
+    pub keep_workspace: bool,
     /// Discard the managed workspace with its uncommitted files and
     /// unpushed commits: the user confirmed it for this session.
     pub force: bool,
@@ -70,6 +73,9 @@ impl std::fmt::Display for ArchiveError {
         match self {
             Self::NotController => f.write_str(
                 "Another client has control. Click the archive button again to take control and archive.",
+            ),
+            Self::WorkspaceDirty(message) if message.contains("volume kept:") => f.write_str(
+                "Session archived; cleanup is pending. Keep Workspace preserves the files. To discard permanently, use ev close --discard-workspace with this session ID.",
             ),
             Self::WorkspaceDirty(_) => f.write_str(
                 "Workspace kept: uncommitted files or unpushed commits prevent cleanup.",
@@ -143,6 +149,7 @@ pub struct ArchiveMode {
     pub claim: bool,
     /// The session whose workspace is discarded with its changes.
     pub discard: Option<SessionKey>,
+    pub keep_workspace: bool,
 }
 
 /// The sessions a check reads: the directory's, or the listings a

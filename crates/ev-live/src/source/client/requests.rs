@@ -629,21 +629,61 @@ pub(super) async fn archive(
     let transport = transport_of(&inner, &session.machine)
         .await
         .map_err(ArchiveError::Failed)?;
+    if let Some(incarnation) = step.reclaim_retry {
+        let close = ev_client::Close {
+            reclaim_volume: !step.keep_workspace,
+            keep_workspace: step.keep_workspace,
+            expected_incarnation: Some(incarnation.to_string()),
+            ..ev_client::Close::default()
+        };
+        let result = transport.close(&session.id, &close).await;
+        inner.wake_listings();
+        return result.map_err(|error| archive_error(&error));
+    }
     if step.claim {
         transport
             .claim(&session.id)
             .await
             .map_err(|error| claim_error(&error))?;
     }
+    let mut reclaim_volume = false;
+    let mut expected_incarnation = None;
+    let mut keep_workspace = false;
     let review = if step.owner {
         let info = transport
             .session(&session.id)
             .await
             .map_err(|error| ArchiveError::Failed(RequestError::new(&client_error_text(&error))))?;
+        keep_workspace = step.keep_workspace && info.pod.is_none();
+        if !step.keep_workspace
+            && info.status != "closed"
+            && info.pod.is_none()
+            && info.workspace.is_none()
+            && info.incarnation.is_some()
+            && info.volume.as_ref().is_some_and(|volume| {
+                !volume.inputs.is_empty()
+                    && volume.inputs.iter().all(|input| {
+                        !input.repository.is_empty()
+                            && input.directory.is_empty()
+                            && input.volume.is_empty()
+                    })
+            })
+        {
+            let server = transport.info().await.map_err(|error| {
+                ArchiveError::Failed(RequestError::new(&client_error_text(&error)))
+            })?;
+            reclaim_volume = server
+                .capabilities
+                .iter()
+                .any(|cap| cap == ev_protocol::ARCHIVE_VOLUME_RECLAIM);
+            if reclaim_volume {
+                expected_incarnation = info.incarnation.clone();
+            }
+        }
         // a closed session is archived already: its retry only cleans up,
         // and a review sent now would be written for good, over a summary
         // nobody approved
-        if info.status == "closed" {
+        if info.status == "closed" || step.keep_workspace {
             None
         } else {
             Some(info.review.unwrap_or_else(|| {
@@ -659,9 +699,11 @@ pub(super) async fn archive(
         None
     };
     let close = ev_client::Close {
-        keep_workspace: false,
-        force: step.force,
+        keep_workspace,
+        force: step.force && !step.keep_workspace,
         review,
+        reclaim_volume,
+        expected_incarnation,
     };
     let closed = transport.close(&session.id, &close).await;
     inner.wake_listings();

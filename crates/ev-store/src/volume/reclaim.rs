@@ -1,4 +1,4 @@
-//! Disabled reclamation primitives. No lifecycle caller.
+//! Guarded filesystem half of the archive reclaim protocol.
 use super::*;
 use rustix::{fs as rf, io::Errno};
 use std::os::{
@@ -19,14 +19,37 @@ const MARKER: &str = "user.ev.reclaim-v1";
 fn os<T>(result: rustix::io::Result<T>) -> Result<T> {
     Ok(result.map_err(io::Error::from)?)
 }
-fn directory(parent: &impl AsFd, name: &str) -> Result<Option<OwnedFd>> {
-    match rf::openat2(
+#[cfg(target_os = "linux")]
+fn open_child(
+    parent: &impl AsFd,
+    name: impl rustix::path::Arg,
+    flags: rf::OFlags,
+) -> rustix::io::Result<OwnedFd> {
+    // NO_XDEV also refuses same-device bind mounts; no openat fallback.
+    rf::openat2(
         parent,
         name,
-        DIR,
+        flags,
         rf::Mode::empty(),
         rf::ResolveFlags::NO_XDEV,
-    ) {
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn open_child(
+    parent: &impl AsFd,
+    name: impl rustix::path::Arg,
+    flags: rf::OFlags,
+) -> rustix::io::Result<OwnedFd> {
+    let child = rf::openat(parent, name, flags, rf::Mode::empty())?;
+    if rf::fstatfs(parent)?.f_fsid != rf::fstatfs(&child)?.f_fsid {
+        return Err(Errno::XDEV);
+    }
+    Ok(child)
+}
+
+fn directory(parent: &impl AsFd, name: &str) -> Result<Option<OwnedFd>> {
+    match open_child(parent, name, DIR) {
         Ok(fd) => Ok(Some(fd)),
         Err(Errno::NOENT) => Ok(None),
         Err(err) => os(Err(err)),
@@ -51,14 +74,18 @@ fn matches(fd: &impl AsFd, key: &str, generation: &str) -> Result<bool> {
     let mut bytes = [0; 32];
     match rf::fgetxattr(fd, key, &mut bytes[..]) {
         Ok(n) => Ok(n == bytes.len() && bytes == generation.as_bytes()),
-        Err(Errno::NODATA | Errno::RANGE) => Ok(false),
+        #[cfg(target_os = "linux")]
+        Err(Errno::NODATA) => Ok(false),
+        #[cfg(target_os = "macos")]
+        Err(Errno::NOATTR) => Ok(false),
+        Err(Errno::RANGE) => Ok(false),
         Err(err) => os(Err(err)),
     }
 }
 
 /// Holds the original handle lock through inspection, retirement and unlink.
-struct Reclaim<'a> {
-    binding: &'a CreationOwnership,
+pub struct Reclaim {
+    binding: CreationOwnership,
     live: OwnedFd,
     dead: OwnedFd,
     name: String,
@@ -66,14 +93,23 @@ struct Reclaim<'a> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Retirement {
+pub enum Retirement {
     Missing,
     Unproven,
     Retired,
 }
 
-impl<'a> Reclaim<'a> {
-    fn open(store: &Volumes, binding: &'a CreationOwnership) -> Result<Self> {
+impl Reclaim {
+    /// Check the platform's guarded directory-open primitive against this store.
+    pub fn supported(store: &Volumes) -> bool {
+        rf::open(&store.root, DIR, rf::Mode::empty()).is_ok_and(|root| {
+            ["live", "dead", "locks"]
+                .iter()
+                .all(|name| required(&root, name).is_ok())
+        })
+    }
+
+    pub fn open(store: &Volumes, binding: &CreationOwnership) -> Result<std::sync::Arc<Self>> {
         check_handle(&binding.handle)?;
         if binding.version != 1 || !valid_hex(&binding.generation, 32) {
             return Err(invalid("invalid reclaim generation"));
@@ -84,12 +120,7 @@ impl<'a> Reclaim<'a> {
         }
         let root = os(rf::open(&root, DIR, rf::Mode::empty()))?;
         let locks = required(&root, "locks")?;
-        let file = File::from(os(rf::openat(
-            &locks,
-            binding.handle.as_str(),
-            READ,
-            rf::Mode::empty(),
-        ))?);
+        let file = File::from(os(open_child(&locks, binding.handle.as_str(), READ))?);
         fs::check_file(&file, Path::new(&binding.handle))?;
         match file.try_lock() {
             Ok(()) => (),
@@ -99,13 +130,13 @@ impl<'a> Reclaim<'a> {
             Err(stdfs::TryLockError::Error(err)) => return Err(err.into()),
         }
         same(&locks, &binding.handle, &file)?;
-        Ok(Self {
-            binding,
+        Ok(std::sync::Arc::new(Self {
+            binding: binding.clone(),
             live: required(&root, "live")?,
             dead: required(&root, "dead")?,
             name: format!("reclaim-v1-{}-{}", binding.handle, binding.generation),
             _lock: Lock(file),
-        })
+        }))
     }
 
     fn verify_dead(&self, fd: &impl AsFd) -> Result<()> {
@@ -116,43 +147,35 @@ impl<'a> Reclaim<'a> {
         Ok(())
     }
 
-    // Caller syncs the armed receipt before calling, while holding this lock.
-    fn retire(&self) -> Result<Retirement> {
-        self.retire_with(|_| Ok(()))
+    /// Rename only the proven generation. The caller must sync an armed receipt first.
+    pub fn retire(&self) -> Result<Retirement> {
+        self.retire_checked(|_| Ok(()))
     }
 
-    fn retire_with(&self, checkpoint: impl Fn(&str) -> Result<()>) -> Result<Retirement> {
+    /// Run the caller's policy on the proven live volume before rename.
+    /// A verified tombstone already passed policy before its retirement.
+    pub fn retire_checked(&self, check: impl FnOnce(&Path) -> Result<()>) -> Result<Retirement> {
+        self.retire_with(check, |_| Ok(()))
+    }
+
+    fn retire_with(
+        &self,
+        check: impl FnOnce(&Path) -> Result<()>,
+        checkpoint: impl Fn(&str) -> Result<()>,
+    ) -> Result<Retirement> {
         if let Some(fd) = directory(&self.dead, &self.name)? {
             self.verify_dead(&fd)?;
             self.sync_rename(&checkpoint)?;
             return Ok(Retirement::Retired);
         }
-        let binding = self.binding;
+        let binding = &self.binding;
         let Some(outer) = directory(&self.live, &binding.handle)? else {
             return Ok(Retirement::Missing);
         };
-        let header = match rf::openat(&outer, METADATA, READ, rf::Mode::empty()) {
-            Ok(fd) => File::from(fd),
-            Err(Errno::NOENT) => return Ok(Retirement::Unproven),
-            Err(err) => return os(Err(err)),
-        };
-        fs::check_file(&header, Path::new(METADATA))?;
-        let bytes = fs::read_from_file(header.try_clone()?, 1 << 20)?;
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        let Some((header, data)) = self.prove_live(&outer)? else {
             return Ok(Retirement::Unproven);
         };
-        if value["handle"] != binding.handle
-            || !serde_json::from_value::<CreationOwnership>(value["creation_ownership"].clone())
-                .is_ok_and(|found| &found == binding)
-        {
-            return Ok(Retirement::Unproven);
-        }
-        let Some(data) = directory(&outer, "data")? else {
-            return Ok(Retirement::Unproven);
-        };
-        if !matches(&data, CREATION_XATTR, &binding.generation)? {
-            return Ok(Retirement::Unproven);
-        }
+        check(&binding.path)?;
         os(rf::fsetxattr(
             &outer,
             MARKER,
@@ -180,6 +203,57 @@ impl<'a> Reclaim<'a> {
         Ok(Retirement::Retired)
     }
 
+    fn prove_live(&self, outer: &OwnedFd) -> Result<Option<(File, OwnedFd)>> {
+        let binding = &self.binding;
+        let header = match open_child(outer, METADATA, READ) {
+            Ok(fd) => File::from(fd),
+            Err(Errno::NOENT) => return Ok(None),
+            Err(err) => return os(Err(err)),
+        };
+        fs::check_file(&header, Path::new(METADATA))?;
+        let bytes = fs::read_from_file(header.try_clone()?, 1 << 20)?;
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return Ok(None);
+        };
+        if value["handle"] != binding.handle
+            || !serde_json::from_value::<CreationOwnership>(value["creation_ownership"].clone())
+                .is_ok_and(|found| &found == binding)
+        {
+            return Ok(None);
+        }
+        let Some(data) = directory(outer, "data")? else {
+            return Ok(None);
+        };
+        if !matches(&data, CREATION_XATTR, &binding.generation)? {
+            return Ok(None);
+        }
+        Ok(Some((header, data)))
+    }
+
+    /// Confirm the original checkout has not begun retirement. Keep this
+    /// handle lock held until the retained decision is durable.
+    pub fn verify_keep(&self) -> Result<()> {
+        let unavailable =
+            || Error::Conflict("original workspace is no longer available to keep".into());
+        if directory(&self.dead, &self.name)?.is_some() {
+            return Err(unavailable());
+        }
+        let outer = directory(&self.live, &self.binding.handle)?.ok_or_else(unavailable)?;
+        let (header, data) = self.prove_live(&outer)?.ok_or_else(unavailable)?;
+        let mut probe = [0; 1];
+        match rf::fgetxattr(&outer, MARKER, &mut probe[..]) {
+            #[cfg(target_os = "linux")]
+            Err(Errno::NODATA) => (),
+            #[cfg(target_os = "macos")]
+            Err(Errno::NOATTR) => (),
+            Ok(_) | Err(Errno::RANGE) => return Err(unavailable()),
+            Err(error) => return os(Err(error)),
+        }
+        same(&self.live, &self.binding.handle, &outer)?;
+        same(&outer, METADATA, &header)?;
+        same(&outer, "data", &data)
+    }
+
     fn sync_rename(&self, checkpoint: &impl Fn(&str) -> Result<()>) -> Result<()> {
         os(rf::fsync(&self.live))?;
         checkpoint("live synced")?;
@@ -187,28 +261,45 @@ impl<'a> Reclaim<'a> {
         checkpoint("dead synced")
     }
 
-    // Caller syncs the retired receipt first. Never consult a live entry here.
-    fn remove_retired(&self) -> Result<()> {
-        let mut cursor = Removal::default();
+    #[cfg(test)]
+    fn remove_retired(self: &std::sync::Arc<Self>) -> Result<()> {
+        let mut cursor = self.removal();
         loop {
-            if cursor.step(self, MAX_STEP_WORK)?.complete {
+            if cursor.step(MAX_STEP_WORK)?.complete {
                 return Ok(());
             }
+        }
+    }
+
+    /// Open a bounded removal cursor. The caller must sync a retired receipt first.
+    /// This operation never consults a live entry.
+    pub fn removal(self: &std::sync::Arc<Self>) -> Removal {
+        Removal {
+            reclaim: self.clone(),
+            frames: Vec::new(),
+            opened: false,
+            complete: false,
+            failed: false,
         }
     }
 }
 
 // A frame owns the directory stream's one descriptor, not a second copy.
 const MAX_FRAMES: usize = 768;
-const MAX_STEP_WORK: usize = 2 * MAX_FRAMES + 12;
+const MAX_STEP_WORK: usize = step_work(MAX_FRAMES);
+
+const fn step_work(frames: usize) -> usize {
+    // Two identity syscalls per frame, plus a possible close on error.
+    3 * frames + 16
+}
 
 struct Frame {
     name: std::ffi::CString,
     dir: rf::Dir,
 }
 
-#[derive(Default)]
-struct Removal {
+pub struct Removal {
+    reclaim: std::sync::Arc<Reclaim>,
     frames: Vec<Frame>,
     opened: bool,
     complete: bool,
@@ -216,17 +307,23 @@ struct Removal {
 }
 
 #[derive(Debug)]
-struct Progress {
-    work: usize,
-    complete: bool,
+pub struct Progress {
+    pub work: usize,
+    pub complete: bool,
 }
 
 impl Removal {
+    /// Do one bounded slice. A normal yield keeps this cursor's position.
+    /// A failed cursor must be discarded and reopened from the receipt.
+    pub fn run_slice(&mut self) -> Result<Progress> {
+        self.step(MAX_STEP_WORK)
+    }
+
     // Count conservative units for directory-stream work and syscalls. Never
     // yield between an ancestry check and its corresponding unlink. These
     // checks detect observed moves under the private store's cooperative lock;
     // they are not atomic with unlink against an outside writer.
-    fn step(&mut self, reclaim: &Reclaim<'_>, budget: usize) -> Result<Progress> {
+    fn step(&mut self, budget: usize) -> Result<Progress> {
         if self.failed {
             return Err(Error::Conflict("restart failed reclaim traversal".into()));
         }
@@ -238,12 +335,12 @@ impl Removal {
             complete: self.complete,
         };
         while !self.complete {
-            let cost = 2 * self.frames.len() + 12;
+            let cost = step_work(self.frames.len());
             if budget - progress.work < cost {
                 break;
             }
             progress.work += cost;
-            if let Err(error) = self.advance(reclaim) {
+            if let Err(error) = self.advance() {
                 self.failed = true;
                 self.frames.clear();
                 return Err(error);
@@ -253,7 +350,8 @@ impl Removal {
         Ok(progress)
     }
 
-    fn advance(&mut self, reclaim: &Reclaim<'_>) -> Result<()> {
+    fn advance(&mut self) -> Result<()> {
+        let reclaim = &self.reclaim;
         if !self.opened {
             if let Some(fd) = directory(&reclaim.dead, &reclaim.name)? {
                 reclaim.verify_dead(&fd)?;
@@ -293,21 +391,18 @@ impl Removal {
         }
         self.validate(reclaim)?;
         let parent = os(self.frames.last().expect("active directory").dir.fd())?;
-        // NO_XDEV also refuses same-device bind mounts; no openat fallback.
-        match rf::openat2(
-            parent,
-            name,
-            DIR,
-            rf::Mode::empty(),
-            rf::ResolveFlags::NO_XDEV,
-        ) {
+        match open_child(&parent, name, DIR) {
             Ok(child) => {
                 if self.frames.len() == MAX_FRAMES {
                     return Err(Error::Conflict(
                         "reclaim directory depth limit exceeded".into(),
                     ));
                 }
-                same_entry(&parent, std::ffi::OsStr::from_bytes(name.to_bytes()), &child)?;
+                same_entry(
+                    &parent,
+                    std::ffi::OsStr::from_bytes(name.to_bytes()),
+                    &child,
+                )?;
                 self.frames.push(Frame {
                     name: name.to_owned(),
                     dir: os(rf::Dir::new(child))?,
@@ -321,7 +416,7 @@ impl Removal {
         Ok(())
     }
 
-    fn validate(&self, reclaim: &Reclaim<'_>) -> Result<()> {
+    fn validate(&self, reclaim: &Reclaim) -> Result<()> {
         reclaim.verify_dead(&os(self.frames[0].dir.fd())?)?;
         for pair in self.frames.windows(2) {
             same_entry(
@@ -334,6 +429,7 @@ impl Removal {
     }
 }
 
+#[cfg(test)]
 fn fixture() -> (tempfile::TempDir, Volumes, CreationOwnership) {
     let tmp = tempfile::tempdir().unwrap();
     let volumes = Volumes::open(tmp.path().join("volumes")).unwrap();
@@ -423,13 +519,16 @@ fn retries_after_each_retirement_write_boundary() {
     ] {
         let (_tmp, volumes, binding) = fixture();
         let reclaim = Reclaim::open(&volumes, &binding).unwrap();
-        let failed = reclaim.retire_with(|at| {
-            if at == boundary {
-                Err(io::Error::other("simulated interruption").into())
-            } else {
-                Ok(())
-            }
-        });
+        let failed = reclaim.retire_with(
+            |_| Ok(()),
+            |at| {
+                if at == boundary {
+                    Err(io::Error::other("simulated interruption").into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
         assert!(failed.is_err(), "{boundary}");
         drop(reclaim);
         let reclaim = Reclaim::open(&volumes, &binding).unwrap();
@@ -442,8 +541,10 @@ fn retries_after_each_retirement_write_boundary() {
 fn removal_yields_to_a_wide_peer_and_resumes_after_restart() {
     let (_deep_root, deep_store, deep_binding) = fixture();
     let (_wide_root, wide_store, wide_binding) = fixture();
+    // Stay within Darwin's path limit when creating the fixture.
+    const DEPTH: usize = 384;
     let mut tip = deep_binding.path.clone();
-    for _ in 0..512 {
+    for _ in 0..DEPTH {
         tip.push("d");
         stdfs::create_dir(&tip).unwrap();
     }
@@ -457,13 +558,13 @@ fn removal_yields_to_a_wide_peer_and_resumes_after_restart() {
     assert_eq!(wide.retire().unwrap(), Retirement::Retired);
     let deep_tomb = deep_store.root.join("dead").join(&deep.name);
     let wide_tomb = wide_store.root.join("dead").join(&wide.name);
-    let mut deep_removal = Removal::default();
-    let mut wide_removal = Removal::default();
+    let mut deep_removal = deep.removal();
+    let mut wide_removal = wide.removal();
     let mut peak_frames = 0;
     let mut slices = 0;
     while !wide_removal.complete {
-        for (cursor, reclaim) in [(&mut deep_removal, &deep), (&mut wide_removal, &wide)] {
-            let progress = cursor.step(reclaim, MAX_STEP_WORK).unwrap();
+        for cursor in [&mut deep_removal, &mut wide_removal] {
+            let progress = cursor.step(MAX_STEP_WORK).unwrap();
             assert!((1..=MAX_STEP_WORK).contains(&progress.work));
         }
         slices += 1;
@@ -473,10 +574,10 @@ fn removal_yields_to_a_wide_peer_and_resumes_after_restart() {
     assert!(!wide_tomb.exists());
     assert!(!deep_removal.complete);
     assert!(deep_tomb.is_dir());
-    let deep_flag = deep_tomb.join("data").join("d/".repeat(512)).join("flag");
+    let deep_flag = deep_tomb.join("data").join("d/".repeat(DEPTH)).join("flag");
     assert!(deep_flag.is_file());
     while deep_flag.exists() {
-        let progress = deep_removal.step(&deep, MAX_STEP_WORK).unwrap();
+        let progress = deep_removal.step(MAX_STEP_WORK).unwrap();
         assert!((1..=MAX_STEP_WORK).contains(&progress.work));
         assert!(!progress.complete);
         peak_frames = peak_frames.max(deep_removal.frames.len());
@@ -510,11 +611,16 @@ fn changed_tombstone_marker_stops_partial_unlink() {
 #[test]
 fn no_xdev_rejects_existing_mount_without_mutation() {
     let root = rf::open("/", DIR, rf::Mode::empty()).unwrap();
+    #[cfg(target_os = "linux")]
+    let mount = "proc";
+    #[cfg(target_os = "macos")]
+    let mount = "dev";
     assert!(
-        matches!(directory(&root, "proc"), Err(Error::Io(err)) if err.raw_os_error() == Some(Errno::XDEV.raw_os_error()))
+        matches!(directory(&root, mount), Err(Error::Io(err)) if err.raw_os_error() == Some(Errno::XDEV.raw_os_error()))
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "run only in an isolated private mount namespace with bind privileges"]
 fn nested_same_device_bind_is_not_traversed() {

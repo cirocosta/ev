@@ -731,6 +731,29 @@ fn refusal(error: &SessionError, message: &str) {
 }
 
 #[test]
+fn volume_removal_is_held_by_an_active_session_using_an_alias() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let owner = text(&session.info(), "id").to_owned();
+    let workspace = root.join("volume-data");
+    fs::create_dir(&workspace).unwrap();
+    let alias = root.join("alias");
+    std::os::unix::fs::symlink(&workspace, &alias).unwrap();
+    let other = made(&manager, json!({"cwd":alias}), false);
+    assert_eq!(
+        manager.with_links(&other, |_, links| PathBuf::from(text(links, "cwd"))),
+        Some(alias)
+    );
+    let description = json!({"volume":{"handle":"v"},"cwd":workspace});
+    in_each_state(&root, &manager, &other, |manager| {
+        let error = manager
+            .check_dependents(&owner, &description, true)
+            .unwrap_err();
+        assert!(error.message.contains(&other));
+    });
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_workspace_removal_is_held_by_sessions_in_it_in_every_state() {
     for closed in [false, true] {
         let (root, manager, session) = fixture(&Script::new(vec![]));

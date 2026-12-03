@@ -367,6 +367,19 @@ impl Background {
             }
         }
         let sessions = self.manager.list_shared()?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        for info in sessions
+            .iter()
+            .filter(|info| info["archive"]["reclaim_phase"] == "retired")
+            .take(4)
+        {
+            self.check_cancel(cancel)?;
+            // These jobs have already left the live namespace. A busy
+            // journal, full queue, or failed cleanup stays pending.
+            let _ = self
+                .manager
+                .queue_retired_reclaim(text(info, "id"), text(info, "incarnation"));
+        }
         if self.policy("background")?.0 {
             for info in &sessions {
                 self.check_cancel(cancel)?;

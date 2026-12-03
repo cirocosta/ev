@@ -63,6 +63,7 @@ impl Desk {
                 ui.clipboard_set_at(&state.cwd, order);
             }
             Pick::Archive => self.archive(&state.key),
+            Pick::ArchiveKeepWorkspace => self.archive_with_workspace_choice(&state.key, true),
             Pick::Toggle(Toggle::Read) => {
                 let index = self.sidebar.seen_index().with(&state.key, state.updated_ms);
                 self.sidebar.set_seen(index);

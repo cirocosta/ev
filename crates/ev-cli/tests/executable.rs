@@ -1225,6 +1225,158 @@ fn fixture_chat(
 }
 
 #[test]
+fn closing_a_git_input_reclaims_only_the_owned_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let source = root.join("source");
+    fs::create_dir(&source).unwrap();
+    let git = |args: &[&str]| {
+        checked(
+            Command::new("git")
+                .current_dir(&source)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    git(&["init", "-b", "main"]);
+    fs::write(source.join("sentinel"), "fixture checkout bytes\n").unwrap();
+    git(&["add", "sentinel"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "fixture",
+    ]);
+    let provider = fixture_chat(
+        root,
+        2,
+        |_| json!({"role":"assistant","content":"retained archive fixture answer"}),
+    );
+    let client = human(root);
+    let _guard = ServerGuard(client.clone());
+    let input = format!("code=git:{}#main", source.display());
+    let ask = || checked(run(root, &["ask", "--input", &input, "go"]));
+    ask();
+    let session = client.list().unwrap().remove(0);
+    let image = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    let attachment = client
+        .upload(&session.id, "image/gif", image, &mut |_| {})
+        .unwrap();
+    assert_eq!(
+        client.blob(&session.id, &attachment.reference).unwrap(),
+        image
+    );
+    let cwd = Path::new(&session.cwd);
+    let state = root.join("state").canonicalize().unwrap();
+    let handle = &session.volume.as_ref().unwrap().handle;
+    let volumes = state.join("volumes");
+    let live = volumes.join("live").join(handle);
+    assert_eq!(cwd, live.join("data"));
+    assert_eq!(
+        fs::read_to_string(cwd.join("code/sentinel")).unwrap(),
+        "fixture checkout bytes\n"
+    );
+    eprintln!(
+        "before close: session={} cwd={} sentinel exists",
+        session.id,
+        cwd.display()
+    );
+    let output = checked(run(
+        root,
+        &[
+            "close",
+            "--remote",
+            "local",
+            "--discard-workspace",
+            &session.id,
+        ],
+    ));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    eprint!("{stderr}");
+    let tombstone_prefix = format!("reclaim-v1-{handle}-");
+    let tombstone_exists = || {
+        fs::read_dir(volumes.join("dead")).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&tombstone_prefix)
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while (live.try_exists().unwrap() || tombstone_exists()) && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        !cwd.try_exists().unwrap(),
+        "after close: owned Git-input cwd still exists: {}",
+        cwd.display()
+    );
+    assert!(!live.try_exists().unwrap(), "live handle survived cleanup");
+    assert!(!tombstone_exists(), "retired data survived cleanup");
+    assert!(!stderr.contains("ev volumes pull") && !stderr.contains("the session's files are in"));
+    eprintln!(
+        "after close: cwd={} absent; no live or retired data for {handle}",
+        cwd.display()
+    );
+    assert!(source.join("sentinel").is_file());
+    let transcript = checked(run(root, &["show", "--answer", &session.id]));
+    assert!(
+        String::from_utf8_lossy(&transcript.stdout).contains("retained archive fixture answer")
+    );
+    assert_eq!(
+        client.blob(&session.id, &attachment.reference).unwrap(),
+        image
+    );
+    eprintln!("archived answer and attachment still readable");
+    checked(run(root, &["restart"]));
+    let transcript = checked(run(root, &["show", "--answer", &session.id]));
+    assert!(
+        String::from_utf8_lossy(&transcript.stdout).contains("retained archive fixture answer")
+    );
+    assert_eq!(
+        client.blob(&session.id, &attachment.reference).unwrap(),
+        image
+    );
+    assert!(!live.try_exists().unwrap() && !tombstone_exists());
+    eprintln!("restart: same answer and attachment bytes; live and retired data still absent");
+    checked(run(
+        root,
+        &[
+            "close",
+            "--remote",
+            "local",
+            "--discard-workspace",
+            &session.id,
+        ],
+    ));
+    assert!(!live.try_exists().unwrap() && !tombstone_exists());
+    eprintln!("repeat close after restart: same reclaimed disposition");
+    ask();
+    let kept = client
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.id != session.id)
+        .unwrap();
+    checked(run(
+        root,
+        &["close", "--remote", "local", "--keep-workspace", &kept.id],
+    ));
+    provider.join().unwrap();
+    assert!(Path::new(&kept.cwd).join("code/sentinel").is_file());
+    eprintln!("second Git-input start succeeded; --keep-workspace preserved its cwd");
+}
+
+#[test]
 fn closing_a_session_of_this_machine_says_where_its_files_are() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

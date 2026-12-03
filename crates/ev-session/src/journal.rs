@@ -301,7 +301,24 @@ impl Journal {
     /// its line; the journal keeps only the lines.
     pub(crate) fn open_with_lines(
         path: &Path,
-        each: impl FnMut(&str, &Bytes) -> Result<()>,
+        mut each: impl FnMut(&str, &Bytes) -> Result<()>,
+        on_trim: impl FnOnce(),
+    ) -> Result<Self> {
+        Self::open_checked(
+            path,
+            &mut (),
+            |(), text, line| each(text, line),
+            |(), _| Ok(()),
+            on_trim,
+        )
+    }
+
+    /// Check the final fold under the writer lock before any repair or sync.
+    pub(crate) fn open_checked<S>(
+        path: &Path,
+        state: &mut S,
+        each: impl FnMut(&mut S, &str, &Bytes) -> Result<()>,
+        admit: impl FnOnce(&S, &File) -> Result<()>,
         on_trim: impl FnOnce(),
     ) -> Result<Self> {
         let mut options = OpenOptions::new();
@@ -313,7 +330,7 @@ impl Journal {
             .metadata()
             .map_err(SessionError::from)
             .and_then(|metadata| {
-                Self::load(&file, &metadata, each, on_trim)
+                Self::load(&file, &metadata, state, each, admit, on_trim)
                     .map(|(size, lines, ends)| (metadata, size, lines, ends))
             }) {
             Ok((metadata, size, lines, ends)) => {
@@ -331,19 +348,22 @@ impl Journal {
     }
     /// Scan a locked journal, truncate its torn tail, and make it durable,
     /// returning its size, lines, and record ends.
-    fn load(
+    fn load<S>(
         file: &File,
         metadata: &std::fs::Metadata,
-        mut each: impl FnMut(&str, &Bytes) -> Result<()>,
+        state: &mut S,
+        mut each: impl FnMut(&mut S, &str, &Bytes) -> Result<()>,
+        admit: impl FnOnce(&S, &File) -> Result<()>,
         on_trim: impl FnOnce(),
     ) -> Result<(u64, Vec<Bytes>, Vec<u64>)> {
         check_bounded(metadata)?;
         let mut lines = Vec::new();
         let (ends, size) = scan_text(file, |text, line| {
-            each(text, &line)?;
+            each(state, text, &line)?;
             lines.push(line);
             Ok(())
         })?;
+        admit(state, file)?;
         // truncating to the same length still updates mtime, which costs the
         // sync a metadata commit and changes the listing cache stamp.
         if size < metadata.len() {
@@ -1523,6 +1543,37 @@ mod ownership_tests {
             "writer retained lock through inherited descriptor: {:?}",
             reopened.err()
         );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn final_fold_admission_precedes_tail_repair() {
+        let path = std::env::temp_dir().join(format!("ev-journal-admit-{}", crate::new_id()));
+        let good = b"{\"seq\":1}\n{\"seq\":2}\n";
+        let mut torn = good.to_vec();
+        torn.extend_from_slice(b"{\"seq\":");
+        std::fs::write(&path, &torn).unwrap();
+        let mut folded = 0;
+        let result = Journal::open_checked(
+            &path,
+            &mut folded,
+            |count, _, _| {
+                *count += 1;
+                Ok(())
+            },
+            |count, _| {
+                assert_eq!(*count, 2);
+                assert!(Journal::open(&path).is_err(), "writer lock was released");
+                Err(SessionError::conflict("cleanup not eligible"))
+            },
+            || panic!("denied cleanup repaired the tail"),
+        );
+        assert_eq!(result.err().map(|e| e.code), Some(ErrorCode::Conflict));
+        assert_eq!(std::fs::read(&path).unwrap(), torn);
+        let journal = Journal::open(&path).unwrap();
+        assert_eq!(journal.len(), 2);
+        assert_eq!(std::fs::read(&path).unwrap(), good);
+        drop(journal);
         std::fs::remove_file(path).unwrap();
     }
 

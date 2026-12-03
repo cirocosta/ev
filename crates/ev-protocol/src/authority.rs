@@ -743,6 +743,12 @@ impl AuthoritativeState {
     pub fn archive_complete(&self) -> bool {
         self.archive.as_ref().is_some_and(|a| flag(a, "complete"))
     }
+    /// The private creation binding to use in a guarded archive receipt.
+    #[must_use]
+    pub fn creation_ownership(&self) -> Option<&Value> {
+        self.creation_ownership.as_ref()
+    }
+
     /// Whether a managed workspace exists and has been prepared.
     #[must_use]
     pub fn workspace_ready(&self) -> bool {
@@ -895,8 +901,8 @@ impl AuthoritativeState {
             "archive" => self.check_archive(payload(raw, "archive")?),
             "archive.review" => self.check_review(payload(raw, "review")?),
             "delete" => {
-                if self.archive_reclaim.is_some() {
-                    return Err("archive reclamation is disabled".into());
+                if self.archive_reclaim.is_some() && !self.archive_complete() {
+                    return Err("archive reclamation has not finished".into());
                 }
                 payload(raw, "delete")?;
                 if !self.closed || self.turn.is_some() || !self.queue().is_empty() {
@@ -1151,9 +1157,18 @@ impl AuthoritativeState {
                 || !matches!(
                     (previous, phase.and_then(Value::as_str), flag(a, "complete")),
                     (None, Some("armed"), false)
-                        | (None | Some("armed"), Some("retained"), true)
-                        | (Some("armed"), Some("gone_unconfirmed"), true)
-                        | (Some("armed"), Some("retired"), false)
+                        | (None | Some("armed"), Some("discard_confirmed"), false)
+                        | (
+                            None | Some("armed" | "discard_confirmed"),
+                            Some("retained"),
+                            true
+                        )
+                        | (
+                            Some("armed" | "discard_confirmed"),
+                            Some("gone_unconfirmed"),
+                            true
+                        )
+                        | (Some("armed" | "discard_confirmed"), Some("retired"), false)
                         | (Some("retired"), Some("reclaimed"), true)
                 )
             {

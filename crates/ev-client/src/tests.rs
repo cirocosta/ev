@@ -645,7 +645,8 @@ fn decodes_archive_with_missing_fields() {
             session.archive,
             Some(Archive {
                 keep_workspace,
-                complete
+                complete,
+                reclaim_phase: None,
             })
         );
     }

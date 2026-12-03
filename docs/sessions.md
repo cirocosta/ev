@@ -421,7 +421,7 @@ ev close --cwd ~/src/app last
 attached session.
 
 Closing does not touch a directory of yours that the session worked in.
-For a session with a volume, ev prints where the files are. For a `dir:`
+When closing retains a volume, ev prints where the files are. For a `dir:`
 input that is a Git checkout, it also prints the command that brings the
 session's commits back into your directory:
 
@@ -431,8 +431,17 @@ ev: to take its commits: git -C YOUR_DIRECTORY fetch COPY HEAD
 ```
 
 Two flags decide what happens to working files that the server manages.
-Give at most one. They change nothing for a session that works in your
-own directory or in a local volume.
+Give at most one. They change nothing for a session that works directly in
+one of your directories.
+
+**`--discard-workspace` permanently removes uncommitted files, unpushed
+commits, and build output that exist only in the session's Git-input volume.**
+On a server that supports volume reclaim, run
+`ev close --discard-workspace ID` to reclaim a settled, non-pod session's
+owned checkout. The original Git input, the transcript, and attachments stay.
+Use `ev close --keep-workspace ID` to keep the checkout. If cleanup does not
+finish, repeat the discard command with the same session ID. An older server
+that does not understand the reclaim request refuses it.
 
 | Flag | Pod session | Session with a managed workspace |
 | --- | --- | --- |

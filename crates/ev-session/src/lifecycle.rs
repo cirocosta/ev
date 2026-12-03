@@ -232,15 +232,23 @@ impl Manager {
         if source_state.delete.is_some() {
             return Err(SessionError::closed());
         }
-        if !Path::new(text(header, "cwd")).is_dir() {
+        let cwd = text(header, "cwd");
+        self.check_reclaim_admission(header)?;
+        if source_state.archive_reclaim.is_some() || !Path::new(cwd).is_dir() {
             return Err(SessionError::invalid(
                 "fork workspace is unavailable; retain the archived history instead",
             ));
         }
         crate::pods::refuse_open_fork(header, &source_state)?;
-        self.verify_lifecycle_binding(&source_state.session, source_state.workspace.as_ref())?;
-        // a fork writes to the source's volume; no copy of it may be running.
+        // a fork writes to the source's volume; validate it under the same
+        // hold that excludes copy, export and retirement through publication.
         let _hold = self.hold_volume(header)?;
+        if !Path::new(cwd).is_dir() {
+            return Err(SessionError::invalid(
+                "fork workspace is unavailable; retain the archived history instead",
+            ));
+        }
+        self.verify_lifecycle_binding(&source_state.session, source_state.workspace.as_ref())?;
         let (mut events, original) = fork_events(&source_events, target, seq)?;
         let project = self.fork_project(&original);
         if let Some(id) = project {
@@ -559,6 +567,30 @@ impl Manager {
         session.close_resources(owner)
     }
 
+    pub(crate) fn check_reclaim_admission(&self, description: &Value) -> Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            self.check_live_reclaim_gate(description)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = description;
+            Ok(())
+        }
+    }
+
+    pub fn supports_volume_reclaim(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            self.volume_store()
+                .is_ok_and(|store| ev_store::volume::reclaim::Reclaim::supported(&store))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            false
+        }
+    }
+
     pub fn archive(&self, id: &str, client: &str, keep: bool, force: bool) -> Result<()> {
         self.archive_with(
             id,
@@ -610,6 +642,9 @@ impl Manager {
             }) && session.is_closed()
             {
                 drain(session);
+                if result.is_ok() {
+                    lock(&session.inner).archive_draining = false;
+                }
             }
             result
         };
@@ -618,6 +653,27 @@ impl Manager {
             reason: Some("archive_closed"),
             ..error
         };
+        if archive.reclaim_volume {
+            if !self.supports_volume_reclaim() {
+                return Err(SessionError::invalid(
+                    "guarded volume reclaim is unsupported on this server",
+                ));
+            }
+            if archive.keep_workspace {
+                return Err(SessionError::invalid(
+                    "cannot keep and reclaim the same workspace",
+                ));
+            }
+            if !archive
+                .expected_incarnation
+                .as_deref()
+                .is_some_and(valid_id)
+            {
+                return Err(SessionError::invalid(
+                    "volume reclaim requires expected_incarnation",
+                ));
+            }
+        }
         if let Some(review) = archive.review.take() {
             // a reviewed archive always removes the owned workspace.
             archive.keep_workspace = false;
@@ -663,6 +719,34 @@ impl Manager {
                 owner.state.session["workspace"].is_object(),
             )
         };
+        if archive.reclaim_volume {
+            if has_pod || owns_workspace || archive.keep_workspace {
+                return Err(SessionError::invalid(
+                    "volume reclaim requires a non-pod owned volume",
+                ));
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                let description = lock(&session.inner).state.session.clone();
+                self.check_dependents(&id, &description, true)?;
+                let owner = session.settle_close(lock(&session.inner), client, Some(archive))?;
+                let incarnation = text(&owner.state.session, "incarnation").to_owned();
+                drop(operation);
+                finish_close(session.release_closed(owner))?;
+                let operation = self.operation();
+                self.detach_reclaim_writer(session, &id)
+                    .map_err(after_close)?;
+                self.check_dependents(&id, &description, true)
+                    .map_err(after_close)?;
+                return self
+                    .drive_reclaim(&id, &incarnation, operation)
+                    .map_err(after_close);
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            return Err(SessionError::invalid(
+                "volume reclaim is unsupported on this server",
+            ));
+        }
         if has_pod {
             drop(operation);
             if archive.keep_workspace {
@@ -783,10 +867,18 @@ impl Manager {
         if !valid_id(id) {
             return Err(SessionError::not_found());
         }
+        let mut fenced = false;
         let loaded = match self.get(id) {
             Ok(session) => Some(session),
             Err(error) if error.code == ErrorCode::NotFound => return Ok(()),
             Err(error) if error.code == ErrorCode::Closed => None,
+            Err(error)
+                if cfg!(any(target_os = "linux", target_os = "macos"))
+                    && error.reason == Some("archive_reclaim_disabled") =>
+            {
+                fenced = true;
+                None
+            }
             Err(error) => return Err(error),
         };
         let lifecycle = loaded.as_ref().map(|session| lock(&session.lifecycle));
@@ -797,7 +889,20 @@ impl Manager {
         let session = if let Some(session) = loaded {
             session
         } else {
-            let (journal, state) = match self.open_managed_journal(id) {
+            let opened = if fenced {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                {
+                    let _operation = self.operation();
+                    crate::archive_reclaim::open_for_delete(&self.path(id), id)
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                {
+                    unreachable!("fenced Delete is unavailable on this platform")
+                }
+            } else {
+                self.open_managed_journal(id)
+            };
+            let (journal, state) = match opened {
                 Ok(opened) => opened,
                 Err(_) if !self.path(id).exists() => return Ok(()),
                 Err(error) => return Err(error),
@@ -808,7 +913,9 @@ impl Manager {
         };
         let description = {
             let owner = lock(&session.inner);
-            crate::refuse_disabled_reclaim(&owner.state)?;
+            if !fenced {
+                crate::refuse_disabled_reclaim(&owner.state)?;
+            }
             if !owner.state.closed {
                 return Err(SessionError::conflict(
                     "archive the session before deleting it",
@@ -831,10 +938,23 @@ impl Manager {
         {
             return Ok(());
         }
-        self.check_dependents(id, &description, false)?;
+        if !fenced {
+            self.check_reclaim_admission(&description)?;
+        }
+        let mut dependencies = description.clone();
+        if fenced {
+            dependencies["volume"] = Value::Null;
+        }
+        self.check_dependents(id, &dependencies, false)?;
         {
             let mut owner = lock(&session.inner);
-            if owner.state.delete.is_none() {
+            if owner.state.delete.is_none() && fenced {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                {
+                    let Inner { journal, state, .. } = &mut *owner;
+                    crate::archive_reclaim::append_delete(&self.path(id), journal, state)?;
+                }
+            } else if owner.state.delete.is_none() {
                 session.append(
                     &mut owner,
                     "delete",
@@ -851,7 +971,11 @@ impl Manager {
         }
         session.shutdown()?;
         session.remove_bug_receipts()?;
-        let retired = self.retire_session_volume(&description)?;
+        let retired = if fenced {
+            None
+        } else {
+            self.retire_session_volume(&description)?
+        };
         let blobs = self.config.directory.join(format!("{id}.blobs"));
         if fs::symlink_metadata(&blobs).is_ok() {
             fs::remove_dir_all(&blobs)?;
@@ -893,10 +1017,20 @@ impl Manager {
         description: &Value,
         active_only: bool,
     ) -> Result<()> {
-        let path = if description["volume"].is_object() {
+        let volume = description["volume"].is_object();
+        let path = if volume {
             text(description, "cwd")
         } else {
             text(&description["workspace"], "path")
+        };
+        let canonical_root = (volume && !path.is_empty())
+            .then(|| fs::canonicalize(path).ok())
+            .flatten();
+        let uses_path = |cwd: &str| {
+            (!path.is_empty() && Path::new(cwd).starts_with(path))
+                || canonical_root.as_ref().is_some_and(|root| {
+                    !cwd.is_empty() && fs::canonicalize(cwd).is_ok_and(|cwd| cwd.starts_with(root))
+                })
         };
         for entry in fs::read_dir(&self.config.directory)? {
             let entry = entry?;
@@ -907,30 +1041,41 @@ impl Manager {
             if !valid_id(other) || other == id {
                 continue;
             }
-            let dependent_in = |closed: bool, links: &Value| {
-                !(active_only && closed)
-                    && (text(&links["parent"], "session") == id
-                        || text(&links["discovery"], "owner") == id
-                        || (!path.is_empty() && Path::new(text(links, "cwd")).starts_with(path)))
+            let link = |closed: bool, links: &Value| {
+                if active_only && closed {
+                    (false, None)
+                } else if text(&links["parent"], "session") == id
+                    || text(&links["discovery"], "owner") == id
+                {
+                    (true, None)
+                } else {
+                    let cwd = text(links, "cwd");
+                    let lexical = !path.is_empty() && Path::new(cwd).starts_with(path);
+                    let alias = !lexical && canonical_root.is_some() && !cwd.is_empty();
+                    (lexical, alias.then(|| cwd.to_owned()))
+                }
             };
-            let dependent = if let Some(dependent) = self.with_links(other, dependent_in) {
-                dependent
+            let resolve = |(direct, alias): (bool, Option<String>)| {
+                direct || alias.is_some_and(|cwd| uses_path(&cwd))
+            };
+            // Resolve aliases outside the loaded session's owner lock.
+            let dependent = if let Some(link) = self.with_links(other, link) {
+                resolve(link)
             } else {
                 let folded = self
                     .capture_lifecycle(other)
                     .and_then(|events| validate_history(&events));
                 match folded {
-                    Ok(state) => dependent_in(state.closed, &state.session),
+                    Ok(state) => resolve(link(state.closed, &state.session)),
                     // a damaged session cannot be deleted, so it holds a removal
                     // only if that may destroy its work: deleting a volume, or
                     // archiving a workspace. Other deletes leave the directory.
                     Err(error) if error.code == ErrorCode::Invalid => {
-                        let removes =
-                            !path.is_empty() && (active_only || description["volume"].is_object());
+                        let removes = !path.is_empty() && (active_only || volume);
                         let holds = removes
                             && self.readable_state(other).map_or(true, |state| {
                                 !(active_only && state.closed)
-                                    && Path::new(text(&state.session, "cwd")).starts_with(path)
+                                    && uses_path(text(&state.session, "cwd"))
                             });
                         if holds {
                             return Err(SessionError::invalid(format!(
@@ -974,7 +1119,10 @@ impl Manager {
             if owner.broken.is_some() || session.inner.is_poisoned() {
                 return None;
             }
-            return Some(read(owner.state.closed, &owner.state.session));
+            return Some(read(
+                owner.state.closed && !owner.archive_draining,
+                &owner.state.session,
+            ));
         }
         // the file a reader would open, so its stamp is the one it would read.
         let file = Journal::open_reader(&self.path(other)).ok()?;
@@ -1420,8 +1568,25 @@ impl Session {
         archive: Option<ArchiveRequest>,
     ) -> Result<MutexGuard<'a, Inner>> {
         let mut close = Value::Null;
+        let drains = archive.is_some();
         if let Some(archive) = archive {
-            if let Some(turn) = &archive.expected_turn {
+            if archive.reclaim_volume {
+                if owner.state.closed || !crate::unload::settled(&owner.state) {
+                    return Err(SessionError::conflict(
+                        "volume reclaim requires an open, settled session",
+                    ));
+                }
+                let binding = owner.state.creation_ownership().ok_or_else(|| {
+                    SessionError::conflict("volume ownership cannot be proven; keep the workspace")
+                })?;
+                close = json!({"archive":{"expected_turn":"","keep_workspace":{"version":1,"binding":binding},"reclaim_clean":!archive.force}});
+                // leave room for cleanup phases even at the finalization limit.
+                owner.journal.check_capacity_after(
+                    4096,
+                    close.to_string().len(),
+                    AppendClass::Finalization,
+                )?;
+            } else if let Some(turn) = &archive.expected_turn {
                 close = json!({"archive":{"expected_turn":turn,"keep_workspace":archive.keep_workspace}});
             }
             Self::admit_archive(&owner, client, &archive)?;
@@ -1457,6 +1622,7 @@ impl Session {
         }
         self.discard_pending(&mut owner, "the session closed")?;
         if !owner.state.closed {
+            owner.archive_draining |= drains;
             self.append(
                 &mut owner,
                 "close",

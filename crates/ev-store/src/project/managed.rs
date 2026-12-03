@@ -6,8 +6,12 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self as stdfs, File},
-    io,
-    os::unix::{fs::symlink, process::CommandExt},
+    io::{self, Read as _},
+    os::unix::{
+        ffi::OsStrExt as _,
+        fs::{PermissionsExt as _, symlink},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -1135,7 +1139,7 @@ fn check_tree(tree: &[u8], stage: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn clean(path: &Path, cancellation: &CancellationToken) -> Result<()> {
+async fn clean_files(path: &Path, cancellation: &CancellationToken) -> Result<()> {
     safe_admin(&path.join(".git"), true)?;
     let index = removal_git(path, &["ls-files", "-v", "-z"], cancellation).await?;
     if index
@@ -1164,6 +1168,162 @@ async fn clean(path: &Path, cancellation: &CancellationToken) -> Result<()> {
             "the workspace has uncommitted files; confirm discard to remove it".into(),
         ));
     }
+    Ok(())
+}
+
+/// Refuse automatic cleanup if anything in the volume is not a recorded,
+/// independently verified Git checkout.
+pub async fn clean_git_volume(
+    path: &Path,
+    inputs: &[ev_protocol::VolumeInput],
+    cancellation: &CancellationToken,
+) -> Result<()> {
+    if inputs.is_empty()
+        || inputs.iter().any(|input| {
+            input.repository.is_empty()
+                || !input.directory.is_empty()
+                || !input.volume.is_empty()
+                || Path::new(&input.name).file_name() != Some(std::ffi::OsStr::new(&input.name))
+        })
+    {
+        return Err(Error::Dirty(
+            "the volume does not contain only verified Git inputs".into(),
+        ));
+    }
+    let mut seen = 0;
+    for entry in stdfs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(input) = inputs
+            .iter()
+            .find(|input| std::ffi::OsStr::new(&input.name) == name)
+        else {
+            return Err(Error::Dirty(
+                "the volume has files outside its Git inputs".into(),
+            ));
+        };
+        if !entry.file_type()?.is_dir() {
+            return Err(Error::Dirty(
+                "a Git input no longer names its checkout".into(),
+            ));
+        }
+        clean_git_input(&entry.path(), &input.commit, cancellation).await?;
+        seen += 1;
+    }
+    if seen != inputs.len() {
+        return Err(Error::Dirty("a recorded Git input is missing".into()));
+    }
+    Ok(())
+}
+
+/// Prove that the only reachable history is already in the recorded input.
+/// Do not trust mutable remote-tracking refs in the session's checkout.
+async fn clean_git_input(
+    path: &Path,
+    commit: &str,
+    cancellation: &CancellationToken,
+) -> Result<()> {
+    if !ev_protocol::is_lower_hex(commit, 40) {
+        return Err(invalid("the Git input has no verified source commit"));
+    }
+    clean_files(path, cancellation).await?;
+    verify_worktree_bytes(path, cancellation).await?;
+    let commits = removal_git(
+        path,
+        &[
+            "rev-list",
+            "--max-count=1",
+            "--all",
+            "--reflog",
+            "HEAD",
+            "--not",
+            commit,
+        ],
+        cancellation,
+    )
+    .await?;
+    if commits.iter().any(|byte| !byte.is_ascii_whitespace()) {
+        return Err(Error::Dirty(
+            "the checkout has commits beyond the recorded input; confirm discard to remove it"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Verify tracked bytes independently of Git's stat cache and local filters.
+async fn verify_worktree_bytes(path: &Path, cancellation: &CancellationToken) -> Result<()> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::path::Component;
+
+    let tree = removal_git(
+        path,
+        &["ls-tree", "-r", "-z", "--full-tree", "HEAD"],
+        cancellation,
+    )
+    .await?;
+    let base = stdfs::canonicalize(path)?;
+    let dirty = || Error::Dirty("working files do not match their committed blobs".into());
+    let mut remaining = 512_u64 << 20;
+    let mut buf = vec![0; 64 << 10];
+    for entry in tree.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
+        cancellation_check(cancellation)?;
+        let tab = entry.iter().position(|b| *b == b'\t').ok_or_else(dirty)?;
+        let (mode, hash) = if let Some(hash) = entry[..tab].strip_prefix(b"100644 blob ") {
+            (false, hash)
+        } else if let Some(hash) = entry[..tab].strip_prefix(b"100755 blob ") {
+            (true, hash)
+        } else {
+            return Err(Error::Dirty(
+                "cannot verify a non-regular tracked entry".into(),
+            ));
+        };
+        let relative = Path::new(std::ffi::OsStr::from_bytes(&entry[tab + 1..]));
+        if !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err(dirty());
+        }
+        let file_path = base.join(relative);
+        if stdfs::canonicalize(&file_path)? != file_path {
+            return Err(dirty());
+        }
+        let mut file = File::from(
+            open(
+                &file_path,
+                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+                Mode::empty(),
+            )
+            .map_err(io::Error::from)?,
+        );
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || (metadata.permissions().mode() & 0o100 != 0) != mode {
+            return Err(dirty());
+        }
+        let length = metadata.len();
+        remaining = remaining.checked_sub(length).ok_or_else(|| {
+            Error::Dirty("tracked files exceed the automatic verification limit".into())
+        })?;
+        let mut blob = sha1::Sha1::new();
+        blob.update(format!("blob {length}\0"));
+        let mut left = length;
+        while left > 0 {
+            cancellation_check(cancellation)?;
+            let count = usize::try_from(left.min(buf.len() as u64)).expect("bounded buffer");
+            file.read_exact(&mut buf[..count])?;
+            blob.update(&buf[..count]);
+            left -= count as u64;
+        }
+        if file.read(&mut buf[..1])? != 0 || hex(&blob.finalize()).as_bytes() != hash {
+            return Err(dirty());
+        }
+    }
+    Ok(())
+}
+
+async fn clean(path: &Path, cancellation: &CancellationToken) -> Result<()> {
+    clean_files(path, cancellation).await?;
     let owner = read_owner(&path.join(".git/ev-owner.json"))?;
     let commits = removal_git(
         path,
@@ -1332,7 +1492,6 @@ async fn run_git_bytes(
 mod tests {
     use super::*;
     use std::io::Write as _;
-    use std::os::unix::fs::PermissionsExt as _;
 
     fn git(path: &Path, args: &[&str], input: Option<&[u8]>) -> String {
         let mut child = std::process::Command::new("git")
@@ -1358,6 +1517,100 @@ mod tests {
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
         String::from_utf8(output.stdout).unwrap().trim().into()
+    }
+
+    #[tokio::test]
+    async fn git_input_cleanup_requires_known_files_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("code");
+        stdfs::create_dir(&checkout).unwrap();
+        let path = checkout.as_path();
+        git(path, &["init", "-b", "main"], None);
+        stdfs::write(path.join("README"), b"original\n").unwrap();
+        stdfs::write(path.join(".gitignore"), b"build\n").unwrap();
+        git(path, &["add", "README", ".gitignore"], None);
+        git(path, &["commit", "-m", "source"], None);
+        let source = git(path, &["rev-parse", "HEAD"], None);
+        let cancellation = CancellationToken::new();
+        let inputs = [ev_protocol::VolumeInput {
+            name: "code".into(),
+            repository: "fixture".into(),
+            commit: source.clone(),
+            ..Default::default()
+        }];
+        clean_git_volume(dir.path(), &inputs, &cancellation)
+            .await
+            .unwrap();
+        let extra = dir.path().join("notes");
+        stdfs::write(&extra, b"outside the checkout").unwrap();
+        assert!(matches!(
+            clean_git_volume(dir.path(), &inputs, &cancellation).await,
+            Err(Error::Dirty(_))
+        ));
+        stdfs::remove_file(extra).unwrap();
+        let readme = path.join("README");
+        let old_time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let touch = |p: &Path| {
+            File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(old_time)
+                .unwrap()
+        };
+        touch(&readme);
+        git(path, &["config", "core.trustctime", "false"], None);
+        git(path, &["update-index", "--refresh"], None);
+        stdfs::write(&readme, b"modified\n").unwrap();
+        touch(&readme);
+        clean_files(path, &cancellation)
+            .await
+            .expect("Git's stat cache hides the change");
+        assert!(matches!(
+            clean_git_volume(dir.path(), &inputs, &cancellation).await,
+            Err(Error::Dirty(_))
+        ));
+        stdfs::write(&readme, b"original\n").unwrap();
+        stdfs::write(path.join("build"), b"ignored output").unwrap();
+        assert!(matches!(
+            clean_git_input(path, &source, &cancellation).await,
+            Err(Error::Dirty(_))
+        ));
+        stdfs::remove_file(path.join("build")).unwrap();
+        git(
+            path,
+            &["update-index", "--assume-unchanged", "README"],
+            None,
+        );
+        assert!(matches!(
+            clean_git_input(path, &source, &cancellation).await,
+            Err(Error::Dirty(_))
+        ));
+        git(
+            path,
+            &["update-index", "--no-assume-unchanged", "README"],
+            None,
+        );
+        git(path, &["commit", "--allow-empty", "-m", "local"], None);
+        git(
+            path,
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+            None,
+        );
+        assert!(matches!(
+            clean_git_input(path, &source, &cancellation).await,
+            Err(Error::Dirty(_))
+        ));
+        git(path, &["reset", "--hard", &source], None);
+        git(
+            path,
+            &["update-ref", "-d", "refs/remotes/origin/main"],
+            None,
+        );
+        assert!(matches!(
+            clean_git_input(path, &source, &cancellation).await,
+            Err(Error::Dirty(_))
+        ));
     }
 
     #[tokio::test]

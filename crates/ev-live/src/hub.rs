@@ -726,8 +726,17 @@ impl Hub {
             report.subagents = tree.len() - 1;
             let owner = tree.last().cloned();
             for step_key in tree {
+                let reclaim_retry = inner
+                    .directory
+                    .load()
+                    .session(&step_key)
+                    .and_then(|entry| entry.extra.as_ref())
+                    .and_then(|extra| extra.archive.as_ref())
+                    .and_then(|archive| archive.reclaim_incarnation.clone());
                 let step = crate::ArchiveStep {
                     claim: mode.claim,
+                    reclaim_retry,
+                    keep_workspace: mode.keep_workspace,
                     force: mode.discard.as_ref() == Some(&step_key),
                     owner: owner.as_ref() == Some(&step_key),
                 };
