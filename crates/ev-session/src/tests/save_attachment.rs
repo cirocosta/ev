@@ -30,6 +30,9 @@ fn save_attachment_uses_retained_human_delivery_and_fork_local_bytes() {
     other_gif[16] = 0x80;
     let (other_request, other_reference) = attached_input(&session, &other_gif);
     request.attachments.extend(other_request.attachments);
+    let mut undelivered_gif = other_gif.clone();
+    undelivered_gif[17] = 0x80;
+    let (_, undelivered_reference) = attached_input(&session, &undelivered_gif);
     let tools = session.toolset();
     let cancel = AtomicBool::new(false);
     let target = call(&reference, "docs/images/a.png");
@@ -69,6 +72,13 @@ fn save_attachment_uses_retained_human_delivery_and_fork_local_bytes() {
     assert_eq!(fs::read(root.join("docs/images/b.gif")).unwrap(), other_gif);
     assert_eq!(session.blob(&other_reference).unwrap(), other_gif);
     assert!(tools.execute(&target, &cancel).failed, "existing target");
+    let undelivered = call(&undelivered_reference, "undelivered");
+    let result = tools.execute(&undelivered, &cancel);
+    assert!(
+        result.failed && result.text.contains("delivered human input"),
+        "{}",
+        result.text
+    );
 
     let source = text(&session.info(), "id").to_owned();
     let boundary = session
@@ -101,6 +111,14 @@ fn save_attachment_uses_retained_human_delivery_and_fork_local_bytes() {
         .execute(&call(&other_reference, "after-replay"), &cancel);
     assert!(!result.failed, "{}", result.text);
     assert_eq!(fs::read(root.join("after-replay.gif")).unwrap(), other_gif);
+    assert!(replayed.blob(&undelivered_reference).is_ok());
+    let result = replayed.toolset().execute(&undelivered, &cancel);
+    assert!(
+        result.failed && result.text.contains("delivered human input"),
+        "{}",
+        result.text
+    );
+    assert!(!root.join("undelivered.gif").exists());
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

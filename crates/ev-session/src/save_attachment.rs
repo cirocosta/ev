@@ -104,18 +104,8 @@ impl SaveAttachment {
             let owner = lock(&session.inner);
             owner
                 .state
-                .message_records()
-                .iter()
-                .rev()
-                .filter(|record| record.has_human_attachments())
-                .find_map(|record| {
-                    record
-                        .message()
-                        .attachments
-                        .into_iter()
-                        .find(|attachment| attachment.r#ref == request.reference)
-                        .map(|attachment| attachment.mime)
-                })
+                .delivered_attachment_mime(&request.reference)
+                .map(str::to_owned)
         }
         .ok_or_else(|| {
             SessionError::invalid(

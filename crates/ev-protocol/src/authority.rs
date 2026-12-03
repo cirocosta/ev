@@ -38,6 +38,7 @@ pub struct AuthoritativeState {
     /// The model messages are decoded from them when asked for, rather than
     /// kept a second time.
     pub message_records: Vec<MessageRecord>,
+    delivered_attachment_mimes: HashMap<String, String>,
     reasoning_updates: Vec<(usize, model::ReasoningEffort)>,
     compacted_reasoning_updates: usize,
     /// Successful MCP selections in completion order, including nested calls.
@@ -415,7 +416,7 @@ impl AuthoritativeState {
         }
         let human_attachments = message
             .as_ref()
-            .is_some_and(|fields| self.delivers_human_attachments(fields, raw, line));
+            .and_then(|fields| self.delivers_human_attachments(fields, raw, line));
         let message_index = self.message_records.len();
         self.view
             .apply(&event)
@@ -424,8 +425,13 @@ impl AuthoritativeState {
             self.retain_mail(raw, &event.kind);
         } else {
             self.retain(raw, line, &event, message);
-            if human_attachments {
+            if let Some(attachments) = human_attachments {
                 self.message_records[message_index].2 = true;
+                // newer deliveries replace older ones; the first descriptor wins within a message.
+                for attachment in attachments.into_iter().rev() {
+                    self.delivered_attachment_mimes
+                        .insert(attachment.reference, attachment.mime);
+                }
             }
         }
         self.last_seq = seq;
@@ -456,19 +462,17 @@ impl AuthoritativeState {
         fields: &MessageFields<'_>,
         raw: &Value,
         line: Option<&Bytes>,
-    ) -> bool {
+    ) -> Option<Vec<crate::Attachment>> {
         if fields.role != "user" || fields.input.is_empty() || fields.human_shell {
-            return false;
+            return None;
         }
-        let Some(input) = self.queue().iter().find(|input| input.id == fields.input) else {
-            return false;
-        };
+        let input = self.queue().iter().find(|input| input.id == fields.input)?;
         if !input.from.is_empty()
             || input.voice.is_some()
             || input.implementation.is_some()
             || input.attachments.is_empty()
         {
-            return false;
+            return None;
         }
         // fast replay skips view fields not needed to consume the queue entry.
         // decode only candidate deliveries with attachments to corroborate them.
@@ -479,11 +483,13 @@ impl AuthoritativeState {
             decoded = line_value(line);
             &decoded["message"]
         } else {
-            return false;
+            return None;
         };
-        text(message, "from").is_empty()
-            && Vec::<crate::Attachment>::deserialize(&message["attachments"])
-                .is_ok_and(|attachments| attachments == input.attachments)
+        if !text(message, "from").is_empty() {
+            return None;
+        }
+        let attachments = Vec::<crate::Attachment>::deserialize(&message["attachments"]).ok()?;
+        (attachments == input.attachments).then_some(attachments)
     }
 
     /// Checks admission before writing. The caller must serialize this check,
@@ -541,6 +547,13 @@ impl AuthoritativeState {
     /// Accepted inputs a turn has not delivered yet, oldest first.
     pub fn queue(&self) -> &[Input] {
         self.view.queue()
+    }
+
+    /// The MIME from the newest corroborated human delivery, including compacted history.
+    pub fn delivered_attachment_mime(&self, reference: &str) -> Option<&str> {
+        self.delivered_attachment_mimes
+            .get(reference)
+            .map(String::as_str)
     }
 
     /// Session metadata as JSON, derived when read rather than per event.
