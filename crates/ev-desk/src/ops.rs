@@ -318,7 +318,6 @@ impl Desk {
             return;
         };
         self.select_resource(crate::panes::Resource::Session(serial));
-        self.set_settings_open(false);
         self.drop_start();
         self.tabs_changed();
         self.focus_selected();

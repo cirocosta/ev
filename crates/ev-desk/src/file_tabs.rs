@@ -508,7 +508,6 @@ impl Desk {
         if self.views.file(serial).is_none() {
             return;
         }
-        self.set_settings_open(false);
         self.drop_start();
         self.select_resource(crate::panes::Resource::View(serial));
         self.tabs_changed();
