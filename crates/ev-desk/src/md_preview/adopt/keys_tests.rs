@@ -79,6 +79,7 @@ impl Fixture {
 
     fn revision(number: u64) -> FileRevision {
         FileRevision {
+            editor: 0,
             generation: 0,
             number,
         }
@@ -123,6 +124,50 @@ impl Fixture {
         assert_ne!(on, thread::current().id(), "last map ownership left on UI");
         assert_eq!(weak.strong_count(), 0);
     }
+}
+
+#[test]
+fn a_finished_find_is_not_frame_ready_while_rows_are_suppressed() {
+    let mut f = Fixture::new();
+    let answer = f.answer("Saved text\n", 1);
+    f.install(answer, 1);
+    let rows = f.preview.list.feed().rows().clone();
+    f.preview.start_search(&f.preview.waker.clone());
+    let search = f.preview.search().unwrap();
+    search.start(rows, "Saved");
+    let until = std::time::Instant::now() + WAIT;
+    while !search.ready() {
+        assert!(
+            std::time::Instant::now() < until,
+            "Find result did not arrive"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(f.preview.search_ready());
+    f.preview.detach_source(Some(Fixture::revision(0)));
+    assert!(f.preview.words().is_some());
+    assert!(!f.preview.search_ready(), "status pages do not poll Find");
+}
+
+#[test]
+fn a_route_change_rejects_a_candidate_for_the_same_saved_revision() {
+    let mut f = Fixture::new();
+    let root = Arc::from("/workspace");
+    f.preview
+        .set_image_source(&SessionKey::new("alpha", "a"), &root, "notes.md");
+    let answer = f.answer("Saved text\n", 1);
+    f.preview.detach_source(Some(Fixture::revision(1)));
+    f.preview
+        .rebind_image_source(&SessionKey::new("alpha", "b"), &root, "notes.md");
+    f.install(answer, 1);
+    assert_eq!(
+        f.preview.shown(),
+        None,
+        "old route cannot install its build"
+    );
+    let answer = f.answer("Saved text\n", 1);
+    f.install(answer, 1);
+    assert_eq!(f.preview.shown(), Some(1));
 }
 
 fn map_end(answer: &Answer) -> MapEnd {

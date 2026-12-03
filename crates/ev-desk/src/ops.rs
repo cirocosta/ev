@@ -995,10 +995,7 @@ impl Desk {
                 }
                 Mail::MdPreview(serial, answer) => self.md_preview_answer(serial, *answer, ui),
                 Mail::MdPreviewImage(serial, answer) => {
-                    if let Some(preview) = self
-                        .views
-                        .file_mut(serial)
-                        .and_then(|tab| tab.preview.as_mut())
+                    if let Some(preview) = self.views.preview_mut(serial)
                         && preview.image_answer(answer)
                     {
                         ui.request_frame();

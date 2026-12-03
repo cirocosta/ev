@@ -35,22 +35,29 @@ impl Geometry {
 /// A buffer revision is only unique within one file load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FileRevision {
+    pub(crate) editor: u64,
     pub(crate) generation: u64,
     pub(crate) number: u64,
 }
 
 impl FileRevision {
-    pub(crate) fn of(editor: &ev_edit::editor::Editor) -> Self {
+    pub(crate) fn of(serial: u64, editor: &ev_edit::editor::Editor) -> Self {
         Self {
+            editor: serial,
             generation: editor.files.generation,
             number: editor.document().buffer().revision(),
         }
+    }
+
+    fn same_load(self, other: Self) -> bool {
+        self.editor == other.editor && self.generation == other.generation
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Request {
     ticket: u64,
+    source_epoch: u64,
     revision: FileRevision,
     geometry: Geometry,
 }
@@ -321,6 +328,31 @@ impl MdPreview {
         self.declared_content = self.words().is_none();
     }
 
+    pub(crate) fn change_source(&mut self) {
+        // the old ticket still owns the slot until its completion is retired
+        self.source_epoch = self.source_epoch.wrapping_add(1);
+    }
+
+    pub(crate) fn shows_revision(&self, revision: Option<FileRevision>) -> bool {
+        self.shown == revision
+    }
+
+    pub(crate) fn detach_source(&mut self, saved: Option<FileRevision>) {
+        if self
+            .asked
+            .is_some_and(|asked| Some(asked.revision) != saved)
+        {
+            self.change_source();
+        }
+        if !self.shows_revision(saved) {
+            // keep the old surface as the worker's diff base, not as visible content
+            self.shown = None;
+            self.failed = None;
+            self.declared_content = false;
+            self.presented_node = None;
+        }
+    }
+
     /// A complete answer waits for layout, with the asked slot occupied.
     pub(crate) fn answer(&mut self, answer: Answer, hub: &Hub, retirement: &Retirement) {
         // take once before branching; never destroy a payload under its lock
@@ -433,12 +465,13 @@ impl MdPreview {
         self.limits = Some(answer.limits.clone());
         let built_revision = asked.revision;
         let advances = self.shown.is_none_or(|shown| {
-            shown.generation != built_revision.generation || shown.number < built_revision.number
+            !shown.same_load(built_revision) || shown.number < built_revision.number
         });
         // keep the reader's place and Find through transient empty or refused drafts.
         let has_content = answer.result.is_ok() && !built.list.doc.is_empty();
         if answer.generation != self.generation
-            || built_revision.generation != revision.generation
+            || asked.source_epoch != self.source_epoch
+            || !built_revision.same_load(revision)
             || built_revision.number > revision.number
             || !advances
             || (built_revision != revision && !has_content)
@@ -463,7 +496,7 @@ impl MdPreview {
             && self.search.is_none()
             && self
                 .shown
-                .is_some_and(|shown| shown.generation == built_revision.generation)
+                .is_some_and(|shown| shown.same_load(built_revision))
             && previous.ids.first().is_some_and(|&id| {
                 built.list.doc.ids.first() != Some(&id)
                     && surface.anchor() == Anchor::Row { id, offset: 0.0 }
@@ -515,6 +548,7 @@ impl MdPreview {
         self.ticket = self.ticket.wrapping_add(1);
         self.asked = Some(Request {
             ticket: self.ticket,
+            source_epoch: self.source_epoch,
             revision,
             geometry,
         });

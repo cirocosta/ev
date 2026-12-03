@@ -502,10 +502,8 @@ impl Desk {
                 }
             }
             // only a preview the last paint presented asks
-            for tab in self.views.file_iter_mut() {
-                if let Some(preview) = tab.preview.as_deref_mut() {
-                    any |= preview.refinement_changed();
-                }
+            for preview in self.views.previews_mut() {
+                any |= preview.refinement_changed();
             }
         }
         if !changed.is_empty() {
@@ -551,10 +549,8 @@ impl Desk {
         }
         // a preview that the last paint did not present lets its detail go
         let retirement = self.md_retirement.tiles(self.wiring.hub());
-        for tab in self.views.file_iter_mut() {
-            if let Some(preview) = tab.preview.as_deref_mut() {
-                preview.reconcile_refinement(retirement);
-            }
+        for preview in self.views.previews_mut() {
+            preview.reconcile_refinement(retirement);
         }
     }
 

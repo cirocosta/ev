@@ -10,7 +10,7 @@ use ev_ui::{EventCx, Id};
 enum Owner {
     /// The feed of the session tab with this serial.
     Feed(u64),
-    /// The preview of the file tab with this serial.
+    /// The preview surface with this view serial.
     Preview(u64),
 }
 
@@ -92,7 +92,7 @@ impl Desk {
                         })
                         .or_else(|| {
                             let source = self.preview_under(target, point)?;
-                            let preview = self.views.file(source)?.preview.as_deref()?;
+                            let preview = self.views.preview(source)?;
                             Some((Owner::Preview(source), preview.pan_at(point)))
                         })
                 })
@@ -163,11 +163,7 @@ impl Desk {
             }
             Owner::Preview(source) => {
                 let visible = self.preview_visible(source) && !self.covered();
-                let preview = self
-                    .views
-                    .file_mut(source)
-                    .and_then(|tab| tab.preview.as_deref_mut())
-                    .filter(|_| visible);
+                let preview = self.views.preview_mut(source).filter(|_| visible);
                 if let Some(preview) = preview
                     && let Some(scene) = scene
                     && preview.scene_current(scene)
@@ -230,15 +226,14 @@ impl Desk {
                 .is_some_and(|tab| tab.data.key_pan(focused, by, retirement))
         } else {
             let source = self.views.iter().find_map(|view| {
-                let source = self.preview_file_serial(view.serial)?;
-                let preview = self.views.file(source)?.preview.as_deref()?;
+                let source = view.serial;
+                let preview = self.views.preview(source)?;
                 (self.resource_visible(Resource::View(view.serial))
                     && preview.diagram_keyed(focused))
                 .then_some(source)
             });
             source
-                .and_then(|source| self.views.file_mut(source))
-                .and_then(|tab| tab.preview.as_deref_mut())
+                .and_then(|source| self.views.preview_mut(source))
                 .is_some_and(|preview| preview.key_pan(focused, by, retirement))
         };
         if moved {
@@ -275,7 +270,7 @@ impl Desk {
                 })
                 .or_else(|| {
                     let source = self.preview_under(target, point)?;
-                    let preview = self.views.file(source)?.preview.as_deref()?;
+                    let preview = self.views.preview(source)?;
                     Some((Owner::Preview(source), Some(preview.diagram_at(point)?)))
                 });
         }
@@ -307,10 +302,7 @@ impl Desk {
             Owner::Preview(source) => {
                 let visible = self.preview_visible(source) && !self.covered();
                 if visible
-                    && let Some(preview) = self
-                        .views
-                        .file_mut(source)
-                        .and_then(|tab| tab.preview.as_deref_mut())
+                    && let Some(preview) = self.views.preview_mut(source)
                     && let Some(scene) = scene
                     && preview.scene_current(scene)
                 {
@@ -342,8 +334,8 @@ impl Desk {
             if !self.resource_visible(Resource::View(view.serial)) {
                 return None;
             }
-            let source = self.preview_file_serial(view.serial)?;
-            let preview = self.views.file(source)?.preview.as_deref()?;
+            let source = view.serial;
+            let preview = self.views.preview(source)?;
             (target == preview.presented_node && preview.view.presented_clip().contains(point))
                 .then_some(source)
         })
@@ -351,9 +343,10 @@ impl Desk {
 
     /// Whether the preview of the file tab `source` is on screen.
     pub(crate) fn preview_visible(&self, source: u64) -> bool {
-        self.views.iter().any(|view| {
-            self.resource_visible(Resource::View(view.serial))
-                && self.preview_file_serial(view.serial) == Some(source)
-        })
+        self.resource_visible(Resource::View(source))
+            && self
+                .views
+                .preview(source)
+                .is_some_and(|preview| preview.shown().is_some())
     }
 }
