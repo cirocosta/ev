@@ -10,10 +10,11 @@ use ev_live::{DirectorySnap, SessionKey};
 use ev_ui::Ui;
 
 use crate::app::Desk;
-use crate::feed::{FeedTab, Restore};
+use crate::feed::FeedTab;
 use crate::instance::Request;
 use crate::keys::Action;
 use crate::pane_ops::Origin;
+use crate::record::{Records, draft_payload, workbench::Draft};
 use crate::wiring::Mail;
 
 /// How long a second launch's id is waited for, listed or not.
@@ -31,6 +32,18 @@ pub(crate) struct Pending {
     /// launch does not.
     pub(crate) machine: Option<String>,
     pub(crate) until: Time,
+}
+
+// Count submitted reads until their replies are consumed, even after close.
+const DRAFT_READ_LIMIT: usize = 2;
+
+pub(crate) struct DraftRead {
+    key: SessionKey,
+    draft: Draft,
+    revision: (u64, u64),
+    route: Option<ev_live::DirectoryRoute>,
+    // Taken on admission. Deferred work is dropped when its tab closes.
+    deferred: Option<Records>,
 }
 
 /// One session to find: its id (whole when `exact`, else a prefix) and
@@ -92,7 +105,11 @@ impl Desk {
     /// bookkeeping of a change (`tabs_changed`).
     pub(crate) fn ensure_tab(&mut self, key: &SessionKey) -> crate::panes::Resource {
         self.ever_opened = true;
-        let restore: Restore = self.restored.session(key);
+        let restore = self
+            .tabs
+            .find(key)
+            .is_none()
+            .then(|| self.restored.session_for_tab(key));
         let (cx, styles, hub) = (&self.cx, self.styles, self.wiring.hub());
         let (compact, pictures) = (self.compact, &self.pictures);
         // one rule for "this conversation may not be evicted": local work
@@ -102,7 +119,7 @@ impl Desk {
         let restoring = self.restoring;
         let opened = self.tabs.open_keeping(
             key,
-            |_| FeedTab::open(hub, cx, styles, pictures, key, &restore, compact),
+            |_| FeedTab::open(hub, cx, styles, pictures, key, restore.as_ref().expect("new tab"), compact),
             |tab| {
                 restoring || panes
                     .selected()
@@ -111,30 +128,127 @@ impl Desk {
                         crate::panes::Resource::View(serial) => views.get(serial).is_some_and(|view| view.owner == tab.key || matches!(&view.body, crate::views::Body::Files(files) if files.session == tab.key)),
                         crate::panes::Resource::Page(_) => false,
                     })
+                    || tab.data.composer.draft_unavailable
                     || tab.data.composer.has_local_work()
                     || views.live_terminal_of(&tab.key).is_some()
             },
         );
-        if let Some(route) = restore.start_route {
-            hub.pin_start_route(key, route);
+        if let Some(route) = self.restored.start_route(key) {
+            hub.pin_start_route(key, route.clone());
         }
         if let Some(mut evicted) = opened.evicted {
             self.voice_closed(&evicted.key);
-            self.restored
-                .remember_folds(&evicted.key, &evicted.data, self.compact);
+            self.remember_closed_tab(&mut evicted);
             self.panes
                 .remove(crate::panes::Resource::Session(evicted.serial));
             self.drop_chips(&mut evicted.data);
             evicted.data.release(self.wiring.hub());
         }
-        if !restore.attachments.is_empty() {
-            self.start_checks(key);
+        let tab = self.tabs.get(opened.index).expect("opened tab");
+        let serial = tab.serial;
+        if let Some(restore) = restore {
+            if let Some((records, draft)) = self.restored.payload(key) {
+                self.draft_reads.insert(
+                    serial,
+                    DraftRead {
+                        key: key.clone(),
+                        draft: draft.clone(),
+                        revision: tab.data.composer.draft_revision(),
+                        route: self.wiring.hub().registered_route(&key.machine),
+                        deferred: Some(records.clone()),
+                    },
+                );
+                self.admit_draft_reads();
+            }
+            if !restore.attachments.is_empty() {
+                self.start_checks(key);
+            }
         }
-        let resource = crate::panes::Resource::Session(
-            self.tabs.get(opened.index).expect("opened tab").serial,
-        );
+        let resource = crate::panes::Resource::Session(serial);
         self.claim_resource(resource);
         resource
+    }
+
+    fn admit_draft_reads(&mut self) {
+        let active = self
+            .draft_reads
+            .values()
+            .filter(|read| read.deferred.is_none())
+            .count();
+        for (&serial, read) in self
+            .draft_reads
+            .iter_mut()
+            .filter(|(_, read)| read.deferred.is_some())
+            .take(DRAFT_READ_LIMIT - active)
+        {
+            let records = read.deferred.take().expect("deferred read");
+            let draft = read.draft.clone();
+            let inbox = self.inbox.clone();
+            let waker = self.cx.waker.clone();
+            self.wiring.hub().compute(
+                move || draft_payload::load(&records, &draft),
+                move |result| inbox.push(Mail::DraftRead(serial, result), &waker),
+            );
+        }
+    }
+
+    fn draft_read_answer(&mut self, serial: u64, result: std::io::Result<String>) {
+        // The tab serial is also the request id: admission happens once per tab.
+        if let Some(read) = self.draft_reads.remove(&serial) {
+            if read.deferred.is_none()
+                && let Ok(text) = result
+                && let Some(index) = self.tabs.find_serial(serial)
+                && let Some(tab) = self.tabs.get_mut(index)
+                && tab.key == read.key
+                && self
+                    .restored
+                    .payload(&read.key)
+                    .is_some_and(|(_, draft)| *draft == read.draft)
+                && read.route == self.wiring.hub().registered_route(&read.key.machine)
+                && read
+                    .route
+                    .as_ref()
+                    .is_none_or(ev_live::DirectoryRoute::is_current)
+                && self
+                    .restored
+                    .start_route(&read.key)
+                    .is_none_or(|route| Some(route) == read.route.as_ref())
+                && tab.data.composer.draft_unavailable
+                && tab.data.composer.draft_revision() == read.revision
+            {
+                tab.data.composer.restore_draft_text(&text);
+                self.again = true;
+            }
+            self.admit_draft_reads();
+        }
+    }
+
+    fn remember_closed_tab(&mut self, tab: &mut crate::tabs::Tab<FeedTab>) {
+        if self
+            .draft_reads
+            .get(&tab.serial)
+            .is_some_and(|read| read.deferred.is_some())
+        {
+            self.draft_reads.remove(&tab.serial);
+        }
+        // A placeholder is unchanged; only actual edits go to the writer.
+        let draft = tab.data.composer.changed_draft();
+        if let Some(persist) = &self.persist {
+            if let Some(text) = draft {
+                persist.draft(&tab.key, text);
+            }
+            if let Some(chips) = tab.data.composer.changed_chips() {
+                persist.chips(&tab.key, chips);
+            }
+        }
+        self.restored
+            .remember_folds(&tab.key, &tab.data, self.compact);
+        self.restored.leave(
+            &tab.key,
+            tab.data.composer.field.text(),
+            tab.data.composer.draft_unavailable,
+            tab.data.composer.attach.saved(),
+        );
     }
 
     pub(crate) fn open_tab(&mut self, key: &SessionKey) {
@@ -363,25 +477,7 @@ impl Desk {
                 self.command_resource() == Some(crate::panes::Resource::Session(tab.serial));
             self.panes
                 .remove(crate::panes::Resource::Session(tab.serial));
-            // what the box held goes to the records and stays for a reopen
-            // in this run, which would read the launch's copy otherwise
-            let draft = tab.data.composer.changed_draft();
-            if let Some(persist) = &self.persist {
-                if let Some(text) = draft {
-                    persist.draft(&tab.key, text);
-                }
-                if let Some(chips) = tab.data.composer.changed_chips() {
-                    persist.chips(&tab.key, chips);
-                }
-            }
-            self.restored
-                .remember_folds(&tab.key, &tab.data, self.compact);
-            self.restored.leave(
-                &tab.key,
-                tab.data.composer.field.text(),
-                tab.data.composer.draft_unavailable,
-                tab.data.composer.attach.saved(),
-            );
+            self.remember_closed_tab(&mut tab);
             self.drop_chips(&mut tab.data);
             tab.data
                 .retire_refinement(self.md_retirement.tiles(self.wiring.hub()));
@@ -863,6 +959,7 @@ impl Desk {
                         self.created(&id, answer);
                     }
                 }
+                Mail::DraftRead(serial, result) => self.draft_read_answer(serial, result),
                 Mail::StartProgress(serial, step) => self.start_progress(serial, step),
                 Mail::HomeDirectories(ticket, answer) => self.home_directories(ticket, answer),
                 Mail::HomeRouteMoved => self.again = true,

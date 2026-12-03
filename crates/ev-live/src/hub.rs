@@ -1176,6 +1176,11 @@ impl Hub {
         self.inner.source.directory_route(machine)
     }
 
+    /// Identifies the current registration of this machine, if any.
+    pub fn registered_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
+        self.inner.source.registered_route(machine)
+    }
+
     /// Prepares a session on `machine` and completes only once the volume is ready.
     pub fn create_volume_session(
         &self,

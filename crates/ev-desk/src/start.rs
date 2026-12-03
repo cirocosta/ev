@@ -1863,25 +1863,20 @@ impl Desk {
         match answer {
             Ok(key) => {
                 let has_draft = pending.has_local_work();
-                let restore = self.restored.session(&key);
                 let existing_draft = self
                     .tabs
                     .find(&key)
                     .and_then(|at| self.tabs.get(at))
                     .map_or_else(
-                        || {
-                            restore.draft_unavailable
-                                || !restore.draft.trim().is_empty()
-                                || !restore.attachments.is_empty()
-                        },
+                        || self.restored.has_saved_work(&key),
                         |tab| {
                             tab.data.composer.draft_unavailable
                                 || tab.data.composer.has_local_work()
                         },
                     );
-                let conflicting_route = restore
-                    .start_route
-                    .as_ref()
+                let conflicting_route = self
+                    .restored
+                    .start_route(&key)
                     .is_some_and(|old| Some(old) != route.as_ref());
                 if conflicting_route || (has_draft && existing_draft) {
                     let prep = self
@@ -1905,7 +1900,7 @@ impl Desk {
                 let pending = self.pending_starts.remove(&serial).expect("pending start");
                 self.pages.close_pending(serial);
                 if let Some(route) = route {
-                    self.restored.pin_start_route(&key, restore, route);
+                    self.restored.pin_start_route(&key, route);
                 }
                 self.open_started(&key, Some(crate::panes::Resource::Page(serial)));
                 if has_draft {

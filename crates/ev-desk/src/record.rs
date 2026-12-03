@@ -62,6 +62,47 @@ pub(crate) struct OpenWorkbench {
 pub struct Records {
     state: PathBuf,
     isolated: bool,
+    #[cfg(feature = "probe")]
+    draft_read_gate: Option<std::sync::Arc<DraftReadGate>>,
+}
+
+/// Holds payload reads from a fixture's records until the test releases them.
+#[cfg(feature = "probe")]
+#[derive(Debug, Default)]
+pub struct DraftReadGate {
+    started: std::sync::atomic::AtomicUsize,
+    released: std::sync::Mutex<bool>,
+    wake: std::sync::Condvar,
+}
+
+#[cfg(feature = "probe")]
+impl DraftReadGate {
+    pub fn started(&self) -> usize {
+        self.started.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.wake.notify_all();
+    }
+
+    fn pass(&self) -> std::io::Result<()> {
+        self.started
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (released, _) = self
+            .wake
+            .wait_timeout_while(
+                self.released.lock().unwrap(),
+                std::time::Duration::from_secs(5),
+                |released| !*released,
+            )
+            .unwrap();
+        if *released {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("test did not release payload read"))
+        }
+    }
 }
 
 impl Records {
@@ -70,7 +111,15 @@ impl Records {
         Self {
             state: state.into(),
             isolated: false,
+            #[cfg(feature = "probe")]
+            draft_read_gate: None,
         }
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn with_draft_read_gate(mut self, gate: std::sync::Arc<DraftReadGate>) -> Self {
+        self.draft_read_gate = Some(gate);
+        self
     }
 
     pub(crate) fn isolated(mut self) -> Self {

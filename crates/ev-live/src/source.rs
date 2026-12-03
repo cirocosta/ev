@@ -658,6 +658,11 @@ pub trait Source: Send + Sync + 'static {
         None
     }
 
+    /// The current registration, without a shared cache stamp for absence.
+    fn registered_route(&self, machine: &str) -> Option<DirectoryRoute> {
+        self.directory_route(machine)
+    }
+
     /// Immediate folders on the selected machine, before a session exists.
     fn host_directories(
         &self,

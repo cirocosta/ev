@@ -498,6 +498,10 @@ impl Source for ClientSource {
         Some(self.inner.registry.directory_route(machine))
     }
 
+    fn registered_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
+        self.inner.registry.registered_route(machine)
+    }
+
     fn host_directories(
         &self,
         machine: Arc<str>,

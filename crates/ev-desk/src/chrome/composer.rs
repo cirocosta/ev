@@ -599,6 +599,12 @@ impl Composer {
         self.focus = false;
     }
 
+    pub(crate) fn restore_draft_text(&mut self, text: &str) {
+        self.field.set_text(text);
+        self.saved = self.field.revision();
+        self.draft_unavailable = false;
+    }
+
     /// The text to record as the draft, when it changed since the last
     /// call.
     pub fn changed_draft(&mut self) -> Option<&str> {
@@ -773,7 +779,7 @@ impl Composer {
             (!text.is_empty() || !self.attach.is_empty()).then(|| self.draft_revision());
     }
 
-    fn draft_revision(&self) -> (u64, u64) {
+    pub(crate) fn draft_revision(&self) -> (u64, u64) {
         (self.field.revision(), self.attach.content_revision())
     }
 

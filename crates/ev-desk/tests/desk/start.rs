@@ -30,6 +30,7 @@ struct Ledger {
     failures: Mutex<VecDeque<RequestError>>,
     hold: AtomicBool,
     route: Mutex<Option<ev_live::DirectoryRoute>>,
+    absent_route: Mutex<Option<ev_live::DirectoryRoute>>,
     /// Followed sessions go live, and are sent what `streams` records
     /// for them, instead of staying silent.
     live: AtomicBool,
@@ -161,8 +162,17 @@ impl Source for Starter {
         })
     }
 
-    fn directory_route(&self, _: &str) -> Option<ev_live::DirectoryRoute> {
-        self.0.route.lock().unwrap().clone()
+    fn directory_route(&self, machine: &str) -> Option<ev_live::DirectoryRoute> {
+        self.registered_route(machine)
+            .or_else(|| self.0.absent_route.lock().unwrap().clone())
+    }
+
+    fn registered_route(&self, machine: &str) -> Option<ev_live::DirectoryRoute> {
+        if machine == "alpha" {
+            self.0.route.lock().unwrap().clone()
+        } else {
+            None
+        }
     }
 
     fn create_routed_volume_session(
@@ -504,22 +514,27 @@ fn ready_mail_in_the_close_click_frame_does_not_send_the_draft() {
     assert!(sent(&ledger).is_empty());
 }
 
+fn save_off_layout_draft(records: &ev_desk::record::Records, key: &SessionKey) {
+    let (mut rig, _) = rig_with_records(Some(records.clone()));
+    rig.desk().open_session(key);
+    rig.pump();
+    rig.cmd('l', code::L);
+    rig.type_text("saved session draft");
+    rig.click_label("Close Tab");
+    rig.desk().shutdown();
+}
+
 #[test]
 fn an_off_layout_saved_draft_stops_handoff_after_relaunch() {
     let dir = tempfile::tempdir().unwrap();
     let records = ev_desk::record::Records::new(dir.path());
     let key = SessionKey::new("alpha", "existing");
-    {
-        let (mut rig, _) = rig_with_records(Some(records.clone()));
-        rig.desk().open_session(&key);
-        rig.pump();
-        rig.cmd('l', code::L);
-        rig.type_text("saved session draft");
-        rig.click_label("Close Tab");
-        rig.desk().shutdown();
-    }
-    let (mut rig, ledger) = rig_with_records(Some(records));
+    save_off_layout_draft(&records, &key);
+    let gate = Arc::new(ev_desk::record::DraftReadGate::default());
+    let (mut rig, ledger) = rig_with_records(Some(records.with_draft_read_gate(Arc::clone(&gate))));
     assert!(rig.desk().tabs().is_empty());
+    let (absent, retire_absent) = ev_live::DirectoryRoute::staged();
+    *ledger.absent_route.lock().unwrap() = Some(absent);
     ledger.hold.store(true, Ordering::SeqCst);
     rig.type_text("@code=git:https://github.com/acme/app.git#main pending draft");
     rig.enter(false);
@@ -538,12 +553,75 @@ fn an_off_layout_saved_draft_stops_handoff_after_relaunch() {
             .start_failure()
             .is_some_and(|why| why.contains("already has a draft"))
     );
+    assert_eq!(gate.started(), 0, "Ready must only consult metadata");
     assert!(sent(&ledger).is_empty());
     rig.desk().open_session(&key);
+    rig.settle("the destination read is held", |_| gate.started() == 1);
+    let other = SessionKey::new("alpha", "unrelated");
+    rig.desk().open_session(&other);
+    rig.pump();
+    rig.cmd('l', code::L);
+    rig.type_text("unrelated input");
     assert_eq!(
         rig.desk().feed().unwrap().composer.field.text(),
-        "saved session draft"
+        "unrelated input"
     );
+    for n in 0..12 {
+        rig.desk()
+            .open_session(&SessionKey::new("alpha", &format!("pressure-{n}")));
+    }
+    assert!(
+        rig.desk().tabs().find(&key).is_some(),
+        "tab pressure must not evict the unresolved draft"
+    );
+    rig.desk().open_session(&key);
+    assert!(rig.desk().feed().unwrap().composer.field.text().is_empty());
+    // Discovery registered beta, rotating the folder cache's shared absence
+    // stamp, but alpha is still unregistered.
+    retire_absent();
+    let (absent, _) = ev_live::DirectoryRoute::staged();
+    *ledger.absent_route.lock().unwrap() = Some(absent);
+    gate.release();
+    rig.settle("saved text is restored as the baseline", |desk| {
+        desk.feed().unwrap().composer.field.text() == "saved session draft"
+    });
+    assert_eq!(gate.started(), 1);
+    rig.click_label("Preparing session");
+    assert!(
+        rig.desk()
+            .start_message()
+            .unwrap()
+            .contains("pending draft")
+    );
+    assert!(sent(&ledger).is_empty());
+}
+
+#[test]
+fn a_replaced_route_rejects_a_held_saved_draft_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let key = SessionKey::new("alpha", "existing");
+    save_off_layout_draft(&records, &key);
+    let gate = Arc::new(ev_desk::record::DraftReadGate::default());
+    let (mut rig, ledger) = rig_with_records(Some(records.with_draft_read_gate(Arc::clone(&gate))));
+    let (route, retire) = ev_live::DirectoryRoute::staged();
+    *ledger.route.lock().unwrap() = Some(route);
+    rig.desk().open_session(&key);
+    rig.settle("the original route's read is held", |_| gate.started() == 1);
+    retire();
+    let (replacement, _) = ev_live::DirectoryRoute::staged();
+    *ledger.route.lock().unwrap() = Some(replacement);
+    gate.release();
+    deliver_saved_draft_reply(&mut rig);
+    assert!(rig.desk().feed().unwrap().composer.field.text().is_empty());
+    rig.click_label("Close Tab");
+    rig.desk().open_session(&key);
+    rig.settle(
+        "reopening reads the preserved draft on the new route",
+        |desk| desk.feed().unwrap().composer.field.text() == "saved session draft",
+    );
+    assert_eq!(gate.started(), 2);
+    assert!(sent(&ledger).is_empty());
 }
 
 #[test]
@@ -613,26 +691,70 @@ fn route_replacement_after_handoff_cannot_redirect_a_shell_draft() {
 }
 
 #[test]
-fn source_only_start_opens_without_sending_a_message() {
-    let (mut rig, ledger) = rig();
+fn source_only_start_opens_without_waiting_on_or_sending_a_saved_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let key = SessionKey::new("alpha", "existing");
+    save_off_layout_draft(&records, &key);
+    let gate = Arc::new(ev_desk::record::DraftReadGate::default());
+    let (mut rig, ledger) = rig_with_records(Some(records.with_draft_read_gate(Arc::clone(&gate))));
+    ledger.hold.store(true, Ordering::SeqCst);
     // a box of one pill: the source alone starts the session
     rig.type_text("@https://acme.atlassian.net/browse/APP-42 ");
     nothing_created(&ledger);
     rig.click_label("Start");
-    rig.settle("the source-only session opens", |desk| {
-        desk.active_key().is_some()
+    rig.settle("source-only setup is pending", |desk| {
+        desk.pending_setup_shown("Preparing workspace")
     });
-    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
-    let volumes = ledger.volumes.lock().unwrap();
-    assert_eq!(volumes.len(), 1);
+    assert!(created(&ledger).is_empty());
+    let id = {
+        let volumes = ledger.volumes.lock().unwrap();
+        assert_eq!(volumes.len(), 1);
+        assert_eq!(
+            volumes[0].1.inputs,
+            [ev_protocol::VolumeInput::parse(
+                "APP-42=jira:https://acme.atlassian.net/browse/APP-42"
+            )
+            .unwrap()]
+        );
+        volumes[0].1.id.clone()
+    };
+    let waker = rig.script.host().waker();
+    let inbox = rig.desk().inbox().clone();
+    inbox.push(Mail::Created(id, Ok(key.clone())), &waker);
+    rig.settle("source-only Ready opens while the read is held", |desk| {
+        desk.active_key() == Some(&key) && gate.started() == 1
+    });
+    assert!(rig.desk().feed().unwrap().composer.field.text().is_empty());
+    rig.cmd('l', code::L);
+    rig.type_text("newer draft");
+    gate.release();
+    deliver_saved_draft_reply(&mut rig);
     assert_eq!(
-        volumes[0].1.inputs,
-        [
-            ev_protocol::VolumeInput::parse("APP-42=jira:https://acme.atlassian.net/browse/APP-42")
-                .unwrap()
-        ]
+        rig.desk().feed().unwrap().composer.field.text(),
+        "newer draft"
     );
-    assert!(ledger.sent.lock().unwrap().is_empty(), "no first message");
+    assert!(sent(&ledger).is_empty(), "no first message");
+}
+
+fn deliver_saved_draft_reply(rig: &mut Rig) {
+    let waker = rig.script.host().waker();
+    let inbox = rig.desk().inbox().clone();
+    // Wait for the actual reply without pumping, then deliver it to the tab.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let reply = loop {
+        match inbox.pop() {
+            Some(mail @ Mail::DraftRead(_, Ok(_))) => break mail,
+            Some(mail) => inbox.push(mail, &waker),
+            None => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "payload reply did not arrive"
+        );
+    };
+    inbox.push(reply, &waker);
+    rig.pump();
 }
 
 #[test]

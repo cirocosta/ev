@@ -361,6 +361,7 @@ pub struct Desk {
     pub(crate) keys: Keys,
     pub(crate) persist: Option<Persist>,
     pub(crate) restored: Restored,
+    pub(crate) draft_reads: std::collections::BTreeMap<u64, crate::ops::DraftRead>,
     /// Changes when Home's recent sources do: the picker's rows are
     /// made again only then.
     pub(crate) recent_rev: u64,
@@ -823,6 +824,7 @@ impl Desk {
             gallery: gallery.map(|section| Box::new(crate::chrome::gallery::Gallery::new(section))),
             start: None,
             pending_starts: Default::default(),
+            draft_reads: Default::default(),
             archives: None,
             machine_page: None,
             project_page: None,
