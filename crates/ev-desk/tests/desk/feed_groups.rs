@@ -298,12 +298,13 @@ fn a_thought_is_closed_by_default_and_says_how_it_went() {
     );
     shell(&mut j, 7, "e", "uname", 0, None);
     think(&mut j, "s5", "still going", None);
-    let mut rig = Rig::with_journal(&j.text());
+    let (mut rig, bus) = Rig::with_bus(&j.text());
     let thoughts = rows_where(&mut rig, |b| matches!(b, RowBody::Thinking(_)));
-    let lines: Vec<String> = thoughts
+    let painted_thoughts: Vec<_> = thoughts
         .iter()
-        .map(|&(_, id)| painted(&mut rig, id).line())
+        .map(|&(_, id)| painted(&mut rig, id))
         .collect();
+    let lines: Vec<_> = painted_thoughts.iter().map(|row| row.line()).collect();
     assert_eq!(
         lines,
         [
@@ -312,9 +313,26 @@ fn a_thought_is_closed_by_default_and_says_how_it_went() {
             "Thought",
             "Thought (interrupted)",
             "Thought for 5s | (capture limit reached)",
-            "\u{25CF} | Thinking...",
+            "Thinking...",
         ]
     );
+    let live = &painted_thoughts[5];
+    let label_x = live.texts[0].x - live.rect.x;
+    j.push(
+        8,
+        "thinking",
+        json!({"op": "end", "turn": "t1", "segment": "s5", "duration_ms": 2000,
+            "truncated": false, "interrupted": false}),
+    );
+    let journal = j.text();
+    bus.append(journal.lines().last().unwrap());
+    let events = journal.lines().count() as u64;
+    rig.settle("the last thought ends", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().events >= events)
+    });
+    let done = painted(&mut rig, live.id);
+    assert_eq!(done.line(), "Thought for 2s");
+    assert_eq!(done.texts[0].x - done.rect.x, label_x);
     // closed: its text is not on screen until a click opens it
     let text_shown = |rig: &mut Rig| {
         screen::shown(rig)
