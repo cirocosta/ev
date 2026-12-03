@@ -128,7 +128,7 @@ impl OpenFile {
         Ok((content, version))
     }
 }
-fn components(path: &str) -> Result<Vec<&str>> {
+pub(crate) fn components(path: &str) -> Result<Vec<&str>> {
     if path.is_empty() || path.starts_with('/') || path.contains('\\') {
         return Err(SessionError::invalid(
             "file path must be a relative path within the session directory",
@@ -161,7 +161,7 @@ fn check_metadata(metadata: &Metadata) -> Result<()> {
     }
     Ok(())
 }
-fn io_error(error: rustix::io::Errno) -> SessionError {
+pub(crate) fn io_error(error: rustix::io::Errno) -> SessionError {
     if error == rustix::io::Errno::NOENT {
         return SessionError::new(ErrorCode::NotFound, "no such file or directory");
     }

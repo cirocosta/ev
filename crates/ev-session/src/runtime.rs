@@ -403,6 +403,7 @@ impl Session {
                 let lifecycle = self.shell_lifecycle_sink();
                 // listings show how many shells run.
                 let mut tools = ev_tools::ToolSet::new(cwd, environment)
+                    .with_extension(Arc::new(crate::save_attachment::SaveAttachment::new(self)))
                     .with_shell_changes(self.generation.clone())
                     .with_shell_lifecycle(lifecycle)
                     .with_skills(skills)

@@ -123,8 +123,13 @@ pub struct AuthoritativeState {
 /// [`AuthoritativeState::apply_line`], so the record is the `message` of that
 /// journal line rather than a decoded copy; a change copies it first.
 #[derive(Debug, Clone)]
-pub struct MessageRecord(Retained, Option<model::ReasoningEffort>);
+pub struct MessageRecord(Retained, Option<model::ReasoningEffort>, bool);
 impl MessageRecord {
+    /// Whether this record delivered attachments from a matching human input.
+    pub fn has_human_attachments(&self) -> bool {
+        self.2
+    }
+
     /// Fold facts shown to the model and explicit forget notices in journal order.
     pub fn observe_memory(
         &self,
@@ -261,7 +266,7 @@ fn line_value(line: &[u8]) -> Value {
 }
 impl From<Value> for MessageRecord {
     fn from(message: Value) -> Self {
-        Self(Retained::Message(Arc::new(message)), None)
+        Self(Retained::Message(Arc::new(message)), None, false)
     }
 }
 impl PartialEq for MessageRecord {
@@ -408,6 +413,10 @@ impl AuthoritativeState {
                 "prepared event is stale; admit it again against the current sequence".into(),
             ));
         }
+        let human_attachments = message
+            .as_ref()
+            .is_some_and(|fields| self.delivers_human_attachments(fields, raw, line));
+        let message_index = self.message_records.len();
         self.view
             .apply(&event)
             .map_err(|error| fail(error.message))?;
@@ -415,6 +424,9 @@ impl AuthoritativeState {
             self.retain_mail(raw, &event.kind);
         } else {
             self.retain(raw, line, &event, message);
+            if human_attachments {
+                self.message_records[message_index].2 = true;
+            }
         }
         self.last_seq = seq;
         self.turn.clone_from(&self.view.turn);
@@ -437,6 +449,41 @@ impl AuthoritativeState {
             self.updated = Some(event.time);
         }
         Ok(())
+    }
+
+    fn delivers_human_attachments(
+        &self,
+        fields: &MessageFields<'_>,
+        raw: &Value,
+        line: Option<&Bytes>,
+    ) -> bool {
+        if fields.role != "user" || fields.input.is_empty() || fields.human_shell {
+            return false;
+        }
+        let Some(input) = self.queue().iter().find(|input| input.id == fields.input) else {
+            return false;
+        };
+        if !input.from.is_empty()
+            || input.voice.is_some()
+            || input.implementation.is_some()
+            || input.attachments.is_empty()
+        {
+            return false;
+        }
+        // fast replay skips view fields not needed to consume the queue entry.
+        // decode only candidate deliveries with attachments to corroborate them.
+        let decoded;
+        let message = if let Some(message) = raw.get("message") {
+            message
+        } else if let Some(line) = line {
+            decoded = line_value(line);
+            &decoded["message"]
+        } else {
+            return false;
+        };
+        text(message, "from").is_empty()
+            && Vec::<crate::Attachment>::deserialize(&message["attachments"])
+                .is_ok_and(|attachments| attachments == input.attachments)
     }
 
     /// Checks admission before writing. The caller must serialize this check,
@@ -570,6 +617,11 @@ impl AuthoritativeState {
                 (self.message_records.len() > self.turn_messages)
                     .then(|| self.message_records.len() - 1)
             })
+    }
+
+    /// The retained messages before any provider-specific projection.
+    pub fn message_records(&self) -> &[MessageRecord] {
+        &self.message_records
     }
 
     /// Every retained model message, decoded from its record.
@@ -1541,7 +1593,7 @@ impl AuthoritativeState {
     ) {
         let record = line.map_or_else(
             || MessageRecord::from(raw.clone()),
-            |line| MessageRecord(Retained::Line(line.clone()), None),
+            |line| MessageRecord(Retained::Line(line.clone()), None, false),
         );
         if fields
             .tool_calls

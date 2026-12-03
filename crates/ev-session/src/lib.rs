@@ -33,6 +33,7 @@ mod prompts;
 mod questions;
 mod read_budget;
 mod runtime;
+mod save_attachment;
 mod session_update;
 pub(crate) use read_budget::ReadBudget;
 mod summaries;
@@ -754,6 +755,20 @@ impl Manager {
         lock(&self.marks).note(id);
     }
     fn insert_loaded(&self, id: &str, session: &Arc<Session>) {
+        // pin plain local directories before the session can run a turn.
+        // managed roots may not exist yet; pin those after workspace verification.
+        let cwd = {
+            let owner = lock(&session.inner);
+            let description = &owner.state.session;
+            (!managed(description)
+                && !description["discovery"].is_object()
+                && !description["pod"].is_object()
+                && !owner.state.closed)
+                .then(|| PathBuf::from(text(description, "cwd")))
+        };
+        if let Some(cwd) = cwd {
+            let _ = save_attachment::WorkspaceRoot::pinned(&session.attachment_root, &cwd);
+        }
         lock(&self.stamped).loaded.insert(id.to_owned());
         lock(&self.sessions).insert(id.to_owned(), session.clone());
         // a listing between the two lines above stamps anew and lists the
@@ -1479,6 +1494,7 @@ pub struct Session {
     subscriber_walk: session_perf::SubscriberWalk,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
+    attachment_root: OnceLock<save_attachment::WorkspaceRoot>,
     blob_lock: Mutex<()>,
     memory_edits: Mutex<()>,
     lifecycle: Mutex<()>,
@@ -1736,6 +1752,7 @@ impl Session {
             subscriber_walk: session_perf::SubscriberWalk::default(),
             config: manager.config.clone(),
             tools: OnceLock::new(),
+            attachment_root: OnceLock::new(),
             blob_lock: Mutex::new(()),
             checkpoint: Mutex::new(()),
             pod_pending: AtomicBool::new(false),

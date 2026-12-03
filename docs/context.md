@@ -442,6 +442,11 @@ useful when you ask it "which instructions did you load?".
 | `tools` | Tool definitions, `limit` for each call (default 10, at most 20); a description is cut at 2048 bytes |
 | `messages` | The projected conversation, `limit` messages for each call, with role, origin, text cut at 4 KiB, and tool call names. A summary has the origin `summary`, an encrypted checkpoint `opaque_checkpoint` |
 
+Message pages retain the `attachments` count and list ordered
+`attachment_descriptors` (`ref`, `name`, `mime`, `size`) for delivered human
+uploads, even when the provider omits the pixels. Tool output and queued uploads
+are not listed as descriptors.
+
 Overview and message pages report `projection.provider`, `projection.model`,
 and `projection.source`. A source of `provider_configuration` means current
 provider configuration supplies the selection for a new turn. A source of
