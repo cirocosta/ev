@@ -60,7 +60,7 @@ impl Drop for Fixture {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[test]
 fn reclaim_waits_for_a_closed_dependents_external_drain() {
     let fixture = Fixture::new();
@@ -103,7 +103,7 @@ fn reclaim_waits_for_a_closed_dependents_external_drain() {
     assert!(!cwd.try_exists().unwrap());
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[test]
 fn reclaim_requires_an_exact_incarnation_and_consistent_intent() {
     for (pin, keep, review) in [
@@ -131,7 +131,7 @@ fn reclaim_requires_an_exact_incarnation_and_consistent_intent() {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[test]
 fn keep_finalizes_dirty_archive_before_retirement() {
     let fixture = Fixture::new();
@@ -175,7 +175,7 @@ fn keep_finalizes_dirty_archive_before_retirement() {
     );
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[test]
 fn reclaim_inspection_fences_only_matching_session_admissions() {
     use std::sync::mpsc;
@@ -233,7 +233,7 @@ fn reclaim_inspection_fences_only_matching_session_admissions() {
     assert!(!path.try_exists().unwrap());
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[test]
 fn clean_reclaim_retry_preserves_unverified_work() {
     let fixture = Fixture::new();
@@ -275,7 +275,7 @@ fn clean_reclaim_retry_preserves_unverified_work() {
     assert!(!cwd.try_exists().unwrap());
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[test]
 fn explicit_discard_completes_a_dirty_pending_archive() {
     let fixture = Fixture::new();
@@ -319,6 +319,18 @@ fn explicit_discard_completes_a_dirty_pending_archive() {
         .resume_volume_reclaim(&id, &incarnation, true)
         .unwrap();
     assert!(!path.try_exists().unwrap());
+    // The previous server knows these phases and can replay the history.
+    let history = fs::read_to_string(fixture.manager.path(&id)).unwrap();
+    let phases: Vec<_> = history
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter_map(|event| {
+            event["archive"]["reclaim_phase"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(phases, ["armed", "retired", "reclaimed"]);
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -390,6 +402,33 @@ fn cleanup_writer_recovers_only_its_exact_settled_fence() {
     assert!(restarted.keep_volume_reclaim(&id, incarnation).is_err());
     assert!(restarted.delete(&id).is_err());
     assert!(tombstone.is_dir());
+    if cfg!(target_os = "linux") {
+        let before = fs::read(&path).unwrap();
+        for error in [
+            restarted
+                .resume_volume_reclaim(&id, incarnation, true)
+                .unwrap_err(),
+            restarted
+                .retry_volume_reclaim(&id, incarnation)
+                .unwrap_err(),
+            restarted
+                .queue_retired_reclaim(&id, incarnation)
+                .unwrap_err(),
+        ] {
+            assert!(
+                error
+                    .to_string()
+                    .contains("guarded volume reclaim is unsupported")
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            fs::read(tombstone.join("data/sentinel")).unwrap(),
+            b"remove me"
+        );
+        restarted.shutdown().unwrap();
+        return;
+    }
     restarted
         .queue_retired_reclaim(&id, incarnation)
         .unwrap()

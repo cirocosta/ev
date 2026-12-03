@@ -5,6 +5,25 @@ use crate::tests::Script;
 use ev_provider::{Error, Progress};
 use std::path::{Path, PathBuf};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn retired_retry_visits_a_fifth_candidate_after_four_blocked() {
+    let sessions: Vec<_> = ["e", "d", "c", "b", "a"]
+        .into_iter()
+        .map(|id| Arc::new(json!({"id": id, "archive": {"reclaim_phase": "retired"}})))
+        .collect();
+    let mut after = String::new();
+    let mut attempted = Vec::new();
+    let mut try_queue = |info: &Value| {
+        // The first four keep their retired phase even when requeue fails.
+        attempted.push(text(info, "id").to_owned());
+        Ok(())
+    };
+    retry_retired_batch(&sessions, &mut after, &mut try_queue).unwrap();
+    retry_retired_batch(&sessions, &mut after, &mut try_queue).unwrap();
+    assert_eq!(attempted, ["a", "b", "c", "d", "e", "a", "b", "c"]);
+}
+
 fn said(text: &str) -> model::Message {
     model::Message {
         role: "assistant".into(),

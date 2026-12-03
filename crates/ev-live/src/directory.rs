@@ -349,10 +349,7 @@ impl ArchiveLine {
             .archive
             .as_ref()
             .and_then(|a| a.reclaim_phase.as_deref());
-        let volume_pending = matches!(
-            phase,
-            Some("pending" | "armed" | "discard_confirmed" | "retired")
-        );
+        let volume_pending = matches!(phase, Some("pending" | "armed" | "retired"));
         let review = info.review.as_ref();
         Some(Arc::new(Self {
             reviewed: review.is_some(),

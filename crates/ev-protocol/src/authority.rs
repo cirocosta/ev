@@ -1157,18 +1157,9 @@ impl AuthoritativeState {
                 || !matches!(
                     (previous, phase.and_then(Value::as_str), flag(a, "complete")),
                     (None, Some("armed"), false)
-                        | (None | Some("armed"), Some("discard_confirmed"), false)
-                        | (
-                            None | Some("armed" | "discard_confirmed"),
-                            Some("retained"),
-                            true
-                        )
-                        | (
-                            Some("armed" | "discard_confirmed"),
-                            Some("gone_unconfirmed"),
-                            true
-                        )
-                        | (Some("armed" | "discard_confirmed"), Some("retired"), false)
+                        | (None | Some("armed"), Some("retained"), true)
+                        | (Some("armed"), Some("gone_unconfirmed"), true)
+                        | (Some("armed"), Some("retired"), false)
                         | (Some("retired"), Some("reclaimed"), true)
                 )
             {

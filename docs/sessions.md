@@ -436,7 +436,10 @@ one of your directories.
 
 **`--discard-workspace` permanently removes uncommitted files, unpushed
 commits, and build output that exist only in the session's Git-input volume.**
-On a server that supports volume reclaim, run
+Volume reclaim is available on macOS servers with a supported volume store.
+Linux servers do not reclaim owned Git-input checkouts on archive. On Linux,
+use `ev close ID` or `ev close --keep-workspace ID` to close and retain the
+checkout. On a server that supports volume reclaim, run
 `ev close --discard-workspace ID` to reclaim a settled, non-pod session's
 owned checkout. The original Git input, the transcript, and attachments stay.
 Use `ev close --keep-workspace ID` to keep the checkout. If cleanup does not

@@ -580,15 +580,25 @@ impl Manager {
     }
 
     pub fn supports_volume_reclaim(&self) -> bool {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        // Linux canonical paths cannot prove absence of external bind aliases.
+        #[cfg(target_os = "macos")]
         {
             self.volume_store()
                 .is_ok_and(|store| ev_store::volume::reclaim::Reclaim::supported(&store))
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(target_os = "macos"))]
         {
             false
         }
+    }
+
+    pub(crate) fn require_volume_reclaim(&self) -> Result<()> {
+        if self.supports_volume_reclaim() {
+            return Ok(());
+        }
+        Err(SessionError::invalid(
+            "guarded volume reclaim is unsupported on this server; close without discard to keep the workspace",
+        ))
     }
 
     pub fn archive(&self, id: &str, client: &str, keep: bool, force: bool) -> Result<()> {
@@ -654,11 +664,7 @@ impl Manager {
             ..error
         };
         if archive.reclaim_volume {
-            if !self.supports_volume_reclaim() {
-                return Err(SessionError::invalid(
-                    "guarded volume reclaim is unsupported on this server",
-                ));
-            }
+            self.require_volume_reclaim()?;
             if archive.keep_workspace {
                 return Err(SessionError::invalid(
                     "cannot keep and reclaim the same workspace",
@@ -739,7 +745,7 @@ impl Manager {
                 self.check_dependents(&id, &description, true)
                     .map_err(after_close)?;
                 return self
-                    .drive_reclaim(&id, &incarnation, operation)
+                    .drive_reclaim(&id, &incarnation, false, operation)
                     .map_err(after_close);
             }
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]

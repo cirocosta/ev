@@ -2885,7 +2885,7 @@ async fn info_advertises_route_capabilities() {
         capabilities
             .iter()
             .any(|c| c == ev_protocol::ARCHIVE_VOLUME_RECLAIM),
-        cfg!(any(target_os = "linux", target_os = "macos"))
+        cfg!(target_os = "macos")
     );
     local.sessions.shutdown().unwrap();
 }

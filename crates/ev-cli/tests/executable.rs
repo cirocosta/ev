@@ -1225,7 +1225,7 @@ fn fixture_chat(
 }
 
 #[test]
-fn closing_a_git_input_reclaims_only_the_owned_checkout() {
+fn closing_a_git_input_respects_the_servers_reclaim_support() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
@@ -1288,7 +1288,7 @@ fn closing_a_git_input_reclaims_only_the_owned_checkout() {
         session.id,
         cwd.display()
     );
-    let output = checked(run(
+    let output = run(
         root,
         &[
             "close",
@@ -1297,7 +1297,46 @@ fn closing_a_git_input_reclaims_only_the_owned_checkout() {
             "--discard-workspace",
             &session.id,
         ],
-    ));
+    );
+    if !cfg!(target_os = "macos") {
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("guarded volume reclaim is unsupported"),
+            "{stderr}"
+        );
+        assert_ne!(client.list().unwrap().remove(0).status, "closed");
+        checked(run(root, &["close", "--remote", "local", &session.id]));
+        assert_eq!(client.list().unwrap().remove(0).status, "closed");
+        ask();
+        let kept = client
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id != session.id)
+            .unwrap();
+        checked(run(
+            root,
+            &["close", "--remote", "local", "--keep-workspace", &kept.id],
+        ));
+        checked(run(root, &["restart"]));
+        for path in [cwd, Path::new(&kept.cwd)] {
+            assert_eq!(
+                fs::read_to_string(path.join("code/sentinel")).unwrap(),
+                "fixture checkout bytes\n"
+            );
+        }
+        assert_eq!(
+            client.blob(&session.id, &attachment.reference).unwrap(),
+            image
+        );
+        eprintln!(
+            "discard refused; ordinary close and Keep Workspace retained both checkouts after restart"
+        );
+        provider.join().unwrap();
+        return;
+    }
+    let output = checked(output);
     let stderr = String::from_utf8_lossy(&output.stderr);
     eprint!("{stderr}");
     let tombstone_prefix = format!("reclaim-v1-{handle}-");

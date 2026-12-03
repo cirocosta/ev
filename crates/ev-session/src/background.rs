@@ -83,6 +83,8 @@ pub struct Background {
     companions: Mutex<HashMap<String, Arc<Mutex<Companion>>>>,
     /// Deleted sessions whose companions the next pass removes.
     removals: Mutex<Vec<String>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    reclaim_after: Mutex<String>,
     slot: Mutex<()>,
     stopped: AtomicBool,
     wake_version: AtomicU64,
@@ -93,6 +95,30 @@ pub struct Background {
     memory_sync: Mutex<memory_sync::State>,
     memory_sync_slot: Mutex<()>,
 }
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn retry_retired_batch(
+    sessions: &[Arc<Value>],
+    after: &mut String,
+    mut attempt: impl FnMut(&Value) -> Result<()>,
+) -> Result<()> {
+    let mut candidates: Vec<_> = sessions
+        .iter()
+        .filter(|info| info["archive"]["reclaim_phase"] == "retired")
+        .collect();
+    candidates.sort_unstable_by_key(|info| text(info, "id"));
+    let start = candidates.partition_point(|info| text(info, "id") <= after.as_str());
+    for info in candidates[start..]
+        .iter()
+        .chain(&candidates[..start])
+        .take(4)
+    {
+        attempt(info)?;
+        // advance even when a recovery attempt leaves its receipt unchanged.
+        text(info, "id").clone_into(after);
+    }
+    Ok(())
+}
+
 impl Background {
     pub fn new(manager: Arc<Manager>, results: Arc<Store>) -> Arc<Self> {
         Self::with_config(manager, results, BackgroundConfig::default())
@@ -115,6 +141,8 @@ impl Background {
             runs: Mutex::default(),
             companions: Mutex::default(),
             removals: Mutex::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            reclaim_after: Mutex::default(),
             slot: Mutex::new(()),
             stopped: AtomicBool::new(false),
             wake_version: AtomicU64::new(0),
@@ -368,17 +396,15 @@ impl Background {
         }
         let sessions = self.manager.list_shared()?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        for info in sessions
-            .iter()
-            .filter(|info| info["archive"]["reclaim_phase"] == "retired")
-            .take(4)
-        {
-            self.check_cancel(cancel)?;
-            // These jobs have already left the live namespace. A busy
-            // journal, full queue, or failed cleanup stays pending.
-            let _ = self
-                .manager
-                .queue_retired_reclaim(text(info, "id"), text(info, "incarnation"));
+        if self.manager.supports_volume_reclaim() {
+            retry_retired_batch(&sessions, &mut lock(&self.reclaim_after), |info| {
+                self.check_cancel(cancel)?;
+                // A busy journal, full queue, or failed cleanup stays pending.
+                let _ = self
+                    .manager
+                    .queue_retired_reclaim(text(info, "id"), text(info, "incarnation"));
+                Ok(())
+            })?;
         }
         if self.policy("background")?.0 {
             for info in &sessions {

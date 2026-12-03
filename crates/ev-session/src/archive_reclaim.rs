@@ -18,7 +18,6 @@ use std::{
 #[derive(Clone, Copy)]
 pub(crate) enum Phase {
     Armed,
-    DiscardConfirmed,
     Retired,
     Reclaimed,
     Retained,
@@ -73,7 +72,7 @@ impl ReclaimLog {
         volumes: &Volumes,
         mut checkpoint: impl FnMut(&str) -> Result<()>,
     ) -> Result<()> {
-        let mut cursor = self.begin_removal(volumes, |_, _| Ok(()))?;
+        let mut cursor = self.begin_removal(volumes, false, |_, _| Ok(()))?;
         checkpoint("retired")?;
         loop {
             if self.remove_slice(&mut cursor)? {
@@ -86,6 +85,7 @@ impl ReclaimLog {
     fn begin_removal(
         &mut self,
         volumes: &Volumes,
+        discard_confirmed: bool,
         admit_inspection: impl FnOnce(&Path, &str) -> ev_store::Result<()>,
     ) -> Result<Removal> {
         let binding: CreationOwnership = serde_json::from_value(
@@ -100,9 +100,10 @@ impl ReclaimLog {
         if self.state.archive.is_none() {
             self.append(Phase::Armed)?;
         }
-        if matches!(self.phase(), "armed" | "discard_confirmed") {
+        if self.phase() == "armed" {
             check_identity(&self.path, self.journal.file)?;
-            let clean_only = self.phase() == "armed"
+            // A retry that never reached rename must confirm again after interruption.
+            let clean_only = !discard_confirmed
                 && self
                     .state
                     .archive_close
@@ -176,7 +177,6 @@ impl ReclaimLog {
         check_identity(&self.path, self.journal.file)?;
         let (phase, complete) = match phase {
             Phase::Armed => ("armed", false),
-            Phase::DiscardConfirmed => ("discard_confirmed", false),
             Phase::Retired => ("retired", false),
             Phase::Reclaimed => ("reclaimed", true),
             Phase::Retained => ("retained", true),
@@ -258,7 +258,7 @@ impl Manager {
             ));
         }
         let mut log = ReclaimLog::open(&self.path(id), id, incarnation)?;
-        if !matches!(log.phase(), "" | "armed" | "discard_confirmed") {
+        if !matches!(log.phase(), "" | "armed") {
             return Err(SessionError::conflict(
                 "workspace retirement has already started",
             ));
@@ -291,6 +291,7 @@ impl Manager {
         incarnation: &str,
         discard_confirmed: bool,
     ) -> Result<()> {
+        self.require_volume_reclaim()?;
         if !crate::valid_id(id) || !crate::valid_id(incarnation) {
             return Err(SessionError::invalid(
                 "volume reclaim retry requires the session incarnation",
@@ -330,12 +331,7 @@ impl Manager {
         if phase != "retired" {
             self.check_dependents(id, &state.session, true)?;
         }
-        if discard_confirmed && matches!(phase, "" | "armed") {
-            let mut log = ReclaimLog::open(&self.path(id), id, incarnation)?;
-            log.append(Phase::DiscardConfirmed)?;
-            self.mark(id);
-        }
-        self.drive_reclaim(id, incarnation, operation)
+        self.drive_reclaim(id, incarnation, discard_confirmed, operation)
     }
 
     // The lifecycle and operation guards bind the exact loaded object. Its
@@ -370,6 +366,7 @@ impl Manager {
         id: &str,
         incarnation: &str,
     ) -> Result<mpsc::Receiver<Result<()>>> {
+        self.require_volume_reclaim()?;
         if !crate::valid_id(id) || !crate::valid_id(incarnation) {
             return Err(SessionError::invalid("invalid retired archive identity"));
         }
@@ -386,7 +383,7 @@ impl Manager {
                 "only retired volumes resume automatically",
             ));
         }
-        let cursor = log.begin_removal(&self.volume_store()?, |_, _| Ok(()))?;
+        let cursor = log.begin_removal(&self.volume_store()?, false, |_, _| Ok(()))?;
         drop(operation);
         submit_removal(slot, log, cursor, self.clone(), id.to_owned())
     }
@@ -395,6 +392,7 @@ impl Manager {
         &self,
         id: &str,
         incarnation: &str,
+        discard_confirmed: bool,
         operation: operations::Operation<'_>,
     ) -> Result<()> {
         let path = self.path(id);
@@ -402,18 +400,19 @@ impl Manager {
         let mut log = ReclaimLog::open(&path, id, incarnation)?;
         let mut operation = Some(operation);
         let mut gate = None;
-        let cursor = log.begin_removal(&self.volume_store()?, |path, handle| {
-            gate = Some(GateGuard::install(self, id, path, handle));
-            drop(operation.take());
-            #[cfg(test)]
-            {
-                let hook = lock(&self.reclaim_inspection_hook).clone();
-                if let Some(hook) = hook {
-                    hook();
+        let cursor =
+            log.begin_removal(&self.volume_store()?, discard_confirmed, |path, handle| {
+                gate = Some(GateGuard::install(self, id, path, handle));
+                drop(operation.take());
+                #[cfg(test)]
+                {
+                    let hook = lock(&self.reclaim_inspection_hook).clone();
+                    if let Some(hook) = hook {
+                        hook();
+                    }
                 }
-            }
-            Ok(())
-        })?;
+                Ok(())
+            })?;
         drop(operation);
         drop(gate);
         submit_removal(slot, log, cursor, self.clone(), id.to_owned())?
