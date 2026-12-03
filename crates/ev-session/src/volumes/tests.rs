@@ -611,7 +611,7 @@ fn historical_root_requests_finish_and_retry_without_resetting_files() {
         let named: Vec<VolumeInput> = serde_json::from_value(json!([input])).unwrap();
         let mut resolved = fixture
             .manager
-            .resolve_inputs(&named, &CancellationToken::new())
+            .resolve_inputs(&named, &CancellationToken::new(), &|_| {})
             .unwrap();
         resolved[0].name = ".".into();
         input["name"] = json!(".");
@@ -1323,7 +1323,7 @@ fn a_recorded_pull_request_input_finishes_without_github() {
     let named: Vec<VolumeInput> = serde_json::from_value(raw_inputs.clone()).unwrap();
     let resolved = fixture
         .manager
-        .resolve_inputs(&named, &CancellationToken::new())
+        .resolve_inputs(&named, &CancellationToken::new(), &|_| {})
         .unwrap();
     let id = new_id();
     let raw = json!({"id": id, "inputs": raw_inputs, "settings": {"provider": "codex", "model": "test-model", "permissions": "ask"}});

@@ -689,6 +689,7 @@ pub(crate) enum Note {
 pub(crate) struct Queued {
     pub(crate) id: RequestId,
     pub(crate) command: Command,
+    pub(crate) route: Option<crate::DirectoryRoute>,
 }
 
 /// Owns the outcomes and publishes them: it takes every note that is
@@ -823,7 +824,7 @@ pub(crate) async fn worker(
             () = cancel.cancelled() => None,
             queued = queue.recv() => queued,
         };
-        let Some(Queued { id, command }) = queued else {
+        let Some(Queued { id, command, route }) = queued else {
             break;
         };
         let undo = undo(&command);
@@ -831,7 +832,11 @@ pub(crate) async fn worker(
         // command that acts without being seen, that is not a refusal
         let open = command.may_act_unseen();
         let send = async {
-            if command.guarded_title() {
+            if let Some(route) = route {
+                source
+                    .request_on_route(session.clone(), command, route)
+                    .await
+            } else if command.guarded_title() {
                 source
                     .request_with_title_receipt(session.clone(), command)
                     .await
@@ -875,7 +880,7 @@ pub(crate) async fn worker(
     }
     // what is still queued will never be sent.
     queue.close();
-    while let Ok(Queued { id, command }) = queue.try_recv() {
+    while let Ok(Queued { id, command, .. }) = queue.try_recv() {
         if let Some(local) = undo(&command) {
             let _ = locals.send(local);
         }

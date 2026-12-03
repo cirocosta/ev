@@ -108,6 +108,9 @@ impl DirectoryRoute {
     }
 }
 
+pub(crate) const START_ROUTE_LOST: &str =
+    "The original machine connection is no longer available; nothing was sent.";
+
 impl PartialEq for DirectoryRoute {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.current, &other.current)
@@ -310,6 +313,16 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async move { answer.await.map(|()| None) })
     }
 
+    /// Sends a command only through the registration that admitted the start.
+    fn request_on_route(
+        &self,
+        _session: SessionKey,
+        _command: Command,
+        _route: DirectoryRoute,
+    ) -> BoxFuture<'static, Result<Option<TitleEdit>, RequestError>> {
+        Box::pin(async { Err(RequestError::new(START_ROUTE_LOST)) })
+    }
+
     /// Fetches the bytes of the blob `reference` (the hex SHA-256 an
     /// attachment names) of `session`. The future never blocks a runtime
     /// worker: a source whose client call blocks runs it on the blocking
@@ -422,8 +435,9 @@ pub trait Source: Send + Sync + 'static {
         &self,
         machine: Arc<str>,
         create: ev_client::VolumeSessionCreate,
+        progress: Box<dyn Fn(&str) + Send>,
     ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
-        let _ = (machine, create);
+        let _ = (machine, create, progress);
         Box::pin(async {
             Err(RequestError::new(
                 "this source cannot prepare volume sessions",
@@ -437,8 +451,9 @@ pub trait Source: Send + Sync + 'static {
         machine: Arc<str>,
         route: DirectoryRoute,
         create: ev_client::VolumeSessionCreate,
+        progress: Box<dyn Fn(&str) + Send>,
     ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
-        let _ = (machine, route, create);
+        let _ = (machine, route, create, progress);
         Box::pin(async {
             Err(RequestError::new(
                 "This source cannot start a session on a pinned route",
@@ -505,6 +520,22 @@ pub trait Source: Send + Sync + 'static {
             Err(UploadError::Failed {
                 name: image.name.into(),
                 reason: "this source takes no images".into(),
+            })
+        })
+    }
+
+    /// Uploads only through the registration that admitted the start.
+    fn upload_on_route(
+        &self,
+        _session: SessionKey,
+        image: Image,
+        _progress: Arc<dyn Fn(usize) + Send + Sync>,
+        _route: DirectoryRoute,
+    ) -> BoxFuture<'static, Result<Attachment, UploadError>> {
+        Box::pin(async move {
+            Err(UploadError::Failed {
+                name: image.name.into(),
+                reason: START_ROUTE_LOST.into(),
             })
         })
     }

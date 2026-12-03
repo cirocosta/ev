@@ -14,6 +14,7 @@
 pub enum Page {
     /// Home: "What would you like to do?" and the composer.
     Home,
+    Pending,
     /// The viewer's settings.
     Settings,
 }
@@ -23,6 +24,7 @@ impl Page {
     pub fn label(self) -> &'static str {
         match self {
             Page::Home => "New session",
+            Page::Pending => "Preparing session",
             Page::Settings => "Settings",
         }
     }
@@ -34,6 +36,7 @@ pub struct Pages {
     serial: u64,
     home: Option<u64>,
     settings: Option<u64>,
+    pending: std::collections::BTreeSet<u64>,
 }
 
 impl Pages {
@@ -41,6 +44,8 @@ impl Pages {
     pub fn kind(&self, serial: u64) -> Option<Page> {
         if self.home == Some(serial) {
             Some(Page::Home)
+        } else if self.pending.contains(&serial) {
+            Some(Page::Pending)
         } else if self.settings == Some(serial) {
             Some(Page::Settings)
         } else {
@@ -52,6 +57,7 @@ impl Pages {
     pub fn serial(&self, page: Page) -> Option<u64> {
         match page {
             Page::Home => self.home,
+            Page::Pending => None,
             Page::Settings => self.settings,
         }
     }
@@ -66,15 +72,23 @@ impl Pages {
         let serial = self.serial;
         match page {
             Page::Home => self.home = Some(serial),
+            Page::Pending => {
+                self.pending.insert(serial);
+            }
             Page::Settings => self.settings = Some(serial),
         }
         (serial, true)
+    }
+
+    pub fn close_pending(&mut self, serial: u64) {
+        self.pending.remove(&serial);
     }
 
     /// Forgets `page`; returns the serial it had.
     pub fn close(&mut self, page: Page) -> Option<u64> {
         match page {
             Page::Home => self.home.take(),
+            Page::Pending => None,
             Page::Settings => self.settings.take(),
         }
     }

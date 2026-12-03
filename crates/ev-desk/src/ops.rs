@@ -115,6 +115,9 @@ impl Desk {
                     || views.live_terminal_of(&tab.key).is_some()
             },
         );
+        if let Some(route) = restore.start_route {
+            hub.pin_start_route(key, route);
+        }
         if let Some(mut evicted) = opened.evicted {
             self.voice_closed(&evicted.key);
             self.restored
@@ -659,6 +662,14 @@ impl Desk {
             self.notify(crate::archives_ops::QUIT_DELETING.to_owned());
             return true;
         }
+        if let Some((&serial, _)) = self
+            .pending_starts
+            .iter()
+            .find(|(_, pending)| pending.has_local_work())
+        {
+            self.close_pending_start(serial);
+            return true;
+        }
         if let Some(serial) = self.views.first_blocking_file() {
             self.show_file(serial);
             self.notify(QUIT_BLOCKED.to_owned());
@@ -804,7 +815,11 @@ impl Desk {
     }
 
     #[allow(clippy::too_many_lines)] // one dispatch arm per mailbox message
-    pub(crate) fn handle_mail(&mut self, ui: &mut Ui) -> Vec<u64> {
+    pub(crate) fn handle_mail(
+        &mut self,
+        ui: &mut Ui,
+        completed_starts: &mut Vec<(u64, Result<SessionKey, ev_live::RequestError>)>,
+    ) -> Vec<u64> {
         let mut reloads = Vec::new();
         let mut sync_picker = false;
         let mut refill_picker = false;
@@ -841,7 +856,14 @@ impl Desk {
                     self.want(&session, true);
                     self.bring_forward();
                 }
-                Mail::Created(id, answer) => self.created(&id, answer),
+                Mail::Created(id, answer) => {
+                    if let Some(serial) = self.pending_start_serial(&id) {
+                        completed_starts.push((serial, answer));
+                    } else {
+                        self.created(&id, answer);
+                    }
+                }
+                Mail::StartProgress(serial, step) => self.start_progress(serial, step),
                 Mail::HomeDirectories(ticket, answer) => self.home_directories(ticket, answer),
                 Mail::HomeRouteMoved => self.again = true,
                 Mail::Models(machine, models) => {

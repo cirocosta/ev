@@ -137,6 +137,7 @@ pub enum Mail {
     /// The server's answer to a request to start a session: the request's
     /// id, the session or why not.
     Created(String, Result<SessionKey, RequestError>),
+    StartProgress(u64, String),
     HomeDirectories(u64, crate::directory_picker::Reply),
     /// The endpoint of a cached Home listing moved.
     HomeRouteMoved,

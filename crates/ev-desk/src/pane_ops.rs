@@ -87,7 +87,8 @@ impl Desk {
         // a page (Home, Settings) leaves the last conversation active, as
         // it was when pages covered the column: commands and the menus
         // still name it, though it does not show
-        if !matches!(selected, Some(Resource::Page(_))) {
+        if !matches!(selected, Some(Resource::Page(serial)) if self.pages.kind(serial) != Some(crate::pages::Page::Pending))
+        {
             let owner = selected
                 .and_then(|resource| self.resource_owner(resource))
                 .and_then(|owner| self.tabs.find(owner));
@@ -326,6 +327,7 @@ impl Desk {
             Resource::View(serial) => self.close_view(serial),
             Resource::Page(serial) => match self.pages.kind(serial) {
                 Some(crate::pages::Page::Home) => self.close_start(),
+                Some(crate::pages::Page::Pending) => self.close_pending_start(serial),
                 Some(crate::pages::Page::Settings) => {
                     if self.settings.blocks_close() {
                         // show the confirmation even when Settings is hidden
@@ -450,6 +452,30 @@ impl Desk {
 
     pub(crate) fn presented_resource(&self, cx: &EventCx, target: Option<Id>) -> Option<Resource> {
         self.resource_in(cx.geometry(), target)
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn probe_presented_resource_at(
+        &self,
+        geometry: Geometry<'_>,
+        point: ev_draw::geom::Point,
+    ) -> Option<Resource> {
+        self.presented_resource_at(geometry, point)
+    }
+
+    pub(crate) fn presented_resource_at(
+        &self,
+        geometry: Geometry<'_>,
+        point: ev_draw::geom::Point,
+    ) -> Option<Resource> {
+        if geometry.hit(point).is_some_and(|node| node.in_float()) {
+            return None;
+        }
+        self.panes.selected().find(|&resource| {
+            geometry
+                .get(resource_node(resource))
+                .is_some_and(|node| node.rect().intersect(node.clip()).contains(point))
+        })
     }
 
     pub(crate) fn resource_in(

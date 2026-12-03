@@ -1624,9 +1624,35 @@ async fn organizational_project_volume_http_preserves_inputs_and_retry() {
     let source = root.path().join("notes");
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("interview.md"), "original").unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(&source)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-b", "main"]);
+    git(&["add", "interview.md"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-m",
+        "original",
+    ]);
+    let commit = git(&["rev-parse", "HEAD"]);
     let id = "b".repeat(32);
-    let body = json!({"id":id,"project_id":project.id,"inputs":[{"name":"notes","directory":source}],"settings":{"provider":"codex","model":"m","permissions":"ask"}}).to_string();
+    let body = json!({"id":id,"project_id":project.id,"inputs":[{"name":"notes","directory":source},{"name":"extras","repository":source,"branch":"main"}],"settings":{"provider":"codex","model":"m","permissions":"ask"}}).to_string();
     let mut original = None;
+    let mut app = app;
     for _ in 0..2 {
         let response = request(app.clone(), "POST", "/v1/volume-sessions", &body).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -1642,14 +1668,56 @@ async fn organizational_project_volume_http_preserves_inputs_and_retry() {
         let info = &terminal["result"];
         assert_eq!(info["project_id"], project.id);
         assert_eq!(info["provisioning"]["ready"], true);
+        assert_eq!(info["volume"]["inputs"][1]["commit"], commit);
         let copied = std::path::Path::new(info["cwd"].as_str().unwrap()).join("notes/interview.md");
         if let Some(handle) = &original {
             assert_eq!(&info["volume"]["handle"], handle);
             assert_eq!(std::fs::read_to_string(&copied).unwrap(), "edited");
         } else {
+            let milestones: Vec<_> = bytes
+                .split(|b| *b == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_slice::<Value>(line).unwrap())
+                .filter(|event| event["type"] == "progress")
+                .map(|event| event["message"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(
+                &milestones[2..],
+                [
+                    "Checking source notes",
+                    "Resolving Git source extras",
+                    "Creating workspace",
+                    "Copying source notes",
+                    "Preparing checkout extras",
+                    "Finishing workspace setup",
+                ]
+            );
             assert_eq!(std::fs::read_to_string(&copied).unwrap(), "original");
             std::fs::write(&copied, "edited").unwrap();
             original = Some(info["volume"]["handle"].clone());
+            std::fs::write(source.join("interview.md"), "new upstream").unwrap();
+            git(&[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-am",
+                "advance main",
+            ]);
+            assert_ne!(git(&["rev-parse", "HEAD"]), commit);
+            app.volume_jobs.shutdown().await;
+            app.sessions.shutdown().unwrap();
+            let config = (*app.config).clone();
+            drop(app);
+            let (shutdown, _) = tokio::sync::watch::channel(false);
+            app = crate::make_app(
+                config,
+                "secret".into(),
+                shutdown,
+                crate::identity::synthetic(),
+            )
+            .unwrap();
         }
     }
     assert_eq!(
@@ -1662,7 +1730,12 @@ async fn organizational_project_volume_http_preserves_inputs_and_retry() {
 #[tokio::test]
 async fn prepared_stream_serializes_session_error_code_as_text() {
     let (_root, app) = fixture(true);
-    let response = crate::stream::volumes(app.clone(), json!({}), Vec::new());
+    let response = crate::stream::volumes(
+        &app,
+        json!({"id":"a".repeat(32),"inputs":[{"name":"invalid/path","volume":"a".repeat(32)}]}),
+        Vec::new(),
+    )
+    .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -3758,6 +3831,92 @@ async fn rejects_unknown_fields_and_tags_unchanged_listings() {
     );
 }
 #[tokio::test]
+async fn volume_start_survives_disconnection_before_workspace_creation() {
+    use std::time::Duration;
+
+    let (root, mut app) = fixture(true);
+    app.shared_mut().transfers = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+    let held = app.transfers.acquire().await.unwrap();
+    let id = "c".repeat(32);
+    let source = root.path().join("input");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("sample"), "data").unwrap();
+    let setup = json!({"id":id,"inputs":[{"name":"input","directory":source}]}).to_string();
+    let post = || request(app.clone(), "POST", "/v1/volume-sessions", &setup);
+    let first = post().await;
+    assert_eq!(first.status(), StatusCode::OK);
+    drop(first);
+    drop(held);
+
+    let path = format!("/v1/sessions/{id}");
+    let ready = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let response = request(app.clone(), "GET", &path, "").await;
+            if response.status() == StatusCode::OK {
+                let info = value(response).await;
+                if info["provisioning"]["ready"] == true {
+                    break info;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("accepted start finishes without an observer");
+    let bytes = to_bytes(post().await.into_body(), 1 << 20).await.unwrap();
+    let terminal: Value =
+        serde_json::from_slice(bytes.split(|b| *b == b'\n').rev().nth(1).unwrap()).unwrap();
+    assert_eq!(terminal["type"], "result", "{terminal}");
+    assert_eq!(terminal["result"]["volume"], ready["volume"]);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn volume_start_joins_at_capacity_and_shutdown_drains_the_queue() {
+    use std::time::Duration;
+    let (_root, mut app) = fixture(true);
+    app.shared_mut().transfers = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let post = async |app: App, body: Value| {
+        request(app, "POST", "/v1/volume-sessions", &body.to_string()).await
+    };
+    let mut held = Vec::new();
+    for id in 0..crate::api::LONG_WORKERS {
+        let response = post(app.clone(), json!({"id":format!("{id:032x}")})).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        held.push(response);
+    }
+    let id = format!("{:032x}", 0);
+    let joined = post(app.clone(), json!({"id":id})).await;
+    assert_eq!(joined.status(), StatusCode::OK);
+    let changed = post(
+        app.clone(),
+        json!({"id":id,"settings":{"model":"something-else"}}),
+    )
+    .await;
+    assert_eq!(changed.status(), StatusCode::CONFLICT);
+    // Route admission is exercised separately; check that even an admitted
+    // observer from another trust context cannot see this job's state.
+    let mut remote = app.clone();
+    remote.trusted = false;
+    let mismatch =
+        crate::stream::volumes(&remote, json!({"id":id}), remote.environment(Vec::new()));
+    assert!(matches!(mismatch, Err(error) if error.status == StatusCode::CONFLICT));
+    let busy = post(app.clone(), json!({"id":"f".repeat(32)})).await;
+    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(5), app.volume_jobs.shutdown())
+        .await
+        .unwrap();
+    let bytes = to_bytes(joined.into_body(), 1 << 20).await.unwrap();
+    let terminal: Value =
+        serde_json::from_slice(bytes.split(|b| *b == b'\n').rev().nth(1).unwrap()).unwrap();
+    assert_eq!(terminal["type"], "error", "{terminal}");
+    assert_eq!(terminal["status"], 503);
+    assert_eq!(terminal["code"], "source_unavailable");
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn setup_failure_and_retry_change_session_etags() {
     use std::{sync::mpsc, time::Duration};
     use tokio_util::sync::CancellationToken;
@@ -3779,8 +3938,10 @@ async fn setup_failure_and_retry_change_session_etags() {
     let attempt = setup.clone();
     let first = tokio::task::spawn_blocking(move || {
         let gate = std::sync::Mutex::new(Some((copying, released)));
-        manager.create_volumes(attempt, Vec::new(), false, &cancel, &|_| {
-            if let Some((copying, released)) = gate.lock().unwrap().take() {
+        manager.create_volumes(attempt, Vec::new(), false, &cancel, &|step| {
+            if step == "Creating workspace"
+                && let Some((copying, released)) = gate.lock().unwrap().take()
+            {
                 copying.send(()).unwrap();
                 if released.recv_timeout(Duration::from_secs(5)).is_ok() {
                     cancel.cancel();
