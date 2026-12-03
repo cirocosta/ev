@@ -15,7 +15,7 @@ pub struct GraphQuery {
     pub as_of: i64,
 }
 
-/// Numeric answer only. The full aggregate stays with its runtime owner.
+/// A receipt-checked answer; the aggregate is built off the UI thread.
 #[derive(Debug, Default)]
 pub struct GraphSnapshot {
     pub query: Option<GraphQuery>,
@@ -32,6 +32,7 @@ pub struct GraphSnapshot {
     pub replayed_children: usize,
     pub aggregate_ms: i64,
     pub inclusive_ms: i64,
+    pub frame: Option<Arc<GraphFrame>>,
     #[cfg(feature = "probe")]
     dropped: Option<super::probe::SnapshotDrop>,
 }
@@ -95,7 +96,7 @@ pub(crate) struct Numeric {
     wanted: Option<Key>,
     job: Option<Running>,
     completed: Option<(Key, Option<GraphFrame>)>,
-    current: Option<(Key, GraphFrame)>,
+    current: Option<(Key, Arc<GraphFrame>)>,
     published: Publication,
     generation: u64,
     epoch: u64,
@@ -163,7 +164,7 @@ impl Numeric {
             && Some(key) == self.wanted
             && let Some(frame) = frame
         {
-            self.current = Some((key, frame));
+            self.current = Some((key, Arc::new(frame)));
             #[cfg(feature = "probe")]
             self.probe.update(|work| work.retained = true);
         }
@@ -250,6 +251,7 @@ impl Numeric {
                 snap.aggregate_ms = frame.aggregate_ms;
                 snap.inclusive_ms = frame.inclusive_ms;
                 snap.ready = key.ready;
+                snap.frame = Some(Arc::clone(frame));
             }
         }
         snap.generation = self.generation + 1;
@@ -309,7 +311,7 @@ fn run(
         root,
         &children,
         query.range,
-        query.as_of,
+        query.as_of.max(root.at),
         &mut walk,
     )
     .ok();

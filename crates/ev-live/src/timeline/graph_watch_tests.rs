@@ -368,7 +368,9 @@ async fn paused_and_acknowledged_hidden_graphs_do_no_owned_work_on_source_append
         (0, 0, 0)
     );
     watch.set_active(true);
-    snapshot(watch.graph_slot(), |s| s.ready).await;
+    let visible = snapshot(watch.graph_slot(), |s| s.ready).await;
+    let frame = Arc::downgrade(visible.frame.as_ref().expect("visible breakdown"));
+    drop(visible);
     watch.graph_slot().watch(true);
     watch.set_active(false);
     done(
@@ -377,6 +379,8 @@ async fn paused_and_acknowledged_hidden_graphs_do_no_owned_work_on_source_append
     )
     .await;
     assert!(!watch.graph_slot().is_watched());
+    assert!(watch.graph_slot().load().frame.is_none());
+    assert!(frame.upgrade().is_none());
     let work = watch.graph_probe().work();
     let generation = watch.graph_slot().generation();
     let before = owner(&hub, &key).await;
