@@ -156,7 +156,7 @@ impl Desk {
             | Body::Prompt(_)
             | Body::Review(_)
             | Body::Browser(_)
-            | Body::Preview { .. }
+            | Body::Preview(_)
             | Body::Timeline(_) => {}
         }
         self.set_settings_open(false);
@@ -177,11 +177,11 @@ impl Desk {
     pub fn close_view(&mut self, serial: u64) {
         match self.views.get(serial).map(|view| &view.body) {
             Some(Body::File(_)) => return self.close_file(serial),
-            Some(Body::Preview { source, .. }) => {
-                let source = *source;
+            Some(Body::Preview(_)) => {
+                let source = self.preview_source(serial);
                 let focused = self.command_resource() == Some(crate::panes::Resource::View(serial));
-                self.remove_preview_tab(serial, source);
-                if focused {
+                self.remove_preview_tab(serial);
+                if focused && let Some(source) = source {
                     self.show_file(source);
                 }
                 return;
@@ -249,7 +249,7 @@ impl Desk {
 
     /// The Details, Prompt and Files views that go with `session`'s
     /// conversation when it closes: the first two are the session's own;
-    /// Files and file tabs are the folder's and stay.
+    /// Files, file tabs, and previews are the folder's and stay.
     pub(crate) fn close_session_views(&mut self, session: &SessionKey) {
         let bound: Vec<u64> = self
             .views

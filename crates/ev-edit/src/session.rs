@@ -145,6 +145,9 @@ pub struct SaveRequest {
     pub generation: u64,
     /// Names the saved text for the editor's dirty state.
     pub(crate) token: SaveToken,
+    /// The exact buffer state sent, before any subsequent typing.
+    pub snapshot: crate::buffer::Snapshot,
+    pub revision: u64,
 }
 
 /// What a close or reload request comes to.

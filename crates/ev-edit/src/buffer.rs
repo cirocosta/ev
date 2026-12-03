@@ -156,7 +156,7 @@ impl Step {
 
 /// An immutable view of the text at one revision: cheap to make, safe to
 /// hand to another thread.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     rope: Rope,
 }

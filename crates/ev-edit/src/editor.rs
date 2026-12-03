@@ -746,6 +746,8 @@ impl Editor {
                 close,
                 generation,
                 token: self.doc.save_token(),
+                snapshot: self.doc.buffer().snapshot(),
+                revision: self.doc.buffer().revision(),
             }));
         }
     }

@@ -213,11 +213,12 @@ fn only_web_and_mail_links_reach_the_system_and_a_bare_path_is_a_file() {
     // the bare path is the file action, with its line
     assert_eq!(notices.last().cloned().flatten(), None);
     use ev_desk::views::Body;
-    let views = rig.desk().views();
-    let Body::Preview { source, .. } = &views.get(views.shown.unwrap()).unwrap().body else {
-        panic!("expected a preview tab");
-    };
-    let Body::File(tab) = &views.get(*source).unwrap().body else {
+    let desk = rig.desk();
+    let views = desk.views();
+    let source = desk
+        .preview_source(views.shown.unwrap())
+        .expect("expected a preview tab");
+    let Body::File(tab) = &views.get(source).unwrap().body else {
         panic!("expected its source tab");
     };
     assert_eq!(tab.identity.path, "docs/guide.md");

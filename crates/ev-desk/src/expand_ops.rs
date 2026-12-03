@@ -138,11 +138,9 @@ impl Desk {
             self.md_retirement.expanded(self.wiring.hub(), feed.view);
         }
         if let Resource::View(serial) = owner
-            && let Some(serial) = self.preview_file_serial(serial)
             && let Some(view) = self
                 .views
-                .file_mut(serial)
-                .and_then(|tab| tab.preview.as_mut())
+                .preview_mut(serial)
                 .and_then(|preview| preview.expanded.take())
         {
             self.md_retirement.expanded(self.wiring.hub(), view);
@@ -163,9 +161,8 @@ impl Desk {
                 || !match owner {
                     Resource::Page(_) => false,
                     Resource::View(serial) => self
-                        .preview_file_serial(serial)
-                        .and_then(|source| self.views.file(source))
-                        .and_then(|tab| tab.preview.as_ref())
+                        .views
+                        .preview(serial)
                         .is_some_and(|p| p.expanded.is_some()),
                     Resource::Session(serial) => self
                         .expansion
@@ -314,20 +311,13 @@ impl Desk {
             self.resource_visible(crate::panes::Resource::View(view.serial))
                 .then_some(view.serial)
                 .filter(|serial| {
-                    self.preview_file_serial(*serial)
-                        .and_then(|source| self.views.file(source))
-                        .and_then(|tab| tab.preview.as_ref())
+                    self.views
+                        .preview(*serial)
                         .is_some_and(|preview| target.is_some() && target == preview.presented_node)
                 })
         });
         let Some(serial) = serial else { return };
-        let Some(tab) = self
-            .preview_file_serial(serial)
-            .and_then(|source| self.views.file_mut(source))
-        else {
-            return;
-        };
-        let Some(preview) = tab.preview.as_mut() else {
+        let Some(preview) = self.views.preview(serial) else {
             return;
         };
         if target != preview.presented_node || target.is_none() {
@@ -345,8 +335,19 @@ impl Desk {
                 let Some((key, name)) = preview.ready_image(hit.index, hit.id) else {
                     return;
                 };
-                let session = tab.session().clone();
-                self.open_workspace_preview(key, session, name)
+                let Some(session) = self
+                    .views
+                    .companion(serial)
+                    .map(|tab| &tab.session)
+                    .or_else(|| {
+                        self.views
+                            .file(serial)
+                            .map(crate::file_tabs::FileTab::session)
+                    })
+                else {
+                    return;
+                };
+                self.open_workspace_preview(key, session.clone(), name)
             }
             Some(crate::feed::hit::EXPAND | crate::feed::hit::EXPAND_CONTROL)
                 if !preview.list().feed().sources().contains(&hit.id) =>
@@ -365,17 +366,11 @@ impl Desk {
     // input validates the presented hit first; synthetic poses share only
     // the accepted row's ready scene construction, never release capture.
     pub(crate) fn open_ready_expansion(&mut self, serial: u64, row: u64) -> bool {
-        let Some(source) = self.preview_file_serial(serial) else {
-            return false;
-        };
-        let Some(preview) = self
-            .views
-            .file_mut(source)
-            .and_then(|tab| tab.preview.as_mut())
-        else {
+        let Some(preview) = self.views.preview_mut(serial) else {
             return false;
         };
         if self.expansion.owner.is_some()
+            || preview.shown().is_none()
             || preview.expanded.is_some()
             || preview.list().feed().sources().contains(&row)
         {
@@ -459,10 +454,7 @@ impl Desk {
             if !self.resource_visible(Resource::View(view.serial)) {
                 return None;
             }
-            let preview = self
-                .preview_file_serial(view.serial)
-                .and_then(|source| self.views.file(source))
-                .and_then(|tab| tab.preview.as_deref())?;
+            let preview = self.views.preview(view.serial)?;
             if !preview.view.presented_clip().contains(point) {
                 return None;
             }
@@ -532,15 +524,7 @@ impl Desk {
         match self.expansion.owner? {
             Resource::Page(_) => None,
             Resource::Session(_) => Some(&mut self.expansion.feed.as_mut()?.view),
-            Resource::View(serial) => {
-                let source = self.preview_file_serial(serial)?;
-                self.views
-                    .file_mut(source)?
-                    .preview
-                    .as_mut()?
-                    .expanded
-                    .as_deref_mut()
-            }
+            Resource::View(serial) => self.views.preview_mut(serial)?.expanded.as_deref_mut(),
         }
     }
 
@@ -647,11 +631,7 @@ impl Desk {
                 &self.md_retirement,
             );
         } else if let Some(Resource::View(serial)) = self.expansion.owner
-            && let Some(serial) = self.preview_file_serial(serial)
-            && let Some(preview) = self
-                .views
-                .file_mut(serial)
-                .and_then(|tab| tab.preview.as_mut())
+            && let Some(preview) = self.views.preview_mut(serial)
         {
             preview.declare_expansion(ui, self.wiring.hub(), &self.md_retirement);
         } else if let Some(owner) = self.expansion.restore.take()
@@ -660,9 +640,8 @@ impl Desk {
             let node = match owner {
                 Resource::Page(_) => None,
                 Resource::View(serial) => self
-                    .preview_file_serial(serial)
-                    .and_then(|source| self.views.file(source))
-                    .and_then(|tab| tab.preview.as_ref())
+                    .views
+                    .preview(serial)
                     .and_then(|preview| preview.presented_node),
                 Resource::Session(serial) => self
                     .tabs
@@ -714,14 +693,7 @@ impl Desk {
         let Some(Resource::View(serial)) = self.expansion.owner else {
             return;
         };
-        let Some(serial) = self.preview_file_serial(serial) else {
-            return;
-        };
-        let Some(preview) = self
-            .views
-            .file_mut(serial)
-            .and_then(|tab| tab.preview.as_mut())
-        else {
+        let Some(preview) = self.views.preview_mut(serial) else {
             return;
         };
         if !preview
@@ -734,8 +706,7 @@ impl Desk {
         self.finalize_expansion_file(cx, serial);
         if self
             .views
-            .file_mut(serial)
-            .and_then(|tab| tab.preview.as_ref())
+            .preview(serial)
             .is_none_or(|p| p.expanded.is_none())
         {
             // adoption retired the view; the outgoing gesture is still ours.
@@ -750,12 +721,9 @@ impl Desk {
         self.expansion
             .owner
             .and_then(|owner| match owner {
-                Resource::View(serial) => self
-                    .preview_file_serial(serial)
-                    .and_then(|source| self.views.file(source)),
+                Resource::View(serial) => self.views.preview(serial),
                 Resource::Session(_) | Resource::Page(_) => None,
             })
-            .and_then(|tab| tab.preview.as_ref())
             .and_then(|p| p.expanded.as_ref())
             .is_some_and(|v| v.waiting())
     }

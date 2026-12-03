@@ -11,8 +11,14 @@ To try it, open a session, press `cmd-p`, and pick a Markdown file. The
 file opens in the Vim editor. Choose **Open Preview** or press `cmd-shift-v`
 to open or focus a separate read-only tab. Drag that tab beside the editor
 to see unsaved edits render while you type. Press `cmd-shift-v` in the
-preview to return to the editor. Both keys are defaults; see
+preview to return to its open editor. Both keys are defaults; see
 [Commands](commands.md).
+
+Closing the editor leaves the preview open in its pane. If the editor asks
+about unsaved changes, **Save** leaves the saved edits in the preview,
+**Discard draft** leaves the last saved version, and **Cancel** keeps both
+tabs and the draft. To resume live previews, reopen the file in the same
+workspace and choose **Open Preview** to focus the existing tab.
 
 Files are read and written by the ev server that owns the session, in that
 session's workspace. The viewer never opens a path on your Mac.
