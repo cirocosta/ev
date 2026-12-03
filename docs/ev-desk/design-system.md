@@ -15,17 +15,16 @@ or a [gallery specimen](component-gallery.md).
 | Role | Meaning |
 | --- | --- |
 | Primary | Ink fill for the principal action in a region. |
-| Attention | Amber for a state waiting on the reader and the action that answers it. |
+| Attention | Amber for approvals and other attention states, except questions. |
 | Selection | Neutral fill; keyboard selection in a list uses the row highlight. |
 | Running | Neutral text and a spinner or dot. |
 | Success / danger | Done, added and connected / failed, removed and destructive. |
 | Blue | Navigation and keyboard focus. |
-| Mode context | Plan violet, Goal teal, Question blue; context remains distinct from an attention action. |
+| Mode context | Plan violet, Goal teal, Question blue. |
 
-The mode distinction follows the composer specimens reviewed in
-[#916](https://github.com/cirocosta/ev/pull/916#issuecomment-6947545094).
-A blue Question heading does not make a waiting-status badge or answer-submit
-action blue. Disabled controls and informational notices do not imply attention.
+Use the same question blue for the sidebar status, the feed entry point,
+and the answer composer, including its enabled Next question and Send answers
+buttons. Disabled controls stay neutral.
 
 `TEXT` and `TEXT_2` must meet 4.5:1 on their actual composited surface, including
 selection and focus. A result count, configuration state, recovery instruction

@@ -1883,7 +1883,6 @@ pub(crate) fn show(
             let auxiliary = Style::column().size(Sizing::GROW, Sizing::FIT);
             ui.scroll(Id::new("feedback"), &auxiliary, |ui| {
                 if view.question.is_some() {
-                    // amber answers the wait; the mode heading keeps its context hue
                     let aside = Style::row()
                         .size(Sizing::GROW, Sizing::FIT)
                         .padding(Edges::xy(bleed::READING, 0.0));
