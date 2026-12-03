@@ -84,6 +84,13 @@ impl Desk {
     /// Projects only the command selection for legacy command/API readers.
     pub(crate) fn derive_selection(&mut self) {
         let selected = self.command_resource();
+        if let Some(request) = self.preview_return
+            && (request.pane != self.panes.command()
+                || selected != Some(Resource::View(request.preview))
+                || self.covered())
+        {
+            self.preview_return = None;
+        }
         // a page (Home, Settings) leaves the last conversation active, as
         // it was when pages covered the column: commands and the menus
         // still name it, though it does not show

@@ -314,6 +314,233 @@ fn closing_a_clean_editor_keeps_its_preview() {
     assert!(rig.desk().views().get(reopened).is_some());
 }
 
+#[test]
+fn detached_preview_shortcut_reopens_at_its_top_line() {
+    detached_preview_return(ReturnIntervention::None);
+}
+
+#[test]
+fn detached_preview_shortcut_does_not_focus_after_another_selection() {
+    detached_preview_return(ReturnIntervention::SelectSession);
+}
+
+#[test]
+fn detached_preview_command_stays_stale_after_returning_to_the_preview() {
+    detached_preview_return(ReturnIntervention::ReselectPreview);
+}
+
+#[test]
+fn detached_preview_read_does_not_override_a_newer_editor_open() {
+    detached_preview_return(ReturnIntervention::OpenEditor);
+}
+
+#[derive(Clone, Copy)]
+enum ReturnIntervention {
+    None,
+    SelectSession,
+    ReselectPreview,
+    OpenEditor,
+}
+
+fn detached_preview_return(intervene: ReturnIntervention) {
+    use ev_desk::panes::Resource;
+    use ev_desk::views::Body;
+
+    let text = (0..120).fold(String::new(), |mut text, n| {
+        writeln!(text, "## Section {n}\n\nParagraph {n}.\n").unwrap();
+        text
+    });
+    let (mut rig, bus) = with_file("notes.md", &text);
+    rig.resize(1440.0, 900.0);
+    let original = rig.desk().file_tabs().shown_tab().unwrap();
+    let (editor, identity, session) = (
+        original.serial,
+        original.identity.clone(),
+        original.session().clone(),
+    );
+    rig.click_label("Open Preview");
+    let preview = rig.desk().views().shown.unwrap();
+    rig.settle("preview draws", |desk| {
+        desk.shown_preview().is_some_and(|p| p.drawn())
+    });
+    move_preview_beside(&mut rig);
+    let pane = rig.desk().panes().placement(Resource::View(preview));
+    let tabs = rig.desk().tabs();
+    let other = tabs.get(tabs.active().unwrap()).unwrap().serial;
+    let top = 200;
+    rig.desk().shown_preview_mut().unwrap().show_line(top);
+    rig.nudge();
+    assert_eq!(rig.desk().shown_preview().unwrap().top_line(), Some(top));
+    rig.desk().close_view(editor);
+    rig.desk().show_view(preview);
+    rig.nudge();
+    assert_eq!(rig.desk().preview_source(preview), None);
+    if matches!(intervene, ReturnIntervention::ReselectPreview) {
+        rig.desk().run(ev_desk::keys::Action::ToggleFilePreview);
+        rig.nudge();
+    } else {
+        rig.key(Key::char('v'), Modifiers::META | Modifiers::SHIFT, code::V);
+    }
+    rig.settle("detached preview requests a source read", |_| {
+        bus.file_calls().len() == 2
+    });
+    assert_eq!(bus.file_calls()[0], bus.file_calls()[1]);
+    assert_eq!(rig.desk().views().shown, Some(preview), "read still held");
+    let newer_line = 6;
+    match intervene {
+        ReturnIntervention::SelectSession | ReturnIntervention::ReselectPreview => {
+            let at = rig.desk().tabs().find_serial(other).unwrap();
+            rig.desk().activate_tab(at);
+            rig.nudge();
+            if matches!(intervene, ReturnIntervention::ReselectPreview) {
+                rig.desk().show_view(preview);
+                rig.nudge();
+            }
+        }
+        ReturnIntervention::OpenEditor => {
+            rig.desk().open_file("notes.md", newer_line);
+            rig.nudge();
+            assert_eq!(bus.file_calls().len(), 2, "reuse the held read");
+        }
+        ReturnIntervention::None => {}
+    }
+    load(&mut rig, &bus, 1, &text);
+    assert_eq!(rig.desk().panes().placement(Resource::View(preview)), pane);
+    let desk = rig.desk();
+    let (reopened, tab) = desk
+        .views()
+        .iter()
+        .find_map(|view| match &view.body {
+            Body::File(tab) => Some((view.serial, tab)),
+            _ => None,
+        })
+        .expect("reopened editor");
+    assert_ne!(reopened, editor);
+    assert_eq!(tab.identity, identity);
+    assert_eq!(tab.session(), &session);
+    let expected_line = if matches!(intervene, ReturnIntervention::OpenEditor) {
+        newer_line - 1
+    } else {
+        top
+    };
+    assert_eq!(tab.host.editor().document().line(), expected_line as usize);
+    assert_eq!(desk.preview_source(preview), Some(reopened));
+    match intervene {
+        ReturnIntervention::SelectSession => {
+            assert_eq!(desk.views().shown, None, "session remains selected");
+        }
+        ReturnIntervention::ReselectPreview => assert_eq!(
+            desk.views().shown,
+            Some(preview),
+            "preview remains selected"
+        ),
+        ReturnIntervention::OpenEditor => {
+            assert_eq!(desk.views().shown, Some(reopened));
+            assert_eq!(
+                tab.host.editor().visible_lines().start,
+                0,
+                "no stale scroll"
+            );
+            assert!(
+                tab.host
+                    .editor()
+                    .visible_lines()
+                    .contains(&(expected_line as usize)),
+                "newer line {expected_line} not in {:?}",
+                tab.host.editor().visible_lines()
+            );
+        }
+        ReturnIntervention::None => {
+            assert_eq!(desk.views().shown, Some(reopened));
+            assert_eq!(tab.host.editor().visible_lines().start, top as usize);
+        }
+    }
+}
+
+#[test]
+fn detached_preview_return_waits_for_the_shared_editor_save() {
+    detached_preview_return_during_shared_editor_save(false);
+}
+
+#[test]
+fn a_new_open_on_the_saving_route_supersedes_the_detached_preview_return() {
+    detached_preview_return_during_shared_editor_save(true);
+}
+
+fn detached_preview_return_during_shared_editor_save(supersede: bool) {
+    use ev_desk::panes::Resource;
+    use ev_live::SessionKey;
+
+    let (mut rig, bus) = with_file("notes.md", "# Shared notes\n");
+    let original = rig.desk().file_tabs().shown_tab().unwrap();
+    let (editor, a) = (original.serial, original.session().clone());
+    rig.click_label("Open Preview");
+    let preview = rig.desk().views().shown.unwrap();
+    rig.settle("preview draws", |desk| {
+        desk.shown_preview().is_some_and(|p| p.drawn())
+    });
+    move_preview_beside(&mut rig);
+    let pane = rig.desk().panes().placement(Resource::View(preview));
+
+    let b = SessionKey::new(&a.machine, "second");
+    rig.desk().open_session(&b);
+    rig.settle("B's shared workspace is confirmed", |desk| {
+        desk.feed().is_some_and(|feed| {
+            let facts = &feed.snapshot().facts;
+            feed.key() == &b && facts.native_file_root && facts.cwd.as_ref() == "/w"
+        })
+    });
+    rig.desk().open_file("notes.md", 0);
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    assert_eq!(rig.desk().file_tabs().shown_tab().unwrap().session(), &b);
+    assert_eq!(rig.desk().preview_source(preview), None);
+    rig.nudge();
+    type_in_editor(&mut rig, "Draft: ");
+    rig.key(Key::char('s'), Modifiers::META, code::S);
+    rig.settle("B's save is held", |_| bus.file_calls().len() == 2);
+    assert!(rig.desk().file_tabs().shown_tab().unwrap().host.saving());
+
+    rig.desk().show_view(preview);
+    rig.desk().run(ev_desk::keys::Action::ToggleFilePreview);
+    rig.pump();
+    assert_eq!(bus.file_calls().len(), 2, "no read ahead of B's save");
+    assert_eq!(rig.desk().views().len(), 2, "one editor and one preview");
+    assert_eq!(rig.desk().views().shown, Some(preview));
+    assert_eq!(rig.desk().preview_source(preview), None);
+    assert_eq!(rig.desk().panes().placement(Resource::View(preview)), pane);
+
+    if supersede {
+        rig.desk().open_session(&b);
+        rig.desk().open_file("notes.md", 0);
+        assert_eq!(rig.desk().views().shown, Some(editor));
+        let tab = rig.desk().file_tabs().shown_tab().unwrap();
+        assert_eq!(tab.session(), &b);
+        assert!(tab.host.saving());
+    }
+    bus.answer_save(1, Ok("v2"));
+    if supersede {
+        rig.settle("B's save is acknowledged", |desk| {
+            desk.file_tabs()
+                .shown_tab()
+                .is_some_and(|tab| !tab.host.saving() && !tab.dirty())
+        });
+        assert_eq!(rig.desk().preview_source(preview), None, "A stays detached");
+    } else {
+        rig.settle("A's preview reattaches to the admitted editor", |desk| {
+            desk.preview_source(preview) == Some(editor)
+        });
+    }
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    let expected_session = if supersede { &b } else { &a };
+    assert_eq!(
+        rig.desk().file_tabs().shown_tab().unwrap().session(),
+        expected_session
+    );
+    assert_eq!(rig.desk().views().len(), 2);
+    assert_eq!(rig.desk().panes().placement(Resource::View(preview)), pane);
+    assert_eq!(bus.file_calls().len(), 2, "keep the acknowledged buffer");
+}
+
 fn dirty_companion() -> (Rig, Bus, u64, u64) {
     let (mut rig, bus) = with_file("notes.md", "Saved revision\n");
     let editor = rig.desk().views().shown.unwrap();
