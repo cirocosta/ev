@@ -101,7 +101,11 @@ impl Desk {
             Some(Resource::Page(serial)) => self.pages.kind(serial),
             _ => None,
         };
-        self.settings_open = page == Some(crate::pages::Page::Settings);
+        let settings_open = page == Some(crate::pages::Page::Settings);
+        if self.settings_open && !settings_open {
+            self.settings.providers.cancel_recovery();
+        }
+        self.settings_open = settings_open;
         self.home_shown = page == Some(crate::pages::Page::Home);
     }
 
@@ -196,6 +200,11 @@ impl Desk {
                 }
             }
             Resource::View(serial) => self.show_view(serial),
+            Resource::Page(serial)
+                if self.pages.kind(serial) == Some(crate::pages::Page::Settings) =>
+            {
+                self.set_settings_open(true);
+            }
             Resource::Page(_) => {
                 self.panes.select(resource);
                 self.derive_selection();
@@ -318,9 +327,10 @@ impl Desk {
             Resource::Page(serial) => match self.pages.kind(serial) {
                 Some(crate::pages::Page::Home) => self.close_start(),
                 Some(crate::pages::Page::Settings) => {
-                    // edits that would be lost ask first, in view
-                    self.panes.select(resource);
-                    self.derive_selection();
+                    if self.settings.blocks_close() {
+                        // show the confirmation even when Settings is hidden
+                        self.set_settings_open(true);
+                    }
                     self.request_close_settings();
                 }
                 None => {}
