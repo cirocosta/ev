@@ -311,12 +311,15 @@ fn partial_table_rows_and_shape_changes_match_the_full_parser() {
         "| alpha |",
         "alpha | 12\n",
         "---x | 12 |\n",
+        "\u{a0}\n| much wider | 12 |\n",
         "\nOutside the table.\n",
     ] {
         let text = format!("{table}{tail}");
         check_markdown_prefixes(
             &text,
-            std::iter::once(table.len()).chain(table.len() + 1..=text.len()),
+            tail.char_indices()
+                .map(|(at, _)| table.len() + at)
+                .chain([text.len()]),
         );
     }
 }

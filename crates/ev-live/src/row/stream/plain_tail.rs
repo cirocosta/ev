@@ -70,6 +70,10 @@ impl PlainTail {
         else {
             return;
         };
+        // the first empty list item can still become a plain item.
+        if matches!(shape, Shape::List) && matches!(src, "-" | "- ") {
+            return;
+        }
         *self = match shape.cut(src) {
             Some((at, settled)) if shape.matches_rows(blocks, settled) => Self::Ready {
                 shape,
