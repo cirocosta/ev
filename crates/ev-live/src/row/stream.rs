@@ -229,16 +229,20 @@ fn provisional_top(parsed: &Parsed, src: &str) -> Option<Top> {
         )
         && !src[last.start..].contains('\n')
         && let Some((before_line, _)) = src[..last.start].rsplit_once('\n')
-        && !before_line
-            .rsplit('\n')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .is_empty()
+        && !is_blank_line(before_line.rsplit('\n').next().unwrap_or(""))
     {
         return Some(*previous);
     }
     Some(last)
+}
+
+// match pulldown-cmark's blank-line scan for a line split on LF.
+fn is_blank_line(line: &str) -> bool {
+    matches!(
+        line.trim_start_matches([' ', '\t', '\x0b', '\x0c'])
+            .as_bytes(),
+        [] | [b'\r', ..]
+    )
 }
 
 /// Parses the suffix and reports how many bytes were prepended for a resumed fence.
@@ -462,31 +466,46 @@ mod perf_tests {
     use super::*;
 
     #[test]
-    fn settled_quote_paragraphs_are_outside_the_next_parse() {
-        const PARAGRAPH: &str = "> A settled quote paragraph.\n>\n";
-        for history in [64, 4096] {
-            let mut text = PARAGRAPH.repeat(history);
-            let mut stream = StreamState::default();
-            let mut rev = 0;
-            let mut next_rev = || {
-                rev += 1;
-                rev
-            };
-            stream.update(RowId(10), 1, &text, &mut next_rev);
-            let old_rows = stream.rows().to_vec();
-            text.push_str("> A new paragraph.");
-            markdown::work::start();
-            let (first, old_len) = stream.update(RowId(10), 1, &text, &mut next_rev);
-            let (read, _) = markdown::work::finish();
-            assert_eq!((first, old_len), (history - 1, history));
-            assert_eq!(stream.rows().len(), history + 1);
-            assert!(
-                stream.rows()[..history - 1]
-                    .iter()
-                    .zip(&old_rows)
-                    .all(|(new, old)| new.same(old))
-            );
-            assert_eq!(read, PARAGRAPH.len() + "> A new paragraph.".len());
+    fn settled_plain_rows_are_outside_the_next_parse() {
+        for (item, append, prefixes) in [
+            (
+                "> A settled quote paragraph.\n>\n",
+                "> A new paragraph.",
+                &[][..],
+            ),
+            (
+                "- A settled list item.\n",
+                "- A new item.",
+                &["-", "- "][..],
+            ),
+        ] {
+            for history in [64, 4096] {
+                let mut text = item.repeat(history);
+                let mut stream = StreamState::default();
+                let mut rev = 0;
+                let mut next_rev = || {
+                    rev += 1;
+                    rev
+                };
+                for prefix in prefixes {
+                    stream.update(RowId(10), 1, prefix, &mut next_rev);
+                }
+                stream.update(RowId(10), 1, &text, &mut next_rev);
+                let old_rows = stream.rows().to_vec();
+                text.push_str(append);
+                markdown::work::start();
+                let (first, old_len) = stream.update(RowId(10), 1, &text, &mut next_rev);
+                let (read, _) = markdown::work::finish();
+                assert_eq!(read, item.len() + append.len(), "{item:?}, {history} rows");
+                assert_eq!((first, old_len), (history - 1, history));
+                assert_eq!(stream.rows().len(), history + 1);
+                assert!(
+                    stream.rows()[..history - 1]
+                        .iter()
+                        .zip(&old_rows)
+                        .all(|(new, old)| new.same(old))
+                );
+            }
         }
     }
 }
