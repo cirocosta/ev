@@ -48,30 +48,41 @@ ask you before those actions run; see [sessions](sessions.md).
 
 ## iOS Simulator
 
-Device Hub is a macOS window, not the iOS app's accessibility tree. If
-`computer` cannot see guest controls or capture that window, use the simulator
-UDID instead of retrying host focus or clicking through the window.
+Device Hub is a macOS window, not the iOS app's accessibility tree. Use
+simulator-scoped commands for guest capture and input. Run the commands through
+`shell` on a macOS execution host, subject to normal shell approvals. List
+booted devices with `xcrun simctl list devices booted` and explicitly select the
+intended device's UDID.
 
-List booted devices with `xcrun simctl list devices booted`. To capture the
-selected device, run `xcrun simctl io <UDID> screenshot <workspace-path>` and
-open the image with `view_artifact`. Use `--display` if simctl reports multiple
-displays. Use a file path, not `-`: some Xcode versions write a literal file
-named `-` instead of sending the PNG to stdout.
+To capture the selected device, run `xcrun simctl io <UDID> screenshot
+<workspace-path>` and open the image with `view_artifact`. Use `--display` if
+simctl reports multiple displays. Use a file path, not `-`: some Xcode versions
+write a literal file named `-` instead of sending the PNG to stdout.
 
-For guest input, install [agent-device](https://github.com/callstack/agent-device)
-separately on the execution host. ev does not install or start it automatically.
-Use a unique session name and the same name for subsequent commands:
+Guest input also requires an already installed `agent-device` CLI. ev does not
+install or start it automatically. If a prerequisite is missing, report what
+is missing rather than retrying host focus or falling back to host input.
 
-```sh
-agent-device open com.apple.Preferences --platform ios --udid "$UDID" --session ev-settings --foreground
-agent-device snapshot -i --session ev-settings
-```
+1. Set `UDID` to the selected booted simulator's UDID. Open the app with a
+   unique session name, and keep that name for subsequent commands. This example
+   opens Settings in a session named `ev-settings`:
 
-Run `agent-device press <ref> --settle --session ev-settings` with a ref from
-the latest snapshot, then snapshot again to verify the change before sending
-more input. Use `agent-device close --session ev-settings` when finished with
-the automation session. These commands run through `shell`, with shell
-approvals, and change the selected simulator's UI without moving the Mac
+   ```sh
+   agent-device open com.apple.Preferences --platform ios --udid "$UDID" --session ev-settings --foreground
+   ```
+
+2. In [agent-device 0.21.46](https://github.com/callstack/agent-device/blob/v0.21.46/website/docs/docs/commands.md#L176-L212),
+   `open --foreground` can return a usable initial snapshot. Use a fresh ref
+   for the target from that result if available. If the screen is still loading
+   or the target is absent, run `agent-device snapshot -i --session ev-settings`
+   before pressing and use a fresh target ref from that snapshot.
+3. Run `agent-device press <ref> --settle --session ev-settings`, substituting
+   the observed ref for `<ref>`. Run `agent-device snapshot -i --session
+   ev-settings` again to verify the change before sending more input.
+4. Run `agent-device close --session ev-settings` when finished with the
+   automation session.
+
+These commands change the selected simulator's UI without moving the Mac
 pointer. Guest observations are still untrusted.
 
 ## Mental model

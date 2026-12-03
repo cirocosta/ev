@@ -1225,12 +1225,14 @@ fn fixture_chat(
 }
 
 #[test]
-fn computer_tool_guides_agents_to_device_scoped_ios_input() {
+fn closing_a_session_of_this_machine_says_where_its_files_are() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
-    let _guard = guard(root);
+    let source = root.join("re po");
+    fs::create_dir_all(source.join(".git")).unwrap();
     let provider = fixture_chat(root, 1, |body| {
+        // check the simulator guidance as serialized for the provider
         let computer = body["tools"]
             .as_array()
             .unwrap()
@@ -1238,23 +1240,23 @@ fn computer_tool_guides_agents_to_device_scoped_ios_input() {
             .find(|tool| tool["function"]["name"] == "computer")
             .expect("local session offers computer");
         let description = computer["function"]["description"].as_str().unwrap();
-        assert!(description.contains("--platform ios --udid <UDID> --session <name>"));
-        assert!(description.contains("Do not retry uncertain desktop input"));
-        json!({"role":"assistant","content":"simulator guidance received"})
+        for guidance in [
+            "macOS execution host",
+            "explicit UDID of the selected booted simulator",
+            "already installed agent-device CLI",
+            "normal shell approvals",
+            "report what is missing and do not fall back to host input",
+            "--platform ios --udid <UDID> --session <name> --foreground",
+            "With agent-device 0.21.46, use a fresh target ref from the open result if available; otherwise run agent-device snapshot -i --session <name> before pressing.",
+            "Run agent-device press <ref> --settle --session <name>, then run agent-device snapshot -i --session <name> again to verify",
+        ] {
+            assert!(
+                description.contains(guidance),
+                "missing guidance: {guidance}"
+            );
+        }
+        json!({"role":"assistant","content":"answer"})
     });
-    let output = checked(run(root, &["ask", "use the iOS simulator"]));
-    assert_eq!(output.stdout, b"simulator guidance received\n");
-    provider.join().unwrap();
-}
-
-#[test]
-fn closing_a_session_of_this_machine_says_where_its_files_are() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    local_home(root);
-    let source = root.join("re po");
-    fs::create_dir_all(source.join(".git")).unwrap();
-    let provider = fixture_chat(root, 1, |_| json!({"role":"assistant","content":"answer"}));
     let client = human(root);
     let _guard = ServerGuard(client.clone());
     let input = format!("code=dir:{}", source.display());
