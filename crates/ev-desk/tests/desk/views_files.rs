@@ -773,6 +773,95 @@ fn a_fresh_folder_opens_while_repeated_refreshes_coalesce() {
 }
 
 #[test]
+fn refresh_skips_collapsed_descendants_and_revalidates_on_reveal() {
+    use ev_desk::keys::{Action, PaneAction};
+
+    for count in [2, 80] {
+        let (mut rig, bus) = listed(&["sibling/", "vendor/"]);
+        rig.resize(900.0, 5200.0);
+        let children: Vec<_> = (0..count).map(|i| format!("child{i:02}/")).collect();
+        let names: Vec<_> = children.iter().map(String::as_str).collect();
+        let mut load = |label: &str, entries: &[&str]| {
+            let index = bus.dir_calls().len();
+            let consumed = rig.desk().listings_consumed();
+            click(&mut rig, label);
+            rig.settle(&format!("{label} requested"), |_| {
+                bus.dir_calls().len() > index
+            });
+            bus.answer_dir(index, Ok(entries));
+            rig.settle("folder displayed", |desk| {
+                desk.listings_consumed() > consumed
+            });
+        };
+        load("sibling", &["old-sibling.txt"]);
+        load("vendor", &names);
+        for name in &names {
+            load(name.trim_end_matches('/'), &["cached.txt"]);
+        }
+        click(&mut rig, "vendor");
+        rig.pump();
+        assert!(tree_node(&rig, "cached.txt").is_none());
+        rig.desk().run(Action::Pane(PaneAction::Merge));
+        rig.nudge();
+        let serial = rig.desk().views().shown.unwrap();
+        for from_turn in [true, false] {
+            let selected = bus.dir_calls().len();
+            let started = bus.dir_polled.lock().unwrap().len();
+            let consumed = rig.desk().listings_consumed();
+            if from_turn {
+                bus.append(r#"{"seq":7,"time":"2026-10-18T11:00:00Z","type":"turn.start","turn_start":{"id":"refresh"}}"#);
+                rig.settle("turn seen", |desk| {
+                    desk.tabs().get(0).unwrap().data.facts().running
+                });
+                bus.append(r#"{"seq":8,"time":"2026-10-18T11:00:01Z","type":"turn.end","turn_end":{"id":"refresh","status":"done"}}"#);
+            } else {
+                rig.desk().activate_tab(0);
+                rig.pump();
+                rig.desk().show_view(serial);
+                rig.nudge();
+            }
+            rig.settle("both visible reads started", |_| {
+                bus.dir_polled.lock().unwrap().len() >= started + 2
+            });
+            assert_eq!(bus.dir_calls()[selected..], ["", "sibling"]);
+            bus.answer_dir(selected + 1, Ok(&["updated-sibling.txt"]));
+            rig.settle("sibling adopted before root is released", |desk| {
+                desk.listings_consumed() == consumed + 1
+            });
+            assert!(tree_node(&rig, "updated-sibling.txt").is_some());
+            assert_eq!(bus.dir_polled.lock().unwrap().len(), started + 2);
+            bus.answer_dir(selected, Ok(&["sibling/", "vendor/"]));
+            rig.settle("root adopted", |desk| {
+                desk.listings_consumed() == consumed + 2
+            });
+        }
+
+        let selected = bus.dir_calls().len();
+        let started = bus.dir_polled.lock().unwrap().len();
+        click(&mut rig, "vendor");
+        rig.pump();
+        assert!(tree_node(&rig, "cached.txt").is_some());
+        let mut child = None;
+        rig.settle("a child request reached transport", |_| {
+            child = bus.dir_polled.lock().unwrap()[started..]
+                .iter()
+                .find_map(|(_, path)| path.starts_with("vendor/child").then(|| path.clone()));
+            child.is_some()
+        });
+        let child = child.unwrap();
+        let index = bus
+            .dir_calls()
+            .iter()
+            .enumerate()
+            .skip(selected)
+            .find_map(|(index, path)| (*path == child).then_some(index))
+            .unwrap();
+        bus.answer_dir(index, Ok(&["updated-child.txt"]));
+        rig.until_shown("updated-child.txt");
+    }
+}
+
+#[test]
 fn a_refresh_before_the_replacement_starts_uses_its_first_listing() {
     refresh_across_retarget(false, true);
 }

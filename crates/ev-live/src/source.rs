@@ -133,6 +133,13 @@ pub type OpenFile = Result<(FileContent, Option<DeferredHead>), crate::FileReadE
 #[derive(Clone, Debug)]
 pub struct FolderRoute(pub(crate) Arc<AtomicBool>);
 
+impl FolderRoute {
+    /// Whether this endpoint still owns the route that supplied a listing.
+    pub fn is_current(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 impl<T: PartialEq> PartialEq for FolderRead<T> {
     fn eq(&self, other: &Self) -> bool {
         let same_route = match (&self.current, &other.current) {

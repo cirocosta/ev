@@ -239,10 +239,10 @@ impl Desk {
     /// screen stays until their answers come. A tree that never showed
     /// asks for its root when it first does.
     pub(crate) fn refresh_files(&mut self, session: &SessionKey) {
-        let Some(tree) = self.files.get(session) else {
+        let Some(tree) = self.files.get_mut(session) else {
             return;
         };
-        for path in tree.visible_if_started() {
+        for path in tree.refresh_paths() {
             self.refresh_folder(session, &path);
         }
     }

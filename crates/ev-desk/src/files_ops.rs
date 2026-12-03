@@ -3,6 +3,7 @@
 //! when it exposes a listing whose badges were deferred.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use ev_live::{DirectoryStatus, FolderRead, SessionKey};
 
@@ -36,14 +37,15 @@ impl Desk {
         refresh: bool,
         root: &Arc<str>,
     ) {
-        let mut paths = std::mem::take(&mut out.load);
-        if refresh && let Some(tree) = self.files.get(key) {
-            // the root and the open folders again: what is on screen
-            // stays until their answers come
-            paths = tree.visible();
+        if refresh {
+            self.refresh_files(key);
+        } else {
+            for path in out.revalidate.drain(..) {
+                self.refresh_folder(key, &path);
+            }
         }
-        for path in paths {
-            self.ask_folder(key, &path, refresh);
+        for path in out.load.drain(..) {
+            self.list_folder(key, &path);
         }
         for (path, ticket, route) in out.status.drain(..) {
             let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
@@ -93,6 +95,25 @@ impl Desk {
         } else {
             tree.ask(path, refresh)
         }?;
+        self.dispatch_folder(key, path, ticket, generation);
+        Some(ticket)
+    }
+
+    fn retry_folder(&mut self, key: &SessionKey, path: &str) {
+        if let Some((ticket, generation)) =
+            self.files.get_mut(key).and_then(|tree| tree.retry(path))
+        {
+            self.dispatch_folder(key, path, ticket, generation);
+        }
+    }
+
+    fn dispatch_folder(
+        &self,
+        key: &SessionKey,
+        path: &str,
+        ticket: u64,
+        generation: Arc<AtomicU64>,
+    ) {
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         let (reply, at) = (
             Asked {
@@ -106,7 +127,6 @@ impl Desk {
             .list_dir_routed(key, path, generation, move |answer| {
                 inbox.push(Mail::Listing(reply, at, answer), &waker);
             });
-        Some(ticket)
     }
 
     /// A folder's listing came back.
@@ -137,7 +157,7 @@ impl Desk {
         };
         let Some(answer) = answer else {
             if tree.discard_request(path, asked.ticket) {
-                self.list_folder(key, path);
+                self.retry_folder(key, path);
             }
             return refill;
         };
@@ -148,12 +168,18 @@ impl Desk {
             answer.map_err(|error| error.to_string()),
         ) {
             Listed::Stale => {}
-            Listed::Refresh => self.list_folder(key, path),
+            Listed::Refresh => self.retry_folder(key, path),
+            Listed::Kept => {
+                if refused {
+                    tree.forget_refused(path);
+                }
+                return refill || refused;
+            }
             Listed::Applied => {
                 if refused {
                     tree.forget_refused(path);
                 } else {
-                    tree.defer_status(path, route);
+                    tree.listing_route(path, route);
                 }
                 self.again = true;
                 return refill || refused;
