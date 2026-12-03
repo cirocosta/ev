@@ -215,6 +215,18 @@ impl Source for ClientSource {
         Box::pin(async move { requests::run(inner, session, command).await.map(drop) })
     }
 
+    fn request_planning(
+        &self,
+        session: SessionKey,
+        enabled: bool,
+    ) -> BoxFuture<'static, Result<Option<ev_protocol::command::Accepted>, RequestError>> {
+        Box::pin(requests::planning(
+            Arc::clone(&self.inner),
+            session,
+            enabled,
+        ))
+    }
+
     fn request_with_title_receipt(
         &self,
         session: SessionKey,

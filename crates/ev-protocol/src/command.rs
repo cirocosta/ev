@@ -114,6 +114,9 @@ pub struct InputCommand {
 #[serde(deny_unknown_fields)]
 pub struct PlanInputCommand {
     pub lineage: String,
+    /// A staged draft may follow leaving as well as entering Plan mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_plan_off: bool,
     pub input: InputCommand,
 }
 

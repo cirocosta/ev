@@ -21,6 +21,7 @@ pub(super) enum Failure {
     Shell(std::sync::Weak<()>),
     QueueEdit(std::sync::Weak<str>),
     Implementation,
+    Planning,
     Transition,
     Decision(ev_protocol::Decision),
     Input(Box<Input>),

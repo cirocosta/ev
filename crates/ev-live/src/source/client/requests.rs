@@ -54,6 +54,27 @@ pub(super) async fn run(
     })
 }
 
+pub(super) async fn planning(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    enabled: bool,
+) -> Result<Option<command::Accepted>, RequestError> {
+    let transport = transport_of(&inner, &session.machine).await?;
+    let result = transport
+        .command(&session.id, &Wire::Planning(command::Planning { enabled }))
+        .await;
+    inner.wake_listings();
+    result.map(Some).map_err(|error| {
+        if error.code() == Some("not_controller") {
+            RequestError::NotController {
+                controller: "".into(),
+            }
+        } else {
+            failure(&error, true, true)
+        }
+    })
+}
+
 /// The typed failure of `error`. For a mode switch, a plan handoff or a
 /// create, everything that can arise after the request left is uncertain, never
 /// a refusal: the connection, a 200 whose body could not be read, and
@@ -114,6 +135,47 @@ async fn send(
                 text,
                 mode: mode.name().into(),
                 attachments,
+                ..Input::default()
+            };
+            transport.submit(session, &input).await
+        }
+        Command::PlanQueue {
+            id,
+            text,
+            lineage,
+            attachments,
+        } => {
+            let input = Input {
+                id,
+                text,
+                mode: ev_protocol::QUEUE.into(),
+                attachments,
+                ..Input::default()
+            };
+            transport
+                .command(
+                    session,
+                    &Wire::PlanInput(command::PlanInputCommand {
+                        lineage,
+                        allow_plan_off: true,
+                        input: (&input).into(),
+                    }),
+                )
+                .await
+                .map(drop)
+        }
+        Command::Steer {
+            id,
+            text,
+            turn,
+            attachments,
+        } => {
+            let input = Input {
+                id,
+                text,
+                turn: Some(turn.into()),
+                attachments,
+                mode: ev_protocol::STEER.into(),
                 ..Input::default()
             };
             transport.submit(session, &input).await

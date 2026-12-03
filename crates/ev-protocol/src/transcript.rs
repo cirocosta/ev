@@ -515,7 +515,7 @@ enum Rest {
     Nothing,
     TurnStart,
     Message,
-    TurnEnd,
+    TurnEnd(Option<ModeTransition>),
 }
 
 impl Transcript {
@@ -625,10 +625,11 @@ impl Transcript {
                     self.message(e.seq, e.time, m.clone());
                 }
             }
-            Rest::TurnEnd => {
+            Rest::TurnEnd(transition) => {
                 if let Some(end) = e.turn_end.as_deref() {
                     self.end_turn(e.time, end.clone());
                 }
+                self.note_mode(e.time, transition);
             }
         }
     }
@@ -677,13 +678,20 @@ impl Transcript {
                     self.message(e.seq, e.time, m);
                 }
             }
-            Rest::TurnEnd => {
+            Rest::TurnEnd(transition) => {
                 if let Some(end) = e.turn_end.take() {
                     self.end_turn(e.time, *end);
                 }
+                self.note_mode(e.time, transition);
             }
         }
         e
+    }
+
+    fn note_mode(&mut self, time: Time, transition: Option<ModeTransition>) {
+        if let Some(transition) = transition {
+            self.note(Note::ModeTransition { time, transition });
+        }
     }
 
     fn forget_replaced_plan(&mut self) {
@@ -779,11 +787,9 @@ impl Transcript {
             return Rest::Nothing;
         }
         self.forget_replaced_plan();
-        if let Some(transition) = mode.and_then(|before| before.transition(&self.state, e)) {
-            self.note(Note::ModeTransition {
-                time: e.time,
-                transition,
-            });
+        let transition = mode.and_then(|before| before.transition(&self.state, e));
+        if e.kind != TYPE_TURN_END {
+            self.note_mode(e.time, transition);
         }
         match e.kind.as_str() {
             crate::TYPE_MAIL => self.mail_receipt(e),
@@ -859,7 +865,7 @@ impl Transcript {
                 if let Some(id) = uncertain {
                     self.touch_async_question(&id);
                 }
-                return Rest::TurnEnd;
+                return Rest::TurnEnd(transition);
             }
             TYPE_DISCARD => {
                 if let Some(answer) = e

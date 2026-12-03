@@ -85,8 +85,14 @@ fn the_mode_switch_and_the_handoff_go_out_as_theservers_commands() {
         Command::Planning { enabled: false },
         implement("in-1"),
     ] {
+        let selecting = matches!(command, Command::Planning { .. });
         let id = hub.request(&key, command);
-        assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
+        let outcome = outcome(&hub, &key, id);
+        if selecting {
+            assert!(matches!(outcome, Outcome::PlanningSaved(receipt) if receipt.seq == 1));
+        } else {
+            assert_eq!(outcome, Outcome::Accepted);
+        }
     }
     let bodies = server.commands("s1");
     assert_eq!(bodies[0], json!({"type": "planning.set", "enabled": true}));
@@ -100,6 +106,25 @@ fn the_mode_switch_and_the_handoff_go_out_as_theservers_commands() {
         handoff["implementation"],
         json!({"version": "v7", "content": "# Plan\nDo it.", "goal": true})
     );
+    hub.shutdown();
+}
+
+#[test]
+fn explicit_steer_names_the_turn_on_the_wire() {
+    let (server, hub, key) = rig();
+    let id = hub.request(
+        &key,
+        Command::Steer {
+            id: "steer-1".into(),
+            text: "adjust the current turn".into(),
+            turn: "turn-a".into(),
+            attachments: Vec::new(),
+        },
+    );
+    assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
+    let bodies = server.commands("s1");
+    assert_eq!(bodies[0]["mode"], "steer");
+    assert_eq!(bodies[0]["turn"], "turn-a");
     hub.shutdown();
 }
 
@@ -281,8 +306,24 @@ fn the_snapshot_names_the_mode_the_path_and_what_would_refuse_a_switch() {
         event(4, "turn.start", &json!({"id": "t1"})),
     ]);
     let busy = snap(&mut folder);
+    assert_eq!(busy.facts.planning_selection_blocker, None);
     assert_eq!(
         busy.facts.planning_busy,
         Some("Plan mode requires an idle, open session; stop or finish pending work first")
     );
+    let select = |seq, enabled| event(seq, "planning", &json!({"enabled":enabled}));
+    folder.apply([select(5, false)]);
+    let pending = snap(&mut folder);
+    assert_eq!(pending.facts.planning_pending, Some(false));
+    assert!(pending.facts.planning.as_ref().unwrap().enabled);
+    folder.apply([select(6, true)]);
+    assert_eq!(snap(&mut folder).facts.planning_pending, None);
+    folder.apply([
+        select(7, false),
+        event(8, "turn.end", &json!({"id":"t1","status":"done"})),
+        event(9, "turn.start", &json!({"id":"t2"})),
+    ]);
+    let next = snap(&mut folder);
+    assert_eq!(next.facts.planning_pending, None);
+    assert!(!next.facts.planning.as_ref().unwrap().enabled);
 }

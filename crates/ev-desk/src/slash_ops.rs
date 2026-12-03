@@ -41,7 +41,7 @@ fn change_planning(
 ) -> bool {
     if let Some(why) = busy {
         composer.say(why);
-    } else if composer.sending() || saving {
+    } else if composer.sending() || composer.planning_request_waiting() || saving {
         composer.say("Wait for pending saves and messages before changing Plan mode");
     } else {
         composer.claim_if_needed(hub, key);
@@ -139,9 +139,14 @@ impl Desk {
         let key = tab.key.clone();
         let (running, busy) = {
             let snap = tab.data.facts();
-            (snap.running, snap.facts.planning_busy)
+            (snap.running, snap.facts.planning_selection_blocker)
         };
         let composer = &mut tab.data.composer;
+        if command == Command::Goal && composer.planning_request_waiting() {
+            composer.say("Wait for Plan mode confirmation before changing the goal");
+            self.again = true;
+            return;
+        }
         // another client's control: the first Enter arms, the second runs;
         // typing `/plan` is the ask itself, and takes control at once
         if command.needs_control()
@@ -188,7 +193,11 @@ impl Desk {
                             turn: String::new(),
                         },
                     );
-                    composer.slash_request(id, "stop the turn");
+                    if composer.planning_request_waiting() {
+                        composer.stop_sent(id);
+                    } else {
+                        composer.slash_request(id, "stop the turn");
+                    }
                 }
                 (Command::Goal, Some(objective)) => {
                     composer.claim_if_needed(hub, &key);

@@ -74,6 +74,7 @@ enum Update {
     Terminal(TerminalEvent, u64),
     ReadFailed(io::Error),
     Follow(Signal),
+    PlanningAccepted(ev_protocol::command::Accepted),
     Finished(Completion),
     Located(Box<Located>),
     Print(String),
@@ -217,6 +218,12 @@ struct Ui<'a> {
     replies: Vec<Reply>,
     turn: String,
     planning: bool,
+    lineage: Option<String>,
+    planning_waiting: bool,
+    planning_unconfirmed: bool,
+    planning_send: Option<String>,
+    planning_input_lineage: Option<(String, String)>,
+    planning_receipt: Option<ev_protocol::command::Accepted>,
     // a /provider not yet back as an event: the /model after it goes with it.
     sent_provider: Option<String>,
     // command replies can arrive ahead of the records they acknowledge.
@@ -435,6 +442,12 @@ impl<'a> Ui<'a> {
             question: None,
             replies: Vec::new(),
             planning: false,
+            lineage: None,
+            planning_waiting: false,
+            planning_unconfirmed: false,
+            planning_send: None,
+            planning_input_lineage: None,
+            planning_receipt: None,
             sent_provider: None,
             settings_notices: VecDeque::new(),
             settings_history: 0,
@@ -699,6 +712,11 @@ impl<'a> Ui<'a> {
             self.observe_controller("");
         }
         match failure {
+            Failure::Planning => {
+                self.planning_waiting = false;
+                self.planning_unconfirmed |= !definitive_refusal(error);
+                self.planning_send = None;
+            }
             Failure::Implementation => {
                 if !std::mem::replace(&mut self.implementation_pending, false)
                     && self.retry_input.is_none()
@@ -734,7 +752,11 @@ impl<'a> Ui<'a> {
                     self.unconfirmed.retain(|(id, _)| *id != input.id);
                     self.queued_here.remove(&input.id);
                 }
-                let spelling = commands::message_spelling(&input.text);
+                let spelling = if input.turn.is_some() {
+                    std::borrow::Cow::Owned(format!("/steer {}", input.text))
+                } else {
+                    commands::message_spelling(&input.text)
+                };
                 if self.draft.is_empty() {
                     self.recover_draft(&spelling);
                     self.draft.recovery = Some(Recovery::Input(input.id.clone()));
@@ -852,6 +874,15 @@ impl<'a> Ui<'a> {
                 }
             },
             Update::Finished(completion) => self.finish_request(completion)?,
+            Update::PlanningAccepted(receipt) => {
+                self.planning_waiting = false;
+                self.planning_unconfirmed = false;
+                self.planning_receipt = Some(receipt);
+            }
+            Update::Follow(Signal::Lineage(id)) => {
+                self.lineage = Some(id);
+                self.settle_planning_receipt();
+            }
             Update::Located(target) => {
                 let (client, session, machine) = *target;
                 if client.endpoint() != self.client.endpoint() {
@@ -890,6 +921,7 @@ impl<'a> Ui<'a> {
                 self.print("ev: history cursor reset; replaying")?;
             }
         }
+        self.release_planning_send()?;
         if self.file_picker.is_some() && self.search_blocked().is_some() {
             self.cancel_file_picker();
         }
@@ -942,6 +974,7 @@ impl<'a> Ui<'a> {
         self.replay = replay::Replay::default();
         self.grouping.replace(feed::Grouping::default());
         self.state = ev_protocol::State::default();
+        self.lineage = None;
         self.sent_provider = None;
         self.approval = None;
         self.question = None;
@@ -957,6 +990,11 @@ impl<'a> Ui<'a> {
             self.fork_attempt = None;
         }
         self.transition = false;
+        self.planning_waiting = false;
+        self.planning_unconfirmed = false;
+        self.planning_receipt = None;
+        self.planning_send = None;
+        self.planning_input_lineage = None;
         self.search = None;
         self.reconnect = Reconnect::None;
         self.deciding = None;
@@ -1045,7 +1083,8 @@ impl<'a> Ui<'a> {
             self.shell_event(event);
             self.recorded_output.record(event);
         }
-        self.planning = self.state.planning.as_ref().is_some_and(|p| p.enabled);
+        self.planning = self.state.planning_enabled();
+        self.settle_planning_receipt();
         match event.kind.as_str() {
             ev_protocol::TYPE_INPUT if event.persisted() => {
                 if let Some(input) = &event.input {
@@ -1187,6 +1226,8 @@ impl<'a> Ui<'a> {
     }
 
     fn event(&mut self, event: Event) -> Result<()> {
+        let previous_planning = self.planning;
+        let previous_pending = self.state.planning_pending;
         self.apply_history(&event)?;
         match event.kind.as_str() {
             TYPE_SETTINGS => {
@@ -1254,11 +1295,6 @@ impl<'a> Ui<'a> {
                     self.activity = status.activity;
                 }
             }
-            "planning" => {
-                if let Some(planning) = event.planning {
-                    self.planning_changed(planning.enabled)?;
-                }
-            }
             "close" => {
                 for line in self.replay.take(&self.session.id) {
                     self.print_block(&line)?;
@@ -1269,7 +1305,63 @@ impl<'a> Ui<'a> {
             }
             _ => {}
         }
+        if self.live && previous_planning != self.planning {
+            self.print(if self.planning {
+                "ev: plan mode on"
+            } else {
+                "ev: plan mode off"
+            })?;
+        } else if self.live && previous_pending != self.state.planning_pending {
+            self.print(match self.state.planning_pending {
+                Some(true) => "ev: Plan mode starts next turn",
+                Some(false) => "ev: Plan mode ends after this turn",
+                None => "ev: pending Plan mode change cancelled",
+            })?;
+        }
         Ok(())
+    }
+
+    fn release_planning_send(&mut self) -> Result<()> {
+        self.settle_planning_receipt();
+        if self.live
+            && self.reconnect == Reconnect::None
+            && let Some(receipt) = &self.planning_receipt
+            && let Some(text) = self.planning_send.take()
+            && let Some(lineage) = receipt
+                .lineage
+                .clone()
+                .filter(|id| self.lineage.as_ref() == Some(id))
+            && self.controls()
+            && !self.transition
+            && self.approval.is_none()
+            && self.question.is_none()
+            && *self.draft == text
+        {
+            self.submit_with_lineage(&text, "plan-queue", Some(lineage))?;
+        }
+        self.settle_planning_receipt();
+        Ok(())
+    }
+
+    fn settle_planning_receipt(&mut self) {
+        if self
+            .planning_receipt
+            .as_ref()
+            .is_some_and(|receipt| self.lineage.is_some() && receipt.lineage != self.lineage)
+        {
+            self.planning_receipt = None;
+            self.planning_unconfirmed = true;
+            self.planning_send = None;
+        }
+        if self.planning_send.is_none()
+            && self.planning_receipt.as_ref().is_some_and(|receipt| {
+                self.lineage.is_some()
+                    && receipt.lineage == self.lineage
+                    && self.state.last_seq >= receipt.seq
+            })
+        {
+            self.planning_receipt = None;
+        }
     }
 
     fn can_restore_input(&self) -> bool {
@@ -1308,19 +1400,6 @@ impl<'a> Ui<'a> {
             self.recover_draft(&commands::message_spelling(&text));
         }
         Ok(())
-    }
-
-    /// A bare /plan toggles, and only this line says which way.
-    fn planning_changed(&mut self, enabled: bool) -> Result<()> {
-        self.planning = enabled;
-        if !self.live {
-            return Ok(());
-        }
-        self.print(if enabled {
-            "ev: plan mode on"
-        } else {
-            "ev: plan mode off"
-        })
     }
 
     fn pending_question(&mut self, question: Option<Question>) -> Result<()> {

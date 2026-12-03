@@ -389,8 +389,9 @@ impl Desk {
         let composer = &mut tab.data.composer;
         // Enter steers a running turn; Cmd-Enter queues; with no turn
         // both start one
+        let planning_queues = composer.planning_queues(&snap);
         let mode = |queue: bool| {
-            if snap.running && !queue {
+            if snap.running && !queue && !planning_queues {
                 Send::Steer
             } else {
                 Send::Queue
@@ -424,9 +425,21 @@ impl Desk {
                 goal = Some(composer.field.text().trim().to_owned());
             }
             false
+        } else if let Some(turn) = &out.steer {
+            composer.submit(hub, &key, (Send::SteerTurn(turn.clone()), snap.closed))
         } else {
             !composer.shell_draft()
                 && out.submitted.is_some_and(|queue| {
+                    if !queue && composer.planning_request_waiting() {
+                        composer.stage_planning_send();
+                        return false;
+                    }
+                    if !queue && composer.planning_send_blocked() {
+                        composer.say(
+                            "Plan mode is not confirmed; draft kept. You can explicitly queue it.",
+                        );
+                        return false;
+                    }
                     if snap.human_shell_running && !queue {
                         composer
                             .say("Wait for the shell command to finish, or queue this message.");

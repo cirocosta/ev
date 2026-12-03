@@ -6504,6 +6504,36 @@ async fn planning_guarded_post_checks_journal_mode_and_input_identity() {
         request(app.clone(), "POST", &path, &wrong).await.status(),
         StatusCode::CONFLICT
     );
+    let staged = json!({"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","text":"staged after leaving Plan","mode":"queue"});
+    let post = |lineage: &Value| {
+        json!({"type":"input.submit_plan","lineage":lineage,"allow_plan_off":true,"input":staged})
+            .to_string()
+    };
+    let before = owner.last_seq();
+    assert_eq!(
+        request(app.clone(), "POST", &path, &post(&json!("replacement")))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(owner.last_seq(), before);
+    let staged = post(&receipt["lineage"]);
+    assert_eq!(
+        request(app.clone(), "POST", &path, &staged).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "POST", &path, &staged).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        owner
+            .events()
+            .iter()
+            .filter(|event| event["input"]["id"] == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+            .count(),
+        1
+    );
     let mut ordinary = input.clone();
     ordinary["id"] = json!("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
     let ordinary_guarded =

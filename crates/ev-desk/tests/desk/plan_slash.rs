@@ -98,7 +98,7 @@ fn the_plan_chip_does_what_the_separator_does() {
 }
 
 #[test]
-fn a_running_turn_refuses_plan_mode_in_the_servers_words_and_sends_nothing() {
+fn a_running_turn_accepts_plan_selection_without_losing_the_draft() {
     let text = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../ev-protocol/tests/fixtures/idle.jsonl"
@@ -108,17 +108,99 @@ fn a_running_turn_refuses_plan_mode_in_the_servers_words_and_sends_nothing() {
     let (mut rig, bus) = Rig::with_bus(&running);
     rig.cmd('l', ev_host::code::L);
     rig.type_text("/plan draft it");
-    assert_eq!(
-        composer(&mut rig).notice(),
-        Some("Plan mode requires an idle, open session; stop or finish pending work first")
+    rig.settle("asked", |_| !bus.sent().is_empty());
+    assert_eq!(composer(&mut rig).field.text(), "draft it");
+    assert_eq!(bus.sent(), [Command::Planning { enabled: true }]);
+}
+
+#[test]
+fn a_pending_plan_queues_enter_but_explicit_steer_names_the_open_turn() {
+    let prefix = include_str!("../../../ev-protocol/tests/fixtures/idle.jsonl")
+        .lines()
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let journal = format!(
+        "{prefix}\n{}",
+        r#"{"seq":5,"time":"2026-10-18T10:00:01Z","type":"planning","planning":{"enabled":true}}"#
     );
-    assert_eq!(
-        composer(&mut rig).field.text(),
-        "draft it",
-        "the words stay"
-    );
-    assert_eq!(composer(&mut rig).aim(), None, "no mode color");
-    assert_eq!(bus.sent(), []);
+    for steer in [false, true] {
+        let (mut rig, bus) = Rig::with_bus(&journal);
+        rig.cmd('l', ev_host::code::L);
+        rig.type_text("my draft");
+        if steer {
+            rig.click_label("Steer current turn");
+        } else {
+            rig.enter(false);
+        }
+        rig.settle("message request", |_| !bus.sent().is_empty());
+        match &bus.sent()[0] {
+            Command::Steer { turn, text, .. } if steer => {
+                assert_eq!(turn, "t1");
+                assert_eq!(text, "my draft");
+            }
+            Command::Submit { mode, text, .. } if !steer => {
+                assert_eq!(*mode, ev_live::SubmitMode::Queue);
+                assert_eq!(text, "my draft");
+            }
+            command => panic!("unexpected command: {command:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_send_during_plan_confirmation_queues_only_for_a_matching_receipt() {
+    let prefix = include_str!("../../../ev-protocol/tests/fixtures/idle.jsonl")
+        .lines()
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let event =
+        r#"{"seq":5,"time":"2026-10-18T10:00:01Z","type":"planning","planning":{"enabled":true}}"#;
+    for (feed_first, next_turn, lineage, refused) in [
+        (false, false, "fixture", false),
+        (true, false, "fixture", false),
+        (true, true, "fixture", false),
+        (false, false, "old", false),
+        (false, false, "fixture", true),
+    ] {
+        let (mut rig, bus) = Rig::with_bus(&prefix);
+        bus.plan_receipt(5, lineage);
+        bus.hold(true);
+        rig.cmd('l', ev_host::code::L);
+        rig.type_text("/plan my draft");
+        bus.await_entered(1);
+        rig.enter(false);
+        assert_eq!(composer(&mut rig).field.text(), "my draft");
+        assert!(bus.sent().is_empty());
+        if feed_first {
+            bus.append(event);
+            if next_turn {
+                bus.append(concat!(
+                    r#"{"seq":6,"time":"2026-10-18T10:00:02Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#, "\n",
+                    r#"{"seq":7,"time":"2026-10-18T10:00:03Z","type":"turn.start","turn_start":{"id":"t2"}}"#,
+                ));
+            }
+            rig.settle("planning feed caught up", |desk| {
+                desk.feed().unwrap().facts().seq >= if next_turn { 7 } else { 5 }
+            });
+        }
+        if refused {
+            bus.refuse("Plan refused");
+        }
+        bus.hold(false);
+        if refused || lineage == "old" {
+            rig.settle("Plan request reached the owner", |_| !bus.sent().is_empty());
+            rig.answers_consumed();
+            assert_eq!(composer(&mut rig).field.text(), "my draft");
+            assert_eq!(bus.sent().len(), 1);
+        } else {
+            rig.settle("staged queue request", |_| bus.sent().len() == 2);
+            assert!(
+                matches!(&bus.sent()[1], Command::PlanQueue { lineage, text, .. } if lineage == "fixture" && text == "my draft")
+            );
+        }
+    }
 }
 
 #[test]

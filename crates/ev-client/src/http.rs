@@ -116,6 +116,7 @@ pub struct Response {
     pub status: u16,
     /// The `ETag` header, from a server that tags its answer.
     pub etag: Option<String>,
+    pub lineage: Option<String>,
     pub body: Box<dyn BufRead + Send>,
 }
 
@@ -511,6 +512,7 @@ impl<'a> Exchange<'a> {
         Ok(Response {
             status,
             etag: headers.etag,
+            lineage: headers.lineage,
             body,
         })
     }
@@ -806,6 +808,7 @@ fn read_status(reader: &mut impl BufRead) -> io::Result<u16> {
 struct Headers {
     framing: Framing,
     etag: Option<String>,
+    lineage: Option<String>,
     /// Whether the server closes the connection after this response.
     close: bool,
     /// Whether the body is gzipped, which only a TCP request asks for.
@@ -817,6 +820,7 @@ fn read_headers(reader: &mut impl BufRead) -> io::Result<Headers> {
     let mut headers = Headers {
         framing: Framing::Close,
         etag: None,
+        lineage: None,
         close: false,
         gzip: false,
     };
@@ -832,6 +836,8 @@ fn read_headers(reader: &mut impl BufRead) -> io::Result<Headers> {
         let value = value.trim();
         if name.eq_ignore_ascii_case("etag") {
             headers.etag = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("x-ev-lineage") {
+            headers.lineage = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("connection") {
             // a token list, which may also repeat across fields.
             headers.close |= value

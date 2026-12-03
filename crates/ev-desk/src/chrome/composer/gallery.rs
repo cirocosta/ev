@@ -312,6 +312,8 @@ impl Atlas {
                                     pending: 0,
                                     waiting: if at == 7 { &self.waiting } else { &[] },
                                     keys,
+                                    planning_pending: None,
+                                    open_turn: None,
                                     plan: (at == 4).then_some(plan::View {
                                         label: "Plan ready",
                                         lit: true,

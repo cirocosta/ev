@@ -1359,6 +1359,82 @@ fn idle_escape_with_a_running_child_never_sends_an_unconditional_interrupt() {
 }
 
 #[test]
+fn planning_receipt_orders_normal_send_and_explicit_steer() {
+    let app = test_app();
+    for (ack_first, next_open, explicit, staged) in [
+        (true, false, false, false),
+        (false, false, false, false),
+        (false, true, false, false),
+        (true, false, true, false),
+        (true, false, false, true),
+        (false, true, false, true),
+    ] {
+        let mut ui = test_ui(&app);
+        let (reports, finished) = mpsc::sync_channel(8);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        let mut event = |seq, kind: &str, payload| {
+            let mut frame =
+                serde_json::json!({"seq":seq,"time":"2026-10-23T00:00:00Z","type":kind});
+            frame[kind.replace('.', "_")] = payload;
+            ui.event(serde_json::from_value(frame).unwrap()).unwrap();
+        };
+        event(1, "session", serde_json::json!({"id":"abc","cwd":"/tmp"}));
+        event(2, "turn.start", serde_json::json!({"id":"turn-a"}));
+        ui.live = true;
+        ui.lineage = Some("journal".into());
+        let receipt = Update::PlanningAccepted(ev_protocol::command::Accepted {
+            seq: 3,
+            lineage: Some("journal".into()),
+            ..Default::default()
+        });
+        if staged {
+            ui.planning_waiting = true;
+            ui.recover_draft("draft");
+            ui.send_line("draft".into(), "steer").unwrap();
+            assert!(finished.try_recv().is_err());
+            assert_eq!(&*ui.draft, "draft");
+        }
+        if ack_first {
+            ui.update(receipt).unwrap();
+        } else {
+            ui.event(serde_json::from_str(r#"{"seq":3,"time":"2026-10-23T00:00:00Z","type":"planning","planning":{"enabled":true}}"#).unwrap()).unwrap();
+            if next_open {
+                ui.event(serde_json::from_str(r#"{"seq":4,"time":"2026-10-23T00:00:00Z","type":"turn.end","turn_end":{"id":"turn-a","status":"done"}}"#).unwrap()).unwrap();
+                ui.event(serde_json::from_str(r#"{"seq":5,"time":"2026-10-23T00:00:00Z","type":"turn.start","turn_start":{"id":"turn-b"}}"#).unwrap()).unwrap();
+            }
+            ui.update(receipt).unwrap();
+        }
+        if !staged {
+            ui.send_line(
+                if explicit { "/steer draft" } else { "draft" }.into(),
+                "steer",
+            )
+            .unwrap();
+        }
+        let Update::Finished(Completion {
+            failure: Failure::Input(input),
+            ..
+        }) = finished
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .update
+        else {
+            panic!("expected input submission");
+        };
+        assert_eq!(
+            input.mode,
+            if explicit || (next_open && !staged) {
+                "steer"
+            } else {
+                "queue"
+            }
+        );
+        assert_eq!(input.turn.as_deref(), explicit.then_some("turn-a"));
+        assert_eq!(input.text, "draft");
+    }
+}
+
+#[test]
 fn escape_keeps_the_turn_it_saw_without_holding_message_input() {
     use crossterm::event::KeyCode;
     let app = test_app();

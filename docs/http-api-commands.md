@@ -351,14 +351,16 @@ After an uncertain response, resend the exact request.
 | --- | --- | --- |
 | `enabled` | Yes | `true` to enter Plan mode, `false` to leave it. |
 
-Requires an idle session: no running turn, an empty input queue, and no
-child session whose result is still pending. Otherwise the server
-answers `409` with
-`Plan mode requires an idle, open session; stop or finish pending work first`.
+Requires an open session and an existing workspace. If a turn is open,
+the new selection takes effect when the turn ends; the current turn
+keeps its mode. The next turn uses the selection even if it starts from
+already queued input or a child result. Selection alone starts no turn.
+Setting the latest selected value appends nothing; selecting the current
+effective value cancels a pending switch. A successful response includes
+`seq` and `lineage` for the journal that accepted the selection.
 A working goal answers `409` with
-`Pause or clear the goal before changing Plan mode`. The session's
-workspace must exist. Setting the value that is already set answers
-`200` and appends nothing. See [Plan mode](ev-view/planning.md).
+`Pause or clear the goal before changing Plan mode`. Implementing a
+presented plan still requires an idle session. See [Plan mode](ev-view/planning.md).
 
 ### `project.move`
 

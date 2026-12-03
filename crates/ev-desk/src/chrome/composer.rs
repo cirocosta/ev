@@ -90,13 +90,17 @@ const COLUMN: f32 = size::MEASURE + 2.0 * bleed::READING;
 pub const MAX_LINES: u32 = 10;
 
 /// What a send means.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Send {
     /// Enter during a turn: the model gets the message at its next step.
     Steer,
+    /// Steer only the turn shown when the reader chose this action.
+    SteerTurn(std::sync::Arc<str>),
     /// Enter with no turn, or Cmd-Enter: its own turn, after the one that
     /// runs.
     Queue,
+    /// Queue only in the journal that confirmed the Plan selection.
+    PlanQueue(String),
 }
 
 /// The request that carries `text` as input `id` in `mode`.
@@ -109,7 +113,23 @@ pub fn command(text: String, id: String, mode: Send) -> Command {
 pub fn command_with(text: String, id: String, mode: Send, attachments: Vec<Attachment>) -> Command {
     let mode = match mode {
         Send::Steer => SubmitMode::Steer,
+        Send::SteerTurn(turn) => {
+            return Command::Steer {
+                id,
+                text,
+                turn: turn.to_string(),
+                attachments,
+            };
+        }
         Send::Queue => SubmitMode::Queue,
+        Send::PlanQueue(lineage) => {
+            return Command::PlanQueue {
+                id,
+                text,
+                lineage,
+                attachments,
+            };
+        }
     };
     Command::Submit {
         text,
@@ -293,7 +313,7 @@ pub struct Composer {
     sent: Option<Sent>,
     /// The input id of the last failed send, with what it carried (see
     /// [`fingerprint`]).
-    retry: Option<(String, String)>,
+    retry: Option<(String, String, Send)>,
     /// The draft handed off from Start, authorized to send once its images upload.
     initial_draft: Option<(u64, u64)>,
     /// The images above the box.
@@ -351,6 +371,9 @@ pub struct Composer {
     pub(crate) draft_unavailable: bool,
     /// A command that waits for a request.
     slash_sent: Option<SlashSent>,
+    planning_receipt: Option<std::sync::Arc<ev_protocol::command::Accepted>>,
+    planning_unconfirmed: bool,
+    planning_send: Option<(u64, u64)>,
     /// Esc cleared the box: the same press, seen again in the frame that
     /// follows, must not also stop the turn.
     eaten: bool,
@@ -521,6 +544,8 @@ pub struct View<'a> {
     pub keys: &'a Keys,
     /// The Plan line, when the session has Plan state.
     pub plan: Option<crate::chrome::plan::View<'a>>,
+    pub planning_pending: Option<bool>,
+    pub open_turn: Option<&'a std::sync::Arc<str>>,
     /// Live Voice can start here: the box shows its button.
     pub voice: bool,
 }
@@ -704,7 +729,7 @@ impl Composer {
     /// The input id the next send of the same text will carry: the one of
     /// the failed send, kept for the retry.
     pub fn retry_id(&self) -> Option<&str> {
-        self.retry.as_ref().map(|(id, _)| id.as_str())
+        self.retry.as_ref().map(|(id, _, _)| id.as_str())
     }
 
     /// The client that controls the session instead of this one.
@@ -868,6 +893,7 @@ impl Composer {
         session: &SessionKey,
         (mode, closed): (Send, bool),
     ) -> bool {
+        self.planning_send = None;
         // The field may have changed after the submit event in this frame.
         // Never send an exact fork draft as an ordinary conversation input.
         if slash::fork_prompt(self.field.text()).is_some() {
@@ -903,7 +929,8 @@ impl Composer {
             self.error = Some(failure_text(&RequestError::new("session is closed")));
             return false;
         }
-        if self.other.is_some() && self.confirm.is_none() {
+        if (self.other.is_some() || self.confirm.is_some()) && self.confirm.as_ref() != Some(&mode)
+        {
             self.confirm = Some(mode);
             return false;
         }
@@ -923,9 +950,14 @@ impl Composer {
         // knows whether it ever arrived; other text or other images are a
         // new message
         let print = fingerprint(&text, &attachments, shell);
-        let input = match self.retry.take() {
-            Some((id, was)) if was == print => id,
-            _ => ev_client::new_input_id(),
+        let (input, mode) = match self.retry.take() {
+            Some((id, was, prior_mode))
+                if was == print
+                    && (prior_mode == mode || matches!(prior_mode, Send::PlanQueue(_))) =>
+            {
+                (id, prior_mode)
+            }
+            _ => (ev_client::new_input_id(), mode),
         };
         let chips = self.attach.ready_ids();
         if shell && self.other.is_none() && self.refused_by.is_some() {
@@ -955,7 +987,7 @@ impl Composer {
                         command: shell_source(&text).expect("a shell draft").into(),
                     }
                 } else {
-                    command_with(text, input.clone(), mode, attachments.clone())
+                    command_with(text, input.clone(), mode.clone(), attachments.clone())
                 }
             }),
         );
@@ -1254,7 +1286,7 @@ impl Composer {
                     command_with(
                         sent.text.clone(),
                         sent.input.clone(),
-                        sent.mode,
+                        sent.mode.clone(),
                         sent.attachments.clone(),
                     ),
                 );
@@ -1408,10 +1440,10 @@ impl Composer {
                             });
                             let same =
                                 self.shell_draft() && self.field.revision() == sent.draft_revision;
-                            self.confirm = same.then_some(sent.mode);
+                            self.confirm = same.then(|| sent.mode.clone());
                             self.shell_confirm = same.then_some(sent.draft_revision);
                         } else if !self.shell_draft() {
-                            self.confirm = Some(sent.mode);
+                            self.confirm = Some(sent.mode.clone());
                             if !controller.is_empty() {
                                 self.refused_by = Some(controller.to_string());
                             }
@@ -1438,6 +1470,7 @@ impl Composer {
                     self.retry = Some((
                         sent.input,
                         fingerprint(&sent.text, &sent.attachments, sent.shell),
+                        sent.mode,
                     ));
                     hub.acknowledge(session, sent.request);
                 }
@@ -1488,6 +1521,7 @@ impl Composer {
                     self.retry = Some((
                         sent.input,
                         fingerprint(&sent.text, &sent.attachments, sent.shell),
+                        sent.mode,
                     ));
                 }
                 Fate::Waiting => {}
@@ -1518,11 +1552,77 @@ impl Composer {
 
     /// Follows the command the box sent (a stop, a goal): its text leaves
     /// the box only when the server accepts it, and a failure keeps it.
+    pub fn planning_request_waiting(&self) -> bool {
+        self.slash_sent
+            .as_ref()
+            .is_some_and(|sent| sent.aim == Some(Aim::Plan))
+    }
+
+    pub fn stage_planning_send(&mut self) {
+        self.planning_send = Some(self.draft_revision());
+        self.say("Will queue this draft after Plan mode is confirmed");
+    }
+
+    pub fn resume_planning_send(
+        &mut self,
+        hub: &Hub,
+        session: &SessionKey,
+        snap: &ev_live::SessionSnap,
+    ) -> bool {
+        if self.planning_request_waiting() || snap.status != ev_live::Status::Live {
+            return false;
+        }
+        let Some(revision) = self.planning_send.take() else {
+            return false;
+        };
+        let Some(lineage) = self
+            .planning_receipt
+            .as_ref()
+            .and_then(|receipt| receipt.lineage.clone())
+            .filter(|id| snap.lineage.as_deref() == Some(id.as_str()))
+        else {
+            return false;
+        };
+        revision == self.draft_revision()
+            && !self.planning_unconfirmed
+            && snap.status == ev_live::Status::Live
+            && snap.approval.is_none()
+            && snap.question.is_none()
+            && self.replying.is_none()
+            && self.other_controller().is_none()
+            && self.submit(hub, session, (Send::PlanQueue(lineage), snap.closed))
+    }
+
+    pub fn planning_send_blocked(&self) -> bool {
+        self.planning_request_waiting() || self.planning_unconfirmed
+    }
+
+    pub fn planning_queues(&mut self, snap: &ev_live::SessionSnap) -> bool {
+        if self.planning_receipt.as_ref().is_some_and(|receipt| {
+            snap.lineage.is_some() && receipt.lineage.as_deref() != snap.lineage.as_deref()
+        }) {
+            self.planning_receipt = None;
+            self.planning_unconfirmed = true;
+            self.say("Plan selection belongs to another journal. Reselect the mode or explicitly queue the draft.");
+        }
+        if self.planning_receipt.as_ref().is_some_and(|receipt| {
+            snap.lineage.is_some()
+                && snap.lineage.as_deref() == receipt.lineage.as_deref()
+                && snap.seq >= receipt.seq
+        }) {
+            self.planning_receipt = None;
+        }
+        self.planning_receipt.is_some() || snap.facts.planning_pending.is_some()
+    }
+
     fn observe_slash(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
         let Some(asked) = self.slash_sent.as_ref().map(|s| s.request) else {
             return;
         };
         let fate = requests.fate(session, asked);
+        if self.planning_request_waiting() && !matches!(fate, Fate::Waiting | Fate::Accepted) {
+            self.planning_send = None;
+        }
         // Plan mode that was not had shows no more once its ask failed
         if !matches!(fate, Fate::Waiting | Fate::Accepted)
             && self
@@ -1540,6 +1640,13 @@ impl Composer {
                 let Some(sent) = self.slash_sent.take() else {
                     return;
                 };
+                if sent.aim == Some(Aim::Plan)
+                    && let Some(ev_live::Outcome::PlanningSaved(receipt)) =
+                        requests.outcome(session, asked)
+                {
+                    self.planning_unconfirmed = false;
+                    self.planning_receipt = Some(std::sync::Arc::clone(receipt));
+                }
                 let left = remainder(self.field.text(), &sent.text);
                 if left != self.field.text() {
                     self.field.set_text(&left);
@@ -1557,6 +1664,7 @@ impl Composer {
                 let Some(sent) = self.slash_sent.take() else {
                     return;
                 };
+                self.planning_unconfirmed |= sent.aim == Some(Aim::Plan);
                 self.error = Some(format!(
                     "Could not confirm the request to {}: {error}. It may have been \
                      applied; your text is still in the box. Check the session before \
@@ -1583,6 +1691,7 @@ impl Composer {
                 let Some(sent) = self.slash_sent.take() else {
                     return;
                 };
+                self.planning_unconfirmed |= sent.aim == Some(Aim::Plan);
                 self.error = Some(format!(
                     "The result of trying to {} is unknown. Your text is still in the box.",
                     sent.what
@@ -1706,6 +1815,7 @@ pub struct Outcome {
     pub action: Option<Action>,
     /// Enter (or Cmd-Enter, `true`) was pressed with text in the field.
     pub submitted: Option<bool>,
+    pub steer: Option<std::sync::Arc<str>>,
     /// Fork text and its field revision at the activation event.
     pub fork: Option<(String, u64)>,
     /// Explicit shell activation, with the draft revision and whether the queue key was used.
@@ -1968,6 +2078,36 @@ pub(crate) fn show(
                     ui.container(Id::new("notice-box"), &line, |ui| {
                         ui.label(Id::new("notice"), text, &informs, true);
                     });
+                }
+                if let Some(enabled) = view.planning_pending {
+                    ui.container(Id::new("planning-pending-box"), &line, |ui| {
+                        ui.label(
+                            Id::new("planning-pending"),
+                            if enabled {
+                                "Plan mode starts next turn"
+                            } else {
+                                "Plan mode ends after this turn"
+                            },
+                            &informs,
+                            true,
+                        );
+                    });
+                }
+                if (view.planning_pending.is_some()
+                    || composer.planning_request_waiting()
+                    || composer.planning_receipt.is_some())
+                    && let Some(turn) = view.open_turn
+                    && (!composer.field.text().trim().is_empty() || !composer.attach.is_empty())
+                    && !composer.shell_draft()
+                    && button(
+                        ui,
+                        styles,
+                        Some(marks),
+                        Id::new("steer-turn"),
+                        Button::new(Kind::Ghost, "Steer current turn"),
+                    )
+                {
+                    out.steer = Some(turn.clone());
                 }
                 if view.pending > 0 && composer.sending() {
                     ui.container(Id::new("sending-box"), &line, |ui| {

@@ -35,6 +35,7 @@ enum Step {
     Done,
     /// The connection ended; connect again.
     Reconnect,
+    Reset,
 }
 
 impl Transport {
@@ -52,6 +53,22 @@ impl Transport {
         session: &str,
         after: u64,
         cancel: CancellationToken,
+        handle: F,
+    ) -> Result<(), Error>
+    where
+        F: FnMut(Vec<Signal>) -> Fut,
+        Fut: Future<Output = ControlFlow<()>>,
+    {
+        self.follow_batches_from(session, (after, None), cancel, handle)
+            .await
+    }
+
+    /// Resume from a cursor with the lineage that supplied it.
+    pub async fn follow_batches_from<F, Fut>(
+        &self,
+        session: &str,
+        (mut after, mut lineage): (u64, Option<String>),
+        cancel: CancellationToken,
         mut handle: F,
     ) -> Result<(), Error>
     where
@@ -61,10 +78,14 @@ impl Transport {
         if session.is_empty() || !session.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
             return Err(Error::Invalid(format!("invalid session id {session:?}")));
         }
-        let mut after = after;
         let mut backoff = Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::new());
         loop {
-            let attempt = self.stream_once(session, &mut after, &mut backoff, &mut handle);
+            let attempt = self.stream_once(
+                session,
+                (&mut after, &mut lineage),
+                &mut backoff,
+                &mut handle,
+            );
             let result = tokio::select! {
                 () = cancel.cancelled() => return Ok(()),
                 result = attempt => result,
@@ -72,7 +93,13 @@ impl Transport {
             let lost = match result {
                 Ok(Step::Done) => return Ok(()),
                 Ok(Step::Reconnect) => "event stream ended; reconnecting".to_owned(),
-                Err(error) if error.code() == Some("cursor") => {
+                result
+                    if matches!(result, Ok(Step::Reset))
+                        || result
+                            .as_ref()
+                            .err()
+                            .is_some_and(|error| error.code() == Some("cursor")) =>
+                {
                     after = 0;
                     let flow = tokio::select! {
                         () = cancel.cancelled() => return Ok(()),
@@ -88,6 +115,7 @@ impl Transport {
                 Err(error @ (Error::Io(_) | Error::Decode(_))) => error.to_string(),
                 Err(error) if error.transient() => error.to_string(),
                 Err(error) => return Err(error),
+                Ok(Step::Reset) => unreachable!(),
             };
             let flow = tokio::select! {
                 () = cancel.cancelled() => return Ok(()),
@@ -107,7 +135,7 @@ impl Transport {
     async fn stream_once<F, Fut>(
         &self,
         session: &str,
-        after: &mut u64,
+        (after, lineage): (&mut u64, &mut Option<String>),
         backoff: &mut Backoff,
         handle: &mut F,
     ) -> Result<Step, Error>
@@ -132,8 +160,24 @@ impl Transport {
         if response.status() != reqwest::StatusCode::OK {
             return Err(refusal(response).await?);
         }
+        let received = response
+            .headers()
+            .get("x-ev-lineage")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let changed = lineage
+            .as_ref()
+            .is_some_and(|old| received.as_ref() != Some(old));
+        *lineage = received;
+        if changed && *after != 0 {
+            return Ok(Step::Reset);
+        }
         backoff.reset();
-        if handle(vec![Signal::Connected]).await.is_break() {
+        let mut connected = vec![Signal::Connected];
+        if let Some(id) = lineage {
+            connected.push(Signal::Lineage(id.clone()));
+        }
+        if handle(connected).await.is_break() {
             return Ok(Step::Done);
         }
         // the replay may start at or before `after`, as a reconnect's
