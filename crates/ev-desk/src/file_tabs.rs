@@ -278,54 +278,7 @@ impl Desk {
         }
         let identity = identity_of(&session.machine, cwd, path);
         let shared_root = self.shared_file_root(session, cwd);
-        let found = self
-            .views
-            .file_iter()
-            .find(|t| {
-                t.identity.matches_route(
-                    &identity,
-                    (t.session(), &t.host.adapter().shared_root),
-                    (session, &shared_root),
-                )
-            })
-            .map(|tab| tab.serial);
-        let serial = match found {
-            // opened again from here: the tab is placed after this
-            // conversation, which is open, rather than the one that first
-            // opened it, which may close
-            Some(serial) => {
-                self.views.reparent(serial, session);
-                let tab = self.views.file_mut(serial).expect("found file");
-                let previous = tab.pending_route.take();
-                tab.pending_route = if tab.session() == session {
-                    None
-                } else {
-                    Some(PendingRoute {
-                        session: session.clone(),
-                        preview: previous
-                            .filter(|route| preview && &route.session == session)
-                            .and_then(|route| route.preview),
-                    })
-                };
-                tab.host
-                    .editor_mut()
-                    .files
-                    .save_route_blocked(tab.pending_route.is_some());
-                if tab.pending_route.is_none() {
-                    self.refresh_file_shared_root(serial, shared_root);
-                }
-                self.admit_file_route(serial);
-                serial
-            }
-            None => self.make_file_tab(
-                origin,
-                session,
-                identity,
-                line,
-                shared_root,
-                InitialLoad::Read,
-            ),
-        };
+        let serial = self.open_file_route(origin, session, identity, line, shared_root, preview);
         if self
             .views
             .file(serial)
@@ -363,6 +316,88 @@ impl Desk {
         }
     }
 
+    /// Finds or creates the editor and requests its route, without selecting it.
+    fn open_file_route(
+        &mut self,
+        origin: crate::panes::PaneId,
+        session: &SessionKey,
+        identity: Identity,
+        line: u32,
+        shared_root: Option<Arc<str>>,
+        preview: bool,
+    ) -> u64 {
+        let found = self
+            .views
+            .file_iter()
+            .find(|t| {
+                t.identity.matches_route(
+                    &identity,
+                    (t.session(), &t.host.adapter().shared_root),
+                    (session, &shared_root),
+                )
+            })
+            .map(|tab| tab.serial);
+        match found {
+            // opened again from here: the tab is placed after this
+            // conversation, which is open, rather than the one that first
+            // opened it, which may close
+            Some(serial) => {
+                self.views.reparent(serial, session);
+                let tab = self.views.file_mut(serial).expect("found file");
+                let previous = tab.pending_route.take();
+                tab.pending_route = if tab.session() == session {
+                    None
+                } else {
+                    Some(PendingRoute {
+                        session: session.clone(),
+                        preview: previous
+                            .filter(|route| preview && &route.session == session)
+                            .and_then(|route| route.preview),
+                    })
+                };
+                tab.host
+                    .editor_mut()
+                    .files
+                    .save_route_blocked(tab.pending_route.is_some());
+                if tab.pending_route.is_none() {
+                    self.refresh_file_shared_root(serial, session, shared_root);
+                }
+                self.admit_file_route(serial);
+                serial
+            }
+            None => self.make_file_tab(
+                origin,
+                session,
+                identity,
+                line,
+                shared_root,
+                InitialLoad::Read,
+            ),
+        }
+    }
+
+    /// Opens on the preview's admitted route without selecting the editor.
+    pub(crate) fn read_preview_editor(
+        &mut self,
+        origin: crate::panes::PaneId,
+        session: &SessionKey,
+        identity: Identity,
+        shared_root: Option<Arc<str>>,
+        line: u32,
+    ) -> u64 {
+        let serial = self.open_file_route(origin, session, identity, line, shared_root, false);
+        let tab = self.views.file_mut(serial).expect("preview editor");
+        tab.focus = false;
+        if tab.pending_route.is_none() && *tab.host.phase() != Phase::Ready {
+            tab.host.set_line(line as usize);
+            if std::mem::take(&mut tab.unstarted) {
+                tab.host.start();
+                tab.describe();
+            }
+        }
+        serial
+    }
+
     fn admit_file_route(&mut self, serial: u64) {
         let Some(tab) = self.views.file_mut(serial) else {
             return;
@@ -370,10 +405,10 @@ impl Desk {
         if tab.pending_route.is_none() || !tab.host.change_route() {
             return;
         }
-        self.detach_companion(serial);
+        let route = tab.pending_route.take().expect("pending route");
+        self.detach_companion(serial, Some(&route.session));
         self.claim_resource(Resource::View(serial));
         let tab = self.views.file_mut(serial).expect("admitted file");
-        let route = tab.pending_route.take().expect("pending route");
         tab.host.adapter_mut().rebind(&route.session);
         if let Some(preview) = tab.preview.take() {
             self.md_retirement.retire(self.wiring.hub(), preview);
@@ -638,7 +673,7 @@ impl Desk {
                 continue;
             }
             let owner = self.views.get(serial).map(|view| view.owner.clone());
-            self.detach_companion(serial);
+            self.detach_companion(serial, None);
             if saved
                 && let Some(route) = self
                     .views

@@ -342,6 +342,8 @@ pub struct Desk {
     pub(crate) row_menu: Option<crate::chrome::rowmenu::RowMenu>,
     /// The view that was just shown takes the keyboard in its next frame.
     pub(crate) focus_view: bool,
+    /// One-shot permission for a detached preview's read to select its editor.
+    pub(crate) preview_return: Option<crate::md_preview_ops::PreviewReturn>,
     /// The row of the view menu the keyboard is on.
     pub(crate) view_menu_cursor: std::cell::Cell<usize>,
     pub(crate) view_menu_origin: Option<(crate::panes::PaneId, crate::panes::Resource)>,
@@ -833,6 +835,7 @@ impl Desk {
             tab_menu: None,
             view_menu: None,
             focus_view: false,
+            preview_return: None,
             view_menu_cursor: std::cell::Cell::new(0),
             view_menu_origin: None,
             content_focus: Vec::new(),

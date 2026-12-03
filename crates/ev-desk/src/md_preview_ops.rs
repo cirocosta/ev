@@ -45,6 +45,14 @@ pub(crate) struct PreviewOpen {
     line: Option<u32>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PreviewReturn {
+    pub(crate) pane: crate::panes::PaneId,
+    pub(crate) preview: u64,
+    editor: u64,
+    top: u32,
+}
+
 struct Reopen {
     editor: u64,
     line: Option<u32>,
@@ -274,19 +282,45 @@ impl Desk {
         })
     }
 
-    pub(crate) fn refresh_file_shared_root(&mut self, source: u64, shared_root: Option<Arc<str>>) {
-        // keep the admitted editor and linked companion in sync, even when
-        // workspace facts no longer confirm a shared root
+    pub(crate) fn refresh_file_shared_root(
+        &mut self,
+        source: u64,
+        session: &ev_live::SessionKey,
+        shared_root: Option<Arc<str>>,
+    ) {
         if let Some(serial) = self.preview_companion(source) {
             let companion = self.views.companion_mut(serial).expect("companion exists");
-            companion.shared_root = shared_root.clone();
+            if companion.reopen.is_some() && &companion.session != session {
+                // keeping this route supersedes the saved preview's reopen
+                self.detach_companion(source, Some(session));
+            } else {
+                companion.shared_root = shared_root.clone();
+            }
         }
         let tab = self.views.file_mut(source).expect("refreshed file");
         tab.host.adapter_mut().shared_root = shared_root;
     }
 
-    pub(crate) fn detach_companion(&mut self, source: u64) {
-        let Some(serial) = self.preview_companion(source) else {
+    pub(crate) fn detach_companion(
+        &mut self,
+        source: u64,
+        next_session: Option<&ev_live::SessionKey>,
+    ) {
+        let companion = self.preview_companion(source);
+        if companion
+            .and_then(|serial| self.views.companion(serial))
+            .is_some_and(|tab| tab.reopen.is_some() && next_session == Some(&tab.session))
+        {
+            // this saved preview is waiting for precisely this route
+            return;
+        }
+        if self
+            .preview_return
+            .is_some_and(|request| request.editor == source)
+        {
+            self.preview_return = None;
+        }
+        let Some(serial) = companion else {
             return;
         };
         let companion = self.views.companion_mut(serial).expect("companion exists");
@@ -547,11 +581,19 @@ impl Desk {
     }
 
     pub(crate) fn follow_ready_preview(&mut self, source: u64) {
-        if !self
-            .views
-            .file(source)
-            .is_some_and(|tab| *tab.host.phase() == Phase::Ready && tab.pending_route.is_none())
-        {
+        let Some(tab) = self.views.file(source) else {
+            return;
+        };
+        if *tab.host.phase() == Phase::Loading || tab.pending_route.is_some() {
+            return;
+        }
+        let request = self
+            .preview_return
+            .filter(|request| request.editor == source);
+        if request.is_some() {
+            self.preview_return = None;
+        }
+        if *tab.host.phase() != Phase::Ready {
             return;
         }
         let Some(serial) = self.preview_companion(source) else {
@@ -567,6 +609,19 @@ impl Desk {
         }
         if let Some(line) = reopen.line {
             self.navigate_companion(serial, line);
+        }
+        if let Some(request) = request
+            && request.pane == self.panes.command()
+            && request.preview == serial
+            && self.command_resource() == Some(Resource::View(serial))
+            && !self.covered()
+            && self.palette.is_none()
+            && !self.expansion.blocked()
+        {
+            let tab = self.views.file_mut(source).expect("ready editor");
+            tab.preview_line = request.top;
+            tab.host.editor_mut().scroll_to_line(request.top as usize);
+            self.show_file(source);
         }
     }
 
@@ -596,13 +651,56 @@ impl Desk {
 
     pub(crate) fn switch_preview_tab(&mut self) {
         if let Some(Resource::View(serial)) = self.command_resource() {
-            if let Some(source) = self.preview_source(serial) {
-                self.handoff_preview_line(source);
-                self.show_file(source);
+            if self.views.companion(serial).is_some() {
+                self.return_to_preview_editor(serial);
             } else {
                 self.open_preview_tab(serial);
             }
         }
+    }
+
+    fn return_to_preview_editor(&mut self, serial: u64) {
+        if let Some(source) = self.preview_source(serial) {
+            self.handoff_preview_line(source);
+            self.show_file(source);
+            return;
+        }
+        let Some(companion) = self.views.companion(serial) else {
+            return;
+        };
+        let Source::Saved(Some(_)) = companion.source else {
+            return;
+        };
+        let top = companion
+            .preview
+            .as_deref()
+            .and_then(MdPreview::top_line)
+            .unwrap_or(companion.line);
+        let pane = self.panes.command();
+        let source = self.read_preview_editor(
+            pane,
+            &companion.session.clone(),
+            companion.identity.clone(),
+            companion.shared_root.clone(),
+            top.saturating_add(1),
+        );
+        self.views
+            .companion_mut(serial)
+            .expect("saved companion")
+            .reopen = Some(Reopen {
+            editor: source,
+            line: None,
+        });
+        self.set_file_mode(source, FileMode::Edit);
+        self.preview_return = Some(PreviewReturn {
+            pane,
+            preview: serial,
+            editor: source,
+            top,
+        });
+        self.follow_ready_preview(source);
+        self.tabs_changed();
+        self.again = true;
     }
 
     pub(crate) fn retire_companion(&mut self, serial: u64) {
@@ -630,14 +728,10 @@ impl Desk {
         serial: u64,
         clipboard: &mut crate::feed::copy::FeedClipboard,
     ) {
-        let source = self.preview_source(serial);
-        if self.command_resource() == Some(Resource::View(serial))
-            && self.take_preview_key(ui)
-            && let Some(source) = source
-        {
-            self.handoff_preview_line(source);
-            self.show_file(source);
+        if self.command_resource() == Some(Resource::View(serial)) && self.take_preview_key(ui) {
+            self.return_to_preview_editor(serial);
         }
+        let source = self.preview_source(serial);
         let editor = source.or_else(|| Some(self.views.companion(serial)?.reopen.as_ref()?.editor));
         self.preview_source_status(ui, editor);
         self.sync_companion_preview(serial);
