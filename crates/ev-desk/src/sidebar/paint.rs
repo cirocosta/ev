@@ -68,15 +68,13 @@ pub fn card_left(depth: u8, width: f32) -> f32 {
     side::FILL + step * f32::from(depth.min(MAX_DEPTH))
 }
 
-/// The state word of a row's mark and the palette slot it reads in: what
-/// waits for the reader (an approval, a question, a new result) in the
-/// accent, a failed turn in the danger ink, work in the second ink
-/// (running has no hue), an unreachable machine faint, and nothing for a
-/// row at rest.
+/// The state word and its palette slot: approvals and new results in
+/// amber, questions in blue, failures in the danger ink, work in the
+/// second ink, an unreachable machine faint, and nothing at rest.
 pub fn mark_word(mark: Mark) -> Option<(&'static str, u8)> {
     Some(match mark {
         Mark::Approval => ("Approval", role::ACCENT),
-        Mark::Question => ("Question", role::ACCENT),
+        Mark::Question => ("Question", role::QUESTION),
         Mark::Working => ("Working", role::TEXT_2),
         Mark::Offline => ("Offline", role::TEXT_3),
         Mark::NewResult => ("New result", role::ACCENT),

@@ -136,9 +136,10 @@ pub enum Kind {
     /// The one action of a region: an ink fill with the background as its
     /// label (Send, Start, Save).
     Primary,
-    /// The action that answers what waits for the reader: an amber fill
-    /// (Approve, the submit of an answer). Amber means nothing else.
+    /// An amber fill for an action that needs attention (Approve).
     Attention,
+    /// A blue fill for advancing or submitting an answer to a question.
+    Question,
     /// Everything else: `fill_1` at rest, `fill_2` on hover, `fill_3`
     /// pressed, no border (Deny, Cancel, Clear, Reload from disk).
     Secondary,
@@ -172,7 +173,7 @@ pub struct Look {
     pub ink: u8,
 }
 
-/// The look of a kind in a state. The ink and amber fills step through
+/// The look of a kind in a state. The solid fills step through
 /// colors mixed in the palette (a fill that is the text color cannot step
 /// by tint, and an alpha would wash a pressed button out); the quiet kinds
 /// step through `fill_1`, `fill_2` and `fill_3`.
@@ -209,6 +210,12 @@ pub fn look(kind: Kind, state: State) -> Look {
             role::ACCENT_HOVER,
             role::ACCENT_PRESSED,
             role::ON_ACCENT,
+        ),
+        Kind::Question => solid(
+            role::QUESTION,
+            role::QUESTION_HOVER,
+            role::QUESTION_PRESSED,
+            role::BG,
         ),
         Kind::Secondary => quiet(role::TEXT),
         Kind::Danger => quiet(role::DANGER),

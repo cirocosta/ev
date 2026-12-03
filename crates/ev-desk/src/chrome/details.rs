@@ -712,7 +712,7 @@ impl Look {
 fn tone_slots(tone: Tone) -> (Option<u8>, u8) {
     match tone {
         Tone::Running => (Some(slot::TEXT_DIM), slot::TEXT),
-        Tone::Waiting => (Some(slots::QUESTION), slots::QUESTION),
+        Tone::Waiting => (Some(slots::WAITING), slots::WAITING),
         Tone::Idle | Tone::Closed => (None, slot::TEXT_DIM),
         Tone::Blocked => (Some(slots::FAILED), slot::TEXT_DIM),
         Tone::Failed => (Some(slots::FAILED), slots::FAILED),
