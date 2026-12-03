@@ -99,11 +99,29 @@ impl Desk {
         Some(ticket)
     }
 
-    fn retry_folder(&mut self, key: &SessionKey, path: &str) {
-        if let Some((ticket, generation)) =
-            self.files.get_mut(key).and_then(|tree| tree.retry(path))
-        {
-            self.dispatch_folder(key, path, ticket, generation);
+    fn retry_folder(&mut self, key: &SessionKey, path: &str) -> bool {
+        // The workbench's visibility snapshot can predate a tab switch.
+        let shown = self.panes.selected().any(|resource| {
+            let crate::panes::Resource::View(serial) = resource else {
+                return false;
+            };
+            self.views
+                .files_view(serial)
+                .is_some_and(|view| &view.session == key)
+                && self.resource_visible(resource)
+        });
+        let Some(tree) = self.files.get_mut(key) else {
+            return false;
+        };
+        if shown && tree.wants_retry(path) {
+            if let Some((ticket, generation)) = tree.retry(path) {
+                self.dispatch_folder(key, path, ticket, generation);
+            }
+            false
+        } else {
+            tree.defer_retry(path);
+            self.again = true;
+            true // refill the bounded picker crawl if it needs this folder
         }
     }
 
@@ -156,10 +174,8 @@ impl Desk {
             return refill;
         };
         let Some(answer) = answer else {
-            if tree.discard_request(path, asked.ticket) {
-                self.retry_folder(key, path);
-            }
-            return refill;
+            return (tree.discard_request(path, asked.ticket) && self.retry_folder(key, path))
+                || refill;
         };
         match tree.listed(
             path,
@@ -168,7 +184,7 @@ impl Desk {
             answer.map_err(|error| error.to_string()),
         ) {
             Listed::Stale => {}
-            Listed::Refresh => self.retry_folder(key, path),
+            Listed::Refresh => return self.retry_folder(key, path) || refill,
             Listed::Kept => {
                 if refused {
                     tree.forget_refused(path);

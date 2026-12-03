@@ -37,7 +37,7 @@ enum Dir {
         /// Git status by name, from `file_status` when the listing had
         /// none.
         status: FxHashMap<String, String>,
-        fresh_at: u64,
+        fresh_at: Option<u64>,
         route: Option<FolderRoute>,
         seen_at: Option<u64>,
     },
@@ -577,7 +577,7 @@ impl Tree {
             self.names_ticket = Some(ticket);
         }
         if let Some(Dir::Loaded { fresh_at, .. }) = self.dirs.get_mut(path) {
-            *fresh_at = refresh_epoch;
+            *fresh_at = Some(refresh_epoch);
         }
         self.listed_from.insert(path.to_owned(), ticket);
         Listed::Applied
@@ -606,6 +606,20 @@ impl Tree {
                     FolderState::Settled
                 )
         })
+    }
+
+    /// No visible tree is asking for the replacement. Keep cached rows stale,
+    /// or free the first-load slot for the tree or picker to discover again.
+    pub(crate) fn defer_retry(&mut self, path: &str) {
+        self.asked.remove(path);
+        if let Some(Dir::Loaded {
+            fresh_at, seen_at, ..
+        }) = self.dirs.get_mut(path)
+        {
+            *fresh_at = None;
+            *seen_at = None;
+        }
+        self.dirty = true;
     }
 
     #[cfg(test)]
@@ -665,7 +679,7 @@ impl Tree {
             Ok(listing) => Dir::Loaded {
                 entries: listing,
                 status: FxHashMap::default(),
-                fresh_at: self.refresh_epoch,
+                fresh_at: Some(self.refresh_epoch),
                 route: None,
                 seen_at: None,
             },
@@ -738,6 +752,19 @@ impl Tree {
         for path in std::iter::once("").chain(self.rows.iter().filter_map(|row| {
             matches!(row.kind, Kind::Folder { open: true }).then_some(row.path.as_str())
         })) {
+            let waiting = self
+                .asked
+                .get_mut(path)
+                .filter(|request| matches!(request.state, FolderState::Waiting(_)));
+            let covered = waiting.is_some_and(|request| {
+                // Files now needs this read even if the picker has closed.
+                request.picker_only = false;
+                request.refresh_epoch == self.refresh_epoch
+            });
+            if matches!(self.dirs.get(path), Some(Dir::Loading)) && !self.asked.contains_key(path) {
+                out.load.push(path.to_owned());
+                continue;
+            }
             let Some(Dir::Loaded {
                 fresh_at,
                 route,
@@ -749,12 +776,9 @@ impl Tree {
             };
             let previous = seen_at.replace(self.revision);
             if previous == Some(self.revision - 1)
-                || (*fresh_at == self.refresh_epoch
+                || (*fresh_at == Some(self.refresh_epoch)
                     && route.as_ref().is_none_or(FolderRoute::is_current))
-                || self.asked.get(path).is_some_and(|request| {
-                    request.refresh_epoch == self.refresh_epoch
-                        && matches!(request.state, FolderState::Waiting(_))
-                })
+                || covered
             {
                 continue;
             }
@@ -787,7 +811,7 @@ impl Tree {
                 for entry in &entries.entries {
                     if entry.directory {
                         let child = join(&path, &entry.name);
-                        if entry.name != ".git" && !self.asked.contains_key(&child) {
+                        if entry.name != ".git" && self.can_ask_picker(&child) {
                             folders.push(child.clone());
                         }
                         pending.push(child);
@@ -822,6 +846,10 @@ impl Tree {
         }
         self.refresh_epoch += 1;
         self.visible()
+    }
+
+    pub(crate) fn wants_retry(&self, path: &str) -> bool {
+        self.started && self.visible().iter().any(|visible| visible == path)
     }
 
     /// Walk the reachable expanded tree, not the retained expansion set.
@@ -1012,8 +1040,12 @@ fn begin(tree: &mut Tree, out: &mut Out) {
     if !tree.started {
         tree.started = true;
         if !matches!(tree.dirs.get(""), Some(Dir::Loaded { .. })) {
+            // Revalidation handles unasked and pending reads. Retry a
+            // settled picker error on the first Files presentation.
+            if matches!(tree.dirs.get(""), Some(Dir::Failed(_))) && tree.asked.contains_key("") {
+                out.load.push(String::new());
+            }
             tree.dirs.insert(String::new(), Dir::Loading);
-            out.load.push(String::new());
         }
         tree.dirty = true;
     }
@@ -1215,7 +1247,10 @@ pub fn view(
 ) -> (Out, bool) {
     let look = Look::new(styles);
     let mut out = Out::default();
-    begin(tree, &mut out);
+    let visible = ui.presentation_visible();
+    if visible {
+        begin(tree, &mut out);
+    }
     if state.cursor.is_none() {
         state.cursor = tree
             .rows
@@ -1248,7 +1283,7 @@ pub fn view(
             grab && state.find.is_none(),
         );
     });
-    let refresh = tree.turn_ended(running);
+    let refresh = visible && tree.turn_ended(running);
     (out, refresh)
 }
 
@@ -1489,6 +1524,36 @@ mod tests {
         tree.set_listing("later", Ok(listing(&[], false)));
         tree.open.extend(["large".into(), "later".into()]);
         assert_eq!(tree.visible(), ["", "large"]);
+    }
+
+    #[test]
+    fn picker_candidates_skip_four_deferred_cached_folders_ahead_of_new_work() {
+        let mut tree = Tree::default();
+        let cached = ["a", "b", "c", "d"];
+        let entries: Vec<_> = cached
+            .into_iter()
+            .chain(["new"])
+            .map(|path| (path, true, ""))
+            .collect();
+        tree.set_listing("", Ok(listing(&entries, false)));
+        for path in cached {
+            tree.set_listing(path, Ok(listing(&[("cached.txt", false, "")], false)));
+            tree.ask(path, true).unwrap();
+            tree.defer_retry(path);
+        }
+
+        let (files, candidates, partial) = tree.picker_paths(true);
+        assert_eq!(
+            files,
+            [
+                "a/cached.txt",
+                "b/cached.txt",
+                "c/cached.txt",
+                "d/cached.txt"
+            ]
+        );
+        assert_eq!(candidates, ["new"]);
+        assert!(!partial);
     }
 
     #[test]
