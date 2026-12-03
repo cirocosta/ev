@@ -137,7 +137,7 @@ impl Desk {
         let marks = &mut self.marks;
         ui.scope(Id::new("view").with(serial), |ui| {
             let width = ui.rect(Id::new("timeline-page")).map_or(fallback, |r| r.w);
-            out = timeline::show(ui, &styles, marks, view, width, grab);
+            out = timeline::show(ui, &styles, marks, view, width, grab, now);
         });
         view.sync_label_visibility();
         crate::icons::clip_view_marks(&mut self.mark_clips, self.marks.len(), out.marks);

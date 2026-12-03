@@ -36,7 +36,7 @@ static LABELS: LazyLock<[Arc<str>; 9]> = LazyLock::new(|| {
         "compaction",
         "waiting",
         "queued",
-        "self / waiting",
+        "Unattributed within call",
     ]
     .map(Arc::from)
 });
@@ -163,7 +163,21 @@ pub struct GraphFrame {
     pub key: GraphKey,
     pub aggregate_ms: i64,
     pub inclusive_ms: i64,
+    /// Present only for an individual turn, not an operation group.
+    pub turn: Option<TurnTiming>,
     pub children: Vec<GraphFrame>,
+}
+
+/// Real, clipped turn bounds and the union of top-level activities.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnTiming {
+    pub entry: u32,
+    pub start: i64,
+    pub end: i64,
+    pub covered_ms: i64,
+    /// Sum before taking the union; concurrent activities add.
+    pub activity_ms: i64,
+    pub target: Option<crate::RowId>,
 }
 
 /// One already-qualified followed session. Only root calls can expand to
@@ -228,18 +242,28 @@ fn aggregate_walk(
             label: Arc::clone(&head.span.label),
         });
         frame.inclusive_ms = duration(clip);
+        let mut coverage = Vec::new();
         context.add(
             &mut frame,
             &turn.nodes[1..],
             clip,
             true,
-            &mut Vec::new(),
+            &mut coverage,
             walk,
         )?;
+        let activity_ms = coverage
+            .iter()
+            .fold(0i64, |sum, &clip| sum.saturating_add(duration(clip)));
+        frame.turn = Some(TurnTiming {
+            entry: turn.entry,
+            start: clip.0,
+            end: clip.1,
+            covered_ms: union(&mut coverage, walk)?,
+            activity_ms,
+            target: head.span.target,
+        });
         frame.aggregate_ms = frame.child_sum(walk)?;
-        if frame.aggregate_ms > 0 || !frame.children.is_empty() {
-            output.merge(frame, walk)?;
-        }
+        output.children.push(frame);
     }
     output.aggregate_ms = output.child_sum(walk)?;
     for child in &output.children {
@@ -356,6 +380,7 @@ struct Builder {
     key: GraphKey,
     aggregate_ms: i64,
     inclusive_ms: i64,
+    turn: Option<TurnTiming>,
     children: Vec<Builder>,
     index: FxHashMap<GraphKey, usize>,
 }
@@ -366,6 +391,7 @@ impl Builder {
             key,
             aggregate_ms: 0,
             inclusive_ms: 0,
+            turn: None,
             children: Vec::new(),
             index: FxHashMap::default(),
         }
@@ -401,8 +427,14 @@ impl Builder {
         if self.children.len() > 1 {
             walk.sort()?;
         }
-        self.children
-            .sort_by_key(|child| Reverse(child.aggregate_ms));
+        self.children.sort_by_key(|child| {
+            Reverse(
+                child
+                    .turn
+                    .as_ref()
+                    .map_or(child.inclusive_ms, |turn| turn.activity_ms),
+            )
+        });
         walk.check()?;
         let mut children = Vec::with_capacity(self.children.len());
         for child in self.children {
@@ -412,6 +444,7 @@ impl Builder {
             key: self.key,
             aggregate_ms: self.aggregate_ms,
             inclusive_ms: self.inclusive_ms,
+            turn: self.turn,
             children,
         })
     }
