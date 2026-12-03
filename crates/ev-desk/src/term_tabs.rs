@@ -88,7 +88,7 @@ impl TermTab {
         &self.snap.title
     }
 
-    /// What the status line says besides where the shell runs.
+    /// The error shown below the terminal grid, if any.
     pub fn note(&self) -> Option<&str> {
         self.refused.as_ref().or(self.note.as_ref()).map(|n| &**n)
     }
@@ -155,7 +155,7 @@ impl TermTab {
     }
 }
 
-/// What the status line says of a snapshot besides where it runs.
+/// What problem the terminal needs to report, if any.
 fn note_of(snap: &TerminalSnap) -> Option<Arc<str>> {
     match &snap.status {
         Status::Lost(why) => Some(Arc::clone(why)),
@@ -414,8 +414,8 @@ impl Views {
         self.term_closing.clear();
     }
 
-    /// Declares the page of the terminal on screen: the grid, then the
-    /// status line. Returns what the reader did: `reconnect` was clicked.
+    /// Declares the terminal grid and any error below it. Returns whether
+    /// the reader clicked Reconnect.
     pub fn declare_term(&mut self, ui: &mut Ui, styles: &Styles, serial: u64) -> Page {
         let mut page = Page::default();
         let Some(tab) = self.term_mut(serial) else {
@@ -445,7 +445,7 @@ impl Views {
                     tab.focused = response.focused;
                     tab.pump(&response);
                 });
-                page.reconnect = status_line(ui, styles, tab);
+                page.reconnect = error_line(ui, styles, tab);
             });
         });
         page
@@ -517,16 +517,18 @@ pub struct Page {
     pub reconnect: bool,
 }
 
-/// The bottom line: where the shell runs, and how it fared. Returns
-/// whether Reconnect was clicked.
-fn status_line(ui: &mut Ui, styles: &Styles, tab: &TermTab) -> bool {
-    // the old status line: 11 points of faint mono on a 24 point row under
-    // a hairline (`terminal_status`)
-    let faint = ev_draw::text::TextStyle {
+/// Shows an error below the grid only when there is one. Returns whether
+/// Reconnect was clicked.
+fn error_line(ui: &mut Ui, styles: &Styles, tab: &TermTab) -> bool {
+    let Some(note) = tab.note() else {
+        return false;
+    };
+    let danger = ev_draw::text::TextStyle {
         size: 11.0,
         line_height: 16.0,
         ..styles.mono_dim
-    };
+    }
+    .with_paint(Paint::indexed(slots::FAILED));
     let hairline = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(1.0))
         .fill(ui.theme().border);
@@ -537,13 +539,8 @@ fn status_line(ui: &mut Ui, styles: &Styles, tab: &TermTab) -> bool {
         .gap(8.0)
         .align(Align::Start, Align::Center);
     let mut reconnect = false;
-    ui.container(Id::new("status"), &line, |ui| {
-        ui.label_truncated(Id::new("detail"), &tab.snap.detail, &faint);
-        let note = tab.refused.as_ref().or(tab.note.as_ref());
-        if let Some(note) = note {
-            let danger = faint.with_paint(ev_draw::color::Paint::indexed(slots::FAILED));
-            ui.label_truncated(Id::new("note"), note, &danger);
-        }
+    ui.container(Id::new("error"), &line, |ui| {
+        ui.label_truncated(Id::new("note"), note, &danger);
         if matches!(tab.snap.status, Status::Lost(_)) {
             reconnect = text_button(
                 ui,

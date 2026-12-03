@@ -55,10 +55,6 @@ The server starts `$SHELL -l` (a login shell), or `/bin/sh -l` when
 | `EV_TERM` | `1` |
 | `EV_SESSION` | The session ID |
 
-The status line at the bottom of the tab shows the server's name and the
-directory, for example `mac · /Users/you/project`. It reads `connecting`
-in place of the directory until the server answers.
-
 ## Open and close
 
 | Action | Default key | Result |
