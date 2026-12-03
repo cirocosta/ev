@@ -23,6 +23,15 @@ struct Crumb {
     parent_page: usize,
 }
 
+impl Crumb {
+    fn matches(&self, frame: &GraphFrame) -> bool {
+        match self.entry {
+            Some(entry) => frame.turn.as_ref().is_some_and(|turn| turn.entry == entry),
+            None => frame.key == self.key,
+        }
+    }
+}
+
 pub(crate) fn row_id(key: &GraphKey, entry: Option<u32>) -> ev_ui::Id {
     entry.map_or_else(
         || ev_ui::Id::new(&key.label).with(key.kind.map_or(0, |kind| kind as u64 + 1)),
@@ -59,14 +68,38 @@ impl Breakdown {
             }
             self.seen = seen;
             if snapshot.query == self.query && snapshot.ownership_epoch == watch.ownership_epoch() {
-                self.snapshot = Some(snapshot);
-                if self.answer().is_some_and(|root| self.level(root).is_none()) {
-                    self.path.clear();
-                    self.page = 0;
-                }
+                self.adopt(snapshot);
             } else {
                 watch.retire_graph(snapshot);
             }
+        }
+    }
+
+    fn adopt(&mut self, snapshot: Arc<GraphSnapshot>) {
+        if snapshot.ready
+            && let Some(root) = snapshot.frame.as_deref()
+        {
+            self.rebind(root);
+        }
+        self.snapshot = Some(snapshot);
+    }
+
+    fn rebind(&mut self, mut parent: &GraphFrame) {
+        // ranking can move siblings; only search when adopting a new answer
+        for (depth, crumb) in self.path.iter_mut().enumerate() {
+            let siblings = &parent.children;
+            if !siblings
+                .get(crumb.index)
+                .is_some_and(|row| crumb.matches(row))
+            {
+                let Some(index) = siblings.iter().position(|row| crumb.matches(row)) else {
+                    self.page = crumb.parent_page;
+                    self.path.truncate(depth);
+                    return;
+                };
+                crumb.index = index;
+            }
+            parent = &siblings[crumb.index];
         }
     }
 
@@ -94,7 +127,7 @@ impl Breakdown {
     pub fn level<'a>(&self, mut frame: &'a GraphFrame) -> Option<&'a GraphFrame> {
         for crumb in &self.path {
             frame = frame.children.get(crumb.index)?;
-            if frame.key != crumb.key || frame.turn.as_ref().map(|t| t.entry) != crumb.entry {
+            if !crumb.matches(frame) {
                 return None;
             }
         }
@@ -134,5 +167,126 @@ impl Breakdown {
         if let Some(crumb) = self.path.pop() {
             self.page = crumb.parent_page;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_live::RowId;
+    use ev_live::timeline::{Kind, graph::TurnTiming};
+
+    fn frame(label: &str, kind: Option<Kind>, children: Vec<GraphFrame>) -> GraphFrame {
+        GraphFrame {
+            key: GraphKey {
+                kind,
+                label: label.into(),
+            },
+            aggregate_ms: 0,
+            inclusive_ms: 0,
+            turn: None,
+            children,
+        }
+    }
+
+    fn turn(entry: u32, activity_ms: i64, children: Vec<GraphFrame>) -> GraphFrame {
+        let mut turn = frame("same prompt", Some(Kind::Turn), children);
+        turn.turn = Some(TurnTiming {
+            entry,
+            start: 0,
+            end: activity_ms,
+            covered_ms: activity_ms,
+            activity_ms,
+            target: Some(RowId(u64::from(entry))),
+        });
+        turn
+    }
+
+    fn publish(nav: &mut Breakdown, ready: bool, turns: Vec<GraphFrame>) {
+        let mut snapshot = GraphSnapshot::default();
+        snapshot.query = nav.query;
+        snapshot.ready = ready;
+        snapshot.frame = Some(Arc::new(frame("root", None, turns)));
+        nav.adopt(Arc::new(snapshot));
+    }
+
+    fn level(nav: &Breakdown) -> &GraphFrame {
+        nav.level(nav.answer().expect("ready answer"))
+            .expect("drill-down resolves")
+    }
+
+    #[test]
+    fn refresh_rank_change_keeps_same_label_turn_and_transcript_target() {
+        let mut nav = Breakdown::default();
+        publish(
+            &mut nav,
+            true,
+            vec![turn(10, 20, vec![]), turn(30, 10, vec![])],
+        );
+        nav.enter(1);
+        nav.page = 2;
+        let list = nav.list_id();
+        let target = level(&nav).turn.as_ref().unwrap().target;
+        assert_eq!(target, Some(RowId(30)));
+
+        nav.query = Some(GraphQuery {
+            ticket: 1,
+            range: None,
+            as_of: 30,
+        });
+        publish(&mut nav, false, vec![]);
+        assert!(!nav.at_root(), "an unready answer must not change the path");
+        publish(
+            &mut nav,
+            true,
+            vec![turn(30, 30, vec![]), turn(10, 20, vec![])],
+        );
+        assert!(
+            !nav.at_root(),
+            "the selected turn still exists at its new rank"
+        );
+        assert_eq!(nav.list_id(), list);
+        assert_eq!(nav.page, 2);
+        assert_eq!(level(&nav).turn.as_ref().unwrap().target, target);
+    }
+
+    #[test]
+    fn nested_reorder_and_removal_restore_the_nearest_surviving_parent() {
+        let mut nav = Breakdown::default();
+        let group = |children| frame("tools", Some(Kind::Tool), children);
+        let command = || frame("command", Some(Kind::Shell), vec![]);
+        let operation = || frame("operation", Some(Kind::Tool), vec![]);
+        publish(
+            &mut nav,
+            true,
+            vec![turn(10, 20, vec![command(), group(vec![operation()])])],
+        );
+        nav.page = 1;
+        nav.enter(0);
+        nav.page = 2;
+        nav.enter(1);
+        nav.page = 3;
+        nav.enter(0);
+        nav.page = 4;
+
+        publish(
+            &mut nav,
+            true,
+            vec![turn(10, 20, vec![group(vec![operation()]), command()])],
+        );
+        assert_eq!(level(&nav).key, operation().key);
+        assert_eq!(nav.page, 4);
+
+        publish(&mut nav, true, vec![turn(10, 20, vec![group(vec![])])]);
+        assert_eq!(level(&nav).key, group(vec![]).key);
+        assert_eq!(nav.page, 3);
+
+        publish(&mut nav, true, vec![turn(10, 20, vec![])]);
+        assert_eq!(level(&nav).turn.as_ref().unwrap().entry, 10);
+        assert_eq!(nav.page, 2);
+
+        publish(&mut nav, true, vec![turn(30, 30, vec![])]);
+        assert!(nav.at_root());
+        assert_eq!(nav.page, 1);
     }
 }
