@@ -465,20 +465,14 @@ mod tests {
 
     #[test]
     fn the_docs_list_exactly_the_declared_metrics() {
-        let guide = include_str!("../../../docs/http-api-routes.md");
-        let section = guide
-            .split_once("\n### Timing metrics\n")
-            .expect("docs/http-api-routes.md has a Timing metrics section")
-            .1;
-        let section = section.split_once("\n#").map_or(section, |(body, _)| body);
-        let documented: Vec<&str> = section
+        let documented: Vec<&str> = include_str!("../../../docs/http-api-timing.md")
             .lines()
             .filter(|line| line.starts_with("| `"))
             .collect();
         let expected: Vec<String> = METRICS.iter().map(row).collect();
         assert!(
             documented == expected,
-            "the Timing metrics table in docs/http-api-routes.md must be exactly:\n\n\
+            "the table in docs/http-api-timing.md must be exactly:\n\n\
              | Metric | Kind | Unit | Meaning |\n| --- | --- | --- | --- |\n{}\n",
             expected.join("\n")
         );

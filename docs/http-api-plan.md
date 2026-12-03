@@ -19,12 +19,21 @@ The server returns `200` with a receipt, for example:
 particular append. `lineage` identifies the owner journal that accepted the
 transition and matches the event stream's `X-Ev-Lineage` header for that journal.
 Use the actual receipt's `lineage` in `input.submit_plan`, along with a new,
-client-chosen input ID. The nested `input` takes the same fields as
-[`input.submit`](http-api-commands.md#inputsubmit):
+client-chosen input ID. The nested `input` uses the same JSON shape as
+[`input.submit`](http-api-commands.md#inputsubmit), but accepts only ordinary
+input with nonblank text or at least one attachment. Omit `implementation`,
+`plan_revision`, `review`, `resume`, and `voice`; do not set `compact` to `true`.
+For example:
 
 ```json
 {"type":"input.submit_plan","lineage":"9c3baf657eb3f3ca0b1b48b849ed5510","input":{"id":"0123456789abcdef0123456789abcdef","mode":"queue","text":"Draft the implementation plan"}}
 ```
+
+Lineage guards the owner journal, not a particular activation of Plan mode.
+The submit does not use the receipt's `seq` as a precondition. If Plan mode is
+turned off and back on in the same journal, a previously unaccepted request can
+be accepted because the guard checks whether Plan mode is on when it handles
+that input.
 
 After an uncertain submit reply, retry with the exact same lineage, input ID,
 and payload. An exact retry of an accepted input can still return `200` after
