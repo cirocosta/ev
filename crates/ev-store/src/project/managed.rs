@@ -1230,7 +1230,7 @@ async fn run_git(
         .map_err(|_| invalid("Git output is not UTF-8"))
 }
 
-async fn run_git_bytes(
+pub(crate) async fn run_git_bytes(
     directory: &Path,
     args: &[&str],
     fixed: bool,
@@ -1289,6 +1289,13 @@ async fn run_git_bytes(
         ]);
     }
     command.args(args);
+    collect_git_bytes(command, cancellation).await
+}
+
+async fn collect_git_bytes(
+    mut command: Command,
+    cancellation: &CancellationToken,
+) -> Result<Vec<u8>> {
     let mut child = command.spawn()?;
     let mut group = ProcessGroup(Some(
         child
@@ -1333,6 +1340,49 @@ mod tests {
     use super::*;
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
+
+    #[tokio::test]
+    async fn cancelling_git_reaps_the_child_before_returning() {
+        use rustix::process::{Pid, WaitOptions, waitpid};
+
+        let root = tempfile::tempdir().unwrap();
+        let cancellation = CancellationToken::new();
+        let mut command = Command::new("sh");
+        command
+            .current_dir(root.path())
+            .args(["-c", "echo $$ > pid; exec sleep 60"])
+            .stdout(Stdio::piped())
+            .kill_on_drop(true);
+        command.as_std_mut().process_group(0);
+        let child = tokio::spawn({
+            let cancellation = cancellation.clone();
+            async move { collect_git_bytes(command, &cancellation).await }
+        });
+        let deadline = std::time::Duration::from_secs(5);
+        let pid = tokio::time::timeout(deadline, async {
+            loop {
+                if let Some(pid) = stdfs::read_to_string(root.path().join("pid"))
+                    .ok()
+                    .and_then(|text| text.trim().parse().ok())
+                    .and_then(Pid::from_raw)
+                {
+                    break pid;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        cancellation.cancel();
+        let result = tokio::time::timeout(deadline, child)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert!(matches!(
+            waitpid(Some(pid.unwrap()), WaitOptions::NOHANG),
+            Err(rustix::io::Errno::CHILD)
+        ));
+    }
 
     fn git(path: &Path, args: &[&str], input: Option<&[u8]>) -> String {
         let mut child = std::process::Command::new("git")

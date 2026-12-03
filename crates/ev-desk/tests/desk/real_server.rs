@@ -1444,6 +1444,9 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
     });
     assert_eq!(rig.desk().start_message(), Some(prompt));
     assert!(rig.desk().active_key().is_none());
+    rig.settle("the lost result is shown in the pending feed", |desk| {
+        desk.pending_setup_shown("Workspace failed")
+    });
     let prepared = client.list().unwrap();
     assert_eq!(prepared.len(), before.len() + 1);
     let original = prepared
@@ -1483,6 +1486,14 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
     for _ in 0..5 {
         rig.pump();
     }
+    rig.settle("one journal-backed setup replaces pending progress", |desk| {
+        let Some(feed) = desk.feed() else { return false; };
+        let setup: Vec<_> = feed.snapshot().rows.iter()
+            .filter(|row| matches!(&*row.body, ev_live::RowBody::Setup(_))).collect();
+        matches!(setup.as_slice(), [row] if matches!(&*row.body,
+            ev_live::RowBody::Setup(setup) if setup.state == ev_live::row::model::SetupState::Ready))
+    });
+    assert!(!rig.desk().pending_setup_shown("Workspace failed"));
     assert_eq!(inputs(), 1);
     assert_eq!(client.list().unwrap().len(), prepared.len());
     let reopened = client.session(&original.id).unwrap();

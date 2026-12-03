@@ -20,7 +20,7 @@ use ev_draw::image::ImageKey;
 use ev_host::Waker;
 use ev_live::{Image, SessionKey};
 use ev_raster::prepare::{self, Prepared};
-use ev_ui::{EventCx, Id};
+use ev_ui::Id;
 
 use crate::app::Desk;
 use crate::chrome::attach::{MAX_FILE, NOT_IMAGES, Source, Work};
@@ -161,6 +161,10 @@ impl Desk {
     }
 
     pub(crate) fn home_work(&mut self, work: Work) {
+        self.local_attachment_work(self.home_owner, work);
+    }
+
+    pub(crate) fn local_attachment_work(&mut self, owner: u64, work: Work) {
         let Work::Prepare {
             ticket,
             source,
@@ -169,7 +173,6 @@ impl Desk {
         else {
             return;
         };
-        let owner = self.home_owner;
         let job = Job {
             owner: Owner::Home(owner, ticket),
             task: Task::Prepare(source),
@@ -187,16 +190,44 @@ impl Desk {
         self.again = true;
     }
 
-    pub(crate) fn files_dropped(&mut self, cx: &EventCx, target: Option<Id>, paths: &[PathBuf]) {
-        if self.home_visible() {
-            self.home_files(paths);
-        } else if !self.covered()
-            && let Some(resource) = self.presented_resource(cx, target)
-            && let Some(index) = self
+    pub(crate) fn files_dropped(
+        &mut self,
+        geometry: ev_ui::Geometry<'_>,
+        target: Option<Id>,
+        position: (f32, f32),
+        paths: &[PathBuf],
+    ) {
+        if self.covered() {
+            return;
+        }
+        let resource = self.resource_in(geometry, target).or_else(|| {
+            self.presented_resource_at(geometry, ev_draw::geom::Point::new(position.0, position.1))
+        });
+        if let Some(resource) = resource {
+            if let crate::panes::Resource::Page(serial) = resource
+                && self.pages.kind(serial) == Some(crate::pages::Page::Home)
+            {
+                self.home_files(paths);
+            } else if let crate::panes::Resource::Page(serial) = resource
+                && let Some(pending) = self.pending_starts.get_mut(&serial)
+            {
+                if pending.confirming_discard() {
+                    return;
+                }
+                let owner = pending.owner;
+                let (work, skipped) = pending.images.drop_files(paths);
+                for work in work {
+                    self.local_attachment_work(owner, work);
+                }
+                if skipped {
+                    self.notify(NOT_IMAGES.to_owned());
+                }
+            } else if let Some(index) = self
                 .resource_owner(resource)
                 .and_then(|key| self.tabs.find(key))
-        {
-            self.attach_files_at(index, paths);
+            {
+                self.attach_files_at(index, paths);
+            }
         }
     }
 
@@ -214,6 +245,21 @@ impl Desk {
     pub(crate) fn home_attached(&mut self, owner: u64, ticket: u64, step: Step) {
         self.attach_consumed += 1;
         if owner != self.home_owner {
+            if let Some(pending) = self.pending_starts.values_mut().find(|p| p.owner == owner) {
+                if let Step::Prepared(answer) = step {
+                    let reply = pending.images.prepared(ticket, answer);
+                    if let Some((chip, icon)) = reply.icon {
+                        let _ = self.pictures.store().insert_rgba(
+                            icon_key(chip),
+                            icon.width,
+                            icon.height,
+                            icon.rgba,
+                        );
+                    }
+                    self.again = true;
+                }
+                return;
+            }
             let key = self
                 .tabs
                 .iter()
@@ -394,8 +440,20 @@ impl Desk {
         }
     }
 
+    pub(crate) fn drop_pending_chips(&self, images: &mut crate::chrome::attach::Attachments) {
+        images.dispose();
+        for chip in images.take_gone() {
+            self.pictures.store().remove(icon_key(chip));
+        }
+    }
+
     /// Takes the thumbnails of the chips that went out of the image store.
     pub(crate) fn forget_icons(&mut self) {
+        for pending in self.pending_starts.values_mut() {
+            for chip in pending.images.take_gone() {
+                self.pictures.store().remove(icon_key(chip));
+            }
+        }
         for chip in self.home_images.take_gone() {
             self.pictures.store().remove(icon_key(chip));
         }

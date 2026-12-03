@@ -746,8 +746,8 @@ pub fn git_ignored(directory: &Path) -> BTreeSet<PathBuf> {
         .arg("-C")
         .arg(directory)
         // ls-files must not start a checkout's own fsmonitor command.
-        .args(["-c", "core.fsmonitor=false", "ls-files", "-z"])
-        .args(["--others", "--ignored", "--exclude-standard", "--directory"])
+        .args(["-c", "core.fsmonitor=false"])
+        .args(IGNORED_ARGS)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
@@ -757,8 +757,34 @@ pub fn git_ignored(directory: &Path) -> BTreeSet<PathBuf> {
     if !output.status.success() {
         return BTreeSet::new();
     }
-    output
-        .stdout
+    ignored_paths(&output.stdout)
+}
+
+const IGNORED_ARGS: &[&str] = &[
+    "ls-files",
+    "-z",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "--directory",
+];
+
+/// Find ignored paths for server composition. Cancellation kills and reaps
+/// Git before returning. A failed Git operation (including outside a checkout)
+/// retains the empty-set fallback, but incomplete output must not be copied.
+pub async fn git_ignored_cancellable(
+    directory: &Path,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> Result<BTreeSet<PathBuf>> {
+    match crate::project::run_git_bytes(directory, IGNORED_ARGS, false, cancellation).await {
+        Ok(bytes) => Ok(ignored_paths(&bytes)),
+        Err(Error::Invalid(_)) => Ok(BTreeSet::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn ignored_paths(bytes: &[u8]) -> BTreeSet<PathBuf> {
+    bytes
         .split(|byte| *byte == 0)
         .filter(|name| !name.is_empty())
         .map(|name| {

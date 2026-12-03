@@ -85,6 +85,7 @@ pub struct Restored {
     pub home: Option<workbench::HomePicks>,
     sessions: FxHashMap<SessionKey, Restore>,
     saved_sessions: workbench::Sessions,
+    saved_drafts: Option<(Records, BTreeMap<String, Draft>)>,
 }
 
 impl Restored {
@@ -106,6 +107,7 @@ impl Restored {
             home: None,
             sessions: FxHashMap::default(),
             saved_sessions: workbench::Sessions::default(),
+            saved_drafts: None,
         }
     }
 
@@ -125,16 +127,28 @@ impl Restored {
         entry.attachments = chips;
     }
 
-    /// Where to put the reader of `key`, and what they had opened.
-    pub fn session(&self, key: &SessionKey) -> Restore {
-        self.sessions
-            .get(key)
-            .cloned()
-            .unwrap_or_else(|| self.saved_folds(key))
+    pub(crate) fn pin_start_route(
+        &mut self,
+        key: &SessionKey,
+        mut restore: Restore,
+        route: ev_live::DirectoryRoute,
+    ) {
+        restore.start_route = Some(route);
+        self.sessions.insert(key.clone(), restore);
     }
 
-    fn saved_folds(&self, key: &SessionKey) -> Restore {
-        restore_folds(self.saved_sessions.get(&record_key(key)))
+    /// Where to put the reader of `key`, and what they had opened.
+    pub fn session(&self, key: &SessionKey) -> Restore {
+        self.sessions.get(key).cloned().unwrap_or_else(|| {
+            let key = record_key(key);
+            let state = self.saved_sessions.get(&key);
+            let draft = self.saved_drafts.as_ref().and_then(|(records, drafts)| {
+                drafts
+                    .get(&key.name())
+                    .map(|draft| draft_payload::load(records, draft))
+            });
+            restore_session(state, draft)
+        })
     }
 
     pub(crate) fn remember_folds(
@@ -1329,6 +1343,21 @@ fn save_folds(model: &mut Model, key: &SessionKey, saved: SavedFolds) -> bool {
     true
 }
 
+fn restore_session(state: Option<&SessionState>, draft: Option<io::Result<String>>) -> Restore {
+    let draft = draft.unwrap_or_else(|| Ok(String::new()));
+    Restore {
+        draft_unavailable: draft.is_err(),
+        draft: draft.unwrap_or_default(),
+        anchor: state
+            .filter(|s| !s.tail)
+            .and_then(|s| s.anchor.as_ref())
+            .map(|a| (a.row, a.offset)),
+        follow: state.is_some_and(|s| s.tail),
+        attachments: state.map(|s| s.attachments.clone()).unwrap_or_default(),
+        ..restore_folds(state)
+    }
+}
+
 fn restore_folds(state: Option<&SessionState>) -> Restore {
     state.map_or_else(Restore::default, |s| Restore {
         expanded: s.folds.expanded.iter().copied().collect(),
@@ -1386,23 +1415,12 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
         .map(|key| {
             let record_key = record_key(key);
             let state = state.sessions.get(&record_key);
-            let name = record_key.name();
-            let draft = file.content.drafts.get(&name).map_or_else(
-                || Ok(String::new()),
-                |draft| draft_payload::load(records, draft),
-            );
-            let restore = Restore {
-                draft_unavailable: draft.is_err(),
-                draft: draft.unwrap_or_default(),
-                anchor: state
-                    .filter(|s| !s.tail)
-                    .and_then(|s| s.anchor.as_ref())
-                    .map(|a| (a.row, a.offset)),
-                follow: state.is_some_and(|s| s.tail),
-                attachments: state.map(|s| s.attachments.clone()).unwrap_or_default(),
-                ..restore_folds(state)
-            };
-            (key.clone(), restore)
+            let draft = file
+                .content
+                .drafts
+                .get(&record_key.name())
+                .map(|draft| draft_payload::load(records, draft));
+            (key.clone(), restore_session(state, draft))
         })
         .collect();
     Restored {
@@ -1420,6 +1438,8 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
         home: state.home.clone(),
         sessions,
         saved_sessions: state.sessions.clone(),
+        // Off-layout payloads are read only when Desk opens or checks that key.
+        saved_drafts: Some((records.clone(), file.content.drafts.clone())),
     }
 }
 

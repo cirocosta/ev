@@ -372,7 +372,7 @@ fn recorded_mixed_inputs_survive_restart_offline_and_keep_capture_live() {
     let request: Request = serde_json::from_value(json!({"id":id,"inputs":inputs})).unwrap();
     let resolved = fixture
         .manager
-        .resolve_inputs(&request.inputs, &CancellationToken::new())
+        .resolve_inputs(&request.inputs, &CancellationToken::new(), &|_| {})
         .unwrap();
     let capture = resolved[1].volume.clone();
     let handle = Volumes::new_handle().unwrap();
@@ -415,7 +415,7 @@ fn recorded_mixed_inputs_survive_restart_offline_and_keep_capture_live() {
     let bytes = fs::read(&issue).unwrap();
     fs::write(&issue, b"{}\n").unwrap();
     let error = fixture.create(&id, &inputs).err().unwrap();
-    assert_eq!(error.code, ErrorCode::Conflict, "{error}");
+    assert_eq!(error.code, ErrorCode::Unavailable, "{error}");
     assert!(error.message.contains("integrity verification"));
     assert!(
         !path.exists(),

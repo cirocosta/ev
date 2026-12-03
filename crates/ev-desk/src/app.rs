@@ -317,6 +317,7 @@ pub struct Desk {
     pub(crate) gallery: Option<Box<crate::chrome::gallery::Gallery>>,
     /// The page that starts a session, when one covers the conversation.
     pub(crate) start: Option<crate::start::Start>,
+    pub(crate) pending_starts: std::collections::BTreeMap<u64, crate::start::PendingStart>,
     /// The Archives page, while it is open: nothing exists for it
     /// otherwise.
     pub(crate) archives: Option<Box<crate::archives::Library>>,
@@ -821,6 +822,7 @@ impl Desk {
             dictation,
             gallery: gallery.map(|section| Box::new(crate::chrome::gallery::Gallery::new(section))),
             start: None,
+            pending_starts: Default::default(),
             archives: None,
             machine_page: None,
             project_page: None,
@@ -1288,7 +1290,8 @@ impl Desk {
     // -- the frame ---------------------------------------------------------
 
     fn build_underlay(&mut self, ui: &mut Ui) {
-        let reloads = self.handle_mail(ui);
+        let mut completed_starts = Vec::new();
+        let reloads = self.handle_mail(ui, &mut completed_starts);
         self.apply_pane_drop(ui);
         self.prepare_workbench(ui);
         self.sync(ui);
@@ -1306,6 +1309,11 @@ impl Desk {
         // clicks and keys of this frame's widgets are applied after the
         // tree is built, so the declaration did not change under them
         self.apply_tab_actions();
+        // A close click on the presented pending tab must get to ask
+        // about discarding its draft before Ready can hand it off.
+        for (serial, answer) in completed_starts {
+            self.pending_created(serial, answer);
+        }
         self.apply_toolbar_acts();
         self.apply_inbox();
         self.settle_details_saves(ui.focused());
@@ -2462,8 +2470,8 @@ impl App for Desk {
             }
             Event::Pointer(p) => Self::press_on_bar(cx, p),
             Event::CloseRequested => self.close_window(cx),
-            Event::FilesDropped { paths, .. } => {
-                self.files_dropped(cx, target, paths);
+            Event::FilesDropped { position, paths } => {
+                self.files_dropped(cx.geometry(), target, *position, paths);
                 cx.request_frame();
             }
             _ => {}

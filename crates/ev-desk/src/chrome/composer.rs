@@ -1778,11 +1778,7 @@ pub(crate) fn show(
     }
     let expanded = draft_slot.is_some() && composer.draft.is_some();
     let caption = ui.theme().caption;
-    let mut field_style = field_style(ui);
-    // the toolkit keeps a field's text its resting edge's width further
-    // in, so the edge never moves it: less that, the text is one reading
-    // bleed inside the box, on the feed's column
-    field_style.padding = Edges::all(bleed::READING - controls::EDGE);
+    let mut field_style = conversation_field(ui);
     if view.voice {
         field_style.padding.right = VOICE_INSET + height::CONTROL + space::S4;
     }
@@ -1811,15 +1807,7 @@ pub(crate) fn show(
     // no fill: the feed's ground shows behind the box; 12 above, 16 below.
     // The box is a box of the reading column: it hangs one reading bleed
     // outside the feed's column, so its text is on the column's edge
-    let outer = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges {
-            left: size::INSET - bleed::READING,
-            top: metrics::TOP,
-            right: size::INSET - bleed::READING,
-            bottom: metrics::BOTTOM,
-        })
-        .align(Align::Center, Align::Start);
+    let outer = conversation_frame();
     let mut out = Outcome::default();
     if view.closed {
         // a closed session accepts no input: the line takes the box's
@@ -1868,7 +1856,7 @@ pub(crate) fn show(
         return out;
     }
     ui.container(Id::new("composer"), &outer, |ui| {
-        let column = Style::column().size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT);
+        let column = conversation_column();
         ui.container(Id::new("column"), &column, |ui| {
             // notices: on the box's text edge, 4 above it
             let notice = Edges {
@@ -2477,6 +2465,29 @@ fn asked_of(ui: &Ui, field: Id, keys: &Keys) -> Asked {
 /// bleed of padding so its text is on the feed's column, the prose role,
 /// the text ink for the caret (amber means only "waiting for you"), and
 /// a placeholder in the second ink: it says what the box is for.
+pub(crate) fn conversation_frame() -> Style {
+    Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges {
+            left: size::INSET - bleed::READING,
+            top: metrics::TOP,
+            right: size::INSET - bleed::READING,
+            bottom: metrics::BOTTOM,
+        })
+        .align(Align::Center, Align::Start)
+}
+
+pub(crate) fn conversation_column() -> Style {
+    Style::column().size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
+}
+
+pub(crate) fn conversation_field(ui: &Ui) -> TextFieldStyle {
+    let mut style = field_style(ui);
+    // account for the resting border so the text aligns with the feed.
+    style.padding = Edges::all(bleed::READING - controls::EDGE);
+    style
+}
+
 pub fn field_style(ui: &Ui) -> TextFieldStyle {
     let t = ui.theme();
     let mut style = TextFieldStyle::from_theme(t);

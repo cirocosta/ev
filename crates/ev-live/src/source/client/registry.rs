@@ -152,6 +152,17 @@ impl Registry {
             .map(|known| known.transport.clone())
     }
 
+    /// Selects the original registration and its transport in one lock.
+    pub(super) fn transport_on_route(
+        &self,
+        machine: &str,
+        route: &crate::DirectoryRoute,
+    ) -> Option<Transport> {
+        let state = self.state.lock();
+        let known = state.machines.get(machine)?;
+        Arc::ptr_eq(&known.current, &route.current).then(|| known.transport.clone())
+    }
+
     /// The route to `machine`, with a wake for its endpoint changing. The
     /// transport and the generation are read together.
     pub(super) fn routed(&self, machine: &str) -> Option<Routed> {
@@ -483,6 +494,7 @@ mod tests {
         let first = known.routed("remote").unwrap();
         let first_stamp = known.directory_route("remote");
         assert!(first_stamp.is_current());
+        assert!(known.transport_on_route("remote", &first_stamp).is_some());
         assert!(!absent.is_current(), "a registration ends an absence");
 
         known.found(vec![server("http://127.0.0.1:1235")], now);
@@ -491,10 +503,14 @@ mod tests {
         assert!(!first_stamp.is_current());
         assert!(!known.holds_route("remote", &first));
         assert!(second_stamp.is_current());
+        assert!(known.transport_on_route("remote", &first_stamp).is_none());
+        assert!(known.transport_on_route("remote", &second_stamp).is_some());
 
         known.found(Vec::new(), now);
         known.forget("remote");
         assert!(!second_stamp.is_current());
         assert!(!known.holds_route("remote", &second));
+        known.found(vec![server("http://127.0.0.1:1235")], now);
+        assert!(known.transport_on_route("remote", &second_stamp).is_none());
     }
 }

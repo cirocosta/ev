@@ -20,7 +20,8 @@ use std::sync::Arc;
 
 use ev_client::{Create, VolumeSessionCreate};
 use ev_live::{Models, RequestError, SessionKey};
-use ev_ui::{TextFieldState, Ui};
+use ev_ui::surface::{Change, Surface};
+use ev_ui::{Id, PaintCx, Style, SurfaceView, TextFieldState, Ui};
 
 use crate::app::{Desk, Notice, NoticeHost};
 use crate::chrome::empty;
@@ -28,6 +29,10 @@ use crate::chrome::mentions::{Line, PickerView};
 use crate::chrome::picker::{self, Staged, Which};
 use crate::chrome::start::{self, DirectoryFacts, NO_SERVER};
 use crate::directory_picker::{self, Browser, Query, Rows, Shown};
+use crate::feed::{
+    model::{FeedList, Folds},
+    paint::FeedPrepare,
+};
 use crate::mention::{self, Catalog, Entry, Kind as MentionKind, Mention, Pick};
 use crate::wiring::Mail;
 
@@ -86,6 +91,91 @@ impl StartRequest {
             Self::Plain(request) => &mut request.id,
             Self::Volume(request) => &mut request.id,
         }
+    }
+}
+
+pub(crate) struct PendingStart {
+    draft: Start,
+    pub(crate) images: crate::chrome::attach::Attachments,
+    pub(crate) owner: u64,
+    steps: Vec<String>,
+    confirm_discard: bool,
+    deferred_answer: Option<Result<SessionKey, RequestError>>,
+    route: Option<ev_live::DirectoryRoute>,
+    feed: SurfaceView<FeedList, FeedPrepare>,
+    rows: usize,
+    revision: u32,
+}
+
+impl PendingStart {
+    pub(crate) fn confirming_discard(&self) -> bool {
+        self.confirm_discard
+    }
+
+    pub(crate) fn has_local_work(&self) -> bool {
+        !self.images.is_empty()
+            || (!self.draft.message.text().trim().is_empty()
+                && !self.draft.refs.only_pills(&self.draft.message))
+            || self.draft.aim.is_some()
+    }
+
+    fn refresh_feed(&mut self) {
+        use ev_live::row::model::{NoteKind, NoteRow, SetupLine, SetupState};
+        use ev_live::{Fold, Row, RowBody, RowId, Tree};
+        let prep = self.draft.prep.as_ref().expect("create request");
+        self.revision = self.revision.wrapping_add(1);
+        let (mut rows, mut len) = (Tree::new(), 1usize);
+        rows.push(Row {
+            id: RowId(1),
+            rev: self.revision,
+            depth: 0,
+            fold: Fold::None,
+            body: Arc::new(RowBody::Setup(SetupLine {
+                cwd: "".into(),
+                repository: "".into(),
+                branch: "".into(),
+                state: if prep.failed.is_some() {
+                    SetupState::Failed
+                } else {
+                    SetupState::Pending
+                },
+                error: prep.failed.as_ref().map(|_| "see details below".into()),
+            })),
+        });
+        let mut push = |kind, text: &str| {
+            len += 1;
+            rows.push(Row {
+                id: RowId(len as u64),
+                rev: self.revision,
+                depth: 0,
+                fold: Fold::None,
+                body: Arc::new(RowBody::Note(NoteRow {
+                    kind,
+                    text: text.into(),
+                    detail: "".into(),
+                    lines: (0, 0),
+                })),
+            });
+        };
+        push(NoteKind::Diagram, &prep.status);
+        for step in &self.steps {
+            push(NoteKind::Diagram, step);
+        }
+        if let Some(error) = &prep.failed {
+            push(NoteKind::Error, error);
+        }
+        self.feed.surface_mut().set_rows(
+            FeedList::new(rows, Arc::new(Folds::default())),
+            &[Change {
+                old: 0..self.rows,
+                new: 0..len,
+            }],
+        );
+        self.rows = len;
+    }
+
+    pub(crate) fn paint(&mut self, cx: &mut PaintCx) {
+        self.feed.paint(cx);
     }
 }
 
@@ -625,7 +715,7 @@ impl Desk {
 
     /// What the Home page's box holds, when Home shows.
     pub fn start_message(&self) -> Option<&str> {
-        Some(self.start.as_ref()?.message.text())
+        Some(self.selected_start()?.message.text())
     }
 
     /// The mode `/plan` or `/goal` turned the Home page's box into.
@@ -672,10 +762,49 @@ impl Desk {
         self.again = true;
     }
 
+    #[cfg(any(test, feature = "probe"))]
+    pub fn pending_setup_shown(&self, label: &str) -> bool {
+        let Some(crate::panes::Resource::Page(serial)) = self.command_resource() else {
+            return false;
+        };
+        let Some(pending) = self.pending_starts.get(&serial) else {
+            return false;
+        };
+        let surface = pending.feed.surface();
+        surface
+            .shown_rows()
+            .filter(|shown| shown.chunk.is_some())
+            .any(|shown| {
+                surface
+                    .row_at(shown.index)
+                    .is_some_and(|row| match row.body() {
+                        ev_live::RowBody::Setup(setup) => {
+                            label
+                                == if setup.error.is_some() {
+                                    "Workspace failed"
+                                } else {
+                                    "Preparing workspace"
+                                }
+                        }
+                        ev_live::RowBody::Note(note) => note.text.as_ref() == label,
+                        _ => false,
+                    })
+            })
+    }
+
+    fn selected_start(&self) -> Option<&Start> {
+        if let Some(crate::panes::Resource::Page(serial)) = self.command_resource()
+            && let Some(pending) = self.pending_starts.get(&serial)
+        {
+            return Some(&pending.draft);
+        }
+        self.start.as_ref()
+    }
+
     /// Why the server did not start the session the page waits for, when
     /// it refused.
     pub fn start_failure(&self) -> Option<&str> {
-        self.start.as_ref()?.prep.as_ref()?.failed.as_deref()
+        self.selected_start()?.prep.as_ref()?.failed.as_deref()
     }
 
     /// "Start without a project" on the card: a General session on the
@@ -1566,7 +1695,392 @@ impl Desk {
         start.picker = None;
         start.open = None;
         start.focus = true;
-        self.send_prep();
+        if matches!(
+            start.prep.as_ref().map(|p| &p.create),
+            Some(StartRequest::Volume(_))
+        ) {
+            self.open_pending_start();
+        } else {
+            self.send_prep();
+        }
+        self.leave_page();
+    }
+
+    fn open_pending_start(&mut self) {
+        use crate::{pages::Page, panes::Resource};
+        let draft = self.start.take().expect("volume start has a draft");
+        let prep = draft.prep.as_ref().expect("create request");
+        let route = self.wiring.hub().volume_start_route(&prep.machine);
+        // A rendering key only. The pending view never follows it or fetches pictures.
+        let prepare = Arc::new(FeedPrepare {
+            document: false,
+            styles: self.styles,
+            shapes: Arc::clone(&self.cx.shapes),
+            pictures: Arc::clone(&self.pictures),
+            session: SessionKey {
+                machine: prep.machine.as_str().into(),
+                id: prep.id.as_str().into(),
+            },
+            edge: None,
+        });
+        let mut feed = SurfaceView::new(Id::new("feed"), Surface::new(prepare, &self.cx.pool));
+        feed.set_describe(|row: &crate::feed::FeedRow| match row.body() {
+            ev_live::RowBody::Setup(setup) if setup.error.is_some() => "Workspace failed".into(),
+            ev_live::RowBody::Setup(_) => "Preparing workspace".into(),
+            ev_live::RowBody::Note(note) => note.text.to_string(),
+            _ => String::new(),
+        });
+        let (serial, _) = self.pages.open(Page::Pending);
+        let resource = Resource::Page(serial);
+        if let Some(home) = self.pages.close(Page::Home) {
+            self.panes.replace(Resource::Page(home), resource);
+        } else {
+            self.panes.open(self.panes.command(), resource);
+        }
+        self.pending_starts.insert(
+            serial,
+            PendingStart {
+                draft,
+                images: std::mem::replace(
+                    &mut self.home_images,
+                    crate::chrome::attach::Attachments::local(),
+                ),
+                owner: std::mem::replace(&mut self.home_owner, crate::attach_ops::home_owner()),
+                steps: Vec::new(),
+                confirm_discard: false,
+                deferred_answer: None,
+                route,
+                feed,
+                rows: 0,
+                revision: 0,
+            },
+        );
+        self.home_image_notice = None;
+        self.home_thumbs.clear();
+        self.derive_selection();
+        self.tabs_changed();
+        self.send_pending_start(serial);
+    }
+
+    pub(crate) fn close_pending_start(&mut self, serial: u64) {
+        if let Some(pending) = self.pending_starts.get_mut(&serial)
+            && (pending.confirm_discard || pending.has_local_work())
+        {
+            pending.confirm_discard = true;
+            self.panes.select(crate::panes::Resource::Page(serial));
+            self.derive_selection();
+            self.tabs_changed();
+            return;
+        }
+        self.discard_pending_start(serial);
+    }
+
+    fn discard_pending_start(&mut self, serial: u64) {
+        if let Some(mut pending) = self.pending_starts.remove(&serial) {
+            self.drop_pending_chips(&mut pending.images);
+        }
+        self.pages.close_pending(serial);
+        self.panes.remove(crate::panes::Resource::Page(serial));
+        self.derive_selection();
+        self.tabs_changed();
+        self.leave_page();
+    }
+
+    fn send_pending_start(&mut self, serial: u64) {
+        let pending = self.pending_starts.get_mut(&serial).expect("pending start");
+        let prep = pending.draft.prep.as_mut().expect("create request");
+        let StartRequest::Volume(create) = &prep.create else {
+            unreachable!()
+        };
+        prep.failed = None;
+        pending.steps.clear();
+        let id = prep.id.clone();
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let (updates, wake) = (Arc::clone(&inbox), waker.clone());
+        let progress = move |step: &str| {
+            let step = step[..step.floor_char_boundary(1024)].to_owned();
+            updates.push(Mail::StartProgress(serial, step), &wake);
+        };
+        let done = move |answer| inbox.push(Mail::Created(id, answer), &waker);
+        let hub = self.wiring.hub();
+        if let Some((scope, _)) = &pending.draft.pull {
+            hub.create_routed_volume_session(scope, create.clone(), progress, done);
+        } else {
+            hub.create_volume_session(
+                &prep.machine,
+                pending.route.clone(),
+                create.clone(),
+                progress,
+                done,
+            );
+        }
+        pending.refresh_feed();
+        self.again = true;
+    }
+
+    pub(crate) fn start_progress(&mut self, serial: u64, step: String) {
+        if let Some(pending) = self.pending_starts.get_mut(&serial) {
+            if pending.steps.last() == Some(&step) {
+                return;
+            }
+            if pending.steps.len() == 8 {
+                pending.steps.remove(0);
+            }
+            pending.steps.push(step);
+            pending.refresh_feed();
+            self.again = true;
+        }
+    }
+
+    pub(crate) fn pending_created(
+        &mut self,
+        serial: u64,
+        answer: Result<SessionKey, RequestError>,
+    ) {
+        let Some(pending) = self.pending_starts.get_mut(&serial) else {
+            return;
+        };
+        if pending.confirm_discard {
+            pending.deferred_answer = Some(answer);
+            return;
+        }
+        let route = pending
+            .draft
+            .pull
+            .as_ref()
+            .map(|(scope, _)| &scope.route)
+            .or(pending.route.as_ref())
+            .cloned();
+        let answer = answer.and_then(|key| {
+            if route.as_ref().is_some_and(|route| !route.is_current()) {
+                Err(RequestError::Uncertain(
+                    "The original machine connection is no longer available.".into(),
+                ))
+            } else {
+                Ok(key)
+            }
+        });
+        match answer {
+            Ok(key) => {
+                let has_draft = pending.has_local_work();
+                let restore = self.restored.session(&key);
+                let existing_draft = self
+                    .tabs
+                    .find(&key)
+                    .and_then(|at| self.tabs.get(at))
+                    .map_or_else(
+                        || {
+                            restore.draft_unavailable
+                                || !restore.draft.trim().is_empty()
+                                || !restore.attachments.is_empty()
+                        },
+                        |tab| {
+                            tab.data.composer.draft_unavailable
+                                || tab.data.composer.has_local_work()
+                        },
+                    );
+                let conflicting_route = restore
+                    .start_route
+                    .as_ref()
+                    .is_some_and(|old| Some(old) != route.as_ref());
+                if conflicting_route || (has_draft && existing_draft) {
+                    let prep = self
+                        .pending_starts
+                        .get_mut(&serial)
+                        .unwrap()
+                        .draft
+                        .prep
+                        .as_mut()
+                        .unwrap();
+                    prep.uncertain = true;
+                    prep.failed = Some(if conflicting_route {
+                        "Workspace is ready, but this session key belongs to another machine connection. The draft was not sent."
+                    } else {
+                        "Workspace is ready. The session already has a draft. Finish or clear that draft before retrying this handoff."
+                    }.into());
+                    self.pending_starts.get_mut(&serial).unwrap().refresh_feed();
+                    self.again = true;
+                    return;
+                }
+                let pending = self.pending_starts.remove(&serial).expect("pending start");
+                self.pages.close_pending(serial);
+                if let Some(route) = route {
+                    self.restored.pin_start_route(&key, restore, route);
+                }
+                self.open_started(&key, Some(crate::panes::Resource::Page(serial)));
+                if has_draft {
+                    self.finish_first_draft(&key, pending.draft, pending.images);
+                } else {
+                    self.remember_sources(&pending.draft);
+                }
+            }
+            Err(error) => {
+                let prep = self
+                    .pending_starts
+                    .get_mut(&serial)
+                    .unwrap()
+                    .draft
+                    .prep
+                    .as_mut()
+                    .unwrap();
+                prep.uncertain |= error.is_uncertain();
+                prep.failed = Some(if prep.uncertain {
+                    format!(
+                        "Setup may still be running or may need to resume. Retry uses the same session ID. {error}"
+                    )
+                } else {
+                    format!("Could not start the session: {error}")
+                });
+                self.pending_starts.get_mut(&serial).unwrap().refresh_feed();
+            }
+        }
+        self.again = true;
+    }
+
+    pub(crate) fn declare_pending_start(&mut self, ui: &mut Ui, serial: u64) {
+        use crate::chrome::composer::{
+            conversation_column, conversation_field, conversation_frame,
+        };
+        let Some(pending) = self.pending_starts.get_mut(&serial) else {
+            return;
+        };
+        if pending.confirm_discard {
+            pending.feed.declare(ui);
+            let mut discard = false;
+            let mut keep = false;
+            ui.container(Id::new("discard-pending"), &conversation_frame(), |ui| {
+                ui.container(Id::new("column"), &conversation_column().gap(6.0), |ui| {
+                    ui.label(
+                        Id::new("question"),
+                        "Discard the unsent draft? This does not cancel workspace setup.",
+                        &self.styles.small,
+                        false,
+                    );
+                    discard =
+                        start::button(ui, &self.styles, Id::new("discard"), "Discard draft", false);
+                    keep = start::button(ui, &self.styles, Id::new("keep"), "Keep draft", true);
+                });
+            });
+            if discard {
+                self.discard_pending_start(serial);
+            } else if keep {
+                pending.confirm_discard = false;
+                pending.draft.focus = true;
+                if let Some(answer) = pending.deferred_answer.take() {
+                    self.pending_created(serial, answer);
+                }
+                self.again = true;
+            }
+            return;
+        }
+        let prep = pending.draft.prep.as_ref().expect("create request");
+        let mut retry = false;
+        let mut edit = false;
+        let mut remove = None;
+        let mut pasted = None;
+        let field_id = Id::new("message-field");
+        let field = conversation_field(ui);
+        pending.feed.declare(ui);
+        ui.container(Id::new("composer"), &conversation_frame(), |ui| {
+            ui.container(Id::new("column"), &conversation_column().gap(6.0), |ui| {
+                ui.label(
+                    Id::new("pending-label"),
+                    "Not sent yet",
+                    &self.styles.small,
+                    false,
+                );
+                if prep.failed.is_some() {
+                    ui.container(Id::new("setup-actions"), &Style::row().gap(8.0), |ui| {
+                        retry = start::button(ui, &self.styles, Id::new("retry"), "Retry", true);
+                        if !prep.uncertain {
+                            edit = start::button(
+                                ui,
+                                &self.styles,
+                                Id::new("edit-sources"),
+                                "Edit sources",
+                                false,
+                            );
+                        }
+                    });
+                }
+                for chip in pending.images.chips() {
+                    ui.container(
+                        Id::new("attachment").with(chip.id),
+                        &Style::row().gap(8.0),
+                        |ui| {
+                            ui.label(Id::new("name"), &chip.name, &self.styles.small, true);
+                            let detail = match &chip.state {
+                                crate::chrome::attach::State::Failed(why) => why,
+                                _ => &chip.detail,
+                            };
+                            ui.label(Id::new("detail"), detail, &self.styles.small, true);
+                            if start::button(
+                                ui,
+                                &self.styles,
+                                Id::new("remove"),
+                                "Remove attachment",
+                                false,
+                            ) {
+                                remove = Some(chip.id);
+                            }
+                        },
+                    );
+                }
+                if ui.focus_requests_allowed() && std::mem::take(&mut pending.draft.focus) {
+                    ui.focus(field_id);
+                }
+                ui.accept_pasted_image(field_id);
+                pending.draft.refs.follow_edits(&pending.draft.message);
+                pending.draft.refs.paint_marks(&mut pending.draft.message);
+                let mut pills = pending.draft.refs.keys(&pending.draft.message);
+                let response = ui.text_field_with_hook(
+                    field_id,
+                    &mut pending.draft.message,
+                    "First message",
+                    &field,
+                    &mut pills,
+                );
+                let asked = std::mem::take(&mut pills.asked);
+                pending.draft.refs.asked(&asked);
+                pending.draft.refs.follow_edits(&pending.draft.message);
+                pasted = ui.take_pasted_image_for(field_id);
+                retry |= response.submitted && prep.failed.is_some();
+            });
+        });
+        if let Some(id) = remove {
+            pending.images.remove(id);
+        }
+        if let Some(image) = pasted {
+            let owner = pending.owner;
+            let work = pending.images.paste(image);
+            self.local_attachment_work(owner, work);
+        }
+        if retry {
+            self.send_pending_start(serial);
+        }
+        if edit {
+            self.edit_pending_sources(serial);
+        }
+    }
+
+    fn edit_pending_sources(&mut self, serial: u64) {
+        use crate::{pages::Page, panes::Resource};
+        if self.pages.serial(Page::Home).is_some() {
+            self.notify("Close the other New session tab before editing these sources.".into());
+            return;
+        }
+        let mut pending = self.pending_starts.remove(&serial).expect("pending start");
+        pending.draft.prep = None;
+        pending.draft.focus = true;
+        self.start = Some(pending.draft);
+        self.home_owner = pending.owner;
+        self.home_images = pending.images;
+        self.pages.close_pending(serial);
+        let (home, _) = self.pages.open(Page::Home);
+        self.panes
+            .replace(Resource::Page(serial), Resource::Page(home));
+        self.derive_selection();
+        self.tabs_changed();
         self.leave_page();
     }
 
@@ -1582,14 +2096,7 @@ impl Desk {
         let hub = self.wiring.hub();
         match create {
             StartRequest::Plain(create) => hub.create_session(&machine, create, done),
-            StartRequest::Volume(create) => {
-                if let Some((scope, _)) = self.start.as_ref().and_then(|start| start.pull.as_ref())
-                {
-                    hub.create_routed_volume_session(scope, create, done);
-                } else {
-                    hub.create_volume_session(&machine, create, done);
-                }
-            }
+            StartRequest::Volume(_) => unreachable!("volume starts own a pending tab"),
         }
         self.again = true;
     }
@@ -1598,12 +2105,7 @@ impl Desk {
     /// place, as a browser's new tab becomes the page it went to. Focus
     /// follows only if Home was what the reader was looking at; a session
     /// already open elsewhere stays there and Home's tab goes.
-    fn open_started(&mut self, key: &SessionKey) {
-        use crate::panes::Resource;
-        let page = self
-            .pages
-            .close(crate::pages::Page::Home)
-            .map(Resource::Page);
+    fn open_started(&mut self, key: &SessionKey, page: Option<crate::panes::Resource>) {
         let shown = page.is_some() && self.command_resource() == page;
         self.reveal(key);
         let resource = self.ensure_tab(key);
@@ -1625,8 +2127,19 @@ impl Desk {
         }
     }
 
-    /// The server's answer to a start. One for a page the reader left is
-    /// dropped: the session it made shows in the sidebar.
+    pub(crate) fn pending_start_serial(&self, id: &str) -> Option<u64> {
+        self.pending_starts.iter().find_map(|(serial, start)| {
+            start
+                .draft
+                .prep
+                .as_ref()
+                .filter(|prep| prep.id == id)
+                .map(|_| *serial)
+        })
+    }
+
+    /// The server's answer to a direct start. One for a page the reader
+    /// left is dropped: the session it made shows in the sidebar.
     pub(crate) fn created(&mut self, id: &str, answer: Result<SessionKey, RequestError>) {
         let Some(start) = &mut self.start else {
             return;
@@ -1636,26 +2149,14 @@ impl Desk {
         };
         match answer {
             Ok(key) => {
-                // The composer only treats a literal first character of `!`
-                // as shell mode. Do not turn an indented message into one.
-                let draft = start.message.text();
-                // a box of pills alone says nothing: the sources start it
-                let text = if start.refs.only_pills(&start.message) {
-                    String::new()
-                } else if draft.trim_start().starts_with('!') {
-                    draft.to_owned()
-                } else {
-                    draft.trim().to_owned()
-                };
-                let home = start.kind == Kind::Home;
-                let aim = start.aim;
-                if let Some(started) = self.start.take()
-                    && home
-                {
-                    self.remember_sources(&started);
-                }
-                self.open_started(&key);
-                let mut images = if home {
+                let started = self.start.take().expect("matching start");
+                let home = started.kind == Kind::Home;
+                let page = self
+                    .pages
+                    .close(crate::pages::Page::Home)
+                    .map(crate::panes::Resource::Page);
+                self.open_started(&key, page);
+                let images = if home {
                     self.home_owner = crate::attach_ops::home_owner();
                     self.home_image_notice = None;
                     self.home_thumbs.clear();
@@ -1666,32 +2167,7 @@ impl Desk {
                 } else {
                     crate::chrome::attach::Attachments::default()
                 };
-                let uploads = images.start_uploads();
-                if let Some(at) = self.tabs.find(&key)
-                    && let Some(tab) = self.tabs.get_mut(at)
-                {
-                    use crate::chrome::composer::Aim;
-                    use crate::slash::Command;
-                    match aim {
-                        // Plan mode is asked for first, on the session's
-                        // ordered queue, so the words are planned
-                        Some(Aim::Plan) => {
-                            tab.data.composer.start_draft(&text, images);
-                            tab.data.composer.set_aim(Some(Aim::Plan));
-                            self.run_slash_at(at, Command::Plan, None);
-                        }
-                        // the words are the goal, not a message
-                        Some(Aim::Goal) => {
-                            tab.data.composer.start_draft("", images);
-                            self.run_slash_at(at, Command::Goal, Some(&text));
-                        }
-                        None => tab.data.composer.start_draft(&text, images),
-                    }
-                }
-                for work in uploads {
-                    self.attach_start(&key, work);
-                }
-                self.again = true;
+                self.finish_first_draft(&key, started, images);
             }
             Err(error) => {
                 // Even a refusal of a retry need not account for an earlier send.
@@ -1705,6 +2181,54 @@ impl Desk {
                 self.again = true;
             }
         }
+    }
+
+    fn finish_first_draft(
+        &mut self,
+        key: &SessionKey,
+        started: Start,
+        mut images: crate::chrome::attach::Attachments,
+    ) {
+        if started.kind == Kind::Home {
+            self.remember_sources(&started);
+        }
+        let draft = started.message.text();
+        let text = if started.refs.only_pills(&started.message) {
+            ""
+        } else if draft.trim_start().starts_with('!') {
+            // Preserve indentation; only a literal first character triggers shell mode.
+            draft
+        } else {
+            draft.trim()
+        };
+        let aim = started.aim;
+        let uploads = images.start_uploads();
+        if let Some(at) = self.tabs.find(key)
+            && let Some(tab) = self.tabs.get_mut(at)
+        {
+            use crate::chrome::composer::Aim;
+            use crate::slash::Command;
+            match aim {
+                // Plan mode is asked for first, on the session's
+                // ordered queue, so the words are planned
+                Some(Aim::Plan) => {
+                    tab.data.composer.start_draft(&text, images);
+                    tab.data.composer.set_aim(Some(Aim::Plan));
+                    self.run_slash_at(at, Command::Plan, None);
+                }
+                // the words are the goal, not a message
+                Some(Aim::Goal) => {
+                    tab.data.composer.start_draft("", images);
+                    tab.data.composer.set_box(&format!("/goal {text}"));
+                    self.run_slash_at(at, Command::Goal, Some(text));
+                }
+                None => tab.data.composer.start_draft(&text, images),
+            }
+        }
+        for work in uploads {
+            self.attach_start(key, work);
+        }
+        self.again = true;
     }
 
     /// Declares Home, and the page of a session being made, and applies
