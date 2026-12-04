@@ -189,6 +189,20 @@ pub(super) fn run(name: &str, path: &Path) -> Result<(), Box<dyn Error>> {
     if matches!(name, "serial" | "zoomed") {
         let a = "Process lifetime";
         let b = "After measured exit";
+        let mut hover = Vec::with_capacity(32);
+        for i in 0..40 {
+            let label = if i % 2 == 0 { b } else { a };
+            let rect = button_rect(&script, label).ok_or("missing hover target")?;
+            let before = ev_gauge::alloc::thread_counts().0;
+            pointer(&mut script, window, rect, PointerKind::Moved);
+            let frame = script.frame(window);
+            let ui_ns = ui_time(&script);
+            let allocations = ev_gauge::alloc::thread_counts().0 - before;
+            if i >= 8 && frame {
+                hover.push((ui_ns, allocations));
+            }
+        }
+        report("hover", &mut hover, script.handler().stats().nodes);
         for i in 0..40 {
             let label = if i % 2 == 0 { b } else { a };
             let rect = button_rect(&script, label).ok_or("missing process phase control")?;
@@ -218,13 +232,16 @@ pub(super) fn run(name: &str, path: &Path) -> Result<(), Box<dyn Error>> {
             click(&mut script, window, rect);
             let reset = button_rect(&script, "Reset zoom").ok_or("zoom did not show reset")?;
             click(&mut script, window, reset);
-            let phase = button_rect(&script, a).ok_or("reset did not restore all phases")?;
-            click(&mut script, window, phase);
+            let shell = button_rect(&script, "cargo build --release")
+                .ok_or("reset did not restore the shell invocation")?;
+            click(&mut script, window, shell);
             let rect =
                 button_rect(&script, "Zoom to frame").ok_or("missing zoom control after reset")?;
             click(&mut script, window, rect);
-            if button_rect(&script, b).is_some() {
-                return Err("zoom left a sibling phase visible".into());
+            if button_rect(&script, a).is_none()
+                || button_rect(&script, "Before first output").is_some()
+            {
+                return Err("shell zoom failed to keep only the invocation's own phases".into());
             }
         }
     } else if name == "running" {
@@ -245,16 +262,7 @@ pub(super) fn run(name: &str, path: &Path) -> Result<(), Box<dyn Error>> {
     if script.handler().stats().duplicate_ids != 0 {
         return Err("duplicate Desk control identities".into());
     }
-    if !samples.is_empty() {
-        samples.sort_unstable();
-        let (p95, _) = samples[(samples.len() * 95).div_ceil(100) - 1];
-        let max_count = samples.iter().map(|&(_, count)| count).max().unwrap_or(0);
-        println!(
-            "{name}: {} warm samples, UI p95={p95}ns, max_thread_allocations={max_count}, visible_nodes={}",
-            samples.len(),
-            script.handler().stats().nodes
-        );
-    }
+    report(name, &mut samples, script.handler().stats().nodes);
     let stride = usize::from(WIDTH) * 4;
     let mut rgba = vec![0; stride * usize::from(HEIGHT)];
     script
@@ -290,24 +298,46 @@ fn button_rect(script: &Script<Driver<Desk, Capture>>, label: &str) -> Option<Re
         .filter(|rect| !rect.is_empty())
 }
 
-fn click(script: &mut Script<Driver<Desk, Capture>>, window: WindowId, rect: Rect) {
+fn pointer(
+    script: &mut Script<Driver<Desk, Capture>>,
+    window: WindowId,
+    rect: Rect,
+    kind: PointerKind,
+) {
     let position = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+    script.send(
+        window,
+        Event::Pointer(Pointer {
+            kind,
+            position,
+            button: (kind != PointerKind::Moved).then_some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: ev_host::Time::default(),
+        }),
+    );
+}
+
+fn click(script: &mut Script<Driver<Desk, Capture>>, window: WindowId, rect: Rect) {
     for kind in [PointerKind::Moved, PointerKind::Down, PointerKind::Up] {
-        script.send(
-            window,
-            Event::Pointer(Pointer {
-                kind,
-                position,
-                button: Some(Button::Left),
-                clicks: 1,
-                modifiers: Modifiers::NONE,
-                time: ev_host::Time::default(),
-            }),
-        );
+        pointer(script, window, rect, kind);
     }
     // Paint selection and navigation after the normal input dispatch.
     script.frame(window);
     script.frame(window);
+}
+
+fn report(case: &str, samples: &mut [(u64, u64)], nodes: u32) {
+    if samples.is_empty() {
+        return;
+    }
+    samples.sort_unstable();
+    let (p95, _) = samples[(samples.len() * 95).div_ceil(100) - 1];
+    let allocs = samples.iter().map(|&(_, count)| count).max().unwrap_or(0);
+    println!(
+        "{case}: {} warm samples, UI p95={p95}ns, max_thread_allocations={allocs}, visible_nodes={nodes}",
+        samples.len(),
+    );
 }
 
 fn ui_time(script: &Script<Driver<Desk, Capture>>) -> u64 {
