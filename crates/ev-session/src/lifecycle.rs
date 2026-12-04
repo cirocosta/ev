@@ -601,18 +601,7 @@ impl Manager {
         mut archive: ArchiveRequest,
         drain: impl FnOnce(&Arc<Session>),
     ) -> Result<()> {
-        let finish_close = |result: Result<()>| {
-            if !result.as_ref().is_err_and(|error| {
-                matches!(
-                    error.code,
-                    ErrorCode::ArchiveTurnMismatch | ErrorCode::ArchiveIncarnationMismatch
-                )
-            }) && session.is_closed()
-            {
-                drain(session);
-            }
-            result
-        };
+        let drain = || drain(session);
         // cleanup can return the same status and code as an admission refusal.
         let after_close = |error: SessionError| SessionError {
             reason: Some("archive_closed"),
@@ -628,6 +617,12 @@ impl Manager {
         crate::refuse_disabled_reclaim(&lock(&session.inner).state)?;
         if let Some(expected) = archive.expected_incarnation.as_deref() {
             Session::check_archive_incarnation(&lock(&session.inner), expected)?;
+        }
+        if !lock(&self.sessions)
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, session))
+        {
+            return Err(SessionError::not_found());
         }
         let _cascade = if let Some(confirmation) = &archive.stop_children {
             let fence = session.admit_cascade(
@@ -646,6 +641,9 @@ impl Manager {
             }
             fence
         } else {
+            let mut owner = lock(&session.inner);
+            session.repair_archive(&mut owner, client, &archive)?;
+            Session::admit_archive(&owner, client, &archive)?;
             None
         };
         session.preflight_subagent_close()?;
@@ -671,41 +669,33 @@ impl Manager {
                 ));
             }
             let force = archive.force;
-            finish_close(session.close_preflighted(client, Some(archive)))?;
+            let owner = session.settle_close(lock(&session.inner), client, Some(archive))?;
+            let released = session.release_closed(owner);
+            drain();
+            released?;
             self.finish_pod(session, force).map_err(after_close)?;
             // cleanup completes an already committed close; do not recheck the turn.
-            return session.close_archived(client, None).map_err(after_close);
+            return session
+                .close_archived(client, None, || {})
+                .map_err(after_close);
         }
-        if !owns_workspace {
+        if !owns_workspace || archive.keep_workspace {
+            if owns_workspace {
+                self.check_keep_workspace(session)?;
+            }
             drop(operation);
-            return finish_close(session.close_archived(client, Some(archive)));
-        }
-        if archive.keep_workspace {
-            return finish_close(
-                self.archive_leaving_workspace(session, operation, client, archive),
-            );
+            return session.close_archived(client, Some(archive), drain);
         }
         let force = archive.force;
-        let closed = session.close_preflighted(client, Some(archive));
+        let owner = session.settle_close(lock(&session.inner), client, Some(archive))?;
+        let released = session.release_closed(owner);
         drop(operation);
         // the lifecycle guard binds this workspace while its owners drain.
-        finish_close(closed)?;
+        drain();
+        released?;
         let _operation = self.operation();
         self.archive_removing(session, &id, force)
             .map_err(after_close)
-    }
-
-    /// Archive a session and keep the workspace it owns.
-    fn archive_leaving_workspace(
-        &self,
-        session: &Arc<Session>,
-        operation: crate::operations::Operation<'_>,
-        client: &str,
-        archive: ArchiveRequest,
-    ) -> Result<()> {
-        self.check_keep_workspace(session)?;
-        drop(operation);
-        session.close_archived(client, Some(archive))
     }
 
     fn check_keep_workspace(&self, session: &Session) -> Result<()> {
@@ -1219,7 +1209,9 @@ impl Session {
         archive: Option<&ArchiveRequest>,
     ) -> Result<Option<CascadeFence<'a>>> {
         let mut owner = lock(&self.inner);
-        crate::check_loaded(&owner)?;
+        if archive.is_none() {
+            crate::check_loaded(&owner)?;
+        }
         check_controller(&owner, client)?;
         let expected = expected_turn
             .ok_or_else(|| SessionError::invalid("stop_children requires a turn precondition"))?;
@@ -1234,11 +1226,27 @@ impl Session {
                 "the session incarnation changed; refresh before stopping children",
             ));
         }
+        if let Some(archive) = archive {
+            Self::check_cascade_children(&owner, confirmation)?;
+            self.repair_archive(&mut owner, client, archive)?;
+        }
         self.confirm_cascade_action(&owner, client, expected, archive)?;
         if owner.state.closed {
             return Ok(None);
         }
-        let children = Self::child_blockers(&owner);
+        Self::check_cascade_children(&owner, confirmation)?;
+        owner.cascading = true;
+        Ok(Some(CascadeFence { session: self }))
+    }
+
+    fn check_cascade_children(
+        owner: &Inner,
+        confirmation: &ev_protocol::StopChildren,
+    ) -> Result<()> {
+        if owner.state.closed {
+            return Ok(());
+        }
+        let children = Self::child_blockers(owner);
         if children
             .iter()
             .any(|child| !confirmation.children.contains(&child.id))
@@ -1248,8 +1256,7 @@ impl Session {
                 children,
             ));
         }
-        owner.cascading = true;
-        Ok(Some(CascadeFence { session: self }))
+        Ok(())
     }
 
     fn confirm_cascade_action(
@@ -1390,11 +1397,22 @@ impl Session {
     }
 
     /// Close and record the archive complete, with `keep` as its workspace choice.
-    fn close_archived(&self, client: &str, archive: Option<ArchiveRequest>) -> Result<()> {
+    fn close_archived(
+        &self,
+        client: &str,
+        archive: Option<ArchiveRequest>,
+        drain: impl FnOnce(),
+    ) -> Result<()> {
         let keep = archive
             .as_ref()
             .is_some_and(|request| request.keep_workspace);
-        let mut owner = self.settle_close(lock(&self.inner), client, archive)?;
+        let owner = self.settle_close(lock(&self.inner), client, archive)?;
+        let result = self.complete_archive(owner, keep);
+        drain();
+        result
+    }
+
+    fn complete_archive(&self, mut owner: MutexGuard<'_, Inner>, keep: bool) -> Result<()> {
         check_workspace_choice(&owner.state, keep)?;
         if !owner.state.archive_complete() {
             self.append(
@@ -1420,6 +1438,7 @@ impl Session {
         archive: Option<ArchiveRequest>,
     ) -> Result<MutexGuard<'a, Inner>> {
         let mut close = Value::Null;
+        let archiving = archive.is_some();
         if let Some(archive) = archive {
             if let Some(turn) = &archive.expected_turn {
                 close = json!({"archive":{"expected_turn":turn,"keep_workspace":archive.keep_workspace}});
@@ -1452,7 +1471,18 @@ impl Session {
         self.observer_cancel.set();
         self.cancel_work(&owner);
         owner = self.wait_work_settled(owner);
-        if owner.broken.is_some() {
+        if archiving {
+            // a new failure while draining needs a fresh archive admission.
+            crate::check_loaded(&owner)?;
+            if owner.state.turn.is_some() {
+                // archive-only replay may have repaired worker output without
+                // ending the workerless turn. Admission now permits that end.
+                let usage = owner.recovery_usage;
+                self.end_turn(&mut owner, usage, Some("the session closed"), true)?;
+                owner.recovery_usage = Default::default();
+                owner.opening_refusal = None;
+            }
+        } else if owner.broken.is_some() {
             self.repair_storage(&mut owner)?;
         }
         self.discard_pending(&mut owner, "the session closed")?;
@@ -1512,25 +1542,87 @@ impl Session {
         Ok(())
     }
 
+    fn repair_archive(
+        &self,
+        owner: &mut Inner,
+        client: &str,
+        archive: &ArchiveRequest,
+    ) -> Result<()> {
+        if owner.broken.is_none() {
+            return Ok(());
+        }
+        let close = {
+            let mut records = owner.journal.pending_records();
+            let Some(first) = records.next() else {
+                return crate::check_loaded(owner);
+            };
+            match text(&first, "type") {
+                "close" if owner.closing && !owner.state.closed && records.next().is_none() => {
+                    Some(first["close"]["archive"].clone())
+                }
+                "archive" if owner.state.closed && records.next().is_none() => {
+                    if first["archive"]["keep_workspace"].as_bool() != Some(archive.keep_workspace)
+                    {
+                        return Err(SessionError::invalid(
+                            "pending archive has a different workspace choice",
+                        ));
+                    }
+                    None
+                }
+                "archive.review" if records.next().is_none() => {
+                    if text(&first["review"], "client") != client
+                        || archive.review.as_ref().map(review_content)
+                            != Some(review_content(&first["review"]))
+                    {
+                        return Err(SessionError::invalid(
+                            "pending archive review requires the original client and approved record",
+                        ));
+                    }
+                    None
+                }
+                // neither an input/opening nor an operation-specific receipt
+                // (such as an async question reply) is archive-repairable.
+                _ if passive_archive_record(&first)
+                    && records.all(|event| passive_archive_record(&event)) =>
+                {
+                    None
+                }
+                _ => return crate::check_loaded(owner),
+            }
+        };
+        Self::check_archive_request(owner, client, archive, close.as_ref())?;
+        if archive.keep_workspace && owner.state.has_pod() {
+            return Err(SessionError::invalid(
+                "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
+            ));
+        }
+        self.replay_storage(owner, true)?;
+        Self::admit_archive(owner, client, archive)
+    }
+
     fn admit_archive(owner: &Inner, client: &str, archive: &ArchiveRequest) -> Result<()> {
+        crate::check_loaded(owner)?;
+        Self::check_archive_request(owner, client, archive, None)
+    }
+
+    fn check_archive_request(
+        owner: &Inner,
+        client: &str,
+        archive: &ArchiveRequest,
+        pending_close: Option<&Value>,
+    ) -> Result<()> {
         check_controller(owner, client)?;
         if client.is_empty() {
             return Err(SessionError::invalid("a client identity is required"));
         }
-        if let Some(error) = &owner.broken {
-            return Err(error.clone());
-        }
         if let Some(expected) = archive.expected_incarnation.as_deref() {
             Self::check_archive_incarnation(owner, expected)?;
         }
-        // a committed close has no live turn: only its receipt can confirm
-        // that this request already passed the fence for a nonempty turn.
-        let turn = if owner.state.closed {
-            owner
-                .state
-                .archive_close
-                .as_ref()
-                .map_or("", |close| text(close, "expected_turn"))
+        // closing can end the live turn before writing close. Its receipt
+        // carries the original turn fence, even while the write is pending.
+        let close = pending_close.or(owner.state.archive_close.as_ref());
+        let turn = if owner.state.closed || pending_close.is_some() {
+            close.map_or("", |close| text(close, "expected_turn"))
         } else {
             owner.state.turn.as_deref().unwrap_or_default()
         };
@@ -1546,6 +1638,13 @@ impl Session {
         if archive.keep_workspace && owner.state.review.is_some() {
             return Err(SessionError::invalid(
                 "reviewed archives cannot keep the workspace",
+            ));
+        }
+        if let Some(close) = pending_close.filter(|close| !close.is_null())
+            && close["keep_workspace"].as_bool() != Some(archive.keep_workspace)
+        {
+            return Err(SessionError::invalid(
+                "pending close has a different workspace choice",
             ));
         }
         check_workspace_choice(&owner.state, archive.keep_workspace)?;
@@ -1597,6 +1696,15 @@ impl Session {
         }
         self.manager()?
             .verify_lifecycle_binding(&description, workspace.as_ref())
+    }
+}
+
+// these records report prior activity; they do not admit a new input or turn.
+fn passive_archive_record(event: &Value) -> bool {
+    match text(event, "type") {
+        "meta" | "turn.end" | "thinking" | "codemode.result" => true,
+        "message" => matches!(text(&event["message"], "role"), "assistant" | "tool"),
+        _ => false,
     }
 }
 
@@ -3255,7 +3363,9 @@ mod tests {
             "turn_start",
             json!({"id":"new-turn"}),
         );
-        let error = session.close_archived("owner", Some(archive)).unwrap_err();
+        let error = session
+            .close_archived("owner", Some(archive), || {})
+            .unwrap_err();
         assert_eq!(error.code, ErrorCode::ArchiveTurnMismatch);
         let owner = lock(&session.inner);
         assert!(!owner.closing);
@@ -3305,6 +3415,51 @@ mod tests {
                 .unwrap_err();
             assert_eq!(error.code, expected_error);
         }
+    }
+
+    #[test]
+    fn pending_archive_review_requires_the_matching_request() {
+        let fixture = Fixture::new();
+        let session = fixture.session();
+        let review = json!({"summary":"approved","labels":[" Rust "]});
+        let request = |review| ArchiveRequest {
+            review,
+            expected_turn: Some(String::new()),
+            ..ArchiveRequest::default()
+        };
+        let archive = |client, review| {
+            fixture
+                .manager
+                .archive_loaded(&session, client, request(review), |_| {
+                    assert!(session.is_closed());
+                })
+        };
+        let seq = session.last_seq();
+        lock(&session.inner).journal.fail_next_sync();
+        assert_eq!(
+            archive("owner", Some(review.clone())).unwrap_err().code,
+            ErrorCode::Unavailable
+        );
+        for (client, candidate) in [
+            ("other", Some(review.clone())),
+            ("owner", None),
+            ("owner", Some(json!({"summary":"different"}))),
+        ] {
+            assert_eq!(
+                archive(client, candidate).unwrap_err().code,
+                ErrorCode::Invalid
+            );
+            assert_eq!(session.last_seq(), seq);
+            assert!(!session.is_closed());
+        }
+        archive(
+            "owner",
+            Some(json!({"summary":"approved","labels":["rust"]})),
+        )
+        .unwrap();
+        assert_eq!(session.info()["archive"]["complete"], true);
+        assert_eq!(session.info()["review"]["labels"], json!(["rust"]));
+        assert_eq!(session.last_seq(), seq + 3);
     }
 
     #[test]

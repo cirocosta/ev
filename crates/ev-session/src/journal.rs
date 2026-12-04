@@ -488,6 +488,9 @@ impl Journal {
     pub(crate) fn pending_first(&self) -> Option<Value> {
         self.pending.as_ref()?.first().map(|line| decode(line))
     }
+    pub(crate) fn pending_records(&self) -> impl Iterator<Item = Value> + '_ {
+        self.pending.iter().flatten().map(|line| decode(line))
+    }
     /// The longest sync of written records so far, in nanoseconds.
     pub(crate) fn worst_sync(&self) -> Arc<AtomicU64> {
         self.worst_sync.clone()

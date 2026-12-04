@@ -228,6 +228,19 @@ fn repair_and_repeated_interruptions_preserve_answer_and_receipts() {
         owner.journal.fail_next_sync();
     }
     session.question_operation("phone", &req).unwrap_err();
+    manager
+        .archive_with(
+            &session.id(),
+            "desk",
+            ev_protocol::ArchiveRequest {
+                expected_turn: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(session.last_seq(), seq);
+    assert!(!session.is_closed());
+    assert!(lock(&session.inner).journal.pending());
     let mut conflict = req.clone();
     conflict.action = Action::Close;
     session.question_operation("phone", &conflict).unwrap_err();

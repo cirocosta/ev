@@ -248,8 +248,11 @@ impl Session {
                 // lock is free. Drop the clock before that, still under
                 // the lock, so two threads never charge one session.
                 drop(clock);
-                drop(owner);
-                session.start_turn();
+                // a failed handoff must not start queued work if an archive
+                // repairs the journal after this worker releases the lock.
+                if owner.broken.is_none() {
+                    session.start_turn_locked(&mut owner);
+                }
             })
             .expect("failed to spawn thread");
     }
