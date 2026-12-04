@@ -43,7 +43,11 @@ macro_rules! forward {
 }
 
 impl App for Main {
-    forward!(build(ui: &mut Ui));
+    fn build(&mut self, ui: &mut Ui) {
+        self.0.borrow_mut().build(ui);
+        #[cfg(test)]
+        tests::capture_frame(ui);
+    }
     forward!(after_build(cx: &mut EventCx));
     forward!(place_native_browsers(cx: &mut EventCx));
     forward!(pre_input(cx: &mut EventCx, target: Option<Id>, event: &Event));
@@ -201,7 +205,14 @@ impl App for Satellite {
         cx.request_frame();
     }
 
+    fn captured(&mut self, _tag: u64, _capture: &Capture) {
+        #[cfg(test)]
+        tests::save_frame(_capture);
+    }
+
     fn build(&mut self, ui: &mut Ui) {
+        #[cfg(test)]
+        tests::capture_frame(ui);
         {
             let desk = self.owner.borrow();
             if self.dark != desk.dark {
@@ -519,6 +530,7 @@ impl Windows {
         let Some(peer) = &mut self.peer else {
             return;
         };
+        peer.drain_pending_input(host);
         let app = peer.app_mut();
         if !app.provisional {
             let mut desk = app.owner.borrow_mut();
@@ -618,6 +630,7 @@ impl Handler for Windows {
             let release = desk.satellite_release.take();
             let canceled = desk.tab_drag.is_none();
             let activate = std::mem::take(&mut desk.satellite_activate);
+            let mail = std::mem::take(&mut desk.satellite_mail);
             drop(desk);
             if activate
                 && let Some(peer) = &self.peer
@@ -626,6 +639,9 @@ impl Handler for Windows {
                 if let Some(window) = window.as_any().downcast_mut::<ev_host::mac::MacWindow>() {
                     window.bring_forward();
                 }
+            }
+            if mail && let Some(peer) = self.peer.as_ref().filter(|p| !p.app().provisional) {
+                Self::request(host, peer.window_id());
             }
             if motion || up {
                 self.move_preview(host, id, up);
@@ -683,6 +699,9 @@ impl Handler for Windows {
     }
 
     fn wake(&mut self, host: &mut dyn Host) {
+        if let Some(peer) = &mut self.peer {
+            peer.drain_pending_input(host);
+        }
         if let Some(main) = &mut self.main {
             main.wake(host);
         }
@@ -692,6 +711,12 @@ impl Handler for Windows {
     }
 
     fn command(&mut self, host: &mut dyn Host, command: Command) {
+        if (matches!(command, Command::QuitRequested)
+            || matches!(command, Command::Menu(menu) if Action::from_menu(menu) == Some(Action::Quit)))
+            && let Some(peer) = &mut self.peer
+        {
+            peer.drain_pending_input(host);
+        }
         if command == Command::Timer(PEER_TIMER) {
             if let Some(peer) = &mut self.peer {
                 peer.command(host, command);

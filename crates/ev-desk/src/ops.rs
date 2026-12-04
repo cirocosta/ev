@@ -956,6 +956,10 @@ impl Desk {
                 break;
             }
             let Some(mail) = self.inbox.pop() else { break };
+            #[cfg(target_os = "macos")]
+            {
+                self.satellite_mail |= self.satellite_tab.is_some();
+            }
             let start = *started.get_or_insert_with(Instant::now);
             match mail {
                 Mail::Request(Request::Activate) => self.bring_forward(),

@@ -517,6 +517,14 @@ impl<A: App, P: Presenter> Driver<A, P> {
         self.window
     }
 
+    /// Applies queued edits before a coordinator moves or closes the scene.
+    pub fn drain_pending_input(&mut self, host: &mut dyn Host) {
+        if !self.core.events.is_empty() {
+            let now = host.now();
+            self.run_frame(host, &FrameTime::new(now, now, 0));
+        }
+    }
+
     /// The application.
     pub fn app(&self) -> &A {
         &self.app
@@ -1640,10 +1648,8 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
 
     fn wake(&mut self, host: &mut dyn Host) {
         self.ensure_started(host);
-        if self.app.drain_input_before_wake() && !self.core.events.is_empty() {
-            // widgets consume edits during build, not in deliver_events.
-            let now = host.now();
-            self.run_frame(host, &FrameTime::new(now, now, 0));
+        if self.app.drain_input_before_wake() {
+            self.drain_pending_input(host);
         }
         if self.app.host_wake(host) {
             self.want(host, Cause::of("wake"));

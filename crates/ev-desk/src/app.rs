@@ -203,6 +203,8 @@ pub struct Desk {
     #[cfg(target_os = "macos")]
     pub(crate) satellite_scope: bool,
     #[cfg(target_os = "macos")]
+    pub(crate) satellite_mail: bool,
+    #[cfg(target_os = "macos")]
     pub(crate) satellite_activate: bool,
     pub(crate) workbench: crate::workbench::Workbench,
     refinement_owners: Vec<u64>,
@@ -771,6 +773,8 @@ impl Desk {
             satellite_tab: None,
             #[cfg(target_os = "macos")]
             satellite_scope: false,
+            #[cfg(target_os = "macos")]
+            satellite_mail: false,
             #[cfg(target_os = "macos")]
             satellite_activate: false,
             workbench: crate::workbench::Workbench::default(),

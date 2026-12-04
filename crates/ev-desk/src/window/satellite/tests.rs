@@ -4,6 +4,31 @@ use ev_ui::{Geometry, Role};
 
 thread_local! {
     static MOVES: RefCell<Vec<ScreenPoint>> = const { RefCell::new(Vec::new()) };
+    static SHOT: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+}
+
+pub(super) fn capture_frame(ui: &mut Ui) {
+    if SHOT.with_borrow(Option::is_some) {
+        ui.capture(0);
+    }
+}
+
+pub(super) fn save_frame(capture: &Capture) {
+    if let Some(path) = SHOT.with_borrow_mut(Option::take) {
+        super::super::write_png(&path, capture).expect("Metal gesture capture");
+    }
+}
+
+fn shot(script: &mut Script<Windows>, id: WindowId, name: &str) {
+    let Some(dir) = std::env::var_os("EV_SATELLITE_CAPTURE") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&path).unwrap();
+    SHOT.with_borrow_mut(|shot| *shot = Some(path.join(format!("{name}.png"))));
+    script.host_mut().window(id).unwrap().request_frame();
+    script.frame(id);
+    assert!(SHOT.with_borrow(Option::is_none));
 }
 
 fn tab_center(geometry: Geometry<'_>) -> (f32, f32) {
@@ -32,7 +57,11 @@ fn source_capture_moves_one_live_tab_between_windows() {
     let (source, key) = crate::staged::running("synthetic");
     let mut setup = Setup::new(std::sync::Arc::new(source));
     setup.open.push(key.clone());
-    let mut windows = Windows::new(setup, None, None);
+    let mut windows = Windows::new(
+        setup,
+        None,
+        Some(Box::new(|_, capture| save_frame(capture))),
+    );
     windows.position = Position {
         to_screen: |window, (x, y)| {
             let origin = if window.size() == (720.0, 620.0) {
@@ -62,13 +91,13 @@ fn source_capture_moves_one_live_tab_between_windows() {
         tab.data.composer.set_box("unsent across windows");
         (Resource::Session(tab.serial), desk.panes.command())
     };
-    let assert_live = || {
+    let assert_live = |expected: &str| {
         let desk = owner.borrow();
         assert_eq!(desk.tabs.len(), 1);
         let tab = desk.tabs.iter().next().unwrap();
         assert_eq!(Resource::Session(tab.serial), resource);
         assert_eq!(tab.key, key);
-        assert_eq!(tab.data.composer.field.text(), "unsent across windows");
+        assert_eq!(tab.data.composer.field.text(), expected);
     };
     script.frame(id);
     let height = script.window(id).unwrap().size().1;
@@ -83,7 +112,7 @@ fn source_capture_moves_one_live_tab_between_windows() {
         assert_ne!(moves[0], moves[1]);
     });
     assert_eq!(owner.borrow().panes.placement(resource), Some(home));
-    assert_live();
+    assert_live("unsent across windows");
     script.send(id, Event::Focus(false));
     assert_eq!(script.windows(), vec![id]);
     assert_eq!(owner.borrow().panes.placement(resource), Some(home));
@@ -98,6 +127,9 @@ fn source_capture_moves_one_live_tab_between_windows() {
         let peer = script.handler().peer.as_ref().unwrap().window_id().unwrap();
         script.frame(peer);
         assert!(script.handler().peer.as_ref().unwrap().app().provisional);
+        if !close {
+            shot(&mut script, peer, "provisional");
+        }
         pointer(&mut script, id, PointerKind::Up, outside);
         assert!(owner.borrow().panes.placement(resource).is_none());
         assert!(
@@ -114,7 +146,7 @@ fn source_capture_moves_one_live_tab_between_windows() {
         );
         script.frame(id);
         script.frame(peer);
-        assert_live();
+        assert_live("unsent across windows");
         assert!(
             owner
                 .borrow_mut()
@@ -125,7 +157,25 @@ fn source_capture_moves_one_live_tab_between_windows() {
                 .data
                 .watched()
         );
+        if !close {
+            shot(&mut script, peer, "detached");
+        }
         if close {
+            {
+                let mut desk = owner.borrow_mut();
+                let at = desk.tabs.find(&key).unwrap();
+                desk.tabs.get_mut(at).unwrap().data.composer.focus();
+            }
+            script.host_mut().window(peer).unwrap().request_frame();
+            script.frame(peer);
+            script.send(
+                peer,
+                Event::Text(
+                    ev_host::TextEvent::Commit("!".into()),
+                    ev_host::Time::default(),
+                ),
+            );
+            assert_live("unsent across windows");
             script.send(peer, Event::CloseRequested);
         } else {
             let at = tab_center(script.handler().peer.as_ref().unwrap().geometry());
@@ -153,7 +203,14 @@ fn source_capture_moves_one_live_tab_between_windows() {
         }
         assert_eq!(script.windows(), vec![id]);
         assert_eq!(owner.borrow().panes.placement(resource), Some(home));
-        assert_live();
+        assert_live(if close {
+            "unsent across windows!"
+        } else {
+            "unsent across windows"
+        });
         script.frame(id);
+        if !close {
+            shot(&mut script, id, "rejoined");
+        }
     }
 }
