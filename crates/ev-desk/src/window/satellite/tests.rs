@@ -127,11 +127,15 @@ fn source_capture_moves_one_live_tab_between_windows() {
         let peer = script.handler().peer.as_ref().unwrap().window_id().unwrap();
         script.frame(peer);
         assert!(script.handler().peer.as_ref().unwrap().app().provisional);
+        assert!(script.window(id).unwrap().is_focused());
+        assert!(!script.window(peer).unwrap().is_focused());
         if !close {
             shot(&mut script, peer, "provisional");
         }
         pointer(&mut script, id, PointerKind::Up, outside);
         assert!(owner.borrow().panes.placement(resource).is_none());
+        assert!(!script.window(id).unwrap().is_focused());
+        assert!(script.window(peer).unwrap().is_focused());
         assert!(
             script
                 .handler()
@@ -161,13 +165,7 @@ fn source_capture_moves_one_live_tab_between_windows() {
             shot(&mut script, peer, "detached");
         }
         if close {
-            {
-                let mut desk = owner.borrow_mut();
-                let at = desk.tabs.find(&key).unwrap();
-                desk.tabs.get_mut(at).unwrap().data.composer.focus();
-            }
-            script.host_mut().window(peer).unwrap().request_frame();
-            script.frame(peer);
+            // Type without clicking or manually assigning composer focus.
             script.send(
                 peer,
                 Event::Text(

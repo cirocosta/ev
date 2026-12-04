@@ -129,7 +129,7 @@ struct Satellite {
     title: String,
     provisional: bool,
     dark: bool,
-    rejoin: Option<ScreenPoint>,
+    rejoin: Option<(PaneId, Option<Resource>)>,
     close: bool,
 }
 
@@ -519,7 +519,18 @@ impl Windows {
             desk.satellite_tab = Some(release);
             desk.tabs_changed();
             app.provisional = false;
+            if let Resource::Session(serial) = release.1
+                && let Some(tab) = desk
+                    .tabs
+                    .find_serial(serial)
+                    .and_then(|i| desk.tabs.get_mut(i))
+            {
+                tab.data.composer.focus();
+            }
             drop(desk);
+            if let Some(id) = peer.window_id() {
+                host.activate_window(id);
+            }
             Self::request(host, peer.window_id());
             Self::request(host, self.main.as_ref().and_then(Driver::window_id));
         }
@@ -632,13 +643,8 @@ impl Handler for Windows {
             let activate = std::mem::take(&mut desk.satellite_activate);
             let mail = std::mem::take(&mut desk.satellite_mail);
             drop(desk);
-            if activate
-                && let Some(peer) = &self.peer
-                && let Some(window) = peer.window_id().and_then(|id| host.window(id))
-            {
-                if let Some(window) = window.as_any().downcast_mut::<ev_host::mac::MacWindow>() {
-                    window.bring_forward();
-                }
+            if activate && let Some(id) = self.peer.as_ref().and_then(Driver::window_id) {
+                host.activate_window(id);
             }
             if mail && let Some(peer) = self.peer.as_ref().filter(|p| !p.app().provisional) {
                 Self::request(host, peer.window_id());
@@ -662,9 +668,22 @@ impl Handler for Windows {
                 && peer.app().drag()
                 && let Event::Pointer(pointer) = &event
             {
-                peer.app_mut().rejoin = host
+                let slot = host
                     .window(id)
-                    .and_then(|w| (self.position.to_screen)(w, pointer.position));
+                    .and_then(|w| (self.position.to_screen)(w, pointer.position))
+                    .and_then(|point| {
+                        host.window(main.window_id()?)
+                            .filter(|w| w.is_visible())
+                            .and_then(|w| (self.position.from_screen)(w, point))
+                    })
+                    .and_then(|(x, y)| {
+                        main.app().0.borrow().rejoin_slot(
+                            main.geometry(),
+                            Point::new(x, y),
+                            peer.app().tab.resource,
+                        )
+                    });
+                peer.app_mut().rejoin = slot;
             }
             peer.event(host, id, event);
             let app = peer.app_mut();
@@ -676,22 +695,7 @@ impl Handler for Windows {
                 self.rehome(host, None);
             } else if frame && release == Some((app.presentation.panes.command(), app.tab.resource))
             {
-                let slot = app
-                    .rejoin
-                    .take()
-                    .and_then(|point| {
-                        host.window(main.window_id()?)
-                            .filter(|w| w.is_visible())
-                            .and_then(|w| (self.position.from_screen)(w, point))
-                    })
-                    .and_then(|(x, y)| {
-                        main.app().0.borrow().rejoin_slot(
-                            main.geometry(),
-                            Point::new(x, y),
-                            app.tab.resource,
-                        )
-                    });
-                if let Some(slot) = slot {
+                if let Some(slot) = app.rejoin.take() {
                     self.rehome(host, Some(slot));
                 }
             }

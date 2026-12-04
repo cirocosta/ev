@@ -588,9 +588,15 @@ impl Host for ScriptHost {
             .find(|(_, w)| w.focused)
             .or_else(|| self.windows.iter().next_back())
             .map(|(id, _)| *id);
-        let Some(target) = target else {
+        if let Some(target) = target {
+            self.activate_window(target);
+        }
+    }
+
+    fn activate_window(&mut self, target: WindowId) {
+        if !self.windows.contains_key(&target) {
             return;
-        };
+        }
         for (id, w) in &mut self.windows {
             if *id != target && w.focused {
                 w.focused = false;

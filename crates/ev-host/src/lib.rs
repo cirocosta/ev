@@ -93,6 +93,8 @@ pub trait Host {
     /// window key and front. The window then receives `Focus(true)` (and
     /// `Visibility(true)` if it was minimized) after the current callback.
     fn activate(&mut self);
+    /// Makes this open window key and front, without choosing a fallback.
+    fn activate_window(&mut self, _window: WindowId) {}
     /// The current system appearance.
     fn appearance(&self) -> Appearance;
     /// Ends the run loop after the current callback. When the system asked

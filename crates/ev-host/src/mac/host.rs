@@ -152,6 +152,12 @@ impl Host for MacHost {
         }
     }
 
+    fn activate_window(&mut self, id: WindowId) {
+        if let Some(window) = self.windows.get(&id) {
+            window.bring_forward();
+        }
+    }
+
     fn appearance(&self) -> Appearance {
         appearance_of(&NSApplication::sharedApplication(self.mtm).effectiveAppearance())
     }
