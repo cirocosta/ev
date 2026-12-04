@@ -11,6 +11,7 @@ use ev_protocol::ToolCall;
 use rustc_hash::FxHashMap;
 
 use super::{Kind, Node, SessionTimeline, Span};
+use crate::RowId;
 use crate::directory::SessionKey;
 use crate::row::tools::argument;
 
