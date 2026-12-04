@@ -707,3 +707,32 @@ fn turn_attribution_counts_overlap_once_and_retains_untimed_turns() {
         (0, 0, 10_000)
     );
 }
+
+#[test]
+fn profiler_splits_observations_without_inventing_missing_process_or_model_phases() {
+    let mut model = node(Kind::Model, "provider", 0, 20, 1);
+    model.graph = GraphMeta::FirstOutput(12);
+    let mut shell = node(Kind::Shell, "cargo test", 20, 100, 1);
+    shell.graph = GraphMeta::Command("cargo test".into(), "call-1".into());
+    let mut history = session(vec![node(Kind::Turn, "debug", 0, 100, 0), model, shell]);
+    history.measured_shells = Arc::new([("call-1".into(), Some((30, 75)))].into_iter().collect());
+    let root = built(&history, Some((5, 88)), 100);
+    let turn = child(&root, "debug");
+    let model = child(turn, "provider");
+    assert_eq!(child(model, "Before first output").inclusive_ms, 7);
+    assert_eq!(child(model, "After first output").inclusive_ms, 8);
+    let call = child(child(turn, "command"), "cargo test");
+    assert_eq!(child(call, "Before process start").inclusive_ms, 10);
+    assert_eq!(child(call, "Process lifetime").inclusive_ms, 45);
+    assert_eq!(child(call, "After measured exit").inclusive_ms, 13);
+    assert_eq!(call.inclusive_ms, 68);
+    assert_eq!(call.aggregate_ms, 68);
+
+    for proof in [None, Some((10, 75)), Some((30, 110))] {
+        history.measured_shells = Arc::new([("call-1".into(), proof)].into_iter().collect());
+        let next = built(&history, Some((5, 88)), 100);
+        let call = child(child(child(&next, "debug"), "command"), "cargo test");
+        assert!(call.children.is_empty());
+        assert_eq!(call.inclusive_ms, 68);
+    }
+}

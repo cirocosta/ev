@@ -369,7 +369,7 @@ async fn paused_and_acknowledged_hidden_graphs_do_no_owned_work_on_source_append
     );
     watch.set_active(true);
     let visible = snapshot(watch.graph_slot(), |s| s.ready).await;
-    let frame = Arc::downgrade(visible.frame.as_ref().expect("visible breakdown"));
+    let frame = Arc::downgrade(visible.flame.as_ref().expect("visible breakdown"));
     drop(visible);
     watch.graph_slot().watch(true);
     watch.set_active(false);
@@ -379,7 +379,7 @@ async fn paused_and_acknowledged_hidden_graphs_do_no_owned_work_on_source_append
     )
     .await;
     assert!(!watch.graph_slot().is_watched());
-    assert!(watch.graph_slot().load().frame.is_none());
+    assert!(watch.graph_slot().load().flame.is_none());
     assert!(frame.upgrade().is_none());
     let work = watch.graph_probe().work();
     let generation = watch.graph_slot().generation();

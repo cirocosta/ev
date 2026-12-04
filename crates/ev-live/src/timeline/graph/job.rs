@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::{GraphChild, GraphFrame, SessionKey, SessionTimeline, Walk, aggregate_walk};
+use super::{GraphChild, SessionKey, SessionTimeline, Walk, aggregate_walk};
 
 use super::flame::Flame;
 
@@ -34,7 +34,6 @@ pub struct GraphSnapshot {
     pub replayed_children: usize,
     pub aggregate_ms: i64,
     pub inclusive_ms: i64,
-    pub frame: Option<Arc<GraphFrame>>,
     pub flame: Option<Arc<Flame>>,
     #[cfg(feature = "probe")]
     dropped: Option<super::probe::SnapshotDrop>,
@@ -75,7 +74,8 @@ struct Key {
 }
 
 struct Answer {
-    frame: Arc<GraphFrame>,
+    aggregate_ms: i64,
+    inclusive_ms: i64,
     flame: Arc<Flame>,
 }
 
@@ -256,10 +256,9 @@ impl Numeric {
                 if *current != key {
                     return None;
                 }
-                snap.aggregate_ms = frame.frame.aggregate_ms;
-                snap.inclusive_ms = frame.frame.inclusive_ms;
+                snap.aggregate_ms = frame.aggregate_ms;
+                snap.inclusive_ms = frame.inclusive_ms;
                 snap.ready = key.ready;
-                snap.frame = Some(Arc::clone(&frame.frame));
                 snap.flame = Some(Arc::clone(&frame.flame));
             }
         }
@@ -326,7 +325,8 @@ fn run(
     .and_then(|frame| {
         let flame = Flame::build(&frame, &mut walk)?;
         Ok(Answer {
-            frame: Arc::new(frame),
+            aggregate_ms: frame.aggregate_ms,
+            inclusive_ms: frame.inclusive_ms,
             flame: Arc::new(flame),
         })
     })

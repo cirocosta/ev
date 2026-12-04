@@ -16,8 +16,8 @@ use crate::row::tools::argument;
 
 mod walk;
 use walk::{Result, Walk};
-mod job;
 pub mod flame;
+mod job;
 pub(crate) use job::{Fact, Inputs, Numeric};
 pub use job::{GraphQuery, GraphSnapshot};
 #[cfg(feature = "probe")]
@@ -26,6 +26,17 @@ mod probe;
 pub use probe::DropProbe;
 #[cfg(feature = "probe")]
 pub use probe::{GraphGate, GraphPhase, GraphProbe, GraphWork};
+
+static PHASES: LazyLock<[Arc<str>; 5]> = LazyLock::new(|| {
+    [
+        "Before first output",
+        "After first output",
+        "Before process start",
+        "Process lifetime",
+        "After measured exit",
+    ]
+    .map(Arc::from)
+});
 
 static LABELS: LazyLock<[Arc<str>; 9]> = LazyLock::new(|| {
     [
@@ -54,7 +65,8 @@ mod tests;
 pub enum GraphMeta {
     #[default]
     Span,
-    Command(Arc<str>),
+    Command(Arc<str>, Arc<str>),
+    FirstOutput(i64),
     Files(Arc<str>),
     Search(Arc<str>),
     Subagent(Arc<str>),
@@ -69,7 +81,7 @@ impl GraphMeta {
                 .map_or_else(|| Arc::clone(hint), |(at, _)| Arc::from(&hint[..at]))
         };
         match call.name.as_str() {
-            "shell" => Self::Command(shell_key(call, hint)),
+            "shell" => Self::Command(shell_key(call, hint), call.id.as_str().into()),
             "read_file" | "edit_file" | "write_file" => Self::Files(clipped_hint()),
             "glob_files" | "grep_files" => Self::Search(clipped_hint()),
             "subagent" => Self::Subagent(clipped_hint()),
@@ -79,12 +91,12 @@ impl GraphMeta {
 
     fn keys(&self, span: &Span) -> (GraphKey, Option<&Arc<str>>) {
         let (label, operation) = match self {
-            Self::Command(label) => (&LABELS[0], Some(label)),
+            Self::Command(label, _) => (&LABELS[0], Some(label)),
             Self::Files(label) => (&LABELS[1], Some(label)),
             Self::Search(label) => (&LABELS[2], Some(label)),
             Self::Subagent(label) => (&LABELS[3], Some(label)),
             Self::Tool(label) => (&LABELS[4], Some(label)),
-            Self::Span => (
+            Self::Span | Self::FirstOutput(_) => (
                 match span.kind {
                     Kind::Model | Kind::Turn => &span.label,
                     Kind::Compact => &LABELS[5],
@@ -108,8 +120,8 @@ impl GraphMeta {
     #[cfg(any(test, feature = "perf"))]
     pub(crate) fn operation(&self) -> Option<&Arc<str>> {
         match self {
-            Self::Span => None,
-            Self::Command(s)
+            Self::Span | Self::FirstOutput(_) => None,
+            Self::Command(s, _)
             | Self::Files(s)
             | Self::Search(s)
             | Self::Subagent(s)
@@ -247,6 +259,7 @@ fn aggregate_walk(
         context.add(
             &mut frame,
             &turn.nodes[1..],
+            root,
             clip,
             true,
             &mut coverage,
@@ -283,10 +296,12 @@ struct Context<'a> {
 impl Context<'_> {
     // nodes are the existing depth-1/2 pre-order, not an arbitrary source tree.
     // coverage returns immediate invocation intervals, flattening child turns.
+    #[allow(clippy::too_many_arguments)]
     fn add(
         &self,
         parent: &mut Builder,
         nodes: &[Node],
+        owner: &SessionTimeline,
         range: (i64, i64),
         external: bool,
         coverage: &mut Vec<(i64, i64)>,
@@ -309,7 +324,7 @@ impl Context<'_> {
                 continue;
             };
             if node.span.kind == Kind::Turn {
-                self.add(parent, descendants, clip, external, coverage, walk)?;
+                self.add(parent, descendants, owner, clip, external, coverage, walk)?;
                 continue;
             }
             coverage.push(clip);
@@ -337,7 +352,15 @@ impl Context<'_> {
                     });
             let has_children =
                 !descendants.is_empty() || child.is_some_and(|c| !c.turns.is_empty());
-            self.add(&mut leaf, descendants, clip, external, &mut covered, walk)?;
+            self.add(
+                &mut leaf,
+                descendants,
+                owner,
+                clip,
+                external,
+                &mut covered,
+                walk,
+            )?;
             if let Some(child) = child {
                 for turn in &child.turns {
                     walk.visit()?;
@@ -345,9 +368,20 @@ impl Context<'_> {
                         continue;
                     };
                     if let Some(clip) = clipped(&head.span, clip, self.as_of) {
-                        self.add(&mut leaf, &turn.nodes[1..], clip, false, &mut covered, walk)?;
+                        self.add(
+                            &mut leaf,
+                            &turn.nodes[1..],
+                            child,
+                            clip,
+                            false,
+                            &mut covered,
+                            walk,
+                        )?;
                     }
                 }
+            }
+            if !has_children {
+                phase_spans(node, owner, clip, &mut leaf, walk)?;
             }
             if has_children {
                 let own = duration(clip).saturating_sub(union(&mut covered, walk)?);
@@ -375,6 +409,51 @@ impl Context<'_> {
         }
         Ok(())
     }
+}
+
+/// Split a measured invocation only when its own evidence supplies a valid
+/// boundary. Clip the pieces separately; no inferred CPU or transport time.
+fn phase_spans(
+    node: &Node,
+    owner: &SessionTimeline,
+    clip: (i64, i64),
+    leaf: &mut Builder,
+    walk: &mut Walk<'_>,
+) -> Result<()> {
+    let start = node.span.start;
+    let end = node.span.end;
+    let mut add = |label: usize, kind: Kind, from: i64, to: i64| {
+        let ms = duration((from.max(clip.0), to.min(clip.1))).max(0);
+        if ms == 0 {
+            return Ok(());
+        }
+        let mut phase = Builder::new(GraphKey {
+            kind: Some(kind),
+            label: Arc::clone(&PHASES[label]),
+        });
+        phase.aggregate_ms = ms;
+        phase.inclusive_ms = ms;
+        leaf.merge(phase, walk)
+    };
+    match &node.graph {
+        GraphMeta::FirstOutput(at) if start < *at && *at < end && !node.span.open => {
+            add(0, Kind::Model, start, *at)?;
+            add(1, Kind::Model, *at, end)?;
+        }
+        GraphMeta::Command(_, call) if node.span.kind == Kind::Shell && !node.span.open => {
+            if let Some(Some((spawn, exit))) = owner.measured_shells.get(call)
+                && start <= *spawn
+                && spawn < exit
+                && *exit <= end
+            {
+                add(2, Kind::Shell, start, *spawn)?;
+                add(3, Kind::Process, *spawn, *exit)?;
+                add(4, Kind::Shell, *exit, end)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 struct Builder {

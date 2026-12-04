@@ -730,6 +730,9 @@ impl Folder {
             self.pending.news = true;
             self.pending.rows = true;
             let event = self.transcript.fold_owned(event);
+            if event.kind == ev_protocol::TYPE_SHELL_LIFECYCLE {
+                self.timeline.process_changed();
+            }
             // cut at chat items, not at activity or generated context.
             if event.kind == ev_protocol::TYPE_MESSAGE
                 && self
