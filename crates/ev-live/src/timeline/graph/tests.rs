@@ -736,3 +736,37 @@ fn profiler_splits_observations_without_inventing_missing_process_or_model_phase
         assert_eq!(call.inclusive_ms, 68);
     }
 }
+
+#[test]
+fn hot_paths_coalesce_repeated_operations_without_folding_the_idle_gap_into_work() {
+    let mut timeline = session(vec![
+        node(Kind::Turn, "one", 0, 100, 0),
+        node(Kind::Model, "provider", 10, 40, 1),
+        node(Kind::Model, "provider", 20, 60, 1),
+    ]);
+    timeline.turns.push(Arc::new(TurnSpans {
+        entry: 1,
+        finished: true,
+        nodes: vec![
+            node(Kind::Turn, "two", 110, 140, 0),
+            node(Kind::Model, "provider", 120, 140, 1),
+        ]
+        .into_boxed_slice(),
+        busy: Busy::default(),
+        bounds: Box::new([]),
+    }));
+    let key = SessionKey::new("m", "root");
+    let profile =
+        |group| profile_walk(&key, &timeline, &[], None, 140, group, &mut Walk::new(None)).unwrap();
+    let (hot, w) = profile(Grouping::HotPaths);
+    assert_eq!(w, 140);
+    assert_eq!(hot.children.len(), 2);
+    assert_eq!(child(&hot, "provider").inclusive_ms, 90);
+    assert_eq!(child(&hot, "Unattributed within turns").inclusive_ms, 60);
+    let (turns, wt) = profile(Grouping::Turns);
+    assert_eq!(wt, w);
+    for view in [hot, turns] {
+        let rendered = flame::Flame::build(&view, w, &mut Walk::new(None)).unwrap();
+        assert_eq!(rendered.root().unwrap().weight(), 150);
+    }
+}

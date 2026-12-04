@@ -107,19 +107,12 @@ impl Flame {
         }
     }
 
-    pub(super) fn build(root: &GraphFrame, walk: &mut Walk<'_>) -> Result<Self> {
-        let mut profile = Self::default();
+    pub(super) fn build(root: &GraphFrame, window: i64, walk: &mut Walk<'_>) -> Result<Self> {
+        let mut profile = Self {
+            window_ms: positive(window),
+            ..Self::default()
+        };
         let mut totals = Vec::new();
-        let mut first = i64::MAX;
-        let mut last = i64::MIN;
-        for turn in &root.children {
-            walk.visit()?;
-            if let Some(turn) = &turn.turn {
-                first = first.min(turn.start);
-                last = last.max(turn.end);
-            }
-        }
-        profile.window_ms = positive(last.saturating_sub(first));
         weights(root, true, profile.window_ms, &mut totals, walk)?;
         if totals[0].weight != 0 {
             let mut at = 0;
@@ -269,7 +262,7 @@ mod tests {
             target: None,
         });
         let root = frame("session", 180, vec![turn]);
-        let flame = Flame::build(&root, &mut Walk::new(None)).unwrap();
+        let flame = Flame::build(&root, 120, &mut Walk::new(None)).unwrap();
         assert_eq!(flame.window_ms, 120);
         assert_eq!(flame.root().unwrap().weight(), 200);
         let mut children = Vec::new();
@@ -291,12 +284,12 @@ mod tests {
                 .collect(),
         );
         let mut walk = Walk::new(None);
-        let profile = Flame::build(&root, &mut walk).unwrap();
+        let profile = Flame::build(&root, 516, &mut walk).unwrap();
         let mut found = Vec::new();
         profile.visible(1, 498..516, 2, |_, bar| found.push(bar.label.clone()));
         assert_eq!(found.as_slice(), [Arc::<str>::from("500")]);
         root.children.swap(0, 500);
-        let moved = Flame::build(&root, &mut walk).unwrap();
+        let moved = Flame::build(&root, 516, &mut walk).unwrap();
         let id = profile
             .bars
             .iter()

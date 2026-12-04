@@ -1,9 +1,10 @@
 //! Native session flame graph. The worker computes weights, identity and
-//! text. Desk asks only for visible, legible bars and lays out their controls.
+//! labels. Desk asks only for visible, legible bars and lays out their controls.
 
 use ev_draw::color::{Paint, PaletteIndex};
 use ev_host::{Cursor, Key};
 use ev_live::timeline::Kind as Activity;
+use ev_live::timeline::graph::Grouping;
 use ev_live::timeline::graph::flame::{Flame, FrameId};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui};
 
@@ -26,7 +27,7 @@ pub(super) fn show(
     width: f32,
     out: &mut Out,
 ) {
-    let scoped = view.breakdown_scope().is_some();
+    let running = view.snapshot().running;
     let nav = &mut view.breakdown;
     let Some(profile) = nav.profile().cloned() else {
         calm(ui, styles, "Preparing session profile…");
@@ -38,6 +39,7 @@ pub(super) fn show(
     };
     let focus = nav.focus.and_then(|id| profile.frame(id)).unwrap_or(root);
     let selected = nav.pick.and_then(|id| profile.frame(id)).unwrap_or(focus);
+    let picked = nav.pick.is_some();
     nav.set_metrics([selected.weight(), selected.observed_ms, selected.self_ms]);
     let mut next = None;
     let body = Style::column()
@@ -60,6 +62,14 @@ pub(super) fn show(
                 false,
             );
             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            let by_turn = nav.grouping == Grouping::Turns;
+            if button(
+                ui, styles, None, Id::new("profile-group"),
+                Button::new(Kind::Ghost, if by_turn { "By turn" } else { "Hot paths" }),
+            ) {
+                nav.grouping = if by_turn { Grouping::HotPaths } else { Grouping::Turns };
+                ui.request_frame();
+            }
             if button(
                 ui,
                 styles,
@@ -85,18 +95,12 @@ pub(super) fn show(
         });
         ui.container(Id::new("profile-readme"), &row, |ui| {
             ui.label(
-                Id::new("profile-scope"),
-                if scoped {
-                    "Selected range"
-                } else {
-                    "Whole session"
-                },
-                &medium,
-                false,
-            );
-            ui.label(
                 Id::new("profile-unit"),
-                "Width = activity time. Parallel work adds.",
+                if running {
+                    "Running · times reflect the latest profile snapshot"
+                } else {
+                    "Width shows activity time. Parallel work adds."
+                },
                 &regular,
                 true,
             );
@@ -123,7 +127,7 @@ pub(super) fn show(
                     styles,
                     &profile,
                     focus,
-                    selected.id,
+                    picked.then_some(selected.id),
                     depth,
                     pixels,
                     &mut nav.scratch,
@@ -167,8 +171,8 @@ pub(super) fn show(
                 ("activity", "Activity", &nav.metrics[0]),
                 (
                     "observed",
-                    if selected.kind.is_none() {
-                        "Window"
+                    if selected.depth == 0 {
+                        "Elapsed window"
                     } else {
                         "Observed"
                     },
@@ -181,12 +185,16 @@ pub(super) fn show(
                 ui.label(id.with(1), value, &medium, false);
             }
         });
-        let hint = if selected.kind == Some(Activity::Shell) {
+        let hint = if selected.kind == Some(Activity::Process) {
+            "Recorded process lifetime, not CPU time. The shell invocation includes time outside it."
+        } else if selected.kind == Some(Activity::Shell) {
             "Shell timing is harness-observed, not CPU time."
         } else if profile.depth() > focus.depth + MAX_DEPTH {
             "Zoom into a frame to reveal deeper activity. Chart shows chronology."
+        } else if running {
+            "Open spans are provisional. Switch to Chart to see elapsed time and overlap."
         } else {
-            "Click a frame to inspect it. Switch to Chart to see chronology."
+            "Click a frame to inspect it. Use a Chart range for activity too small to show here."
         };
         ui.label(Id::new("profile-hint"), hint, &regular, true);
     });
@@ -207,7 +215,7 @@ fn level(
     styles: &Styles,
     profile: &Flame,
     focus: &ev_live::timeline::graph::flame::FlameBar,
-    selected: FrameId,
+    selected: Option<FrameId>,
     depth: usize,
     pixels: f32,
     scratch: &mut Vec<usize>,
@@ -248,8 +256,8 @@ fn level(
                 .cursor(Cursor::PointingHand)
                 .fill(fill(bar.kind))
                 .clip();
-            if selected == bar.id || ui.hovered() == Some(ui.scoped(id)) {
-                style = style.border(1.0, Paint::indexed(role::ACCENT));
+            if selected == Some(bar.id) || ui.hovered() == Some(ui.scoped(id)) {
+                style = style.border(1.0, Paint::indexed(role::BLUE));
             }
             if ui
                 .control(id, Role::Button, &bar.label, &style, |ui, _| {
@@ -280,8 +288,10 @@ fn fill(kind: Option<Activity>) -> Paint {
     match kind {
         None => Paint::indexed(role::FILL_3),
         Some(Activity::Turn) => Paint::indexed(role::FILL_2),
-        Some(Activity::Shell | Activity::Process) => alpha(role::TEXT_3, 75),
-        Some(Activity::Subagent) => alpha(role::ACCENT, 90),
+        Some(Activity::Model | Activity::Compact) => alpha(role::PROFILE_MODEL, 68),
+        Some(Activity::Shell) => alpha(role::PROFILE_PROCESS, 58),
+        Some(Activity::Process) => alpha(role::PROFILE_PROCESS, 110),
+        Some(Activity::Subagent) => alpha(role::PROFILE_DELEGATION, 90),
         Some(Activity::Approval | Activity::Queued) => alpha(role::ACCENT, 46),
         Some(kind) => crate::timeline::paint::fill(kind),
     }

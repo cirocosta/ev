@@ -27,6 +27,8 @@ pub use probe::DropProbe;
 #[cfg(feature = "probe")]
 pub use probe::{GraphGate, GraphPhase, GraphProbe, GraphWork};
 
+static UNATTRIBUTED: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("Unattributed within turns"));
+
 static PHASES: LazyLock<[Arc<str>; 5]> = LazyLock::new(|| {
     [
         "Before first output",
@@ -222,6 +224,35 @@ fn aggregate_walk(
     as_of: i64,
     walk: &mut Walk<'_>,
 ) -> Result<GraphFrame> {
+    profile_walk(
+        root_key,
+        root,
+        children,
+        range,
+        as_of,
+        Grouping::Turns,
+        walk,
+    )
+    .map(|(frame, _)| frame)
+}
+
+/// Which ownership path the profile groups. Chart is a separate projection.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Grouping {
+    #[default]
+    HotPaths,
+    Turns,
+}
+
+fn profile_walk(
+    root_key: &SessionKey,
+    root: &SessionTimeline,
+    children: &[GraphChild<'_>],
+    range: Option<(i64, i64)>,
+    as_of: i64,
+    group: Grouping,
+    walk: &mut Walk<'_>,
+) -> Result<(GraphFrame, i64)> {
     walk.check()?;
     let mut indexed = FxHashMap::default();
     for child in children {
@@ -242,6 +273,8 @@ fn aggregate_walk(
         label: "session".into(),
     });
     let range = range.unwrap_or((i64::MIN, i64::MAX));
+    let mut earliest = i64::MAX;
+    let mut latest = i64::MIN;
     for turn in &root.turns {
         walk.visit()?;
         let Some(head) = turn.nodes.first() else {
@@ -250,6 +283,8 @@ fn aggregate_walk(
         let Some(clip) = clipped(&head.span, range, as_of) else {
             continue;
         };
+        earliest = earliest.min(clip.0);
+        latest = latest.max(clip.1);
         let mut frame = Builder::new(GraphKey {
             kind: Some(Kind::Turn),
             label: Arc::clone(&head.span.label),
@@ -265,26 +300,47 @@ fn aggregate_walk(
             &mut coverage,
             walk,
         )?;
-        let activity_ms = coverage
-            .iter()
-            .fold(0i64, |sum, &clip| sum.saturating_add(duration(clip)));
-        frame.turn = Some(TurnTiming {
-            entry: turn.entry,
-            start: clip.0,
-            end: clip.1,
-            covered_ms: union(&mut coverage, walk)?,
-            activity_ms,
-            target: head.span.target,
-        });
-        frame.aggregate_ms = frame.child_sum(walk)?;
-        output.children.push(frame);
+        let activity_ms = if group == Grouping::Turns {
+            coverage
+                .iter()
+                .fold(0i64, |sum, &clip| sum.saturating_add(duration(clip)))
+        } else {
+            0
+        };
+        let covered_ms = union(&mut coverage, walk)?;
+        if group == Grouping::HotPaths {
+            for child in frame.children {
+                output.merge(child, walk)?;
+            }
+            let unobserved = frame.inclusive_ms.saturating_sub(covered_ms);
+            if unobserved > 0 {
+                let mut unknown = Builder::new(GraphKey {
+                    kind: None,
+                    label: Arc::clone(&UNATTRIBUTED),
+                });
+                unknown.inclusive_ms = unobserved;
+                unknown.aggregate_ms = unobserved;
+                output.merge(unknown, walk)?;
+            }
+        } else {
+            frame.turn = Some(TurnTiming {
+                entry: turn.entry,
+                start: clip.0,
+                end: clip.1,
+                covered_ms,
+                activity_ms,
+                target: head.span.target,
+            });
+            frame.aggregate_ms = frame.child_sum(walk)?;
+            output.children.push(frame);
+        }
     }
     output.aggregate_ms = output.child_sum(walk)?;
     for child in &output.children {
         walk.visit()?;
         output.inclusive_ms = output.inclusive_ms.saturating_add(child.inclusive_ms);
     }
-    output.finish(walk)
+    Ok((output.finish(walk)?, latest.saturating_sub(earliest).max(0)))
 }
 
 struct Context<'a> {

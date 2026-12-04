@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::{GraphChild, SessionKey, SessionTimeline, Walk, aggregate_walk};
+use super::{GraphChild, Grouping, SessionKey, SessionTimeline, Walk, profile_walk};
 
 use super::flame::Flame;
 
@@ -15,6 +15,7 @@ pub struct GraphQuery {
     pub ticket: u64,
     pub range: Option<(i64, i64)>,
     pub as_of: i64,
+    pub grouping: Grouping,
 }
 
 /// A receipt-checked answer; the aggregate is built off the UI thread.
@@ -314,16 +315,17 @@ fn run(
         walk.visit().ok()?;
         children.push(GraphChild { key, timeline });
     }
-    let result = aggregate_walk(
+    let result = profile_walk(
         root_key,
         root,
         &children,
         query.range,
         query.as_of.max(root.at),
+        query.grouping,
         &mut walk,
     )
-    .and_then(|frame| {
-        let flame = Flame::build(&frame, &mut walk)?;
+    .and_then(|(frame, window)| {
+        let flame = Flame::build(&frame, window, &mut walk)?;
         Ok(Answer {
             aggregate_ms: frame.aggregate_ms,
             inclusive_ms: frame.inclusive_ms,

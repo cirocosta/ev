@@ -176,26 +176,27 @@ fn header(
 
 fn controls(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, view: &mut TimelineView) {
     let zoomed = view.zoomed();
-    if button(
-        ui,
-        styles,
-        Some(&mut *marks),
-        Id::new("back"),
-        Button::new(Kind::Ghost, "Back").enabled(zoomed),
-    ) {
+    if (zoomed || view.mode == Mode::Chart)
+        && button(
+            ui,
+            styles,
+            Some(&mut *marks),
+            Id::new("back"),
+            Button::new(Kind::Ghost, "Back").enabled(zoomed),
+        )
+    {
         view.back();
     }
-    if button(
-        ui,
-        styles,
-        Some(&mut *marks),
-        Id::new("reset"),
-        Button::new(Kind::Ghost, "Reset").enabled(zoomed),
-    ) {
+    if (zoomed || view.mode == Mode::Chart)
+        && button(
+            ui,
+            styles,
+            Some(&mut *marks),
+            Id::new("reset"),
+            Button::new(Kind::Ghost, "Reset").enabled(zoomed),
+        )
+    {
         view.reset();
-    }
-    if view.mode == Mode::Graph {
-        return;
     }
     let details = view.details;
     let words = if details {

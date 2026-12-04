@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use ev_live::timeline::TimelineWatch;
 use ev_live::timeline::graph::flame::{Flame, FrameId};
-use ev_live::timeline::graph::{GraphQuery, GraphSnapshot};
+use ev_live::timeline::graph::{GraphQuery, GraphSnapshot, Grouping};
 
 #[derive(Default)]
 pub(crate) struct Breakdown {
@@ -12,6 +12,7 @@ pub(crate) struct Breakdown {
     query: Option<GraphQuery>,
     ticket: u64,
     refresh: bool,
+    pub grouping: Grouping,
     // The frame identifier follows the causal path, not its sorted rank.
     pub pick: Option<FrameId>,
     pub focus: Option<FrameId>,
@@ -26,16 +27,19 @@ impl Breakdown {
     }
 
     pub fn sync(&mut self, watch: &TimelineWatch, range: Option<(i64, i64)>, now: i64) {
-        if self.query.is_none_or(|query| query.range != range) || self.refresh {
-            let changed_range = self.query.is_none_or(|query| query.range != range);
+        let scope_changed = self
+            .query
+            .is_none_or(|query| query.range != range || query.grouping != self.grouping);
+        if scope_changed || self.refresh {
             self.refresh = false;
             self.ticket += 1;
             self.query = Some(GraphQuery {
                 ticket: self.ticket,
                 range,
                 as_of: now,
+                grouping: self.grouping,
             });
-            if changed_range {
+            if scope_changed {
                 self.pick = None;
                 self.focus = None;
             }
