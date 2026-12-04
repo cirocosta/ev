@@ -1417,6 +1417,8 @@ struct Inner {
     remote_stop_generations: std::collections::HashMap<String, u64>,
     stopping: bool,
     closing: bool,
+    // client whose refreshed fence repaired this close on the loaded session
+    refreshed_archive_client: Option<String>,
     cascading: bool,
     resource_cleanup: ResourceCleanup,
     saving: bool,
@@ -1704,6 +1706,7 @@ impl Session {
                 remote_stop_generations: HashMap::default(),
                 stopping: false,
                 closing: false,
+                refreshed_archive_client: None,
                 cascading: false,
                 resource_cleanup: ResourceCleanup::Pending,
                 saving: false,

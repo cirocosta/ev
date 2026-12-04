@@ -1393,11 +1393,18 @@ async fn a_delayed_ios_archive_leaves_the_replacement_open() {
 #[tokio::test]
 async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
     let (_root, app) = fixture(true);
-    for (digit, refresh, cascade) in [("a", false, false), ("b", true, false), ("c", true, true)] {
+    for (digit, refresh, cascade, fail_completion) in [
+        ("a", false, false, false),
+        ("b", true, false, false),
+        ("c", true, true, false),
+        ("d", true, false, true),
+        ("e", true, true, true),
+    ] {
         let id = digit.repeat(32);
         let (_, intent) = seed_archive_workspace(&app, &id);
         let workspace = std::path::Path::new(&intent.path);
         let session = app.sessions.get(&id).unwrap();
+        session.claim("test").unwrap();
         let path = format!("/v1/sessions/{id}");
         let archive = format!("{path}/archive");
         let started = request(
@@ -1414,6 +1421,10 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
         assert!(!running["turn"].as_str().unwrap().is_empty());
         let mut body = json!({"expected_incarnation":running["incarnation"],
             "expected_turn":running["turn"], "force":true});
+        if fail_completion {
+            // Keeping the workspace makes the first archive record the completion.
+            body["keep_workspace"] = json!(true);
+        }
         if cascade {
             body["stop_children"] = json!({"incarnation":running["incarnation"],"children":[]});
         }
@@ -1453,7 +1464,7 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
                 json!("other-incarnation"),
                 "archive_incarnation_mismatch",
             ),
-            ("keep_workspace", json!(true), "invalid"),
+            ("keep_workspace", json!(!fail_completion), "invalid"),
         ] {
             let mut stale = refreshed.clone();
             stale[field] = wrong;
@@ -1480,6 +1491,52 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
         assert!(!session.is_closed());
         assert!(workspace.exists());
         let retry = if refresh { &refreshed } else { &body };
+        if fail_completion {
+            session.fail_journal_sync_for("archive");
+            let failed = request(app.clone(), "PUT", &archive, &retry.to_string()).await;
+            assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(
+                value(failed).await["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("injected sync failure")
+            );
+            assert!(session.is_closed());
+            assert_eq!(session.last_seq(), seq + 1);
+            assert_ne!(session.info()["archive"]["complete"], true);
+            assert!(workspace.exists());
+            let other = Request::builder()
+                .method("PUT")
+                .uri(&archive)
+                .header("X-Ev-Client", "other")
+                .body(Body::from(refreshed.to_string()))
+                .unwrap();
+            let refused = crate::router(app.clone()).oneshot(other).await.unwrap();
+            assert_eq!(value(refused).await["code"], "not_controller");
+            assert_eq!(session.last_seq(), seq + 1);
+            for (field, wrong, code) in [
+                (
+                    "expected_turn",
+                    json!("other-turn"),
+                    "archive_turn_mismatch",
+                ),
+                (
+                    "expected_incarnation",
+                    json!("other-incarnation"),
+                    "archive_incarnation_mismatch",
+                ),
+                ("keep_workspace", json!(false), "invalid"),
+            ] {
+                let mut stale = refreshed.clone();
+                stale[field] = wrong;
+                let refused = request(app.clone(), "PUT", &archive, &stale.to_string()).await;
+                assert_eq!(value(refused).await["code"], code, "case {digit}: {field}");
+                assert_eq!(session.last_seq(), seq + 1);
+            }
+            let refused = request(app.clone(), "PUT", &archive, &unfenced.to_string()).await;
+            assert_eq!(value(refused).await["code"], "archive_turn_mismatch");
+            assert_eq!(session.last_seq(), seq + 1);
+        }
         let archived = request(app.clone(), "PUT", &archive, &retry.to_string()).await;
         assert_eq!(
             archived.status(),
@@ -1487,7 +1544,7 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
             "case {digit}: {}",
             value(archived).await
         );
-        assert!(!workspace.exists());
+        assert_eq!(workspace.exists(), fail_completion);
         let events = journal_events(&app, &id);
         let closes: Vec<_> = events
             .iter()
@@ -1495,8 +1552,8 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
             .collect();
         assert_eq!(closes.len(), 1);
         assert_eq!(
-            closes[0]["close"]["archive"]["expected_turn"],
-            running["turn"]
+            closes[0]["close"]["archive"],
+            json!({"expected_turn": running["turn"], "keep_workspace": fail_completion})
         );
         assert_eq!(
             events
@@ -1646,6 +1703,11 @@ async fn confirmed_archive_retries_pending_workspace_cleanup_after_restart() {
     assert_eq!(closed["status"], "closed");
     assert_eq!(closed["archive"]["complete"], false);
     assert!(git.exists());
+    // A close that never admitted a refreshed fence cannot use one for cleanup.
+    let refreshed =
+        json!({"expected_turn":"", "expected_incarnation":closed["incarnation"], "force":true});
+    let refused = request(app.clone(), "PUT", &archive, &refreshed.to_string()).await;
+    assert_eq!(value(refused).await["code"], "archive_turn_mismatch");
     fs::remove_file(blocker).unwrap();
 
     let config = (*app.config).clone();
