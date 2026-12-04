@@ -452,7 +452,8 @@ impl Desk {
                 _ => self.panes.command() == id && self.page_scrolled(),
             }
         };
-        let enabled = !self.covered()
+        let enabled = !self.in_satellite()
+            && !self.covered()
             && selected
                 .and_then(|resource| self.resource_owner(resource))
                 .is_some();
@@ -975,14 +976,16 @@ impl Desk {
             self.paint_selection(cx);
             self.paint_cursor(cx);
         }
-        self.paint_archives(cx);
+        if !self.in_satellite() {
+            self.paint_archives(cx);
+            self.paint_home_chips(cx);
+            if let Some(gallery) = &mut self.gallery {
+                gallery.paint(cx);
+            }
+            self.reconcile_refinement_owners();
+        }
         self.paint_marks(cx);
         tabs::paint_fades(cx, &self.strip_spans);
-        self.paint_home_chips(cx);
-        if let Some(gallery) = &mut self.gallery {
-            gallery.paint(cx);
-        }
-        self.reconcile_refinement_owners();
         if !self.covered() {
             let releasing = self.workbench.transcript_releasing;
             let ready = releasing && self.prepare_transcript_release(cx);

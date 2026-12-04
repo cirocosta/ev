@@ -531,10 +531,11 @@ impl Desk {
     /// Whether a page covers the conversation: the archives, a machine or
     /// project page, or the gallery.
     pub(crate) fn covered(&self) -> bool {
-        self.archives.is_some()
-            || self.machine_page.is_some()
-            || self.project_page.is_some()
-            || self.gallery.is_some()
+        !self.in_satellite()
+            && (self.archives.is_some()
+                || self.machine_page.is_some()
+                || self.project_page.is_some()
+                || self.gallery.is_some())
     }
 
     /// Whether the active conversation's feed is what the page shows:

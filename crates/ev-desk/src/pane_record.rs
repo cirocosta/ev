@@ -121,6 +121,32 @@ impl Desk {
                 extra: std::collections::BTreeMap::default(),
             });
         }
+        // Restore a detached session as a regular tab on the next launch.
+        // Native window locations are not part of the workbench record.
+        #[cfg(target_os = "macos")]
+        if let Some((home, resource)) = self.satellite_tab
+            && let Some(tab) = self.resource_record(resource)
+        {
+            let target = columns
+                .iter()
+                .position(|column| column.id == home.serial())
+                .or_else(|| {
+                    columns
+                        .iter()
+                        .position(|column| column.id == self.panes.command().serial())
+                });
+            if let Some(column) = target.and_then(|at| columns.get_mut(at)) {
+                if !column.tabs.iter().any(|placed| placed.same_resource(&tab)) {
+                    column.tabs.push(tab.clone());
+                }
+                if column.active.is_none() {
+                    column.active = Some(tab.clone());
+                }
+                if focused.is_none() {
+                    focused = Some(tab);
+                }
+            }
+        }
         // a shell awaiting its accepted server close remains restorable.
         for (owner, id) in self.views.term_ids() {
             let terminal = Tab::Terminal {

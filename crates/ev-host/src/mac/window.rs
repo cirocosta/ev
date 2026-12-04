@@ -388,7 +388,7 @@ impl MacWindow {
     }
 
     /// Un-minimizes the window if needed and makes it key and front.
-    pub(super) fn bring_forward(&self) {
+    pub fn bring_forward(&self) {
         if self.window.isMiniaturized() {
             self.window.deminiaturize(None);
         }

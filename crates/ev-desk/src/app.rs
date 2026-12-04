@@ -196,6 +196,14 @@ pub struct Desk {
     pub(crate) restoring: bool,
     pub(crate) native_browsers: crate::browser::native::NativeBrowsers,
     pub(crate) tab_drag: Option<crate::pane_drag::TabDrag>,
+    #[cfg(target_os = "macos")]
+    pub(crate) satellite_release: Option<(crate::panes::PaneId, crate::panes::Resource)>,
+    #[cfg(target_os = "macos")]
+    pub(crate) satellite_tab: Option<(crate::panes::PaneId, crate::panes::Resource)>,
+    #[cfg(target_os = "macos")]
+    pub(crate) satellite_scope: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) satellite_activate: bool,
     pub(crate) workbench: crate::workbench::Workbench,
     refinement_owners: Vec<u64>,
     #[cfg(feature = "probe")]
@@ -757,6 +765,14 @@ impl Desk {
             restoring: true,
             native_browsers: crate::browser::native::NativeBrowsers::default(),
             tab_drag: None,
+            #[cfg(target_os = "macos")]
+            satellite_release: None,
+            #[cfg(target_os = "macos")]
+            satellite_tab: None,
+            #[cfg(target_os = "macos")]
+            satellite_scope: false,
+            #[cfg(target_os = "macos")]
+            satellite_activate: false,
             workbench: crate::workbench::Workbench::default(),
             refinement_owners: Vec::new(),
             #[cfg(feature = "probe")]
@@ -1285,6 +1301,20 @@ impl Desk {
         self.tabs_changed();
     }
 
+    pub(crate) fn in_satellite(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.satellite_scope;
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    pub(crate) fn detached(&self) -> Option<crate::panes::Resource> {
+        #[cfg(target_os = "macos")]
+        return self.satellite_tab.map(|(_, resource)| resource);
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
     // -- the frame ---------------------------------------------------------
 
     fn build_underlay(&mut self, ui: &mut Ui) {
@@ -1341,6 +1371,7 @@ impl Desk {
         let workbench = &self.workbench;
         let mut memory_notices = Vec::new();
         let mut jump = None;
+        let detached = self.detached();
         for tab in self.tabs.iter_mut() {
             let feed =
                 !covered && workbench.is_visible(crate::panes::Resource::Session(tab.serial));
@@ -1359,7 +1390,7 @@ impl Desk {
             }
             if facts {
                 tab.data.sync_facts(hub);
-            } else if !feed {
+            } else if !feed && detached != Some(crate::panes::Resource::Session(tab.serial)) {
                 tab.data.glance(hub);
             }
             if details_shown {
@@ -1462,7 +1493,7 @@ impl Desk {
     /// row in the sidebar loses a new result. The mark is a few seconds
     /// ahead of the clock, so what the session does while the reader
     /// watches is not a new result when it ends.
-    fn see_active(&mut self) {
+    pub(crate) fn see_active(&mut self) {
         if self.covered() {
             return;
         }
@@ -1526,11 +1557,10 @@ impl Desk {
 
     fn remember_anchors(&self, persist: &Persist) -> bool {
         let mut anchors_saved = true;
-        for tab in self
-            .tabs
-            .iter()
-            .filter(|tab| self.resource_visible(crate::panes::Resource::Session(tab.serial)))
-        {
+        for tab in self.tabs.iter().filter(|tab| {
+            self.resource_visible(crate::panes::Resource::Session(tab.serial))
+                || self.detached() == Some(crate::panes::Resource::Session(tab.serial))
+        }) {
             let anchor = match tab.data.anchor() {
                 Anchor::Tail => None,
                 Anchor::Row { id, offset } => Some((id, offset)),

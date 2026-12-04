@@ -1,0 +1,159 @@
+use super::*;
+use ev_host::{Pointer, Script};
+use ev_ui::{Geometry, Role};
+
+thread_local! {
+    static MOVES: RefCell<Vec<ScreenPoint>> = const { RefCell::new(Vec::new()) };
+}
+
+fn tab_center(geometry: Geometry<'_>) -> (f32, f32) {
+    let rect = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .find(|node| node.role() == Role::Tab && node.interactive())
+        .expect("presented session tab")
+        .rect();
+    (rect.x + rect.w / 3.0, rect.y + rect.h / 2.0)
+}
+
+fn pointer(script: &mut Script<Windows>, id: WindowId, kind: PointerKind, point: (f32, f32)) {
+    script.send(
+        id,
+        Event::Pointer(
+            Pointer::new(kind, point)
+                .with_button(Button::Left)
+                .with_clicks(1),
+        ),
+    );
+    script.frame(id);
+}
+
+#[test]
+fn source_capture_moves_one_live_tab_between_windows() {
+    let (source, key) = crate::staged::running("synthetic");
+    let mut setup = Setup::new(std::sync::Arc::new(source));
+    setup.open.push(key.clone());
+    let mut windows = Windows::new(setup, None, None);
+    windows.position = Position {
+        to_screen: |window, (x, y)| {
+            let origin = if window.size() == (720.0, 620.0) {
+                MOVES.with_borrow(|moves| moves.last().copied()).unwrap()
+            } else {
+                ScreenPoint { x: 0.0, y: 0.0 }
+            };
+            Some(ScreenPoint {
+                x: origin.x + f64::from(x),
+                y: origin.y - f64::from(y),
+            })
+        },
+        #[allow(clippy::cast_possible_truncation)]
+        from_screen: |_, point| Some((point.x as f32, -point.y as f32)),
+        move_canvas: |_, origin| {
+            MOVES.with_borrow_mut(|moves| moves.push(origin));
+            true
+        },
+    };
+    let mut script = Script::new(windows);
+    let main = script.handler().main.as_ref().expect("Metal stack");
+    let id = main.window_id().unwrap();
+    let owner = Rc::clone(&main.app().0);
+    let (resource, home) = {
+        let mut desk = owner.borrow_mut();
+        let tab = desk.tabs.active_tab_mut().unwrap();
+        tab.data.composer.set_box("unsent across windows");
+        (Resource::Session(tab.serial), desk.panes.command())
+    };
+    let assert_live = || {
+        let desk = owner.borrow();
+        assert_eq!(desk.tabs.len(), 1);
+        let tab = desk.tabs.iter().next().unwrap();
+        assert_eq!(Resource::Session(tab.serial), resource);
+        assert_eq!(tab.key, key);
+        assert_eq!(tab.data.composer.field.text(), "unsent across windows");
+    };
+    script.frame(id);
+    let height = script.window(id).unwrap().size().1;
+    let start = tab_center(script.handler().main.as_ref().unwrap().geometry());
+
+    pointer(&mut script, id, PointerKind::Down, start);
+    pointer(&mut script, id, PointerKind::Moved, (450.0, height + 40.0));
+    assert_eq!(script.windows().len(), 2);
+    pointer(&mut script, id, PointerKind::Moved, (530.0, height + 60.0));
+    MOVES.with_borrow(|moves| {
+        assert_eq!(moves.len(), 2);
+        assert_ne!(moves[0], moves[1]);
+    });
+    assert_eq!(owner.borrow().panes.placement(resource), Some(home));
+    assert_live();
+    script.send(id, Event::Focus(false));
+    assert_eq!(script.windows(), vec![id]);
+    assert_eq!(owner.borrow().panes.placement(resource), Some(home));
+    script.send(id, Event::Focus(true));
+    script.frame(id);
+
+    for close in [false, true] {
+        let start = tab_center(script.handler().main.as_ref().unwrap().geometry());
+        pointer(&mut script, id, PointerKind::Down, start);
+        let outside = (500.0, height + 55.0);
+        pointer(&mut script, id, PointerKind::Moved, outside);
+        let peer = script.handler().peer.as_ref().unwrap().window_id().unwrap();
+        script.frame(peer);
+        assert!(script.handler().peer.as_ref().unwrap().app().provisional);
+        pointer(&mut script, id, PointerKind::Up, outside);
+        assert!(owner.borrow().panes.placement(resource).is_none());
+        assert!(
+            script
+                .handler()
+                .peer
+                .as_ref()
+                .unwrap()
+                .app()
+                .presentation
+                .panes
+                .placement(resource)
+                .is_some()
+        );
+        script.frame(id);
+        script.frame(peer);
+        assert_live();
+        assert!(
+            owner
+                .borrow_mut()
+                .tabs
+                .iter()
+                .next()
+                .unwrap()
+                .data
+                .watched()
+        );
+        if close {
+            script.send(peer, Event::CloseRequested);
+        } else {
+            let at = tab_center(script.handler().peer.as_ref().unwrap().geometry());
+            pointer(&mut script, peer, PointerKind::Down, at);
+            assert!(
+                script.handler().peer.as_ref().unwrap().app().drag(),
+                "peer captured at {at:?}"
+            );
+            let origin = MOVES.with_borrow(|moves| *moves.last().unwrap());
+            let main = script.handler().main.as_ref().unwrap();
+            assert!(
+                owner
+                    .borrow()
+                    .rejoin_slot(main.geometry(), Point::new(start.0, start.1), resource)
+                    .is_some()
+            );
+            #[allow(clippy::cast_possible_truncation)]
+            let drop_at = (start.0 - origin.x as f32, start.1 + origin.y as f32);
+            pointer(&mut script, peer, PointerKind::Moved, drop_at);
+            assert!(
+                script.handler().peer.as_ref().unwrap().app().drag(),
+                "peer still holds capture"
+            );
+            pointer(&mut script, peer, PointerKind::Up, drop_at);
+        }
+        assert_eq!(script.windows(), vec![id]);
+        assert_eq!(owner.borrow().panes.placement(resource), Some(home));
+        assert_live();
+        script.frame(id);
+    }
+}

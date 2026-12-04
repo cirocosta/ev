@@ -117,11 +117,12 @@ impl Desk {
         let views = &self.views;
         let panes = &self.panes;
         let restoring = self.restoring;
+        let detached = self.detached();
         let opened = self.tabs.open_keeping(
             key,
             |_| FeedTab::open(hub, cx, styles, pictures, key, restore.as_ref().expect("new tab"), compact),
             |tab| {
-                restoring || panes
+                restoring || detached == Some(crate::panes::Resource::Session(tab.serial)) || panes
                     .selected()
                     .any(|resource| match resource {
                         crate::panes::Resource::Session(serial) => serial == tab.serial,
@@ -253,7 +254,9 @@ impl Desk {
 
     pub(crate) fn open_tab(&mut self, key: &SessionKey) {
         let resource = self.ensure_tab(key);
-        self.panes.open(self.panes.command(), resource);
+        if self.detached() != Some(resource) {
+            self.panes.open(self.panes.command(), resource);
+        }
         self.derive_selection();
     }
 
@@ -268,6 +271,14 @@ impl Desk {
         }
         self.reveal(key);
         let resource = self.ensure_tab(key);
+        if self.detached() == Some(resource) {
+            #[cfg(target_os = "macos")]
+            {
+                self.satellite_activate = true;
+            }
+            self.derive_selection();
+            return;
+        }
         // a blank Home tab gives its place to where the reader went, as a
         // browser's empty new tab does; one with words in it stays
         if !self.replace_blank_home(origin.0, resource) {
@@ -443,6 +454,15 @@ impl Desk {
     /// Closes the tab at `index`; the follow stays warm in the hub for a
     /// reopen.
     pub fn close_tab(&mut self, index: usize) {
+        #[cfg(target_os = "macos")]
+        if self
+            .tabs
+            .get(index)
+            .is_some_and(|tab| self.detached() == Some(crate::panes::Resource::Session(tab.serial)))
+        {
+            self.satellite_activate = true;
+            return;
+        }
         // a draft editor with unsaved text goes with its tab: refuse, and
         // show it, as a quit does
         if self.tabs.get(index).is_some_and(|tab| {
@@ -493,6 +513,9 @@ impl Desk {
     /// remember the tabs, show the new header.
     pub(crate) fn tabs_changed(&mut self) {
         self.again = true;
+        if self.in_satellite() {
+            return;
+        }
         // visibility is solved in the next frame, before new watches can wake it.
         self.cx.waker.wake();
         self.reconcile_panes();
@@ -509,15 +532,23 @@ impl Desk {
     /// Watches every selected feed or secondary-view fact source, and
     /// background titles until they are known. Each slot has one watch.
     pub(crate) fn sync_watches(&mut self) {
+        // The main workbench owns these watches, plus the detached session.
+        if self.in_satellite() {
+            return;
+        }
         let covered = self.covered();
         let workbench = &self.workbench;
         let voice = self.voice.state();
+        let detached = self.detached();
         for tab in self.tabs.iter_mut() {
             let feed =
                 !covered && workbench.is_visible(crate::panes::Resource::Session(tab.serial));
             let facts = !covered && crate::pane_ops::facts_visible(workbench, &tab.key);
             tab.data.set_watched(
-                feed || facts || tab.data.untitled() || voice.key.as_ref() == Some(&tab.key),
+                feed || detached == Some(crate::panes::Resource::Session(tab.serial))
+                    || facts
+                    || tab.data.untitled()
+                    || voice.key.as_ref() == Some(&tab.key),
             );
         }
         self.views.sync_term_watches(|serial| {

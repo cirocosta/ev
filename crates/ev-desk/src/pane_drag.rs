@@ -66,6 +66,8 @@ pub(crate) struct TabDrag {
     source: PaneId,
     resource: Resource,
     node: Id,
+    #[cfg(target_os = "macos")]
+    press: Point,
     pointer: Point,
     active: bool,
     released: bool,
@@ -198,6 +200,49 @@ fn split_edge(body: Rect, point: Point) -> Option<(Axis, Direction)> {
 }
 
 impl Desk {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn satellite_drag(&self) -> Option<(PaneId, Resource, Point)> {
+        let drag = self.tab_drag.as_ref()?;
+        (self.can_drag_pane()
+            && matches!(drag.resource, Resource::Session(_))
+            && self.panes.placement(drag.resource) == Some(drag.source)
+            && (drag.active
+                || (drag.pointer.x - drag.press.x).powi(2)
+                    + (drag.pointer.y - drag.press.y).powi(2)
+                    > 64.0))
+            .then_some((drag.source, drag.resource, drag.pointer))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn rejoin_slot(
+        &self,
+        geometry: Geometry<'_>,
+        point: Point,
+        resource: Resource,
+    ) -> Option<(PaneId, Option<Resource>)> {
+        if !self.can_drag_pane() {
+            return None;
+        }
+        let target = destination(
+            &self.panes,
+            geometry,
+            point,
+            self.panes.command(),
+            resource,
+            |tab| titlebar::drag_tab(&self.tabs, (&self.views, &self.pages), tab).map(|(id, _)| id),
+        );
+        if let Some(Destination::Insert { pane, before, .. }) = target {
+            return Some((pane, before));
+        }
+        // The last tab can tear out of a workbench with no presented strip.
+        (self.panes.selected().next().is_none()
+            && point.y >= 0.0
+            && point.y < height::STRIP
+            && point.x >= self.workbench.viewport.x
+            && point.x < self.workbench.viewport.max().x)
+            .then(|| (self.panes.command(), None))
+    }
+
     pub(crate) fn dragging_pane(&self) -> Option<PaneId> {
         self.tab_drag.as_ref().map(|drag| drag.source)
     }
@@ -210,8 +255,7 @@ impl Desk {
     fn can_drag_pane(&self) -> bool {
         !self.covered()
             && self.preview.is_none()
-            && self.palette.is_none()
-            && !self.expansion.blocked()
+            && (self.in_satellite() || (self.palette.is_none() && !self.expansion.blocked()))
     }
 
     fn tab_drop_target(
@@ -267,6 +311,8 @@ impl Desk {
                         source,
                         resource,
                         node: target.id(),
+                        #[cfg(target_os = "macos")]
+                        press: Point::new(pointer.position.0, pointer.position.1),
                         pointer: Point::new(pointer.position.0, pointer.position.1),
                         active: false,
                         released: false,
@@ -316,7 +362,14 @@ impl Desk {
         if let Some(native) = response.drag() {
             drag.active = true;
             if native.ended {
-                if let Some(target) = drag.target.filter(|_| drag.released) {
+                #[cfg(target_os = "macos")]
+                if drag.released && matches!(drag.resource, Resource::Session(_)) {
+                    self.satellite_release = Some((drag.source, drag.resource));
+                }
+                if let Some(target) = drag
+                    .target
+                    .filter(|_| drag.released && !self.in_satellite())
+                {
                     let changed = match target {
                         Destination::Append(pane) => self.panes.place(pane, drag.resource),
                         Destination::Insert { pane, before, .. } => {
