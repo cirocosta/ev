@@ -40,6 +40,32 @@ pub fn toggle(rig: &mut Rig) {
 }
 
 #[test]
+fn the_command_palette_opens_and_returns_from_a_preview_without_its_binding() {
+    let keymap = ev_desk::shortcuts::Keymap::decode(Some(br#"{"app.file_preview":null}"#)).unwrap();
+    let (mut rig, bus) = Rig::with_keys(
+        &journal_titled("Docs", &[("hi", "hello")]),
+        ev_desk::keys::Keys::new(keymap),
+    );
+    rig.desk().open_file("notes.md", 0);
+    rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
+    load(&mut rig, &bus, 0, "# Notes\n");
+    let editor = rig.desk().views().shown.unwrap();
+    rig.preview_shortcut();
+    assert_eq!(rig.desk().views().shown, Some(editor));
+
+    rig.cmd('k', code::K);
+    rig.type_text("Open Preview");
+    rig.enter(false);
+    let preview = rig.desk().views().shown.unwrap();
+    assert_eq!(rig.desk().preview_source(preview), Some(editor));
+
+    rig.cmd('k', code::K);
+    rig.type_text("Open Preview");
+    rig.enter(false);
+    assert_eq!(rig.desk().views().shown, Some(editor));
+}
+
+#[test]
 fn a_companion_retries_the_source_read_without_losing_its_line() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Docs", &[("hi", "hello")]));
     rig.desk().open_file_as("notes.md", 3, true);
