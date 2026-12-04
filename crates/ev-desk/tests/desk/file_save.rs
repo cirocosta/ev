@@ -153,19 +153,24 @@ fn routine_save_feedback_shares_the_footer_without_shrinking_the_editor() {
     press(&mut rig, 'w');
     rig.enter(false);
     assert_eq!(bus.file_calls().len(), 2, "no second save");
-    assert!(says(&rig, "Saving..."));
-
-    consumed(&mut rig, || bus.answer_save(1, Ok("v2")));
-    assert!(!dirty(&mut rig));
-    assert_eq!(label_parent(&rig, "File saved"), label_parent(&rig, "Ln "));
-    assert!(!says(&rig, "Modified  Ln "));
+    press(&mut rig, 'i');
+    rig.type_text("Y");
+    assert_eq!(
+        label_parent(&rig, "INSERT"),
+        label_parent(&rig, "Saving...")
+    );
     assert_eq!(editor_rect(&mut rig), viewport);
 
-    press(&mut rig, 'l');
+    consumed(&mut rig, || bus.answer_save(1, Ok("v2")));
+    assert!(dirty(&mut rig), "the newer edit has not been saved");
+    let footer = label_parent(&rig, "File saved");
+    assert_eq!(label_parent(&rig, "INSERT"), footer);
+    assert_eq!(label_parent(&rig, "Modified  Ln "), footer);
+    assert_eq!(editor_rect(&mut rig), viewport);
+
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert!(!says(&rig, "File saved"));
     assert_eq!(label_parent(&rig, "NORMAL"), label_parent(&rig, "Ln "));
-    type_in(&mut rig, "Y");
-    assert!(says(&rig, "Modified  Ln "));
 }
 
 #[test]

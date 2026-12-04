@@ -575,13 +575,7 @@ impl Editor {
 
     /// The footer's left and right labels.
     pub fn footer_text(&self) -> (&str, &str) {
-        // never hide what the user is typing during a save.
-        let left = if self.doc.pending().is_empty() && self.doc.find.prompt_text().is_none() {
-            self.files.footer_notice().unwrap_or(&self.footer.left)
-        } else {
-            &self.footer.left
-        };
-        (left, &self.footer.right)
+        (&self.footer.left, &self.footer.right)
     }
 
     /// The rectangles of the native or VISUAL selection in window
@@ -1499,6 +1493,14 @@ impl Editor {
             ui.container(FOOTER, &bar, |ui| {
                 let (left, right) = self.footer_text();
                 ui.label(Id::new("l"), left, &caption, false);
+                // leave the full command or search prompt visible while typing it.
+                if self.doc.pending().is_empty()
+                    && self.doc.find.prompt_text().is_none()
+                    && let Some(notice) = self.files.footer_notice()
+                {
+                    ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+                    ui.label(Id::new("save-status"), notice, &caption, false);
+                }
                 ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
                 ui.label(Id::new("r"), right, &caption, false);
             });
