@@ -624,13 +624,8 @@ impl Manager {
         {
             return Err(SessionError::not_found());
         }
-        let _cascade = if let Some(confirmation) = &archive.stop_children {
-            let fence = session.admit_cascade(
-                client,
-                archive.expected_turn.as_deref(),
-                confirmation,
-                Some(&archive),
-            )?;
+        let _cascade = if let Some(confirmation) = archive.stop_children.take() {
+            let fence = session.admit_cascade(client, None, &confirmation, Some(&mut archive))?;
             if let Some(fence) = &fence {
                 if archive.keep_workspace
                     && lock(&session.inner).state.session["workspace"].is_object()
@@ -642,7 +637,7 @@ impl Manager {
             fence
         } else {
             let mut owner = lock(&session.inner);
-            session.repair_archive(&mut owner, client, &archive)?;
+            session.repair_archive(&mut owner, client, &mut archive)?;
             Session::admit_archive(&owner, client, &archive)?;
             None
         };
@@ -1206,15 +1201,22 @@ impl Session {
         client: &str,
         expected_turn: Option<&str>,
         confirmation: &ev_protocol::StopChildren,
-        archive: Option<&ArchiveRequest>,
+        mut archive: Option<&mut ArchiveRequest>,
     ) -> Result<Option<CascadeFence<'a>>> {
         let mut owner = lock(&self.inner);
         if archive.is_none() {
             crate::check_loaded(&owner)?;
         }
         check_controller(&owner, client)?;
-        let expected = expected_turn
-            .ok_or_else(|| SessionError::invalid("stop_children requires a turn precondition"))?;
+        if archive
+            .as_ref()
+            .map_or(expected_turn, |archive| archive.expected_turn.as_deref())
+            .is_none()
+        {
+            return Err(SessionError::invalid(
+                "stop_children requires a turn precondition",
+            ));
+        }
         let incarnation = text(&owner.state.session, "incarnation");
         if incarnation.is_empty() {
             return Err(SessionError::conflict(
@@ -1226,11 +1228,11 @@ impl Session {
                 "the session incarnation changed; refresh before stopping children",
             ));
         }
-        if let Some(archive) = archive {
+        if let Some(archive) = archive.as_deref_mut() {
             Self::check_cascade_children(&owner, confirmation)?;
             self.repair_archive(&mut owner, client, archive)?;
         }
-        self.confirm_cascade_action(&owner, client, expected, archive)?;
+        self.confirm_cascade_action(&owner, client, expected_turn, archive.as_deref())?;
         if owner.state.closed {
             return Ok(None);
         }
@@ -1269,7 +1271,7 @@ impl Session {
         &self,
         owner: &Inner,
         client: &str,
-        expected: &str,
+        expected: Option<&str>,
         archive: Option<&ArchiveRequest>,
     ) -> Result<()> {
         if let Some(archive) = archive {
@@ -1282,7 +1284,7 @@ impl Session {
             if owner.state.closed || owner.closing {
                 return Ok(());
             }
-        } else if owner.state.turn.as_deref().unwrap_or_default() != expected {
+        } else if Some(owner.state.turn.as_deref().unwrap_or_default()) != expected {
             return Err(SessionError::conflict(
                 "the turn changed; reload before interrupting",
             ));
@@ -1552,7 +1554,7 @@ impl Session {
         &self,
         owner: &mut Inner,
         client: &str,
-        archive: &ArchiveRequest,
+        archive: &mut ArchiveRequest,
     ) -> Result<()> {
         if owner.broken.is_none() {
             return Ok(());
@@ -1598,6 +1600,17 @@ impl Session {
                 _ => return crate::check_loaded(owner),
             }
         };
+        // A refresh can see the durable turn end before the pending close.
+        // Carry the receipt's fence in this request only; ordinary admission
+        // against a durable close still requires its exact original fence.
+        if let Some(turn) = close.as_ref().map(|close| text(close, "expected_turn"))
+            && !turn.is_empty()
+            && owner.state.turn.is_none()
+            && archive.expected_turn.as_deref() == Some("")
+            && archive.expected_incarnation.is_some()
+        {
+            archive.expected_turn = Some(turn.to_owned());
+        }
         Self::check_archive_request(owner, client, archive, close.as_ref())?;
         if archive.keep_workspace && owner.state.has_pod() {
             return Err(SessionError::invalid(

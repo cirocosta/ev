@@ -1764,6 +1764,11 @@ impl Session {
     pub fn fail_next_journal_sync(&self) {
         lock(&self.inner).journal.fail_next_sync();
     }
+    /// Inject a one-shot journal sync failure for the specified record type.
+    #[cfg(feature = "test-support")]
+    pub fn fail_journal_sync_for(&self, kind: &'static str) {
+        lock(&self.inner).journal.fail_sync_for(kind);
+    }
     /// Run a one-shot test hook after the next journal write and before its sync.
     #[cfg(feature = "test-support")]
     pub fn before_next_journal_sync(&self, hook: impl FnOnce() + Send + 'static) {

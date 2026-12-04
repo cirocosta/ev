@@ -1390,6 +1390,129 @@ async fn a_delayed_ios_archive_leaves_the_replacement_open() {
     app.sessions.shutdown().unwrap();
 }
 
+#[tokio::test]
+async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
+    let (_root, app) = fixture(true);
+    for (digit, refresh, cascade) in [("a", false, false), ("b", true, false), ("c", true, true)] {
+        let id = digit.repeat(32);
+        let (_, intent) = seed_archive_workspace(&app, &id);
+        let workspace = std::path::Path::new(&intent.path);
+        let session = app.sessions.get(&id).unwrap();
+        let path = format!("/v1/sessions/{id}");
+        let archive = format!("{path}/archive");
+        let started = request(
+            app.clone(),
+            "POST",
+            &format!("{path}/commands"),
+            &json!({"type":"shell.run", "id":"d".repeat(32), "command":"exec /bin/sleep 60"})
+                .to_string(),
+        )
+        .await;
+        assert_eq!(started.status(), StatusCode::OK, "{}", value(started).await);
+        let running = value(request(app.clone(), "GET", &path, "").await).await;
+        assert_eq!(running["status"], "running");
+        assert!(!running["turn"].as_str().unwrap().is_empty());
+        let mut body = json!({"expected_incarnation":running["incarnation"],
+            "expected_turn":running["turn"], "force":true});
+        if cascade {
+            body["stop_children"] = json!({"incarnation":running["incarnation"],"children":[]});
+        }
+        session.fail_journal_sync_for("close");
+        let failed = request(app.clone(), "PUT", &archive, &body.to_string()).await;
+        assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            value(failed).await["error"]
+                .as_str()
+                .unwrap()
+                .contains("injected sync failure")
+        );
+        let after = value(request(app.clone(), "GET", &path, "").await).await;
+        assert_eq!(after["status"], "idle");
+        assert_eq!(after["incarnation"], running["incarnation"]);
+        assert_eq!(after["turn"], "");
+        let seq = session.last_seq();
+        assert!(
+            session
+                .events()
+                .iter()
+                .any(|event| event["type"] == "turn.end")
+        );
+        assert!(workspace.exists());
+
+        let mut refreshed = body.clone();
+        refreshed["expected_turn"] = after["turn"].clone();
+        refreshed["expected_incarnation"] = after["incarnation"].clone();
+        for (field, wrong, code) in [
+            (
+                "expected_turn",
+                json!("other-turn"),
+                "archive_turn_mismatch",
+            ),
+            (
+                "expected_incarnation",
+                json!("other-incarnation"),
+                "archive_incarnation_mismatch",
+            ),
+            ("keep_workspace", json!(true), "invalid"),
+        ] {
+            let mut stale = refreshed.clone();
+            stale[field] = wrong;
+            let refused = request(app.clone(), "PUT", &archive, &stale.to_string()).await;
+            assert_eq!(value(refused).await["code"], code, "case {digit}: {field}");
+            assert_eq!(session.last_seq(), seq);
+            assert!(!session.is_closed());
+            assert!(workspace.exists());
+        }
+        let mut unfenced = refreshed.clone();
+        unfenced
+            .as_object_mut()
+            .unwrap()
+            .remove("expected_incarnation");
+        let refused = request(app.clone(), "PUT", &archive, &unfenced.to_string()).await;
+        assert_eq!(value(refused).await["code"], "archive_turn_mismatch");
+        if cascade {
+            let mut stale = refreshed.clone();
+            stale["stop_children"]["incarnation"] = json!("other-incarnation");
+            let refused = request(app.clone(), "PUT", &archive, &stale.to_string()).await;
+            assert_eq!(refused.status(), StatusCode::CONFLICT);
+        }
+        assert_eq!(session.last_seq(), seq);
+        assert!(!session.is_closed());
+        assert!(workspace.exists());
+        let retry = if refresh { &refreshed } else { &body };
+        let archived = request(app.clone(), "PUT", &archive, &retry.to_string()).await;
+        assert_eq!(
+            archived.status(),
+            StatusCode::OK,
+            "case {digit}: {}",
+            value(archived).await
+        );
+        assert!(!workspace.exists());
+        let events = journal_events(&app, &id);
+        let closes: Vec<_> = events
+            .iter()
+            .filter(|event| event["type"] == "close")
+            .collect();
+        assert_eq!(closes.len(), 1);
+        assert_eq!(
+            closes[0]["close"]["archive"]["expected_turn"],
+            running["turn"]
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["archive"]["complete"] == true)
+                .count(),
+            1
+        );
+
+        // A later request cannot use a mismatched durable close receipt.
+        let refused = request(app.clone(), "PUT", &archive, &refreshed.to_string()).await;
+        assert_eq!(value(refused).await["code"], "archive_turn_mismatch");
+    }
+    app.sessions.shutdown().unwrap();
+}
+
 fn seed_archive_workspace(
     app: &App,
     id: &str,

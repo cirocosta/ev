@@ -154,7 +154,7 @@ pub(crate) struct Journal {
     /// timing route reads it without the session's lock.
     worst_sync: Arc<AtomicU64>,
     #[cfg(any(test, feature = "test-support"))]
-    fail_sync: bool,
+    fail_sync: Option<Option<&'static str>>,
     #[cfg(feature = "test-support")]
     before_sync: Option<Box<dyn FnOnce() + Send>>,
     /// Write only this many bytes of the next write, then fail.
@@ -188,7 +188,7 @@ impl Journal {
             pending: None,
             worst_sync: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
-            fail_sync: false,
+            fail_sync: None,
             #[cfg(feature = "test-support")]
             before_sync: None,
             #[cfg(test)]
@@ -456,7 +456,10 @@ impl Journal {
         write_lines(self.storage.as_mut(), records)?;
         // every admitted command is durable before execution or publication.
         #[cfg(any(test, feature = "test-support"))]
-        if std::mem::take(&mut self.fail_sync) {
+        if self.fail_sync.is_some_and(|kind| {
+            kind.is_none_or(|kind| records.iter().any(|line| decode(line)["type"] == kind))
+        }) {
+            self.fail_sync = None;
             return Err(std::io::Error::other("injected sync failure").into());
         }
         #[cfg(feature = "test-support")]
@@ -481,7 +484,11 @@ impl Journal {
     }
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fail_next_sync(&mut self) {
-        self.fail_sync = true;
+        self.fail_sync = Some(None);
+    }
+    #[cfg(feature = "test-support")]
+    pub(crate) fn fail_sync_for(&mut self, kind: &'static str) {
+        self.fail_sync = Some(Some(kind));
     }
     #[cfg(feature = "test-support")]
     pub(crate) fn before_next_sync(&mut self, before_sync: impl FnOnce() + Send + 'static) {
