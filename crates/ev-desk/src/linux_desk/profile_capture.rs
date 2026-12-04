@@ -135,9 +135,6 @@ pub(super) fn run(name: &str, path: &Path) -> Result<(), Box<dyn Error>> {
             driver.app_mut().open_timeline_view();
             if let Some(view) = driver.app_mut().shown_timeline_mut() {
                 view.mode = Mode::Graph;
-                if name == "parallel" {
-                    view.set_details(true);
-                }
                 posed = true;
             }
         }

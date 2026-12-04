@@ -198,6 +198,9 @@ fn controls(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, view: &mut Time
     {
         view.reset();
     }
+    if view.mode == Mode::Graph {
+        return;
+    }
     let details = view.details;
     let words = if details {
         "Subagent details: on"
