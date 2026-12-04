@@ -421,6 +421,41 @@ impl Arrangement {
         true
     }
 
+    /// Transfers placement of a live resource between two presentations.
+    /// The registries are not touched. A stale source or destination leaves
+    /// both arrangements unchanged, including their command selections.
+    pub fn transfer_tab(
+        &mut self,
+        source: PaneId,
+        destination: &mut Self,
+        target: PaneId,
+        resource: Resource,
+        before: Option<Resource>,
+    ) -> bool {
+        if self.placement(resource) != Some(source) || destination.placement(resource).is_some() {
+            return false;
+        }
+        let Some((pane, slot)) = destination.insertion_slot(target, before) else {
+            return false;
+        };
+        self.detach(resource);
+        let pane = &mut destination.panes[pane];
+        pane.tabs.insert(slot, resource);
+        pane.selected = Some(resource);
+        destination.command = target;
+        true
+    }
+
+    fn insertion_slot(&self, target: PaneId, before: Option<Resource>) -> Option<(usize, usize)> {
+        let at = self.index(target)?;
+        let tabs = &self.panes[at].tabs;
+        let slot = match before {
+            Some(next) => tabs.iter().position(|tab| *tab == next)?,
+            None => tabs.len(),
+        };
+        Some((at, slot))
+    }
+
     /// Moves a live tab before a stable neighbor, or to the strip's end.
     /// A stale neighbor rejects the drop without changing placement or focus.
     pub(crate) fn insert_tab(
@@ -432,26 +467,18 @@ impl Arrangement {
         let Some(source) = self.placement(resource) else {
             return false;
         };
-        let Some(pane) = self.pane(target) else {
-            return false;
-        };
-        if before.is_some_and(|next| next == resource || !pane.tabs.contains(&next)) {
+        if before == Some(resource) || self.insertion_slot(target, before).is_none() {
             return false;
         }
         if source != target {
             self.place(target, resource);
         }
-        let at = self.index(target).expect("validated destination");
+        let (at, to) = self.insertion_slot(target, before).expect("validated slot");
         let tabs = &mut self.panes[at].tabs;
         let from = tabs
             .iter()
             .position(|tab| *tab == resource)
             .expect("placed tab");
-        let to = before.map_or(tabs.len(), |next| {
-            tabs.iter()
-                .position(|tab| *tab == next)
-                .expect("validated neighbor")
-        });
         let to = to - usize::from(from < to);
         if from != to {
             tabs.remove(from);
@@ -734,6 +761,29 @@ impl Arrangement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transfer_revalidates_and_inserts_once_before_the_presented_neighbor() {
+        let mut source = Arrangement::default();
+        let mut destination = Arrangement::default();
+        let [moving, neighbor, stale] = [1, 2, 3].map(Resource::Session);
+        let origin = source.command();
+        let target = destination.command();
+        assert!(source.open(origin, moving));
+        assert!(destination.open(target, neighbor));
+        assert!(!source.transfer_tab(origin, &mut destination, target, moving, Some(stale)));
+        assert_eq!(source.pane(origin).unwrap().selected(), Some(moving));
+        assert_eq!(destination.pane(target).unwrap().tabs(), [neighbor]);
+        assert!(source.transfer_tab(origin, &mut destination, target, moving, Some(neighbor)));
+        assert!(!source.transfer_tab(origin, &mut destination, target, moving, None));
+        assert!(source.pane(origin).unwrap().tabs().is_empty());
+        let pane = destination.pane(target).unwrap();
+        assert_eq!(pane.tabs(), [moving, neighbor]);
+        assert_eq!(pane.selected(), Some(moving));
+        assert!(destination.transfer_tab(target, &mut source, origin, moving, None));
+        assert_eq!(source.pane(origin).unwrap().tabs(), [moving]);
+        assert_eq!(destination.pane(target).unwrap().selected(), Some(neighbor));
+    }
 
     #[test]
     fn mixed_tree_resizes_only_siblings_then_prunes_the_stack() {
