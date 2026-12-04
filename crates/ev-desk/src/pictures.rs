@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use ev_draw::image::{ImageKey, ImageRegistration, ImageStore, Pixels};
 use ev_live::{RequestError, SessionKey};
-use ev_raster::diagram::{self, Colors, Diagram, Themed};
+use ev_raster::diagram::{self, Diagram, Themed};
 use ev_raster::{Raster, decode, svg};
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
@@ -433,13 +433,10 @@ impl Pictures {
             None => return Err("the diagram is not laid out".to_owned()),
         };
         Ok(Arc::clone(
-            self.themed.lock().entry((key, dark)).or_insert_with(|| {
-                diagram.themed(if dark {
-                    Colors::dark()
-                } else {
-                    Colors::light()
-                })
-            }),
+            self.themed
+                .lock()
+                .entry((key, dark))
+                .or_insert_with(|| diagram.themed(crate::theme::mermaid_colors(dark))),
         ))
     }
 
@@ -451,11 +448,7 @@ impl Pictures {
         per_unit: f32,
         (col, row): (u32, u32),
     ) -> ImageKey {
-        let colors = if dark {
-            Colors::dark()
-        } else {
-            Colors::light()
-        };
+        let colors = crate::theme::mermaid_colors(dark);
         layout.derive(&[
             colors.id(),
             u64::from(per_unit.to_bits()),
@@ -644,6 +637,28 @@ mod tests {
         assert_eq!(thumb_size(0, 0), (80.0, 80.0));
         // a very narrow one is not thinner than 24 points
         assert_eq!(thumb_size(5, 200).0, 24.0);
+    }
+
+    #[test]
+    fn mermaid_tile_canvas_matches_the_desk_background_in_both_themes() {
+        let pictures = Pictures::none();
+        let source = "flowchart LR\nA -->|edge label| B";
+        let key = Pictures::layout_key(source);
+        pictures
+            .layouts
+            .lock()
+            .insert(key, Ok(Arc::new(diagram::layout(source).unwrap())));
+        for dark in [false, true] {
+            let bg = crate::theme::palette(dark)
+                .get(ev_draw::color::PaletteIndex(crate::theme::role::BG));
+            let themed = pictures.themed(key, dark).unwrap();
+            let tile = themed.tile(1.0, 0, 0).unwrap();
+            assert_eq!(&tile.rgba[..4], &[bg.r, bg.g, bg.b, 255], "dark={dark}");
+        }
+        assert_ne!(
+            Pictures::tile_key(key, false, 1.0, (0, 0)),
+            Pictures::tile_key(key, true, 1.0, (0, 0)),
+        );
     }
 
     #[test]

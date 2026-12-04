@@ -114,6 +114,13 @@ impl Colors {
         })
     }
 
+    /// Uses the host's background for the canvas and edge-label patches.
+    #[must_use]
+    pub fn with_canvas(mut self, canvas: Color) -> Self {
+        self.0[index(Role::Canvas)] = canvas;
+        self
+    }
+
     /// A number that differs when any color does: a part of a tile's key.
     pub fn id(&self) -> u64 {
         let mut hasher = std::hash::DefaultHasher::new();
@@ -565,6 +572,30 @@ mod tests {
                     "{kind}: only {inked} pixels differ from the canvas"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn canvas_override_colors_the_background_and_edge_label_patch() {
+        let diagram = diagram(KINDS[0].1);
+        let canvas = Color::rgb(1, 2, 3);
+        for (base, original) in [
+            (Colors::light(), Color::rgb(250, 249, 247)),
+            (Colors::dark(), Color::rgb(22, 21, 20)),
+        ] {
+            let colors = base.with_canvas(canvas);
+            assert_ne!(base.id(), colors.id());
+            for role in ROLES {
+                let expected = if role == Role::Canvas {
+                    canvas
+                } else {
+                    base.get(role)
+                };
+                assert_eq!(colors.get(role), expected);
+            }
+            assert_eq!(base.get(Role::Canvas), original);
+            let svg = to_svg(&diagram.scene, &colors);
+            assert!(svg.matches(r#"fill="rgb(1,2,3)" fill-opacity="1""#).count() > 1);
         }
     }
 
