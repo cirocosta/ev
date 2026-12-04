@@ -84,7 +84,21 @@ impl Request {
     }
 }
 
+fn before_volume_journal(mut error: SessionError) -> SessionError {
+    if error.code == ErrorCode::Unavailable {
+        error.code = ErrorCode::SourceUnavailable;
+    }
+    error
+}
+
 impl Manager {
+    /// Canonical typed intent for matching observers of an in-flight start.
+    pub fn volume_launch_intent(raw: Value) -> Result<(String, Value)> {
+        let request: Request = serde_json::from_value(raw)?;
+        validate_id(&request.id)?;
+        Ok((request.id.clone(), serde_json::to_value(request)?))
+    }
+
     pub fn volume_store(&self) -> Result<Volumes> {
         Volumes::open(self.state_directory()?.join("volumes")).map_err(dirty_as_conflict)
     }
@@ -117,30 +131,34 @@ impl Manager {
             if let Err(error) = &named
                 && !self.recorded_microvm_retry(&request)?
             {
-                return Err(error.clone());
+                return Err(before_volume_journal(error.clone()));
             }
             self.existing_volumes(&request)?
         };
         let session = if let Some(session) = existing {
             session
         } else {
-            let named = named?;
-            // reject placement before input or cluster discovery can have effects.
-            if let Some(id) = &request.project_id {
-                let catalog = self.work_projects()?;
-                catalog.admit_active(id).map_err(dirty_as_conflict)?;
-            }
-            let inputs = self.resolve_inputs(&request.inputs, cancellation)?;
-            // reach the cluster before anything is copied or recorded, and
-            // outside the manager's lock.
-            let pod = match (&request.pod, named) {
-                (Some(pod), Some(pool)) => Some(self.plan_pod(&request.id, pod, &pool)?),
-                (Some(pod), None) => {
-                    let pool = self.request_pool(pod, listed_only)?;
-                    Some(self.plan_pod(&request.id, pod, &pool)?)
+            let (inputs, pod) = (|| {
+                let named = named?;
+                // reject placement before input or cluster discovery can have effects.
+                if let Some(id) = &request.project_id {
+                    let catalog = self.work_projects()?;
+                    catalog.admit_active(id).map_err(dirty_as_conflict)?;
                 }
-                (None, _) => None,
-            };
+                let inputs = self.resolve_inputs(&request.inputs, cancellation, progress)?;
+                // reach the cluster before anything is copied or recorded, and
+                // outside the manager's lock.
+                let pod = match (&request.pod, named) {
+                    (Some(pod), Some(pool)) => Some(self.plan_pod(&request.id, pod, &pool)?),
+                    (Some(pod), None) => {
+                        let pool = self.request_pool(pod, listed_only)?;
+                        Some(self.plan_pod(&request.id, pod, &pool)?)
+                    }
+                    (None, _) => None,
+                };
+                Ok((inputs, pod))
+            })()
+            .map_err(before_volume_journal)?;
             let hash = request.identity_hash(
                 pod.as_ref()
                     .is_some_and(|pod| pod.provider == ev_protocol::MICROVM_PROVIDER),
@@ -149,10 +167,18 @@ impl Manager {
             if let Some(session) = self.existing_volumes(&request)? {
                 session
             } else {
-                self.check_issue_captures(&inputs)?;
-                let handle = Volumes::new_handle().map_err(dirty_as_conflict)?;
-                let cwd = self.volume_store()?.path(&handle);
-                let settings = self.project_settings(&request.settings)?;
+                self.check_issue_captures(&inputs)
+                    .map_err(before_volume_journal)?;
+                let handle = Volumes::new_handle()
+                    .map_err(dirty_as_conflict)
+                    .map_err(before_volume_journal)?;
+                let cwd = self
+                    .volume_store()
+                    .map_err(before_volume_journal)?
+                    .path(&handle);
+                let settings = self
+                    .project_settings(&request.settings)
+                    .map_err(before_volume_journal)?;
                 // repository metadata does not imply organizational placement.
                 let repository = match inputs.as_slice() {
                     [input] if input.name == "." && !input.repository.is_empty() => {
@@ -191,7 +217,14 @@ impl Manager {
                             .admit_active(id)
                             .map_err(dirty_as_conflict)
                     })
-                    .transpose()?;
+                    .transpose()
+                    .map_err(before_volume_journal)?;
+                if cancellation.is_cancelled() {
+                    return Err(before_volume_journal(SessionError::unavailable(
+                        "workspace preparation cancelled",
+                    )));
+                }
+                // An error attempting the first append can leave its outcome unknown.
                 self.create_raw_locked(description, environment)?
             }
         };
@@ -218,7 +251,11 @@ impl Manager {
             owner.saving = false;
             session.changed.notify_all();
         }
-        result.map(|()| session)
+        result.map(|()| session).map_err(|error| {
+            // The recorded start can be resumed even if a composition step
+            // failed with a code such as invalid or conflict.
+            SessionError::unavailable(error.message)
+        })
     }
 
     /// Inspect only the first event; replaying a journal can run recovery.
@@ -271,6 +308,7 @@ impl Manager {
         &self,
         requests: &[VolumeInput],
         cancellation: &CancellationToken,
+        progress: &(dyn Fn(&str) + Sync),
     ) -> Result<Vec<VolumeInput>> {
         let mut names = std::collections::HashSet::new();
         for request in requests {
@@ -351,6 +389,18 @@ impl Manager {
             .transpose()?;
         let mut inputs = Vec::new();
         for request in requests {
+            if cancellation.is_cancelled() {
+                return Err(SessionError::unavailable("volume composition cancelled"));
+            }
+            let action = if !request.repository.is_empty() {
+                "Resolving Git source"
+            } else if !request.pull_request.is_empty() || IssueSource::for_input(request).is_some()
+            {
+                "Resolving capture"
+            } else {
+                "Checking source"
+            };
+            progress(&format!("{action} {}", request.name));
             if !request.directory.is_empty() {
                 self.check_directory(&request.directory)?;
                 // record the directory as it resolves now, without .. or
@@ -578,6 +628,7 @@ impl Manager {
         let volumes = self.volume_store()?;
         let provisioner = self.provisioner()?;
         let cancelled = || cancellation.is_cancelled() || lock(&session.inner).stopping;
+        progress("Creating workspace");
         let stage = volumes
             .stage(&Spec {
                 handle: spec.handle.clone(),
@@ -589,14 +640,26 @@ impl Manager {
         if let Stage::Staged(mut staged) = stage {
             for input in &spec.inputs {
                 let to = Path::new(if input.name == "." { "" } else { &input.name });
+                let action = if !input.repository.is_empty() {
+                    "Preparing checkout"
+                } else if !input.volume.is_empty() && IssueSource::for_input(input).is_none() {
+                    "Copying volume"
+                } else {
+                    "Copying source"
+                };
+                progress(&format!("{action} {}", input.name));
                 if !input.directory.is_empty() {
                     let directory = Path::new(&input.directory);
-                    let ignored = ev_store::volume::git_ignored(directory);
-                    progress(&if ignored.is_empty() {
-                        format!("Copying {}", input.directory)
-                    } else {
-                        format!("Copying {} without what Git ignores", input.directory)
-                    });
+                    // Use the job's cancellation, not a timeout that drops the
+                    // future before it can reap Git.
+                    let ignored = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?
+                        .block_on(ev_store::volume::git_ignored_cancellable(
+                            directory,
+                            cancellation,
+                        ))
+                        .map_err(dirty_as_conflict)?;
                     staged
                         .copy_dir(directory, to, &ignored, &cancelled)
                         .map_err(dirty_as_conflict)?;
@@ -693,6 +756,7 @@ impl Manager {
             Some(pod) => self.start_pod(&pod, &spec.handle, progress, &cancelled)?,
             None => String::new(),
         };
+        progress("Finishing workspace setup");
         let discovery =
             ev_store::instructions::discover_managed(&cwd, &self.config.config_directory)
                 .map_err(dirty_as_conflict)?;

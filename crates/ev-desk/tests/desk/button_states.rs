@@ -49,18 +49,20 @@ fn shown(dark: bool, kind: Kind, state: State) -> (Rgba, Rgba) {
 }
 
 #[test]
-fn pressed_is_darker_than_hover_for_amber_and_the_ink_steps_the_other_way() {
+fn pressed_is_darker_than_hover_for_colored_buttons() {
     for dark in [false, true] {
         let lum = |kind, state| luminance(shown(dark, kind, state).0);
-        let (rest, hover, pressed) = (
-            lum(Kind::Attention, State::Rest),
-            lum(Kind::Attention, State::Hover),
-            lum(Kind::Attention, State::Pressed),
-        );
-        assert!(
-            pressed < hover && hover <= rest,
-            "attention dark={dark}: rest {rest:.4} hover {hover:.4} pressed {pressed:.4}"
-        );
+        for kind in [Kind::Attention, Kind::Question] {
+            let (rest, hover, pressed) = (
+                lum(kind, State::Rest),
+                lum(kind, State::Hover),
+                lum(kind, State::Pressed),
+            );
+            assert!(
+                pressed < hover && hover < rest,
+                "{kind:?} dark={dark}: rest {rest:.4} hover {hover:.4} pressed {pressed:.4}"
+            );
+        }
         // the ink button steps from the ink toward the window: lighter in
         // light, darker in dark, and pressed furthest
         let (rest, hover, pressed) = (
@@ -85,7 +87,7 @@ fn pressed_is_darker_than_hover_for_amber_and_the_ink_steps_the_other_way() {
 #[test]
 fn a_filled_label_keeps_4_5_to_1_in_every_state() {
     for dark in [false, true] {
-        for kind in [Kind::Primary, Kind::Attention] {
+        for kind in [Kind::Primary, Kind::Attention, Kind::Question] {
             for state in [State::Rest, State::Hover, State::Pressed] {
                 let (fill, ink) = shown(dark, kind, state);
                 let ratio = contrast(ink, fill);
@@ -132,6 +134,7 @@ fn only_a_ghost_label_is_regular_weight() {
     for kind in [
         Kind::Primary,
         Kind::Attention,
+        Kind::Question,
         Kind::Secondary,
         Kind::Danger,
         Kind::Link,

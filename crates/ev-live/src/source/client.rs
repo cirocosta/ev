@@ -212,7 +212,7 @@ impl Source for ClientSource {
         command: Command,
     ) -> BoxFuture<'static, Result<(), RequestError>> {
         let inner = Arc::clone(&self.inner);
-        Box::pin(async move { requests::run(inner, session, command).await.map(drop) })
+        Box::pin(async move { requests::run(inner, session, command, None).await.map(drop) })
     }
 
     fn request_planning(
@@ -232,7 +232,26 @@ impl Source for ClientSource {
         session: SessionKey,
         command: Command,
     ) -> BoxFuture<'static, Result<Option<TitleEdit>, RequestError>> {
-        Box::pin(requests::run(Arc::clone(&self.inner), session, command))
+        Box::pin(requests::run(
+            Arc::clone(&self.inner),
+            session,
+            command,
+            None,
+        ))
+    }
+
+    fn request_on_route(
+        &self,
+        session: SessionKey,
+        command: Command,
+        route: crate::DirectoryRoute,
+    ) -> BoxFuture<'static, Result<Option<TitleEdit>, RequestError>> {
+        Box::pin(requests::run(
+            Arc::clone(&self.inner),
+            session,
+            command,
+            Some(route),
+        ))
     }
 
     fn blob(
@@ -300,12 +319,14 @@ impl Source for ClientSource {
         &self,
         machine: Arc<str>,
         create: ev_client::VolumeSessionCreate,
+        progress: Box<dyn Fn(&str) + Send>,
     ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
         Box::pin(requests::create_volume_session(
             Arc::clone(&self.inner),
             machine,
             create,
             None,
+            progress,
         ))
     }
 
@@ -314,12 +335,14 @@ impl Source for ClientSource {
         machine: Arc<str>,
         route: crate::DirectoryRoute,
         create: ev_client::VolumeSessionCreate,
+        progress: Box<dyn Fn(&str) + Send>,
     ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
         Box::pin(requests::create_volume_session(
             Arc::clone(&self.inner),
             machine,
             create,
             Some(route),
+            progress,
         ))
     }
 
@@ -366,6 +389,23 @@ impl Source for ClientSource {
             session,
             image,
             progress,
+            None,
+        ))
+    }
+
+    fn upload_on_route(
+        &self,
+        session: SessionKey,
+        image: Image,
+        progress: Arc<dyn Fn(usize) + Send + Sync>,
+        route: crate::DirectoryRoute,
+    ) -> BoxFuture<'static, Result<Attachment, UploadError>> {
+        Box::pin(requests::upload(
+            Arc::clone(&self.inner),
+            session,
+            image,
+            progress,
+            Some(route),
         ))
     }
 
@@ -468,6 +508,10 @@ impl Source for ClientSource {
 
     fn directory_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
         Some(self.inner.registry.directory_route(machine))
+    }
+
+    fn registered_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
+        self.inner.registry.registered_route(machine)
     }
 
     fn host_directories(

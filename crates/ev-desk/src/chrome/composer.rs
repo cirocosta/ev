@@ -100,7 +100,10 @@ pub enum Send {
     /// runs.
     Queue,
     /// Queue only in the journal that confirmed the Plan selection.
-    PlanQueue(String),
+    PlanQueue {
+        lineage: String,
+        expected_planning: bool,
+    },
 }
 
 /// The request that carries `text` as input `id` in `mode`.
@@ -122,11 +125,15 @@ pub fn command_with(text: String, id: String, mode: Send, attachments: Vec<Attac
             };
         }
         Send::Queue => SubmitMode::Queue,
-        Send::PlanQueue(lineage) => {
+        Send::PlanQueue {
+            lineage,
+            expected_planning,
+        } => {
             return Command::PlanQueue {
                 id,
                 text,
                 lineage,
+                expected_planning,
                 attachments,
             };
         }
@@ -298,6 +305,7 @@ struct SlashSent {
     done: Option<&'static str>,
     /// The mode of the box the request carries out: its answer ends it.
     aim: Option<Aim>,
+    planning: Option<bool>,
 }
 
 /// One session's composer.
@@ -371,7 +379,7 @@ pub struct Composer {
     pub(crate) draft_unavailable: bool,
     /// A command that waits for a request.
     slash_sent: Option<SlashSent>,
-    planning_receipt: Option<std::sync::Arc<ev_protocol::command::Accepted>>,
+    planning_receipt: Option<(std::sync::Arc<ev_protocol::command::Accepted>, bool)>,
     planning_unconfirmed: bool,
     planning_send: Option<(u64, u64)>,
     /// Esc cleared the box: the same press, seen again in the frame that
@@ -624,6 +632,12 @@ impl Composer {
         self.focus = false;
     }
 
+    pub(crate) fn restore_draft_text(&mut self, text: &str) {
+        self.field.set_text(text);
+        self.saved = self.field.revision();
+        self.draft_unavailable = false;
+    }
+
     /// The text to record as the draft, when it changed since the last
     /// call.
     pub fn changed_draft(&mut self) -> Option<&str> {
@@ -798,7 +812,7 @@ impl Composer {
             (!text.is_empty() || !self.attach.is_empty()).then(|| self.draft_revision());
     }
 
-    fn draft_revision(&self) -> (u64, u64) {
+    pub(crate) fn draft_revision(&self) -> (u64, u64) {
         (self.field.revision(), self.attach.content_revision())
     }
 
@@ -953,7 +967,7 @@ impl Composer {
         let (input, mode) = match self.retry.take() {
             Some((id, was, prior_mode))
                 if was == print
-                    && (prior_mode == mode || matches!(prior_mode, Send::PlanQueue(_))) =>
+                    && (prior_mode == mode || matches!(prior_mode, Send::PlanQueue { .. })) =>
             {
                 (id, prior_mode)
             }
@@ -1213,6 +1227,7 @@ impl Composer {
             what,
             done: None,
             aim: None,
+            planning: None,
         });
     }
 
@@ -1227,6 +1242,14 @@ impl Composer {
                 sent.text.clear();
             }
             sent.aim = Some(aim);
+        }
+    }
+
+    /// Keeps the exact selection that the staged draft is waiting for.
+    pub fn planning_request(&mut self, request: RequestId, enabled: bool) {
+        self.aim_request(request, "change Plan mode", Aim::Plan);
+        if let Some(sent) = &mut self.slash_sent {
+            sent.planning = Some(enabled);
         }
     }
 
@@ -1443,7 +1466,10 @@ impl Composer {
                             self.confirm = same.then(|| sent.mode.clone());
                             self.shell_confirm = same.then_some(sent.draft_revision);
                         } else if !self.shell_draft() {
-                            self.confirm = Some(sent.mode.clone());
+                            self.confirm = Some(match &sent.mode {
+                                Send::PlanQueue { .. } => Send::Queue,
+                                mode => mode.clone(),
+                            });
                             if !controller.is_empty() {
                                 self.refused_by = Some(controller.to_string());
                             }
@@ -1467,11 +1493,15 @@ impl Composer {
                             self.field.set_text(&merged);
                         }
                     }
-                    self.retry = Some((
-                        sent.input,
-                        fingerprint(&sent.text, &sent.attachments, sent.shell),
-                        sent.mode,
-                    ));
+                    self.retry = (error.is_uncertain()
+                        || !matches!(sent.mode, Send::PlanQueue { .. }))
+                    .then(|| {
+                        (
+                            sent.input,
+                            fingerprint(&sent.text, &sent.attachments, sent.shell),
+                            sent.mode,
+                        )
+                    });
                     hub.acknowledge(session, sent.request);
                 }
                 Fate::Accepted => {
@@ -1575,13 +1605,19 @@ impl Composer {
         let Some(revision) = self.planning_send.take() else {
             return false;
         };
-        let Some(lineage) = self
-            .planning_receipt
-            .as_ref()
-            .and_then(|receipt| receipt.lineage.clone())
+        let Some((receipt, expected_planning)) = &self.planning_receipt else {
+            return false;
+        };
+        let Some(lineage) = receipt
+            .lineage
+            .clone()
             .filter(|id| snap.lineage.as_deref() == Some(id.as_str()))
         else {
             return false;
+        };
+        let mode = Send::PlanQueue {
+            lineage,
+            expected_planning: *expected_planning,
         };
         revision == self.draft_revision()
             && !self.planning_unconfirmed
@@ -1590,7 +1626,7 @@ impl Composer {
             && snap.question.is_none()
             && self.replying.is_none()
             && self.other_controller().is_none()
-            && self.submit(hub, session, (Send::PlanQueue(lineage), snap.closed))
+            && self.submit(hub, session, (mode, snap.closed))
     }
 
     pub fn planning_send_blocked(&self) -> bool {
@@ -1598,14 +1634,14 @@ impl Composer {
     }
 
     pub fn planning_queues(&mut self, snap: &ev_live::SessionSnap) -> bool {
-        if self.planning_receipt.as_ref().is_some_and(|receipt| {
+        if self.planning_receipt.as_ref().is_some_and(|(receipt, _)| {
             snap.lineage.is_some() && receipt.lineage.as_deref() != snap.lineage.as_deref()
         }) {
             self.planning_receipt = None;
             self.planning_unconfirmed = true;
             self.say("Plan selection belongs to another journal. Reselect the mode or explicitly queue the draft.");
         }
-        if self.planning_receipt.as_ref().is_some_and(|receipt| {
+        if self.planning_receipt.as_ref().is_some_and(|(receipt, _)| {
             snap.lineage.is_some()
                 && snap.lineage.as_deref() == receipt.lineage.as_deref()
                 && snap.seq >= receipt.seq
@@ -1640,12 +1676,12 @@ impl Composer {
                 let Some(sent) = self.slash_sent.take() else {
                     return;
                 };
-                if sent.aim == Some(Aim::Plan)
+                if let Some(enabled) = sent.planning
                     && let Some(ev_live::Outcome::PlanningSaved(receipt)) =
                         requests.outcome(session, asked)
                 {
                     self.planning_unconfirmed = false;
-                    self.planning_receipt = Some(std::sync::Arc::clone(receipt));
+                    self.planning_receipt = Some((std::sync::Arc::clone(receipt), enabled));
                 }
                 let left = remainder(self.field.text(), &sent.text);
                 if left != self.field.text() {
@@ -1888,11 +1924,7 @@ pub(crate) fn show(
     }
     let expanded = draft_slot.is_some() && composer.draft.is_some();
     let caption = ui.theme().caption;
-    let mut field_style = field_style(ui);
-    // the toolkit keeps a field's text its resting edge's width further
-    // in, so the edge never moves it: less that, the text is one reading
-    // bleed inside the box, on the feed's column
-    field_style.padding = Edges::all(bleed::READING - controls::EDGE);
+    let mut field_style = conversation_field(ui);
     if view.voice {
         field_style.padding.right = VOICE_INSET + height::CONTROL + space::S4;
     }
@@ -1921,15 +1953,7 @@ pub(crate) fn show(
     // no fill: the feed's ground shows behind the box; 12 above, 16 below.
     // The box is a box of the reading column: it hangs one reading bleed
     // outside the feed's column, so its text is on the column's edge
-    let outer = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges {
-            left: size::INSET - bleed::READING,
-            top: metrics::TOP,
-            right: size::INSET - bleed::READING,
-            bottom: metrics::BOTTOM,
-        })
-        .align(Align::Center, Align::Start);
+    let outer = conversation_frame();
     let mut out = Outcome::default();
     if view.closed {
         // a closed session accepts no input: the line takes the box's
@@ -1978,7 +2002,7 @@ pub(crate) fn show(
         return out;
     }
     ui.container(Id::new("composer"), &outer, |ui| {
-        let column = Style::column().size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT);
+        let column = conversation_column();
         ui.container(Id::new("column"), &column, |ui| {
             // notices: on the box's text edge, 4 above it
             let notice = Edges {
@@ -1993,7 +2017,6 @@ pub(crate) fn show(
             let auxiliary = Style::column().size(Sizing::GROW, Sizing::FIT);
             ui.scroll(Id::new("feedback"), &auxiliary, |ui| {
                 if view.question.is_some() {
-                    // amber answers the wait; the mode heading keeps its context hue
                     let aside = Style::row()
                         .size(Sizing::GROW, Sizing::FIT)
                         .padding(Edges::xy(bleed::READING, 0.0));
@@ -2617,6 +2640,29 @@ fn asked_of(ui: &Ui, field: Id, keys: &Keys) -> Asked {
 /// bleed of padding so its text is on the feed's column, the prose role,
 /// the text ink for the caret (amber means only "waiting for you"), and
 /// a placeholder in the second ink: it says what the box is for.
+pub(crate) fn conversation_frame() -> Style {
+    Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges {
+            left: size::INSET - bleed::READING,
+            top: metrics::TOP,
+            right: size::INSET - bleed::READING,
+            bottom: metrics::BOTTOM,
+        })
+        .align(Align::Center, Align::Start)
+}
+
+pub(crate) fn conversation_column() -> Style {
+    Style::column().size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
+}
+
+pub(crate) fn conversation_field(ui: &Ui) -> TextFieldStyle {
+    let mut style = field_style(ui);
+    // account for the resting border so the text aligns with the feed.
+    style.padding = Edges::all(bleed::READING - controls::EDGE);
+    style
+}
+
 pub fn field_style(ui: &Ui) -> TextFieldStyle {
     let t = ui.theme();
     let mut style = TextFieldStyle::from_theme(t);

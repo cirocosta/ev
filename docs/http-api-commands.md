@@ -76,6 +76,8 @@ The request body may be at most 2 MiB.
 | --- | --- | --- |
 | `control.claim` | Take control of the session | Yes |
 | `input.submit` | Send a message to the model, or compact the conversation | Yes, with the same `id` and content |
+| `input.submit_plan` | Submit input guarded by Plan mode and owner lineage | Yes, with the same lineage, `input.id`, and payload; see the [worked example](http-api-plan.md) |
+| `shell.run` | Run a shell command as session input without a model turn | Retry with the same `id` and `command`; a recorded but unstarted command can return `409` |
 | `input.discard` | Withdraw a queued input | Yes |
 | `turn.interrupt` | Cancel the running turn | Yes; use `expect` to avoid cancelling a newer turn |
 | `approval.decide` | Approve or deny a waiting tool call | Yes, with the same decision |
@@ -362,6 +364,9 @@ A working goal answers `409` with
 `Pause or clear the goal before changing Plan mode`. Implementing a
 presented plan still requires an idle session. See [Plan mode](ev-view/planning.md).
 
+In the response, `seq` is a high-water mark and `lineage` identifies the
+owner journal for [`input.submit_plan`](http-api-plan.md).
+
 ### `project.move`
 
 | Field | Required | Meaning |
@@ -494,6 +499,4 @@ session.
 
 - [command.rs](../crates/ev-protocol/src/command.rs): the wire types.
 - [sessions.rs](../crates/ev-server/src/sessions.rs): the route handler.
-- [lib.rs](../crates/ev-session/src/lib.rs) and
-  [goals.rs](../crates/ev-session/src/goals.rs): what each command checks
-  and records.
+- [lib.rs](../crates/ev-session/src/lib.rs) and [goals.rs](../crates/ev-session/src/goals.rs): command checks and records.

@@ -147,6 +147,90 @@ pub const CASES: &[Case] = &[
         40,
         streaming::adversarial_fence,
     ),
+    Case::new("live.stream.growth.list_8k", 1, |run| {
+        streaming::growth(run, streaming::Growth::List, 8 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.list_32k", 1, |run| {
+        streaming::growth(run, streaming::Growth::List, 32 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.list_128k", 1, |run| {
+        streaming::growth(run, streaming::Growth::List, 128 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.nested_list_8k", 1, |run| {
+        streaming::growth(run, streaming::Growth::NestedList, 8 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.nested_list_32k", 1, |run| {
+        streaming::growth(run, streaming::Growth::NestedList, 32 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.nested_list_128k", 1, |run| {
+        streaming::growth(run, streaming::Growth::NestedList, 128 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.quote_8k", 1, |run| {
+        streaming::growth(run, streaming::Growth::Quote, 8 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.quote_32k", 1, |run| {
+        streaming::growth(run, streaming::Growth::Quote, 32 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.quote_128k", 1, |run| {
+        streaming::growth(run, streaming::Growth::Quote, 128 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.table_8k", 1, |run| {
+        streaming::growth(run, streaming::Growth::Table, 8 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.table_32k", 1, |run| {
+        streaming::growth(run, streaming::Growth::Table, 32 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.table_128k", 1, |run| {
+        streaming::growth(run, streaming::Growth::Table, 128 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.table_shape.stable", 1, |run| {
+        streaming::table_growth(run, "| alpha | 12  |\n");
+    })
+    .report_only(),
+    Case::new("live.stream.table_shape.wider", 1, |run| {
+        streaming::table_growth(run, "| alphagrow|12|\n");
+    })
+    .report_only(),
+    Case::new("live.stream.table_shape.text", 1, |run| {
+        streaming::table_growth(run, "| alpha | no  |\n");
+    })
+    .report_only(),
+    Case::new("live.stream.growth.paragraph_8k", 1, |run| {
+        streaming::growth(run, streaming::Growth::Paragraph, 8 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.paragraph_32k", 1, |run| {
+        streaming::growth(run, streaming::Growth::Paragraph, 32 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.paragraph_128k", 1, |run| {
+        streaming::growth(run, streaming::Growth::Paragraph, 128 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.fence_8k", 1, |run| {
+        streaming::growth(run, streaming::Growth::Fence, 8 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.fence_32k", 1, |run| {
+        streaming::growth(run, streaming::Growth::Fence, 32 << 10);
+    })
+    .report_only(),
+    Case::new("live.stream.growth.fence_128k", 1, |run| {
+        streaming::growth(run, streaming::Growth::Fence, 128 << 10);
+    })
+    .report_only(),
     Case::new("live.client.decode_batch", 400, client::decode_batch),
     Case::new("live.client.listing_50k", 30_000, client::listing_50k),
     Case::new("live.markdown.parse", 60, derive::markdown_parse),

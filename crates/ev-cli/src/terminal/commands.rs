@@ -263,21 +263,21 @@ fn settled(change: &command::Configure, models: &ev_client::Models, provider: &s
 
 impl Ui<'_> {
     pub(super) fn submit(&mut self, spelling: &str, mode: &str) -> Result<()> {
-        self.submit_with_lineage(spelling, mode, None)
+        self.submit_with_plan(spelling, mode, None)
     }
 
-    pub(super) fn submit_with_lineage(
+    pub(super) fn submit_with_plan(
         &mut self,
         spelling: &str,
         mode: &str,
-        lineage: Option<String>,
+        plan: Option<(String, bool)>,
     ) -> Result<()> {
         let text = if spelling.starts_with("//") {
             &spelling[1..]
         } else {
             spelling
         };
-        if self.queue_message_in(text, mode, lineage)? {
+        if self.queue_message_in(text, mode, plan)? {
             self.draft.clear();
             self.remember(spelling);
         }
@@ -292,7 +292,7 @@ impl Ui<'_> {
         &mut self,
         text: &str,
         mode: &str,
-        lineage: Option<String>,
+        plan: Option<(String, bool)>,
     ) -> Result<bool> {
         // far enough over this, the server's answer is lost to a transport error.
         if text.len() > ev_protocol::MAX_INPUT_TEXT {
@@ -352,21 +352,26 @@ impl Ui<'_> {
         };
         let request = input.clone();
         let sent = input.id.clone();
-        let lineage = self
-            .planning_input_lineage
+        let guarded = self
+            .retry_plan_input
             .as_ref()
-            .filter(|(id, _)| *id == sent)
-            .map(|(_, lineage)| lineage.clone())
-            .or(lineage);
-        let guarded = lineage.clone();
-        let failure = Failure::Input(Box::new(input));
+            .filter(|(id, _, _)| *id == sent)
+            .map(|(_, lineage, expected)| (lineage.clone(), *expected))
+            .or(plan);
+        let failure = match &guarded {
+            Some((lineage, expected)) => {
+                Failure::PlanInput(Box::new(input), lineage.clone(), *expected)
+            }
+            None => Failure::Input(Box::new(input)),
+        };
         if let Err(failure) = self.schedule(Lane::Normal, failure, move |client, id| {
-            if let Some(lineage) = guarded {
+            if let Some((lineage, expected_planning)) = guarded {
                 no_session(client.command(
                     &id,
                     &command::Command::PlanInput(command::PlanInputCommand {
                         lineage,
-                        allow_plan_off: true,
+                        allow_plan_off: false,
+                        expected_planning: Some(expected_planning),
                         input: (&request).into(),
                     }),
                 ))
@@ -376,9 +381,6 @@ impl Ui<'_> {
         }) {
             self.queue_full("request queue is full; draft kept", failure)?;
             return Ok(false);
-        }
-        if let Some(lineage) = lineage {
-            self.planning_input_lineage = Some((sent.clone(), lineage));
         }
         // a retry keeps its input id, so it stays one line.
         self.unconfirmed.retain(|(id, _)| *id != sent);
@@ -984,7 +986,7 @@ impl Ui<'_> {
                 self.planning_waiting = true;
                 if let Err(failure) = self.schedule(Lane::Normal, Failure::Planning, move |client, id| {
                     let receipt = client.command(&id, &command::Command::Planning(command::Planning { enabled }))?;
-                    report(Update::PlanningAccepted(receipt));
+                    report(Update::PlanningAccepted(receipt, enabled));
                     Ok(None)
                 }) {
                     self.planning_waiting = false;

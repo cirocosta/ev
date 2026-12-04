@@ -13,7 +13,10 @@ use ev_client::VolumeSessionCreate;
 use ev_desk::app::Setup;
 use ev_desk::chrome::composer::Aim;
 use ev_desk::mention::Mention;
-use ev_host::{Event, Key, Modifiers, Scroll, ScrollUnit, code};
+use ev_desk::wiring::Mail;
+use ev_host::{
+    Button, Event, Host, Key, Modifiers, Pointer, PointerKind, Scroll, ScrollUnit, code,
+};
 use ev_live::{
     Command, Create, DirectoryUpdate, Firehose, Params, RequestError, SessionKey, Source,
 };
@@ -26,6 +29,8 @@ struct Ledger {
     sent: Mutex<Vec<(SessionKey, Command)>>,
     failures: Mutex<VecDeque<RequestError>>,
     hold: AtomicBool,
+    route: Mutex<Option<ev_live::DirectoryRoute>>,
+    absent_route: Mutex<Option<ev_live::DirectoryRoute>>,
     /// Followed sessions go live, and are sent what `streams` records
     /// for them, instead of staying silent.
     live: AtomicBool,
@@ -107,6 +112,20 @@ impl Source for Starter {
         Box::pin(async { Ok(()) })
     }
 
+    fn request_on_route(
+        &self,
+        session: SessionKey,
+        command: Command,
+        route: ev_live::DirectoryRoute,
+    ) -> ev_live::BoxFuture<'static, Result<Option<ev_protocol::command::TitleEdit>, RequestError>>
+    {
+        if !route.is_current() || self.0.route.lock().unwrap().as_ref() != Some(&route) {
+            return Box::pin(async { Err(RequestError::new("Original write route retired")) });
+        }
+        let answer = self.request(session, command);
+        Box::pin(async move { answer.await.map(|()| None) })
+    }
+
     fn info(
         &self,
         machine: Arc<str>,
@@ -143,10 +162,37 @@ impl Source for Starter {
         })
     }
 
+    fn directory_route(&self, machine: &str) -> Option<ev_live::DirectoryRoute> {
+        self.registered_route(machine)
+            .or_else(|| self.0.absent_route.lock().unwrap().clone())
+    }
+
+    fn registered_route(&self, machine: &str) -> Option<ev_live::DirectoryRoute> {
+        if machine == "alpha" {
+            self.0.route.lock().unwrap().clone()
+        } else {
+            None
+        }
+    }
+
+    fn create_routed_volume_session(
+        &self,
+        machine: Arc<str>,
+        route: ev_live::DirectoryRoute,
+        create: VolumeSessionCreate,
+        progress: Box<dyn Fn(&str) + Send>,
+    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+        if !route.is_current() {
+            return Box::pin(async { Err(RequestError::new("Original route retired")) });
+        }
+        self.create_volume_session(machine, create, progress)
+    }
+
     fn create_volume_session(
         &self,
         machine: Arc<str>,
         create: VolumeSessionCreate,
+        progress: Box<dyn Fn(&str) + Send>,
     ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
         let id = create.id.as_str().into();
         self.0
@@ -157,6 +203,7 @@ impl Source for Starter {
         let failure = self.0.failures.lock().unwrap().pop_front();
         let ledger = Arc::clone(&self.0);
         Box::pin(async move {
+            progress("Resolving Git source code");
             while ledger.hold.load(Ordering::SeqCst) {
                 tokio::time::sleep(std::time::Duration::from_millis(2)).await;
             }
@@ -195,8 +242,17 @@ impl Source for Starter {
 }
 
 fn rig() -> (Rig, Arc<Ledger>) {
+    rig_with_records(None)
+}
+
+fn rig_with_records(records: Option<ev_desk::record::Records>) -> (Rig, Arc<Ledger>) {
     let ledger = Arc::new(Ledger::default());
     let mut setup = Setup::new(Arc::new(Starter(Arc::clone(&ledger))));
+    if let Some(records) = records {
+        let (persist, restored) = ev_desk::persist::Persist::open(records).unwrap();
+        setup.persist = Some(persist);
+        setup.restored = restored;
+    }
     setup.restored.sidebar_open = true;
     let firehose = Arc::new(Firehose::new(Params {
         sessions: 0,
@@ -287,10 +343,11 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
     rig.click_label("Start");
     rig.settle("the lost answer is visible", |desk| {
         desk.start_failure()
-            .is_some_and(|why| why.starts_with("The answer was lost"))
+            .is_some_and(|why| why.contains("Setup may still be running"))
     });
     // another source and other words: only the original can be retried
-    rig.click_label("New session message");
+    assert!(rig.center_of("Edit sources").is_none());
+    rig.click_label("First message");
     rig.type_text(" @https://acme.atlassian.net/browse/APP-42 updated message");
     rig.click_label("All machines");
     rig.click_label("beta");
@@ -311,26 +368,393 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
 }
 
 #[test]
-fn source_only_start_opens_without_sending_a_message() {
+fn sourced_start_shows_progress_and_keeps_an_editable_unsent_draft() {
     let (mut rig, ledger) = rig();
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main ");
+    rig.click_label("Start");
+    rig.settle("the pending conversation owns the request", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    rig.settle("regular feed paints setup and progress", |desk| {
+        desk.pending_setup_shown("Preparing workspace")
+            && desk.pending_setup_shown("Resolving Git source code")
+    });
+    assert!(rig.center_of("Not sent yet").is_some());
+    assert!(rig.center_of("What would you like to do?").is_none());
+    rig.click_label("First message");
+    rig.cmd('e', code::E);
+    rig.type_text("review the checkout");
+    assert!(ledger.sent.lock().unwrap().is_empty());
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("the edited draft is sent after readiness", |_| {
+        ledger.sent.lock().unwrap().iter().any(|(_, command)| {
+            matches!(command, Command::Submit { text, .. } if text.contains("review the checkout"))
+        })
+    });
+    assert!(rig.center_of("Not sent yet").is_none());
+}
+
+#[test]
+fn a_ready_reply_on_a_retired_route_cannot_send_or_retarget_the_draft() {
+    let (mut rig, ledger) = rig();
+    let (route, retire) = ev_live::DirectoryRoute::staged();
+    *ledger.route.lock().unwrap() = Some(route);
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main review the checkout");
+    rig.enter(false);
+    rig.settle("original route accepted the request", |desk| {
+        desk.pending_setup_shown("Resolving Git source code")
+    });
+    retire();
+    let (replacement, _retire_replacement) = ev_live::DirectoryRoute::staged();
+    *ledger.route.lock().unwrap() = Some(replacement);
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("retired result remains unsent", |desk| {
+        desk.start_failure()
+            .is_some_and(|error| error.contains("original machine"))
+    });
+    rig.click_label("Retry");
+    rig.settle("retry still uses the old route", |desk| {
+        desk.start_failure()
+            .is_some_and(|error| error.contains("Original route retired"))
+    });
+    assert!(
+        rig.desk()
+            .start_message()
+            .unwrap()
+            .contains("review the checkout")
+    );
+    assert!(rig.desk().active_key().is_none());
+    assert_eq!(ledger.volumes.lock().unwrap().len(), 1);
+    assert!(sent(&ledger).is_empty());
+}
+
+#[test]
+fn completing_a_pending_start_does_not_select_it_over_another_tab() {
+    let (mut rig, ledger) = rig();
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main ");
+    rig.click_label("Start");
+    rig.settle("setup is painted", |desk| {
+        desk.pending_setup_shown("Preparing workspace")
+    });
+    let key = SessionKey::new("alpha", "elsewhere");
+    rig.desk().open_session(&key);
+    rig.pump();
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("the new session opens in the background", |desk| {
+        desk.tabs().len() == 2
+    });
+    assert_eq!(rig.desk().active_key(), Some(&key));
+    assert!(!rig.desk().pending_setup_shown("Preparing workspace"));
+}
+
+#[test]
+fn closing_a_pending_start_does_not_send_its_draft() {
+    let (mut rig, ledger) = rig();
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main review the checkout");
+    rig.enter(false);
+    rig.settle("the create is in progress", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    rig.click_label("Close Tab");
+    assert!(rig.center_of("Discard draft").is_some());
+    assert!(
+        rig.desk()
+            .start_message()
+            .unwrap()
+            .contains("review the checkout")
+    );
+    ledger.hold.store(false, Ordering::SeqCst);
+    for _ in 0..20 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(ledger.sent.lock().unwrap().is_empty());
+    rig.click_label("Discard draft");
+    assert!(rig.center_of("Preparing workspace").is_none());
+    assert!(rig.desk().active_key().is_none());
+    assert!(ledger.sent.lock().unwrap().is_empty());
+}
+
+#[test]
+fn ready_mail_in_the_close_click_frame_does_not_send_the_draft() {
+    let (mut rig, ledger) = rig();
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main keep me unsent");
+    rig.enter(false);
+    rig.settle("launch is waiting for ready", |desk| {
+        desk.pending_setup_shown("Resolving Git source code")
+    });
+    let id = ledger.volumes.lock().unwrap()[0].1.id.clone();
+    let close = rig.center_of("Close Tab").unwrap();
+    let click = |kind| {
+        Event::Pointer(Pointer {
+            kind,
+            position: (close.x, close.y),
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: ev_host::Time::default(),
+        })
+    };
+    rig.send(click(PointerKind::Down));
+    rig.pump();
+    rig.send(click(PointerKind::Up));
+    let waker = rig.script.host().waker();
+    let key = SessionKey::new("alpha", &id);
+    rig.desk().inbox().push(Mail::Created(id, Ok(key)), &waker);
+    rig.pump();
+    assert!(rig.center_of("Discard draft").is_some());
+    assert!(rig.desk().active_key().is_none());
+    rig.click_label("Discard draft");
+    assert!(rig.desk().active_key().is_none());
+    assert!(sent(&ledger).is_empty());
+}
+
+fn save_off_layout_draft(records: &ev_desk::record::Records, key: &SessionKey) {
+    let (mut rig, _) = rig_with_records(Some(records.clone()));
+    rig.desk().open_session(key);
+    rig.pump();
+    rig.cmd('l', code::L);
+    rig.type_text("saved session draft");
+    rig.click_label("Close Tab");
+    rig.desk().shutdown();
+}
+
+#[test]
+fn an_off_layout_saved_draft_stops_handoff_after_relaunch() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let key = SessionKey::new("alpha", "existing");
+    save_off_layout_draft(&records, &key);
+    let gate = Arc::new(ev_desk::record::DraftReadGate::default());
+    let (mut rig, ledger) = rig_with_records(Some(records.with_draft_read_gate(Arc::clone(&gate))));
+    assert!(rig.desk().tabs().is_empty());
+    let (absent, retire_absent) = ev_live::DirectoryRoute::staged();
+    *ledger.absent_route.lock().unwrap() = Some(absent);
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main pending draft");
+    rig.enter(false);
+    rig.settle("the new launch is waiting for ready", |desk| {
+        desk.pending_setup_shown("Resolving Git source code")
+    });
+    let id = ledger.volumes.lock().unwrap()[0].1.id.clone();
+    let waker = rig.script.host().waker();
+    // Simulate a ready answer whose destination already has local work.
+    rig.desk()
+        .inbox()
+        .push(Mail::Created(id, Ok(key.clone())), &waker);
+    rig.pump();
+    assert!(
+        rig.desk()
+            .start_failure()
+            .is_some_and(|why| why.contains("already has a draft"))
+    );
+    assert_eq!(gate.started(), 0, "Ready must only consult metadata");
+    assert!(sent(&ledger).is_empty());
+    rig.desk().open_session(&key);
+    rig.settle("the destination read is held", |_| gate.started() == 1);
+    let other = SessionKey::new("alpha", "unrelated");
+    rig.desk().open_session(&other);
+    rig.pump();
+    rig.cmd('l', code::L);
+    rig.type_text("unrelated input");
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "unrelated input"
+    );
+    for n in 0..12 {
+        rig.desk()
+            .open_session(&SessionKey::new("alpha", &format!("pressure-{n}")));
+    }
+    assert!(
+        rig.desk().tabs().find(&key).is_some(),
+        "tab pressure must not evict the unresolved draft"
+    );
+    rig.desk().open_session(&key);
+    assert!(rig.desk().feed().unwrap().composer.field.text().is_empty());
+    // Discovery registered beta, rotating the folder cache's shared absence
+    // stamp, but alpha is still unregistered.
+    retire_absent();
+    let (absent, _) = ev_live::DirectoryRoute::staged();
+    *ledger.absent_route.lock().unwrap() = Some(absent);
+    gate.release();
+    rig.settle("saved text is restored as the baseline", |desk| {
+        desk.feed().unwrap().composer.field.text() == "saved session draft"
+    });
+    assert_eq!(gate.started(), 1);
+    rig.click_label("Preparing session");
+    assert!(
+        rig.desk()
+            .start_message()
+            .unwrap()
+            .contains("pending draft")
+    );
+    assert!(sent(&ledger).is_empty());
+}
+
+#[test]
+fn a_replaced_route_rejects_a_held_saved_draft_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let key = SessionKey::new("alpha", "existing");
+    save_off_layout_draft(&records, &key);
+    let gate = Arc::new(ev_desk::record::DraftReadGate::default());
+    let (mut rig, ledger) = rig_with_records(Some(records.with_draft_read_gate(Arc::clone(&gate))));
+    let (route, retire) = ev_live::DirectoryRoute::staged();
+    *ledger.route.lock().unwrap() = Some(route);
+    rig.desk().open_session(&key);
+    rig.settle("the original route's read is held", |_| gate.started() == 1);
+    retire();
+    let (replacement, _) = ev_live::DirectoryRoute::staged();
+    *ledger.route.lock().unwrap() = Some(replacement);
+    gate.release();
+    deliver_saved_draft_reply(&mut rig);
+    assert!(rig.desk().feed().unwrap().composer.field.text().is_empty());
+    rig.click_label("Close Tab");
+    rig.desk().open_session(&key);
+    rig.settle(
+        "reopening reads the preserved draft on the new route",
+        |desk| desk.feed().unwrap().composer.field.text() == "saved session draft",
+    );
+    assert_eq!(gate.started(), 2);
+    assert!(sent(&ledger).is_empty());
+}
+
+#[test]
+fn a_closed_session_draft_stops_the_pending_handoff() {
+    let (mut rig, ledger) = rig();
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main pending draft");
+    rig.enter(false);
+    rig.settle("setup owns the launch id", |desk| {
+        desk.pending_setup_shown("Resolving Git source code")
+    });
+    let key = {
+        let volumes = ledger.volumes.lock().unwrap();
+        SessionKey::new(volumes[0].0.as_str(), volumes[0].1.id.as_str())
+    };
+    rig.desk().open_session(&key);
+    rig.pump();
+    rig.cmd('l', code::L);
+    rig.type_text("saved session draft");
+    rig.click_label("Close Tab");
+    assert!(rig.desk().active_key().is_none());
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("handoff reports the saved draft collision", |desk| {
+        desk.start_failure()
+            .is_some_and(|error| error.contains("already has a draft"))
+    });
+    assert!(
+        rig.desk()
+            .start_message()
+            .unwrap()
+            .contains("pending draft")
+    );
+    assert!(sent(&ledger).is_empty());
+    rig.desk().open_session(&key);
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "saved session draft"
+    );
+}
+
+#[test]
+fn route_replacement_after_handoff_cannot_redirect_a_shell_draft() {
+    let (mut rig, ledger) = rig();
+    let (route, retire) = ev_live::DirectoryRoute::staged();
+    *ledger.route.lock().unwrap() = Some(route);
+    rig.desk()
+        .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
+    rig.nudge();
+    rig.type_text("!pwd");
+    rig.enter(false);
+    rig.settle("draft handed off while route is current", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.field.text() == "!pwd")
+    });
+    retire();
+    let (replacement, _retire) = ev_live::DirectoryRoute::staged();
+    *ledger.route.lock().unwrap() = Some(replacement);
+    rig.cmd('l', code::L);
+    rig.enter(false);
+    rig.settle("original write refused", |desk| {
+        desk.feed()
+            .and_then(|f| f.composer.error())
+            .is_some_and(|why| why.contains("Original write route retired"))
+    });
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "!pwd");
+    assert!(sent(&ledger).is_empty());
+}
+
+#[test]
+fn source_only_start_opens_without_waiting_on_or_sending_a_saved_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let key = SessionKey::new("alpha", "existing");
+    save_off_layout_draft(&records, &key);
+    let gate = Arc::new(ev_desk::record::DraftReadGate::default());
+    let (mut rig, ledger) = rig_with_records(Some(records.with_draft_read_gate(Arc::clone(&gate))));
+    ledger.hold.store(true, Ordering::SeqCst);
     // a box of one pill: the source alone starts the session
     rig.type_text("@https://acme.atlassian.net/browse/APP-42 ");
     nothing_created(&ledger);
     rig.click_label("Start");
-    rig.settle("the source-only session opens", |desk| {
-        desk.active_key().is_some()
+    rig.settle("source-only setup is pending", |desk| {
+        desk.pending_setup_shown("Preparing workspace")
     });
-    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
-    let volumes = ledger.volumes.lock().unwrap();
-    assert_eq!(volumes.len(), 1);
+    assert!(created(&ledger).is_empty());
+    let id = {
+        let volumes = ledger.volumes.lock().unwrap();
+        assert_eq!(volumes.len(), 1);
+        assert_eq!(
+            volumes[0].1.inputs,
+            [ev_protocol::VolumeInput::parse(
+                "APP-42=jira:https://acme.atlassian.net/browse/APP-42"
+            )
+            .unwrap()]
+        );
+        volumes[0].1.id.clone()
+    };
+    let waker = rig.script.host().waker();
+    let inbox = rig.desk().inbox().clone();
+    inbox.push(Mail::Created(id, Ok(key.clone())), &waker);
+    rig.settle("source-only Ready opens while the read is held", |desk| {
+        desk.active_key() == Some(&key) && gate.started() == 1
+    });
+    assert!(rig.desk().feed().unwrap().composer.field.text().is_empty());
+    rig.cmd('l', code::L);
+    rig.type_text("newer draft");
+    gate.release();
+    deliver_saved_draft_reply(&mut rig);
     assert_eq!(
-        volumes[0].1.inputs,
-        [
-            ev_protocol::VolumeInput::parse("APP-42=jira:https://acme.atlassian.net/browse/APP-42")
-                .unwrap()
-        ]
+        rig.desk().feed().unwrap().composer.field.text(),
+        "newer draft"
     );
-    assert!(ledger.sent.lock().unwrap().is_empty(), "no first message");
+    assert!(sent(&ledger).is_empty(), "no first message");
+}
+
+fn deliver_saved_draft_reply(rig: &mut Rig) {
+    let waker = rig.script.host().waker();
+    let inbox = rig.desk().inbox().clone();
+    // Wait for the actual reply without pumping, then deliver it to the tab.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let reply = loop {
+        match inbox.pop() {
+            Some(mail @ Mail::DraftRead(_, Ok(_))) => break mail,
+            Some(mail) => inbox.push(mail, &waker),
+            None => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "payload reply did not arrive"
+        );
+    };
+    inbox.push(reply, &waker);
+    rig.pump();
 }
 
 #[test]
@@ -445,7 +869,17 @@ fn home_auto_submits_an_indented_bang_as_the_first_message() {
 
 #[test]
 fn home_handoff_of_a_shell_draft_requires_a_fresh_enter_in_the_session() {
+    check_shell_handoff(false);
+    check_shell_handoff(true);
+}
+
+fn check_shell_handoff(sourced: bool) {
     let (mut rig, ledger) = rig();
+    if sourced {
+        rig.desk()
+            .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
+        rig.nudge();
+    }
     let draft = "!pwd  ";
     rig.type_text(draft);
     rig.enter(false);
@@ -805,7 +1239,17 @@ fn sent(ledger: &Ledger) -> Vec<Command> {
 
 #[test]
 fn home_takes_plan_as_a_mode_and_the_session_plans_the_words_after_it() {
+    check_plan_handoff(false);
+    check_plan_handoff(true);
+}
+
+fn check_plan_handoff(sourced: bool) {
     let (mut rig, ledger) = rig();
+    if sourced {
+        rig.desk()
+            .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
+        rig.nudge();
+    }
     rig.type_text("/plan fix the build");
     // as in a session's box: the command leaves the text, the box keeps
     // the words and says the mode by its color and placeholder alone
@@ -830,7 +1274,17 @@ fn home_takes_plan_as_a_mode_and_the_session_plans_the_words_after_it() {
 
 #[test]
 fn home_takes_goal_as_a_mode_and_its_words_become_the_goal() {
+    check_goal_handoff(false);
+    check_goal_handoff(true);
+}
+
+fn check_goal_handoff(sourced: bool) {
     let (mut rig, ledger) = rig();
+    if sourced {
+        rig.desk()
+            .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
+        rig.nudge();
+    }
     rig.type_text("/goal ship the release");
     assert_eq!(rig.desk().start_message(), Some("ship the release"));
     assert_eq!(rig.desk().start_aim(), Some(Aim::Goal));

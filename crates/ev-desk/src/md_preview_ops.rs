@@ -21,11 +21,49 @@ use crate::chrome::controls::segmented;
 use crate::chrome::controls::{Button, Kind, button};
 use crate::document::Phase;
 use crate::feed::hit::Hit;
-use crate::file_tabs::FileMode;
+use crate::file_tabs::{FileMode, Identity};
 use crate::icons::Mark;
+use crate::md_preview::adopt::FileRevision;
 use crate::md_preview::{MdPreview, TOP, is_markdown};
-use crate::theme::{Styles, height, role, space};
+#[cfg(feature = "probe")]
+use crate::theme::height;
+use crate::theme::{Styles, role, space};
 use crate::{panes::Resource, views::Body};
+
+/// A companion keeps its surface and admitted image route when its editor closes.
+pub struct Companion {
+    pub(crate) label: String,
+    identity: Identity,
+    pub(crate) session: ev_live::SessionKey,
+    shared_root: Option<Arc<str>>,
+    pub(crate) source: Source,
+    reopen: Option<Reopen>,
+    pub(crate) preview: Option<Box<MdPreview>>,
+    line: u32,
+}
+
+pub(crate) struct PreviewOpen {
+    companion: Option<u64>,
+    line: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PreviewReturn {
+    pub(crate) pane: crate::panes::PaneId,
+    pub(crate) preview: u64,
+    editor: u64,
+    top: u32,
+}
+
+struct Reopen {
+    editor: u64,
+    line: Option<u32>,
+}
+
+pub(crate) enum Source {
+    Editor(u64),
+    Saved(Option<(ev_edit::buffer::Snapshot, FileRevision)>),
+}
 
 /// What the reader did in the preview's page this frame.
 #[derive(Clone, Default)]
@@ -39,24 +77,6 @@ pub struct PageOut {
     pub(crate) copy: Option<(usize, String)>,
     /// Fit was pressed on the diagram of the piece at this index.
     pub fit: Option<usize>,
-}
-
-pub(crate) fn open_button(ui: &mut Ui, styles: &Styles) -> bool {
-    let mut clicked = false;
-    let row = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
-        .padding(Edges::xy(space::S12, 0.0))
-        .align(Align::End, Align::Center);
-    ui.container(Id::new("preview-command"), &row, |ui| {
-        clicked = button(
-            ui,
-            styles,
-            None,
-            Id::new("open-preview"),
-            Button::new(Kind::Ghost, "Open Preview"),
-        );
-    });
-    clicked
 }
 
 /// The shared mode control used by legacy preview probes.
@@ -98,6 +118,7 @@ pub(crate) fn page(
     (marks, float): (&mut Vec<Mark>, &mut crate::icons::FloatMarks),
     preview: &mut MdPreview,
     focus: bool,
+    can_edit: bool,
 ) -> PageOut {
     let mut out = PageOut::default();
     preview.declare_area(ui);
@@ -122,6 +143,7 @@ pub(crate) fn page(
                 let style = styles.ui.with_paint(ev_draw::color::Paint::indexed(slot));
                 ui.label(Id::new("words"), words, &style, true);
                 out.edit = failed
+                    && can_edit
                     && button(
                         ui,
                         styles,
@@ -221,27 +243,119 @@ pub(crate) fn page(
 }
 
 impl Desk {
-    pub(crate) fn preview_source(&self, serial: u64) -> Option<u64> {
-        match &self.views.get(serial)?.body {
-            Body::Preview { source, .. } => Some(*source),
-            _ => None,
+    /// The live editor subscribed to by the companion, if it has one.
+    pub fn preview_source(&self, serial: u64) -> Option<u64> {
+        match self.views.companion(serial)?.source {
+            Source::Editor(source) => Some(source),
+            Source::Saved(_) => None,
         }
     }
 
-    pub(crate) fn preview_file_serial(&self, serial: u64) -> Option<u64> {
-        self.preview_source(serial).or_else(|| {
-            self.views
-                .file(serial)
-                .filter(|tab| tab.mode.shows_preview())
-                .map(|tab| tab.serial)
+    pub(crate) fn preview_companion(&self, source: u64) -> Option<u64> {
+        self.views.iter().find_map(|view| match &view.body {
+            Body::Preview(tab)
+                if matches!(tab.source, Source::Editor(serial) if serial == source)
+                    || tab
+                        .reopen
+                        .as_ref()
+                        .is_some_and(|reopen| reopen.editor == source) =>
+            {
+                Some(view.serial)
+            }
+            _ => None,
         })
     }
 
-    pub(crate) fn preview_companion(&self, source: u64) -> Option<u64> {
-        self.views.iter().find_map(|view| match view.body {
-            Body::Preview { source: s, .. } if source == s => Some(view.serial),
-            _ => None,
-        })
+    pub(crate) fn refresh_file_shared_root(
+        &mut self,
+        source: u64,
+        session: &ev_live::SessionKey,
+        shared_root: Option<Arc<str>>,
+    ) {
+        if let Some(serial) = self.preview_companion(source) {
+            let companion = self.views.companion_mut(serial).expect("companion exists");
+            if companion.reopen.is_some() && &companion.session != session {
+                // keeping this route supersedes the saved preview's reopen
+                self.detach_companion(source, Some(session));
+            } else {
+                companion.shared_root = shared_root.clone();
+            }
+        }
+        let tab = self.views.file_mut(source).expect("refreshed file");
+        tab.host.adapter_mut().shared_root = shared_root;
+    }
+
+    pub(crate) fn detach_companion(
+        &mut self,
+        source: u64,
+        next_session: Option<&ev_live::SessionKey>,
+    ) {
+        let companion = self.preview_companion(source);
+        if companion
+            .and_then(|serial| self.views.companion(serial))
+            .is_some_and(|tab| tab.reopen.is_some() && next_session == Some(&tab.session))
+        {
+            // this saved preview is waiting for precisely this route
+            return;
+        }
+        if self
+            .preview_return
+            .is_some_and(|request| request.editor == source)
+        {
+            self.preview_return = None;
+        }
+        let Some(serial) = companion else {
+            return;
+        };
+        let companion = self.views.companion_mut(serial).expect("companion exists");
+        if companion.reopen.take().is_some() {
+            // closing a pending reopen must not replace the saved snapshot
+            return;
+        }
+        let Some(tab) = self.views.file(source) else {
+            return;
+        };
+        let saved = if !tab.dirty() && *tab.host.phase() == Phase::Ready {
+            let editor = tab.host.editor();
+            Some((
+                editor.document().buffer().snapshot(),
+                FileRevision::of(source, editor),
+            ))
+        } else {
+            tab.host
+                .saved_snapshot()
+                .map(|(snapshot, generation, number)| {
+                    (
+                        snapshot.clone(),
+                        FileRevision {
+                            editor: source,
+                            generation: *generation,
+                            number: *number,
+                        },
+                    )
+                })
+        };
+        self.set_saved_companion(serial, saved);
+    }
+
+    fn set_saved_companion(
+        &mut self,
+        serial: u64,
+        saved: Option<(ev_edit::buffer::Snapshot, FileRevision)>,
+    ) {
+        let revision = saved.as_ref().map(|(_, revision)| *revision);
+        if self
+            .views
+            .preview(serial)
+            .is_some_and(|preview| !preview.shows_revision(revision))
+        {
+            self.dismiss_view_expansion(serial);
+        }
+        let tab = self.views.companion_mut(serial).expect("companion exists");
+        tab.source = Source::Saved(saved);
+        if let Some(preview) = &mut tab.preview {
+            preview.detach_source(revision);
+        }
     }
 
     pub(crate) fn open_preview_tab(&mut self, source: u64) {
@@ -249,18 +363,166 @@ impl Desk {
     }
 
     pub(crate) fn open_preview_tab_at(&mut self, source: u64, line: Option<u32>) {
-        if let Some(serial) = self.preview_companion(source) {
-            self.show_view(serial);
-            return;
-        }
         let Some(tab) = self
             .views
             .file(source)
-            .filter(|tab| tab.pending_route.is_none() && is_markdown(&tab.identity.path))
+            .filter(|tab| is_markdown(&tab.identity.path))
         else {
             return;
         };
-        let label = format!("{} (preview)", tab.label);
+        let linked = self.preview_companion(source);
+        let matching = linked.or_else(|| self.saved_preview_for(tab));
+        if tab.pending_route.is_some() {
+            let route = self
+                .views
+                .file_mut(source)
+                .unwrap()
+                .pending_route
+                .as_mut()
+                .unwrap();
+            let line = line.or_else(|| route.preview.as_ref().and_then(|open| open.line));
+            route.preview = Some(PreviewOpen {
+                companion: matching,
+                line,
+            });
+            if let Some(serial) = matching {
+                self.show_view(serial);
+            }
+            return;
+        }
+        if let Some(serial) = linked {
+            if let Some(line) = line {
+                if let Some(reopen) = self
+                    .views
+                    .companion_mut(serial)
+                    .and_then(|tab| tab.reopen.as_mut())
+                {
+                    reopen.line = Some(line);
+                } else {
+                    self.navigate_companion(serial, line);
+                }
+            }
+            self.show_view(serial);
+            return;
+        }
+        let serial = self.attach_preview(source, matching, line);
+        self.show_view(serial);
+    }
+
+    pub(crate) fn resume_preview_open(&mut self, source: u64, request: PreviewOpen) {
+        // closing the requested companion cancels the open, not the route
+        if request
+            .companion
+            .is_some_and(|serial| self.views.companion(serial).is_none())
+        {
+            return;
+        }
+        let serial = self.attach_preview(source, request.companion, request.line);
+        if request.companion.is_none()
+            && !self.covered()
+            && self.command_resource() == Some(Resource::View(source))
+        {
+            self.show_view(serial);
+        }
+    }
+
+    pub(crate) fn resume_preview_after_close(
+        &mut self,
+        source: u64,
+        session: &ev_live::SessionKey,
+        request: PreviewOpen,
+    ) {
+        // the close still wins for the editor; only the newer preview open
+        // moves to the admitted route, backed by the acknowledged write
+        let tab = self.views.file(source).expect("closing file");
+        let Some((snapshot, generation, number)) = tab.host.saved_snapshot() else {
+            return;
+        };
+        let saved = Some((
+            snapshot.clone(),
+            FileRevision {
+                editor: source,
+                generation: *generation,
+                number: *number,
+            },
+        ));
+        if let Some(serial) = request.companion {
+            if self.views.companion(serial).is_none() {
+                return; // explicitly closed while the save was pending
+            }
+            let shared_root = tab.host.adapter().shared_root.clone();
+            self.set_saved_companion(serial, saved);
+            self.rebind_companion(serial, session, shared_root);
+            if let Some(line) = request.line {
+                self.navigate_companion(serial, line);
+            }
+            return;
+        }
+        let companion = Companion {
+            label: format!("{} (preview)", tab.label),
+            identity: tab.identity.clone(),
+            session: session.clone(),
+            shared_root: tab.host.adapter().shared_root.clone(),
+            source: Source::Saved(saved),
+            reopen: None,
+            preview: None,
+            line: request.line.unwrap_or(tab.preview_line),
+        };
+        let pane = self
+            .panes
+            .placement(Resource::View(source))
+            .unwrap_or(self.panes.command());
+        let serial = self.push_view_in(pane, session, Body::Preview(Box::new(companion)));
+        if !self.covered() && self.command_resource() == Some(Resource::View(source)) {
+            self.show_view(serial);
+        }
+    }
+
+    fn saved_preview_for(&self, tab: &crate::file_tabs::FileTab) -> Option<u64> {
+        self.views.iter().find_map(|view| match &view.body {
+            Body::Preview(companion)
+                if matches!(companion.source, Source::Saved(_))
+                    && companion.identity.matches_route(
+                        &tab.identity,
+                        (&companion.session, &companion.shared_root),
+                        (tab.session(), &tab.host.adapter().shared_root),
+                    ) =>
+            {
+                Some(view.serial)
+            }
+            _ => None,
+        })
+    }
+
+    fn attach_preview(&mut self, source: u64, matching: Option<u64>, line: Option<u32>) -> u64 {
+        let tab = self.views.file(source).expect("admitted file");
+        if let Some(serial) = matching.or_else(|| self.saved_preview_for(tab)) {
+            let session = tab.session().clone();
+            let shared_root = tab.host.adapter().shared_root.clone();
+            self.set_file_mode(source, FileMode::Edit);
+            self.apply_file_mode(source);
+            let companion = self
+                .views
+                .companion_mut(serial)
+                .expect("matching companion");
+            companion.reopen = Some(Reopen {
+                editor: source,
+                line,
+            });
+            self.rebind_companion(serial, &session, shared_root);
+            self.follow_ready_preview(source);
+            return serial;
+        }
+        let mut companion = Companion {
+            label: format!("{} (preview)", tab.label),
+            identity: tab.identity.clone(),
+            session: tab.session().clone(),
+            shared_root: tab.host.adapter().shared_root.clone(),
+            source: Source::Editor(source),
+            reopen: None,
+            preview: None,
+            line: tab.preview_line,
+        };
         let owner = self.views.get(source).expect("source view").owner.clone();
         let pane = self
             .panes
@@ -268,21 +530,101 @@ impl Desk {
             .unwrap_or(self.panes.command());
         self.set_file_mode(source, FileMode::Edit);
         self.apply_file_mode(source);
-        if let Some(tab) = self.views.file_mut(source) {
-            if let Some(line) = line {
-                tab.preview_line = line;
-            } else if *tab.host.phase() == Phase::Ready {
-                tab.preview_line =
-                    u32::try_from(tab.host.editor().visible_lines().start).unwrap_or(u32::MAX);
-            }
+        let tab = self.views.file(source).expect("source view");
+        if let Some(line) = line {
+            companion.line = line;
+        } else if *tab.host.phase() == Phase::Ready {
+            companion.line =
+                u32::try_from(tab.host.editor().visible_lines().start).unwrap_or(u32::MAX);
         }
-        let serial = self.push_view_in(pane, &owner, Body::Preview { source, label });
-        self.show_view(serial);
+        self.push_view_in(pane, &owner, Body::Preview(Box::new(companion)))
+    }
+
+    fn rebind_companion(
+        &mut self,
+        serial: u64,
+        session: &ev_live::SessionKey,
+        shared_root: Option<Arc<str>>,
+    ) {
+        let companion = self.views.companion_mut(serial).expect("companion exists");
+        companion.shared_root = shared_root;
+        if &companion.session == session {
+            return;
+        }
+        companion.session = session.clone();
+        if let Some(preview) = &mut companion.preview {
+            preview.rebind_image_source(
+                session,
+                &companion.identity.root,
+                &companion.identity.path,
+            );
+        }
+        self.dismiss_view_expansion(serial);
+        self.views.reparent(serial, session);
+        self.tabs_changed();
+    }
+
+    pub(crate) fn follow_ready_preview(&mut self, source: u64) {
+        let Some(tab) = self.views.file(source) else {
+            return;
+        };
+        if *tab.host.phase() == Phase::Loading || tab.pending_route.is_some() {
+            return;
+        }
+        let request = self
+            .preview_return
+            .filter(|request| request.editor == source);
+        if request.is_some() {
+            self.preview_return = None;
+        }
+        if *tab.host.phase() != Phase::Ready {
+            return;
+        }
+        let Some(serial) = self.preview_companion(source) else {
+            return;
+        };
+        let companion = self.views.companion_mut(serial).expect("companion exists");
+        let Some(reopen) = companion.reopen.take() else {
+            return;
+        };
+        companion.source = Source::Editor(source);
+        if let Some(preview) = &mut companion.preview {
+            preview.change_source();
+        }
+        if let Some(line) = reopen.line {
+            self.navigate_companion(serial, line);
+        }
+        if let Some(request) = request
+            && request.pane == self.panes.command()
+            && request.preview == serial
+            && self.command_resource() == Some(Resource::View(serial))
+            && !self.covered()
+            && self.palette.is_none()
+            && !self.expansion.blocked()
+        {
+            let tab = self.views.file_mut(source).expect("ready editor");
+            tab.preview_line = request.top;
+            tab.host.editor_mut().scroll_to_line(request.top as usize);
+            self.show_file(source);
+        }
+    }
+
+    fn navigate_companion(&mut self, serial: u64, line: u32) {
+        let revision = self.preview_revision(serial);
+        let companion = self.views.companion_mut(serial).expect("companion exists");
+        if let Some(preview) = &mut companion.preview {
+            preview.navigate_line(line, revision);
+        } else {
+            companion.line = line;
+        }
     }
 
     pub(crate) fn handoff_preview_line(&mut self, source: u64) {
-        if let Some(tab) = self.views.file_mut(source)
-            && let Some(top) = tab.preview.as_deref().and_then(MdPreview::top_line)
+        if let Some(top) = self
+            .preview_companion(source)
+            .and_then(|serial| self.views.preview(serial))
+            .and_then(MdPreview::top_line)
+            && let Some(tab) = self.views.file_mut(source)
         {
             tab.preview_line = top;
             if *tab.host.phase() == Phase::Ready {
@@ -293,20 +635,73 @@ impl Desk {
 
     pub(crate) fn switch_preview_tab(&mut self) {
         if let Some(Resource::View(serial)) = self.command_resource() {
-            if let Some(source) = self.preview_source(serial) {
-                self.handoff_preview_line(source);
-                self.show_file(source);
+            if self.views.companion(serial).is_some() {
+                self.return_to_preview_editor(serial);
             } else {
                 self.open_preview_tab(serial);
             }
         }
     }
 
-    pub(crate) fn remove_preview_tab(&mut self, serial: u64, source: u64) {
+    fn return_to_preview_editor(&mut self, serial: u64) {
+        if let Some(source) = self.preview_source(serial) {
+            self.handoff_preview_line(source);
+            self.show_file(source);
+            return;
+        }
+        let Some(companion) = self.views.companion(serial) else {
+            return;
+        };
+        let Source::Saved(Some(_)) = companion.source else {
+            return;
+        };
+        let top = companion
+            .preview
+            .as_deref()
+            .and_then(MdPreview::top_line)
+            .unwrap_or(companion.line);
+        let pane = self.panes.command();
+        let source = self.read_preview_editor(
+            pane,
+            &companion.session.clone(),
+            companion.identity.clone(),
+            companion.shared_root.clone(),
+            top.saturating_add(1),
+        );
+        self.views
+            .companion_mut(serial)
+            .expect("saved companion")
+            .reopen = Some(Reopen {
+            editor: source,
+            line: None,
+        });
+        self.set_file_mode(source, FileMode::Edit);
+        self.preview_return = Some(PreviewReturn {
+            pane,
+            preview: serial,
+            editor: source,
+            top,
+        });
+        self.follow_ready_preview(source);
+        self.tabs_changed();
+        self.again = true;
+    }
+
+    pub(crate) fn retire_companion(&mut self, serial: u64) {
         self.dismiss_view_expansion(serial);
+        if let Some(preview) = self
+            .views
+            .companion_mut(serial)
+            .and_then(|tab| tab.preview.take())
+        {
+            self.md_retirement.retire(self.wiring.hub(), preview);
+        }
+    }
+
+    pub(crate) fn remove_preview_tab(&mut self, serial: u64) {
+        self.retire_companion(serial);
         self.views.remove(serial);
         self.forget_view(serial, None);
-        self.retire_file_preview(source);
         self.tabs_changed();
         self.again = true;
     }
@@ -315,41 +710,26 @@ impl Desk {
         &mut self,
         ui: &mut Ui,
         serial: u64,
-        source: u64,
         clipboard: &mut crate::feed::copy::FeedClipboard,
     ) {
         if self.command_resource() == Some(Resource::View(serial)) && self.take_preview_key(ui) {
-            self.handoff_preview_line(source);
-            self.show_file(source);
+            self.return_to_preview_editor(serial);
         }
-        if let Some(tab) = self.views.file_mut(source)
-            && ui.presentation_visible()
-            && std::mem::take(&mut tab.unstarted)
-        {
-            tab.host.start();
-            tab.describe();
-        }
-        self.sync_file_preview(source);
+        let source = self.preview_source(serial);
+        let editor = source.or_else(|| Some(self.views.companion(serial)?.reopen.as_ref()?.editor));
+        self.preview_source_status(ui, editor);
+        self.sync_companion_preview(serial);
         let focus = self.command_resource() == Some(Resource::View(serial))
             && std::mem::take(&mut self.focus_view);
-        let Some(tab) = self.views.file_mut(source) else {
-            return;
-        };
-        let Some(preview) = tab.preview.as_mut() else {
-            let caption = ui.theme().caption;
-            ui.label(Id::new("source-status"), &tab.page, &caption, true);
-            if matches!(tab.host.phase(), Phase::Failed(_))
-                && button(
-                    ui,
-                    &self.styles,
-                    None,
-                    Id::new("retry-source"),
-                    Button::new(Kind::Secondary, "Retry"),
-                )
-            {
-                tab.host.start();
-                tab.describe();
-                self.again = true;
+        let Some(preview) = self.views.preview_mut(serial) else {
+            if editor.is_none() {
+                let caption = ui.theme().caption;
+                ui.label(
+                    Id::new("source-status"),
+                    "No saved version is available.",
+                    &caption,
+                    true,
+                );
             }
             return;
         };
@@ -359,15 +739,46 @@ impl Desk {
             (&mut self.marks, &mut self.float_marks),
             preview,
             focus,
+            source.is_some(),
         );
         if let Some((order, text)) = out.copy.take() {
             clipboard.offer(order, crate::feed::copy::FeedCopy::Text(text));
         }
-        if out.edit {
+        if out.edit
+            && let Some(source) = source
+        {
             self.handoff_preview_line(source);
             self.show_file(source);
         }
-        self.file_preview_out(source, &out);
+        self.file_preview_out(serial, &out);
+    }
+
+    fn preview_source_status(&mut self, ui: &mut Ui, editor: Option<u64>) {
+        let Some(tab) = editor.and_then(|editor| self.views.file_mut(editor)) else {
+            return;
+        };
+        if ui.presentation_visible() && std::mem::take(&mut tab.unstarted) {
+            tab.host.start();
+            tab.describe();
+        }
+        if *tab.host.phase() == Phase::Ready {
+            return;
+        }
+        let caption = ui.theme().caption;
+        ui.label(Id::new("source-status"), &tab.page, &caption, true);
+        if matches!(tab.host.phase(), Phase::Failed(_))
+            && button(
+                ui,
+                &self.styles,
+                None,
+                Id::new("retry-source"),
+                Button::new(Kind::Secondary, "Retry"),
+            )
+        {
+            tab.host.start();
+            tab.describe();
+            self.again = true;
+        }
     }
 
     /// Toggle File Preview: the Markdown file on screen switches between
@@ -442,10 +853,17 @@ impl Desk {
     /// Window shutdown and bulk replacement cannot leave a retained
     /// preview to be destroyed with the file's editor on the UI thread.
     pub(crate) fn retire_file_previews(&mut self) {
-        for tab in self.views.file_iter_mut() {
-            tab.mode = FileMode::Edit;
-            tab.next_mode = None;
-            if let Some(preview) = tab.preview.take() {
+        for view in &mut self.views.list {
+            let preview = match &mut view.body {
+                Body::File(tab) => {
+                    tab.mode = FileMode::Edit;
+                    tab.next_mode = None;
+                    tab.preview.take()
+                }
+                Body::Preview(tab) => tab.preview.take(),
+                _ => None,
+            };
+            if let Some(preview) = preview {
                 self.md_retirement.retire(self.wiring.hub(), preview);
             }
         }
@@ -454,11 +872,10 @@ impl Desk {
     /// Makes the preview before declaration. Its post-layout paint asks
     /// for rows only once the actual preview area is known.
     pub(crate) fn sync_file_preview(&mut self, serial: u64) {
-        let companion = self.preview_companion(serial).is_some();
         let Some(tab) = self.views.file_mut(serial) else {
             return;
         };
-        if !(companion || tab.mode.shows_preview()) || *tab.host.phase() != Phase::Ready {
+        if !tab.mode.shows_preview() || *tab.host.phase() != Phase::Ready {
             return;
         }
         if tab.preview.is_none() {
@@ -479,6 +896,23 @@ impl Desk {
             preview.set_image_source(tab.session(), &tab.identity.root, &tab.identity.path);
             tab.preview = Some(Box::new(preview));
         }
+    }
+
+    fn sync_companion_preview(&mut self, serial: u64) {
+        if self.views.preview(serial).is_some() || self.preview_revision(serial).is_none() {
+            return;
+        }
+        let Some(tab) = self.views.companion_mut(serial) else {
+            return;
+        };
+        let key = ev_live::SessionKey::new(&tab.session.machine, &format!("preview-{serial}"));
+        let mut preview = MdPreview::new(&self.cx, &self.styles, &self.pictures, key, tab.line);
+        #[cfg(feature = "probe")]
+        {
+            preview.gate = self.md_gate.clone();
+        }
+        preview.set_image_source(&tab.session, &tab.identity.root, &tab.identity.path);
+        tab.preview = Some(Box::new(preview));
     }
 
     /// Takes the key of Toggle File Preview from this frame's events, as
@@ -512,11 +946,7 @@ impl Desk {
         // the document, or a web or mail destination for the system
         if let Some(link) = &out.link {
             if link.starts_with('#') {
-                if let Some(preview) = self
-                    .views
-                    .file_mut(serial)
-                    .and_then(|tab| tab.preview.as_deref_mut())
-                {
+                if let Some(preview) = self.views.preview_mut(serial) {
                     preview.go_to_anchor(link);
                 }
             } else if ev_live::row::document::responds(link) {
@@ -525,10 +955,7 @@ impl Desk {
             self.again = true;
         }
         if let Some(index) = out.fit
-            && let Some(preview) = self
-                .views
-                .file_mut(serial)
-                .and_then(|tab| tab.preview.as_deref_mut())
+            && let Some(preview) = self.views.preview_mut(serial)
         {
             preview.fit_diagram(index, self.md_retirement.tiles(self.wiring.hub()));
             self.again = true;
@@ -542,9 +969,7 @@ impl Desk {
         answer: crate::md_preview::Answer,
         ui: &mut Ui,
     ) {
-        if let Some(tab) = self.views.file_mut(serial)
-            && let Some(preview) = tab.preview.as_mut()
-        {
+        if let Some(preview) = self.views.preview_mut(serial) {
             preview.answer(answer, self.wiring.hub(), &self.md_retirement);
             ui.request_frame();
         } else {
@@ -598,9 +1023,8 @@ impl Desk {
         self.views.iter().any(|view| {
             self.resource_visible(Resource::View(view.serial))
                 && self
-                    .preview_file_serial(view.serial)
-                    .and_then(|source| self.views.file(source))
-                    .and_then(|tab| tab.preview.as_deref())
+                    .views
+                    .preview(view.serial)
                     .is_some_and(MdPreview::search_ready)
         })
     }
@@ -615,9 +1039,9 @@ impl Desk {
             let Resource::View(serial) = resource else {
                 return false;
             };
-            self.preview_file_serial(serial)
-                .and_then(|source| self.views.file(source))
-                .and_then(|tab| tab.preview.as_deref())
+            self.views
+                .preview(serial)
+                .filter(|preview| preview.words().is_none())
                 .and_then(|preview| preview.view.layout())
                 .is_some_and(|layout| layout.needs_frame)
         })
@@ -630,20 +1054,16 @@ impl Desk {
         changed: &[(ev_live::SessionKey, u64)],
     ) -> bool {
         let mut any = false;
-        for tab in self.views.file_iter_mut() {
-            if let Some(preview) = tab.preview.as_mut() {
-                any |= preview.pictures_changed(changed);
-            }
+        for preview in self.views.previews_mut() {
+            any |= preview.pictures_changed(changed);
         }
         any
     }
 
     /// The previews' diagrams draw again in the theme now shown.
     pub(crate) fn previews_theme_changed(&mut self) {
-        for tab in self.views.file_iter_mut() {
-            if let Some(preview) = tab.preview.as_mut() {
-                preview.theme_changed();
-            }
+        for preview in self.views.previews_mut() {
+            preview.theme_changed();
         }
     }
 
@@ -655,21 +1075,13 @@ impl Desk {
     /// The preview of the file on screen, when it shows one.
     pub fn shown_preview(&self) -> Option<&MdPreview> {
         let serial = self.views.shown?;
-        let source = self.preview_source(serial);
-        self.views
-            .file(source.unwrap_or(serial))
-            .filter(|tab| source.is_some() || tab.mode.shows_preview())
-            .and_then(|tab| tab.preview.as_deref())
+        self.views.preview(serial)
     }
 
     /// The preview of the file on screen, to change: a test or a pose.
     pub fn shown_preview_mut(&mut self) -> Option<&mut MdPreview> {
         let serial = self.views.shown?;
-        let source = self.preview_source(serial);
-        self.views
-            .file_mut(source.unwrap_or(serial))
-            .filter(|tab| source.is_some() || tab.mode.shows_preview())
-            .and_then(|tab| tab.preview.as_deref_mut())
+        self.views.preview_mut(serial)
     }
 }
 

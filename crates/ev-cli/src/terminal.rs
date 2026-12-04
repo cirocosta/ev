@@ -74,7 +74,7 @@ enum Update {
     Terminal(TerminalEvent, u64),
     ReadFailed(io::Error),
     Follow(Signal),
-    PlanningAccepted(ev_protocol::command::Accepted),
+    PlanningAccepted(ev_protocol::command::Accepted, bool),
     Finished(Completion),
     Located(Box<Located>),
     Print(String),
@@ -222,8 +222,8 @@ struct Ui<'a> {
     planning_waiting: bool,
     planning_unconfirmed: bool,
     planning_send: Option<String>,
-    planning_input_lineage: Option<(String, String)>,
-    planning_receipt: Option<ev_protocol::command::Accepted>,
+    retry_plan_input: Option<(String, String, bool)>,
+    planning_receipt: Option<(ev_protocol::command::Accepted, bool)>,
     // a /provider not yet back as an event: the /model after it goes with it.
     sent_provider: Option<String>,
     // command replies can arrive ahead of the records they acknowledge.
@@ -446,7 +446,7 @@ impl<'a> Ui<'a> {
             planning_waiting: false,
             planning_unconfirmed: false,
             planning_send: None,
-            planning_input_lineage: None,
+            retry_plan_input: None,
             planning_receipt: None,
             sent_provider: None,
             settings_notices: VecDeque::new(),
@@ -711,6 +711,12 @@ impl<'a> Ui<'a> {
         if matches!(&error,Error::Client(error) if error.code()==Some("not_controller")) {
             self.observe_controller("");
         }
+        let (failure, plan) = match failure {
+            Failure::PlanInput(input, lineage, expected) => {
+                (Failure::Input(input), Some((lineage, expected)))
+            }
+            failure => (failure, None),
+        };
         match failure {
             Failure::Planning => {
                 self.planning_waiting = false;
@@ -771,7 +777,12 @@ impl<'a> Ui<'a> {
                         &format!("ev: not confirmed, and Up recalls it: {text:?}{more}"),
                     ))?;
                 }
-                self.retry_input = Some(*input);
+                let refused = definitive_refusal(error);
+                self.retry_plan_input = plan
+                    .as_ref()
+                    .filter(|_| !refused)
+                    .map(|(lineage, expected)| (input.id.clone(), lineage.clone(), *expected));
+                self.retry_input = (plan.is_none() || !refused).then_some(*input);
             }
             Failure::Reply(answer) => {
                 if let Some(draft) = self.pending_reply.as_mut().and_then(|p| p.draft.take()) {
@@ -874,10 +885,10 @@ impl<'a> Ui<'a> {
                 }
             },
             Update::Finished(completion) => self.finish_request(completion)?,
-            Update::PlanningAccepted(receipt) => {
+            Update::PlanningAccepted(receipt, enabled) => {
                 self.planning_waiting = false;
                 self.planning_unconfirmed = false;
-                self.planning_receipt = Some(receipt);
+                self.planning_receipt = Some((receipt, enabled));
             }
             Update::Follow(Signal::Lineage(id)) => {
                 self.lineage = Some(id);
@@ -994,7 +1005,7 @@ impl<'a> Ui<'a> {
         self.planning_unconfirmed = false;
         self.planning_receipt = None;
         self.planning_send = None;
-        self.planning_input_lineage = None;
+        self.retry_plan_input = None;
         self.search = None;
         self.reconnect = Reconnect::None;
         self.deciding = None;
@@ -1325,7 +1336,7 @@ impl<'a> Ui<'a> {
         self.settle_planning_receipt();
         if self.live
             && self.reconnect == Reconnect::None
-            && let Some(receipt) = &self.planning_receipt
+            && let Some((receipt, enabled)) = &self.planning_receipt
             && let Some(text) = self.planning_send.take()
             && let Some(lineage) = receipt
                 .lineage
@@ -1337,7 +1348,7 @@ impl<'a> Ui<'a> {
             && self.question.is_none()
             && *self.draft == text
         {
-            self.submit_with_lineage(&text, "plan-queue", Some(lineage))?;
+            self.submit_with_plan(&text, "plan-queue", Some((lineage, *enabled)))?;
         }
         self.settle_planning_receipt();
         Ok(())
@@ -1347,14 +1358,14 @@ impl<'a> Ui<'a> {
         if self
             .planning_receipt
             .as_ref()
-            .is_some_and(|receipt| self.lineage.is_some() && receipt.lineage != self.lineage)
+            .is_some_and(|(receipt, _)| self.lineage.is_some() && receipt.lineage != self.lineage)
         {
             self.planning_receipt = None;
             self.planning_unconfirmed = true;
             self.planning_send = None;
         }
         if self.planning_send.is_none()
-            && self.planning_receipt.as_ref().is_some_and(|receipt| {
+            && self.planning_receipt.as_ref().is_some_and(|(receipt, _)| {
                 self.lineage.is_some()
                     && receipt.lineage == self.lineage
                     && self.state.last_seq >= receipt.seq

@@ -63,11 +63,12 @@ pub enum Command {
         mode: SubmitMode,
         attachments: Vec<ev_protocol::Attachment>,
     },
-    /// Queues a staged draft in the journal that confirmed Plan selection.
+    /// Queues a staged draft only in the journal and mode it was sent for.
     PlanQueue {
         id: String,
         text: String,
         lineage: String,
+        expected_planning: bool,
         attachments: Vec<ev_protocol::Attachment>,
     },
     /// Steers only the named turn; never starts another turn.
@@ -179,6 +180,7 @@ impl Command {
             || matches!(
                 self,
                 Self::Planning { .. }
+                    | Self::PlanQueue { .. }
                     | Self::ImplementPlan { .. }
                     | Self::Shell { .. }
                     | Self::Goal(_)
@@ -194,6 +196,7 @@ impl Command {
             || matches!(
                 self,
                 Self::Planning { .. }
+                    | Self::PlanQueue { .. }
                     | Self::ImplementPlan { .. }
                     | Self::Shell { .. }
                     | Self::QuestionOperation(_)
@@ -707,6 +710,7 @@ pub(crate) enum Note {
 pub(crate) struct Queued {
     pub(crate) id: RequestId,
     pub(crate) command: Command,
+    pub(crate) route: Option<crate::DirectoryRoute>,
 }
 
 /// Owns the outcomes and publishes them: it takes every note that is
@@ -842,7 +846,7 @@ pub(crate) async fn worker(
             () = cancel.cancelled() => None,
             queued = queue.recv() => queued,
         };
-        let Some(Queued { id, command }) = queued else {
+        let Some(Queued { id, command, route }) = queued else {
             break;
         };
         let undo = undo(&command);
@@ -857,6 +861,15 @@ pub(crate) async fn worker(
                     .map(|receipt| {
                         receipt.map_or(Outcome::Accepted, |receipt| {
                             Outcome::PlanningSaved(Arc::new(receipt))
+                        })
+                    })
+            } else if let Some(route) = route {
+                source
+                    .request_on_route(session.clone(), command, route)
+                    .await
+                    .map(|title| {
+                        title.map_or(Outcome::Accepted, |title| {
+                            Outcome::TitleSaved(Arc::new(title))
                         })
                     })
             } else if command.guarded_title() {
@@ -903,7 +916,7 @@ pub(crate) async fn worker(
     }
     // what is still queued will never be sent.
     queue.close();
-    while let Ok(Queued { id, command }) = queue.try_recv() {
+    while let Ok(Queued { id, command, .. }) = queue.try_recv() {
         if let Some(local) = undo(&command) {
             let _ = locals.send(local);
         }

@@ -87,12 +87,17 @@ copy from. `ev volumes` lists these caches next to the session volumes.
 
 ### Retrying a failed start
 
-The CLI prints the session ID before it sends the request. If creation
-fails, run the same command again with `--id ID`. The server finds the
-recorded request and finishes what is missing. It does not follow a newer
-commit, and it does not reset a volume that is already filled. The same ID
-with different inputs fails with `session id belongs to a different
-request`.
+The CLI prints the session ID before it sends the request. Once the server
+accepts the start, quitting the CLI or losing the connection does not cancel
+preparation. To retry, run the same command with `--id ID` and keep the
+inputs and effective launch settings unchanged, including settings supplied
+by CLI defaults and the launch environment. This lets you rejoin a running
+start or resume a recorded start after a failure or server restart. For a
+recorded start, the server finishes what is missing without following a newer
+commit or resetting a filled volume. A change to the active launch request
+conflicts while work is running; after recording, a retry uses the recorded
+session settings and rejects different inputs. The launch environment is
+not recorded; a server restart uses the server process environment.
 
 ### A pod session without inputs
 

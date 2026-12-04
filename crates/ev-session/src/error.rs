@@ -19,7 +19,7 @@ pub enum ErrorCode {
     NotFound,
     /// A file was replaced, but confirmation failed. Reload before retrying.
     SavedUncertain,
-    /// A transient source read failed before session admission.
+    /// Workspace preparation was unavailable before session admission.
     SourceUnavailable,
     Unavailable,
 }

@@ -121,7 +121,7 @@ impl App for MailOnly {
     fn build(&mut self, ui: &mut Ui) {
         MEASURE.set(Some(Stages::default()));
         let start = Instant::now();
-        self.0.handle_mail(ui);
+        self.0.handle_mail(ui, &mut Vec::new());
         let elapsed = start.elapsed();
         let mut stages = MEASURE.take().unwrap();
         stages.drain = elapsed;

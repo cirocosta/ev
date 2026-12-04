@@ -7,7 +7,9 @@ model of observing, acting, and delivery; this page does not repeat it.
 
 The `computer` tool controls native desktop applications from an ev
 session, through the operating system's accessibility API and, when asked
-explicitly, through injected pointer and key events.
+explicitly, through injected pointer and key events. It does not expose
+iOS guest controls through Device Hub. See [iOS Simulator](computer.md#ios-simulator)
+for device-scoped capture and input through `shell`.
 
 ## Result envelope
 

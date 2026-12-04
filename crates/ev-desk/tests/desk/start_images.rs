@@ -72,6 +72,23 @@ impl Source for Starter {
             })
         })
     }
+    fn create_volume_session(
+        &self,
+        machine: Arc<str>,
+        create: ev_client::VolumeSessionCreate,
+        progress: Box<dyn Fn(&str) + Send>,
+    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+        let ledger = Arc::clone(&self.0);
+        Box::pin(async move {
+            // Older servers send only this generic progress frame.
+            progress("Pulling inputs and composing the session volume");
+            wait(&ledger.create_hold).await;
+            Ok(SessionKey {
+                machine,
+                id: create.id.into(),
+            })
+        })
+    }
     fn upload(
         &self,
         key: SessionKey,
@@ -292,6 +309,90 @@ fn a_home_prepare_reply_after_creation_reaches_the_created_session() {
     assert_eq!(sent[0].0.id.as_ref(), "created");
     assert_eq!(sent[0].3[0].reference, "owned-reference");
 }
+#[test]
+fn sourced_start_keeps_an_image_local_until_workspace_ready() {
+    let (mut rig, ledger) = rig();
+    ledger.create_hold.store(true, Ordering::SeqCst);
+    ledger.upload_hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main review the screenshot");
+    paste(&mut rig);
+    rig.enter(false);
+    rig.settle(
+        "generic progress renders without per-source milestones",
+        |desk| desk.pending_setup_shown("Pulling inputs and composing the session volume"),
+    );
+    assert!(rig.center_of("Not sent yet").is_some());
+    assert!(rig.center_of("Remove attachment").is_some());
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert!(submissions(&ledger).is_empty());
+    ledger.create_hold.store(false, Ordering::SeqCst);
+    rig.settle("workspace ready, attachment uploading", |_| {
+        ledger.uploads.lock().unwrap().len() == 1
+    });
+    assert!(submissions(&ledger).is_empty());
+    ledger.upload_hold.store(false, Ordering::SeqCst);
+    rig.settle("first message includes the upload", |_| {
+        submissions(&ledger).len() == 1
+    });
+    let sent = submissions(&ledger);
+    assert_eq!(sent[0].3[0].reference, "owned-reference");
+}
+
+#[test]
+fn a_drop_on_pending_setup_does_not_go_to_home_in_the_other_pane() {
+    let (mut rig, ledger) = rig();
+    ledger.create_hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main draft");
+    rig.enter(false);
+    rig.settle("pending setup owns the left pane", |desk| {
+        desk.pending_setup_shown("Preparing workspace")
+    });
+    let pending = rig.desk().panes().selected().next().unwrap();
+    rig.desk()
+        .open_session(&SessionKey::new("alpha", "neighbor"));
+    rig.pump();
+    rig.key(
+        Key::Right,
+        Modifiers::META | Modifiers::ALT,
+        code::ARROW_RIGHT,
+    );
+    assert_eq!(rig.desk().panes().panes().len(), 2);
+    rig.desk().open_home();
+    rig.pump();
+    assert!(rig.desk().home_shown());
+    let composer = rig
+        .center_of("Not sent yet")
+        .expect("pending tab remains visible");
+    let position = ev_draw::geom::Point::new(composer.x, composer.y - 200.0);
+    // Resolve blank feed space from the presented bounds alone, even
+    // though the scripted feed reserves this surface for pointer input.
+    let driver = rig.script.handler();
+    assert_eq!(
+        driver
+            .app()
+            .probe_presented_resource_at(driver.geometry(), position),
+        Some(pending)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing.png");
+    let failure = format!(
+        "Could not read it: {}",
+        std::fs::metadata(&path).unwrap_err()
+    );
+    let before = rig.desk().attachments_consumed();
+    rig.send(Event::FilesDropped {
+        position: (position.x, position.y),
+        paths: vec![path],
+    });
+    rig.settle("pending prepare failure arrived", |desk| {
+        desk.attachments_consumed() > before
+    });
+    assert!(rig.center_of("missing.png").is_some());
+    assert!(rig.center_of(&failure).is_some());
+    assert!(rig.desk().home_chips().is_empty());
+    local_only(&ledger);
+}
+
 #[test]
 fn image_only_start_waits_for_upload_and_acceptance_in_the_created_session() {
     let (mut rig, ledger) = rig();

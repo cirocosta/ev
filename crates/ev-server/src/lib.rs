@@ -162,6 +162,7 @@ struct Shared {
     /// Admits the work that holds a blocking thread for minutes: preparing
     /// a session's volume, and volume transfers.
     transfers: Arc<tokio::sync::Semaphore>,
+    volume_jobs: stream::VolumeJobs,
     /// Request time by route. A reference, so a request reads it without
     /// a count; tests give an app its own.
     requests: &'static routes::Requests,
@@ -327,6 +328,7 @@ where
         ended=listeners.join_next()=>ended,
     };
     shutdown.send_replace(true);
+    app.volume_jobs.shutdown().await;
     app.notice_queue.wake();
     if let Some(advertisement) = advertisement {
         advertisement.stop().await;
@@ -556,6 +558,7 @@ fn make_app(
         terminals: Arc::default(),
         handlers: Arc::new(tokio::sync::Semaphore::new(api::BLOCKING_HANDLERS)),
         transfers: Arc::new(tokio::sync::Semaphore::new(api::LONG_WORKERS)),
+        volume_jobs: stream::VolumeJobs::default(),
         requests: &routes::REQUESTS,
     };
     Ok(App {

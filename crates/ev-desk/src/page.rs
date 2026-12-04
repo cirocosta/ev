@@ -542,6 +542,7 @@ impl Desk {
                 |ui, _| match resource {
                     Resource::Page(serial) => match self.pages.kind(serial) {
                         Some(crate::pages::Page::Home) => self.declare_start(ui),
+                        Some(crate::pages::Page::Pending) => self.declare_pending_start(ui, serial),
                         Some(crate::pages::Page::Settings) => {
                             // the page fits its pane, not the window
                             self.settings_width = Some(width);
@@ -559,8 +560,8 @@ impl Desk {
                         Some(crate::views::Body::File(_)) => {
                             self.file_page(ui, serial, width, clipboard);
                         }
-                        Some(crate::views::Body::Preview { source, .. }) => {
-                            self.preview_tab_page(ui, serial, *source, clipboard);
+                        Some(crate::views::Body::Preview(_)) => {
+                            self.preview_tab_page(ui, serial, clipboard);
                         }
                         Some(crate::views::Body::Terminal(_)) => self.term_page(ui, serial),
                         Some(crate::views::Body::Review(_)) => {
@@ -998,7 +999,11 @@ impl Desk {
                     continue;
                 }
                 match resource {
-                    Resource::Page(_) => {}
+                    Resource::Page(serial) => {
+                        if let Some(pending) = self.pending_starts.get_mut(&serial) {
+                            pending.paint(cx);
+                        }
+                    }
                     Resource::Session(serial) => {
                         if let Some(index) = self.tabs.find_serial(serial) {
                             if let Some(tab) = self.tabs.get_mut(index) {

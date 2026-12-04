@@ -25,6 +25,7 @@ pub(super) enum Failure {
     Transition,
     Decision(ev_protocol::Decision),
     Input(Box<Input>),
+    PlanInput(Box<Input>, String, bool),
     Reply(Arc<Answer>),
     /// A fork attempt; set when the server refused the fork itself, so
     /// no fork has the attempt's identity.

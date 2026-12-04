@@ -110,6 +110,50 @@ fn the_mode_switch_and_the_handoff_go_out_as_theservers_commands() {
 }
 
 #[test]
+fn an_unresolved_staged_queue_can_retry_the_exact_guarded_input() {
+    for (fault, expected_planning) in [
+        (Fault::Drop, true),
+        (Fault::Refuse(503, "unavailable"), false),
+    ] {
+        let (server, hub, key) = rig();
+        let command = Command::PlanQueue {
+            id: "staged".into(),
+            text: "draft".into(),
+            lineage: "journal".into(),
+            expected_planning,
+            attachments: Vec::new(),
+        };
+        let body = json!({
+            "type": "input.submit_plan",
+            "lineage": "journal",
+            "expected_planning": expected_planning,
+            "input": {"id": "staged", "text": "draft", "mode": "queue"},
+        });
+
+        server.fault([fault]);
+        let id = hub.request(&key, command.clone());
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("expected an uncertain outcome");
+        };
+        assert!(error.is_uncertain(), "expected uncertain: {error}");
+        assert_eq!(server.commands("s1"), [body.clone()]);
+
+        // an older server rejects the unknown field; never send an unguarded fallback.
+        server.fault([Fault::Refuse(400, "invalid")]);
+        let id = hub.request(&key, command);
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("expected a definite refusal");
+        };
+        assert!(
+            !error.is_uncertain(),
+            "expected a definite refusal: {error}"
+        );
+        assert_eq!(server.commands("s1"), [body.clone(), body]);
+        hub.shutdown();
+    }
+}
+
+#[test]
 fn explicit_steer_names_the_turn_on_the_wire() {
     let (server, hub, key) = rig();
     let id = hub.request(

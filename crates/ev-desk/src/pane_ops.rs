@@ -84,10 +84,18 @@ impl Desk {
     /// Projects only the command selection for legacy command/API readers.
     pub(crate) fn derive_selection(&mut self) {
         let selected = self.command_resource();
+        if let Some(request) = self.preview_return
+            && (request.pane != self.panes.command()
+                || selected != Some(Resource::View(request.preview))
+                || self.covered())
+        {
+            self.preview_return = None;
+        }
         // a page (Home, Settings) leaves the last conversation active, as
         // it was when pages covered the column: commands and the menus
         // still name it, though it does not show
-        if !matches!(selected, Some(Resource::Page(_))) {
+        if !matches!(selected, Some(Resource::Page(serial)) if self.pages.kind(serial) != Some(crate::pages::Page::Pending))
+        {
             let owner = selected
                 .and_then(|resource| self.resource_owner(resource))
                 .and_then(|owner| self.tabs.find(owner));
@@ -101,7 +109,11 @@ impl Desk {
             Some(Resource::Page(serial)) => self.pages.kind(serial),
             _ => None,
         };
-        self.settings_open = page == Some(crate::pages::Page::Settings);
+        let settings_open = page == Some(crate::pages::Page::Settings);
+        if self.settings_open && !settings_open {
+            self.settings.providers.cancel_recovery();
+        }
+        self.settings_open = settings_open;
         self.home_shown = page == Some(crate::pages::Page::Home);
     }
 
@@ -196,6 +208,11 @@ impl Desk {
                 }
             }
             Resource::View(serial) => self.show_view(serial),
+            Resource::Page(serial)
+                if self.pages.kind(serial) == Some(crate::pages::Page::Settings) =>
+            {
+                self.set_settings_open(true);
+            }
             Resource::Page(_) => {
                 self.panes.select(resource);
                 self.derive_selection();
@@ -317,10 +334,12 @@ impl Desk {
             Resource::View(serial) => self.close_view(serial),
             Resource::Page(serial) => match self.pages.kind(serial) {
                 Some(crate::pages::Page::Home) => self.close_start(),
+                Some(crate::pages::Page::Pending) => self.close_pending_start(serial),
                 Some(crate::pages::Page::Settings) => {
-                    // edits that would be lost ask first, in view
-                    self.panes.select(resource);
-                    self.derive_selection();
+                    if self.settings.blocks_close() {
+                        // show the confirmation even when Settings is hidden
+                        self.set_settings_open(true);
+                    }
                     self.request_close_settings();
                 }
                 None => {}
@@ -440,6 +459,30 @@ impl Desk {
 
     pub(crate) fn presented_resource(&self, cx: &EventCx, target: Option<Id>) -> Option<Resource> {
         self.resource_in(cx.geometry(), target)
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn probe_presented_resource_at(
+        &self,
+        geometry: Geometry<'_>,
+        point: ev_draw::geom::Point,
+    ) -> Option<Resource> {
+        self.presented_resource_at(geometry, point)
+    }
+
+    pub(crate) fn presented_resource_at(
+        &self,
+        geometry: Geometry<'_>,
+        point: ev_draw::geom::Point,
+    ) -> Option<Resource> {
+        if geometry.hit(point).is_some_and(|node| node.in_float()) {
+            return None;
+        }
+        self.panes.selected().find(|&resource| {
+            geometry
+                .get(resource_node(resource))
+                .is_some_and(|node| node.rect().intersect(node.clip()).contains(point))
+        })
     }
 
     pub(crate) fn resource_in(

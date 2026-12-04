@@ -193,7 +193,7 @@ fn answer_feed_rows(snap: &SessionSnap) -> impl Iterator<Item = &Row> {
         .filter(|r| matches!(&*r.body, RowBody::Text(block) if block.role == Role::Answer))
 }
 
-fn check_list_prefixes(text: &str, prefixes: impl IntoIterator<Item = usize>) {
+fn check_markdown_prefixes(text: &str, prefixes: impl IntoIterator<Item = usize>) {
     let mut folder = open_turn();
     let mut previous = folder.snapshot(Duration::ZERO);
     let mut from = 0;
@@ -261,7 +261,7 @@ fn flat_list_streams_each_prefix_with_the_full_parsers_rows() {
             .map(|(at, _)| at)
             .skip(1)
             .chain([text.len()]);
-        check_list_prefixes(text, prefixes);
+        check_markdown_prefixes(text, prefixes);
     }
 }
 
@@ -274,11 +274,52 @@ fn flat_list_falls_back_across_a_top_level_boundary_in_one_delta() {
     ];
     let text = chunks.concat();
     let mut end = 0;
-    check_list_prefixes(
+    check_markdown_prefixes(
         &text,
         chunks.map(|chunk| {
             end += chunk.len();
             end
         }),
     );
+}
+
+#[test]
+fn quoted_paragraphs_match_the_full_parser_at_every_prefix() {
+    for text in [
+        "> One paragraph.\n>\n> Another paragraph.\n>\n> The last one.\n",
+        "Before the quote.\n\n> One paragraph.\n> \n> Another paragraph.\n\nAfter the quote.",
+        "> One paragraph.\n>\n> Another paragraph.\nLazy continuation\n\nOutside.",
+        "> One paragraph.\n>\n> Another paragraph.\n> Marked continuation\n",
+        "> One paragraph.\n>\n> Another paragraph.\n>\n> > Nested quote.\n",
+        "> One paragraph.\n>\n> Another paragraph.\n> ---\n",
+        "> One paragraph.\n>\n> Another paragraph with **marks**.\n",
+        "> One paragraph.\r\n>\r\n> Another paragraph.\r\n",
+        "> One paragraph.\n>\n> Another paragraph.\n>\n> ",
+    ] {
+        check_markdown_prefixes(text, 1..=text.len());
+    }
+}
+
+#[test]
+fn partial_table_rows_and_shape_changes_match_the_full_parser() {
+    let table = "| label | value |\n|---|---:|\n| alpha | 12 |\n| alpha | 12 |\n";
+    for tail in [
+        "| alpha | 12 |\n",
+        "| much wider | 12 |\n",
+        "| alpha | no |\n",
+        "| escaped\\|pipe | 12 |",
+        "| alpha |",
+        "alpha | 12\n",
+        "---x | 12 |\n",
+        "\u{a0}\n| much wider | 12 |\n",
+        "\nOutside the table.\n",
+    ] {
+        let text = format!("{table}{tail}");
+        check_markdown_prefixes(
+            &text,
+            tail.char_indices()
+                .map(|(at, _)| table.len() + at)
+                .chain([text.len()]),
+        );
+    }
 }

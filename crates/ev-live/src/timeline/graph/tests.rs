@@ -251,7 +251,7 @@ fn parallel_descendants_use_union_for_self_and_sum_for_aggregate() {
     let graph = built(&own, None, now);
     let leaf = child(child(&graph.children[0], "tools"), "codemode");
     assert_eq!((leaf.aggregate_ms, leaf.inclusive_ms), (15_000, 12_000));
-    assert_eq!(child(leaf, "self / waiting").aggregate_ms, 9_000);
+    assert_eq!(child(leaf, "Unattributed within call").aggregate_ms, 9_000);
 }
 
 // pinned depth_tests.rs:277-313, represented by the current flat nodes
@@ -280,7 +280,7 @@ fn followed_turn_containers_flatten_and_leave_gaps_as_self() {
     );
     let leaf = child(child(&graph.children[0], "subagent"), "task");
     assert_eq!((leaf.aggregate_ms, leaf.inclusive_ms), (12_000, 12_000));
-    assert_eq!(child(leaf, "self / waiting").aggregate_ms, 6_000);
+    assert_eq!(child(leaf, "Unattributed within call").aggregate_ms, 6_000);
     assert_eq!(child(leaf, "historical").aggregate_ms, 6_000);
     assert!(leaf.children.iter().all(|f| f.key.kind != Some(Kind::Turn)));
 }
@@ -320,7 +320,7 @@ fn queued_child_work_covers_time_and_multiple_turn_gaps_stay_self() {
         3,
         "also clipped to child turn"
     );
-    assert_eq!(child(task, "self / waiting").aggregate_ms, 6);
+    assert_eq!(child(task, "Unattributed within call").aggregate_ms, 6);
 }
 
 // pinned depth_tests.rs:316-338.
@@ -398,7 +398,7 @@ fn long_hints_have_eighty_characters_without_the_chart_prefix() {
 }
 
 #[test]
-fn prompt_normalization_merges_but_kind_and_operation_labels_stay_distinct() {
+fn repeated_prompts_remain_separate_and_operation_kinds_stay_distinct() {
     let (t, now) = fixture();
     let mut timeline = (*derived(&t, now)).clone();
     let mut first = (**timeline.turns.get(0).unwrap()).clone();
@@ -406,11 +406,13 @@ fn prompt_normalization_merges_but_kind_and_operation_labels_stay_distinct() {
     // the transcript-derived prompt is normalized and cut before any merge.
     assert_eq!(expected.chars().count(), 80);
     first.nodes[0].span.label = "same prompt".into();
-    let second = first.clone();
+    let mut second = first.clone();
+    second.entry += 1;
     timeline.turns = [Arc::new(first), Arc::new(second)].into_iter().collect();
     let graph = built(&timeline, None, now);
-    assert_eq!(graph.children.len(), 1);
-    assert_eq!(graph.children[0].inclusive_ms, 84_000);
+    assert_eq!(graph.children.len(), 2);
+    assert_eq!(graph.children[0].inclusive_ms, 42_000);
+    assert_ne!(graph.children[0].turn, graph.children[1].turn);
     let mut a = node(Kind::Tool, "a", 0, 10, 1);
     a.graph = GraphMeta::Tool("A".into());
     let mut b = a.clone();
@@ -439,7 +441,7 @@ fn prompt_normalization_merges_but_kind_and_operation_labels_stay_distinct() {
 }
 
 #[test]
-fn transcript_prompts_merge_after_whitespace_normalization_and_eighty_chars() {
+fn transcript_prompts_are_normalized_without_merging_turns() {
     let mut events = vec![
         serde_json::from_value::<Event>(json!({"seq": 1,
         "time": "2026-11-01T00:00:00Z", "type": "session", "session": {"id": "root"}}))
@@ -480,9 +482,8 @@ fn transcript_prompts_merge_after_whitespace_normalization_and_eighty_chars() {
     assert_eq!(labels[0].chars().count(), 80);
     assert!(!labels[0].contains('\n'));
     let graph = built(&timeline, None, now);
-    assert_eq!(graph.children.len(), 1);
-    assert_eq!(graph.children[0].inclusive_ms, 6_000);
-    assert_eq!(graph.children[0].aggregate_ms, 6_000);
+    assert_eq!(graph.children.len(), 2);
+    assert!(graph.children.iter().all(|turn| turn.inclusive_ms == 3_000));
 }
 
 #[test]
@@ -605,7 +606,7 @@ fn clipping_includes_queued_and_preserves_invocation_floors_before_merge() {
     assert_eq!(
         (
             leaf.aggregate_ms,
-            child(leaf, "self / waiting").aggregate_ms
+            child(leaf, "Unattributed within call").aggregate_ms
         ),
         (1, 1)
     );
@@ -679,4 +680,30 @@ fn open_work_uses_only_explicit_as_of_and_saturating_durations() {
         node(Kind::Model, "m", i64::MIN, i64::MAX, 1),
     ]);
     assert_eq!(built(&wide, None, 0).aggregate_ms, i64::MAX);
+}
+
+#[test]
+fn turn_attribution_counts_overlap_once_and_retains_untimed_turns() {
+    let timeline = session(vec![
+        node(Kind::Turn, "sample", 0, 10_000, 0),
+        node(Kind::Tool, "left", 1_000, 6_000, 1),
+        node(Kind::Tool, "right", 3_000, 8_000, 1),
+    ]);
+    let graph = built(&timeline, None, 10_000);
+    let turn = graph.children[0].turn.as_ref().unwrap();
+    assert_eq!(
+        (turn.activity_ms, turn.covered_ms, turn.end - turn.start),
+        (10_000, 7_000, 10_000)
+    );
+    let graph = built(&timeline, Some((4_000, 7_000)), 10_000);
+    let turn = graph.children[0].turn.as_ref().unwrap();
+    assert_eq!((turn.activity_ms, turn.covered_ms), (5_000, 3_000));
+
+    let timeline = session(vec![node(Kind::Turn, "untimed", 0, 10_000, 0)]);
+    let graph = built(&timeline, None, 10_000);
+    let turn = graph.children[0].turn.as_ref().unwrap();
+    assert_eq!(
+        (turn.activity_ms, turn.covered_ms, turn.end),
+        (0, 0, 10_000)
+    );
 }

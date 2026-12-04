@@ -181,3 +181,102 @@ pub(super) fn adversarial_tail(run: &mut Run) {
 pub(super) fn adversarial_fence(run: &mut Run) {
     stream(run, &Words(5).fence(256 << 10));
 }
+
+pub(super) enum Growth {
+    List,
+    NestedList,
+    Quote,
+    Table,
+    Paragraph,
+    Fence,
+}
+
+impl Growth {
+    fn text(self, bytes: usize) -> String {
+        let (head, row) = match self {
+            Self::List => ("", "- an ordinary plain sibling item\n"),
+            Self::NestedList => ("", "- a parent item\n  - a nested item\n"),
+            Self::Quote => ("", "> An ordinary quote paragraph.\n>\n"),
+            Self::Table => ("| label | value |\n|---|---:|\n", "| alpha | 12 |\n"),
+            Self::Paragraph => ("", "An ordinary sentence in the open paragraph. "),
+            Self::Fence => ("```rust\n", "let value = another_value();\n"),
+        };
+        let mut text = String::from(head);
+        text.push_str(&row.repeat(bytes.div_ceil(row.len())));
+        text.truncate(bytes);
+        text
+    }
+}
+
+/// Samples 32 fixed-size deltas after a warm prefix. The previous snapshot
+/// stays alive during publish, as it would on the reader. Measuring only
+/// inserts within the same top-level block keeps sizes comparable.
+pub(super) fn growth(run: &mut Run, block: Growth, bytes: usize) {
+    let text = block.text(bytes + DELTA * GROWTH_DELTAS);
+    measure_growth(run, &text, bytes);
+}
+
+const GROWTH_DELTAS: usize = 32;
+
+/// Use complete rows, so a stable append stays stable even between
+/// deltas. Only the last delta can change the shared column shape.
+pub(super) fn table_growth(run: &mut Run, last_row: &str) {
+    const HEADER: &str = "| label | value |\n|---|---:|\n";
+    const ROW: &str = "| alpha | 12  |\n";
+    let mut text = String::from(HEADER);
+    text.push_str(&ROW.repeat((128 << 10) / ROW.len()));
+    let from = text.len();
+    assert_eq!(last_row.len(), ROW.len());
+    text.push_str(&ROW.repeat(GROWTH_DELTAS * DELTA / ROW.len() - 1));
+    text.push_str(last_row);
+    measure_growth(run, &text, from);
+}
+
+fn measure_growth(run: &mut Run, text: &str, bytes: usize) {
+    let mut folder = Folder::new("stream".into());
+    folder.apply([
+        event(1, "session", &json!({"id":"stream","cwd":"/work"})),
+        event(2, "turn.start", &json!({"id":"t1"})),
+        event(
+            0,
+            "text",
+            &json!({"turn":"t1","offset":0,"delta":&text[..bytes]}),
+        ),
+    ]);
+    let mut shown = folder.snapshot(Duration::ZERO);
+    let mut totals = (0, 0, 0, 0, 0);
+    let mut max_changed = 0;
+    let mut changed = 0;
+    for offset in (bytes..text.len()).step_by(DELTA) {
+        let delta = event(
+            0,
+            "text",
+            &json!({"turn":"t1","offset":offset,"delta":&text[offset..offset + DELTA]}),
+        );
+        crate::row::markdown_work::start();
+        let (after, sample) = measure(|| {
+            folder.apply([delta]);
+            folder.snapshot(Duration::ZERO)
+        });
+        let (markdown_bytes, table_cells) = crate::row::markdown_work::finish();
+        changed = 0;
+        after.rows.diff(&shown.rows, crate::row::Row::same, |edit| {
+            changed += edit.new.len().max(edit.old.len());
+        });
+        max_changed = max_changed.max(changed);
+        totals.0 += sample.nanos;
+        totals.1 += sample.alloc_bytes;
+        totals.2 += markdown_bytes;
+        totals.3 += table_cells;
+        totals.4 += changed;
+        run.record(sample);
+        shown = after;
+    }
+    run.note("total_ns_32_deltas", float(totals.0));
+    run.note("allocated_bytes_32_deltas", float(totals.1));
+    run.note("markdown_input_bytes", float(totals.2 as u64));
+    run.note("table_shape_cells", float(totals.3 as u64));
+    run.note("changed_rows_total", float(totals.4 as u64));
+    run.note("changed_rows_max", float(max_changed as u64));
+    run.note("changed_rows_last_delta", float(changed as u64));
+}

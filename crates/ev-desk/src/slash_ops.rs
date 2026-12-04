@@ -46,7 +46,7 @@ fn change_planning(
     } else {
         composer.claim_if_needed(hub, key);
         let id = hub.request(key, Cmd::Planning { enabled });
-        composer.aim_request(id, "change Plan mode", Aim::Plan);
+        composer.planning_request(id, enabled);
         return true;
     }
     false

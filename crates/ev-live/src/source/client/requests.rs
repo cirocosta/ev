@@ -32,12 +32,28 @@ use crate::source::{
     DirectoryError, DirectoryFailure, DocumentImageRequest, FolderRead, FolderRoute,
 };
 
+async fn session_transport(
+    inner: &Inner,
+    machine: &str,
+    route: Option<&crate::DirectoryRoute>,
+) -> Result<Transport, RequestError> {
+    if let Some(route) = route {
+        inner
+            .registry
+            .transport_on_route(machine, route)
+            .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))
+    } else {
+        transport_of(inner, machine).await
+    }
+}
+
 pub(super) async fn run(
     inner: Arc<Inner>,
     session: SessionKey,
     command: Command,
+    route: Option<crate::DirectoryRoute>,
 ) -> Result<Option<command::TitleEdit>, RequestError> {
-    let transport = transport_of(&inner, &session.machine).await?;
+    let transport = session_transport(&inner, &session.machine, route.as_ref()).await?;
     let (switch, unavailable) = (command.may_act_unseen(), command.unavailable_is_open());
     let result = send(&transport, &session.id, command).await;
     // the command may have changed the session's summary.
@@ -143,6 +159,7 @@ async fn send(
             id,
             text,
             lineage,
+            expected_planning,
             attachments,
         } => {
             let input = Input {
@@ -157,7 +174,8 @@ async fn send(
                     session,
                     &Wire::PlanInput(command::PlanInputCommand {
                         lineage,
-                        allow_plan_off: true,
+                        allow_plan_off: false,
+                        expected_planning: Some(expected_planning),
                         input: (&input).into(),
                     }),
                 )
@@ -476,9 +494,13 @@ pub(super) async fn create_volume_session(
     machine: Arc<str>,
     create: ev_client::VolumeSessionCreate,
     route: Option<crate::DirectoryRoute>,
+    progress: Box<dyn Fn(&str) + Send>,
 ) -> Result<SessionKey, RequestError> {
-    let moved =
-        || RequestError::new("The machine connection changed. Open the pull request again.");
+    let moved = || {
+        RequestError::new(
+            "The machine connection changed; the original route is no longer available.",
+        )
+    };
     let client = if route.is_none() {
         Some(client_of(&inner, &machine).await?)
     } else {
@@ -486,6 +508,7 @@ pub(super) async fn create_volume_session(
     };
     let target = Arc::clone(&machine);
     let registry_owner = Arc::clone(&inner);
+    let launch_route = route.clone();
     let answer = tokio::task::spawn_blocking(move || {
         let client = if let Some(route) = &route {
             let registry = &registry_owner.registry;
@@ -498,7 +521,12 @@ pub(super) async fn create_volume_session(
             client.expect("unbound start has a client")
         };
         client
-            .create_volume_session(&create, |_| std::ops::ControlFlow::Continue(()))
+            .create_volume_session(&create, |step| {
+                if let Some(step) = step {
+                    progress(step);
+                }
+                std::ops::ControlFlow::Continue(())
+            })
             .map_err(|error| failure(&error, true, true))
     })
     .await;
@@ -507,6 +535,13 @@ pub(super) async fn create_volume_session(
     let info = answer.map_err(|_| {
         RequestError::Uncertain("the preparation worker did not return a result".into())
     })??;
+    if launch_route.as_ref().is_some_and(|route| {
+        !route.is_current() || &inner.registry.directory_route(&machine) != route
+    }) {
+        return Err(RequestError::Uncertain(
+            "the session may be ready on the original route, which is no longer available".into(),
+        ));
+    }
     Ok(SessionKey {
         machine,
         id: info.id.into(),
@@ -1187,13 +1222,14 @@ pub(super) async fn upload(
     session: SessionKey,
     image: Image,
     progress: Arc<dyn Fn(usize) + Send + Sync>,
+    route: Option<crate::DirectoryRoute>,
 ) -> Result<ev_protocol::Attachment, UploadError> {
     let name: Arc<str> = image.name.as_str().into();
     let failed = |reason: &str| UploadError::Failed {
         name: Arc::clone(&name),
         reason: reason.into(),
     };
-    let transport = transport_of(&inner, &session.machine)
+    let transport = session_transport(&inner, &session.machine, route.as_ref())
         .await
         .map_err(|error| failed(&error.to_string()))?;
     let uploaded = transport
@@ -1392,7 +1428,12 @@ mod provider_tests {
             code: String::from(code),
             text: "source read failed".into(),
         };
-        assert!(!failure(&refusal("source_unavailable"), true, true).is_uncertain());
+        for code in ["source_unavailable", "invalid", "conflict", "busy"] {
+            assert!(
+                !failure(&refusal(code), true, true).is_uncertain(),
+                "{code}"
+            );
+        }
         for error in [
             refusal("unavailable"),
             refusal(""),

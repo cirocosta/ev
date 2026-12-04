@@ -152,6 +152,17 @@ impl Registry {
             .map(|known| known.transport.clone())
     }
 
+    /// Selects the original registration and its transport in one lock.
+    pub(super) fn transport_on_route(
+        &self,
+        machine: &str,
+        route: &crate::DirectoryRoute,
+    ) -> Option<Transport> {
+        let state = self.state.lock();
+        let known = state.machines.get(machine)?;
+        Arc::ptr_eq(&known.current, &route.current).then(|| known.transport.clone())
+    }
+
     /// The route to `machine`, with a wake for its endpoint changing. The
     /// transport and the generation are read together.
     pub(super) fn routed(&self, machine: &str) -> Option<Routed> {
@@ -208,6 +219,15 @@ impl Registry {
             .get(machine)
             .map_or(&state.absent, |known| &known.current);
         crate::DirectoryRoute::new(Arc::clone(current), changed)
+    }
+
+    pub(super) fn registered_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
+        let state = self.state.lock();
+        let known = state.machines.get(machine)?;
+        Some(crate::DirectoryRoute::new(
+            Arc::clone(&known.current),
+            self.changed.subscribe(),
+        ))
     }
 
     /// Whether this one-shot route still exists in the same registration
@@ -468,6 +488,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn registered_route_tracks_only_the_named_machine() {
+        let server = |machine: &str, address| Server {
+            machine: machine.to_owned(),
+            client: Client::from_url(address, "regression").unwrap(),
+            local: false,
+            host: None,
+            build: String::new(),
+        };
+        let registry = Registry::new();
+        let now = Instant::now();
+        let absent = registry.directory_route("alpha");
+        assert!(registry.registered_route("alpha").is_none());
+        registry.found(vec![server("beta", "http://127.0.0.1:1234")], now);
+        assert!(!absent.is_current(), "the folder cache still expires");
+        assert!(registry.registered_route("alpha").is_none());
+
+        registry.found(vec![server("alpha", "http://127.0.0.1:1235")], now);
+        let first = registry.registered_route("alpha").unwrap();
+        registry.found(vec![server("alpha", "http://127.0.0.1:1236")], now);
+        assert!(!first.is_current());
+        assert!(Some(first) != registry.registered_route("alpha"));
+    }
+
+    #[test]
     fn cached_directories_expire_when_the_same_name_changes_route() {
         let server = |address| Server {
             machine: "remote".to_owned(),
@@ -483,6 +527,7 @@ mod tests {
         let first = known.routed("remote").unwrap();
         let first_stamp = known.directory_route("remote");
         assert!(first_stamp.is_current());
+        assert!(known.transport_on_route("remote", &first_stamp).is_some());
         assert!(!absent.is_current(), "a registration ends an absence");
 
         known.found(vec![server("http://127.0.0.1:1235")], now);
@@ -491,10 +536,14 @@ mod tests {
         assert!(!first_stamp.is_current());
         assert!(!known.holds_route("remote", &first));
         assert!(second_stamp.is_current());
+        assert!(known.transport_on_route("remote", &first_stamp).is_none());
+        assert!(known.transport_on_route("remote", &second_stamp).is_some());
 
         known.found(Vec::new(), now);
         known.forget("remote");
         assert!(!second_stamp.is_current());
         assert!(!known.holds_route("remote", &second));
+        known.found(vec![server("http://127.0.0.1:1235")], now);
+        assert!(known.transport_on_route("remote", &second_stamp).is_none());
     }
 }

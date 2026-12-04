@@ -641,6 +641,8 @@ pub struct MdPreview {
     pub(crate) presented_node: Option<Id>,
     /// Names this preview's requests.
     generation: u64,
+    /// Invalidates an outstanding parse when its source is replaced.
+    source_epoch: u64,
     image_source: Option<images::Source>,
     image_ticket: u64,
     /// The file load and revision of the editor text these rows show.
@@ -724,6 +726,7 @@ impl MdPreview {
             expanded: None,
             presented_node: None,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+            source_epoch: 0,
             image_source: None,
             image_ticket: 0,
             shown: None,
@@ -801,6 +804,15 @@ impl MdPreview {
         self.view
             .layout()
             .is_some_and(|l| !l.needs_frame && l.placeholders == 0)
+    }
+
+    pub(crate) fn navigate_line(&mut self, line: u32, revision: Option<FileRevision>) {
+        if self.shows_revision(revision) && self.words().is_none() {
+            self.want_line = None;
+            self.show_line(line);
+        } else {
+            self.want_line = Some(line);
+        }
     }
 
     /// Puts the piece that holds `line` of the file at the top.
@@ -1102,7 +1114,8 @@ impl MdPreview {
 
     /// Whether a finished scan waits for the next frame.
     pub fn search_ready(&self) -> bool {
-        self.search.as_ref().is_some_and(Search::ready)
+        // the status page has no rows and does not poll Find
+        self.words().is_none() && self.search.as_ref().is_some_and(Search::ready)
     }
 
     /// The query changed: scan the rows for it (cut at 4 KiB).

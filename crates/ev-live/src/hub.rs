@@ -347,6 +347,8 @@ struct Entry {
     cancel: CancellationToken,
     /// The queue of the session's commands, made with the first.
     queue: Option<Sender<Queued>>,
+    /// Writes for a started session must not go to a replacement machine.
+    start_route: Option<crate::DirectoryRoute>,
     /// What the hub tells the follow of this client's commands.
     locals: UnboundedSender<Local>,
     voice_captions: CancellationToken,
@@ -1030,6 +1032,21 @@ impl Hub {
         open_session(&self.inner, session)
     }
 
+    /// Pins writes on this open follow to the registration that started it.
+    pub fn pin_start_route(&self, session: &SessionKey, route: crate::DirectoryRoute) {
+        let mut follows = self.inner.follows.lock();
+        let entry = follows
+            .by_key
+            .get_mut(session)
+            .filter(|e| e.opened > 0)
+            .expect("pinning a started session requires an open follow");
+        if let Some(old) = &entry.start_route {
+            assert_eq!(old, &route, "an open follow cannot be retargeted");
+        } else {
+            entry.start_route = Some(route);
+        }
+    }
+
     /// Shows (`open`) or hides the child session under a `Child` row of
     /// `parent`'s rows. `call` is the id of that row, `RowBody::Child`.
     /// The row can also be one of an open child's own rows, as the
@@ -1154,23 +1171,42 @@ impl Hub {
         });
     }
 
+    /// Captures the current registration for a volume launch and its retries.
+    pub fn volume_start_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
+        self.inner.source.directory_route(machine)
+    }
+
+    /// Identifies the current registration of this machine, if any.
+    pub fn registered_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
+        self.inner.source.registered_route(machine)
+    }
+
     /// Prepares a session on `machine` and completes only once the volume is ready.
     pub fn create_volume_session(
         &self,
         machine: &str,
+        route: Option<crate::DirectoryRoute>,
         create: ev_client::VolumeSessionCreate,
+        progress: impl Fn(&str) + Send + 'static,
         done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
     ) {
-        self.start_volume(machine, None, create, done);
+        self.start_volume(machine, route, create, Box::new(progress), done);
     }
 
     pub fn create_routed_volume_session(
         &self,
         scope: &crate::github_pulls::Scope,
         create: ev_client::VolumeSessionCreate,
+        progress: impl Fn(&str) + Send + 'static,
         done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
     ) {
-        self.start_volume(&scope.machine, Some(scope.route.clone()), create, done);
+        self.start_volume(
+            &scope.machine,
+            Some(scope.route.clone()),
+            create,
+            Box::new(progress),
+            done,
+        );
     }
 
     fn start_volume(
@@ -1178,6 +1214,7 @@ impl Hub {
         machine: &str,
         route: Option<crate::DirectoryRoute>,
         create: ev_client::VolumeSessionCreate,
+        progress: Box<dyn Fn(&str) + Send>,
         done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
     ) {
         let Ok(permit) = Arc::clone(&self.inner.volume_starts).try_acquire_owned() else {
@@ -1193,10 +1230,15 @@ impl Hub {
                 Some(route) => {
                     inner
                         .source
-                        .create_routed_volume_session(machine, route, create)
+                        .create_routed_volume_session(machine, route, create, progress)
                         .await
                 }
-                None => inner.source.create_volume_session(machine, create).await,
+                None => {
+                    inner
+                        .source
+                        .create_volume_session(machine, create, progress)
+                        .await
+                }
             };
             drop(permit);
             done(answer);
@@ -1813,8 +1855,14 @@ impl Hub {
         let inner = Arc::clone(&self.inner);
         let session = session.clone();
         let progress: Arc<dyn Fn(usize) + Send + Sync> = Arc::new(progress);
+        let route = inner
+            .follows
+            .lock()
+            .by_key
+            .get(&session)
+            .and_then(|e| e.start_route.clone());
         self.inner.handle.spawn(async move {
-            done(upload_in(&inner, session, image, progress).await);
+            done(upload_in(&inner, session, image, progress, route).await);
         });
     }
 
@@ -2805,6 +2853,7 @@ fn open_session(inner: &Arc<Inner>, session: SessionKey) -> Slot<SessionSnap> {
             slot: slot.clone(),
             cancel,
             queue: None,
+            start_route: None,
             locals,
             voice_captions: CancellationToken::new(),
             opened: 1,
@@ -3065,6 +3114,7 @@ fn request_in(inner: &Arc<Inner>, session: &SessionKey, command: Command) -> Req
         }
         _ => {}
     }
+    let route = entry.start_route.clone();
     let queue = entry.queue.get_or_insert_with(|| {
         let (queue, waiting) = mpsc::channel(request::QUEUE);
         inner.tasks.spawn_on(
@@ -3083,7 +3133,7 @@ fn request_in(inner: &Arc<Inner>, session: &SessionKey, command: Command) -> Req
     });
     // counted first, so the publisher never sees an outcome before it.
     let _ = inner.notes.send(Note::Queued(session.clone(), id));
-    let sent = queue.try_send(Queued { id, command });
+    let sent = queue.try_send(Queued { id, command, route });
     drop(follows);
     if let Err(error) = sent {
         // the follow shows no input that never left.
@@ -3136,6 +3186,7 @@ async fn upload_in(
     session: SessionKey,
     image: Image,
     progress: Arc<dyn Fn(usize) + Send + Sync>,
+    route: Option<crate::DirectoryRoute>,
 ) -> Result<Attachment, UploadError> {
     let name: Arc<str> = image.name.as_str().into();
     let Ok(_permit) = inner.uploads.acquire().await else {
@@ -3144,7 +3195,14 @@ async fn upload_in(
             reason: "the hub is shutting down".into(),
         });
     };
-    inner.source.upload(session, image, progress).await
+    if let Some(route) = route {
+        inner
+            .source
+            .upload_on_route(session, image, progress, route)
+            .await
+    } else {
+        inner.source.upload(session, image, progress).await
+    }
 }
 
 /// The task of a memory watch: connect, deliver, connect again.

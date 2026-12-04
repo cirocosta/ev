@@ -1292,16 +1292,23 @@ fn modal_tiles(rig: &crate::common::Rig) -> Vec<ev_draw::image::ImageKey> {
 
 #[test]
 fn theme_change_replaces_modal_tiles_without_changing_its_owner_or_inline_reader() {
+    use ev_draw::{color::PaletteIndex, image::ImageState};
     use std::{sync::Arc, time::Duration};
     let mut rig = fixture();
-    let point = body(&mut rig);
-    pointer(&mut rig, PointerKind::Down, Button::Left, point);
-    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    let overview = open_settled(&mut rig);
+    let clip = overview[0].1.clip;
+    rig.send(Event::Magnify(ev_host::Magnify::new(
+        7.0,
+        (clip[0] + clip[2] / 2.0, clip[1] + clip[3] / 2.0),
+    )));
     rig.pump();
     assert!(rig.images.wait_idle(Duration::from_secs(20)));
     rig.pump();
     let old = modal_tiles(&rig);
-    assert_ne!(old.as_slice(), []);
+    assert!(
+        old.iter()
+            .any(|key| !overview.iter().any(|(draw, _)| draw.key == *key))
+    );
     let sources = Arc::clone(
         rig.desk()
             .shown_preview()
@@ -1316,8 +1323,23 @@ fn theme_change_replaces_modal_tiles_without_changing_its_owner_or_inline_reader
     rig.pump();
     assert!(rig.rect_of("Expanded diagram").is_some());
     let new = modal_tiles(&rig);
-    assert_ne!(new.as_slice(), []);
-    assert_ne!(old, new);
+    assert!(!new.is_empty());
+    assert!(new.iter().all(|key| !old.contains(key)));
+    let bg = ev_desk::theme::palette(false).get(PaletteIndex(ev_desk::theme::role::BG));
+    assert!(
+        new.iter().all(|key| {
+            let ImageState::Ready(image) = rig.images.peek(*key) else {
+                return false;
+            };
+            image
+                .pixels()
+                .unwrap()
+                .data()
+                .chunks_exact(4)
+                .any(|pixel| pixel == [bg.r, bg.g, bg.b, 255])
+        }),
+        "every resolved modal tile has the current canvas color"
+    );
     assert!(Arc::ptr_eq(
         &sources,
         rig.desk()

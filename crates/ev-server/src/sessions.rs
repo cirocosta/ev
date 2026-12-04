@@ -187,6 +187,7 @@ pub(crate) fn command(call: &Call) -> Reply {
                 plan.input.into(),
                 &plan.lineage,
                 plan.allow_plan_off,
+                plan.expected_planning,
             )?;
         }
         Command::Shell(shell) => session.submit_shell(client, shell)?,

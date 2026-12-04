@@ -1382,11 +1382,14 @@ fn planning_receipt_orders_normal_send_and_explicit_steer() {
         event(2, "turn.start", serde_json::json!({"id":"turn-a"}));
         ui.live = true;
         ui.lineage = Some("journal".into());
-        let receipt = Update::PlanningAccepted(ev_protocol::command::Accepted {
-            seq: 3,
-            lineage: Some("journal".into()),
-            ..Default::default()
-        });
+        let receipt = Update::PlanningAccepted(
+            ev_protocol::command::Accepted {
+                seq: 3,
+                lineage: Some("journal".into()),
+                ..Default::default()
+            },
+            true,
+        );
         if staged {
             ui.planning_waiting = true;
             ui.recover_draft("draft");
@@ -1411,15 +1414,20 @@ fn planning_receipt_orders_normal_send_and_explicit_steer() {
             )
             .unwrap();
         }
-        let Update::Finished(Completion {
-            failure: Failure::Input(input),
-            ..
-        }) = finished
+        let Update::Finished(Completion { failure, .. }) = finished
             .recv_timeout(Duration::from_secs(5))
             .unwrap()
             .update
         else {
             panic!("expected input submission");
+        };
+        let input = match failure {
+            Failure::Input(input) if !staged => input,
+            Failure::PlanInput(input, lineage, true) if staged => {
+                assert_eq!(lineage, "journal");
+                input
+            }
+            _ => panic!("wrong input guard"),
         };
         assert_eq!(
             input.mode,
@@ -1432,6 +1440,63 @@ fn planning_receipt_orders_normal_send_and_explicit_steer() {
         assert_eq!(input.turn.as_deref(), explicit.then_some("turn-a"));
         assert_eq!(input.text, "draft");
     }
+}
+
+#[test]
+fn staged_plan_send_keeps_its_guard_only_until_a_definitive_refusal() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.lineage = Some("journal".into());
+    let (reports, finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    let next = || match finished
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .update
+    {
+        Update::Finished(Completion { failure, .. }) => failure,
+        _ => panic!("expected input submission"),
+    };
+    ui.planning_waiting = true;
+    ui.recover_draft("draft");
+    ui.send_line("draft".into(), "steer").unwrap();
+    assert!(finished.try_recv().is_err());
+    ui.update(Update::PlanningAccepted(
+        ev_protocol::command::Accepted {
+            seq: 0,
+            lineage: Some("journal".into()),
+            ..Default::default()
+        },
+        false,
+    ))
+    .unwrap();
+    let first = next();
+    let Failure::PlanInput(ref input, ref lineage, false) = first else {
+        panic!("expected the Go selection, independent of the feed");
+    };
+    assert_eq!(lineage, "journal");
+    let id = input.id.clone();
+    ui.failed(&Error::Message("response lost".into()), first)
+        .unwrap();
+    assert_eq!(&*ui.draft, "draft");
+    ui.send_line("draft".into(), "queue").unwrap();
+    let retry = next();
+    assert!(
+        matches!(&retry, Failure::PlanInput(input, lineage, false) if input.id == id && lineage == "journal")
+    );
+    ui.failed(
+        &Error::Client(ev_client::Error::Refused {
+            status: 409,
+            code: "conflict".into(),
+            text: "Plan selection changed".into(),
+        }),
+        retry,
+    )
+    .unwrap();
+    assert_eq!(&*ui.draft, "draft");
+    ui.send_line("draft".into(), "queue").unwrap();
+    assert!(matches!(next(), Failure::Input(input) if input.id != id && input.text == "draft"));
 }
 
 #[test]

@@ -157,12 +157,13 @@ fn a_send_during_plan_confirmation_queues_only_for_a_matching_receipt() {
         .join("\n");
     let event =
         r#"{"seq":5,"time":"2026-10-18T10:00:01Z","type":"planning","planning":{"enabled":true}}"#;
-    for (feed_first, next_turn, lineage, refused) in [
-        (false, false, "fixture", false),
-        (true, false, "fixture", false),
-        (true, true, "fixture", false),
-        (false, false, "old", false),
-        (false, false, "fixture", true),
+    for (feed_first, next_turn, flipped, lineage, refused) in [
+        (false, false, false, "fixture", false),
+        (true, false, false, "fixture", false),
+        (true, true, false, "fixture", false),
+        (true, false, true, "fixture", false),
+        (false, false, false, "old", false),
+        (false, false, false, "fixture", true),
     ] {
         let (mut rig, bus) = Rig::with_bus(&prefix);
         bus.plan_receipt(5, lineage);
@@ -181,8 +182,18 @@ fn a_send_during_plan_confirmation_queues_only_for_a_matching_receipt() {
                     r#"{"seq":7,"time":"2026-10-18T10:00:03Z","type":"turn.start","turn_start":{"id":"t2"}}"#,
                 ));
             }
+            if flipped {
+                bus.append(r#"{"seq":6,"time":"2026-10-18T10:00:02Z","type":"planning","planning":{"enabled":false}}"#);
+            }
             rig.settle("planning feed caught up", |desk| {
-                desk.feed().unwrap().facts().seq >= if next_turn { 7 } else { 5 }
+                desk.feed().unwrap().facts().seq
+                    >= if next_turn {
+                        7
+                    } else if flipped {
+                        6
+                    } else {
+                        5
+                    }
             });
         }
         if refused {
@@ -197,7 +208,7 @@ fn a_send_during_plan_confirmation_queues_only_for_a_matching_receipt() {
         } else {
             rig.settle("staged queue request", |_| bus.sent().len() == 2);
             assert!(
-                matches!(&bus.sent()[1], Command::PlanQueue { lineage, text, .. } if lineage == "fixture" && text == "my draft")
+                matches!(&bus.sent()[1], Command::PlanQueue { lineage, text, expected_planning: true, .. } if lineage == "fixture" && text == "my draft")
             );
         }
     }
