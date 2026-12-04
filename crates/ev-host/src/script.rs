@@ -468,7 +468,7 @@ impl Host for ScriptHost {
             },
         ));
         for (other, w) in &mut self.windows {
-            if w.focused {
+            if options.focus_on_open && w.focused {
                 w.focused = false;
                 w.sync_secure();
                 self.queue.push_back((*other, Event::Focus(false)));
@@ -485,7 +485,7 @@ impl Host for ScriptHost {
             semantics_sets: 0,
             announcements: Vec::new(),
             composition_ends: 0,
-            focused: true,
+            focused: options.focus_on_open,
             secure_wanted: false,
             secure_on: false,
             secure: Arc::clone(&self.secure),
@@ -505,7 +505,9 @@ impl Host for ScriptHost {
             frames: 0,
             outbox: Vec::new(),
         };
-        self.queue.push_back((id, Event::Focus(true)));
+        if options.focus_on_open {
+            self.queue.push_back((id, Event::Focus(true)));
+        }
         self.windows.insert(id, window);
         id
     }

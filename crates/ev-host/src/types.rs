@@ -148,6 +148,9 @@ pub struct WindowOptions {
     pub resizable: bool,
     /// Content extends under a transparent title bar, for a custom one.
     pub transparent_titlebar: bool,
+    /// Make the window key on open. A non-key window does not interrupt
+    /// an in-progress pointer gesture in the current key window.
+    pub focus_on_open: bool,
     /// How long before the next refresh a clock frame is delivered. `None`
     /// (the default) delivers it as soon as the display link fires, about
     /// one refresh early. With `Some(lead)` the host waits until `target -
@@ -173,6 +176,7 @@ impl Default for WindowOptions {
             min_size: (200.0, 120.0),
             resizable: true,
             transparent_titlebar: false,
+            focus_on_open: true,
             frame_lead: None,
             drawable_count: 2,
         }

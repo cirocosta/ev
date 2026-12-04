@@ -296,6 +296,20 @@ mod window_test {
         }
 
         fn open_wheel_peer(&mut self, host: &mut dyn Host) {
+            let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+            let key_before = app.keyWindow().map(|window| window.windowNumber());
+            let provisional = host.open_window(WindowOptions {
+                title: "ev-host provisional peer".into(),
+                size: (240.0, 160.0),
+                focus_on_open: false,
+                ..WindowOptions::default()
+            });
+            check(
+                key_before.is_some()
+                    && app.keyWindow().map(|window| window.windowNumber()) == key_before,
+                || "opening a provisional peer changed the key window".into(),
+            );
+            host.close_window(provisional);
             let peer = host.open_window(WindowOptions {
                 title: WHEEL_PEER_TITLE.into(),
                 size: (240.0, 160.0),

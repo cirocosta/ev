@@ -361,8 +361,12 @@ impl MacWindow {
         let delegate = WindowDelegate::new(mtm, Rc::downgrade(&shared));
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         window.center();
-        window.makeKeyAndOrderFront(None);
         window.makeFirstResponder(Some(&view));
+        if options.focus_on_open {
+            window.makeKeyAndOrderFront(None);
+        } else {
+            window.orderFront(None);
+        }
         shared.clock.set_lead(options.frame_lead);
         shared.install_clock(mtm, &view);
         view.sync_layer();
