@@ -490,7 +490,7 @@ fn hold_shared_save(close: bool, restore_editor: bool) -> SharedSave {
             desk.shown_file_tab_mut()
                 .is_some_and(|tab| *tab.host.phase() == ev_desk::document::Phase::Ready)
         });
-        rig.click_label("Open Preview");
+        rig.preview_shortcut();
     } else {
         confirm_workspace(&mut rig, &a);
         rig.desk().open_file_as(&a.document, 0, true);
@@ -720,7 +720,7 @@ fn clean_close_retains_the_confirmed_shared_root_for_preview_reopen() {
         desk.shown_file_tab_mut()
             .is_some_and(|tab| *tab.host.phase() == ev_desk::document::Phase::Ready)
     });
-    rig.click_label("Open Preview");
+    rig.preview_shortcut();
     let preview = rig.desk().views().shown.unwrap();
     let editor = rig.desk().preview_source(preview).unwrap();
     rig.settle("A image read held", |_| {

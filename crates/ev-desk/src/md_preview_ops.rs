@@ -25,7 +25,9 @@ use crate::file_tabs::{FileMode, Identity};
 use crate::icons::Mark;
 use crate::md_preview::adopt::FileRevision;
 use crate::md_preview::{MdPreview, TOP, is_markdown};
-use crate::theme::{Styles, height, role, space};
+#[cfg(feature = "probe")]
+use crate::theme::height;
+use crate::theme::{Styles, role, space};
 use crate::{panes::Resource, views::Body};
 
 /// A companion keeps its surface and admitted image route when its editor closes.
@@ -75,24 +77,6 @@ pub struct PageOut {
     pub(crate) copy: Option<(usize, String)>,
     /// Fit was pressed on the diagram of the piece at this index.
     pub fit: Option<usize>,
-}
-
-pub(crate) fn open_button(ui: &mut Ui, styles: &Styles) -> bool {
-    let mut clicked = false;
-    let row = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
-        .padding(Edges::xy(space::S12, 0.0))
-        .align(Align::End, Align::Center);
-    ui.container(Id::new("preview-command"), &row, |ui| {
-        clicked = button(
-            ui,
-            styles,
-            None,
-            Id::new("open-preview"),
-            Button::new(Kind::Ghost, "Open Preview"),
-        );
-    });
-    clicked
 }
 
 /// The shared mode control used by legacy preview probes.

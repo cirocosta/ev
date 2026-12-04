@@ -465,6 +465,10 @@ impl Rig {
         self.pump();
     }
 
+    pub fn preview_shortcut(&mut self) {
+        self.key(Key::char('v'), Modifiers::META | Modifiers::SHIFT, code::V);
+    }
+
     /// Types text into whatever has the keyboard, as an input method would.
     pub fn type_text(&mut self, text: &str) {
         self.send(Event::Text(
