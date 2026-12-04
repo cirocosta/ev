@@ -2892,10 +2892,16 @@ impl Session {
     }
 
     fn repair_storage_pending(&self, owner: &mut Inner) -> Result<()> {
+        self.replay_storage(owner, false)
+    }
+
+    // archive admission is rechecked after replay. Until then, do not end a
+    // live turn, discard inputs, refill launches, or start a worker.
+    fn replay_storage(&self, owner: &mut Inner, archive_only: bool) -> Result<()> {
         if owner.unloaded {
             return Err(SessionError::closed());
         }
-        if owner.cancel.is_some() || owner.saving {
+        if owner.cancel.is_some() || owner.saving || (archive_only && owner.forwarding) {
             return Err(SessionError::conflict(
                 "the session is stopping after a storage failure; retry once it settles",
             ));
@@ -2942,6 +2948,12 @@ impl Session {
             }
         }
         owner.broken = None;
+        if archive_only {
+            if owner.state.turn.is_none() {
+                owner.recovery_usage = Default::default();
+            }
+            return Ok(());
+        }
         if cause.is_some() || kinds.iter().any(|kind| kind == "delegation") {
             self.enable_remote_refill();
         }

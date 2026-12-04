@@ -179,8 +179,10 @@ impl Session {
                 owner.cancel = None;
                 session.changed.notify_all();
                 drop(clock);
-                drop(owner);
-                session.start_turn();
+                // archive replay must not revive a failed worker handoff.
+                if owner.broken.is_none() {
+                    session.start_turn_locked(&mut owner);
+                }
             });
         if let Err(error) = spawned {
             owner.cancel = None;
