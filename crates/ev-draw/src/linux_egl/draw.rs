@@ -180,12 +180,12 @@ impl RetainedGl {
         // SAFETY: the ignored tests own SDL in a fresh serial test process.
         let (window, checkout) =
             unsafe { super::sdl::Sdl::new_x11_checkout(width, height, c"preview renderer test")? };
-        let mut renderer = Self::new_x11_worker(checkout, blocks, arena, atlas, width, height)?;
+        let mut renderer = Self::from_checkout(checkout, blocks, arena, atlas, width, height)?;
         renderer.test_window = Some(window);
         Ok(renderer)
     }
 
-    pub(super) fn new_x11_worker(
+    pub(super) fn from_checkout(
         checkout: super::sdl::DetachedGl,
         blocks: Arc<RetainedBlocks>,
         arena: Arena,
@@ -194,7 +194,7 @@ impl RetainedGl {
         height: i32,
     ) -> Result<Self, String> {
         Self::with_context(
-            Gl::x11_worker(checkout)?,
+            Gl::from_checkout(checkout)?,
             blocks,
             arena,
             atlas,
@@ -722,7 +722,7 @@ impl RetainedGl {
     }
 
     /// Read the drawable before swapping in a native renderer test.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "linux-capture"))]
     pub(super) fn read_rgba(&self, out: &mut [u8]) -> Result<(), String> {
         #[allow(clippy::cast_sign_loss)] // dimensions belong to an initialized drawable
         if out.len() != self.width as usize * self.height as usize * 4 {

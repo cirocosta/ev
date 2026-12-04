@@ -147,7 +147,7 @@ pub(super) struct Sdl {
 }
 
 impl Sdl {
-    fn open(w: i32, h: i32, title: &CStr) -> Result<Self, String> {
+    fn open(w: i32, h: i32, title: &CStr, expected: &str) -> Result<Self, String> {
         if VIDEO.swap(true, Ordering::AcqRel) {
             return Err("the SDL preview only owns one window".into());
         }
@@ -206,8 +206,8 @@ impl Sdl {
                 return Err(error());
             }
             let driver = CStr::from_ptr(name).to_string_lossy().into_owned();
-            if driver != "x11" {
-                return Err("SDL context checkout requires x11".into());
+            if driver != expected {
+                return Err(format!("SDL checkout requires {expected}, got {driver}"));
             }
             Ok(out)
         }
@@ -228,7 +228,7 @@ impl Sdl {
         if unsafe { XInitThreads() } == 0 {
             return Err("X11 did not enable threaded use".into());
         }
-        let owner = Self::open(w, h, title)?;
+        let owner = Self::open(w, h, title, "x11")?;
         // SAFETY: frontend owns the shown SDL window and its event pump.
         unsafe {
             SDL_SetWindowMinimumSize(owner.window, 420, 360);
@@ -237,6 +237,17 @@ impl Sdl {
         if unsafe { SDL_GL_MakeCurrent(owner.window, null_mut()) } != 0 {
             return Err(error());
         }
+        let checkout = DetachedGl {
+            window: owner.window,
+            context: owner.context,
+            bound: false,
+        };
+        Ok((owner, checkout))
+    }
+
+    #[cfg(feature = "linux-capture")]
+    pub(super) fn new_offscreen(w: i32, h: i32) -> Result<(Self, DetachedGl), String> {
+        let owner = Self::open(w, h, c"EV replay capture", "offscreen")?;
         let checkout = DetachedGl {
             window: owner.window,
             context: owner.context,

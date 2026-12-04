@@ -2,6 +2,8 @@
 
 mod live;
 mod presenter;
+#[cfg(feature = "linux-capture")]
+mod profile_capture;
 
 /// Opens the experimental Linux window and runs until it closes.
 // keep window setup and graphics worker ownership together.
@@ -18,6 +20,13 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use ev_draw::text::{LinuxShaper, ShapeCache, Shaper};
     use ev_host::{Appearance, Event, Script, Waker, WindowOptions};
     use ev_ui::{Context, Driver, surface::Pool};
+
+    #[cfg(feature = "linux-capture")]
+    if let [flag, scenario, out] = args
+        && flag == "--profile-capture"
+    {
+        return profile_capture::run(scenario, std::path::Path::new(out));
+    }
 
     let socket = match args {
         [] => None,

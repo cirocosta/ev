@@ -10,6 +10,7 @@ doctest = false
 
 [features]
 linux-preview = ["dep:glow", "dep:ev-fonts", "dep:rustybuzz", "dep:tiny-skia"]
+linux-capture = ["linux-preview"]
 perf = ["dep:ev-gauge", "objc2-quartz-core/CABase"]
 
 [dependencies]

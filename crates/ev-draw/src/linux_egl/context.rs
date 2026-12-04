@@ -8,7 +8,7 @@ pub(super) struct Gl {
 }
 
 impl Gl {
-    pub(super) fn x11_worker(mut checkout: DetachedGl) -> Result<Self, String> {
+    pub(super) fn from_checkout(mut checkout: DetachedGl) -> Result<Self, String> {
         let gl = checkout.bind()?;
         Ok(Self { gl, checkout })
     }

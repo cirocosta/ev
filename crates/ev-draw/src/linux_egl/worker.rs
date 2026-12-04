@@ -129,7 +129,7 @@ impl GraphicsWorker {
         let thread = std::thread::Builder::new()
             .name("desk-linux-gl".to_owned())
             .spawn(move || {
-                let mut renderer = match RetainedGl::new_x11_worker(
+                let mut renderer = match RetainedGl::from_checkout(
                     checkout,
                     blocks,
                     graphics_arena,
