@@ -722,12 +722,10 @@ impl Desk {
         if focus {
             tab.focus = false;
         }
-        let markdown = crate::md_preview::is_markdown(&tab.identity.path);
         let mut closed = false;
         let mut retry = false;
         #[cfg(feature = "probe")]
         let mut picked = None;
-        let mut open_preview = false;
         let mut preview_out = crate::md_preview_ops::PageOut::default();
         let styles = self.styles;
         let (marks, float) = (&mut self.marks, &mut self.float_marks);
@@ -736,12 +734,9 @@ impl Desk {
             let (heading, caption) = (t.heading, t.caption);
             let column = Style::column().grow();
             ui.container(Id::new("file-page"), &column, |ui| {
-                if markdown {
-                    open_preview = crate::md_preview_ops::open_button(ui, &styles);
-                    #[cfg(feature = "probe")]
-                    if !companion {
-                        picked = crate::md_preview_ops::head(ui, &styles, tab.mode);
-                    }
+                #[cfg(feature = "probe")]
+                if !companion && crate::md_preview::is_markdown(&tab.identity.path) {
+                    picked = crate::md_preview_ops::head(ui, &styles, tab.mode);
                 }
                 if *tab.host.phase() == Phase::Ready {
                     let beside = tab.mode == FileMode::Split && width >= SIDE_BY_SIDE;
@@ -828,9 +823,6 @@ impl Desk {
         #[cfg(feature = "probe")]
         if let Some(mode) = picked {
             self.set_file_mode(serial, mode);
-        }
-        if open_preview {
-            self.open_preview_tab(serial);
         }
         if let Some((order, text)) = preview_out.copy.take() {
             clipboard.offer(order, crate::feed::copy::FeedCopy::Text(text));

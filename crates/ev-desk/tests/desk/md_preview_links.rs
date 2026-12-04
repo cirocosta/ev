@@ -86,7 +86,7 @@ fn a_heading_link_scrolls_and_web_and_mail_links_go_to_the_host() {
 #[test]
 fn cmd_f_searches_the_companion_previews_rows() {
     let (mut rig, _bus) = with_file("guide.md", &document());
-    rig.click_label("Open Preview");
+    rig.preview_shortcut();
     rig.settle("companion is ready", |desk| {
         desk.shown_preview().is_some_and(|p| p.drawn())
     });
