@@ -489,6 +489,27 @@ pub fn from_screen(window: &mut dyn Window, point: ScreenPoint) -> Option<(f32, 
     })
 }
 
+/// Moves a native window so its canvas origin is at `origin`. Does not
+/// make the window key or change its order relative to other windows.
+pub fn move_canvas_to(window: &mut dyn Window, origin: ScreenPoint) -> bool {
+    if !origin.x.is_finite() || !origin.y.is_finite() {
+        return false;
+    }
+    let Some(window) = window.as_any().downcast_mut::<MacWindow>() else {
+        return false;
+    };
+    try_appkit("move canvas", || {
+        let base = window.view.convertPoint_toView(NSPoint::ZERO, None);
+        let screen = window.window.convertPointToScreen(base);
+        let frame = window.window.frame().origin;
+        window.window.setFrameOrigin(NSPoint::new(
+            frame.x + origin.x - screen.x,
+            frame.y + origin.y - screen.y,
+        ));
+    })
+    .is_some()
+}
+
 /// Whether `AppKit` has reported occlusion and the native window is still covered.
 pub fn is_confirmed_occluded(window: &mut dyn Window) -> bool {
     window

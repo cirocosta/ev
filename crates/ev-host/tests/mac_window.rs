@@ -28,7 +28,10 @@ mod window_test {
 
     use dispatch2::DispatchQueue;
     use ev_gauge::alloc::{Counting, thread_counts};
-    use ev_host::mac::{from_screen, is_confirmed_occluded, metal_layer, run, to_screen};
+    use ev_host::mac::{
+        ScreenPoint, from_screen, is_confirmed_occluded, metal_layer, move_canvas_to, run,
+        to_screen,
+    };
     use ev_host::{
         Appearance, Command, Event, FrameKind, FrameTime, Handler, Host, KeyState, Modifiers, Rect,
         TextEvent, TextInput, Time, Waker, WindowId, WindowOptions,
@@ -303,6 +306,22 @@ mod window_test {
                 size: (240.0, 160.0),
                 focus_on_open: false,
                 ..WindowOptions::default()
+            });
+            let placed = host.window(provisional).is_some_and(|window| {
+                let Some(start) = to_screen(window, (0.0, 0.0)) else {
+                    return false;
+                };
+                let target = ScreenPoint {
+                    x: start.x + 36.0,
+                    y: start.y - 24.0,
+                };
+                move_canvas_to(window, target)
+                    && to_screen(window, (0.0, 0.0)).is_some_and(|actual| {
+                        (actual.x - target.x).abs() < 0.5 && (actual.y - target.y).abs() < 0.5
+                    })
+            });
+            check(placed, || {
+                "provisional canvas did not move to the requested point".into()
             });
             check(
                 key_before.is_some()

@@ -99,5 +99,6 @@ pub use selection_input::{DragEvent, PointerInjector, PointerReceipt};
 pub use synth::ScrollInjector;
 pub use usage::{ProcessUsage, process_usage};
 pub use window::{
-    MacWindow, ScreenPoint, from_screen, is_confirmed_occluded, metal_layer, to_screen,
+    MacWindow, ScreenPoint, from_screen, is_confirmed_occluded, metal_layer, move_canvas_to,
+    to_screen,
 };
