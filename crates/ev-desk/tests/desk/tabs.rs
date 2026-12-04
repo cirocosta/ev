@@ -296,7 +296,7 @@ fn dragging_within_a_strip_reorders_only_on_release() {
 
 #[test]
 #[allow(clippy::too_many_lines)] // one gesture scenario across paint, release and input
-fn dragging_an_inactive_tab_previews_the_constrained_split_and_appends_without_reopening() {
+fn dragging_an_inactive_tab_splits_and_rejoins_without_reopening() {
     use ev_desk::panes::Resource;
     use ev_desk::theme::role;
     use ev_draw::{color::Paint, geom::Rect};
@@ -398,8 +398,10 @@ fn dragging_an_inactive_tab_previews_the_constrained_split_and_appends_without_r
     rig.type_text("!");
     assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "alpha!");
     assert_eq!(rig.desk().feed().unwrap().composer.field_id, Some(field));
-    // release-only motion also crosses Core's threshold and appends to a strip.
+    // release-only motion crosses Core's threshold and inserts before a tab.
     rig.resize(sidebar + 1000.0, 720.0);
+    let mut expected = rig.desk().panes().pane(pane).unwrap().tabs().to_vec();
+    expected.insert(0, Resource::Session(serial));
     let source = tab_rect(&rig);
     rig.send(pointer(
         PointerKind::Down,
@@ -410,8 +412,10 @@ fn dragging_an_inactive_tab_previews_the_constrained_split_and_appends_without_r
     assert_eq!(
         rig.desk().panes().panes().len(),
         1,
-        "append removes the empty source pane"
+        "insertion removes the empty source pane"
     );
+    assert_eq!(rig.desk().panes().pane(pane).unwrap().tabs(), expected);
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "alpha!");
     assert_eq!(
         rig.desk().panes().placement(Resource::Session(serial)),
         Some(pane)
