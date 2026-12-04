@@ -17,6 +17,7 @@ use crate::row::tools::argument;
 mod walk;
 use walk::{Result, Walk};
 mod job;
+pub mod flame;
 pub(crate) use job::{Fact, Inputs, Numeric};
 pub use job::{GraphQuery, GraphSnapshot};
 #[cfg(feature = "probe")]

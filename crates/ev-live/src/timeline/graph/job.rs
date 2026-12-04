@@ -7,6 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{GraphChild, GraphFrame, SessionKey, SessionTimeline, Walk, aggregate_walk};
 
+use super::flame::Flame;
+
 /// Only the Graph inputs consumed by numeric aggregation. None selects Chart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GraphQuery {
@@ -33,6 +35,7 @@ pub struct GraphSnapshot {
     pub aggregate_ms: i64,
     pub inclusive_ms: i64,
     pub frame: Option<Arc<GraphFrame>>,
+    pub flame: Option<Arc<Flame>>,
     #[cfg(feature = "probe")]
     dropped: Option<super::probe::SnapshotDrop>,
 }
@@ -71,10 +74,15 @@ struct Key {
     ready: bool,
 }
 
+struct Answer {
+    frame: Arc<GraphFrame>,
+    flame: Arc<Flame>,
+}
+
 struct Running {
     key: Key,
     cancel: CancellationToken,
-    join: JoinHandle<Option<GraphFrame>>,
+    join: JoinHandle<Option<Answer>>,
 }
 
 impl Drop for Running {
@@ -95,8 +103,8 @@ pub(crate) struct Numeric {
     revision: u64,
     wanted: Option<Key>,
     job: Option<Running>,
-    completed: Option<(Key, Option<GraphFrame>)>,
-    current: Option<(Key, Arc<GraphFrame>)>,
+    completed: Option<(Key, Option<Answer>)>,
+    current: Option<(Key, Answer)>,
     published: Publication,
     generation: u64,
     epoch: u64,
@@ -164,7 +172,7 @@ impl Numeric {
             && Some(key) == self.wanted
             && let Some(frame) = frame
         {
-            self.current = Some((key, Arc::new(frame)));
+            self.current = Some((key, frame));
             #[cfg(feature = "probe")]
             self.probe.update(|work| work.retained = true);
         }
@@ -248,10 +256,11 @@ impl Numeric {
                 if *current != key {
                     return None;
                 }
-                snap.aggregate_ms = frame.aggregate_ms;
-                snap.inclusive_ms = frame.inclusive_ms;
+                snap.aggregate_ms = frame.frame.aggregate_ms;
+                snap.inclusive_ms = frame.frame.inclusive_ms;
                 snap.ready = key.ready;
-                snap.frame = Some(Arc::clone(frame));
+                snap.frame = Some(Arc::clone(&frame.frame));
+                snap.flame = Some(Arc::clone(&frame.flame));
             }
         }
         snap.generation = self.generation + 1;
@@ -294,7 +303,7 @@ fn run(
     query: GraphQuery,
     cancel: &CancellationToken,
     #[cfg(feature = "probe")] probe: &super::GraphProbe,
-) -> Option<GraphFrame> {
+) -> Option<Answer> {
     let (root_key, root) = inputs.0.first().expect("qualified root input");
     let mut walk = Walk::new(Some(cancel));
     #[cfg(feature = "probe")]
@@ -314,6 +323,13 @@ fn run(
         query.as_of.max(root.at),
         &mut walk,
     )
+    .and_then(|frame| {
+        let flame = Flame::build(&frame, &mut walk)?;
+        Ok(Answer {
+            frame: Arc::new(frame),
+            flame: Arc::new(flame),
+        })
+    })
     .ok();
     #[cfg(feature = "probe")]
     probe.section(super::GraphPhase::Result, cancel);
