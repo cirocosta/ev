@@ -246,6 +246,55 @@ fn pane_repairs_tab_crossing_changes_the_command_owner_before_search() {
 }
 
 #[test]
+fn dragging_within_a_strip_reorders_only_on_release() {
+    use ev_host::{Button, Event, Pointer, PointerKind, Time};
+    use ev_ui::Role;
+
+    let mut rig = Rig::new_paused(calm(), 0);
+    rig.ready();
+    let keys: Vec<_> = (0..3).map(|at| key_of(&rig, at)).collect();
+    for key in &keys {
+        rig.desk().open_session(key);
+    }
+    rig.nudge();
+    rig.ready();
+    let pane = rig.desk().panes().command();
+    let order = rig.desk().panes().pane(pane).unwrap().tabs().to_vec();
+    let rects: Vec<_> = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .filter(|node| node.role() == Role::Tab)
+        .map(|node| node.rect())
+        .collect();
+    let pointer = |kind, x| {
+        Event::Pointer(Pointer {
+            kind,
+            position: (x, rects[0].y + rects[0].h / 2.0),
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: Time::default(),
+        })
+    };
+    let first = rects[0].x + 24.0;
+    let after = rects[2].max().x - 24.0;
+    rig.send(pointer(PointerKind::Down, first));
+    rig.send(pointer(PointerKind::Moved, after));
+    rig.pump();
+    assert_eq!(rig.desk().panes().pane(pane).unwrap().tabs(), order);
+    rig.send(pointer(PointerKind::Up, after));
+    rig.send(pointer(PointerKind::Moved, first));
+    rig.pump();
+    assert_eq!(
+        rig.desk().panes().pane(pane).unwrap().tabs(),
+        [order[1], order[2], order[0]]
+    );
+    assert_eq!(rig.desk().active_key(), Some(&keys[0]));
+}
+
+#[test]
 #[allow(clippy::too_many_lines)] // one gesture scenario across paint, release and input
 fn dragging_an_inactive_tab_previews_the_constrained_split_and_appends_without_reopening() {
     use ev_desk::panes::Resource;
