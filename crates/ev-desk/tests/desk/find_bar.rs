@@ -347,6 +347,8 @@ fn cmd_f_while_the_bar_shows_keeps_one_bar_and_selects_the_query() {
 #[test]
 fn a_menu_opened_while_the_bar_shows_draws_above_it_and_takes_the_click() {
     let mut rig = Rig::with_journal(&journal(&[("one needle", "two needle")]));
+    // Bring the right-anchored search bar under the adjacent view menu.
+    rig.resize(650.0, Rig::window_size().1);
     search_for(&mut rig, "needle");
     rig.click_label("Open view");
     let files = node(&rig, Role::MenuItem, "Files").expect("the view menu");

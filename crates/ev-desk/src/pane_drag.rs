@@ -116,7 +116,7 @@ fn destination(
             if point.y < rect.y + height::STRIP {
                 let strip = geometry.get(strip_node(pane.id()))?;
                 let clip = strip.rect().intersect(strip.clip());
-                if clip.is_empty() {
+                if !clip.contains(point) {
                     return None;
                 }
                 let mut before = None;
@@ -201,6 +201,12 @@ impl Desk {
     pub(crate) fn dragging_pane(&self) -> Option<PaneId> {
         self.tab_drag.as_ref().map(|drag| drag.source)
     }
+    pub(crate) fn drag_scroll_pointer(&self) -> Option<Point> {
+        let drag = self.tab_drag.as_ref()?;
+        (drag.active && !drag.released && self.workbench.viewport.contains(drag.pointer))
+            .then_some(drag.pointer)
+    }
+
     fn can_drag_pane(&self) -> bool {
         !self.covered()
             && self.preview.is_none()

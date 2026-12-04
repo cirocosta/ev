@@ -65,6 +65,8 @@ pub struct Facts<'a> {
     /// traffic lights and carry the sidebar's toggle.
     pub sidebar_open: bool,
     pub leading: f32,
+    pub width: f32,
+    pub drag_pointer: Option<Point>,
     pub focused: bool,
     /// A page covers the conversation (Home, Settings, the empty page):
     /// no tab is selected.
@@ -222,11 +224,14 @@ pub fn strip(
 ) -> Option<StripSpan> {
     let t = ui.theme();
     let (background, border) = (Paint::indexed(role::BG_SIDE), t.border);
+    let left_pad = if facts.sidebar_open { space::S8 } else { 0.0 };
+    let room = (facts.width - left_pad - facts.leading - space::S8 - height::CONTROL - DRAG)
+        .clamp(0.0, strip_extent(pane.tabs().len()));
     let bar = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
         .fill(background)
         .padding(Edges {
-            left: if facts.sidebar_open { space::S8 } else { 0.0 },
+            left: left_pad,
             right: space::S8,
             top: 0.0,
             bottom: 0.0,
@@ -236,10 +241,7 @@ pub fn strip(
     let selected = (!facts.covered).then(|| pane.selected()).flatten();
     let count = pane.tabs().len();
     let row = Style::row()
-        .size(
-            Sizing::grow_between(0.0, strip_extent(count)),
-            Sizing::Fixed(height::STRIP),
-        )
+        .size(Sizing::Fixed(room), Sizing::Fixed(height::STRIP))
         .gap(GAP)
         .align(Align::Start, Align::Center);
     let mut span = None;
@@ -247,7 +249,6 @@ pub fn strip(
         if facts.leading > 0.0 && !facts.sidebar_open {
             ui.spacer(Sizing::Fixed(facts.leading), Sizing::Fixed(1.0));
         }
-        let room = ui.rect(Id::new("tabs")).map(|r| r.w);
         let width = tab_width(room, count);
         let mut left = 0.0;
         let mut lies = None;
@@ -258,7 +259,8 @@ pub fn strip(
             }
             left += width + GAP;
         }
-        reveal(ui, (selected, count, width, facts.focused), lies);
+        reveal(ui, (selected, count, room, facts.focused), lies);
+        autoscroll(ui, facts.drag_pointer, count, width);
         let (first, scroll) = (marks.len(), ui.scoped(Id::new("tabs")));
         ui.scroll(Id::new("tabs"), &row, |ui| {
             let mut ends = None;
@@ -365,25 +367,20 @@ fn strip_extent(count: usize) -> f32 {
 }
 
 #[allow(clippy::cast_precision_loss)] // the number of open tabs
-fn tab_width(room: Option<f32>, count: usize) -> f32 {
-    room.map_or(MAX_TAB, |room| {
-        ((room + GAP) / count.max(1) as f32 - GAP).clamp(MIN_TAB, MAX_TAB)
-    })
+fn tab_width(room: f32, count: usize) -> f32 {
+    ((room + GAP) / count.max(1) as f32 - GAP).clamp(MIN_TAB, MAX_TAB)
 }
 
 /// Scrolls the strip so that the selected tab, which lies at `(left,
 /// width)` in the row, is inside the column, when the selection, the count
 /// or the widths changed since the last frame.
 fn reveal(ui: &mut Ui, seen: (Option<Resource>, usize, f32, bool), lies: Option<(f32, f32)>) {
-    type Seen = ((Option<Resource>, usize, u32, u32, u32), bool);
-    // the width of the viewport comes from the frame before: wait for one
-    let view = ui.rect(Id::new("tabs"));
+    type Seen = ((Option<Resource>, usize, u32, u32), bool);
     let now: Seen = (
         (
             seen.0,
             seen.1,
             seen.2.to_bits(),
-            view.map_or(0, |v| v.w.to_bits()),
             lies.map_or(0, |(left, _)| left.to_bits()),
         ),
         seen.3,
@@ -396,25 +393,56 @@ fn reveal(ui: &mut Ui, seen: (Option<Resource>, usize, f32, bool), lies: Option<
         *ui.state::<Seen>(Id::new("revealed")) = now;
         return;
     }
-    let (Some((left, width)), Some(view)) = (lies, view) else {
-        if lies.is_some() {
-            ui.request_frame();
-        } else {
-            *ui.state::<Seen>(Id::new("revealed")) = now;
-        }
+    *ui.state::<Seen>(Id::new("revealed")) = now;
+    let Some((left, width)) = lies else {
         return;
     };
+    let room = seen.2;
     let right = left + width;
     let offset = ui.scroll_offset_of(Id::new("tabs"));
     let target = if left < offset {
         left
-    } else if right > offset + view.w {
-        right - view.w
+    } else if right > offset + room {
+        right - room
     } else {
         offset
     };
     ui.set_scroll_offset(Id::new("tabs"), target);
-    *ui.state::<Seen>(Id::new("revealed")) = now;
+}
+
+/// Drives the overflow only while an actual tab drag is held at an edge.
+fn autoscroll(ui: &mut Ui, pointer: Option<Point>, count: usize, width: f32) {
+    const EDGE: f32 = 24.0;
+    const SPEED: f32 = 480.0;
+    let id = Id::new("tabs");
+    let edge = pointer.zip(ui.rect(id)).and_then(|(point, view)| {
+        if !view.contains(point) {
+            return None;
+        }
+        let band = EDGE.min(view.w / 3.0);
+        if point.x < view.x + band {
+            Some((-1.0, view.w))
+        } else if point.x > view.max().x - band {
+            Some((1.0, view.w))
+        } else {
+            None
+        }
+    });
+    let now = ui.now();
+    let clock = ui.state::<Option<ev_host::Time>>(Id::new("drag-scroll-clock"));
+    let last = std::mem::replace(clock, edge.map(|_| now));
+    let Some((direction, room)) = edge else {
+        return;
+    };
+    let offset = ui.scroll_offset_of(id);
+    #[allow(clippy::cast_precision_loss)] // the number of open tabs
+    let limit = (count as f32 * (width + GAP) - GAP - room).max(0.0);
+    if (direction < 0.0 && offset <= 0.0) || (direction > 0.0 && offset >= limit) {
+        return;
+    }
+    let seconds = last.map_or(0.0, |last| now.since(last).as_secs_f32().min(0.05));
+    ui.set_scroll_offset(id, (offset + direction * seconds * SPEED).clamp(0.0, limit));
+    ui.request_frame();
 }
 
 fn one_tab(

@@ -133,12 +133,9 @@ fn the_tab_strip_shows_for_one_tab_too() {
         in_strip(&rig, &one) && in_strip(&rig, &two),
         "two tabs: a strip"
     );
-    // a tab is a pill 28 tall, as wide as its label within 96 to 200
+    // a roomy strip uses the same capped width for both tabs
     let tab = node(&rig, &one).expect("tab");
-    assert!(
-        near(tab.h, 28.0) && (112.0..=200.0).contains(&tab.w),
-        "{tab:?}"
-    );
+    assert!(near(tab.h, 28.0) && near(tab.w, 216.0), "{tab:?}");
     assert!(near(tab.y, 4.0), "centered in the 36-point strip: {tab:?}");
     rig.desk().close_tab(1);
     // closing outside a frame asks for none (a click or a key would have):
@@ -315,7 +312,8 @@ fn the_strip_is_on_every_page_and_only_its_empty_space_moves_the_window() {
         node(&rig, "Open view").is_some_and(|n| n.y < 36.0),
         "Settings"
     );
-    press(&mut rig, 900.0, 18.0);
+    let plus = node(&rig, "Open view").unwrap();
+    press(&mut rig, plus.max().x + 8.0, 18.0);
     let window = rig.script.window(rig.window).expect("window");
     assert_eq!(window.drags_started(), 2);
 }

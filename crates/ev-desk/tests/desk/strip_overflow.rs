@@ -79,6 +79,35 @@ fn assert_fades(rig: &Rig, clip: [f32; 4], (left, right): (bool, bool)) {
 }
 
 #[test]
+fn selection_keeps_geometry_and_idle_resize_uses_current_width() {
+    let mut rig = Rig::new(calm(), 0);
+    rig.ready();
+    let keys: Vec<_> = (0..4).map(|n| key_of(&rig, n)).collect();
+    for key in &keys {
+        rig.desk().open_session(key);
+    }
+    rig.nudge();
+    rig.pump();
+    let before = tabs(&rig);
+    let plus = rig.center_of("Open view").unwrap();
+    rig.click(before[0].0 + 24.0, 18.0);
+    assert_eq!(rig.desk().active_key(), Some(&keys[0]));
+    assert_eq!(rig.center_of("Open view"), Some(plus));
+    assert_eq!(tabs(&rig), before);
+
+    let column = rig.desk().sidebar_width();
+    rig.send(Event::Resized {
+        size: (column + 620.0, 720.0),
+        scale: 2.0,
+    });
+    rig.pump();
+    let after = tabs(&rig);
+    assert!(after[0].1 < before[0].1);
+    let (x, w) = after[3];
+    assert!((rig.center_of("Open view").unwrap().x - x - w - 14.0).abs() < 0.5);
+}
+
+#[test]
 fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
