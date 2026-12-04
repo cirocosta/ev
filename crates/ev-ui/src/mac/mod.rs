@@ -8,6 +8,8 @@
 //! prepare pool woken through the host's `Waker`, the renderer and the
 //! [`Driver`], then runs the host loop.
 
+use std::cell::{Ref, RefCell, RefMut};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,6 +35,9 @@ use crate::present::{Capture, Presenter};
 use crate::surface::Pool;
 use crate::{App, Driver, Theme};
 
+#[cfg(test)]
+mod shared_tests;
+
 /// How long `capture` waits for the GPU before it gives up.
 const CAPTURE_WAIT: Duration = Duration::from_secs(3);
 
@@ -43,7 +48,10 @@ const CAPTURE_WAIT: Duration = Duration::from_secs(3);
 /// the resize transaction, which blocks until the GPU has scheduled the
 /// work. Presentation is tracked, so [`Presenter::presented_at`] works.
 pub struct MetalPresenter {
-    renderer: MetalRenderer,
+    renderer: Rc<RefCell<MetalRenderer>>,
+    /// The last submission by this presenter, excluding captures.
+    serial: u64,
+    shared: bool,
     /// The address of the layer that was configured.
     layer: Option<usize>,
     /// Draw here instead of into the window: perf cases.
@@ -58,8 +66,14 @@ impl MetalPresenter {
     /// renderer's own; the parameter stays for the callers that pass it.
     pub fn new(_device: Device, mut renderer: MetalRenderer) -> Self {
         renderer.track_presentation(true);
+        Self::with_renderer(Rc::new(RefCell::new(renderer)), false)
+    }
+
+    fn with_renderer(renderer: Rc<RefCell<MetalRenderer>>, shared: bool) -> Self {
         Self {
             renderer,
+            serial: 0,
+            shared,
             layer: None,
             offscreen: None,
             scratch: None,
@@ -81,21 +95,24 @@ impl MetalPresenter {
         Ok(presenter)
     }
 
-    /// The renderer, for its counters.
-    pub fn renderer(&self) -> &MetalRenderer {
-        &self.renderer
+    /// The renderer, for its counters. Release the borrow before driving
+    /// a frame on this or any peer presenter.
+    pub fn renderer(&self) -> Ref<'_, MetalRenderer> {
+        self.renderer.borrow()
     }
 
-    /// The renderer, mutably.
-    pub fn renderer_mut(&mut self) -> &mut MetalRenderer {
-        &mut self.renderer
+    /// The renderer, mutably. Release the borrow before driving a frame on
+    /// this or any peer presenter.
+    pub fn renderer_mut(&mut self) -> RefMut<'_, MetalRenderer> {
+        self.renderer.borrow_mut()
     }
 
     /// Waits until the GPU has finished every submitted frame, up to
     /// [`CAPTURE_WAIT`]; returns whether it did.
     pub fn wait_idle(&self) -> bool {
         let started = std::time::Instant::now();
-        while self.renderer.completed_serial() < self.renderer.submitted_serial() {
+        let renderer = self.renderer.borrow();
+        while renderer.completed_serial() < renderer.submitted_serial() {
             if started.elapsed() > CAPTURE_WAIT {
                 return false;
             }
@@ -113,6 +130,7 @@ impl MetalPresenter {
         #[cfg(feature = "perf")] timing: Option<&mut RenderTiming>,
     ) -> RenderStats {
         self.covered = false;
+        let mut renderer = self.renderer.borrow_mut();
         let present = if time.kind == FrameKind::Resize {
             Present::InTransaction
         } else {
@@ -135,24 +153,27 @@ impl MetalPresenter {
             layer = window_layer;
             let key = std::ptr::from_ref(&*layer).addr();
             if self.layer != Some(key) {
-                self.renderer.configure_layer(&layer);
+                renderer.configure_layer(&layer);
                 self.layer = Some(key);
             }
             (Target::Layer(&layer), present)
         };
+        let previous = renderer.submitted_serial();
         #[cfg(feature = "perf")]
         let stats = if let Some(timing) = timing {
-            let (stats, report) = self
-                .renderer
-                .render_measured(frame, palette, target, present);
+            let (stats, report) = renderer.render_measured(frame, palette, target, present);
             *timing = report;
             stats
         } else {
-            self.renderer.render_to(frame, palette, target, present)
+            renderer.render_to(frame, palette, target, present)
         };
         #[cfg(not(feature = "perf"))]
-        let stats = self.renderer.render_to(frame, palette, target, present);
-        if let Some(error) = self.renderer.take_error() {
+        let stats = renderer.render_to(frame, palette, target, present);
+        let serial = renderer.submitted_serial();
+        if serial != previous {
+            self.serial = serial;
+        }
+        if let Some(error) = renderer.take_error() {
             // nothing above the presenter can act on it, and a frame is lost
             eprintln!("ev-ui: Metal skipped a frame: {error}");
         }
@@ -163,7 +184,7 @@ impl MetalPresenter {
 impl Presenter for MetalPresenter {
     fn finish_frame(&mut self, frame: &mut Frame) {
         if self.covered {
-            self.renderer.discard_frame(frame);
+            self.renderer.borrow_mut().discard_frame(frame);
         }
     }
 
@@ -198,18 +219,22 @@ impl Presenter for MetalPresenter {
     }
 
     fn serial(&self) -> u64 {
-        self.renderer.submitted_serial()
+        self.serial
     }
 
     fn presented_at(&self, serial: u64) -> Option<Time> {
-        let at = self.renderer.presented_time(serial)?;
+        let at = self.renderer.borrow().presented_time(serial)?;
         Some(Time::from_nanos(
             u64::try_from(at.as_nanos()).unwrap_or(u64::MAX),
         ))
     }
 
     fn gpu_time(&self) -> Option<Duration> {
-        self.renderer.last_gpu_time()
+        // the renderer's latest time is not associated with a submission ID
+        if self.shared {
+            return None;
+        }
+        self.renderer.borrow().last_gpu_time()
     }
 
     fn capture(&mut self, frame: &Frame, palette: &Palette) -> Option<Capture> {
@@ -220,15 +245,15 @@ impl Presenter for MetalPresenter {
             (size.w * scale).round().max(1.0) as usize,
             (size.h * scale).round().max(1.0) as usize,
         );
+        let mut renderer = self.renderer.borrow_mut();
         let fits = |t: &OffscreenTarget| t.width() == w && t.height() == h;
         if !self.scratch.as_ref().is_some_and(fits) {
-            self.scratch = Some(self.renderer.create_offscreen(w, h).ok()?);
+            self.scratch = Some(renderer.create_offscreen(w, h).ok()?);
         }
         let target = self.scratch.as_mut()?;
-        let submitted_before = self.renderer.submitted_serial();
-        self.renderer
-            .render_to(frame, palette, Target::Offscreen(target), Present::Now);
-        if self.renderer.submitted_serial() == submitted_before {
+        let submitted_before = renderer.submitted_serial();
+        renderer.render_to(frame, palette, Target::Offscreen(target), Present::Now);
+        if renderer.submitted_serial() == submitted_before {
             return None;
         }
         // the target waits for its own frame
@@ -291,50 +316,98 @@ pub fn open_driver<A: App>(
     options: WindowOptions,
     theme: impl FnOnce(&Context) -> Theme,
 ) -> Result<Driver<A, MetalPresenter>, String> {
-    let device = MetalRenderer::system_device().ok_or("no Metal device")?;
-    let blocks = Arc::new(MetalBlocks::new(device.clone()));
-    let arena = Arena::new(blocks.clone(), 1 << 22);
-    let atlas = Atlas::default();
-    let shaper: Arc<dyn Shaper> = Arc::new(CoreTextShaper::new());
-    // before the pool, the context and the theme ask for any font
-    register_fonts(&*shaper, fonts);
-    let cache = Arc::new(ShapeCache::new(DEFAULT_CACHE_BYTES));
-    let waker = host.waker();
-    let wake = waker.clone();
-    let pool = Arc::new(Pool::new(
-        pool_threads(),
-        Arc::clone(&shaper),
-        atlas.clone(),
-        arena.clone(),
-        Arc::new(move || wake.wake()),
-    ));
-    let mut renderer = MetalRenderer::new(device.clone(), arena.clone(), blocks, atlas.clone())
-        .map_err(|e| e.to_string())?;
-    // images: the renderer draws and makes textures for the process's
-    // store, which wakes the UI thread when an image is ready
-    let images = ImageStore::process();
-    let image_wake = waker.clone();
-    images.set_waker(Arc::new(move || image_wake.wake()));
-    renderer.set_images(&images);
-    // the window opens first: the application wants its scale
-    let window = host.open_window(options.clone());
-    let scale = host.window(window).map_or(2.0, |w| w.scale());
-    let cx = Context {
-        shaper: Arc::clone(&shaper),
-        shapes: cache,
-        atlas: atlas.clone(),
-        arena: arena.clone(),
-        pool,
-        scale,
-        waker,
-        appearance: host.appearance(),
-    };
-    let app = app(&cx);
-    let theme = theme(&cx);
-    let presenter = MetalPresenter::new(device, renderer);
-    let mut driver = Driver::new(app, presenter, shaper, atlas, arena, options, theme);
-    driver.adopt_window(window);
+    let stack = MetalStack::new(host, fonts)?;
+    let mut driver = stack.open_driver(host, app, options, theme);
+    driver.presenter_mut().shared = false;
     Ok(driver)
+}
+
+/// Main-thread drawing resources for multiple drivers on one host.
+///
+/// Drivers made from this stack can draw the same retained chunks. They share
+/// one Metal queue and completion timeline so a buffer used by any of them
+/// stays alive until the GPU is finished with it. Input, layout, and layer
+/// configuration remain local to each driver. Forward callbacks serially
+/// through the host's handler (as the native and scripted hosts do). Do not
+/// call a peer driver from within a frame callback: frame spans borrow arena
+/// ranges through the end of the callback, including optional capture.
+pub struct MetalStack {
+    context: Context,
+    renderer: Rc<RefCell<MetalRenderer>>,
+}
+
+impl MetalStack {
+    /// Prepares drawing resources without opening any windows. The stack and
+    /// its drivers must be used with this host, which receives prepare wakes.
+    pub fn new(host: &dyn Host, fonts: &[&'static [u8]]) -> Result<Self, String> {
+        let device = MetalRenderer::system_device().ok_or("no Metal device")?;
+        let blocks = Arc::new(MetalBlocks::new(device.clone()));
+        let arena = Arena::new(blocks.clone(), 1 << 22);
+        let atlas = Atlas::default();
+        let shaper: Arc<dyn Shaper> = Arc::new(CoreTextShaper::new());
+        // before the pool, the context and the theme ask for any font
+        register_fonts(&*shaper, fonts);
+        let cache = Arc::new(ShapeCache::new(DEFAULT_CACHE_BYTES));
+        let waker = host.waker();
+        let wake = waker.clone();
+        let pool = Arc::new(Pool::new(
+            pool_threads(),
+            Arc::clone(&shaper),
+            atlas.clone(),
+            arena.clone(),
+            Arc::new(move || wake.wake()),
+        ));
+        let mut renderer = MetalRenderer::new(device, arena.clone(), blocks, atlas.clone())
+            .map_err(|e| e.to_string())?;
+        renderer.track_presentation(true);
+        let images = ImageStore::process();
+        let image_wake = waker.clone();
+        images.set_waker(Arc::new(move || image_wake.wake()));
+        renderer.set_images(&images);
+        Ok(Self {
+            context: Context {
+                shaper,
+                shapes: cache,
+                atlas,
+                arena,
+                pool,
+                scale: 1.0,
+                waker,
+                appearance: host.appearance(),
+            },
+            renderer: Rc::new(RefCell::new(renderer)),
+        })
+    }
+
+    /// Opens a window and creates its dedicated driver. Both factories get the
+    /// new window's scale and current appearance. Before dispatch, assign a
+    /// distinct frame timer per driver and route events by window ID; handle
+    /// secondary close requests in the coordinator, not the driver.
+    pub fn open_driver<A: App>(
+        &self,
+        host: &mut dyn Host,
+        app: impl FnOnce(&Context) -> A,
+        options: WindowOptions,
+        theme: impl FnOnce(&Context) -> Theme,
+    ) -> Driver<A, MetalPresenter> {
+        let window = host.open_window(options.clone());
+        let cx = Context {
+            scale: host.window(window).map_or(2.0, |w| w.scale()),
+            appearance: host.appearance(),
+            ..self.context.clone()
+        };
+        let mut driver = Driver::new(
+            app(&cx),
+            MetalPresenter::with_renderer(Rc::clone(&self.renderer), true),
+            Arc::clone(&cx.shaper),
+            cx.atlas.clone(),
+            cx.arena.clone(),
+            options,
+            theme(&cx),
+        );
+        driver.adopt_window(window);
+        driver
+    }
 }
 
 impl<A, F, T> Handler for Launcher<A, F, T>

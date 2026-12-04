@@ -124,6 +124,21 @@ fn latency_is_presented_time_minus_the_oldest_input_of_each_frame() {
 }
 
 #[test]
+fn presentation_history_skips_serials_from_other_windows_and_captures() {
+    let mut script = script();
+    let window = script.windows()[0];
+    assert!(script.frame_now(window));
+    assert_eq!(script.handler().presenter().serial(), 1);
+    // The fake provides timestamps for every ID, including those our driver
+    // did not submit. Simulate intervening submissions through another target.
+    script.handler_mut().presenter_mut().serial = 10;
+    assert!(script.resize(window, (800.0, 600.0), 1.0));
+    let stats = script.handler().stats();
+    assert_eq!(stats.presented[0], Some(Time::from_nanos(1_000_000_000)));
+    assert_eq!(stats.presented[1..], [None; 7]);
+}
+
+#[test]
 fn a_skipped_frame_cannot_reuse_the_previous_presentation_time() {
     let mut script = script();
     let window = script.windows()[0];

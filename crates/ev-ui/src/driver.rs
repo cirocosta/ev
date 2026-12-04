@@ -433,6 +433,7 @@ pub struct Driver<A: App, P: Presenter> {
     size: Size,
     scale: Scale,
     stats: FrameStats,
+    submissions: [u64; 9],
     cursor: Option<Cursor>,
     text_input: Option<ev_host::TextInput>,
     /// What the host was last asked of secure event input.
@@ -485,6 +486,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             size: Size::default(),
             scale: Scale::default(),
             stats: FrameStats::default(),
+            submissions: [0; 9],
             cursor: None,
             text_input: None,
             secure: false,
@@ -1358,13 +1360,18 @@ impl<A: App, P: Presenter> Driver<A, P> {
         }
         let oldest = self.oldest_input.take();
         let (presenter, latency) = (&self.presenter, &mut self.core.latency);
-        if serial != previous {
+        if serial != previous && serial != 0 {
             latency.submit(serial, oldest);
+            // submission IDs can skip captures and other windows' draws
+            self.submissions.rotate_right(1);
+            self.submissions[0] = serial;
         }
         latency.poll(|s| presenter.presented_at(s));
         self.stats.gpu_time = presenter.gpu_time();
-        self.stats.presented =
-            [1, 2, 3, 4, 5, 6, 7, 8].map(|back| presenter.presented_at(serial.checked_sub(back)?));
+        self.stats.presented = std::array::from_fn(|back| {
+            let id = self.submissions[back + 1];
+            (id != 0).then(|| presenter.presented_at(id)).flatten()
+        });
         oldest
     }
 

@@ -86,7 +86,7 @@ pub use input::{Drag, DropState, Input, KeyPress, Response, UiEvent};
 pub use latency::{Latency, SAMPLES as LATENCY_SAMPLES};
 pub use logical_flow::{FlowAnchor, LogicalFlow, LogicalLayoutCx, SpanViewport};
 #[cfg(target_os = "macos")]
-pub use mac::{MetalPresenter, open_driver, run, run_with_fonts};
+pub use mac::{MetalPresenter, MetalStack, open_driver, run, run_with_fonts};
 pub use paint::PaintCx;
 pub use present::{Capture, NullPresenter, Presenter};
 pub use style::{Align, Anchor, Direction, Edges, Role, Shadow, Side, Sizing, Style, Truncate};
