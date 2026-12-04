@@ -27,8 +27,8 @@ pub(super) fn show(
     width: f32,
     out: &mut Out,
 ) {
-    let running = view.snapshot().running;
     let nav = &mut view.breakdown;
+    let running = nav.running();
     let Some(profile) = nav.profile().cloned() else {
         calm(ui, styles, "Preparing session profile…");
         return;
@@ -160,7 +160,7 @@ pub(super) fn show(
                     styles,
                     None,
                     Id::new("profile-jump"),
-                    Button::new(Kind::Ghost, "Show turn"),
+                    Button::new(Kind::Ghost, "Show in transcript"),
                 )
             {
                 out.jump = Some(target);

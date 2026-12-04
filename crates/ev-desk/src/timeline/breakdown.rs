@@ -91,6 +91,12 @@ impl Breakdown {
         self.metric_values = Some(values);
     }
 
+    pub fn running(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.running)
+    }
+
     pub fn profile(&self) -> Option<&Arc<Flame>> {
         let snap = self.snapshot.as_ref()?;
         (snap.ready && snap.query == self.query).then_some(())?;

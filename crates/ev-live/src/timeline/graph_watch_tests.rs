@@ -7,7 +7,7 @@ use crate::{Signal, Status};
 
 fn query(ticket: u64) -> GraphQuery {
     GraphQuery {
-        grouping: super::graph::Grouping::Turns,
+        grouping: crate::timeline::graph::Grouping::Turns,
         ticket,
         range: None,
         as_of: 0,

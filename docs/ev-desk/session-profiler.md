@@ -21,3 +21,25 @@ flowchart LR
 ```
 
 Verification: serial model and command, overlapping subagents, and a slow or interrupted operation. Use deterministic EV replay fixtures and Linux EV's normal rendering entry point. Check clipped ranges, stack-width conservation, stale result rejection after session/range changes, and pointer/keyboard exploration. Capture the actual application; record render/work counts separately from visual proof. Native macOS cadence requires a device run.
+
+## Implementation
+
+**Hot paths** folds identical operation paths across turns. **By turn** keeps each turn as an independent frame. The chronological **Chart** still shows wall-clock order and overlap; narrowing it scopes the profile. A repeated aggregate gets no transcript jump unless all of its contributions have the same destination in the owner journal. Subagent details include available, receipt-checked direct child journals; this does not reconstruct a critical path or imply synchronized clocks beyond existing EV timing.
+
+- Model requests split at a valid recorded first-output offset. Zero means no recorded streamed output, so it does not create a phase.
+- A shell call splits into *before process start*, *process lifetime*, and *after measured exit* only when exactly one matching completed lifecycle is inside its observed invocation. An open, lost, ambiguous, or out-of-bounds lifecycle leaves the observed call unsplit. Time outside the process is not labeled CPU, transport, or queue time without evidence.
+- Whole-window elapsed time can exceed the activity in the graph when there are gaps between turns. Overlapping work can make the reverse true. Unattributed time within a turn is explicit in Hot paths and is the unfilled part of the turn in By turn.
+- The existing cancellable receipt worker folds and flattens; the UI holds an immutable profile, looks up selected IDs, and declares only visible bars. Per-depth width bins allow viewport lookup without walking invisible spans. Each of up to nine depths admits at most 48 legible frames; zooming into a frame increases resolution. No full trace is sorted, parsed or flattened on the UI thread. Temporary aggregate data is dropped in the worker, and the outgoing snapshot uses the existing retirement path.
+- The [Chromium flame chart data provider](https://github.com/ChromeDevTools/devtools-frontend/blob/main/front_end/panels/timeline/TimelineFlameChartDataProvider.ts#L1051-L1067) keeps time and duration data outside the paint loop. Its chronology and EV's weight-space are different data. [DevTools' table implementations](https://github.com/ChromeDevTools/devtools-frontend/blob/main/front_end/panels/timeline/TimelineTreeView.ts) are a reference for later bottom-up and event-log views, not new requirements for this PR.
+
+## Reproduce the Linux captures
+
+```sh
+cargo build --release --locked -p ev-desk --features linux-capture --bin ev-view
+for case in serial parallel running zoomed dense; do
+  SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 \
+    target/release/ev-view --linux-preview --profile-capture "$case" "$case.png"
+done
+```
+
+Append `-light` to use Desk’s light appearance. The fixtures replay EV protocol events through the same follow/watch and Desk UI used by the app. No commands run and no provider account or server is required. Capture uses the retained Linux OpenGL renderer on a 1280×800 SDL offscreen drawable; it does not use a web renderer or generate SVG mockups. The diagnostic feature is opt-in, and the normal X11 path remains asynchronous. The timing log covers the warm UI phases, not GL completion, compositor presentation, ProMotion or physical FPS.

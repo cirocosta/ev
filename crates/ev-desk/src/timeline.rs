@@ -748,14 +748,6 @@ impl TimelineView {
         }
     }
 
-    pub(crate) fn breakdown_scope(&self) -> Option<(i64, i64)> {
-        let (start, end) = self.zoom.last().copied()?;
-        Some((
-            start.saturating_sub(self.snap.start),
-            end.saturating_sub(self.snap.start),
-        ))
-    }
-
     pub(crate) fn sync_breakdown(&mut self, now: i64) {
         if self.watched && self.mode == Mode::Graph {
             self.breakdown

@@ -770,3 +770,19 @@ fn hot_paths_coalesce_repeated_operations_without_folding_the_idle_gap_into_work
         assert_eq!(rendered.root().unwrap().weight(), 150);
     }
 }
+
+#[test]
+fn a_grouped_frame_never_jumps_to_an_arbitrary_occurrence() {
+    let mut one = node(Kind::Tool, "first", 0, 10, 1);
+    let mut two = node(Kind::Tool, "second", 10, 20, 1);
+    one.span.target = Some(RowId(1));
+    two.span.target = Some(RowId(2));
+    let timeline = session(vec![node(Kind::Turn, "turn", 0, 20, 0), one, two]);
+    let clipped = built(&timeline, Some((0, 10)), 20);
+    assert_eq!(
+        child(child(&clipped, "turn"), "tools").target,
+        Some(RowId(1))
+    );
+    let whole = built(&timeline, None, 20);
+    assert_eq!(child(child(&whole, "turn"), "tools").target, None);
+}

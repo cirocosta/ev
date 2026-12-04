@@ -178,6 +178,8 @@ pub struct GraphFrame {
     pub key: GraphKey,
     pub aggregate_ms: i64,
     pub inclusive_ms: i64,
+    /// Unique transcript destination, only in the owner journal.
+    pub target: Option<RowId>,
     /// Present only for an individual turn, not an operation group.
     pub turn: Option<TurnTiming>,
     pub children: Vec<GraphFrame>,
@@ -393,6 +395,7 @@ impl Context<'_> {
             });
             leaf.aggregate_ms = duration(clip);
             leaf.inclusive_ms = duration(clip);
+            leaf.target = external.then_some(node.span.target).flatten();
             let mut covered = Vec::new();
             let child =
                 external
@@ -448,6 +451,7 @@ impl Context<'_> {
                     });
                     waiting.aggregate_ms = own;
                     waiting.inclusive_ms = own;
+                    waiting.target = leaf.target;
                     leaf.merge(waiting, walk)?;
                 }
             }
@@ -456,6 +460,7 @@ impl Context<'_> {
                 let mut group = Builder::new(group_key);
                 group.aggregate_ms = leaf.aggregate_ms;
                 group.inclusive_ms = leaf.inclusive_ms;
+                group.target = leaf.target;
                 group.merge(leaf, walk)?;
                 group
             } else {
@@ -478,6 +483,7 @@ fn phase_spans(
 ) -> Result<()> {
     let start = node.span.start;
     let end = node.span.end;
+    let target = leaf.target;
     let mut add = |label: usize, kind: Kind, from: i64, to: i64| {
         let ms = duration((from.max(clip.0), to.min(clip.1))).max(0);
         if ms == 0 {
@@ -489,6 +495,7 @@ fn phase_spans(
         });
         phase.aggregate_ms = ms;
         phase.inclusive_ms = ms;
+        phase.target = target;
         leaf.merge(phase, walk)
     };
     match &node.graph {
@@ -517,6 +524,7 @@ struct Builder {
     aggregate_ms: i64,
     inclusive_ms: i64,
     turn: Option<TurnTiming>,
+    target: Option<RowId>,
     children: Vec<Builder>,
     index: FxHashMap<GraphKey, usize>,
 }
@@ -528,6 +536,7 @@ impl Builder {
             aggregate_ms: 0,
             inclusive_ms: 0,
             turn: None,
+            target: None,
             children: Vec::new(),
             index: FxHashMap::default(),
         }
@@ -539,6 +548,7 @@ impl Builder {
             let same = &mut self.children[at];
             same.aggregate_ms = same.aggregate_ms.saturating_add(other.aggregate_ms);
             same.inclusive_ms = same.inclusive_ms.saturating_add(other.inclusive_ms);
+            same.target = same.target.filter(|id| Some(*id) == other.target);
             for child in other.children {
                 same.merge(child, walk)?;
             }
@@ -581,6 +591,7 @@ impl Builder {
             aggregate_ms: self.aggregate_ms,
             inclusive_ms: self.inclusive_ms,
             turn: self.turn,
+            target: self.target,
             children,
         })
     }

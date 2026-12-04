@@ -138,8 +138,10 @@ impl Flame {
         let mut hash = FxHasher::default();
         parent.hash(&mut hash);
         if let Some(turn) = &frame.turn {
+            0u8.hash(&mut hash);
             turn.entry.hash(&mut hash);
         } else {
+            1u8.hash(&mut hash);
             frame.key.hash(&mut hash);
         }
         let id = FrameId(hash.finish());
@@ -158,7 +160,11 @@ impl Flame {
                 depth,
                 label,
                 kind: frame.key.kind,
-                target: frame.turn.as_ref().and_then(|turn| turn.target),
+                target: frame
+                    .turn
+                    .as_ref()
+                    .and_then(|turn| turn.target)
+                    .or(frame.target),
                 observed_ms: t.observed,
                 self_ms: t.exclusive,
             });
@@ -242,6 +248,7 @@ mod tests {
             aggregate_ms: elapsed,
             inclusive_ms: elapsed,
             turn: None,
+            target: None,
             children,
         }
     }

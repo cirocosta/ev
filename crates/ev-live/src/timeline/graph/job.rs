@@ -29,6 +29,8 @@ pub struct GraphSnapshot {
     pub qualified: bool,
     /// Root and every demanded child have completed their current replay.
     pub ready: bool,
+    /// Root journal has an open turn at this receipt.
+    pub running: bool,
     /// Demanded children, then those with current receipts and complete replays.
     pub children: usize,
     pub qualified_children: usize,
@@ -75,6 +77,7 @@ struct Key {
 }
 
 struct Answer {
+    running: bool,
     aggregate_ms: i64,
     inclusive_ms: i64,
     flame: Arc<Flame>,
@@ -260,6 +263,7 @@ impl Numeric {
                 snap.aggregate_ms = frame.aggregate_ms;
                 snap.inclusive_ms = frame.inclusive_ms;
                 snap.ready = key.ready;
+                snap.running = frame.running;
                 snap.flame = Some(Arc::clone(&frame.flame));
             }
         }
@@ -327,6 +331,7 @@ fn run(
     .and_then(|(frame, window)| {
         let flame = Flame::build(&frame, window, &mut walk)?;
         Ok(Answer {
+            running: root.running,
             aggregate_ms: frame.aggregate_ms,
             inclusive_ms: frame.inclusive_ms,
             flame: Arc::new(flame),
