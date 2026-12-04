@@ -1556,6 +1556,19 @@ impl Session {
         client: &str,
         archive: &mut ArchiveRequest,
     ) -> Result<()> {
+        let refreshed = owner.state.turn.is_none()
+            && archive.expected_turn.as_deref() == Some("")
+            && archive.expected_incarnation.is_some();
+        // Normalize before replay: replaying a pending completion can make the
+        // archive complete before this same request reaches final admission.
+        if refreshed
+            && owner.state.closed
+            && !owner.state.archive_complete()
+            && owner.refreshed_archive_client.as_deref() == Some(client)
+            && let Some(close) = &owner.state.archive_close
+        {
+            archive.expected_turn = Some(text(close, "expected_turn").to_owned());
+        }
         if owner.broken.is_none() {
             return Ok(());
         }
@@ -1601,14 +1614,11 @@ impl Session {
             }
         };
         // A refresh can see the durable turn end before the pending close.
-        // Carry the receipt's fence in this request only; ordinary admission
-        // against a durable close still requires its exact original fence.
-        if let Some(turn) = close.as_ref().map(|close| text(close, "expected_turn"))
-            && !turn.is_empty()
-            && owner.state.turn.is_none()
-            && archive.expected_turn.as_deref() == Some("")
-            && archive.expected_incarnation.is_some()
-        {
+        let refreshed_close = close
+            .as_ref()
+            .map(|close| text(close, "expected_turn"))
+            .filter(|turn| refreshed && !turn.is_empty());
+        if let Some(turn) = refreshed_close {
             archive.expected_turn = Some(turn.to_owned());
         }
         Self::check_archive_request(owner, client, archive, close.as_ref())?;
@@ -1618,7 +1628,11 @@ impl Session {
             ));
         }
         self.replay_storage(owner, true)?;
-        Self::admit_archive(owner, client, archive)
+        Self::admit_archive(owner, client, archive)?;
+        if refreshed_close.is_some() {
+            owner.refreshed_archive_client = Some(client.to_owned());
+        }
+        Ok(())
     }
 
     fn admit_archive(owner: &Inner, client: &str, archive: &ArchiveRequest) -> Result<()> {
