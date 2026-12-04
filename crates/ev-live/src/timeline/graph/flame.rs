@@ -30,9 +30,6 @@ pub struct FlameBar {
     pub target: Option<RowId>,
     pub observed_ms: u64,
     pub self_ms: u64,
-    pub weight_text: Arc<str>,
-    pub observed_text: Arc<str>,
-    pub self_text: Arc<str>,
 }
 
 impl FlameBar {
@@ -171,9 +168,6 @@ impl Flame {
                 target: frame.turn.as_ref().and_then(|turn| turn.target),
                 observed_ms: t.observed,
                 self_ms: t.exclusive,
-                weight_text: duration(t.weight).into(),
-                observed_text: duration(t.observed).into(),
-                self_text: duration(t.exclusive).into(),
             });
             self.by_id.insert(id, index);
             if self.levels.len() <= depth {
@@ -239,16 +233,6 @@ fn weights(
 
 fn positive(ms: i64) -> u64 {
     u64::try_from(ms).unwrap_or(0)
-}
-
-pub fn duration(ms: u64) -> String {
-    if ms < 1_000 {
-        format!("{ms} ms")
-    } else if ms < 60_000 {
-        format!("{}.{:02} s", ms / 1_000, ms % 1_000 / 10)
-    } else {
-        format!("{}m {:02}s", ms / 60_000, ms / 1_000 % 60)
-    }
 }
 
 #[cfg(test)]
