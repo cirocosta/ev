@@ -481,12 +481,10 @@ impl Desk {
                 }),
             },
         };
-        let shaper = std::sync::Arc::clone(&self.cx.shaper);
         let pane = self.panes.pane(id).expect("declared pane");
         let span = tabs::strip(
             ui,
             &self.styles,
-            (&*shaper, &mut self.strip_widths),
             &self.tabs,
             (&self.views, &self.pages),
             pane,

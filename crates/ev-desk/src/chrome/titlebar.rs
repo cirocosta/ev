@@ -8,9 +8,8 @@
 //! 6-point status dot (a conversation, or a file with unsaved edits) or a
 //! 16-point icon of its kind (a view), then its label in the `ui` role and
 //! a 20-point close button that shows on the pointer's tab and on the
-//! selected one, with its room kept. A tab is as wide as its label, 112 (the
-//! selected one 160) to 200 points; they shrink together to those widths
-//! and below them the strip scrolls. The
+//! selected one. Tabs have equal widths regardless of label or selection.
+//! They shrink together to 96 points; below that the strip scrolls. The
 //! selected tab has a raised fill in the command pane and a quieter fill
 //! in the other panes: no underline.
 //!
@@ -21,15 +20,11 @@
 //! The strip only reports what the user did ([`TabAction`]); the
 //! application decides what it means.
 
-use std::hash::{Hash, Hasher};
-
 use ev_draw::color::Paint;
 use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect};
 use ev_draw::instance::Instance;
-use ev_draw::text::{ShapedGlyph, Shaper, StyleRun};
 use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
-use rustc_hash::{FxHashMap, FxHasher};
 
 use super::controls::{IconButton, icon_button};
 use super::viewmenu;
@@ -79,39 +74,6 @@ pub struct Facts<'a> {
     pub menu: MenuButton<'a>,
 }
 
-/// How wide the labels of the tabs are, measured once for each text.
-#[derive(Default)]
-pub struct Widths {
-    cache: FxHashMap<u64, f32>,
-}
-
-/// More labels than this are forgotten and measured again.
-const REMEMBERED: usize = 512;
-
-impl Widths {
-    /// The width of `label` set in `style`.
-    fn of(&mut self, shaper: &dyn Shaper, style: ev_draw::text::TextStyle, label: &str) -> f32 {
-        let mut hasher = FxHasher::default();
-        label.hash(&mut hasher);
-        let key = hasher.finish();
-        if let Some(width) = self.cache.get(&key) {
-            return *width;
-        }
-        if self.cache.len() >= REMEMBERED {
-            self.cache.clear();
-        }
-        let mut glyphs: Vec<ShapedGlyph> = Vec::new();
-        let runs = [StyleRun {
-            len: u32::try_from(label.len()).unwrap_or(u32::MAX),
-            style,
-        }];
-        shaper.shape(label, &runs, &mut glyphs);
-        let width = glyphs.iter().map(|g| g.advance).sum::<f32>().ceil();
-        self.cache.insert(key, width);
-        width
-    }
-}
-
 /// What leads a tab's label: nothing, a 6-point status dot or the icon of
 /// a view's kind.
 #[derive(Copy, Clone)]
@@ -119,17 +81,6 @@ enum Lead {
     None,
     Dot(u8),
     Icon(Icon),
-}
-
-impl Lead {
-    /// The room the lead takes with the gap after it.
-    fn room(self) -> f32 {
-        match self {
-            Lead::None => 0.0,
-            Lead::Dot(_) => DOT + space::S8,
-            Lead::Icon(_) => icon::ROW + space::S8,
-        }
-    }
 }
 
 /// What one tab of the strip shows and reports.
@@ -155,14 +106,8 @@ pub(crate) fn drag_tab<'a>(
 /// The side of a status dot.
 const DOT: f32 = 6.0;
 /// The narrowest a tab gets before the strip scrolls, and the widest.
-const MIN_TAB: f32 = 112.0;
-/// The least width of the selected tab, which keeps its label and its
-/// close button.
-const MIN_SELECTED: f32 = 160.0;
-/// Below this width an unselected tab keeps no room for its close
-/// button: it shows on the pointer's tab, over the label's end.
-const CLOSE_ROOM: f32 = 140.0;
-const MAX_TAB: f32 = 200.0;
+const MIN_TAB: f32 = 96.0;
+const MAX_TAB: f32 = 216.0;
 /// The room kept at the end of the tabs that no tab covers.
 const DRAG: f32 = space::S16;
 /// The close button's side.
@@ -267,7 +212,6 @@ pub struct StripSpan {
 pub fn strip(
     ui: &mut Ui,
     styles: &Styles,
-    (shaper, widths): (&dyn Shaper, &mut Widths),
     tabs: &Tabs<FeedTab>,
     views: (&Views, &crate::pages::Pages),
     pane: &Pane,
@@ -288,41 +232,33 @@ pub fn strip(
             bottom: 0.0,
         })
         .align(Align::Start, Align::Center);
-    let row = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
-        .gap(space::S4)
-        .align(Align::Start, Align::Center);
     // what is selected: a page covers a conversation and its views
     let selected = (!facts.covered).then(|| pane.selected()).flatten();
     let count = pane.tabs().len();
+    let row = Style::row()
+        .size(
+            Sizing::grow_between(0.0, strip_extent(count)),
+            Sizing::Fixed(height::STRIP),
+        )
+        .gap(GAP)
+        .align(Align::Start, Align::Center);
     let mut span = None;
     ui.container(Id::new("tabs-bar"), &bar, |ui| {
         if facts.leading > 0.0 && !facts.sidebar_open {
             ui.spacer(Sizing::Fixed(facts.leading), Sizing::Fixed(1.0));
         }
         let room = ui.rect(Id::new("tabs")).map(|r| r.w);
-        let mut sum = 0.0;
-        for entry in pane.tabs().iter().copied() {
-            if let Some(one) = one_of(tabs, views, entry, selected) {
-                sum += natural(widths, shaper, styles, &one) + GAP;
-            }
-        }
-        let plan = Plan::new(room, count, sum - GAP);
-        // where the selected tab lies, known before layout
+        let width = tab_width(room, count);
         let mut left = 0.0;
         let mut lies = None;
         for entry in pane.tabs().iter().copied() {
-            let Some(one) = one_of(tabs, views, entry, selected) else {
-                continue;
-            };
-            let width = plan.width(natural(widths, shaper, styles, &one), one.selected);
             if selected == Some(entry) {
                 lies = Some((left, width));
                 break;
             }
             left += width + GAP;
         }
-        reveal(ui, (selected, count, plan.share, facts.focused), lies);
+        reveal(ui, (selected, count, width, facts.focused), lies);
         let (first, scroll) = (marks.len(), ui.scoped(Id::new("tabs")));
         ui.scroll(Id::new("tabs"), &row, |ui| {
             let mut ends = None;
@@ -331,7 +267,6 @@ pub fn strip(
                     continue;
                 };
                 ends.get_or_insert((one.id, one.id)).1 = one.id;
-                let width = plan.width(natural(widths, shaper, styles, &one), one.selected);
                 one_tab(ui, styles, marks, out, &one, width, facts.focused);
             }
             if let Some((first, last)) = ends {
@@ -345,8 +280,6 @@ pub fn strip(
         // icons of tabs scrolled out are not drawn: the toolkit does not
         // clip them
         clips.push((first, marks.len(), scroll));
-        // never covered by tabs: a place that is always the window's
-        ui.spacer(Sizing::Fixed(DRAG), Sizing::Fixed(height::STRIP));
         let plus = IconButton {
             size: (height::CONTROL, height::CONTROL),
             icon: icon::ROW,
@@ -364,6 +297,8 @@ pub fn strip(
         ) {
             out.push(TabAction::ViewMenu(pane.id()));
         }
+        // never covered by tabs: a place that is always the window's
+        ui.spacer(Sizing::Fixed(DRAG), Sizing::Fixed(height::STRIP));
     });
     // declared beside the bar, not in it: a node's id is scoped by its
     // parent, so the bar's own rectangle is found from here
@@ -421,50 +356,19 @@ pub(crate) fn paint_fades(cx: &mut PaintCx, spans: &[StripSpan]) {
     }
 }
 
-/// How wide the tabs are: each as wide as its label asks (within 112 to
-/// 200) while they all fit in the strip; when they do not, none is wider
-/// than an even share of it, and below that the strip scrolls.
-struct Plan {
-    fits: bool,
-    share: f32,
-}
-
-impl Plan {
-    /// `room` is the viewport's width (unknown on the first frame) and
-    /// `asked` the width of the tabs at their own sizes with their gaps.
-    fn new(room: Option<f32>, count: usize, asked: f32) -> Self {
-        #[allow(clippy::cast_precision_loss)] // a dozen tabs
-        let n = count.max(1) as f32;
-        Plan {
-            fits: room.is_none_or(|room| asked <= room),
-            share: room.map_or(MAX_TAB, |room| {
-                ((room + GAP) / n - GAP).clamp(MIN_TAB, MAX_TAB)
-            }),
-        }
-    }
-
-    fn width(&self, natural: f32, selected: bool) -> f32 {
-        if self.fits {
-            natural
-        } else {
-            natural.min(self.share).max(least(selected))
-        }
-    }
-}
-
 /// The gap between tabs.
 const GAP: f32 = space::S4;
 
-/// The least width of a tab: the selected one is wider.
-fn least(selected: bool) -> f32 {
-    if selected { MIN_SELECTED } else { MIN_TAB }
+#[allow(clippy::cast_precision_loss)] // the number of open tabs
+fn strip_extent(count: usize) -> f32 {
+    (count as f32 * (MAX_TAB + GAP) - GAP).max(0.0)
 }
 
-/// The width a tab asks for.
-fn natural(widths: &mut Widths, shaper: &dyn Shaper, styles: &Styles, one: &One) -> f32 {
-    let label = widths.of(shaper, styles.control, one.label);
-    (space::S8 + one.lead.room() + label + space::S8 + CLOSE + space::S8)
-        .clamp(least(one.selected), MAX_TAB)
+#[allow(clippy::cast_precision_loss)] // the number of open tabs
+fn tab_width(room: Option<f32>, count: usize) -> f32 {
+    room.map_or(MAX_TAB, |room| {
+        ((room + GAP) / count.max(1) as f32 - GAP).clamp(MIN_TAB, MAX_TAB)
+    })
 }
 
 /// Scrolls the strip so that the selected tab, which lies at `(left,
@@ -588,7 +492,7 @@ fn one_tab(
             if icon_button(ui, marks, Id::new("close"), "Close Tab", Icon::X, close) {
                 out.push(close_action);
             }
-        } else if width >= CLOSE_ROOM {
+        } else {
             ui.spacer(Sizing::Fixed(CLOSE), Sizing::Fixed(CLOSE));
         }
     });

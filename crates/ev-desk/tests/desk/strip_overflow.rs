@@ -87,6 +87,12 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     rig.nudge();
     rig.pump();
     assert_fades(&rig, [0.0; 4], (false, false));
+    let first = tabs(&rig)[0];
+    let plus = rig.center_of("Open view").expect("view menu button");
+    assert!((plus.x - first.0 - first.1 - 14.0).abs() < 0.5);
+    let column = rig.desk().sidebar_width();
+    let panel = column + 840.0;
+    rig.resize(panel, 720.0);
     for n in 1..12 {
         let key = key_of(&rig, n);
         rig.desk().open_session(&key);
@@ -95,22 +101,12 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     rig.pump();
     let shown = tabs(&rig);
     assert!(!shown.is_empty(), "the strip has tabs");
-    // the ones that are not selected shrank to 112, the selected one is
-    // never narrower than 160: past that the strip scrolls
-    let (last, others) = shown.split_last().expect("tabs");
-    for (_, width) in others {
-        assert!(
-            (width - 112.0).abs() < 0.5,
-            "tabs shrank to 112, not {width}"
-        );
+    for (_, width) in &shown {
+        assert!((width - 96.0).abs() < 0.5, "tabs shrank to 96, not {width}");
     }
-    assert!(last.1 >= 159.5, "the selected tab keeps {} points", last.1);
     // the strip scrolls: the last tab is the selected one and in view,
     // clear of the free end, and the first is scrolled out to the left of
     // the column
-    let column = rig.desk().sidebar_width();
-    // the strip ends at the window's edge: there is no panel beside it
-    let panel = 1200.0;
     let (x, w) = *shown.last().expect("a tab");
     assert!(x + w <= panel - 40.0, "the tab at {x}+{w} reaches the end");
     assert!(shown[0].0 < column, "the first tab is scrolled out");
