@@ -45,6 +45,8 @@ pub struct Sidebar {
     seen: u64,
     held: HeldRefresh,
     changes: Vec<Change>,
+    /// Some rows may still carry revisions from before an ambient update.
+    deferred_revisions: bool,
     /// The row the keyboard is on, by index, while the list has the
     /// keyboard.
     cursor: Option<usize>,
@@ -163,6 +165,7 @@ impl Sidebar {
             seen: 0,
             held: HeldRefresh::default(),
             changes: Vec::with_capacity(16),
+            deferred_revisions: false,
             cursor: None,
             cursor_label: CursorLabel::default(),
             focus: false,
@@ -277,11 +280,22 @@ impl Sidebar {
 
     /// Relabels the current rows when the catalog changes on its own.
     pub(crate) fn set_project_names(&mut self, names: ProjectNames) {
-        if self.list.project_names == names {
+        let old = &self.list.project_names;
+        if old == &names {
             return;
         }
+        let all = 0..self.list.len();
+        let range = if self.deferred_revisions {
+            all.clone()
+        } else {
+            single_project_rename(old, &names)
+                .and_then(|project| project_rows(&self.list, project))
+                .unwrap_or_else(|| all.clone())
+        };
+        if range == all {
+            self.deferred_revisions = false;
+        }
         self.list.project_names = names;
-        let range = 0..self.list.len();
         self.view.surface_mut().set_rows(
             self.list.clone(),
             &[Change {
@@ -307,6 +321,7 @@ impl Sidebar {
             return;
         }
         let list = self.list.with_lit(ids);
+        self.deferred_revisions |= self.near_view().len() < self.list.len();
         self.changes.clear();
         for index in self.near_view() {
             let Some(row) = self.list.rows().get(index) else {
@@ -394,6 +409,7 @@ impl Sidebar {
 
     fn refresh_near_view(&mut self, list: SidebarList) {
         let range = self.near_view();
+        self.deferred_revisions |= range.len() < self.list.len();
         self.changes.clear();
         self.changes.push(Change {
             old: range.clone(),
@@ -521,6 +537,42 @@ impl Sidebar {
 
 /// Refreshes facts for a held row without changing its membership or place.
 /// Walking its hidden members belongs on the worker, not on the UI thread.
+/// A single label changed; additions, removals and bulk edits use the full update.
+fn single_project_rename<'a>(old: &'a ProjectNames, new: &ProjectNames) -> Option<&'a str> {
+    if old.len() != new.len() {
+        return None;
+    }
+    let mut renamed = None;
+    for ((id, before), (new_id, after)) in old.iter().zip(new.iter()) {
+        if id != new_id {
+            return None;
+        }
+        if before != after {
+            if renamed.is_some() {
+                return None;
+            }
+            renamed = Some(id.as_ref());
+        }
+    }
+    renamed
+}
+
+fn project_rows(list: &SidebarList, project: &str) -> Option<Range<usize>> {
+    // use a single range to keep the in-place update from reclaiming row IDs
+    const MAX_SPAN: usize = 64;
+    let mut affected: Option<Range<usize>> = None;
+    for (at, row) in list.rows().iter().enumerate() {
+        if row.project.as_deref() == Some(project) {
+            let span = affected.get_or_insert(at..at + 1);
+            span.end = at + 1;
+            if span.len() > MAX_SPAN {
+                return None;
+            }
+        }
+    }
+    Some(affected.unwrap_or(0..0))
+}
+
 fn fresher(row: &ev_live::SidebarRow, next: &DirectorySnap) -> Option<HeldFacts> {
     let SidebarBody::Session { summary, .. } = &row.body else {
         return None;
