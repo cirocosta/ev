@@ -1234,6 +1234,12 @@ impl Session {
         if owner.state.closed {
             return Ok(None);
         }
+        if archive.is_some() && owner.closing {
+            // the first attempt settled its children before fencing close.
+            // do not start another cascade or bypass the refreshed turn check.
+            Self::check_owned_subagents(&owner)?;
+            return Ok(None);
+        }
         Self::check_cascade_children(&owner, confirmation)?;
         owner.cascading = true;
         Ok(Some(CascadeFence { session: self }))
@@ -1273,7 +1279,7 @@ impl Session {
                     "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
                 ));
             }
-            if owner.state.closed {
+            if owner.state.closed || owner.closing {
                 return Ok(());
             }
         } else if owner.state.turn.as_deref().unwrap_or_default() != expected {
@@ -1582,8 +1588,10 @@ impl Session {
                 }
                 // neither an input/opening nor an operation-specific receipt
                 // (such as an async question reply) is archive-repairable.
-                _ if passive_archive_record(&first)
-                    && records.all(|event| passive_archive_record(&event)) =>
+                _ if owner.journal.pending_class()
+                    == Some(AppendClass::ArchiveReplayableFinalization)
+                    || (passive_archive_record(&first)
+                        && records.all(|event| passive_archive_record(&event))) =>
                 {
                     None
                 }

@@ -17,17 +17,27 @@ use std::{
 pub(crate) const MAX_LOG_BYTES: u64 = 64 << 20;
 pub(crate) const ENDING_HEADROOM: u64 = (1 << 20) + (256 << 10);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AppendClass {
     Normal,
     Finalization,
+    /// Server-authored settlement of existing work, safe to replay on archive.
+    ArchiveReplayableFinalization,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingWrite {
+    records: Vec<Bytes>,
+    class: AppendClass,
 }
 
 impl AppendClass {
     fn limit(self) -> u64 {
         match self {
             Self::Normal => MAX_LOG_BYTES,
-            Self::Finalization => MAX_LOG_BYTES + ENDING_HEADROOM,
+            Self::Finalization | Self::ArchiveReplayableFinalization => {
+                MAX_LOG_BYTES + ENDING_HEADROOM
+            }
         }
     }
 }
@@ -139,7 +149,7 @@ pub(crate) struct Journal {
     /// journal can read on from a record.
     ends: Vec<u64>,
     /// The records of an uncertain write, one or a group, in order.
-    pending: Option<Vec<Bytes>>,
+    pending: Option<PendingWrite>,
     /// The longest sync of written records, in nanoseconds, shared so the
     /// timing route reads it without the session's lock.
     worst_sync: Arc<AtomicU64>,
@@ -420,22 +430,22 @@ impl Journal {
             self.check_capacity_after(before, line.len(), class)?;
             before += line.len() as u64;
         }
-        self.commit(lines)
+        self.commit(lines, class)
     }
     pub(crate) fn append(&mut self, event: &Value, class: AppendClass) -> Result<()> {
         self.check_pending()?;
         let bytes = encode(event)?;
         self.check_capacity(bytes.len(), class)?;
-        self.commit(vec![bytes]).map(drop)
+        self.commit(vec![bytes], class).map(drop)
     }
-    fn commit(&mut self, records: Vec<Bytes>) -> Result<Vec<Bytes>> {
-        self.pending = Some(records);
+    fn commit(&mut self, records: Vec<Bytes>, class: AppendClass) -> Result<Vec<Bytes>> {
+        self.pending = Some(PendingWrite { records, class });
         self.write_pending()
     }
     /// Write and sync the pending records, then keep them; they leave
     /// `pending` only once durable.
     fn write_pending(&mut self) -> Result<Vec<Bytes>> {
-        let records = self.pending.as_ref().expect("pending record");
+        let records = &self.pending.as_ref().expect("pending record").records;
         #[cfg(test)]
         if let Some(length) = self.fail_write_after.take() {
             let bytes = records.concat();
@@ -461,7 +471,7 @@ impl Journal {
         {
             self.syncs += 1;
         }
-        let records = self.pending.take().expect("pending record");
+        let records = self.pending.take().expect("pending record").records;
         for line in &records {
             self.size += line.len() as u64;
             self.lines.push(line.clone());
@@ -486,10 +496,20 @@ impl Journal {
         self.pending.is_some()
     }
     pub(crate) fn pending_first(&self) -> Option<Value> {
-        self.pending.as_ref()?.first().map(|line| decode(line))
+        self.pending
+            .as_ref()?
+            .records
+            .first()
+            .map(|line| decode(line))
     }
     pub(crate) fn pending_records(&self) -> impl Iterator<Item = Value> + '_ {
-        self.pending.iter().flatten().map(|line| decode(line))
+        self.pending
+            .iter()
+            .flat_map(|pending| &pending.records)
+            .map(|line| decode(line))
+    }
+    pub(crate) fn pending_class(&self) -> Option<AppendClass> {
+        self.pending.as_ref().map(|pending| pending.class)
     }
     /// The longest sync of written records so far, in nanoseconds.
     pub(crate) fn worst_sync(&self) -> Arc<AtomicU64> {
@@ -499,10 +519,11 @@ impl Journal {
     /// or a whole group; returns each record now durable with its line, in
     /// order, and none when nothing was pending.
     pub(crate) fn retry(&mut self) -> Result<Vec<(Arc<Value>, Bytes)>> {
-        let Some(records) = self.pending.as_ref() else {
+        let Some(pending) = &self.pending else {
             return Ok(Vec::new());
         };
-        let events = records
+        let events = pending
+            .records
             .iter()
             .map(|line| Ok(Arc::new(serde_json::from_slice::<Value>(line)?)))
             .collect::<Result<Vec<_>>>()?;
@@ -1006,7 +1027,7 @@ mod tests {
             assert_eq!(journal.size, 0);
             assert_eq!(journal.len(), 0);
             assert_eq!(
-                journal.pending.as_ref().unwrap(),
+                journal.pending.as_ref().unwrap().records.as_slice(),
                 std::slice::from_ref(&encoded_bytes)
             );
             Arc::make_mut(&mut event)["text"] = serde_json::json!("changed after failed write");
@@ -1082,7 +1103,7 @@ mod tests {
             );
             assert_eq!(journal.len(), 4);
             assert_eq!(journal.size, durable.len() as u64);
-            assert_eq!(journal.pending.as_deref(), Some(next.as_slice()));
+            assert_eq!(journal.pending.as_ref().unwrap().records, next);
             // another append waits for the repair.
             assert_eq!(
                 journal

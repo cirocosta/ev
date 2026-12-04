@@ -3076,7 +3076,7 @@ impl Session {
                 "discard",
                 "discard",
                 json!({"input":input.id,"reason":reason}),
-                AppendClass::Finalization,
+                AppendClass::ArchiveReplayableFinalization,
             )?;
         }
         Ok(())
