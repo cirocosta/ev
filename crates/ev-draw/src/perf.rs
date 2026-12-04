@@ -42,6 +42,15 @@ pub const CASES: &[Case] = &[
     #[cfg(target_os = "macos")]
     Case::new("draw.metal.steady", 150, crate::perf_metal::steady).zero_alloc(),
     #[cfg(target_os = "macos")]
+    Case::new(
+        "draw.metal.shared.aa",
+        0,
+        crate::perf_metal::shared::<false>,
+    )
+    .report_only(),
+    #[cfg(target_os = "macos")]
+    Case::new("draw.metal.shared.ab", 0, crate::perf_metal::shared::<true>).report_only(),
+    #[cfg(target_os = "macos")]
     Case::new("draw.metal.layers", 150, crate::perf_metal::layers).zero_alloc(),
     #[cfg(target_os = "macos")]
     Case::new("draw.metal.scroll", 250, crate::perf_metal::scroll).zero_alloc(),

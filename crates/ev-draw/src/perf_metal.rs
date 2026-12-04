@@ -155,6 +155,13 @@ struct Scene {
 }
 
 fn fill(frame: &mut Frame, chunks: &[Chunk], scene: &Scene, first: usize, tick: usize) {
+    fill_retained(frame, chunks, scene, first, tick);
+    let marker = Instance::quad(Rect::new(0.0, 0.0, 100.0, 20.0), Paint::indexed(3));
+    frame.mid(marker, SlotId(0));
+    frame.over(marker, SlotId(1));
+}
+
+fn fill_retained(frame: &mut Frame, chunks: &[Chunk], scene: &Scene, first: usize, tick: usize) {
     frame.begin(Size::new(1512.0, 982.0), Scale(2.0), Rgba::hex(0x1010_10ff));
     let clip = Rect::new(0.0, 0.0, 1512.0, 982.0);
     let mut ids = [SlotId(0); FULL_SLOTS];
@@ -171,9 +178,6 @@ fn fill(frame: &mut Frame, chunks: &[Chunk], scene: &Scene, first: usize, tick: 
         }
         frame.draw(&chunks[first + i], ids[i % scene.slots]);
     }
-    let marker = Instance::quad(Rect::new(0.0, 0.0, 100.0, 20.0), Paint::indexed(3));
-    frame.mid(marker, ids[0]);
-    frame.over(marker, ids[1]);
 }
 
 /// Waits for the newest frame, so the next sample starts on an idle GPU.
@@ -365,6 +369,59 @@ fn frame_instances(scene: &Scene) -> f64 {
         return (scene.in_view * 2 + 2) as f64;
     }
     (scene.in_view * 80 + 2) as f64
+}
+
+/// Alternates two equal-sized targets on one renderer. Both cases replay
+/// fixed retained frames; only the spans in the second target differ.
+pub fn shared<const DISTINCT: bool>(run: &mut Run) {
+    let Some(world) = WORLD.with(Clone::clone) else {
+        println!("draw.metal: skipped, no Metal device");
+        run.record(Sample::default());
+        return;
+    };
+    let scene = Scene {
+        in_view: IN_VIEW,
+        slots: SLOTS,
+        step: 0,
+        layers: 1,
+        pictures: false,
+    };
+    let frames = [0, if DISTINCT { IN_VIEW } else { 0 }].map(|first| {
+        let mut frame = Frame::new();
+        fill_retained(&mut frame, &world.chunks, &scene, first, 0);
+        frame
+    });
+    assert_eq!(frames[0].back() != frames[1].back(), DISTINCT);
+    assert_eq!(frames[0].fore() != frames[1].fore(), DISTINCT);
+    let mut renderer = world.renderer.borrow_mut();
+    let mut targets = [(); 2].map(|()| renderer.create_offscreen(WIDTH, HEIGHT).unwrap());
+    let palette = palette();
+    let (mut reused, mut bytes) = (0, 0);
+    for tick in 0..8 + SAMPLES {
+        let i = tick % 2;
+        let mut draw = || {
+            renderer.render_to(
+                &frames[i],
+                &palette,
+                Target::Offscreen(&mut targets[i]),
+                Present::Now,
+            )
+        };
+        let stats = if tick < 8 { draw() } else { run.sample(draw) };
+        assert!(renderer.take_error().is_none());
+        assert!(!stats.skipped);
+        assert_eq!(stats.instances as usize, IN_VIEW * 80);
+        assert_eq!(stats.draw_calls, 2);
+        wait_renderer(&renderer);
+        assert_eq!(renderer.completed_serial(), renderer.submitted_serial());
+        if tick >= 8 {
+            reused += usize::from(stats.index_list_reused);
+            bytes += u64::from(stats.index_bytes);
+        }
+    }
+    run.note("reused_frames", reused as f64);
+    run.note("index_bytes_per_frame", bytes as f64 / SAMPLES as f64);
+    run.note("instances", (IN_VIEW * 80) as f64);
 }
 
 /// 200 chunks in view, unchanged spans, slot offsets that change.
