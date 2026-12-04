@@ -28,7 +28,7 @@ mod window_test {
 
     use dispatch2::DispatchQueue;
     use ev_gauge::alloc::{Counting, thread_counts};
-    use ev_host::mac::{is_confirmed_occluded, metal_layer, run};
+    use ev_host::mac::{from_screen, is_confirmed_occluded, metal_layer, run, to_screen};
     use ev_host::{
         Appearance, Command, Event, FrameKind, FrameTime, Handler, Host, KeyState, Modifiers, Rect,
         TextEvent, TextInput, Time, Waker, WindowId, WindowOptions,
@@ -302,6 +302,27 @@ mod window_test {
                 ..WindowOptions::default()
             });
             self.wheel_peer = Some(peer);
+            let original = (90.0, -20.0);
+            if let Some((roundtrip, screen)) = self.window.and_then(|source| {
+                let screen = to_screen(host.window(source)?, original)?;
+                let local = from_screen(host.window(peer)?, screen)?;
+                let reverse = to_screen(host.window(peer)?, local)?;
+                Some((from_screen(host.window(source)?, reverse)?, screen))
+            }) {
+                check(
+                    (roundtrip.0 - original.0).abs() < 0.01
+                        && (roundtrip.1 - original.1).abs() < 0.01,
+                    || {
+                        format!(
+                            "cross-window point round trip: {original:?} via {screen:?} became {roundtrip:?}"
+                        )
+                    },
+                );
+            } else {
+                check(false, || {
+                    "native desktop coordinate conversion unavailable".into()
+                });
+            }
             if let Some(window) = host.window(peer) {
                 window.request_frame();
             }

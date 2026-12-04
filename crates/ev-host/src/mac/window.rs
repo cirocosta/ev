@@ -448,6 +448,43 @@ pub fn metal_layer(window: &mut dyn Window) -> Option<Retained<CAMetalLayer>> {
         .map(|w| w.metal_layer())
 }
 
+/// A position in AppKit's shared desktop coordinate space, in points.
+/// Unlike a canvas point, positive y runs up. Neither axis uses backing pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScreenPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Converts a top-left canvas point to the shared desktop. Points outside the
+/// canvas are valid while a source window still receives the held drag.
+pub fn to_screen(window: &mut dyn Window, point: (f32, f32)) -> Option<ScreenPoint> {
+    let window = window.as_any().downcast_mut::<MacWindow>()?;
+    try_appkit("convert point to screen", || {
+        let canvas = NSPoint::new(f64::from(point.0), f64::from(point.1));
+        let base = window.view.convertPoint_toView(canvas, None);
+        let screen = window.window.convertPointToScreen(base);
+        ScreenPoint {
+            x: screen.x,
+            y: screen.y,
+        }
+    })
+}
+
+/// Converts a desktop point to a top-left canvas point. The caller must test
+/// the result against its own visible drop geometry.
+#[allow(clippy::cast_possible_truncation)] // canvas coordinates use f32
+pub fn from_screen(window: &mut dyn Window, point: ScreenPoint) -> Option<(f32, f32)> {
+    let window = window.as_any().downcast_mut::<MacWindow>()?;
+    try_appkit("convert point from screen", || {
+        let base = window
+            .window
+            .convertPointFromScreen(NSPoint::new(point.x, point.y));
+        let local = window.view.convertPoint_fromView(base, None);
+        (local.x as f32, local.y as f32)
+    })
+}
+
 /// Whether `AppKit` has reported occlusion and the native window is still covered.
 pub fn is_confirmed_occluded(window: &mut dyn Window) -> bool {
     window
