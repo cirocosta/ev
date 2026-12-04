@@ -132,7 +132,13 @@ fn source_capture_moves_one_live_tab_between_windows() {
         if !close {
             shot(&mut script, peer, "provisional");
         }
-        pointer(&mut script, id, PointerKind::Up, outside);
+        script.send(
+            id,
+            Event::Pointer(Pointer::new(PointerKind::Up, outside).with_button(Button::Left)),
+        );
+        // A focus event after mouse-up cannot retroactively cancel the drop.
+        script.send(id, Event::Focus(false));
+        script.frame(id);
         assert!(owner.borrow().panes.placement(resource).is_none());
         assert!(!script.window(id).unwrap().is_focused());
         assert!(script.window(peer).unwrap().is_focused());

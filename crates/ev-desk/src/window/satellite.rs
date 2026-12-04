@@ -626,7 +626,6 @@ impl Handler for Windows {
             return;
         };
         let up = matches!(&event, Event::Pointer(p) if p.kind == PointerKind::Up && p.button.is_none_or(|b| b == Button::Left));
-        let frame = matches!(&event, Event::Frame(_));
         if main.window_id() == Some(id) {
             let motion = matches!(&event, Event::Pointer(p) if p.kind == PointerKind::Moved && p.button == Some(Button::Left));
             let lost = matches!(
@@ -651,6 +650,19 @@ impl Handler for Windows {
             }
             if motion || up {
                 self.move_preview(host, id, up);
+            }
+            if up && self.tear_out {
+                // Consume the source's queued release before a later focus
+                // notification can cancel its toolkit press.
+                let main = self.main.as_mut().expect("source driver");
+                main.drain_pending_input(host);
+                let release = main.app().0.borrow_mut().satellite_release.take();
+                if let Some(release) = release {
+                    self.commit(host, release);
+                }
+                if self.peer.as_ref().is_some_and(|p| p.app().provisional) {
+                    self.close_peer(host);
+                }
             } else if let Some(release) = release {
                 self.commit(host, release);
             }
@@ -686,6 +698,9 @@ impl Handler for Windows {
                 peer.app_mut().rejoin = slot;
             }
             peer.event(host, id, event);
+            if up && peer.app().rejoin.is_some() {
+                peer.drain_pending_input(host);
+            }
             let app = peer.app_mut();
             let release = app.owner.borrow_mut().satellite_release.take();
             if !app.drag() && release.is_none() {
@@ -693,8 +708,7 @@ impl Handler for Windows {
             }
             if app.close {
                 self.rehome(host, None);
-            } else if frame && release == Some((app.presentation.panes.command(), app.tab.resource))
-            {
+            } else if release == Some((app.presentation.panes.command(), app.tab.resource)) {
                 if let Some(slot) = app.rejoin.take() {
                     self.rehome(host, Some(slot));
                 }
