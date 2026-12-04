@@ -240,6 +240,23 @@ pub(crate) fn ink(style: &ev_draw::text::TextStyle, slot: u8) -> ev_draw::text::
     style.with_paint(ev_draw::color::Paint::indexed(slot))
 }
 
+/// Mermaid tiles share the page's opaque background in each theme.
+pub(crate) fn mermaid_colors(dark: bool) -> ev_raster::diagram::Colors {
+    use ev_raster::diagram::Colors;
+    static PALETTES: std::sync::OnceLock<[Colors; 2]> = std::sync::OnceLock::new();
+    PALETTES.get_or_init(|| {
+        [false, true].map(|dark| {
+            let bg = palette(dark).get(PaletteIndex(role::BG));
+            let base = if dark {
+                Colors::dark()
+            } else {
+                Colors::light()
+            };
+            base.with_canvas(ev_raster::Color::rgba(bg.r, bg.g, bg.b, bg.a))
+        })
+    })[usize::from(dark)]
+}
+
 /// The palette of light or dark: the toolkit's slots and the window's.
 pub fn palette(dark: bool) -> Palette {
     let mut palette = Palette::default();

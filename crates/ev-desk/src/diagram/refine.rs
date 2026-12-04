@@ -7,7 +7,7 @@ use std::sync::{
 
 use ev_draw::geom::Rect;
 use ev_draw::image::{ImageDraw, ImageKey, ImageRegistration, ImageState, RetiredImage};
-use ev_raster::diagram::{Colors, Diagram, Themed};
+use ev_raster::diagram::{Diagram, Themed};
 
 use super::viewport::Viewport;
 use crate::md_preview::{RetiredTiles, TileRetirement};
@@ -201,13 +201,8 @@ impl Refinement {
         let per_unit = fit * factor * density;
         let grid = diagram.grid(per_unit);
         let view = raster_view(viewport, clip, factor, density);
-        self.themed.get_or_insert_with(|| {
-            diagram.themed(if dark {
-                Colors::dark()
-            } else {
-                Colors::light()
-            })
-        });
+        self.themed
+            .get_or_insert_with(|| diagram.themed(crate::theme::mermaid_colors(dark)));
         // a shared detail key can keep another pose's tree alive until the
         // last reload closure drops synchronously in detach.
         if self.namespace == 0 {
