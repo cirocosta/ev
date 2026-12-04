@@ -8,10 +8,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use common::Rig;
 use common::events::pointer_move;
-use ev_host::{Event, Host};
-use ev_ui::{Id, Role, Sizing, Style, Ui};
+use common::{Rig, TestDriver, driver};
+use ev_host::{Command, Event, Handler, Host, Script, WindowId, WindowOptions};
+use ev_ui::{FRAME_TIMER, Id, Role, Sizing, Style, Ui};
 
 /// A window whose build asks for one more frame while `again` is set,
 /// and for a frame 50 ms on while `later` is set; `asked` is the line of
@@ -57,6 +57,81 @@ fn a_timer_frame_names_the_line_that_asked_for_the_time() {
     rig.script.advance(Duration::from_millis(60));
     assert_eq!(rig.settle(), 1);
     assert_eq!(named(&rig), format!("timer frame_cause.rs:{}", asked.get()));
+}
+
+#[test]
+fn two_drivers_keep_independent_frame_deadlines_on_one_host() {
+    const SECONDARY_TIMER: u64 = 82;
+
+    struct Pair(Vec<TestDriver>);
+
+    impl Handler for Pair {
+        fn start(&mut self, host: &mut dyn Host) {
+            for driver in &mut self.0 {
+                driver.adopt_window(host.open_window(WindowOptions {
+                    size: (200.0, 100.0),
+                    focus_on_open: false,
+                    ..WindowOptions::default()
+                }));
+            }
+        }
+
+        fn event(&mut self, host: &mut dyn Host, window: WindowId, event: Event) {
+            if let Some(driver) = self.0.iter_mut().find(|d| d.window_id() == Some(window)) {
+                driver.event(host, window, event);
+            }
+        }
+
+        fn wake(&mut self, _host: &mut dyn Host) {}
+
+        fn command(&mut self, host: &mut dyn Host, command: Command) {
+            match command {
+                Command::Timer(FRAME_TIMER) => self.0[0].command(host, command),
+                Command::Timer(SECONDARY_TIMER) => self.0[1].command(host, command),
+                _ => {}
+            }
+        }
+    }
+
+    fn asks_once(delay_ms: u64) -> TestDriver {
+        let mut pending = true;
+        driver(
+            Box::new(move |ui| {
+                if std::mem::take(&mut pending) {
+                    ui.request_frame_at(ui.now() + Duration::from_millis(delay_ms));
+                }
+            }),
+            200.0,
+            100.0,
+        )
+    }
+
+    // arm the later timer last, which would replace the earlier one if
+    // the drivers used the same token.
+    let mut script = Script::new(Pair(vec![
+        asks_once(50),
+        asks_once(100).with_frame_timer(SECONDARY_TIMER),
+    ]));
+    let first = script.handler().0[0].window_id().unwrap();
+    let second = script.handler().0[1].window_id().unwrap();
+    assert_ne!(first, second);
+    assert!(script.frame_now(first));
+    assert!(script.frame_now(second));
+    assert!(!script.frame_now(first));
+    assert!(!script.frame_now(second));
+
+    script.advance(Duration::from_millis(50));
+    assert!(script.frame_now(first));
+    assert!(!script.frame_now(second));
+    script.advance(Duration::from_millis(50));
+    assert!(!script.frame_now(first));
+    assert!(script.frame_now(second));
+    assert_eq!(script.next_timer_delay(), None);
+    for driver in &script.handler().0 {
+        assert_eq!(driver.app().starts, [0]);
+        assert_eq!(driver.app().commands, []);
+        assert_eq!(driver.stats().cause.kind, "timer");
+    }
 }
 
 #[test]

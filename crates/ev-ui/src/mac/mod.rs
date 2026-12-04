@@ -272,60 +272,69 @@ fn pool_threads() -> usize {
     (cores / 2).saturating_sub(1).max(2)
 }
 
-impl<A, F, T> Launcher<A, F, T>
-where
-    A: App,
-    F: FnOnce(&Context) -> A,
-    T: FnOnce(&Context) -> Theme,
-{
-    fn build(&mut self, host: &mut dyn Host) -> Result<(), String> {
-        let setup = self.setup.take().ok_or("started twice")?;
-        let device = MetalRenderer::system_device().ok_or("no Metal device")?;
-        let blocks = Arc::new(MetalBlocks::new(device.clone()));
-        let arena = Arena::new(blocks.clone(), 1 << 22);
-        let atlas = Atlas::default();
-        let shaper: Arc<dyn Shaper> = Arc::new(CoreTextShaper::new());
-        // before the pool, the context and the theme ask for any font
-        register_fonts(&*shaper, &setup.fonts);
-        let cache = Arc::new(ShapeCache::new(DEFAULT_CACHE_BYTES));
-        let waker = host.waker();
-        let wake = waker.clone();
-        let pool = Arc::new(Pool::new(
-            pool_threads(),
-            Arc::clone(&shaper),
-            atlas.clone(),
-            arena.clone(),
-            Arc::new(move || wake.wake()),
-        ));
-        let mut renderer = MetalRenderer::new(device.clone(), arena.clone(), blocks, atlas.clone())
-            .map_err(|e| e.to_string())?;
-        // images: the renderer draws and makes textures for the process's
-        // store, which wakes the UI thread when an image is ready
-        let images = ImageStore::process();
-        let image_wake = waker.clone();
-        images.set_waker(Arc::new(move || image_wake.wake()));
-        renderer.set_images(&images);
-        // the window opens first: the application wants its scale
-        let window = host.open_window(setup.options.clone());
-        let scale = host.window(window).map_or(2.0, |w| w.scale());
-        let cx = Context {
-            shaper: Arc::clone(&shaper),
-            shapes: cache,
-            atlas: atlas.clone(),
-            arena: arena.clone(),
-            pool,
-            scale,
-            waker,
-            appearance: host.appearance(),
-        };
-        let app = (setup.app)(&cx);
-        let theme = (setup.theme)(&cx);
-        let presenter = MetalPresenter::new(device, renderer);
-        let mut driver = Driver::new(app, presenter, shaper, atlas, arena, setup.options, theme);
-        driver.adopt_window(window);
-        self.driver = Some(driver);
-        Ok(())
-    }
+/// Opens one native window on a running macOS host and builds its driver.
+/// Call on the main thread. `app` and `theme` receive the window's context
+/// after font registration, with its initial scale and the host's appearance.
+///
+/// Each call builds independent drawing and preparation resources; keep
+/// prepared chunks with the context that built them. Using a single host,
+/// the drivers share its wake and the process image store.
+///
+/// Forward events for the returned driver's `window_id`; do not call its
+/// `Handler::start`, which opens a window. Configure a distinct frame timer
+/// for each driver before dispatch. The driver quits on unhandled close, so
+/// a coordinator must handle secondary-window close requests itself.
+pub fn open_driver<A: App>(
+    host: &mut dyn Host,
+    fonts: &[&'static [u8]],
+    app: impl FnOnce(&Context) -> A,
+    options: WindowOptions,
+    theme: impl FnOnce(&Context) -> Theme,
+) -> Result<Driver<A, MetalPresenter>, String> {
+    let device = MetalRenderer::system_device().ok_or("no Metal device")?;
+    let blocks = Arc::new(MetalBlocks::new(device.clone()));
+    let arena = Arena::new(blocks.clone(), 1 << 22);
+    let atlas = Atlas::default();
+    let shaper: Arc<dyn Shaper> = Arc::new(CoreTextShaper::new());
+    // before the pool, the context and the theme ask for any font
+    register_fonts(&*shaper, fonts);
+    let cache = Arc::new(ShapeCache::new(DEFAULT_CACHE_BYTES));
+    let waker = host.waker();
+    let wake = waker.clone();
+    let pool = Arc::new(Pool::new(
+        pool_threads(),
+        Arc::clone(&shaper),
+        atlas.clone(),
+        arena.clone(),
+        Arc::new(move || wake.wake()),
+    ));
+    let mut renderer = MetalRenderer::new(device.clone(), arena.clone(), blocks, atlas.clone())
+        .map_err(|e| e.to_string())?;
+    // images: the renderer draws and makes textures for the process's
+    // store, which wakes the UI thread when an image is ready
+    let images = ImageStore::process();
+    let image_wake = waker.clone();
+    images.set_waker(Arc::new(move || image_wake.wake()));
+    renderer.set_images(&images);
+    // the window opens first: the application wants its scale
+    let window = host.open_window(options.clone());
+    let scale = host.window(window).map_or(2.0, |w| w.scale());
+    let cx = Context {
+        shaper: Arc::clone(&shaper),
+        shapes: cache,
+        atlas: atlas.clone(),
+        arena: arena.clone(),
+        pool,
+        scale,
+        waker,
+        appearance: host.appearance(),
+    };
+    let app = app(&cx);
+    let theme = theme(&cx);
+    let presenter = MetalPresenter::new(device, renderer);
+    let mut driver = Driver::new(app, presenter, shaper, atlas, arena, options, theme);
+    driver.adopt_window(window);
+    Ok(driver)
 }
 
 impl<A, F, T> Handler for Launcher<A, F, T>
@@ -335,9 +344,19 @@ where
     T: FnOnce(&Context) -> Theme,
 {
     fn start(&mut self, host: &mut dyn Host) {
-        if let Err(message) = self.build(host) {
-            eprintln!("ev-ui: cannot start: {message}");
-            host.quit();
+        let result = self
+            .setup
+            .take()
+            .ok_or_else(|| "started twice".to_owned())
+            .and_then(|setup| {
+                open_driver(host, &setup.fonts, setup.app, setup.options, setup.theme)
+            });
+        match result {
+            Ok(driver) => self.driver = Some(driver),
+            Err(message) => {
+                eprintln!("ev-ui: cannot start: {message}");
+                host.quit();
+            }
         }
     }
 

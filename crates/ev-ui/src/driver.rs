@@ -22,7 +22,7 @@
 //! - `App::wake` returned true, or `App::command` ran;
 //! - the last frame called `Ui::request_frame` or `PaintCx::request_frame`;
 //! - a time asked for with `request_frame_at` arrived: the driver keeps
-//!   the earliest and arms one host timer ([`FRAME_TIMER`]), so tooltips,
+//!   the earliest and arms one host timer per driver, so tooltips,
 //!   caret blink and delays do not spin frames;
 //! - the window was resized, changed scale, or became visible, or the
 //!   appearance changed;
@@ -67,9 +67,8 @@ use crate::scene_guard::SelectionHit;
 use crate::theme::Theme;
 use crate::ui::Ui;
 
-/// The host timer token the driver uses for `request_frame_at`. The
-/// application must not use it for its own timers; the driver does not
-/// pass it to `App::command`.
+/// The default host timer token for `request_frame_at`. The driver does
+/// not pass its frame timer to `App::command`.
 pub const FRAME_TIMER: u64 = u64::MAX;
 
 /// How many events a window keeps while no frame drains them (it is
@@ -441,6 +440,7 @@ pub struct Driver<A: App, P: Presenter> {
     /// The node that owns the host's text input: the one whose
     /// description the host holds.
     text_owner: Option<Id>,
+    frame_timer: u64,
     /// When the host timer for `request_frame_at` fires, if armed, and
     /// the call that asked for that time.
     timer: Option<(Time, &'static Location<'static>)>,
@@ -489,12 +489,30 @@ impl<A: App, P: Presenter> Driver<A, P> {
             text_input: None,
             secure: false,
             text_owner: None,
+            frame_timer: FRAME_TIMER,
             timer: None,
             cause: None,
             input_nanos: 0,
             oldest_input: None,
             scene_guard,
         }
+    }
+
+    /// Sets the frame timer token before forwarding any host callbacks.
+    /// A multi-window handler must reserve a distinct token per driver,
+    /// separate from application and toolkit timers, and forward each
+    /// matching `Command::Timer` only to its owner. Cancel the token and
+    /// stop routing it when removing that driver.
+    #[must_use]
+    pub fn with_frame_timer(mut self, token: u64) -> Self {
+        assert!(self.timer.is_none(), "frame timer is already armed");
+        self.frame_timer = token;
+        self
+    }
+
+    /// The native window, once opened or adopted.
+    pub fn window_id(&self) -> Option<WindowId> {
+        self.window
     }
 
     /// The application.
@@ -629,7 +647,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 },
             );
         } else if self.timer.is_none_or(|(armed, _)| at < armed) {
-            host.set_timer(at, FRAME_TIMER);
+            host.set_timer(at, self.frame_timer);
             self.timer = Some((at, from));
         }
     }
@@ -1637,7 +1655,7 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
             });
             return;
         }
-        if command == Command::Timer(FRAME_TIMER) {
+        if command == Command::Timer(self.frame_timer) {
             let at = self.timer.take().map(|(_, from)| from);
             self.want(host, Cause { kind: "timer", at });
         } else if let Some(window) = self.window {
