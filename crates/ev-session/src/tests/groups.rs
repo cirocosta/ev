@@ -321,6 +321,153 @@ fn archive_rechecks_the_turn_after_replaying_worker_finalization() {
 }
 
 #[test]
+fn archive_retries_failed_close_discard() {
+    retry_close_finalization("", "discard", ("input", "input", json!(input("never run"))));
+}
+
+#[test]
+fn archive_retries_failed_unread_steer_withdrawal() {
+    let unread = Input {
+        mode: "steer".into(),
+        turn: Some("stranded".into()),
+        ..input("never delivered")
+    };
+    retry_close_finalization("stranded", "discard", ("input", "input", json!(unread)));
+}
+
+#[test]
+fn archive_retries_failed_turn_decision() {
+    retry_close_finalization(
+        "stranded",
+        "decision",
+        (
+            "approval",
+            "approval",
+            json!({"id":"a","call_id":"tool","tool":"fixture"}),
+        ),
+    );
+}
+
+#[test]
+fn archive_retries_failed_turn_answer() {
+    retry_close_finalization(
+        "stranded",
+        "answer",
+        (
+            "question",
+            "question",
+            json!({"id":"q","call_id":"ask","questions":[{"question":"Which scope?"}]}),
+        ),
+    );
+}
+
+fn retry_close_finalization(turn: &str, kind: &str, seed: (&'static str, &'static str, Value)) {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let seq = {
+        let mut owner = lock(&session.inner);
+        let mut records = Vec::new();
+        if !turn.is_empty() {
+            records.push(start(turn));
+        }
+        records.push(seed);
+        session
+            .append_group(&mut owner, records, AppendClass::Normal)
+            .unwrap();
+        owner.journal.fail_next_sync();
+        owner.state.last_seq
+    };
+    let archive = || ev_protocol::ArchiveRequest {
+        expected_turn: Some(turn.into()),
+        ..Default::default()
+    };
+    let fail = || {
+        manager
+            .archive_loaded(&session, "client", archive(), |_| {
+                panic!("failed archive must not drain terminals")
+            })
+            .unwrap_err()
+    };
+    let failure = fail();
+    assert!(failure.message.contains("injected sync failure"));
+    {
+        let mut owner = lock(&session.inner);
+        assert!(owner.closing);
+        assert_eq!(owner.state.last_seq, seq);
+        assert_eq!(owner.journal.pending_first().unwrap()["type"], kind);
+        owner.journal.fail_next_sync();
+    }
+    assert_eq!(fail(), failure);
+    assert_eq!(session.last_seq(), seq);
+    manager
+        .archive_with(&session.id(), "client", archive())
+        .unwrap_or_else(|err| panic!("{kind}: {err}"));
+    let events = session.events();
+    contiguous(&events);
+    assert_eq!(kinds(&events, kind), 1);
+    assert_eq!(kinds(&events, "close"), 1);
+    assert!(lock(&session.inner).state.archive_complete());
+    assert!(asked(&script).is_empty());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn archive_cascade_resumes_closing_after_replaying_turn_end() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    let seq = {
+        let mut owner = lock(&session.inner);
+        session
+            .append_group(&mut owner, vec![start("stranded")], AppendClass::Normal)
+            .unwrap();
+        owner.journal.fail_next_sync();
+        owner.state.last_seq
+    };
+    let archive = |turn: &str| ev_protocol::ArchiveRequest {
+        expected_incarnation: Some(incarnation.clone()),
+        expected_turn: Some(turn.into()),
+        stop_children: Some(ev_protocol::StopChildren {
+            incarnation: incarnation.clone(),
+            children: vec![],
+        }),
+        ..Default::default()
+    };
+    let fail = || {
+        manager
+            .archive_loaded(&session, "client", archive("stranded"), |_| {
+                panic!("failed archive must not drain terminals")
+            })
+            .unwrap_err()
+    };
+    assert!(fail().message.contains("injected sync failure"));
+    {
+        let owner = lock(&session.inner);
+        assert!(owner.closing && !owner.cascading);
+        assert_eq!(owner.journal.pending_first().unwrap()["type"], "turn.end");
+    }
+    assert_eq!(fail().code, ErrorCode::ArchiveTurnMismatch);
+    assert_eq!(session.last_seq(), seq + 1);
+    manager
+        .archive_loaded(&session, "client", archive(""), |session| {
+            assert!(
+                !lock(&session.inner).cascading,
+                "already settled; no new cascade"
+            );
+        })
+        .unwrap();
+    let events = session.events();
+    contiguous(&events);
+    assert_eq!(kinds(&events, "turn.end"), 1);
+    assert_eq!(kinds(&events, "close"), 1);
+    assert!(lock(&session.inner).state.archive_complete());
+    assert!(asked(&script).is_empty());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn archive_finalizes_a_workerless_turn_after_replaying_prior_activity() {
     let script = Script::new(vec![]);
     script.release.store(false, Ordering::Release);

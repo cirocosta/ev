@@ -342,7 +342,7 @@ impl Session {
                     | ev_protocol::ShellPhase::TrackingLost { .. }
             );
             let class = if terminal {
-                AppendClass::Finalization
+                AppendClass::ArchiveReplayableFinalization
             } else {
                 AppendClass::Normal
             };
@@ -1993,7 +1993,7 @@ impl Session {
             .clone()
             .filter(|approval| text(approval, "delegation").is_empty())
         {
-            self.append(owner,"decision","decision",json!({"approval":approval["id"],"approved":false,"reason":"the turn ended before a decision"}),AppendClass::Finalization)?;
+            self.append(owner,"decision","decision",json!({"approval":approval["id"],"approved":false,"reason":"the turn ended before a decision"}),AppendClass::ArchiveReplayableFinalization)?;
         }
         if let Some(question) = owner.state.question.clone() {
             self.append(
@@ -2001,7 +2001,7 @@ impl Session {
                 "answer",
                 "answer",
                 json!({"question":question["id"],"reason":"the turn ended before an answer"}),
-                AppendClass::Finalization,
+                AppendClass::ArchiveReplayableFinalization,
             )?;
         }
         let status = if interrupted {
@@ -2019,7 +2019,7 @@ impl Session {
                 "delegation",
                 "delegation",
                 json!({"action":"pause"}),
-                AppendClass::Finalization,
+                AppendClass::ArchiveReplayableFinalization,
             )?;
         }
         self.withdraw_unread(owner, &id)?;
@@ -2078,7 +2078,7 @@ impl Session {
                 "discard",
                 "discard",
                 json!({"input":input,"reason":TURN_ENDED_UNREAD}),
-                AppendClass::Finalization,
+                AppendClass::ArchiveReplayableFinalization,
             )?;
         }
         Ok(())
