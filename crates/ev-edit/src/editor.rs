@@ -573,9 +573,15 @@ impl Editor {
         self.hl.as_ref().map(Highlighter::stats)
     }
 
-    /// The footer's two lines.
+    /// The footer's left and right labels.
     pub fn footer_text(&self) -> (&str, &str) {
-        (&self.footer.left, &self.footer.right)
+        // never hide what the user is typing during a save.
+        let left = if self.doc.pending().is_empty() && self.doc.find.prompt_text().is_none() {
+            self.files.footer_notice().unwrap_or(&self.footer.left)
+        } else {
+            &self.footer.left
+        };
+        (left, &self.footer.right)
     }
 
     /// The rectangles of the native or VISUAL selection in window
@@ -999,8 +1005,17 @@ impl Editor {
         press_epoch: Option<u64>,
     ) -> bool {
         match event {
-            Event::Key(k) if k.state == KeyState::Down && focused && mine => self.key(k, cx, ui),
+            Event::Key(k) if k.state == KeyState::Down && focused && mine => {
+                let used = self.key(k, cx, ui);
+                if used {
+                    self.files.dismiss_saved();
+                }
+                used
+            }
             Event::Text(t, time) if focused && mine => {
+                if !matches!(t, TextEvent::CancelCompose) {
+                    self.files.dismiss_saved();
+                }
                 self.text_input(t, *time, cx);
                 true
             }
@@ -1482,9 +1497,10 @@ impl Editor {
                 ..Style::row().width(Sizing::GROW)
             };
             ui.container(FOOTER, &bar, |ui| {
-                ui.label(Id::new("l"), &self.footer.left, &caption, false);
+                let (left, right) = self.footer_text();
+                ui.label(Id::new("l"), left, &caption, false);
                 ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-                ui.label(Id::new("r"), &self.footer.right, &caption, false);
+                ui.label(Id::new("r"), right, &caption, false);
             });
         });
         let response = response.unwrap_or_else(|| {
@@ -1612,6 +1628,9 @@ impl Editor {
     }
 
     fn declare_notice(&mut self, ui: &mut Ui, caption: TextStyle, border: Paint, fill: Paint) {
+        if self.files.footer_notice().is_some() {
+            return;
+        }
         let buttons: Vec<(&'static str, Control)> = if let Some(d) = self.files.dialog() {
             d.buttons.iter().map(|b| (b.label, b.control)).collect()
         } else {
