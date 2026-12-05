@@ -84,10 +84,14 @@ impl FeedTab {
         focus.open = open;
         focus.label.clear();
         if let Some(row) = self.list.rows().get(index) {
-            let words = super::super::copy::row_text(&row.body);
-            focus
-                .label
-                .push_str(words.lines().next().unwrap_or_default());
+            if let ev_live::RowBody::Group(head) = &*row.body {
+                focus.label.push_str(head.title(open));
+            } else {
+                let words = super::super::copy::row_text(&row.body);
+                focus
+                    .label
+                    .push_str(words.lines().next().unwrap_or_default());
+            }
         }
         let state = if open { "expanded" } else { "collapsed" };
         let _ = write!(focus.label, ", {state}");
