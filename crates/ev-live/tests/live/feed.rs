@@ -252,6 +252,60 @@ fn failed_question_calls_without_cards_remain_visible_without_claiming_commentar
 }
 
 #[test]
+fn a_late_question_card_regroups_the_same_work_as_replay() {
+    let messages = [
+        (
+            "message",
+            json!({"role":"assistant","phase":"commentary","text":"Check the config and ask.","tool_calls":[
+                {"id":"read","name":"read_file","arguments":{"path":"config"}},
+                {"id":"ask","name":"ask","arguments":{}}
+            ]}),
+        ),
+        (
+            "message",
+            json!({"role":"tool","tool_call_id":"ask","failed":true,"text":"missing questions"}),
+        ),
+        (
+            "question",
+            json!({"id":"q","call_id":"ask","questions":[{"question":"Continue?","options":[]}]}),
+        ),
+        (
+            "message",
+            json!({"role":"assistant","phase":"final_answer","text":"The config is ready."}),
+        ),
+    ];
+    let derive = |live| {
+        let mut feed = Feed::new();
+        if live {
+            for (kind, payload) in &messages[..2] {
+                feed.push(kind, payload.clone());
+                let _ = feed.snap();
+            }
+            assert!(feed.snap().rows.iter().any(|row| matches!(&*row.body,
+                RowBody::Tool(line) if line.name.as_ref() == "ask" && line.state == ToolState::Failed)));
+        }
+        let remaining = if live { &messages[2..] } else { &messages[..] };
+        feed.folder.apply(
+            remaining
+                .iter()
+                .enumerate()
+                .map(|(i, (kind, payload))| event(feed.seq + 1 + i as u64, kind, payload.clone())),
+        );
+        feed.snap()
+    };
+    let replay = derive(false);
+    assert_eq!(shape(&replay), "T0 U1 R1 N2 X2 Q1 A1");
+    let live = derive(true);
+    let rendered = |snap: &SessionSnap| {
+        snap.rows
+            .iter()
+            .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rendered(&live), rendered(&replay));
+}
+
+#[test]
 fn an_empty_response_consumes_an_unused_commentary_note() {
     let mut feed = Feed::new();
     feed.push(

@@ -1879,6 +1879,24 @@ impl Transcript {
         };
         let entry = self.entries.len().wrapping_sub(1);
         if let Some(turn) = open_turn(&mut self.entries) {
+            // a card can supersede a tool result that viewers already show
+            if let Some((at, tool)) =
+                turn.items
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(at, item)| match item {
+                        Item::Tool(tool) if tool.call.id == question.call_id => Some((at, tool)),
+                        _ => None,
+                    })
+                && tool.call.name == "ask"
+                && tool
+                    .result
+                    .as_ref()
+                    .is_some_and(|r| r.failed || r.skipped || r.interrupted)
+            {
+                self.changes.mark(entry, Some(at));
+            }
             turn.items.push(Item::Question {
                 time: e.time,
                 question,
