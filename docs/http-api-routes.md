@@ -139,8 +139,9 @@ refreshing an older entry will not supply one.
 
 After an archive error, refresh the session: only a closed session of the
 selected incarnation confirms closure. If it is open, check its turn and get a
-new confirmation if needed; do not retry by dropping the precondition. Cleanup
-errors after close add `reason: "archive_closed"`.
+new confirmation if needed; do not retry by dropping the precondition. Some
+cleanup errors after close include `reason: "archive_closed"`. If the reason
+is absent, check the refreshed session rather than assuming it is open.
 
 For restart-safe cleanup after a conditional close, retain the original
 confirmed incarnation, `expected_turn`, and workspace choice. The server
@@ -152,8 +153,8 @@ ends, but the close write fails. A refresh can now show the same incarnation
 as open and idle. A retry with `expected_turn: ""` can recover the pending close
 on the loaded session, but the close receipt still records `"t"`. If cleanup
 then fails, the same client can resend the idle request while the session is
-still loaded. After a restart, use the original confirmed request with `"t"`
-and the same workspace choice, not the idle request.
+still loaded and the archive is incomplete. After a restart, use the original
+confirmed request with `"t"` and the same workspace choice, not the idle request.
 
 ### Creating a session
 
