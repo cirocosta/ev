@@ -243,6 +243,8 @@ pub struct Turn {
 /// An assistant message as a step of its turn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Response {
+    /// Journal sequence, including for responses with no rows.
+    pub seq: u64,
     pub time: Time,
     /// The item of its text or first tool call; `None` when it added none.
     pub item: Option<usize>,
@@ -335,6 +337,8 @@ pub enum Item {
         time: Time,
         text: String,
         interrupted: bool,
+        /// A complete, model-authored progress note.
+        commentary: bool,
         /// Its refs and file links, empty unless the journal recorded
         /// annotations.
         marks: Vec<Mark>,
@@ -373,6 +377,8 @@ pub enum Item {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCallItem {
+    /// The model message that emitted this call, or zero for other calls.
+    pub message_seq: u64,
     pub time: Time,
     pub call: ToolCall,
     pub result: Option<ToolResult>,
@@ -1423,6 +1429,7 @@ impl Transcript {
         let item = turn.items.len();
         self.shells.register((entry, item), &c.call);
         turn.items.push(Item::Tool(ToolCallItem {
+            message_seq: 0,
             time,
             call: c.call.clone(),
             result: None,
@@ -1649,6 +1656,7 @@ impl Transcript {
             ROLE_ASSISTANT => {
                 if !m.human_shell {
                     turn.calls.push(Response {
+                        seq,
                         time,
                         item: source_item,
                         call: m.call,
@@ -1661,6 +1669,7 @@ impl Transcript {
                         time,
                         text: m.text,
                         interrupted: m.interrupted,
+                        commentary: m.phase == "commentary" && !m.interrupted && !m.human_shell,
                         marks: m.marks,
                     });
                     self.changes.mark(entry, Some(turn.items.len() - 1));
@@ -1675,6 +1684,7 @@ impl Transcript {
                     }
                     self.shells.register((entry, turn.items.len()), &call);
                     turn.items.push(Item::Tool(ToolCallItem {
+                        message_seq: if m.human_shell { 0 } else { seq },
                         time,
                         child: child(parent, &call),
                         call,
