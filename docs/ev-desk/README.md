@@ -11,7 +11,7 @@ work yet, and how to go back.
 This page states the design rules, the crates, the threads, and how a
 change is measured. Read it before you add code to any `ev-desk` crate.
 [Status](#status) lists what exists today; the rest of the page is the
-contract that the code is built to.
+contract that the code is built to. See [work grouping](activity-grouping.md) for Desk's feed projection and its differences from iOS.
 
 ## The goal
 
