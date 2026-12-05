@@ -138,12 +138,22 @@ archive without `stop_children`. The server rejects empty incarnations;
 refreshing an older entry will not supply one.
 
 After an archive error, refresh the session: only a closed session of the
-selected incarnation confirms it. If it is open, check its turn and get a new
-confirmation if needed; do not retry by dropping the precondition. Cleanup
-errors after close add `reason: "archive_closed"`. When the conditional close
-committed, retry the same request to finish cleanup: the server checks the
-recorded `expected_turn` and workspace choice, even after a restart. A nonempty
-value cannot match an already closed session without that receipt.
+selected incarnation confirms closure. If it is open, check its turn and get a
+new confirmation if needed; do not retry by dropping the precondition. Cleanup
+errors after close add `reason: "archive_closed"`.
+
+For restart-safe cleanup after a conditional close, retain the original
+confirmed incarnation, `expected_turn`, and workspace choice. The server
+checks the turn and workspace choice against the durable close receipt. A
+nonempty turn cannot match a closed session without that receipt.
+
+For example, suppose the original request used `expected_turn: "t"`. The turn
+ends, but the close write fails. A refresh can now show the same incarnation
+as open and idle. A retry with `expected_turn: ""` can recover the pending close
+on the loaded session, but the close receipt still records `"t"`. If cleanup
+then fails, the same client can resend the idle request while the session is
+still loaded. After a restart, use the original confirmed request with `"t"`
+and the same workspace choice, not the idle request.
 
 ### Creating a session
 
