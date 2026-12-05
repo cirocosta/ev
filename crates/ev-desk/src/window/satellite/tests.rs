@@ -54,9 +54,20 @@ fn pointer(script: &mut Script<Windows>, id: WindowId, kind: PointerKind, point:
 
 #[test]
 fn source_capture_moves_one_live_tab_between_windows() {
-    let (source, key) = crate::staged::running("synthetic");
-    let mut setup = Setup::new(std::sync::Arc::new(source));
-    setup.open.push(key.clone());
+    let (setup, _firehose) = crate::showcase::setup(
+        ev_live::Params {
+            sessions: 2,
+            summary_changes_per_sec: 0.0,
+            events_per_sec: 0.0,
+            replay_events: 0,
+            ..ev_live::Params::default()
+        },
+        2,
+    );
+    let [key, other] = setup.open.as_slice() else {
+        panic!("expected two sessions");
+    };
+    let (key, other) = (key.clone(), other.clone());
     let mut windows = Windows::new(
         setup,
         None,
@@ -87,14 +98,29 @@ fn source_capture_moves_one_live_tab_between_windows() {
     let owner = Rc::clone(&main.app().0);
     let (resource, home) = {
         let mut desk = owner.borrow_mut();
+        let other_at = desk.tabs.find(&other).unwrap();
+        desk.tabs
+            .get_mut(other_at)
+            .unwrap()
+            .data
+            .composer
+            .set_box("main window draft");
         let tab = desk.tabs.active_tab_mut().unwrap();
+        assert_eq!(tab.key, key);
         tab.data.composer.set_box("unsent across windows");
         (Resource::Session(tab.serial), desk.panes.command())
     };
     let assert_live = |expected: &str| {
         let desk = owner.borrow();
-        assert_eq!(desk.tabs.len(), 1);
-        let tab = desk.tabs.iter().next().unwrap();
+        assert_eq!(desk.tabs.len(), 2);
+        let other_tab = desk.tabs.get(desk.tabs.find(&other).unwrap()).unwrap();
+        assert_eq!(other_tab.data.composer.field.text(), "main window draft");
+        assert!(
+            desk.panes
+                .placement(Resource::Session(other_tab.serial))
+                .is_some()
+        );
+        let tab = desk.tabs.get(desk.tabs.find(&key).unwrap()).unwrap();
         assert_eq!(Resource::Session(tab.serial), resource);
         assert_eq!(tab.key, key);
         assert_eq!(tab.data.composer.field.text(), expected);
@@ -172,8 +198,14 @@ fn source_capture_moves_one_live_tab_between_windows() {
         }
         if close {
             // Type without clicking or manually assigning composer focus.
+            let focused: Vec<_> = script
+                .windows()
+                .into_iter()
+                .filter(|id| script.window(*id).unwrap().is_focused())
+                .collect();
+            assert_eq!(focused, [peer]);
             script.send(
-                peer,
+                focused[0],
                 Event::Text(
                     ev_host::TextEvent::Commit("!".into()),
                     ev_host::Time::default(),
