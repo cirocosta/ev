@@ -13,7 +13,7 @@ For each assistant response:
 3. Otherwise, if there is a prior pending note and this response has a non-question call, attach the prior note to this response's calls. If not, leave the prior note as prose. Even an empty response can consume the pending slot.
 4. Exclude `ask` and `ask_async` from the tool items. The corresponding question items present them. Set each remaining call's preamble to the attached label, and mark only the first such call as the lead. `plan`, shell reports, screenshots, and subagent calls have no preamble exclusion. An update of a `plan` checklist also updates separate checklist state.
 
-Turn starts and user messages clear the pending slot. Reasoning does not consume it. Represent a recorded reasoning event as thinking if it has a readable feed summary or lasts at least three seconds. Approval events update the referenced tool in place (or create a placeholder if not found). Decisions can make that tool eligible to rejoin a run.
+Turn starts and user messages clear the pending slot. Reasoning does not consume it. iOS decodes `reasoning` events and presents each as thinking if it has a readable feed summary or lasts at least three seconds. It does not decode the `thinking` delta and end events that Desk uses. Approval events update the referenced tool in place (or create a placeholder if not found). Decisions can make that tool eligible to rejoin a run.
 
 ## 2. Form maximal work runs
 
