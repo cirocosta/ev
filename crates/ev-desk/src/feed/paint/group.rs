@@ -37,7 +37,11 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     c.gutter_chevron(c.row.open(), x, (top, LINE));
     let mut at = x + LEVEL;
     // disclosure, the primary label and the state survive at narrow widths.
-    let label = c.fit(&head.label, st.row_title, right - at - LEVEL - space::S8);
+    let label = c.fit(
+        head.title(c.row.open()),
+        st.row_title,
+        right - at - LEVEL - space::S8,
+    );
     at += c.label(&label, tint(st.row_title, slot::TEXT), at, text) + space::S8;
     let failed = match head.failed {
         0 => String::new(),
