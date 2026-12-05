@@ -30,7 +30,7 @@ use super::{Kind, Piece, RowId, mix, text_key};
 pub enum Class {
     /// A tool call or a thinking segment: a member of a run.
     Run,
-    /// Shows nothing and does not end a run (a later `plan` call).
+    /// Shows nothing and does not end a run.
     Hidden,
     /// Ends a run.
     Barrier,
@@ -50,6 +50,7 @@ pub struct Cx<'a> {
 pub struct Built {
     pub id: RowId,
     pub class: Class,
+    pub(super) preamble: Preamble,
     /// Where its pieces are in the list the caller gave `build`.
     pub pieces: Range<usize>,
     /// Its first piece is the plan's row.
@@ -69,6 +70,7 @@ impl Built {
         Self {
             id,
             class,
+            preamble: Preamble::None,
             pieces: start..out.len(),
             plan: out
                 .get(start)
@@ -132,14 +134,25 @@ pub(crate) fn first_memory(turn: &Turn) -> Option<usize> {
         .position(|item| matches!(item, Item::Memory { .. }))
 }
 
-/// Whether the turn shows the question of an `ask` call, which then has
-/// no row of its own.
-fn shown_as_question(turn: &Turn, item: &Item) -> bool {
-    let Item::Tool(tool) = item else { return false };
-    tool.call.name == "ask"
-        && turn.items.iter().any(
-            |i| matches!(i, Item::Question { question, .. } if question.call_id == tool.call.id),
-        )
+fn question_call(tool: &ToolCallItem) -> bool {
+    matches!(tool.call.name.as_str(), "ask" | "ask_async")
+}
+
+fn question_failure_without_card(cx: &Cx<'_>, tool: &ToolCallItem) -> bool {
+    tool.result
+        .as_ref()
+        .is_some_and(|result| result.failed || result.skipped || result.interrupted)
+        && if tool.call.name == "ask_async" {
+            cx.transcript
+                .state
+                .async_post(&cx.turn.id, &tool.call.id)
+                .is_none()
+        } else {
+            !cx.turn.items.iter().any(|item| {
+                matches!(item,
+                Item::Question { question, .. } if question.call_id == tool.call.id)
+            })
+        }
 }
 
 /// The call an approval or a question at item `at` names.
@@ -162,9 +175,9 @@ fn call_of<'a>(cx: &Cx<'a>, at: usize, call_id: &str) -> Option<CallOf<'a>> {
     let Item::Tool(item) = &cx.turn.items[found] else {
         return None;
     };
-    let shown = classify(cx, found) != Class::Hidden
+    let shown = !process::consumed(cx.transcript, cx.entry, found, item)
         && !item.is_plan()
-        && !shown_as_question(cx.turn, &cx.turn.items[found]);
+        && (!question_call(item) || question_failure_without_card(cx, item));
     Some(CallOf {
         item,
         row: shown.then(|| tool_id(cx.key, call_id)),
@@ -175,34 +188,85 @@ fn call_of<'a>(cx: &Cx<'a>, at: usize, call_id: &str) -> Option<CallOf<'a>> {
 pub fn classify(cx: &Cx<'_>, at: usize) -> Class {
     let turn = cx.turn;
     match &turn.items[at] {
-        Item::Thinking { text, .. } => {
-            if text.trim().is_empty() {
-                Class::Barrier
+        Item::Thinking {
+            text, duration_ms, ..
+        } => {
+            // iOS keeps timing-only reasoning only for a noticeable wait.
+            if text.trim().is_empty() && duration_ms.unwrap_or_default() < 3000 {
+                Class::Hidden
             } else {
                 Class::Run
             }
         }
-        item @ Item::Tool(tool) => {
-            // a report that the process's surface shows has no row and
-            // is no part of a run.
-            if process::consumed(cx.transcript, cx.entry, at, tool) {
-                Class::Hidden
-            } else if tool.is_plan() {
-                // the plan's row stands in for the first call and ends a
-                // run; later calls update it and show nothing. With no
-                // recorded plan a call is no row and does not end a run.
-                if turn.plan().is_some() && first_plan(turn) == Some(at) {
+        Item::Tool(tool) => {
+            // a tool can belong to work even when its details are shown by
+            // a checklist or another call's process surface.
+            if question_call(tool) {
+                if question_failure_without_card(cx, tool) {
                     Class::Barrier
                 } else {
                     Class::Hidden
                 }
-            } else if tool.call.name == "session_send" || shown_as_question(turn, item) {
+            } else if tool.call.name == "session_send" {
                 Class::Barrier
             } else {
                 Class::Run
             }
         }
         _ => Class::Barrier,
+    }
+}
+
+/// A note can name the first model request after it, across thinking only.
+/// A request with no groupable calls ends the search, too.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(super) enum Preamble {
+    None,
+    Pending,
+    Attached(u64),
+}
+
+pub(super) fn preamble(cx: &Cx<'_>, at: usize) -> Preamble {
+    let Item::Assistant {
+        seq,
+        commentary: true,
+        ..
+    } = &cx.turn.items[at]
+    else {
+        return Preamble::None;
+    };
+    let responses = &cx.turn.calls;
+    let next = responses.get(responses.partition_point(|response| response.seq <= *seq));
+    let mut request = 0;
+    let mut work = false;
+    for (i, item) in cx.turn.items.iter().enumerate().skip(at + 1) {
+        match item {
+            Item::Thinking { .. } if request == 0 => {}
+            Item::Tool(tool)
+                if tool.message_seq != 0
+                    && if request == 0 {
+                        tool.message_seq == *seq || next.is_some_and(|r| r.seq == tool.message_seq)
+                    } else {
+                        request == tool.message_seq
+                    } =>
+            {
+                request = tool.message_seq;
+                match classify(cx, i) {
+                    Class::Run => work = true,
+                    Class::Hidden => {}
+                    Class::Barrier => return Preamble::None,
+                }
+            }
+            _ if request == 0 => return Preamble::None,
+            _ => break,
+        }
+    }
+    if work {
+        Preamble::Attached(request)
+    } else if request == 0 && next.is_none() {
+        Preamble::Pending
+    } else {
+        Preamble::None
     }
 }
 
@@ -274,20 +338,25 @@ pub fn build(
                     .unwrap_or(turn.calls.len()),
             };
             let id = model_id(cx.key, n);
+            let preamble = preamble(cx, at);
+            let attached = matches!(preamble, Preamble::Attached(_));
+            let role = if attached { Role::Note } else { Role::Answer };
             // a line of prose is its one row, with no list to build.
-            if let Some(mut block) = markdown::prose_block(text, Role::Answer) {
+            if let Some(mut block) = markdown::prose_block(text, role) {
                 block.interrupted = *interrupted;
                 out.push(piece(0, 0, Fold::None, RowBody::Text(block)));
             } else {
-                let mut blocks = markdown::parse(text, Role::Answer).blocks;
+                let mut blocks = markdown::parse(text, role).blocks;
                 links::apply(cx, marks, &mut blocks);
                 if *interrupted && let Some(last) = blocks.last_mut() {
                     last.interrupted = true;
                 }
                 text_pieces(blocks, 0, 0, out);
             }
-            let mut built = Built::new(id, Class::Barrier, out, start);
+            let class = if attached { Class::Run } else { Class::Barrier };
+            let mut built = Built::new(id, class, out, start);
             built.call = n;
+            built.preamble = preamble;
             built
         }
         Item::Thinking {
@@ -299,6 +368,10 @@ pub fn build(
             interrupted,
         } => {
             let id = RowId::of(Kind::Thinking, mix(cx.key, text_key(segment)));
+            let class = classify(cx, at);
+            if class == Class::Hidden {
+                return Built::new(id, class, out, start);
+            }
             let state = if *interrupted {
                 ThinkingState::Interrupted
             } else if *ended {
@@ -329,11 +402,8 @@ pub fn build(
                 out[start].fold = Fold::None;
             }
             text_pieces(blocks, 1, 1, out);
-            let class = classify(cx, at);
             let mut built = Built::new(id, class, out, start);
-            if class == Class::Run {
-                built.contrib = Contrib::thought(!*ended);
-            }
+            built.contrib = Contrib::thought(!*ended);
             built
         }
         Item::Tool(tool) => build_tool(cx, previews, at, tool, prev, out),
@@ -424,8 +494,8 @@ pub fn build(
             )
         }
         Item::Memory { .. } => {
-            // a later recall shows in the first one's line and, like a
-            // later plan call, is no row and no part of a run.
+            // a later recall shows in the first one's line and is not
+            // a member of a run.
             let class = if first_memory(turn) == Some(at) {
                 let recalls = turn.items[at..].iter().filter_map(|item| match item {
                     Item::Memory { recall, .. } => Some(recall),
@@ -511,6 +581,27 @@ fn build_tool(
     let result = tool.result.as_ref();
     let id = tool_id(cx.key, &call.id);
     let class = classify(cx, at);
+    if class == Class::Hidden {
+        return Built::new(id, class, out, start);
+    }
+    let merged = process::consumed(cx.transcript, cx.entry, at, tool);
+    if merged || tool.is_plan() {
+        if tool.is_plan()
+            && let Some(plan) = cx.turn.plan().filter(|_| first_plan(cx.turn) == Some(at))
+        {
+            plan_row(plan, out);
+        }
+        let mut built = Built::new(id, class, out, start);
+        let (state, _) = tools::state(call, result);
+        built.contrib = call_contrib(tool, state);
+        if merged {
+            // the process origin owns the reported lifecycle and exit.
+            // a completed poll is not another running or failed process.
+            built.contrib.live = result.is_none();
+            built.contrib.failed = false;
+        }
+        return built;
+    }
     let facts = result.and_then(tools::facts);
     // a call that started a process is the process's one surface.
     let location = (cx.entry, at);
@@ -536,41 +627,6 @@ fn build_tool(
         _ => tools::state(call, result),
     };
     let ok = tools::succeeded(result);
-
-    // the plan's row stands in for the first plan call.
-    if class == Class::Barrier
-        && tool.is_plan()
-        && let Some(plan) = cx.turn.plan().filter(|_| first_plan(cx.turn) == Some(at))
-    {
-        let steps: Vec<PlanStep> = plan
-            .steps
-            .iter()
-            .map(|step| PlanStep {
-                text: step.text.as_str().into(),
-                status: match step.status.as_str() {
-                    ev_protocol::STEP_DONE => StepStatus::Done,
-                    ev_protocol::STEP_IN_PROGRESS => StepStatus::InProgress,
-                    _ => StepStatus::Pending,
-                },
-            })
-            .collect();
-        let body = RowBody::Plan(PlanRow {
-            title: plan.title.as_str().into(),
-            goal: plan.goal.as_str().into(),
-            done: u32::try_from(plan.done()).unwrap_or(u32::MAX),
-            steps,
-        });
-        // a plan stays open after its turn: its steps are the summary
-        out.push(piece(0, 0, Fold::Open, body));
-        return Built::new(id, class, out, start);
-    }
-    if class == Class::Hidden
-        || (tool.call.name == "ask"
-            && class == Class::Barrier
-            && shown_as_question(cx.turn, &cx.turn.items[at]))
-    {
-        return Built::new(id, class, out, start);
-    }
 
     // name and hint rarely change: a rebuild shares the old ones, unless
     // the hint reads the result.
@@ -740,16 +796,7 @@ fn build_tool(
     out.insert(start, piece(0, 0, fold, RowBody::Tool(line)));
     let mut built = Built::new(id, class, out, start);
     if class == Class::Run {
-        let skipped = result.is_some_and(|r| r.skipped);
-        let mut contrib = Contrib::call(
-            &call.name,
-            tools::argument(call, "action"),
-            ok.is_some(),
-            skipped,
-        );
-        contrib.failed = tools::failed(state);
-        contrib.run = result.and_then(tools::run_span);
-        contrib.live = matches!(state, ToolState::Running | ToolState::Background);
+        let mut contrib = call_contrib(tool, state);
         contrib.added = added;
         contrib.removed = removed;
         contrib.tests = facts
@@ -760,6 +807,46 @@ fn build_tool(
         built.hint = Some(hint);
     }
     built
+}
+
+fn call_contrib(tool: &ToolCallItem, state: ToolState) -> Contrib {
+    let result = tool.result.as_ref();
+    let mut contrib = Contrib::call(
+        &tool.call.name,
+        tools::argument(&tool.call, "action"),
+        tools::succeeded(result).is_some(),
+        result.is_some_and(|r| r.skipped),
+    );
+    contrib.failed = tools::failed(state);
+    contrib.run = result.and_then(tools::run_span);
+    contrib.live = matches!(state, ToolState::Running | ToolState::Background);
+    contrib
+}
+
+fn plan_row(plan: &ev_protocol::Plan, out: &mut Vec<Piece>) {
+    let steps = plan
+        .steps
+        .iter()
+        .map(|step| PlanStep {
+            text: step.text.as_str().into(),
+            status: match step.status.as_str() {
+                ev_protocol::STEP_DONE => StepStatus::Done,
+                ev_protocol::STEP_IN_PROGRESS => StepStatus::InProgress,
+                _ => StepStatus::Pending,
+            },
+        })
+        .collect();
+    out.push(piece(
+        0,
+        0,
+        Fold::Open,
+        RowBody::Plan(PlanRow {
+            title: plan.title.as_str().into(),
+            goal: plan.goal.as_str().into(),
+            done: u32::try_from(plan.done()).unwrap_or(u32::MAX),
+            steps,
+        }),
+    ));
 }
 
 /// The status word of a delegation's result: `subagent ID on M: done in
