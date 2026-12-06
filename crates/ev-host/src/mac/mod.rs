@@ -67,6 +67,7 @@ mod browser;
 mod clipboard;
 mod clock;
 mod cursor;
+mod file;
 mod guard;
 mod host;
 mod inbox;
@@ -89,6 +90,7 @@ mod window;
 
 pub use app::run;
 pub(super) use browser::available as native_browser_available;
+pub use file::{clear_file_acl, copy_file_attributes, set_file_flags};
 #[cfg(feature = "perf")]
 pub use host::measurement_now;
 pub use present::on_presented;

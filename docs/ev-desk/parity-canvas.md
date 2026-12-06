@@ -11,7 +11,7 @@ new PNG in the composer that opened the preview. The pencil on a ready
 composer image opens the canvas with Apply, which keeps the
 chip in place until the new PNG is acknowledged. Dictation's
 retained `ev-dictation` and `ev-voice` core includes the native capsule.
-`ev-view dictation-preview`
+`ev desk dictation-preview`
 now runs its synthetic states without activation, microphone, credentials,
 hotkeys or typing. The ordinary viewer now installs the retained service and
 applies successful settings reads and saves. Live microphone, permission and

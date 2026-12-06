@@ -49,7 +49,7 @@ poses remain available through ordinary `showcase --auto`.
 
 ## Repository review
 
-`ev-view showcase --gallery changes` opens the production
+`ev desk showcase --gallery changes` opens the production
 [Repository Changes](repository-changes.md) view with two synthetic checkouts, a graph,
 commit messages and file patches. Open staged changes, unstaged changes,
 or a commit from History, or try the loading, empty and unavailable states.

@@ -152,6 +152,14 @@ impl Host for MacHost {
         }
     }
 
+    fn activate_window(&mut self, window: WindowId) {
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(self.mtm).activateIgnoringOtherApps(true);
+        if let Some(window) = self.windows.get(&window) {
+            window.bring_forward();
+        }
+    }
+
     fn appearance(&self) -> Appearance {
         appearance_of(&NSApplication::sharedApplication(self.mtm).effectiveAppearance())
     }

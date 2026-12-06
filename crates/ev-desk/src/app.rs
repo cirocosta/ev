@@ -188,6 +188,9 @@ pub struct Desk {
     /// window: a handoff compares every field of a request to it before it
     /// treats the request as this window's.
     pub(crate) monitor: Option<crate::monitor::Monitor>,
+    pub(crate) local: Option<crate::local::Workspace>,
+    pub(crate) managed_window: bool,
+    pub(crate) request_app_quit: bool,
     pub(crate) shell_copy_reply: Option<(ev_ui::ClipboardRequest, crate::wiring::ShellCopy)>,
     /// The notification inbox: the bell's count and its panel.
     pub(crate) notices: crate::inbox::Notices,
@@ -752,6 +755,9 @@ impl Desk {
             config,
             inbox,
             monitor,
+            local: None,
+            managed_window: false,
+            request_app_quit: false,
             shell_copy_reply: None,
             notices,
             tabs: Tabs::default(),
@@ -966,6 +972,7 @@ impl Desk {
         self.restoring = false;
         match launch {
             Launch::Activate => {}
+            Launch::Editor(target) => self.open_local_workspace(target),
             Launch::Settings => self.set_settings_open(true),
             Launch::Cluster(id) => self.want(&id, false),
             Launch::Local(id) => self.want(&id, true),
@@ -1310,6 +1317,7 @@ impl Desk {
         // clicks and keys of this frame's widgets are applied after the
         // tree is built, so the declaration did not change under them
         self.apply_tab_actions();
+        self.settle_local_close();
         // A close click on the presented pending tab must get to ask
         // about discarding its draft before Ready can hand it off.
         for (serial, answer) in completed_starts {
@@ -1657,7 +1665,8 @@ impl Desk {
     /// second launch raises `activate` for `after_build` to flush.
     fn reach_host(&mut self, cx: &mut EventCx) {
         if std::mem::take(&mut self.activate) {
-            cx.host().activate();
+            let id = cx.window();
+            cx.host().activate_window(id);
         }
         if std::mem::take(&mut self.local_quit) {
             self.begin_quit(cx.host(), None);
@@ -1950,9 +1959,18 @@ fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
 }
 
 impl Desk {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn workbench_quitting(&self) -> bool {
+        self.system_quit.is_some() || self.quit_requested
+    }
+
     pub(crate) fn begin_quit(&mut self, host: &mut dyn ev_host::Host, native: Option<u64>) {
         if native.is_some() {
             self.native_quit = native;
+        }
+        if self.quit_requested {
+            self.drive_quit(host);
+            return;
         }
         if self.system_quit.is_none() {
             self.quit_serial = self.quit_serial.checked_add(1).expect("quit serial");
@@ -2299,7 +2317,9 @@ impl App for Desk {
     }
 
     fn start(&mut self, cx: &mut EventCx) {
-        cx.host().set_menus(&self.keys.menus());
+        if !self.managed_window {
+            cx.host().set_menus(&self.menu_items());
+        }
         #[cfg(target_os = "macos")]
         self.install_voice_menu();
         if let Some(dictation) = &mut self.dictation {
@@ -2399,7 +2419,9 @@ impl App for Desk {
             Event::Focus(active) => {
                 // a window the reader left holds nothing still: its
                 // sidebar takes the directory as it is
-                self.window_active = *active;
+                if !self.managed_window {
+                    self.window_active = *active;
+                }
                 // a revealed key is hidden again when the reader looks away
                 self.settings.providers.reveal &= *active;
                 cx.request_frame();

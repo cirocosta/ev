@@ -1,15 +1,6 @@
-//! The installed app's server start. `make install` makes ev-view the
-//! bundle's executable, so Finder, the Dock and `open` start the viewer
-//! itself, with Launch Services' bare `PATH`, and no `ev view --exec` has
-//! run before it. The CLI still owns the server: the viewer runs the
-//! installed `ev __app-server` once, on a thread of its own, which gives
-//! the server the login shell's `PATH` and starts it when absent. The
-//! window does not wait for it; discovery finds the server once it
-//! listens.
-//!
-//! The CLI is the one the installation names in the bundle, not whichever
-//! `ev` comes first on `PATH`, so a different build on `PATH` cannot
-//! start the server.
+//! Starts the local server when Desk opens its main window. The signed GUI
+//! runs the CLI named by the install, or the CLI inside a self-contained app
+//! bundle. Local editor windows never call this entry point.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -24,22 +15,27 @@ pub const RESOURCE: &str = "ev-cli";
 /// login shell gives no answer in time.
 const TOOL_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 
-/// The installed CLI for the viewer at `exe`, when `exe` is the
-/// executable of an installed app (`<app>/Contents/MacOS/ev-view`) whose
-/// `Contents/Resources/ev-cli` names an absolute path. `None` for a
-/// viewer run from the build directory or the self-contained archive,
-/// whose launcher still runs the CLI first.
+/// Resolves the CLI owned by this app installation.
 pub fn installed_cli(exe: &Path) -> Option<PathBuf> {
-    let contents = exe.parent()?.parent()?;
-    let named = std::fs::read_to_string(contents.join("Resources").join(RESOURCE)).ok()?;
-    let cli = PathBuf::from(named.trim_end_matches('\n'));
-    cli.is_absolute().then_some(cli)
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let resource = contents.join("Resources").join(RESOURCE);
+    if let Ok(named) = std::fs::read_to_string(resource) {
+        let cli = PathBuf::from(named.trim_end_matches('\n'));
+        return cli.is_absolute().then_some(cli);
+    }
+    let bundled = macos.join("ev");
+    (macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && contents.parent()?.extension()? == "app"
+        && bundled.is_file())
+    .then_some(bundled)
 }
 
 /// The command that starts the server for a launch whose environment is
 /// `var`: the CLI's stdout goes nowhere and its stderr to `log`. A launch
 /// that did not say otherwise (Finder, the Dock) asks for the login
-/// shell's `PATH` (`EV_LOGIN_PATH=1`); the `ev-view` wrapper passes `0`
+/// shell's `PATH` (`EV_LOGIN_PATH=1`); terminal launches pass `0`
 /// with the caller's `PATH`, which is kept.
 pub fn command(cli: &Path, var: impl Fn(&str) -> Option<OsString>, log: Stdio) -> Command {
     let mut command = Command::new(cli);
@@ -80,22 +76,11 @@ fn tool_path(path: Option<&OsStr>, home: Option<&OsStr>) -> OsString {
     out
 }
 
-/// Whether this launch should start the server: it is the installed
-/// app's own launch, not one the CLI already prepared (`EV_VIEW_EXEC=1`,
-/// set by `ev view --exec` and the wrapper's foreground commands).
-pub fn wanted(var: impl Fn(&str) -> Option<OsString>) -> bool {
-    var("EV_VIEW_EXEC").is_none_or(|value| value != "1")
-}
-
 /// Starts the server for the installed app, when this is its launch: the
 /// CLI is found, run and waited for on a thread of its own, so neither
 /// the bundle's files, the login shell nor the server's readiness holds
 /// the main thread. Its failures land in `log`, the viewer's log.
 pub fn start(log: &Path) {
-    let var = |key: &str| std::env::var_os(key);
-    if !wanted(var) {
-        return;
-    }
     // the bundle's resource and the log are read on the thread: the
     // first window needs neither to paint
     let path = log.to_path_buf();
@@ -181,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrapper_launch_keeps_the_callers_path_and_choice() {
+    fn a_cli_launch_keeps_the_callers_path_and_choice() {
         let command = command(
             Path::new("/opt/bin/ev"),
             vars(&[("PATH", "/caller/bin"), ("EV_LOGIN_PATH", "0")]),
@@ -193,12 +178,5 @@ mod tests {
             path.to_str().unwrap().starts_with("/caller/bin:"),
             "{path:?}"
         );
-    }
-
-    #[test]
-    fn a_launch_the_cli_prepared_starts_no_server() {
-        assert!(wanted(vars(&[])));
-        assert!(wanted(vars(&[("EV_VIEW_EXEC", "0")])));
-        assert!(!wanted(vars(&[("EV_VIEW_EXEC", "1")])));
     }
 }

@@ -1,26 +1,25 @@
 # Smoke test and state round trip
 
 Two scripts check the viewer the way a branch tester uses it. Both run on
-a scratch server and state under `/tmp`, removed at exit, and never touch
-your server, state or install. They need macOS, Accessibility (Cmd-Q goes
-through System Events) and Screen Recording (windows are captured by
-window id).
+a scratch server and state under `/tmp` and remove their scratch files at
+exit. They need macOS, Accessibility for Cmd-Q through System Events,
+and Screen Recording for window captures.
 
 ## The core loop: `scripts/desk-smoke.sh`
 
 ```sh
-scripts/desk-smoke.sh            # builds ev and ev-view, writes target/desk-smoke/*.png
+scripts/desk-smoke.sh            # installs a scratch app and writes target/desk-smoke/*.png
 scripts/desk-smoke.sh --skip-build --out DIR
 ```
 
 | Step | What it checks |
 | --- | --- |
 | 1 | A real `ev serve` of this checkout answers on a scratch socket, with two recorded sessions. |
-| 2 | `ev view` starts the viewer; its window exists (found by process, captured by window id). |
-| 3 | `ev view open ID` hands the request to the running viewer (no second viewer) and the tab is recorded. |
-| 4 | `ev view DIR` creates a session in a scratch directory, prints it, and the viewer opens its tab. |
-| 5 | `ev view sessions` lists both sessions and exits. |
-| 6 | Cmd-Q quits; `ev view` again restores the same tabs. |
+| 2 | `ev open` launches the installed app and shows the main window. |
+| 3 | `ev desk session ID` opens the recorded session in the running app. |
+| 4 | `ev desk start DIR` creates a session in a scratch directory, prints its ID, and opens its tab. |
+| 5 | `ev desk start DIR --resume ID` returns the same session ID. `ev desk sessions` lists the same sessions before and after. |
+| 6 | Cmd-Q quits the app. The next `ev open` restores the tabs. |
 
 Sending a message needs a model provider, so these steps are covered by the
 window tests against the fake server instead:

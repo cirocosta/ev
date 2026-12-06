@@ -53,7 +53,8 @@ there.
 - [Sessions](docs/sessions.md) that outlive their clients: start in the
   terminal, detach, and resume later from the terminal or the viewer.
 - A native macOS [viewer](docs/ev-view/README.md) with tabs and columns
-  for several sessions side by side, drawn with ev's own UI framework.
+  for sessions, plus [local file editing](docs/ev-view/README.md#edit-local-files)
+  with `ev open`.
 - [Tools](docs/tools.md) for the model: files, shell, a browser,
   [desktop control](docs/computer.md), and external tools through the
   Model Context Protocol ([MCP](docs/mcp.md)).
@@ -98,11 +99,11 @@ On a Linux X11 desktop with OpenGL 4.3 and the EGL, SDL2 and X11
 libraries, run these commands to install the optional viewer and try the demo.
 
 ```sh
-cargo install --locked --path crates/ev-desk --features linux-preview --bin ev-view
-ev view --linux-preview --demo
+make linux-desk-install
+ev desk linux-preview --demo
 ```
 
-Keep `ev-view` beside `ev` or on your `PATH`. The demo uses synthetic
+Use the same `BINDIR` as the CLI install. The demo uses synthetic
 data and needs no server. To open an existing local server, replace
 `--demo` with `--socket /absolute/path/to/ev.sock`. The preview runs
 in the foreground. See the [Linux preview notes](perf/linux-desk/README.md)
@@ -125,7 +126,7 @@ ev --permissions ask "explain this repository"  # start an interactive session
 ev sessions                                     # list sessions
 ev resume                                       # reattach to the latest one here
 ev resume --observe                             # watch it without taking control
-ev view                                         # open the viewer (macOS)
+ev open                                         # open Desk (macOS)
 ```
 
 Inside the terminal session, type `/edits` to see which files have recorded

@@ -7,42 +7,28 @@ die() {
     exit 1
 }
 
-# generated shell literals must preserve spaces, quotes, and dollar signs.
-quote() {
-    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
-}
-
-# write_wrapper APP: the ev-view command beside ev, which opens that exact app.
-write_wrapper() {
-    printf '#!/bin/sh\nset -eu\napp='
-    quote "$1"
-    cat <<'WRAPPER'
-
-case "${EV_VIEW_EXEC-}: ${1-}" in
-    '1: '*|': sessions'|': dump'|': perf') exec "$app/Contents/MacOS/ev-view" "$@" ;;
-esac
-# Launch Services changes cwd; resolve relative inputs in the caller first.
-case "${1-}:$#" in
-    review:1) set -- review "$PWD" ;;
-    review:2) case "$2" in /*) ;; "") ;; *) set -- review "$PWD/$2" ;; esac ;;
-esac
-: "${HOME:?HOME is required}"
-case "$HOME" in /*) ;; *) HOME=$PWD/$HOME ;; esac
-EV_STATE=${EV_STATE:-$HOME/.local/state/ev}
-EV_HOME=${EV_HOME:-$HOME/.ev}
-CODEX_HOME=${CODEX_HOME:-$HOME/.codex}
-case "$EV_STATE" in /*) ;; *) EV_STATE=$PWD/$EV_STATE ;; esac
-case "$EV_HOME" in /*) ;; *) EV_HOME=$PWD/$EV_HOME ;; esac
-case "$CODEX_HOME" in /*) ;; *) CODEX_HOME=$PWD/$CODEX_HOME ;; esac
-# the caller's PATH is the one to use, so the app's server start must not ask
-# the login shell for another.
-exec /usr/bin/open -n -a "$app" --env "HOME=$HOME" --env "EV_STATE=$EV_STATE" --env "EV_HOME=$EV_HOME" --env "CODEX_HOME=$CODEX_HOME" --env "PATH=${PATH-}" --env EV_LOGIN_PATH=0 --args "$@"
-WRAPPER
+# Match the generated header and hash every line after the app assignment.
+# The four bodies were shipped by 7e539183c, ddf248a2f, d6c32d05d and 23b6e31f2.
+remove_managed_shim() {
+    local shim="$1" digest
+    [ -f "$shim" ] && [ ! -L "$shim" ] || return 0
+    [ "$(sed -n '1,2p' "$shim")" = "$(printf '#!/bin/sh\nset -eu')" ] || return 0
+    case "$(sed -n '3p' "$shim")" in
+    "app='/"*"/ev.app'") ;;
+    *) return 0 ;;
+    esac
+    digest=$(sed '1,3d' "$shim" | /usr/bin/shasum -a 256)
+    case "${digest%% *}" in
+    cd3a5214427c082de4f0db0ceef9d01b6c4bd358a991dcaf281797b9a8ea43ee | \
+        6d625e5c66c055fa2f29066268a6517f5442bd0b6ed3b12d361c38bd65494ef4 | \
+        45bedc80430cb5a1fbd0628b72d169df8b09a18ffc64452d5078e942537bb556 | \
+        5a75170d28faba2658665af67e7c2935c18a3807f607415ec77406e115bf6cad) rm -f "$shim" ;;
+    esac
 }
 
 cleanup() {
     rm -rf "$stage"
-    if [ -n "$wrapper" ]; then rm -f "$wrapper"; fi
+    if [ -n "$locator" ]; then rm -f "$locator"; fi
 }
 
 # signing_identity ROOT: resolve a stable local default or an explicit override.
@@ -59,10 +45,6 @@ stage_app() {
     install -m 755 "${VIEW_BIN:-$root/target/release/ev-view}" "$app/Contents/MacOS/ev-view"
     cp "$root/packaging/macos/Info.plist" "$app/Contents/Info.plist"
     cp "$root/packaging/macos/ev.icns" "$app/Contents/Resources/"
-    # the signed viewer is the app's executable, so Launch Services starts it
-    # and a privacy grant binds to the bundle, not to the standalone CLI. the
-    # shared plist keeps ev-launch for the self-contained archive.
-    /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable ev-view' "$app/Contents/Info.plist"
     # the viewer starts the server through this CLI, not the first ev on PATH.
     printf '%s\n' "$cli" >"$app/Contents/Resources/ev-cli"
     codesign --force --sign "$sign" --identifier dev.ev.view "$app/Contents/MacOS/ev-view"
@@ -90,21 +72,27 @@ main() {
     bin=$(CDPATH= cd -- "$bin" && pwd)
     apps=$(CDPATH= cd -- "$apps" && pwd)
     [ -x "$bin/ev" ] || die 'install the standalone ev first'
+    [ ! -d "$bin/.ev-app" ] || die "app locator is a directory: $bin/.ev-app"
     sign=$(signing_identity "$root")
     stage=$(mktemp -d "$apps/.ev-install.XXXXXX")
-    wrapper=
+    locator=
     trap cleanup EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    wrapper=$(mktemp "$bin/.ev-view-install.XXXXXX")
-    write_wrapper "$apps/ev.app" >"$wrapper"
-    chmod 755 "$wrapper"
+    locator=$(mktemp "$bin/.ev-app-install.XXXXXX")
+    printf '%s\n' "$apps/ev.app" >"$locator"
+    chmod 644 "$locator"
     stage_app "$root" "$stage/ev.app" "$bin/ev"
     publish_app "$stage/ev.app" "$apps/ev.app"
-    mv -f "$wrapper" "$bin/ev-view"
+    if ! mv -f "$locator" "$bin/.ev-app"; then
+        mv "$apps/ev.app" "$stage/failed.app"
+        if [ -e "$stage/previous.app" ]; then mv "$stage/previous.app" "$apps/ev.app"; fi
+        exit 1
+    fi
+    remove_managed_shim "$bin/ev-view"
     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$apps/ev.app"
-    printf 'installed %s and %s\n' "$apps/ev.app" "$bin/ev-view"
+    printf 'installed %s\n' "$apps/ev.app"
 }
 
 main "$@"

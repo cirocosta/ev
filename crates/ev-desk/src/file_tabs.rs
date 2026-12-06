@@ -449,12 +449,13 @@ impl Desk {
         let post: Poster = Arc::new(move |ticket, answer| {
             inbox.push(Mail::Document(serial, ticket, answer), &waker);
         });
-        let adapter = FileAdapter::new(
+        let mut adapter = FileAdapter::new(
             self.wiring.hub().file_requests(),
             session.clone(),
             &identity.path,
             shared_root,
         );
+        adapter.local = self.local.is_some();
         let mut host = Host::new(adapter, Id::new("editor"), EditEnv::from(&self.cx), post);
         host.set_line((line as usize).max(1));
         let unstarted = matches!(initial, InitialLoad::OnShow);
@@ -591,9 +592,13 @@ impl Desk {
             self.again = true;
             return true;
         };
+        let first_local_load = self.local.is_some() && *tab.host.phase() != Phase::Ready;
         let answered = tab.host.answer(ticket, answer);
         if answered == Answered::Stale {
             return false;
+        }
+        if first_local_load && *tab.host.phase() == Phase::Ready {
+            tab.host.editor_mut().start_insert();
         }
         // what the answer queued (the save a claim retries, a reload) goes
         // out now: a hidden tab is not shown, so nothing else would send it

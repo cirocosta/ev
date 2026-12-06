@@ -14,7 +14,7 @@ Usage:
 
 Commands:
   Sessions   ask  decide  questions  resume  sessions  show  close
-  Clients    view  dictate  pair
+  Clients    open  desk  dictate  pair
   Machines   machines  compute  top  pod  vm  volumes
   Server     serve  restart  stop  remote  mcp
   General    help  version
@@ -46,12 +46,24 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         Some("version") => None,
         _ => first,
     };
+    let desk_subcommand = match args {
+        [command, subcommand, flag] if command == "desk" && super::args::help_flag(flag) => {
+            Some(subcommand.as_str())
+        }
+        _ => None,
+    };
     let lines: Vec<_> = USAGE
         .lines()
         .filter(|line| {
-            line.strip_prefix("  ev ")
-                .and_then(|usage| usage.split_ascii_whitespace().next())
+            let Some(usage) = line.strip_prefix("  ev ") else {
+                return false;
+            };
+            let syntax = usage.split_once("  ").map_or(usage, |(syntax, _)| syntax);
+            let mut words = syntax.split_ascii_whitespace();
+            words
+                .next()
                 .is_some_and(|name| Some(name) == topic && !name.starts_with('['))
+                && desk_subcommand.is_none_or(|subcommand| words.any(|word| word == subcommand))
         })
         .collect();
     if lines.is_empty() {

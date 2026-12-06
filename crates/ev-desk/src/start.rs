@@ -552,6 +552,24 @@ impl Desk {
         self.show_start(Kind::Home);
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn start_agent_here(&mut self, root: &str) {
+        if self.start.as_ref().is_some_and(Start::busy) {
+            self.notify("A session is already starting. Try again when it finishes.".into());
+            return;
+        }
+        self.open_directory_page();
+        if let Some(start) = &mut self.start {
+            start.machine = Some("local".to_owned());
+            start.path.set_text(root);
+            start.prep = None;
+            start.error = None;
+            start.errant.clear();
+            start.focus = true;
+        }
+        self.again = true;
+    }
+
     pub(crate) fn stage_pull_session(&mut self, scope: ev_live::github_pulls::Scope, number: u64) {
         let repository = &scope.repository;
         let url = format!(

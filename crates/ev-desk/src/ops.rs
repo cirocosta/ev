@@ -532,9 +532,37 @@ impl Desk {
         }
     }
 
+    /// Handles editor-specific commands and consumes session-only ones.
+    fn run_local_action(&mut self, action: Action) -> bool {
+        match action {
+            Action::NewSession => {
+                self.local.as_mut().expect("local workspace").start_agent = true;
+                self.cx.waker.wake();
+            }
+            Action::Palette | Action::Files => self.toggle_palette(crate::palette::Scope::Files),
+            Action::CloseTab if self.command_resource().is_none() => self.begin_local_close(),
+            Action::CloseTab
+            | Action::Quit
+            | Action::NextTab
+            | Action::PreviousTab
+            | Action::GoTab(_)
+            | Action::Minimize
+            | Action::ToggleFilePreview
+            | Action::Search
+            | Action::Back
+            | Action::Forward
+            | Action::Pane(_) => return false,
+            _ => {}
+        }
+        true
+    }
+
     /// Runs what a key or a menu item asks for.
     pub fn run(&mut self, action: Action) {
         if self.expansion.blocked() && action != Action::Quit {
+            return;
+        }
+        if self.local.is_some() && self.run_local_action(action) {
             return;
         }
         match action {
@@ -741,6 +769,11 @@ impl Desk {
     }
 
     pub(crate) fn quit(&mut self) {
+        if self.managed_window {
+            self.request_app_quit = true;
+            self.cx.waker.wake();
+            return;
+        }
         // as the old viewer: unsaved file edits refuse the quit, and the
         // reader saves or discards them first (nothing keeps a copy)
         if self.quit_requested || self.quit_blocked() {
@@ -791,13 +824,18 @@ impl Desk {
 
     /// A resident viewer keeps its service and instance when the window hides.
     pub(crate) fn close_window(&mut self, cx: &mut ev_ui::EventCx) {
-        if self.quit_blocked() {
+        if self.local.is_some() {
+            self.begin_local_close();
             cx.handled();
             cx.request_frame();
-        } else if self
-            .dictation
-            .as_ref()
-            .is_some_and(crate::dictation::Host::resident)
+        } else if self.quit_blocked() {
+            cx.handled();
+            cx.request_frame();
+        } else if self.managed_window
+            || self
+                .dictation
+                .as_ref()
+                .is_some_and(crate::dictation::Host::resident)
             || self.voice.state().key.is_some()
         {
             cx.handled();
@@ -910,6 +948,31 @@ impl Desk {
         self.scan_after = Time::default();
     }
 
+    fn apply_instance_request(&mut self, request: Request) {
+        match request {
+            Request::Editor { .. } => return,
+            Request::Activate => {}
+            Request::Settings => self.set_settings_open(true),
+            Request::Open { session } => self.want(&session, false),
+            Request::OpenLocal { session } => self.want(&session, true),
+            Request::Review { root } => self.open_local_review(root),
+            Request::Monitor {
+                machine,
+                root,
+                owner,
+                name,
+                number,
+            } => {
+                self.monitor_request(&machine, &root, &owner, &name, number);
+                return;
+            }
+        }
+        // The managed application has already focused its destination.
+        if !self.managed_window {
+            self.bring_forward();
+        }
+    }
+
     #[allow(clippy::too_many_lines)] // one dispatch arm per mailbox message
     pub(crate) fn handle_mail(
         &mut self,
@@ -927,31 +990,8 @@ impl Desk {
             let Some(mail) = self.inbox.pop() else { break };
             let start = *started.get_or_insert_with(Instant::now);
             match mail {
-                Mail::Request(Request::Activate) => self.bring_forward(),
-                Mail::Request(Request::Settings) => {
-                    self.set_settings_open(true);
-                    self.bring_forward();
-                }
+                Mail::Request(request) => self.apply_instance_request(request),
                 Mail::BrowserWake => (),
-                Mail::Request(Request::Open { session }) => {
-                    self.want(&session, false);
-                    self.bring_forward();
-                }
-                Mail::Request(Request::Review { root }) => {
-                    self.open_local_review(root);
-                    self.bring_forward();
-                }
-                Mail::Request(Request::Monitor {
-                    machine,
-                    root,
-                    owner,
-                    name,
-                    number,
-                }) => self.monitor_request(&machine, &root, &owner, &name, number),
-                Mail::Request(Request::OpenLocal { session }) => {
-                    self.want(&session, true);
-                    self.bring_forward();
-                }
                 Mail::Created(id, answer) => {
                     if let Some(serial) = self.pending_start_serial(&id) {
                         completed_starts.push((serial, answer));

@@ -26,6 +26,13 @@ pub const DEFAULT_BASELINE: &str = "perf/desk-baseline.json";
 /// Runs the viewer with the arguments after the program name and returns
 /// the exit status.
 pub fn run(args: &[String]) -> u8 {
+    #[cfg(target_os = "macos")]
+    if let [flag, rest @ ..] = args
+        && flag == "__handoff"
+    {
+        return handoff(rest);
+    }
+
     let command = match cli::parse(args) {
         Ok(command) => command,
         Err(error) => {
@@ -55,6 +62,40 @@ pub fn run(args: &[String]) -> u8 {
         Command::AutoReal { screenshot } => auto_real(&env, &paths, &screenshot),
         Command::DictationPreview => dictation_preview(),
         Command::SoundTest => not_built("this window"),
+    }
+}
+
+/// The installed CLI tries the application socket first, reaching the
+/// running app without opening another GUI process in Launch Services.
+#[cfg(target_os = "macos")]
+fn handoff(args: &[String]) -> u8 {
+    let launch = match cli::parse(args) {
+        Ok(Command::Window(launch)) => launch,
+        Ok(_) => return 3,
+        Err(error) => {
+            eprintln!("{error}");
+            return 2;
+        }
+    };
+    let env = match Env::from_process() {
+        Ok(env) => env,
+        Err(error) => return fail(&error),
+    };
+    let identity = match Identity::from_env(&env) {
+        Ok(identity) => identity,
+        Err(error) => return fail(&error),
+    };
+    let identity = match &launch {
+        Launch::Monitor(target) => identity.monitor(target),
+        _ => identity,
+    };
+    match Instance::running(&identity) {
+        Ok(None) => 3,
+        Ok(Some(other)) => match other.send(launch.into()) {
+            Ok(()) => 0,
+            Err(error) => fail(&error),
+        },
+        Err(error) => fail(&error),
     }
 }
 
@@ -131,6 +172,9 @@ fn window(env: &Env, paths: &Paths, launch: Launch, isolated: bool) -> u8 {
 /// releases its lock.
 #[cfg(target_os = "macos")]
 fn run_window(owner: Owner, env: &Env, launch: Launch, isolated: bool) -> u8 {
+    if !isolated && !matches!(launch, Launch::Monitor(_)) {
+        return crate::window_app::run(owner, env.clone(), launch);
+    }
     // the installed app's own launch starts the server it reads; only
     // the instance owner does, as a second launch hands off and exits
     crate::bootstrap::start(&env.paths().panic_log());
@@ -159,7 +203,7 @@ fn run_window(owner: Owner, env: &Env, _launch: Launch, isolated: bool) -> u8 {
 /// The setup of the window on the real server: the client source over
 /// the server's socket, the records, and the viewer's own settings.
 #[cfg(target_os = "macos")]
-fn real_setup(
+pub(crate) fn real_setup(
     env: &Env,
     owner: Option<Owner>,
     launch: Launch,

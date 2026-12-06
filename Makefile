@@ -1,7 +1,7 @@
 .PHONY: fmt check check-modules docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
 	test test-short test-install view view-check view-test view-perf view-perf-baseline \
 	desk desk-check desk-test desk-perf desk-perf-baseline \
-	install dev-install local-app-install signing-setup workers server-perf server-perf-compare server-scale \
+	install dev-install local-app-install linux-desk-install signing-setup workers server-perf server-perf-compare server-scale \
 	macos-app macos-icon macos-test
 
 BINDIR ?= $(HOME)/.cargo/bin
@@ -38,6 +38,14 @@ install:
 	scripts/install.sh
 	$(if $(INSTALL_VIEW),$(MAKE) $(INSTALL_VIEW))
 
+# the experimental Linux GUI is private to the CLI.
+linux-desk-install: export BINDIR := $(if $(filter environment,$(origin BINDIR)),$(value BINDIR),$(BINDIR))
+linux-desk-install:
+	@test "$$(uname -s)" = Linux || { echo 'the experimental Desk preview requires Linux' >&2; exit 1; }
+	cargo build --locked --release -p ev-desk --features linux-preview
+	install -d "$$BINDIR" "$$BINDIR/../libexec/ev"
+	install -m 755 "$$CARGO_TARGET_DIR/release/ev-view" "$$BINDIR/../libexec/ev/ev-view"
+
 # creating a signing identity changes your login Keychain and user code-signing
 # trust. Normal builds and installs never create or replace certificates.
 signing-setup:
@@ -49,7 +57,7 @@ workers:
 fmt:
 	cargo fmt --all
 
-SHELL_SCRIPTS := $(wildcard scripts/*.sh scripts/workers/*.sh packaging/macos/*.sh) packaging/macos/ev-launch crates/ev-tools/tests/support/linux-live.sh \
+SHELL_SCRIPTS := $(wildcard scripts/*.sh scripts/workers/*.sh packaging/macos/*.sh) crates/ev-tools/tests/support/linux-live.sh \
 	crates/ev-dictation/tests/support/e2e.sh
 
 shell-fmt:

@@ -201,7 +201,7 @@ fn replayed_turn_outcome_eviction_keeps_the_normal_omission_hint() {
     assert_eq!(
         ui.replay.take_text("abc"),
         vec![
-            "  [1 earlier transcript items not shown; ev view dump --full --live abc shows the full visible history]",
+            "  [1 earlier transcript items not shown; ev desk dump --full --live abc shows the full visible history]",
             "  ev: turn interrupted",
         ]
     );

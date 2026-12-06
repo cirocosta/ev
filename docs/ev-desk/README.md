@@ -4,9 +4,10 @@ ev-desk is ev's desktop viewer and the UI stack under it. It replaced
 the old viewer (`ev-view` and its four libraries) and the old framework
 (`ev-gui` and its two crates), which were deleted from the tree; it
 shares no code with them. The crate `ev-desk` builds the binary
-`ev-view`, which `ev view`, the app bundle and the `ev-view` wrapper
-start. [Transition](transition.md) says what was removed, what does not
-work yet, and how to go back.
+`ev-view` inside `ev.app`. Use `ev open` for local editing or the main window
+and `ev desk` with a subcommand for session and diagnostic operations.
+[Transition](transition.md) says what was removed, what does not work yet,
+and how to go back.
 
 This page states the design rules, the crates, the threads, and how a
 change is measured. Read it before you add code to any `ev-desk` crate.
@@ -337,7 +338,7 @@ has checked that with a camera, so it is an option, not the default.
 
 ## Measuring (`ev-gauge`)
 
-Each crate exports its cases behind a `perf` feature. `ev-view perf`
+Each crate exports its cases behind a `perf` feature. `make desk-perf`
 runs them all and compares time, allocations, and instructions per
 sample with [desk-baseline.json](../../perf/desk-baseline.json).
 
@@ -443,7 +444,7 @@ For native timing and layout dumps, see [Measuring ev-desk](measure.md).
 
 ## Related
 
-- [Viewer overview](../ev-view/README.md): the viewer ev-desk replaces.
+- [Viewer overview](../ev-view/README.md): installation, local editing, and session commands.
 - [Monitoring windows](monitoring.md): one pull request in its own app instance.
 - [Parity](parity.md): what must match the old viewer before it goes.
 - [Architecture](../architecture.md): the server side of the events.

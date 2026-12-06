@@ -11,8 +11,9 @@ Wayland and mixed-DPI are not covered.
 From the repository root:
 
 ```sh
-cargo build --locked --release -p ev-desk --features linux-preview --bin ev-view
-SDL_VIDEODRIVER=x11 target/release/ev-view --linux-preview --demo
+scratch=$(mktemp -d)
+make install linux-desk-install BINDIR="$scratch/bin"
+"$scratch/bin/ev" desk linux-preview --demo
 ```
 
 For a headless run, set `DISPLAY` and `XAUTHORITY` for an isolated Xvfb
@@ -46,11 +47,11 @@ printf 'Socket: %s\n' "$EV_STATE/ev.sock"
 target/release/ev serve --tailscale=false
 ```
 
-Use the printed path on the viewer's X11 display. Replace `/absolute/path`
-with the private state directory:
+Back in the terminal that launched the preview, use the printed path.
+Replace `/absolute/path` with the private state directory.
 
 ```sh
-SDL_VIDEODRIVER=x11 target/release/ev-view --linux-preview --socket /absolute/path/ev.sock
+"$scratch/bin/ev" desk linux-preview --socket /absolute/path/ev.sock
 ```
 
 Confirm the viewer reaches the scratch server (for example, observe a

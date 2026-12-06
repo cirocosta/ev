@@ -6,7 +6,8 @@
 //! {"v":1,"kind":"open_local","session":"0123456789abcdef0123456789abcdef"}
 //! ```
 //!
-//! `kind` is `activate`, `open` (`session` is an id or prefix on any
+//! `kind` is `activate`, `editor` (a local path and window disposition),
+//! `open` (`session` is an id or prefix on any
 //! machine), `open_local` (`session` is a full id), `settings`, `review`
 //! (`root`), or `monitor` (the machine, checkout root, repository and number
 //! of one pull request).
@@ -42,6 +43,11 @@ pub const LIMIT: u64 = 4096;
 pub enum Request {
     /// Bring the window to the front.
     Activate,
+    /// Open a file or directory on the viewer machine.
+    Editor {
+        /// The editor target validated by the launching CLI.
+        target: crate::local::Open,
+    },
     /// Open the session with this id or prefix, on any machine.
     Open {
         /// The id or prefix.
@@ -72,6 +78,7 @@ impl From<Launch> for Request {
     fn from(launch: Launch) -> Self {
         match launch {
             Launch::Activate => Self::Activate,
+            Launch::Editor(target) => Self::Editor { target },
             Launch::Cluster(session) => Self::Open { session },
             Launch::Local(session) => Self::OpenLocal { session },
             Launch::Settings => Self::Settings,
@@ -94,6 +101,7 @@ impl From<Request> for Launch {
     fn from(request: Request) -> Self {
         match request {
             Request::Activate => Self::Activate,
+            Request::Editor { target } => Self::Editor(target),
             Request::Open { session } => Self::Cluster(session),
             Request::OpenLocal { session } => Self::Local(session),
             Request::Settings => Self::Settings,
@@ -181,6 +189,11 @@ pub(super) fn parse_request(line: &str) -> Result<Request, String> {
             envelope.v
         ));
     }
+    if let Request::Editor { target } = &envelope.request
+        && !target.valid_path()
+    {
+        return Err("invalid local editor path".into());
+    }
     Ok(envelope.request)
 }
 
@@ -192,6 +205,16 @@ mod tests {
     fn requests_have_a_stable_wire_form() {
         let cases = [
             (Request::Activate, r#"{"v":1,"kind":"activate"}"#),
+            (
+                Request::Editor {
+                    target: crate::local::Open {
+                        path: "/tmp/file with spaces.md".into(),
+                        kind: crate::local::Kind::File,
+                        new_window: true,
+                    },
+                },
+                r#"{"v":1,"kind":"editor","target":{"path":"/tmp/file with spaces.md","kind":"file","new_window":true}}"#,
+            ),
             (Request::Settings, r#"{"v":1,"kind":"settings"}"#),
             (
                 Request::Open {

@@ -28,7 +28,7 @@ flowchart LR
 | Session | One unit of agent work: a conversation with the model, the tools it ran, and a working directory. A session has a 32-character hexadecimal ID. |
 | Server | The `ev serve` process. It owns every session, calls the model, and runs the tools. |
 | Journal | The session's append-only record of messages, tool calls, and approvals. The server writes it to `sessions/ID.jsonl` in the state directory. |
-| Client | A program that shows a session's events and sends requests: the terminal client (`ev`), the desktop viewer (`ev view`), or a script (`ev ask`). |
+| Client | A program that shows a session's events and sends requests: the terminal client (`ev`), the desktop viewer (`ev open`), or a script (`ev ask`). |
 | Turn | One run of the model on your input, including the tool calls it makes, until it stops and waits for you. |
 | Permissions | The session's permission mode, `full-access`, `ask`, or `read-only`, fixed when the session starts. |
 | Approval | In `ask` mode, the server's request that you allow or deny one tool call before it runs. |
@@ -92,7 +92,7 @@ same directory fails with `another ev server owns this state directory`.
 After you install a new build, commands such as `ev resume ID` replace a
 local server of a different build only when no session has active work.
 Otherwise the old server keeps running until you run
-`ev restart`. Opening a viewer window with `ev view` never replaces the
+`ev restart`. Opening a viewer window with `ev open` never replaces the
 server, and neither does a build made from a checkout with uncommitted
 changes. A server that speaks another API version is not replaced either;
 the command fails and tells you to run `ev stop`.
@@ -140,7 +140,7 @@ Files in the state directory that you may need:
 | `ev.sock` | The Unix socket that local clients connect to. Only your account can use it. |
 | `server.lock` | The lock that marks the directory as owned by a running server. |
 | `server.log` | Output of a server that a command started in the background. Read it when the server does not start or stop in time. |
-| `logs/view.log` | Panics of the desktop viewer, and its stderr when `ev view` started it; each record is one line with the UTC time, thread, source location, and message, and `RUST_BACKTRACE=1` adds a backtrace; see [log.rs](../crates/ev-desk/src/log.rs). |
+| `logs/view.log` | Panics of the desktop viewer and output from its server startup; each record is one line with the UTC time, thread, source location, and message, and `RUST_BACKTRACE=1` adds a backtrace; see [log.rs](../crates/ev-desk/src/log.rs). |
 | `login-path` | The `PATH` of your login shell as the macOS app last read it; see [PATH in the app](ev-view/README.md#path-in-the-app). |
 | `sessions/` | One journal per session, `ID.jsonl`. |
 | `volumes/` | Session directories that the server owns; see [Volumes](volumes.md). |
@@ -383,7 +383,7 @@ exit status a script can test, see [ev decide](decide.md).
 | `ev serve`, `ev stop`, `ev restart` | [The ev server](#the-ev-server) |
 | `ev top` | [Watch the server](#watch-the-server) |
 | `ev decide` | [ev decide](decide.md) |
-| `ev view` | [Viewer overview](ev-view/README.md) |
+| `ev open` | [Viewer overview](ev-view/README.md) |
 | `ev mcp` | [MCP servers](mcp.md) |
 | `ev volumes` | [Volumes](volumes.md) |
 | `ev remote`, `ev machines`, `ev compute`, `ev pod` | [Remote work](remote.md) |

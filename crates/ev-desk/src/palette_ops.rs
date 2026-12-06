@@ -146,7 +146,8 @@ impl Desk {
         }
         if self.palette.is_some() {
             self.close_palette();
-        } else if wanted != Scope::Files || self.tabs.active_tab().is_some() {
+        } else if wanted != Scope::Files || self.tabs.active_tab().is_some() || self.local.is_some()
+        {
             self.open_palette(wanted);
         }
     }
@@ -164,7 +165,8 @@ impl Desk {
         palette.context = self
             .command_resource()
             .and_then(|resource| self.resource_owner(resource))
-            .cloned();
+            .cloned()
+            .or_else(|| self.local.as_ref().map(|local| local.key.clone()));
         palette.origin = Some((self.panes.command(), self.command_resource()));
         palette.back = self.focused.kind();
         // the sessions come from the directory: the palette builds
@@ -455,7 +457,10 @@ impl Desk {
             }
             Target::File(path) => {
                 if let Some(key) = context {
-                    let root = self.session_root(&key);
+                    let root = self
+                        .local
+                        .as_ref()
+                        .map_or_else(|| self.session_root(&key), |local| Arc::clone(&local.root));
                     self.open_workspace_file_in(&key, &root, &path, 0);
                 }
             }

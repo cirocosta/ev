@@ -237,8 +237,8 @@ them. Keep session and card policy in the application, not reusable
 components.
 
 When changing feed rows, cards, or styling, use the synthetic showcase on
-macOS with `cargo run -p ev-desk -- showcase` (`make view` builds the same
-binary as `ev-view`, so `ev-view showcase` also works). It helps compare
+macOS with `ev desk showcase` from an install or `cargo run -p ev-desk -- showcase`
+from the checkout. It helps compare
 states, widths, and appearances without running tools or models, and
 `showcase --auto` takes numbered poses; see
 [ev-desk architecture](docs/ev-desk/README.md#status). Use it alongside

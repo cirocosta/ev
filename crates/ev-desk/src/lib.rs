@@ -51,6 +51,7 @@ pub mod icons;
 pub mod inbox;
 pub mod instance;
 pub mod keys;
+mod local;
 pub mod log;
 mod machine_ops;
 pub mod md_preview;
@@ -129,6 +130,8 @@ pub mod timeline;
 mod timeline_ops;
 #[cfg(target_os = "macos")]
 pub mod window;
+#[cfg(target_os = "macos")]
+mod window_app;
 pub mod wiring;
 pub mod zone;
 

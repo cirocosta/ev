@@ -407,7 +407,7 @@ usage: the number of calls, their usage, and the same for each model.
 - Only a call that led to a published label counts. A call that failed,
   or a label from a server that did not record `call`, adds nothing.
 
-The inspector and `ev-view dump` show **Companion usage** after the
+The inspector and `ev desk dump` show **Companion usage** after the
 session's totals, with a line for each model when there are several.
 The HTTP API's session entry holds it as
 [`companion_usage`](http-api.md#the-session-entry).

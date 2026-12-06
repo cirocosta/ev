@@ -696,7 +696,7 @@ impl Desk {
     }
 
     pub(crate) fn leading_workbench_chrome(&mut self, ui: &mut Ui) {
-        if self.sidebar_open {
+        if self.sidebar_open || self.local.is_some() {
             return;
         }
         ui.absolute_scope(SCOPE, |ui| {

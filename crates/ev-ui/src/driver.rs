@@ -67,9 +67,8 @@ use crate::scene_guard::SelectionHit;
 use crate::theme::Theme;
 use crate::ui::Ui;
 
-/// The host timer token the driver uses for `request_frame_at`. The
-/// application must not use it for its own timers; the driver does not
-/// pass it to `App::command`.
+/// Upper bound of the host timer tokens reserved for the driver.
+/// Applications should keep their own tokens outside that range.
 pub const FRAME_TIMER: u64 = u64::MAX;
 
 /// How many events a window keeps while no frame drains them (it is
@@ -502,6 +501,15 @@ impl<A: App, P: Presenter> Driver<A, P> {
         &self.app
     }
 
+    /// Applies text and widget input before the window's owner checks for
+    /// unsaved edits. Widgets consume their queued events during a frame.
+    pub fn flush_pending_input(&mut self, host: &mut dyn Host) {
+        if !self.core.events.is_empty() {
+            let now = host.now();
+            self.run_frame(host, &FrameTime::new(now, now, 0));
+        }
+    }
+
     /// The application, mutably.
     pub fn app_mut(&mut self) -> &mut A {
         &mut self.app
@@ -616,6 +624,13 @@ impl<A: App, P: Presenter> Driver<A, P> {
         }
     }
 
+    /// Timer tokens are process-wide; each native window needs its own.
+    pub fn frame_timer(&self) -> u64 {
+        // Keep the selection measurement timer at FRAME_TIMER - 1 separate.
+        self.window
+            .map_or(FRAME_TIMER, |window| FRAME_TIMER - 2 - window.0)
+    }
+
     /// Wakes a frame at `at`, which `from` asked for: now when it is not
     /// in the future, else through the one host timer, kept at the
     /// earliest time asked.
@@ -629,7 +644,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 },
             );
         } else if self.timer.is_none_or(|(armed, _)| at < armed) {
-            host.set_timer(at, FRAME_TIMER);
+            host.set_timer(at, self.frame_timer());
             self.timer = Some((at, from));
         }
     }
@@ -1605,6 +1620,7 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
                 self.want(host, Cause::of("event"));
             }
             Event::CloseRequested => {
+                self.flush_pending_input(host);
                 if !self.deliver(host, None, &event) {
                     host.close_window(window);
                     host.quit();
@@ -1615,10 +1631,8 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
 
     fn wake(&mut self, host: &mut dyn Host) {
         self.ensure_started(host);
-        if self.app.drain_input_before_wake() && !self.core.events.is_empty() {
-            // widgets consume edits during build, not in deliver_events.
-            let now = host.now();
-            self.run_frame(host, &FrameTime::new(now, now, 0));
+        if self.app.drain_input_before_wake() {
+            self.flush_pending_input(host);
         }
         if self.app.host_wake(host) {
             self.want(host, Cause::of("wake"));
@@ -1627,6 +1641,10 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
 
     fn command(&mut self, host: &mut dyn Host, command: Command) {
         self.ensure_started(host);
+        if matches!(command, Command::Menu(_)) {
+            // AppKit delivers menu actions before widgets see earlier key input.
+            self.flush_pending_input(host);
+        }
         #[cfg(feature = "perf")]
         if command == Command::Timer(crate::selection_measure::DRAIN_TIMER)
             && let Some(window) = self.window
@@ -1637,7 +1655,7 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
             });
             return;
         }
-        if command == Command::Timer(FRAME_TIMER) {
+        if command == Command::Timer(self.frame_timer()) {
             let at = self.timer.take().map(|(_, from)| from);
             self.want(host, Cause { kind: "timer", at });
         } else if let Some(window) = self.window {
