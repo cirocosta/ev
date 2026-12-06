@@ -540,6 +540,13 @@ impl Desk {
                 self.cx.waker.wake();
             }
             Action::Palette | Action::Files => self.toggle_palette(crate::palette::Scope::Files),
+            Action::ToggleSidebar
+                if self.local.as_ref().is_some_and(|workspace| {
+                    workspace.target.kind == crate::local::Kind::Directory
+                }) =>
+            {
+                self.toggle_sidebar();
+            }
             Action::CloseTab if self.command_resource().is_none() => self.begin_local_close(),
             Action::CloseTab
             | Action::Quit

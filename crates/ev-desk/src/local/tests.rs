@@ -179,6 +179,18 @@ fn standalone_opens_with_keyboard_focus_and_saves_to_disk() {
     rig.settle(|rig| rig.file_ready("notes.md"));
     assert!(!rig.desk().sidebar_open);
     assert!(rig.desk().tabs.active().is_none());
+    assert!(
+        rig.desk()
+            .menu_items()
+            .into_iter()
+            .flat_map(|menu| menu.items)
+            .any(|item| matches!(
+                item,
+                ev_host::MenuItem::Item { title, command, .. }
+                    if title == "Start Agent Here"
+                        && command == crate::keys::Action::NewSession.menu_id()
+            ))
+    );
 
     rig.type_text("Hello ");
     rig.key(Key::char('s'), code::S, Modifiers::META);
@@ -263,6 +275,12 @@ fn explorer_and_file_picker_open_the_same_workspace_tab() {
     rig.settle(|rig| rig.has_label("nested"));
     assert!(rig.desk().tabs.active().is_none());
     assert!(rig.has_label("Start Agent Here"));
+    let toggle = ev_host::Command::Menu(crate::keys::Action::ToggleSidebar.menu_id());
+    rig.script.command(toggle.clone());
+    rig.pump();
+    assert!(!rig.desk().sidebar_open);
+    rig.script.command(toggle);
+    rig.settle(|rig| rig.has_label("nested"));
 
     rig.click("nested");
     rig.settle(|rig| rig.has_label("file with spaces.txt"));

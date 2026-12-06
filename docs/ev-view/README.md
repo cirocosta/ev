@@ -70,7 +70,7 @@ file changed on disk. It refuses an atomic save when it cannot preserve
 the file's metadata or the file has multiple hard links.
 
 Opening and saving local files uses only the local filesystem. Choose
-**Start Agent Here** in the workspace when you want to start a session.
+**File → Start Agent Here** when you want to start a session.
 Files opened from an existing session go through the server that owns it.
 
 ### Work with sessions

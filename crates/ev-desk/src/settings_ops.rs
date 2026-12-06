@@ -891,7 +891,13 @@ impl Desk {
     }
 
     pub(crate) fn menu_items(&self) -> Vec<ev_host::Menu> {
-        let mut menus = self.keys.menus();
+        let mut menus = self.local.as_ref().map_or_else(
+            || self.keys.menus(),
+            |workspace| {
+                self.keys
+                    .local_menus(workspace.target.kind == crate::local::Kind::Directory)
+            },
+        );
         if self.menus_plain {
             for item in menus.iter_mut().flat_map(|menu| &mut menu.items) {
                 if let ev_host::MenuItem::Item { shortcut, .. } = item {
