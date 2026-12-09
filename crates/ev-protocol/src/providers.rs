@@ -116,7 +116,6 @@ pub struct Snapshot {
     pub effective: Defaults,
     pub providers: Vec<ProviderInfo>,
     pub adapters: Vec<AdapterInfo>,
-    pub overrides: Vec<String>,
     /// The model to assign when selecting Codex for an unassigned realtime role.
     pub codex_realtime_model: String,
     pub can_manage: bool,

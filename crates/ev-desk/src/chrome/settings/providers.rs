@@ -137,9 +137,6 @@ fn machines(ui: &mut Ui, styles: &Styles, list: &[Choice], s: &Providers, out: &
             }
         });
         note(ui, styles, "notice", NOTICE);
-        if !s.overrides.is_empty() {
-            note(ui, styles, "overrides", &s.overrides);
-        }
     });
 }
 

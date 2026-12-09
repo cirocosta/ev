@@ -3502,7 +3502,7 @@ async fn create_takes_each_permission_mode_and_a_command_changes_none() {
 }
 #[tokio::test]
 async fn unknown_provider_from_observer_is_invalid_without_appending() {
-    let (root, app, _) = info_fixture(&[]);
+    let (root, app, _) = info_fixture();
     let id = "a".repeat(32);
     let create = json!({"id":id,"cwd":root.path()}).to_string();
     let created = request(app.clone(), "POST", "/v1/sessions", &create).await;
@@ -3531,53 +3531,10 @@ async fn unknown_provider_from_observer_is_invalid_without_appending() {
     app.sessions.shutdown().unwrap();
 }
 
-#[tokio::test]
-async fn settings_change_ignores_a_broken_machine_work_default() {
-    let (root, mut app, _) = info_fixture(&[]);
-    let id = "a".repeat(32);
-    app.sessions
-        .create(
-            &id,
-            root.path().to_str().unwrap(),
-            vec![],
-            Settings {
-                provider: "codex".into(),
-                model: "gpt-6.2-sol".into(),
-                effort: "medium".into(),
-                permissions: "read-only".into(),
-            },
-            None,
-        )
-        .unwrap();
-    app.shared_mut().providers = std::sync::Arc::new(ev_provider::config::Store::new(
-        app.config.config_dir.clone(),
-        root.path().join("codex"),
-        [("EV_EFFORT".into(), "auto".into())].into(),
-    ));
-    assert!(app.providers.defaults().is_err());
-    assert!(app.providers.connection("codex").is_ok());
-    assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
-    let before = journal_events(&app, &id);
-    let path = format!("/v1/sessions/{id}/commands");
-    let response = request(
-        app.clone(),
-        "POST",
-        &path,
-        r#"{"type":"settings.change","effort":"high"}"#,
-    )
-    .await;
-    let status = response.status();
-    assert_eq!(status, StatusCode::OK, "{}", value(response).await);
-    let after = journal_events(&app, &id);
-    assert_eq!(after.len(), before.len() + 1);
-    assert_eq!(after[before.len()]["settings"], json!({"effort":"high"}));
-    app.sessions.shutdown().unwrap();
-}
-
 fn settings_fixture() -> (tempfile::TempDir, App) {
     use ev_provider::config::Connection;
 
-    let (root, app, revision) = info_fixture(&[]);
+    let (root, app, revision) = info_fixture();
     let (mut config, _) = app.providers.config().unwrap();
     config.connections.push(Connection {
         id: "claude".into(),
@@ -3850,29 +3807,19 @@ async fn settings_changes_reach_the_next_claude_turn() {
     app.sessions.shutdown().unwrap();
 }
 
+/// a saved model that is not an exact claude ID cannot be the implicit
+/// model of a provider-only change.
 #[tokio::test]
-async fn provider_only_change_rejects_an_invalid_claude_default_model() {
-    check_invalid_default_model("claude", "sonnet", "claude-sonnet-5-5").await;
-}
-
-#[tokio::test]
-async fn provider_only_change_rejects_a_blank_chat_default_model() {
-    check_invalid_default_model("chat", " ", "custom").await;
-}
-
-async fn check_invalid_default_model(adapter: &str, invalid_model: &str, valid_model: &str) {
-    let (root, mut app, revision) = info_fixture(&[]);
+async fn provider_only_change_rejects_an_inexact_claude_default_model() {
+    let (_root, app, revision) = info_fixture();
     let (mut config, _) = app.providers.config().unwrap();
+    let (adapter, valid_model) = ("claude", "claude-sonnet-5-5");
     config.connections.push(ev_provider::config::Connection {
         id: adapter.into(),
         name: adapter.into(),
         adapter: adapter.into(),
-        models: vec![valid_model.into()],
-        base_url: if adapter == "chat" {
-            "https://example.com/v1".into()
-        } else {
-            String::new()
-        },
+        models: vec!["claude-sonnet-latest".into(), valid_model.into()],
+        ..ev_provider::config::Connection::default()
     });
     app.providers.save(&revision, config).unwrap();
     let id = "a".repeat(32);
@@ -3883,15 +3830,6 @@ async fn check_invalid_default_model(adapter: &str, invalid_model: &str, valid_m
             .status(),
         StatusCode::OK
     );
-    app.shared_mut().providers = std::sync::Arc::new(ev_provider::config::Store::new(
-        app.config.config_dir.clone(),
-        root.path().join("codex"),
-        [
-            ("EV_PROVIDER".into(), adapter.into()),
-            ("EV_MODEL".into(), invalid_model.into()),
-        ]
-        .into(),
-    ));
     assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
     let before = journal_events(&app, &id);
     let path = format!("/v1/sessions/{id}/commands");
@@ -3921,7 +3859,7 @@ async fn check_invalid_default_model(adapter: &str, invalid_model: &str, valid_m
 
 #[tokio::test]
 async fn delayed_effort_change_checks_the_committed_model() {
-    let (_root, app, _) = info_fixture(&[]);
+    let (_root, app, _) = info_fixture();
     let id = "a".repeat(32);
     let create = json!({"id":id,"model":"custom","effort":"medium"});
     assert_eq!(
@@ -5304,17 +5242,13 @@ const INFO_KEY: &str = "audit-key-do-not-echo";
 const INFO_TOKEN: &str = "codex-token-do-not-echo";
 /// An app whose providers are one Codex and one non-Codex connection, with
 /// `environment` as the whole environment; returns the settings revision.
-fn info_fixture(environment: &[(&str, &str)]) -> (tempfile::TempDir, App, String) {
+fn info_fixture() -> (tempfile::TempDir, App, String) {
     use ev_provider::config::{Assignment, Connection, Defaults, Store, WorkAssignment};
     let (root, mut app) = fixture(true);
-    let environment = environment
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect();
     app.shared_mut().providers = std::sync::Arc::new(Store::new(
         app.config.config_dir.clone(),
         root.path().join("codex"),
-        environment,
+        std::collections::BTreeMap::new(),
     ));
     let (mut config, revision) = app.providers.config().unwrap();
     config.connections = [("codex", "codex"), ("audit", "typesafe")]
@@ -5376,7 +5310,7 @@ fn private_file(path: &std::path::Path, value: &Value) {
 /// when empty, which the typed client struct would hide on decode.
 #[tokio::test]
 async fn info_keeps_the_provider_row_schema() {
-    let (_root, app, _) = info_fixture(&[]);
+    let (_root, app, _) = info_fixture();
     let info = info_now(&app).await;
     let settings = value(request(app.clone(), "GET", "/v1/providers/settings", "").await).await;
     assert_eq!(info["service_providers"], settings["providers"]);
@@ -5421,7 +5355,7 @@ async fn info_keeps_the_provider_row_schema() {
 /// next answer's rows, but do not gate goals.
 #[tokio::test]
 async fn info_reads_credentials_on_every_request() {
-    let (root, app, revision) = info_fixture(&[]);
+    let (root, app, revision) = info_fixture();
     let audit_key = |source: &str, key: &str| {
         app.providers
             .set_auth(&revision, "audit", source, key)
@@ -5471,21 +5405,6 @@ async fn info_reads_credentials_on_every_request() {
         info_now(&app).await["capabilities"],
         signed_in["capabilities"]
     );
-    app.sessions.shutdown().unwrap();
-}
-/// Environment overrides reach work defaults without turning goals off.
-#[tokio::test]
-async fn info_applies_overrides_to_defaults_and_goals() {
-    let (_root, app, revision) = info_fixture(&[("EV_ROUTINES", "off"), ("EV_EFFORT", "high")]);
-    app.providers
-        .set_auth(&revision, "audit", "key", INFO_KEY)
-        .unwrap();
-    let info = info_now(&app).await;
-    assert_eq!(info["capabilities"], json!(["goals-v2"]));
-    assert_eq!(info["defaults"]["effort"], "high");
-    assert_eq!(info["service_defaults"]["work"]["effort"], "high");
-    assert_eq!(info["service_defaults"]["decisions"]["enabled"], false);
-    assert_eq!(provider_row(&info, "audit")["auth_configured"], true);
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]

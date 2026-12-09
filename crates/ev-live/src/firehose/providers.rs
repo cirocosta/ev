@@ -112,7 +112,6 @@ impl Machine {
                 adapter("claude", "Claude", "login"),
                 adapter("chat", "Chat API", "key"),
             ],
-            overrides: Vec::new(),
             codex_realtime_model: CODEX_REALTIME_MODEL.into(),
             can_manage: manage,
             can_set_defaults: true,

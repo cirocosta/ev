@@ -1397,11 +1397,7 @@ fn scratch_cli_starts_server_runs_streamed_turn_and_stops_without_losing_session
         let server = guard(root);
         let client = &server.0;
         let mut ask = command(root);
-        ask.env_remove("EV_PROVIDER")
-            .env_remove("EV_MODEL")
-            .env_remove("EV_EFFORT")
-            .stdin(Stdio::null())
-            .args(input);
+        ask.stdin(Stdio::null()).args(input);
         let answer = checked(bounded(ask));
         assert_eq!(
             String::from_utf8(answer.stdout).unwrap().trim(),
@@ -1531,7 +1527,7 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
     let provider = fixture_provider(root, "fixture answer", 2);
     checked(bounded({
         let mut c = command(root);
-        c.env("EV_ROUTINES", "off").args([
+        c.args([
             "ask",
             "--provider",
             "fixture",
