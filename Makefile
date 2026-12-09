@@ -1,5 +1,5 @@
 .PHONY: fmt check docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
-	test test-install view view-perf view-perf-baseline \
+	test view view-perf view-perf-baseline \
 	install local-app-install signing-setup workers server-perf server-perf-compare server-scale \
 	macos-app macos-icon macos-test
 
@@ -71,12 +71,9 @@ docs-check:
 	uv run --with markdown-it-py==4.0.0 python -B scripts/check_docs.py
 
 # deterministic tests use fake providers and scratch paths. Live integrations opt in.
-test: test-install
-	cargo test --workspace
-
-test-install:
+test:
 	sh scripts/test-install.sh
-	sh scripts/test-local-app-install.sh
+	cargo test --workspace
 
 view:
 	cargo build --release -p ev-desk
@@ -133,3 +130,4 @@ macos-icon:
 
 macos-test:
 	packaging/macos/test.sh
+	sh packaging/macos/test-install.sh

@@ -133,7 +133,7 @@ main() {
     export BINDIR="$work/installed binaries"
     export CARGO_TARGET_DIR="$work/build target"
     unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_TEST_DOCKER_READY
-    # test-local-app-install.sh covers the app that macOS adds by default.
+    # packaging/macos/test-install.sh covers the app that macOS adds by default.
     export INSTALL_VIEW=
     for test in test_plain_install test_direct_installer test_prebuilt_workers \
         test_docker_preflight test_conflicting_workers test_worker_production; do

@@ -1,5 +1,6 @@
 #!/bin/sh
-# private fixtures exercise generated launchers without Launch Services or a GUI.
+# private fixtures exercise make install of the macOS app and its generated
+# launchers without Launch Services or a GUI.
 set -eu
 
 write_fixtures() {
@@ -282,7 +283,7 @@ test_literal_appdir() {
 }
 
 main() {
-    root=$(CDPATH= cd -- "${0%/*}/.." && pwd)
+    root=$(CDPATH= cd -- "${0%/*}/../.." && pwd)
     work=$(mktemp -d "${TMPDIR:-/tmp}/ev-app-test.XXXXXX")
     work=$(CDPATH= cd -- "$work" && pwd)
     trap 'rm -rf "$work"' EXIT HUP INT TERM
