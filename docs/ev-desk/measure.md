@@ -56,22 +56,22 @@ window with a streaming feed, then drag its native window edge after
 the command prints `ready`.
 
 ```sh
-EV_DESK_RESIZE_MEASURE=on target/release/ev-view showcase --window 1000x650
+target/release/ev-view showcase --window 1000x650 --measure resize --trace
 ```
 
 The default trial checks the settled size after at least three geometry
 frames. A short gesture can end before the first frame draws its new size.
 Repeat the gesture if the command asks for another resize.
 
-For continuous tracking, add `EV_DESK_RESIZE_TRIAL=continuous` and keep
-`EV_DESK_RESIZE_MEASURE=on`. Drag an edge slowly, pause with the button
-held while output advances, then release. The trial requires at least
+For continuous tracking, add `--trial continuous` and keep `--trace`.
+Drag an edge slowly, pause with the button held while output advances,
+then release. The trial requires at least
 three geometry frames from one native gesture with Metal presentation
 timestamps before release, and feed progress at a held size. It reports
 tracking presentation gaps separately from the settled presentation.
 
-Use `EV_DESK_RESIZE_MEASURE=off` for frame timing without the detailed
-draw trace, and `EV_DESK_RESIZE_MEASURE_STAY=1` to inspect the final window.
+Leave out `--trace` for frame timing without the detailed draw trace, and
+add `--stay` to inspect the final window.
 
 ## Native covered capture and reveal
 

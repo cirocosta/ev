@@ -269,17 +269,6 @@ fn workbench_startup_failure(error: &std::io::Error) -> u8 {
 /// `showcase`: the window on the firehose, or its scripted run.
 #[cfg(target_os = "macos")]
 fn showcase_command(args: &cli::Showcase) -> u8 {
-    #[cfg(feature = "perf")]
-    if let Ok(capture) = std::env::var("EV_DESK_RESIZE_MEASURE") {
-        return match capture.as_str() {
-            "on" => crate::resize_run::run(args, true),
-            "off" => crate::resize_run::run(args, false),
-            _ => {
-                eprintln!("EV_DESK_RESIZE_MEASURE expects on or off");
-                2
-            }
-        };
-    }
     if let Some(measure) = args.measure {
         return measure_command(args, measure);
     }
@@ -306,6 +295,7 @@ fn showcase_command(args: &cli::Showcase) -> u8 {
 fn measure_command(args: &cli::Showcase, measure: cli::Measure) -> u8 {
     match measure {
         cli::Measure::Selection(selection) => crate::selection_run::run(args, selection),
+        cli::Measure::Resize(resize) => crate::resize_run::run(args, resize),
     }
 }
 

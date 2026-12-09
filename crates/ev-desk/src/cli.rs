@@ -10,7 +10,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview [--capture DIR] | showcase [--gallery composers|controls|changes|home | --browser] [--window WxH] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR] [--layout DIR] [--guides LIST] [--only POSE,...] | --measure selection [--trace] [--stay] [--edge top] [--mail hold|deliver] [--persist hold|write]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview [--capture DIR] | showcase [--gallery composers|controls|changes|home | --browser] [--window WxH] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR] [--layout DIR] [--guides LIST] [--only POSE,...] | --measure selection [--trace] [--stay] [--edge top] [--mail hold|deliver] [--persist hold|write] | --measure resize [--trace] [--stay] [--trial settled|continuous]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -81,6 +81,20 @@ pub struct Showcase {
 pub enum Measure {
     /// `selection`: a selection drag across history beside a streaming pane.
     Selection(SelectionMeasure),
+    /// `resize`: a native window-edge resize with a live feed.
+    Resize(ResizeMeasure),
+}
+
+/// The options of `--measure resize`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResizeMeasure {
+    /// `--trace`: record the detailed draw trace, not only frame timing.
+    pub trace: bool,
+    /// `--stay`: leave the window open after the report.
+    pub stay: bool,
+    /// `--trial continuous`: track a held gesture instead of the settled
+    /// size (`--trial settled`, the default).
+    pub continuous: bool,
 }
 
 /// The options of `--measure selection`.
@@ -326,6 +340,7 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
             "--edge" if value == "top" => measure.edge = true,
             "--mail" => measure.mail = Some(choice(value, "hold", "deliver")?),
             "--persist" => measure.persist = Some(choice(value, "hold", "write")?),
+            "--trial" => measure.trial = Some(choice(value, "settled", "continuous")?),
             _ => return Err(Error::Usage),
         }
     }
@@ -355,6 +370,7 @@ struct MeasureFlags<'a> {
     edge: bool,
     mail: Option<bool>,
     persist: Option<bool>,
+    trial: Option<bool>,
 }
 
 impl MeasureFlags<'_> {
@@ -362,15 +378,21 @@ impl MeasureFlags<'_> {
     /// for an option without `--measure` or of another run.
     fn run(self) -> Result<Option<Measure>, Error> {
         let selection = self.edge || self.mail.is_some() || self.persist.is_some();
+        let resize = self.trial.is_some();
         match self.name {
-            None if self.trace || self.stay || selection => Err(Error::Usage),
+            None if self.trace || self.stay || selection || resize => Err(Error::Usage),
             None => Ok(None),
-            Some("selection") => Ok(Some(Measure::Selection(SelectionMeasure {
+            Some("selection") if !resize => Ok(Some(Measure::Selection(SelectionMeasure {
                 trace: self.trace,
                 stay: self.stay,
                 edge: self.edge,
                 mail: self.mail,
                 persist: self.persist,
+            }))),
+            Some("resize") if !selection => Ok(Some(Measure::Resize(ResizeMeasure {
+                trace: self.trace,
+                stay: self.stay,
+                continuous: self.trial.unwrap_or(false),
             }))),
             Some(_) => Err(Error::Usage),
         }
@@ -775,6 +797,45 @@ mod tests {
             vec!["showcase", "--measure", "selection", "--persist", "on"],
             vec!["showcase", "--measure", "selection", "--auto"],
             vec!["showcase", "--measure", "selection", "--gallery", "home"],
+            vec!["showcase", "--measure", "selection", "--trial", "settled"],
+        ] {
+            assert_eq!(parse(&args), Err(Error::Usage), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn showcase_takes_the_resize_measurement() {
+        assert_eq!(
+            measure_of(&["showcase", "--measure", "resize"]),
+            Some(Measure::Resize(ResizeMeasure::default()))
+        );
+        assert_eq!(
+            measure_of(&["showcase", "--measure", "resize", "--trial", "settled"]),
+            Some(Measure::Resize(ResizeMeasure::default()))
+        );
+        assert_eq!(
+            measure_of(&[
+                "showcase",
+                "--window",
+                "1000x650",
+                "--trial=continuous",
+                "--trace",
+                "--stay",
+                "--measure=resize",
+            ]),
+            Some(Measure::Resize(ResizeMeasure {
+                trace: true,
+                stay: true,
+                continuous: true,
+            }))
+        );
+        for args in [
+            vec!["showcase", "--trial", "continuous"],
+            vec!["showcase", "--measure", "resize", "--trial", "held"],
+            vec!["showcase", "--measure", "resize", "--edge", "top"],
+            vec!["showcase", "--measure", "resize", "--mail", "hold"],
+            vec!["showcase", "--measure", "resize", "--persist", "write"],
+            vec!["showcase", "--measure", "resize", "--auto"],
         ] {
             assert_eq!(parse(&args), Err(Error::Usage), "{args:?}");
         }
