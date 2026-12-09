@@ -5,7 +5,7 @@
 //! state, composite, and note where Pele does, and draw every transition
 //! along the same path.
 
-mod common;
+use crate::common;
 
 use common::Element;
 use ev_mermaid::{Diagram, FixedWidth};
@@ -58,7 +58,7 @@ fn pele_paths(els: &[Element]) -> Vec<Vec<f64>> {
 #[test]
 fn lays_out_state_diagrams_as_pele_does() {
     common::matches_pele(
-        include_str!("pele/state.json"),
+        include_str!("../pele/state.json"),
         |source| {
             let Ok(Diagram::State(diagram)) = ev_mermaid::parse(source) else {
                 return None;

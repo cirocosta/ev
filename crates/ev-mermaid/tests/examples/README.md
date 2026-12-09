@@ -116,7 +116,7 @@ Pele is MIT-licensed; see [NOTICE](../../NOTICE) for attribution and license tex
 From `view/`, generate SVGs from the native renderer:
 
 ```sh
-EV_MERMAID_GALLERY="$PWD/crates/ev-mermaid/tests/examples" cargo test -p ev-mermaid --test gallery -- --ignored --nocapture
+EV_MERMAID_GALLERY="$PWD/crates/ev-mermaid/tests/examples" cargo test -p ev-mermaid --test mermaid gallery:: -- --ignored --nocapture
 ```
 
 The gallery reads each sibling `.mmd` file and writes a same-stem `.svg` beside
