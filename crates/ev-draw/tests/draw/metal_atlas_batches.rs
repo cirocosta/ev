@@ -6,7 +6,7 @@
 // pixel arithmetic on small, known values
 #![allow(clippy::cast_possible_truncation)]
 
-mod support;
+use crate::support;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

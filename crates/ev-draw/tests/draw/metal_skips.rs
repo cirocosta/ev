@@ -4,7 +4,7 @@
 //! next real frame. Skipped, with a message, without a Metal device.
 #![cfg(target_os = "macos")]
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, Instant};
 

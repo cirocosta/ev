@@ -11,7 +11,7 @@
     clippy::many_single_char_names
 )]
 
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 

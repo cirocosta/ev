@@ -16,7 +16,7 @@
     clippy::chunks_exact_to_as_chunks
 )]
 
-mod support;
+use crate::support;
 
 use std::ffi::c_void;
 use std::sync::Arc;

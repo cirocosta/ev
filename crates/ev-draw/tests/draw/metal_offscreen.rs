@@ -3,7 +3,7 @@
 //! Skipped, with a message, without a Metal device.
 #![cfg(target_os = "macos")]
 
-mod support;
+use crate::support;
 
 use ev_draw::color::Palette;
 use ev_draw::geom::Rect;

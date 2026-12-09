@@ -11,7 +11,7 @@
     clippy::too_many_lines
 )]
 
-mod support;
+use crate::support;
 
 use ev_draw::chunk::ChunkBuilder;
 use ev_draw::color::{Paint, Palette, PaletteIndex, Rgba};

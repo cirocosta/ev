@@ -63,7 +63,7 @@ fn a_chunk_dropped_while_a_frame_is_pending_is_not_reusable_until_it_completes()
 }
 
 #[cfg(target_os = "macos")]
-mod support;
+use crate::support;
 
 #[cfg(target_os = "macos")]
 mod metal {
