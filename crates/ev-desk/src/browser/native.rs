@@ -100,13 +100,10 @@ fn host_rect(rect: ev_draw::geom::Rect) -> ev_host::Rect {
 
 impl Desk {
     pub(super) fn browser_covered(&self) -> bool {
-        let covered = self.covered()
+        self.covered()
             || self.tab_drag.is_some()
             || self.canvas.is_some()
-            || self.expansion.blocked();
-        #[cfg(all(target_os = "macos", feature = "perf"))]
-        let covered = covered || crate::browser_run::hidden();
-        covered
+            || self.expansion.blocked()
     }
 
     fn browser_focus_available(&self, id: BrowserId, tab: &BrowserTab) -> bool {
@@ -214,11 +211,6 @@ impl Desk {
             let Body::Browser(tab) = &mut view.body else {
                 return false;
             };
-            #[cfg(all(target_os = "macos", feature = "perf"))]
-            if crate::browser_run::placeholder() {
-                tab.command = None;
-                tab.status = "";
-            }
             tab.send_command(cx, id);
             if !covered && let Some(node) = tab.viewport.and_then(|node| cx.geometry().get(node)) {
                 let rect = node.rect();

@@ -30,11 +30,6 @@ pub struct BrowserTab {
 }
 
 impl BrowserTab {
-    #[cfg(all(target_os = "macos", feature = "perf"))]
-    pub(crate) fn measurement_viewport(&self) -> Option<Id> {
-        self.viewport.filter(|_| self.status.is_empty())
-    }
-
     // used by the macOS viewer only
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn at(url: &str) -> Self {

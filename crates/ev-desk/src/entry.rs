@@ -280,10 +280,6 @@ fn workbench_startup_failure(error: &std::io::Error) -> u8 {
 #[cfg(target_os = "macos")]
 fn showcase_command(args: &cli::Showcase) -> u8 {
     #[cfg(feature = "perf")]
-    if let Ok(mode) = std::env::var("EV_DESK_BROWSER_MEASURE") {
-        return crate::browser_run::run(args, &mode);
-    }
-    #[cfg(feature = "perf")]
     if let Ok(capture) = std::env::var("EV_DESK_RESIZE_MEASURE") {
         return match capture.as_str() {
             "on" => crate::resize_run::run(args, true),
