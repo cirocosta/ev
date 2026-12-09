@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure spacing and alignment in the layout dumps of the ev-desk showcase.
 
-Take the dumps with `EV_DESK_LAYOUT=<dir> ev-view showcase --auto` (one JSON
+Take the dumps with `ev-view showcase --auto --layout <dir>` (one JSON
 file per pose; the format is described in crates/ev-ui/src/dump.rs). Run this
 script with `python3 -I scripts/desk-layout.py <command>`:
 

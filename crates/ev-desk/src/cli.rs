@@ -10,7 +10,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes|home | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes|home | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR] [--layout DIR] [--guides LIST] [--only POSE,...]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -62,6 +62,13 @@ pub struct Showcase {
     pub auto: bool,
     /// With `auto`: where the screenshots go.
     pub screenshot: Option<String>,
+    /// With `auto`: where each pose's laid-out tree goes, as JSON.
+    pub layout: Option<String>,
+    /// With `auto`: the layout guides painted over each pose.
+    pub guides: Option<ev_ui::Guides>,
+    /// With `auto`: take only the poses whose names contain one of these
+    /// fragments, and skip the measured phases. Empty takes every pose.
+    pub only: Vec<String>,
 }
 
 impl Default for Showcase {
@@ -76,6 +83,9 @@ impl Default for Showcase {
             replay: 20_000,
             auto: false,
             screenshot: None,
+            layout: None,
+            guides: None,
+            only: Vec::new(),
         }
     }
 }
@@ -250,10 +260,27 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
             "--summary-changes" => out.summary_changes = rate(value)?,
             "--events" => out.events = rate(value)?,
             "--screenshot" if !value.is_empty() => out.screenshot = Some(value.to_owned()),
+            "--layout" if !value.is_empty() => out.layout = Some(value.to_owned()),
+            "--guides" => out.guides = Some(ev_ui::Guides::parse(value).ok_or(Error::Usage)?),
+            "--only" => {
+                out.only = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|fragment| !fragment.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                if out.only.is_empty() {
+                    return Err(Error::Usage);
+                }
+            }
             _ => return Err(Error::Usage),
         }
     }
-    if (out.screenshot.is_some() && !out.auto)
+    let captures = out.screenshot.is_some()
+        || out.layout.is_some()
+        || out.guides.is_some()
+        || !out.only.is_empty();
+    if (captures && !out.auto)
         || (out.gallery.is_some() && out.auto)
         || (out.browser
             && (out.gallery.is_some() || out.auto || out.sessions == 0 || out.follows == 0))
@@ -499,11 +526,47 @@ mod tests {
         assert!(show.auto);
         assert_eq!(show.screenshot.as_deref(), Some("/tmp/shots"));
         assert_eq!(
+            (show.layout, show.guides, show.only),
+            (None, None, Vec::<String>::new())
+        );
+        assert_eq!(
             ok(&["--auto-real", "--screenshot", "/tmp/real"]),
             Command::AutoReal {
                 screenshot: "/tmp/real".into()
             }
         );
+    }
+
+    #[test]
+    fn showcase_takes_the_capture_options_of_the_scripted_run() {
+        let Command::Showcase(show) = ok(&[
+            "showcase",
+            "--auto",
+            "--layout",
+            "/tmp/dumps",
+            "--guides=padding,gaps",
+            "--only",
+            "dense-feed, 64-details-idle-light,",
+        ]) else {
+            panic!("showcase");
+        };
+        assert_eq!(show.layout.as_deref(), Some("/tmp/dumps"));
+        assert_eq!(
+            show.guides,
+            Some(ev_ui::Guides::PADDING | ev_ui::Guides::GAPS)
+        );
+        assert_eq!(show.only, ["dense-feed", "64-details-idle-light"]);
+        for args in [
+            vec!["showcase", "--layout", "/tmp/dumps"],
+            vec!["showcase", "--guides", "1"],
+            vec!["showcase", "--only", "dense-feed"],
+            vec!["showcase", "--auto", "--layout="],
+            vec!["showcase", "--auto", "--guides", "margins"],
+            vec!["showcase", "--auto", "--only", ","],
+            vec!["showcase", "--auto", "--only"],
+        ] {
+            assert_eq!(parse(&args), Err(Error::Usage), "{args:?}");
+        }
     }
 
     #[test]

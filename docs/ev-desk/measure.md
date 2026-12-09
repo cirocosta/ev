@@ -133,10 +133,12 @@ boundary rather than assuming identical font metrics.
 
 Spacing is declared in `theme.rs`, `chrome/metrics.rs` and the padding,
 gap and inset calls across `ev-desk`. The [component gallery](component-gallery.md)
-compares real widgets. These showcase options work on any pose and cost
-nothing when off.
+compares real widgets. These options of `showcase --auto` work on any
+pose and cost nothing when off.
 
-- `EV_DESK_LAYOUT=DIR` writes `DIR/<pose>.json` for each pose: the laid-out
+- `--only NAME[,NAME]` takes only the poses whose names contain one of
+  the fragments, and skips the measured phases.
+- `--layout DIR` writes `DIR/<pose>.json` for each pose: the laid-out
   tree after the pose settled. Per node: index, parent, kind, label,
   rectangle in window points, padding, gap, direction, flags (`hit`,
   `focus`, `clip`, `scroll`, `float`), and for text its content (cut to
@@ -153,7 +155,7 @@ nothing when off.
   `image`. Children of a row are sorted from top to bottom, and only what
   reaches the list's viewport is listed. The tab strip, the palette and
   the other lists made of nodes need none of this.
-- `EV_DESK_GUIDES=boxes,padding,gaps,baselines,grid,lefts` (or `1` for all)
+- `--guides boxes,padding,gaps,baselines,grid,lefts` (or `1` for all)
   paints guides over the pose: container outlines, padding as a green
   tint, the space between siblings as an orange tint, text baselines as
   red hairlines, blue ticks at the left edge of each text line inside a
@@ -162,8 +164,8 @@ nothing when off.
   under the other, so the ruler is 7 points wide). List one name to see one thing at a time.
 
 ```sh
-EV_DESK_SHOTS=dense-feed EV_DESK_LAYOUT=/tmp/dumps EV_DESK_GUIDES=1 \
-  cargo run --release -p ev-desk -- showcase --auto --screenshot /tmp/shots
+cargo run --release -p ev-desk -- showcase --auto --screenshot /tmp/shots \
+  --only dense-feed --layout /tmp/dumps --guides 1
 ```
 
 `scripts/desk-layout.py` (standard library; run it with `python3 -I`)

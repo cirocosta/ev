@@ -173,7 +173,7 @@ impl Harness {
     }
 
     fn probe(&mut self, n: usize) -> ProbeResult {
-        let mut auto = Auto::new(None);
+        let mut auto = Auto::new(None, &crate::cli::Showcase::default());
         auto.stage = Stage::Shot {
             n,
             ready: 20,
