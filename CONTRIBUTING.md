@@ -186,16 +186,11 @@ binary) is a separate target, and it says why in its first lines.
 
 ```sh
 make fmt check test
-make test-short
-make view-check view-test
 ```
 
 `make check` runs formatting, crate-boundary checks, and strict clippy
 across all targets and features. `make test` covers the entire workspace.
-`test-short` skips the nine viewer crates (`ev-desk`, `ev-ui`, `ev-live`,
-`ev-host`, `ev-draw`, `ev-gauge`, `ev-raster`, `ev-fonts`, and `ev-edit`); it
-does not replace the full gate. `view-check` and `view-test` select the same
-nine crates. Focused iteration uses Cargo:
+Focused iteration uses Cargo:
 
 ```sh
 cargo test -p ev-session
@@ -229,8 +224,8 @@ make swift-fmt swift-check SWIFTFORMAT=/path/to/swiftformat
 `make shell-fmt` formats the shell scripts with shfmt; `make shell-check`
 reports unformatted scripts without changing them.
 
-`cargo test -p ev-desk` does not run dependency unit tests. Run `make view-test`
-for the complete viewer gate. Follow the one-way dependencies in
+`cargo test -p ev-desk` does not run dependency unit tests; `make test`
+covers every crate. Follow the one-way dependencies in
 [ev-desk architecture](docs/ev-desk/README.md#crates): `ev-live` never
 draws, `ev-draw` and `ev-host` do not know each other, and `ev-ui` joins
 them. Keep session and card policy in the application, not reusable

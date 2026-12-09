@@ -1,6 +1,5 @@
-.PHONY: fmt check check-modules docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
-	test test-short test-install view view-check view-test view-perf view-perf-baseline \
-	desk desk-check desk-test desk-perf desk-perf-baseline \
+.PHONY: fmt check docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
+	test test-install view view-perf view-perf-baseline \
 	install dev-install local-app-install signing-setup workers server-perf server-perf-compare server-scale \
 	macos-app macos-icon macos-test
 
@@ -18,12 +17,6 @@ export CARGO_TARGET_DIR
 ifeq ($(shell uname -s),Darwin)
 INSTALL_VIEW ?= local-app-install
 endif
-# the viewer is the crate ev-desk, whose binary is named ev-view, with the
-# crates it is built on; Cargo does not run dependency tests of a package
-# that is not selected.
-VIEW_CRATES := ev-desk ev-ui ev-live ev-host ev-draw ev-gauge ev-raster ev-fonts ev-edit
-VIEW_PACKAGES := $(addprefix -p ,$(VIEW_CRATES))
-VIEW_EXCLUDES := $(addprefix --exclude ,$(VIEW_CRATES))
 VIEW_PROFILE ?= release
 VIEW_BIN = $(CARGO_TARGET_DIR)/$(if $(filter dev test,$(VIEW_PROFILE)),debug,$(VIEW_PROFILE))/ev-view
 
@@ -71,12 +64,10 @@ swift-fmt: swift-format-version
 swift-check: swift-format-version
 	"$(SWIFTFORMAT)" $(COMPUTER_SWIFT) --config .swiftformat --cache ignore --lint
 
-check: check-modules
+check:
 	cargo fmt --all --check
-	cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-check-modules:
 	scripts/check-crates.sh
+	cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 docs-check:
 	uv run --with markdown-it-py==4.0.0 python -B -m unittest discover -s scripts -p test_check_docs.py
@@ -85,9 +76,6 @@ docs-check:
 # deterministic tests use fake providers and scratch paths. Live integrations opt in.
 test: test-install
 	cargo test --workspace
-
-test-short: test-install
-	cargo test --workspace $(VIEW_EXCLUDES)
 
 test-install:
 	sh scripts/test-install.sh
@@ -103,13 +91,6 @@ local-app-install: export VIEW_BIN := $(VIEW_BIN)
 local-app-install: view
 	packaging/macos/install.sh
 
-view-check:
-	cargo fmt --check $(VIEW_PACKAGES)
-	cargo clippy $(VIEW_PACKAGES) --all-targets --all-features -- -D warnings
-
-view-test:
-	cargo test $(VIEW_PACKAGES)
-
 # frame measurements need a quiet macOS GUI session; the baseline is
 # perf/desk-baseline.json. Preserve the baseline unless
 # an intentional change to expected performance is explained with measurements.
@@ -120,13 +101,6 @@ view-perf:
 view-perf-baseline:
 	cargo build --release -p ev-desk --features perf
 	"$(CARGO_TARGET_DIR)/release/ev-view" perf --write-baseline
-
-# the desk-* names are older spellings of the view-* targets above.
-desk: view
-desk-check: view-check
-desk-test: view-test
-desk-perf: view-perf
-desk-perf-baseline: view-perf-baseline
 
 # server hot paths on generated journals: append, load, stream open, live
 # fan-out, and listing. Compare runs on the same machine and profile.

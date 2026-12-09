@@ -342,9 +342,8 @@ runs them all and compares time, allocations, and instructions per
 sample with [desk-baseline.json](../../perf/desk-baseline.json).
 
 ```sh
-make desk-perf             # run every case and compare
-make desk-perf-baseline    # record a new baseline
-make desk-check desk-test  # format, clippy, tests
+make view-perf             # run every case and compare
+make view-perf-baseline    # record a new baseline
 ```
 
 One M4 Pro release comparison used offscreen Metal/CoreText, one warm-up
