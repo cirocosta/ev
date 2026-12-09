@@ -3892,6 +3892,7 @@ pub fn run(args: &Showcase) -> u8 {
         ev_draw::chunk::set_trace(true);
     }
     let (mut setup, _) = showcase::setup(STILL.params(), STILL.follows);
+    setup.window_size = args.window;
     // the Settings poses read and show files: scratch ones, in the
     // screenshots' directory, never the account's
     if let Some(dir) = &shots {

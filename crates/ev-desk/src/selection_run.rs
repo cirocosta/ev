@@ -46,6 +46,7 @@ pub fn run(args: &Showcase, capture: bool) -> ! {
     params.events_per_sec = 120.0;
     params.summary_changes_per_sec = 0.0;
     let (mut setup, hose) = crate::showcase::setup(params, 1);
+    setup.window_size = args.window;
     let mail = mail::Trial::configure(&mut setup, &hose);
     let persistence = persistence::Trial::configure(&mut setup);
     let edge = match std::env::var("EV_DESK_SELECTION_EDGE").as_deref() {

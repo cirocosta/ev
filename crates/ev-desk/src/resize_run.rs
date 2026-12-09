@@ -36,6 +36,7 @@ pub fn run(args: &Showcase, capture: bool) -> ! {
     let (setup, hose) = crate::showcase::setup(params, 1);
     let setup = crate::app::Setup {
         browser_url: args.browser.then(|| ev_host::BROWSER_BLANK_URL.to_owned()),
+        window_size: args.window,
         ..setup
     };
     let script = ResizeRun {

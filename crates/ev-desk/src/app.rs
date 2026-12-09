@@ -80,6 +80,9 @@ pub struct Setup {
     pub owner: Option<Owner>,
     /// Pin the appearance for synthetic runs; ordinary windows follow the system.
     pub forced_dark: Option<bool>,
+    /// The content size at start in logical pixels, for synthetic runs;
+    /// ordinary windows open at `window::SIZE`.
+    pub window_size: Option<(f32, f32)>,
     /// Show the frame counters in the status bar.
     pub trace: bool,
     /// The clock of ages.
@@ -120,6 +123,7 @@ impl Setup {
             restored: Restored::empty(),
             owner: None,
             forced_dark: None,
+            window_size: None,
             trace: false,
             clock: system_clock(),
             firehose: None,
@@ -718,6 +722,8 @@ impl Desk {
             restored,
             mut owner,
             forced_dark,
+            // the window opened at it before the desk
+            window_size: _,
             trace,
             clock,
             firehose,

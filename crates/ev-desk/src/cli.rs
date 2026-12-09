@@ -10,7 +10,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes|home | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR] [--layout DIR] [--guides LIST] [--only POSE,...]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes|home | --browser] [--window WxH] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR] [--layout DIR] [--guides LIST] [--only POSE,...]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -48,6 +48,8 @@ pub struct Showcase {
     pub gallery: Option<crate::chrome::gallery::Section>,
     /// Show the Browser next to the synthetic feed.
     pub browser: bool,
+    /// The window's content size at start, in logical pixels.
+    pub window: Option<(f32, f32)>,
     /// Sessions in the directory.
     pub sessions: usize,
     /// Summary changes a second, over all sessions.
@@ -76,6 +78,7 @@ impl Default for Showcase {
         Self {
             gallery: None,
             browser: false,
+            window: None,
             sessions: 5_000,
             summary_changes: 2_000.0,
             follows: 4,
@@ -254,6 +257,7 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
                     _ => return Err(Error::Usage),
                 });
             }
+            "--window" => out.window = Some(window_size(value)?),
             "--sessions" => out.sessions = value.parse().map_err(|_| Error::Usage)?,
             "--follows" => out.follows = value.parse().map_err(|_| Error::Usage)?,
             "--replay" => out.replay = value.parse().map_err(|_| Error::Usage)?,
@@ -288,6 +292,18 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
         return Err(Error::Usage);
     }
     Ok(Command::Showcase(out))
+}
+
+/// A window size as `WIDTHxHEIGHT` in logical pixels, each at least 100,
+/// so paired captures against the old viewer compare equal sizes.
+fn window_size(text: &str) -> Result<(f32, f32), Error> {
+    let (width, height) = text.split_once('x').ok_or(Error::Usage)?;
+    match (width.parse::<u16>(), height.parse::<u16>()) {
+        (Ok(width), Ok(height)) if width >= 100 && height >= 100 => {
+            Ok((f32::from(width), f32::from(height)))
+        }
+        _ => Err(Error::Usage),
+    }
 }
 
 /// A rate: a number of events a second, not negative.
@@ -566,6 +582,27 @@ mod tests {
             vec!["showcase", "--auto", "--only"],
         ] {
             assert_eq!(parse(&args), Err(Error::Usage), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn showcase_opens_its_window_at_width_x_height() {
+        for (size, expected) in [("1440x900", (1440.0, 900.0)), ("820x900", (820.0, 900.0))] {
+            let Command::Showcase(show) = ok(&["showcase", "--window", size]) else {
+                panic!("showcase");
+            };
+            assert_eq!(show.window, Some(expected));
+        }
+        let Command::Showcase(show) = ok(&["showcase", "--auto", "--window=1100x700"]) else {
+            panic!("showcase");
+        };
+        assert_eq!(show.window, Some((1100.0, 700.0)));
+        for bad in ["", "1440", "1440x", "x900", "50x900", "axb", "1440x900x2"] {
+            assert_eq!(
+                parse(&["showcase", "--window", bad]),
+                Err(Error::Usage),
+                "{bad}"
+            );
         }
     }
 

@@ -58,16 +58,6 @@ pub fn run(args: &[String]) -> u8 {
     }
 }
 
-/// Hidden: `EV_DESK_WINDOW=WIDTHxHEIGHT` opens the window at exactly that
-/// content size in logical pixels, so paired captures against the old
-/// viewer compare equal sizes. Anything else, or a size under 100, is
-/// ignored.
-pub fn window_size(value: Option<&str>) -> Option<(f32, f32)> {
-    let (width, height) = value?.split_once('x')?;
-    let (width, height) = (width.parse::<u16>().ok()?, height.parse::<u16>().ok()?);
-    (width >= 100 && height >= 100).then_some((f32::from(width), f32::from(height)))
-}
-
 fn fail(error: &dyn std::fmt::Display) -> u8 {
     eprintln!("ev-view: {error}");
     1
@@ -312,6 +302,7 @@ fn showcase_command(args: &cli::Showcase) -> u8 {
     }
     let (mut setup, _firehose) = crate::showcase::setup(params, args.follows);
     setup.gallery = args.gallery;
+    setup.window_size = args.window;
     {
         setup.browser_url = args.browser.then(|| ev_host::BROWSER_BLANK_URL.to_owned());
     }
@@ -453,16 +444,6 @@ mod tests {
         assert_eq!(rest, args(&["x", "--write-baseline"]));
         let (path, _) = split_baseline(&args(&["--baseline=a", "--baseline=b"]));
         assert_eq!(path, PathBuf::from("b"));
-    }
-
-    #[test]
-    fn the_window_size_comes_from_width_x_height() {
-        assert_eq!(window_size(Some("1440x900")), Some((1440.0, 900.0)));
-        assert_eq!(window_size(Some("820x900")), Some((820.0, 900.0)));
-        for bad in ["", "1440", "1440x", "x900", "50x900", "axb", "1440x900x2"] {
-            assert_eq!(window_size(Some(bad)), None, "{bad}");
-        }
-        assert_eq!(window_size(None), None);
     }
 
     #[test]

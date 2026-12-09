@@ -392,9 +392,9 @@ capture_stable() { # FILE
 
 # starts a viewer with its own HOME, EV_HOME and records, on the scratch
 # server: sets VPID
-launch_viewer() { # OLD|NEW SIZE ARGS...
-    local which=$1 size=$2 vh binary
-    shift 2
+launch_viewer() { # OLD|NEW ARGS...
+    local which=$1 vh binary
+    shift
     rm -rf "$STATE"/view-* "$STATE"/viewer-*
     vh=$W/home-$which
     rm -rf "$vh"
@@ -407,7 +407,6 @@ launch_viewer() { # OLD|NEW SIZE ARGS...
     new) binary=$BIN/ev-view ;;
     esac
     EV_STATE=$STATE EV_HOME=$vh/ev CODEX_HOME=$W/codex HOME=$vh/h \
-        EV_DESK_WINDOW=$size \
         "$binary" "$@" >"$W/$which.log" 2>&1 &
     VPID=$!
 }
@@ -454,7 +453,7 @@ capture_viewer() { # OLD|NEW SIZE AFTER FILE ARGS...
         cp "$W/pristine/$CUR_SID.jsonl" "$STATE/sessions/$CUR_SID.jsonl"
         start_server
     fi
-    launch_viewer "$which" "$size" "$@"
+    launch_viewer "$which" "$@"
     if ! fit_window "$VPID" "$size"; then
         log "$which: no window of $size; see $W/$which.log"
         quit_viewer
@@ -626,7 +625,7 @@ if [ "$MOTION" = 1 ] && [ ${#ONLY[@]} -eq 0 ]; then
     frames=$W/motion
     rm -rf "$frames"
     mkdir -p "$frames"
-    launch_viewer new 1440x900 showcase --auto
+    launch_viewer new showcase --auto
     if find_window "$VPID"; then
         sleep "$M_SKIP"
         find_window "$VPID" || true

@@ -57,7 +57,7 @@ window with a streaming feed, then drag its native window edge after
 the command prints `ready`.
 
 ```sh
-EV_DESK_WINDOW=1000x650 EV_DESK_RESIZE_MEASURE=on target/release/ev-view showcase
+EV_DESK_RESIZE_MEASURE=on target/release/ev-view showcase --window 1000x650
 ```
 
 The default trial checks the settled size after at least three geometry
@@ -96,7 +96,7 @@ presentation or provide native screenshots. Use a visible Mac for those:
 
 ```sh
 cargo build --locked --release -p ev-desk --features perf
-EV_DESK_WINDOW=1500x780 target/release/ev-view showcase \
+target/release/ev-view showcase --window 1500x780 \
   --sessions 40 --follows 2 --replay 300 --events 50 --summary-changes 0
 ```
 
