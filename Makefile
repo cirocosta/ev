@@ -65,8 +65,9 @@ check:
 	scripts/check-crates.sh
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+# also runs the tests of every Python script under scripts/.
 docs-check:
-	uv run --with markdown-it-py==4.0.0 python -B -m unittest discover -s scripts -p test_check_docs.py
+	uv run --with markdown-it-py==4.0.0 python -B -m unittest discover -s scripts -p 'test_*.py'
 	uv run --with markdown-it-py==4.0.0 python -B scripts/check_docs.py
 
 # deterministic tests use fake providers and scratch paths. Live integrations opt in.
