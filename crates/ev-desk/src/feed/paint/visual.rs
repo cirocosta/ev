@@ -7,7 +7,7 @@
 //! (the row guesses a height and paints again when the layout lands).
 //! The drawing is tiles in the colors of the theme on screen: a theme
 //! switch rasterizes the tiles again and the other theme's tiles stay
-//! until the new ones are ready. A diagram wider than the column is
+//! until the new ones are ready. A diagram wider than its viewport is
 //! scaled down to no less than 75 percent; past that, the panel clips it.
 //! A ready drawing has no frame and no footer: its `mermaid` label and its
 //! Fit, Source and Expand actions show only while the pointer is on it or
@@ -18,10 +18,13 @@
 //! not parse shows its source with the reason under it, `mermaid:
 //! <error>`.
 //!
-//! **SVG.** The raster is at most 600 points tall and no wider than the
-//! column, at the size of the picture rounded up to a rung of a ladder so
-//! that nearby column widths share one raster. A picture that cannot be
+//! **SVG.** The raster is at most 600 points tall and no wider than its
+//! panel, at the size of the picture rounded up to a rung of a ladder so
+//! that nearby widths share one raster. A picture that cannot be
 //! drawn shows its source and `svg: <reason>`.
+//!
+//! Pictures in a file preview use the pane's width; their source panels
+//! and pictures in the feed stay in the reading column.
 //!
 //! The data plane makes a diagram block of a `mermaid` fence only; a
 //! fence in `svg` stays code, and is a picture here when it is one row.
@@ -58,22 +61,41 @@ pub fn is_svg(lang: &str) -> bool {
     lang == "svg"
 }
 
+/// The panel's left edge and width. In the reading column its label
+/// lines up with prose; in the file preview leave just a small edge gutter.
+fn panel((left, width): (f32, f32), preview_width: Option<f32>) -> (f32, f32) {
+    match preview_width {
+        Some(pane) => {
+            let width = (pane - 2.0 * space::S8).max(2.0 * PAD + 1.0);
+            ((pane - width).max(0.0) / 2.0, width)
+        }
+        None => (left - PAD, width + PAD),
+    }
+}
+
 /// The height of a Mermaid block, from what is known without starting
 /// anything.
-pub fn estimate_mermaid(pictures: &Pictures, b: &TextBlock, width: f32) -> f32 {
+pub(super) fn estimate_mermaid(
+    pictures: &Pictures,
+    b: &TextBlock,
+    width: f32,
+    preview_width: Option<f32>,
+) -> f32 {
     match pictures.laid_out_size(&b.text) {
         Some((w, h)) => {
-            let fit = ((width - PAD) / w).clamp(LEAST_FIT, 1.0);
-            TOP + header_height(width - PAD) + h * fit + PAD
+            let inner = panel((0.0, width), preview_width).1 - 2.0 * PAD;
+            let fit = (inner / w).clamp(LEAST_FIT, 1.0);
+            TOP + header_height(inner) + h * fit + PAD
         }
         None => TOP + GUESS,
     }
 }
 
 /// The height of an SVG block, from its root tag.
-pub fn estimate_svg(b: &TextBlock, width: f32) -> f32 {
+pub(super) fn estimate_svg(b: &TextBlock, width: f32, preview_width: Option<f32>) -> f32 {
+    let inner = panel((0.0, width), preview_width).1 - 2.0 * PAD;
     let drawn =
-        svg::size_hint(&b.text).map_or(GUESS, |logical| svg::display_size(logical, width - PAD).1);
+        svg::size_hint(&b.text).map_or(GUESS, |logical| svg::display_size(logical, inner).1);
     TOP + HEADER + drawn + PAD
 }
 
@@ -176,13 +198,13 @@ fn source_panel(
 
 /// A Mermaid block.
 pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32 {
-    // the panel is a box that holds text: it reaches one bleed left of
-    // the column's edge, so its label lands on it
-    let (x, w) = (x - PAD, w + PAD);
+    let (source_x, source_w) = panel((x, w), None);
+    let (x, w) = panel((x, w), c.document.then_some(c.cx.width));
     let top = y + TOP;
+    let source = (source_x, top, source_w);
     let row = c.row.row_id();
     if c.row.source() {
-        return TOP + source_panel(c, b, "mermaid", (x, top, w), None);
+        return TOP + source_panel(c, b, "mermaid", source, None);
     }
     let (layout_key, layout) = c.pictures.layout(&b.text);
     match layout {
@@ -200,13 +222,7 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
             TOP + GUESS
         }
         Layout::Failed(reason) => {
-            TOP + source_panel(
-                c,
-                b,
-                "mermaid",
-                (x, top, w),
-                Some(&format!("mermaid: {reason}")),
-            )
+            TOP + source_panel(c, b, "mermaid", source, Some(&format!("mermaid: {reason}")))
         }
         Layout::Ready(diagram) => {
             let (dw, dh) = diagram.size();
@@ -335,17 +351,17 @@ fn tiles(
 
 /// An SVG fence that is one row.
 pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32 {
-    let (x, w) = (x - PAD, w + PAD);
     let top = y + TOP;
-    let row = c.row.row_id();
-    let inner = w - 2.0 * PAD;
+    let (source_x, source_w) = panel((x, w), None);
+    let source = (source_x, top, source_w);
     if c.row.source() {
-        return TOP + source_panel(c, b, "svg", (x, top, w), None);
+        return TOP + source_panel(c, b, "svg", source, None);
     }
     let Some(logical) = svg::size_hint(&b.text) else {
-        return TOP + source_panel(c, b, "svg", (x, top, w), Some("svg: The SVG has no size"));
+        return TOP + source_panel(c, b, "svg", source, Some("svg: The SVG has no size"));
     };
-    let display = svg::display_size(logical, inner);
+    let (x, w) = panel((x, w), c.document.then_some(c.cx.width));
+    let display = svg::display_size(logical, w - 2.0 * PAD);
     // the raster for this display size and scale, from the ladder
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // limits of a picture
     let limit = (
@@ -356,7 +372,7 @@ pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) ->
     let registration = match c.pictures.request_svg(&b.text, size) {
         Ok(registration) => registration,
         Err(reason) => {
-            return TOP + source_panel(c, b, "svg", (x, top, w), Some(&format!("svg: {reason}")));
+            return TOP + source_panel(c, b, "svg", source, Some(&format!("svg: {reason}")));
         }
     };
     let key = registration.key();
@@ -372,14 +388,14 @@ pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) ->
         c.pictures.note_pending_svg(
             &registration,
             c.session,
-            row,
+            c.row.row_id(),
             !c.document && matches!(placed, Placed::Pending { .. }),
         );
     }
     // the failed source panel also keeps the result for the life of its row
     c.cx.builder.keep_image(registration);
     if let Placed::Failed(reason) = placed {
-        return TOP + source_panel(c, b, "svg", (x, top, w), Some(&format!("svg: {reason}")));
+        return TOP + source_panel(c, b, "svg", source, Some(&format!("svg: {reason}")));
     }
     let height = HEADER + display.1 + PAD;
     let switch = chrome(

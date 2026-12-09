@@ -37,12 +37,17 @@ session's workspace. The viewer never opens a path on your Mac.
 | YAML front matter at the top of a file | A metadata block (file preview only) |
 | `![alt](source)` | The image in the file preview; its alt text in a feed message |
 
+In a file preview, Mermaid diagrams and SVG pictures can use the pane's
+full width minus a small gutter. Prose and the fence's source stay in the
+reading column. Smaller drawings are not enlarged to fill the pane.
+
 A ready Mermaid diagram has no frame. Its `mermaid` label and its **Fit**,
 **Source** and **Expand** actions show above it only while the pointer is on
 the diagram, or while Tab has moved focus to one of the actions; their space
 stays reserved, so nothing moves. Scroll sideways or pinch on a diagram, in
-an answer or in the file preview, to pan and zoom it; **Fit** restores the
-whole drawing. Without a pointer, Tab to one of its actions and press the
+an answer or in the file preview, to pan and zoom it. **Fit** restores the
+initial view. Very wide diagrams can still scroll sideways at that size.
+Without a pointer, Tab to one of its actions and press the
 arrow keys: Left and Right pan a drawing wider than its space by 240
 points, and Up and Down pan one that is zoomed taller than it. An arrow
 that cannot move the drawing does what it would do anywhere else.
