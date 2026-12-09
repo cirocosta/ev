@@ -11,15 +11,12 @@ write_fixtures() {
     cat >"$work/commands/cargo" <<'EOF'
 #!/bin/sh
 set -eu
-printf '%s | bundle=%s | debug=%s incremental=%s\n' "$*" "${EV_WORKER_BUNDLE_ID-}" "${CARGO_PROFILE_RELEASE_DEBUG-}" "${CARGO_INCREMENTAL-}" >> "$INSTALL_TEST_ROOT/cargo.log"
+printf '%s | bundle=%s\n' "$*" "${EV_WORKER_BUNDLE_ID-}" >> "$INSTALL_TEST_ROOT/cargo.log"
 case "$1" in
     run) printf '%s\n' fixture-bundle ;;
     build)
-        profile=release
-        if [ "${2-}" = --profile ]; then profile=$3; fi
-        case "$profile" in dev|test) profile=debug ;; esac
         case " $* " in
-            *' -p ev-cli '*) output="$CARGO_TARGET_DIR/$profile/ev" ;;
+            *' --release -p ev-cli '*) output="$CARGO_TARGET_DIR/release/ev" ;;
             *) echo 'unexpected fixture Cargo package' >&2; exit 91 ;;
         esac
         mkdir -p "$(dirname -- "$output")"
@@ -64,14 +61,6 @@ native_only() {
     set -- "$BINDIR"/*
     [ "$#" = 1 ] || fail 'default install added another artifact'
     "$BINDIR/ev" || fail 'native executable does not run'
-}
-
-test_dev_install() {
-    run_make dev-install || fail 'development make install'
-    native_only
-    grep -F "build --profile release -p ev-cli | bundle= | debug=1 incremental=0" "$work/cargo.log" >/dev/null || fail 'development flags missing'
-    [ ! -e "$work/docker.log" ] || fail 'development install accessed Docker'
-    echo 'PASS dev-install uses release debug info, no incremental cache, and the supplied install/cache paths'
 }
 
 test_plain_install() {
@@ -129,16 +118,6 @@ test_worker_production() {
     echo 'PASS explicit worker production remains available and cleans owned artifacts'
 }
 
-test_cli_profiles() {
-    local profile
-    for profile in dev test release; do
-        reset
-        run_make install "CLI_PROFILE=$profile" || fail "CLI profile $profile"
-        [ -x "$BINDIR/ev" ] || fail "CLI profile $profile did not install an executable"
-        echo "PASS CLI profile $profile installs from Cargo's output directory"
-    done
-}
-
 main() {
     local test
     root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -156,8 +135,8 @@ main() {
     unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_TEST_DOCKER_READY
     # test-local-app-install.sh covers the app that macOS adds by default.
     export INSTALL_VIEW=
-    for test in test_dev_install test_plain_install test_direct_installer test_prebuilt_workers \
-        test_docker_preflight test_conflicting_workers test_worker_production test_cli_profiles; do
+    for test in test_plain_install test_direct_installer test_prebuilt_workers \
+        test_docker_preflight test_conflicting_workers test_worker_production; do
         reset
         "$test"
     done

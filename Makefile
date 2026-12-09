@@ -1,6 +1,6 @@
 .PHONY: fmt check docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
 	test test-install view view-perf view-perf-baseline \
-	install dev-install local-app-install signing-setup workers server-perf server-perf-compare server-scale \
+	install local-app-install signing-setup workers server-perf server-perf-compare server-scale \
 	macos-app macos-icon macos-test
 
 BINDIR ?= $(HOME)/.cargo/bin
@@ -17,12 +17,8 @@ export CARGO_TARGET_DIR
 ifeq ($(shell uname -s),Darwin)
 INSTALL_VIEW ?= local-app-install
 endif
-VIEW_PROFILE ?= release
-VIEW_BIN = $(CARGO_TARGET_DIR)/$(if $(filter dev test,$(VIEW_PROFILE)),debug,$(VIEW_PROFILE))/ev-view
-
-# optimized local installs with debug info; share the existing release cache.
-dev-install:
-	CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_INCREMENTAL=0 $(MAKE) install
+# make builds release; use cargo for dev builds.
+VIEW_BIN = $(CARGO_TARGET_DIR)/release/ev-view
 
 # native install needs no cross toolchain; portable workers are explicit.
 install:
@@ -82,7 +78,7 @@ test-install:
 	sh scripts/test-local-app-install.sh
 
 view:
-	cargo build --profile $(VIEW_PROFILE) -p ev-desk
+	cargo build --release -p ev-desk
 
 local-app-install: export SIGN_IDENTITY := $(SIGN_IDENTITY)
 local-app-install: export BINDIR := $(if $(filter environment,$(origin BINDIR)),$(value BINDIR),$(BINDIR))
