@@ -393,9 +393,7 @@ capture_stable() { # FILE
 # starts a viewer with its own HOME, EV_HOME and records, on the scratch
 # server: sets VPID
 launch_viewer() { # OLD|NEW SIZE ARGS...
-    local which=$1 size=$2 vh binary pose=
-    # the pose is the new viewer's: the old one is captured as it is
-    [ "$which" = new ] && [ "${POSE:--}" != - ] && pose=$POSE
+    local which=$1 size=$2 vh binary
     shift 2
     rm -rf "$STATE"/view-* "$STATE"/viewer-*
     vh=$W/home-$which
@@ -409,7 +407,7 @@ launch_viewer() { # OLD|NEW SIZE ARGS...
     new) binary=$BIN/ev-view ;;
     esac
     EV_STATE=$STATE EV_HOME=$vh/ev CODEX_HOME=$W/codex HOME=$vh/h \
-        EV_DESK_WINDOW=$size EV_DESK_POSE=$pose \
+        EV_DESK_WINDOW=$size \
         "$binary" "$@" >"$W/$which.log" 2>&1 &
     VPID=$!
 }
@@ -556,7 +554,6 @@ while IFS=$'\t' read -r kind id title journal opened size themes after manual st
     fi
     sid=${SESSION[$id]:-}
     CUR_SID=$sid
-    POSE=$pose
     case $opened in
     session) args=(open "$sid") ;;
     missing)
