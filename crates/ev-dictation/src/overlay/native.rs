@@ -338,10 +338,10 @@ fn breathe(layer: &CALayer) {
 }
 
 /// Bounded visual fixture: no microphone, credentials, hotkeys or keystrokes.
-pub fn preview() {
+/// With `captures`, each state's presentation layer is also written there
+/// as a PNG.
+pub fn preview(captures: Option<std::path::PathBuf>) {
     std::thread::spawn(move || {
-        let captures =
-            std::env::var_os("EV_DICTATION_PREVIEW_CAPTURE").map(std::path::PathBuf::from);
         if let Some(dir) = &captures {
             std::fs::create_dir_all(dir).expect("preview capture directory");
         }

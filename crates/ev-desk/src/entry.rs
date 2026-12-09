@@ -53,7 +53,7 @@ pub fn run(args: &[String]) -> u8 {
         Command::DumpHelp => 0,
         Command::Showcase(args) => showcase_command(&args),
         Command::AutoReal { screenshot } => auto_real(&env, &paths, &screenshot),
-        Command::DictationPreview => dictation_preview(),
+        Command::DictationPreview { capture } => dictation_preview(capture.as_deref()),
         Command::SoundTest => not_built("this window"),
     }
 }
@@ -69,12 +69,12 @@ fn not_built(what: &str) -> u8 {
 }
 
 #[cfg(target_os = "macos")]
-fn dictation_preview() -> u8 {
-    crate::dictation::preview()
+fn dictation_preview(capture: Option<&str>) -> u8 {
+    crate::dictation::preview(capture)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn dictation_preview() -> u8 {
+fn dictation_preview(_: Option<&str>) -> u8 {
     eprintln!("ev-view: dictation preview needs macOS");
     2
 }
