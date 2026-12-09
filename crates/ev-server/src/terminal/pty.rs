@@ -46,7 +46,6 @@ impl Pty {
             .env("COLORTERM", "truecolor")
             .env("TERM_PROGRAM", "ev")
             .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))
-            .env("EV_TERM", "1")
             .env("EV_SESSION", session)
             .stdin(Stdio::from(slave.try_clone()?))
             .stdout(Stdio::from(slave.try_clone()?))
