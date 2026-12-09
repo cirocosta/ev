@@ -278,9 +278,7 @@ Compare the same workload before and after on the same machine and build
 profile. Measure relevant latency, allocation, and resource use. Do not
 infer a speedup from fewer lines, a new crate, or one noisy run. Keep
 evidence for complexity introduced to optimize a hot path. Splitting code
-into more crates is not a speedup by itself. The `dist` profile in
-[Cargo.toml](Cargo.toml) uses fat link-time optimization (LTO) across crates,
-which can make distribution builds expensive.
+into more crates is not a speedup by itself.
 
 ```sh
 make view-perf

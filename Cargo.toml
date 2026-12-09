@@ -34,8 +34,9 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 must_use_candidate = "allow"
 
-# keep backtrace line numbers without full debug metadata in every checkout.
-# tests inherit this profile; release and dist are unchanged.
+# two profiles: dev for working and tests, release for installs, packaging
+# and perf runs. dev keeps backtrace line numbers without full debug
+# metadata.
 [profile.dev]
 debug = "line-tables-only"
 
@@ -51,13 +52,3 @@ crc32fast = { opt-level = 3 }
 simd-adler32 = { opt-level = 3 }
 zune-jpeg = { opt-level = 3 }
 image-webp = { opt-level = 3 }
-
-# what `make macos-app` packages, and `make view VIEW_PROFILE=dist`
-# builds: one optimization unit across all crates, for frames 3-10%
-# faster than release, at minutes per build. release stays quick to build
-# for installs, tests, and perf runs.
-[profile.dist]
-inherits = "release"
-lto = "fat"
-codegen-units = 1
-

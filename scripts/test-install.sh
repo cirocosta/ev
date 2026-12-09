@@ -131,7 +131,7 @@ test_worker_production() {
 
 test_cli_profiles() {
     local profile
-    for profile in dev test dist; do
+    for profile in dev test release; do
         reset
         run_make install "CLI_PROFILE=$profile" || fail "CLI profile $profile"
         [ -x "$BINDIR/ev" ] || fail "CLI profile $profile did not install an executable"

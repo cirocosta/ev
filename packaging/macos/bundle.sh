@@ -72,7 +72,7 @@ main() {
     root=$(CDPATH= cd -- "${0%/*}/../.." && pwd)
     cd "$root"
     sign=$(signing_identity "$root")
-    viewer=${VIEW_BIN-target/dist/ev-view}
+    viewer=${VIEW_BIN-target/release/ev-view}
     mkdir -p dist
     work=$(mktemp -d "$root/dist/.macos.XXXXXX")
     trap 'rm -rf "$work"' EXIT HUP INT TERM

@@ -24,8 +24,6 @@ endif
 VIEW_CRATES := ev-desk ev-ui ev-live ev-host ev-draw ev-gauge ev-raster ev-fonts ev-edit
 VIEW_PACKAGES := $(addprefix -p ,$(VIEW_CRATES))
 VIEW_EXCLUDES := $(addprefix --exclude ,$(VIEW_CRATES))
-# release rebuilds the viewer in about 30s; dist trades minutes per build
-# for slightly faster frames, so packaging opts into it, for ev as well.
 VIEW_PROFILE ?= release
 VIEW_BIN = $(CARGO_TARGET_DIR)/$(if $(filter dev test,$(VIEW_PROFILE)),debug,$(VIEW_PROFILE))/ev-view
 
@@ -155,9 +153,6 @@ server-perf-compare:
 server-scale:
 	cargo test --release -p ev-session --features perf --lib -- --ignored --nocapture --test-threads=1 bench_server_scale
 
-macos-app: VIEW_PROFILE = dist
-# the bundle script installs ev through its own make.
-macos-app: export CLI_PROFILE = dist
 macos-app: export SIGN_IDENTITY := $(SIGN_IDENTITY)
 macos-app: view
 	VIEW_BIN="$(VIEW_BIN)" packaging/macos/bundle.sh
