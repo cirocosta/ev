@@ -375,6 +375,7 @@ pub fn estimate(
     row: &FeedRow,
     b: &TextBlock,
     width: f32,
+    preview_width: Option<f32>,
 ) -> f32 {
     let user = b.role == Role::User;
     let w = (if user {
@@ -403,7 +404,7 @@ pub fn estimate(
             if row.source() {
                 36.0 + lines_guess(&b.text, w - CODE_PAD_X, 7.2) * CODE_LINE
             } else {
-                visual::estimate_svg(b, w)
+                visual::estimate_svg(b, w, preview_width)
             }
         }
         BlockKind::Code { first_line, .. } => {
@@ -432,7 +433,7 @@ pub fn estimate(
             let lines = b.text.lines().count().min(visual::SOURCE_LINES) as f32;
             36.0 + lines * CODE_LINE
         }
-        BlockKind::Diagram { .. } => visual::estimate_mermaid(pictures, b, w),
+        BlockKind::Diagram { .. } => visual::estimate_mermaid(pictures, b, w, preview_width),
     };
     // a user's bubble: padding at its two ends, half of the gap between
     // its rows
