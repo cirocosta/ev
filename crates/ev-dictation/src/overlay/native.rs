@@ -339,7 +339,6 @@ fn breathe(layer: &CALayer) {
 
 /// Bounded visual fixture: no microphone, credentials, hotkeys or keystrokes.
 pub fn preview() {
-    let steady = std::env::var_os("EV_DICTATION_PREVIEW_STEADY").is_some();
     std::thread::spawn(move || {
         let captures =
             std::env::var_os("EV_DICTATION_PREVIEW_CAPTURE").map(std::path::PathBuf::from);
@@ -352,31 +351,14 @@ pub fn preview() {
         preview_state(Status::Listening);
         preview_capture(captures.as_deref(), "02-listening");
         let began = std::time::Instant::now();
-        let mut onset_logged = false;
         for sample in 0..1500 {
             let time = began.elapsed().as_secs_f64();
-            if steady && time >= 1.0 && !onset_logged {
-                let unix = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .expect("wall clock")
-                    .as_secs_f64();
-                println!("preview stimulus_onset_unix={unix:.9}");
-                onset_logged = true;
-            }
             let mut peaks = [0.0; super::BINS];
             for (bin, peak) in (0_u32..).zip(&mut peaks) {
                 let t = time - f64::from(31 - bin) * 0.005;
                 #[allow(clippy::cast_possible_truncation)]
                 {
-                    *peak = if steady {
-                        if time < 1.0 {
-                            0.0
-                        } else {
-                            ((time * 17.0 - f64::from(bin) * 0.4).sin() * 0.12 + 0.18) as f32
-                        }
-                    } else {
-                        ((t * 12.0).sin().abs() * (t * 2.3).sin().abs().powi(3) * 0.32) as f32
-                    };
+                    *peak = ((t * 12.0).sin().abs() * (t * 2.3).sin().abs().powi(3) * 0.32) as f32;
                 }
             }
             super::waveform(1, peaks);
