@@ -269,7 +269,12 @@ pub fn row(
             if piece.is_empty() {
                 return 0.0;
             }
-            c.shape(piece, &runs(&c.st, style, text, spans, range))
+            // candidate spans are ordered and disjoint. only visit those
+            // that intersect this word, not the rest of the cell.
+            let first = spans.partition_point(|s| (s.range.end as usize) <= range.start);
+            let spans = &spans[first..];
+            let last = spans.partition_point(|s| (s.range.start as usize) < range.end);
+            c.shape(piece, &runs(&c.st, style, text, &spans[..last], range))
                 .width()
         };
         Natural {

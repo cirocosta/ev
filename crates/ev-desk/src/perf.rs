@@ -119,7 +119,7 @@ pub const CASES: &[Case] = &[
     // first measured report-only (load 6.9, M4 Pro): scrolling a preview
     // of 3405 lines at 46 us p95 with no allocation, an edit of a 205 KB
     // document shown at 2.7 ms p95.
-    // A preview accepts 4000 lines, so the scroll case is at that limit
+    // keep the near-4k workload for comparisons with the measured baseline.
     Case::new("desk.preview_scroll_4k", 150, preview_scroll_4k).zero_alloc(),
     Case::new("desk.preview_edit_200k", 8000, preview_edit_200k),
     // existing open/resize budgets; no measured speed claim yet.
@@ -1616,8 +1616,7 @@ fn machine_page(run: &mut Run) {
 }
 
 /// A Markdown document of `bytes` bytes or more, in sections of a
-/// heading, a long paragraph with marks and a link, a list and code, and
-/// under 4000 lines (what a preview accepts).
+/// heading, a long paragraph with marks and a link, a list and code.
 pub fn markdown_document(bytes: usize) -> String {
     use std::fmt::Write as _;
     let mut out = String::from("---\ntitle: A long document\nowner: docs\n---\n");
@@ -1669,8 +1668,8 @@ fn preview_world(bench: &mut dyn Bench, text: &str) {
     bench.settle(&mut preview_drawn);
 }
 
-/// `desk.preview_scroll_4k`: scrolling the preview of a Markdown file at
-/// the 4000 lines a preview accepts.
+/// `desk.preview_scroll_4k`: scrolling the preview of a Markdown file
+/// with close to 4,000 lines.
 fn preview_scroll_4k(run: &mut Run) {
     let spec = Spec {
         follows: 1,
@@ -1682,7 +1681,7 @@ fn preview_scroll_4k(run: &mut Run) {
         let lines = text.lines().count();
         assert!(
             lines < 4000 && text.len() < 256 * 1024,
-            "{lines} lines, {} bytes: the preview would refuse it",
+            "{lines} lines, {} bytes: the workload has grown",
             text.len()
         );
         preview_world(bench, &text);
