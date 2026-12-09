@@ -1,298 +1,170 @@
 # Contributing
 
-This guide explains how to change ev, a coding agent whose sessions run on
-the ev server, and how to verify the change. A session is one unit of agent
-work. This guide applies to human and agent contributors. Read the
-[README](README.md) first for what ev is and how to build it. Run commands
-from the repository root.
+This guide is for human and agent contributors. Read the [README](README.md)
+first for what ev is and its prerequisites. Run commands from the repository
+root.
 
-Read [ev-desk architecture](docs/ev-desk/README.md) for the viewer's crate
-boundaries; [check-crates.sh](scripts/check-crates.sh) enforces the protocol,
-client, and viewer dependency rules.
+## Build and run
 
-## Approach a change
-
-Describe the problem, intended behavior, and verification before implementation.
-For large changes, write a plan and have an independent reviewer critique it.
-Get an independent implementation review and resolve its findings before
-merging.
-
-Use [Google's Rust style
-guide](https://google.github.io/styleguide/rustguide.html) for API and
-readability guidance. Apply its application-code guidance to this workspace:
-favor direct designs, name lifecycle and policy choices, and borrow data when
-its lifetime permits. Shared ownership must serve independently owned work.
-Rules specific to Chromium or Fuchsia infrastructure do not define this Cargo
-workspace's build or concurrency model.
-
-Prefer existing crates and standard library facilities. Add dependencies for a
-concrete capability. Keep types and ownership explicit, use narrow interfaces,
-and remove abstractions that do not justify their cost. Use short lowercase
-comments that explain why, preserving proper names.
-
-Keep commits focused. Use lowercase `area: summary` subjects of at most 50
-characters, and wrap bodies at 72 characters.
-
-## Computer tool documentation contract
-
-For every computer-use change, check these surfaces in the same commit and
-update each affected surface:
-
-1. The `spec("computer", ...)` description sentences in
-   `crates/ev-tools/src/integrations.rs`.
-2. `Request::schema()` field descriptions in
-   `crates/ev-computer/src/desktop/request.rs`, including action-conditioned
-   constraints in the flat schema.
-3. The operations table and the relevant prose in
-   [Computer control](docs/computer.md), and results, refs, bounds, and platform
-   setup in [Computer control reference](docs/computer-reference.md). Together,
-   these pages form the guide. Delivery semantics belong in the guide, not the
-   tool description.
-4. The verbs in [tools.rs](crates/ev-live/src/row/tools.rs) when adding or
-   renaming an action.
-5. A contradiction sweep across all these surfaces. No surviving sentence may
-   contradict the new behavior. For example, replace "verify focus yourself"
-   when expected-focus window guards land; do not leave the old instruction
-   beside the new contract.
-
-The computer documentation check in `ev-tools` enforces operations-table
-coverage. Native behavior tests and schema checks cover implementation
-contracts; neither replaces the manual contradiction sweep above.
-
-## Ownership and execution
-
-A session is its journal: the server's append-only, durable record of the
-session's events. Durable transitions belong to the authoritative fold in
-`ev-protocol`: the code that applies journaled events to build session state
-in [authority.rs](crates/ev-protocol/src/authority.rs). The viewer derives
-its display from these events through `Transcript` in
-[transcript.rs](crates/ev-protocol/src/transcript.rs); its local presentation
-state is not another authority. Do not add snapshots as another source of
-truth. A successful journal append precedes state publication and execution.
-Recovery must account for interrupted work.
-
-Each session has one owner: the server component that serializes the
-session's journal writes and state changes behind a mutex. Run model
-calls, subprocesses, network requests, and slow discovery outside that
-mutex. Bound concurrency and queues; do not spawn one unbounded worker per
-input. Keep cancellation and cleanup with the component that starts the
-work. Do not change process cwd, environment, or umask for a session. Pass
-them explicitly.
-
-Clients present events and submit requests. Closing a client does not
-archive its session. Share wire types in `ev-protocol` and transport in
-`ev-client`; neither may depend on server implementation or GUI crates.
-Server components may use the client for genuine outbound operations, such
-as remote child sessions.
-
-A wait treats state as the truth and a wake as a hint. The waiter reads
-the state before it sleeps and again after every wake. Bound a wait whose
-wake can be lost, as `RECHECK` (250 ms) bounds the approval and question
-waits. The bound covers a lost wake, not normal operation. Prefer an event
-to a poll where a poll would be the only wake source.
-
-Request acceptance differs from execution completion. A lost response does not
-prove a mutation failed. Retry only operations whose identity makes that safe.
-
-Tools execute with the server account's access. Check permissions before
-effects, keep resources session-owned, and preserve evidence when
-cancellation leaves an external effect uncertain. Managed workspaces are
-not OS sandboxes. Keep optional browser, desktop, Model Context Protocol
-(MCP), voice, and remote integrations lazy.
-
-## Build and scratch verification
-
-Install the prerequisites in the [README](README.md#build-and-install). The root
-[rust-toolchain.toml](rust-toolchain.toml) selects Rust, rustfmt, and clippy.
-A C compiler and CMake build bundled audio dependencies. The viewer runs on macOS.
-Linux supports headless tests and an [experimental X11 viewer](perf/linux-desk/README.md).
-
-Use private scratch paths for branch builds. Do not replace an installation or
-state directory used by a running personal or shared server.
+Cargo builds the `dev` profile, which you iterate with. Make builds
+`release`, which you install, package and measure. There are no other
+profiles.
 
 ```sh
-# install ev into a scratch directory; empty INSTALL_VIEW skips the viewer app
-make install BINDIR=/tmp/ev-check/bin INSTALL_VIEW=
-export EV_STATE=/tmp/ev-check/state
-export EV_HOME=/tmp/ev-check/home
-mkdir -p "$EV_HOME"
-chmod 700 "$EV_HOME"
-# keep the scratch server off the tailnet (Tailscale network)
+cargo build                          # target/debug/ev
+cargo build -p ev-desk               # target/debug/ev-view (macOS)
+cargo run -p ev-desk -- showcase     # the viewer's synthetic states
+make install                         # release ev, and ev.app on macOS
+```
+
+An edit rebuilds a dev binary in seconds; a release rebuild takes tens of
+seconds. Check a change on a scratch server built with Cargo, and never
+reuse the installation or state directory of a running personal or shared
+server:
+
+```sh
+cargo build
+export EV_STATE=/tmp/ev-check/state EV_HOME=/tmp/ev-check/home
+mkdir -p "$EV_HOME" && chmod 700 "$EV_HOME"
+# keep the scratch server off the tailnet; the flag overrides settings
 printf '%s\n' '{"tailscale": false}' > "$EV_HOME/settings.json"
-chmod 600 "$EV_HOME/settings.json"
-# the flag overrides settings; disable Tailscale explicitly for this launch too
-/tmp/ev-check/bin/ev serve --tailscale=false
+target/debug/ev serve --tailscale=false
 ```
 
-Use distinct paths for concurrent experiments. Keep `EV_STATE` short on
-macOS so the server's Unix socket path, `$EV_STATE/ev.sock`, fits the
-platform's path-length limit; see
-[Reach the server](docs/http-api.md#reach-the-server). In another terminal,
-export the same `EV_STATE` and `EV_HOME` to connect to that server. Isolate
-`CODEX_HOME` too when tests must not use personal provider credentials.
-Configure provider access ([First session](README.md#first-session)) only
-for deliberate live model checks.
+Export the same `EV_STATE` and `EV_HOME` in another terminal to reach that
+server, and use distinct paths for concurrent experiments. On macOS keep
+`EV_STATE` short so `$EV_STATE/ev.sock` fits the socket path limit
+([Reach the server](docs/http-api.md#reach-the-server)). Set `CODEX_HOME`
+to a scratch directory when a check must not see your provider
+credentials, and configure a provider
+([First session](README.md#first-session)) only for deliberate live model
+checks. To try prompts without a rebuild, start the server with
+`EV_PROMPT_LAB` set to a directory: `system.md`, `codemode.md`,
+`memory.md`, `codemode-tool.md` and `consolidate.txt` there replace the
+built-in text.
 
-To compare prompts without a rebuild, set `EV_PROMPT_LAB` to a directory when
-starting the server. `system.md`, `codemode.md` and `memory.md` there replace
-those system prompt sections, `codemode-tool.md` replaces the tool
-description, and `consolidate.txt` replaces the memory consolidation prompt.
-
-## Checks
-
-Aim for at most 300 lines in each document in `docs/`. A document may
-reach 500 lines, the limit the check enforces, when important information
-needs the room. Describe current behavior from source and tests, and
-update links when moving a topic. Run `make docs-check` after changing
-guides or navigation. This optional check needs uv and Python
-3.10 or later. It runs a pinned Markdown parser to check lengths, local files,
-and heading links. It does not fetch link targets. The first run may download
-the parser dependency.
-
-Run `make server-perf-compare BASE=<rev>` after changing a server hot path.
-It builds `<rev>` and the working tree, runs the server bench binaries of
-both with the same flags as `make server-perf`, and flags slower rows and
-changed allocation counts. One extra run per revision measures sync and
-system call counts, and the command compares them only when both revisions
-report them. A case that only one revision has, such as a new one, is
-listed with its counts. Its result is advice: times move with machine
-load, so repeat a flagged row before acting. A cost stated in a code
-comment names the bench case that produced it, so it can be measured
-again.
-
-Run the subscriber drop benchmark separately on a quiet machine with at
-least two available CPUs so the publisher and teardown threads can run
-concurrently. Each `EV_FANOUT_DROP` row reports p95 and p99 teardown
-latency in nanoseconds. The teardown thread waits for the publisher's
-start marker before starting its timer. The `walk_observed` row covers
-drops whose phase check still sees an active sender walk. The check's
-atomic read occurs within the timer, before teardown can attempt the
-registry lock. The publisher can finish the walk in that interval.
-The idle row uses controls from the same accepted pairs, with the same
-watcher count and a queued frame. Both rows count all attempted pairs
-after warmup, including misses where the phase check did not see the walk.
+## Check and test
 
 ```sh
-cargo test --release -p ev-session --features perf --lib -- \
-  --ignored --nocapture --exact session_perf::bench_subscriber_drop
+make fmt check test       # before every commit
+cargo test -p ev-session  # one crate while iterating
 ```
 
-A new integration test of `ev-desk` is a new module of the combined binary:
-`crates/ev-desk/tests/desk/<name>.rs` plus one `mod <name>;` line in
-`crates/ev-desk/tests/desk/main.rs`, in alphabetical order. The same holds for
-`ev-ui` (`tests/ui/`) and `ev-live` (`tests/live/`). Only a test that needs
-its own process (a global allocator, an allocation trap, a re-run of the test
-binary) is a separate target, and it says why in its first lines.
+`make check` runs rustfmt, the crate-boundary check and strict clippy over
+all targets and features. `make test` runs the install recipe tests and
+every crate's tests; `cargo test -p` does not run a dependency's tests.
+After changing documentation, run `make docs-check` (needs uv): it checks
+lengths, local links and heading anchors, and runs the Python script tests.
+Aim for at most 300 lines per page in `docs/`; the check fails above 500.
 
-```sh
-make fmt check test
-```
+Other checks, when you touch what they cover:
 
-`make check` runs formatting, crate-boundary checks, and strict clippy
-across all targets and features. `make test` covers the entire workspace.
-Focused iteration uses Cargo:
-
-```sh
-cargo test -p ev-session
-cargo test -p ev-client
-cargo test -p ev-voice
-cargo test -p ev-live --lib -- --nocapture
-cargo test -p ev-ui --lib -- --nocapture
-cargo test -p ev-desk -- --nocapture
-cargo test -p ev-desk --all-features --test desk composer::   # one module
-cargo test -p ev-desk --all-features --test desk composer::NAME -- --exact   # one test
-```
-
-The integration tests of `ev-desk`, `ev-ui` and `ev-live` are one binary per
-crate (`crates/ev-desk/tests/desk/main.rs`, `crates/ev-ui/tests/ui/main.rs`,
-`crates/ev-live/tests/live/main.rs`), with one module per former file. A test
-binary links the whole crate stack, so one per file cost gigabytes of disk.
-Add a test as a module and one `mod` line, in alphabetical order. The test
-name is `module::name`: `cargo test -p ev-ui --all-features --test ui
-layout::`. A test that installs a global allocator, or that needs a process
-to itself, stays a target of its own and says why in its first lines.
-
-For the native computer helper and the Swift test fixtures, use [SwiftFormat
-0.64.4](https://github.com/nicklockwood/SwiftFormat/releases/tag/0.64.4). These
-targets leave the voice helper, `crates/ev-voice/assets/duplex.swift`,
-unchanged. Set `SWIFTFORMAT` to a local executable if it is not on `PATH`:
-
-```sh
-make swift-fmt swift-check SWIFTFORMAT=/path/to/swiftformat
-```
-
-`make shell-fmt` formats the shell scripts with shfmt; `make shell-check`
-reports unformatted scripts without changing them.
-
-`cargo test -p ev-desk` does not run dependency unit tests; `make test`
-covers every crate. Follow the one-way dependencies in
-[ev-desk architecture](docs/ev-desk/README.md#crates): `ev-live` never
-draws, `ev-draw` and `ev-host` do not know each other, and `ev-ui` joins
-them. Keep session and card policy in the application, not reusable
-components.
-
-When changing feed rows, cards, or styling, use the synthetic showcase on
-macOS with `cargo run -p ev-desk -- showcase` (`make view` builds the same
-binary as `ev-view`, so `ev-view showcase` also works). It helps compare
-states, widths, and appearances without running tools or models, and
-`showcase --auto` takes numbered poses; see
-[ev-desk architecture](docs/ev-desk/README.md#status). Use it alongside
-headless tests.
+- `make macos-test` (and `make macos-app`): macOS packaging and the app
+  install.
+- `make swift-fmt swift-check` (SwiftFormat 0.64.4; set `SWIFTFORMAT` if it
+  is not on `PATH`) and `make shell-fmt shell-check` (shfmt).
+- Browser live tests: set `EV_BROWSER_TEST_CHROME` to Chrome or Chromium and
+  run `cargo test -p ev-browser -- --ignored`.
+- Docker pod live tests: build a Linux worker with `make workers`, set
+  `EV_POD_WORKER` to its `linux-amd64/ev` or `linux-arm64/ev` (and
+  `EV_DOCKER_TEST_CONTEXT` for a context other than `default`), and run
+  `cargo test -p ev-session --lib live_docker -- --ignored --test-threads 1`.
+- macOS audio and desktop helpers need Swift, a desktop and OS permissions.
+  Desktop actions move the pointer and take focus; use a disposable session.
 
 Test what can break: durable state, recovery, authorization, concurrency,
-cancellation, resource cleanup, and client and server integration. Prefer
-deterministic fixtures and local loopback services. Test failures rather than
-duplicating the implementation in assertions. Do not use personal credentials or
-paid services in the default suite.
+cancellation, cleanup, and client and server integration. Use deterministic
+fixtures and loopback services; never personal credentials or paid services.
+Assert failures, not a copy of the implementation. Report the platform and
+behavior you exercised: mocks, headless runs and cross-compilation do not
+prove live behavior elsewhere.
 
-Platform integration checks are separate from pure tests:
+The integration tests of `ev-desk`, `ev-ui` and `ev-live` are one binary per
+crate, because each binary links the whole stack. Add a test as a module in
+`tests/desk/`, `tests/ui/` or `tests/live/` plus one `mod` line in that
+directory's `main.rs`, in alphabetical order, and select it as
+`cargo test -p ev-desk --all-features --test desk composer::`. Only a test
+that needs its own process, such as one with a global allocator, is a
+separate target, and its first lines say why.
 
-- Browser live tests need Chrome or Chromium with a usable sandbox. Set
-  `EV_BROWSER_TEST_CHROME` to its absolute path and run
-  `cargo test -p ev-browser -- --ignored`.
-- Docker pod live tests need Docker and a static Linux worker from
-  `make workers`. They use the `default` context; set `EV_DOCKER_TEST_CONTEXT`
-  for another, such as `colima`. Set `EV_POD_WORKER` to the worker's
-  `linux-amd64/ev` or `linux-arm64/ev` and run
-  `cargo test -p ev-session --lib live_docker -- --ignored --test-threads 1`.
-- macOS audio and desktop helpers need Swift, a usable desktop, and OS
-  permissions. Desktop actions move the pointer and take focus; use a disposable
-  test session.
-- `make macos-app macos-test` checks native packaging on macOS.
+## Make a change
 
-Report the platform and behavior actually exercised. Mocks, headless tests, and
-cross-compilation do not prove live behavior on another OS.
+Describe the problem, the intended behavior and how you will verify it before
+implementing. Have an independent reviewer critique the plan of a large
+change, and review the implementation of any change before it merges.
+
+Follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html)
+for API and readability, using its application-code guidance: direct
+designs, named lifecycle and policy choices, borrowed data where lifetimes
+allow, and shared ownership only for independently owned work. Prefer the
+standard library and existing crates, and add a dependency only for a
+concrete capability. Keep types and ownership explicit and interfaces narrow.
+Comments are short, lowercase except proper names, and explain why.
+
+Keep commits focused, with lowercase `area: summary` subjects of at most 50
+characters and bodies wrapped at 72.
+
+## Design rules
+
+- A session is its journal, the server's append-only record of its events.
+  Durable transitions belong to the fold in
+  [authority.rs](crates/ev-protocol/src/authority.rs); the viewer derives its
+  display through `Transcript` in
+  [transcript.rs](crates/ev-protocol/src/transcript.rs). Do not add
+  snapshots or local state as another source of truth. A successful journal
+  append precedes publication and execution, and recovery accounts for
+  interrupted work.
+- Each session has one owner that serializes its journal writes and state
+  changes behind a mutex. Run model calls, subprocesses, network requests and
+  slow discovery outside it. Bound concurrency and queues. Cancellation and
+  cleanup stay with the component that started the work. Never change the
+  process cwd, environment or umask for a session; pass them explicitly.
+- Clients present events and submit requests; closing one does not archive
+  its session. Wire types live in `ev-protocol` and transport in `ev-client`,
+  and neither depends on server or GUI crates. Server components may use the
+  client for genuine outbound work, such as remote child sessions.
+- A wait trusts state, not wakes: read the state before sleeping and after
+  every wake, and bound waits whose wake can be lost (`RECHECK`, 250 ms,
+  bounds the approval and question waits). Prefer an event to a poll.
+- Accepting a request is not completing it, and a lost response does not
+  prove a mutation failed. Retry only operations whose identity makes that
+  safe.
+- Tools run with the server account's access. Check permissions before
+  effects, keep resources session-owned, and preserve evidence when
+  cancellation leaves an external effect uncertain. Managed workspaces are
+  not sandboxes. Keep browser, desktop, MCP, voice and remote integrations
+  lazy.
+- Viewer crates depend one way, as [ev-desk architecture](docs/ev-desk/README.md#crates)
+  describes and [check-crates.sh](scripts/check-crates.sh) enforces: `ev-live`
+  never draws, `ev-draw` and `ev-host` do not know each other, and `ev-ui`
+  joins them. Session and card policy stay in `ev-desk`. Compare feed and
+  styling changes in the showcase alongside headless tests.
+- A computer-use change updates, in the same commit: the `spec("computer",
+  ...)` text in `crates/ev-tools/src/integrations.rs`, the field descriptions
+  of `Request::schema()` in `crates/ev-computer/src/desktop/request.rs`,
+  [Computer control](docs/computer.md) and its
+  [reference](docs/computer-reference.md), and the verbs in
+  [tools.rs](crates/ev-live/src/row/tools.rs) for a new or renamed action.
+  Then sweep those surfaces so no sentence contradicts the new behavior; the
+  `ev-tools` documentation check only covers the operations table.
 
 ## Performance
 
-Keep UI rendering responsive and idle clients idle. Do not perform blocking I/O
-or repeatedly scan full histories in rendering paths. Caches are derived data, never an
-independent authority.
+Keep rendering responsive and idle clients idle: no blocking I/O or full
+history scans on rendering paths, and caches are derived data, never an
+authority. Compare the same workload before and after on the same machine in
+release. Do not infer a speedup from fewer lines, more crates or one noisy
+run, and keep the evidence for complexity added to a hot path.
 
-Compare the same workload before and after on the same machine and build
-profile. Measure relevant latency, allocation, and resource use. Do not
-infer a speedup from fewer lines, a new crate, or one noisy run. Keep
-evidence for complexity introduced to optimize a hot path. Splitting code
-into more crates is not a speedup by itself.
-
-```sh
-make view-perf
-```
-
-Real frame benchmarks require a quiet macOS GUI session. Linux headless tests do
-not establish real font or frame performance. Frame execution time also does not
-establish delivery cadence: for scrolling complaints, capture consecutive frame
-start times during continuous wheel input in a visible window. Compare the same
-input rate, display, window geometry, and feed position; check missed refresh
-slots even when individual frames are fast. Keep post-input clock activity
-bounded, and do not present unchanged scenes on fixed-refresh displays merely to
-keep the clock running.
-
-Include the performance table in the PR. The harness is `ev-gauge`; the
-cases are in [perf.rs](crates/ev-desk/src/perf.rs) and in the `perf.rs` of
-each viewer crate (for example [ev-live](crates/ev-live/src/perf.rs) and
-[ev-ui](crates/ev-ui/src/perf.rs)). Do not raise budgets to hide a
-regression. `make view-perf-baseline` changes the expected baseline only
-for an intentional, explained change. The baseline is
-[desk-baseline.json](perf/desk-baseline.json); [perf/README.md](perf/README.md)
-keeps the old viewer's numbers as a historical record.
+- `make view-perf` runs the viewer's frame cases in a quiet macOS GUI
+  session against [desk-baseline.json](perf/desk-baseline.json). Put its
+  table in the pull request. Never raise a budget to hide a regression;
+  `make view-perf-baseline` is for an intentional, explained change. See
+  [perf/README.md](perf/README.md).
+- `make server-perf-compare BASE=<rev>` compares the server benchmarks of
+  `<rev>` and the working tree after a server hot-path change. Treat it as
+  advice and repeat a flagged row; a cost quoted in a code comment names
+  the bench case that measured it.
+- Frame time is not delivery cadence. For a scrolling complaint, record
+  consecutive frame start times during continuous wheel input in a visible
+  window, and check missed refresh slots even when frames are fast.

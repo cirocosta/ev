@@ -559,6 +559,25 @@ impl SubscriberWalk {
     }
 }
 
+/// Subscriber teardown latency while a publisher walks the senders.
+///
+/// Run it alone on a quiet machine with at least two available CPUs, so
+/// the publisher and teardown threads run concurrently:
+///
+/// ```text
+/// cargo test --release -p ev-session --features perf --lib -- \
+///   --ignored --nocapture --exact session_perf::bench_subscriber_drop
+/// ```
+///
+/// Each `EV_FANOUT_DROP` row reports p95 and p99 teardown latency in
+/// nanoseconds. The teardown thread starts its timer after the publisher's
+/// start marker. The `walk_observed` row covers drops whose phase check
+/// still sees an active sender walk; that atomic read is inside the timer,
+/// before teardown can attempt the registry lock, and the publisher can
+/// finish the walk in that interval. The idle row uses controls from the
+/// same accepted pairs, with the same watcher count and a queued frame.
+/// Both rows count every attempted pair after warmup, including misses
+/// where the phase check did not see the walk.
 #[test]
 #[ignore = "manual two-CPU teardown latency measurement"]
 fn bench_subscriber_drop() {
