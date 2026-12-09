@@ -215,10 +215,9 @@ other users, and does not fall back to a non-tailnet interface.
 
 To keep the Tailscale listener but stop announcements, use
 `ev serve --tailscale-announce=false` or set `"tailscale_announce": false`
-in `~/.ev/settings.json` and restart the server. For troubleshooting,
-start the server with `EV_TAILSCALE_DEBUG=1` to log a missing interface
-or interface binding failure once. Refused or timed-out connections
-stay silent.
+in `~/.ev/settings.json` and restart the server. The server logs a
+missing interface or an interface binding failure once. Refused or
+timed-out connections stay silent.
 
 ### SSH workers
 
