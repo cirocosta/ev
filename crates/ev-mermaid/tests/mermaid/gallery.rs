@@ -2,7 +2,7 @@
 //! `.mmd` file in `$EV_MERMAID_GALLERY` to an SVG beside it, in the dark
 //! palette, with text measured at a fixed advance close to IBM Plex Sans.
 //!
-//! cargo test -p ev-mermaid --test mermaid gallery:: -- --ignored
+//! `cargo test -p ev-mermaid --test mermaid gallery:: -- --ignored`
 
 use ev_mermaid::{FixedWidth, svg};
 
