@@ -8,13 +8,15 @@ root.
 
 Cargo builds the `dev` profile, which you iterate with. Make builds
 `release`, which you install, package and measure. There are no other
-profiles.
+profiles. `make install` builds release incrementally, for rebuilds about
+3x faster and a slightly slower local build; `make macos-app` and the perf
+targets build it in full.
 
 ```sh
 cargo build                          # target/debug/ev
 cargo build -p ev-desk               # target/debug/ev-view (macOS)
 cargo run -p ev-desk -- showcase     # the viewer's synthetic states
-make install                         # release ev, and ev.app on macOS
+make install                         # release ev, and ev.app on macOS (incremental)
 ```
 
 An edit rebuilds a dev binary in seconds; a release rebuild takes tens of

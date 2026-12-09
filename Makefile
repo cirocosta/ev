@@ -21,6 +21,11 @@ endif
 VIEW_BIN = $(CARGO_TARGET_DIR)/release/ev-view
 
 # native install needs no cross toolchain; portable workers are explicit.
+# install builds release incrementally, so an edit rebuilds the local ev and
+# ev.app in seconds rather than tens of seconds. that costs about 10% on ui
+# frame paths and 1.5% on server paths; view, macos-app and the perf targets
+# build without it.
+install: export CARGO_PROFILE_RELEASE_INCREMENTAL := true
 install:
 	scripts/install.sh
 	$(if $(INSTALL_VIEW),$(MAKE) $(INSTALL_VIEW))
