@@ -71,7 +71,7 @@ main() {
     local root output hash
     root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
     cd "$root"
-    cache=${EV_WORKER_CACHE:-"$root/.agi.local/workers"}
+    cache="$root/.agi.local/workers"
     output=${WORKER_OUTPUT:-"${CARGO_TARGET_DIR:-target}/worker-artifacts"}
     jobs=${WORKER_JOBS:-4}
     check_prerequisites
