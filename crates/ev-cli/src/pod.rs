@@ -26,15 +26,12 @@ pub fn open(session: &SessionInfo, remote: bool) -> Result<()> {
         ));
     }
     if provider == Some(ev_remote::compute::DOCKER) {
-        let docker = std::env::var_os("EV_DOCKER").unwrap_or_else(|| "docker".into());
-        return container(session, remote, &docker);
+        return container(session, remote, OsStr::new("docker"));
     }
     if provider == Some(ev_remote::compute::SSH) {
-        let ssh = std::env::var_os("EV_SSH").unwrap_or_else(|| "ssh".into());
-        return machine(session, remote, &ssh);
+        return machine(session, remote, OsStr::new("ssh"));
     }
-    let kubectl = std::env::var_os("EV_KUBECTL").unwrap_or_else(|| "kubectl".into());
-    shell(session, remote, &kubectl)
+    shell(session, remote, OsStr::new("kubectl"))
 }
 
 fn shell(session: &SessionInfo, remote: bool, kubectl: &OsStr) -> Result<()> {

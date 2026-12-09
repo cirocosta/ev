@@ -338,8 +338,7 @@ The server drives each provider through a program on its own machine:
 `kubectl`, `docker`, or `ssh`. It places a static Linux `ev`, the worker,
 in the instance and talks to it over that program's exec channel. Nothing
 is published on the network, and any image with `sh` and the usual core
-utilities works. To use another program, set `EV_KUBECTL`, `EV_DOCKER`, or
-`EV_SSH` in the server's environment.
+utilities works. The server finds each program on its `PATH`.
 
 | Provider | Instance | Isolation that ev sets |
 | --- | --- | --- |

@@ -24,7 +24,7 @@ const PULL: Duration = Duration::from_mins(30);
 /// kubectl's request timeout bounds its calls.
 const CONTROL: Duration = Duration::from_mins(1);
 
-/// The `docker` that drives containers; `EV_DOCKER` selects another program.
+/// The `docker` that drives containers.
 #[derive(Debug, Clone)]
 pub struct Docker {
     program: PathBuf,
@@ -33,7 +33,7 @@ pub struct Docker {
 impl Default for Docker {
     fn default() -> Self {
         Self {
-            program: std::env::var_os("EV_DOCKER").map_or_else(|| "docker".into(), PathBuf::from),
+            program: "docker".into(),
         }
     }
 }
