@@ -169,8 +169,14 @@ pub trait Prepare: Send + Sync + 'static {
     /// prepared. Must not shape text.
     fn estimate(&self, row: &Self::Row, width: f32) -> f32;
 
-    /// Builds the row's chunk for `cx.width`. Must stay well under 2 ms:
-    /// the application splits big content into several rows.
+    /// Whether an unprepared row may use the UI thread's inline budget.
+    /// Return false for rows that depend on expensive work beyond their text.
+    fn allow_inline(&self, _row: &Self::Row) -> bool {
+        true
+    }
+
+    /// Builds the row's chunk for `cx.width`. Inline prepares must stay
+    /// well under 2 ms: the application splits big content into several rows.
     fn prepare(&self, row: &Self::Row, cx: &mut PrepareCx<'_>) -> Prepared;
 }
 

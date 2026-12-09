@@ -11,12 +11,10 @@
 //! | `Image` | the application: PNG, JPEG, GIF and WebP |
 //! | `Binary`, `TooLarge` | nothing: [`unavailable`] says why |
 //!
-//! The editor accepts UTF-8 text of at most 1 MiB ([`MAX_TEXT_BYTES`]); a
-//! larger or binary file does not open in either view, and the message is the
-//! server's: `file must be UTF-8 text of at most 1 MB`. A Markdown file
-//! has its own limits, from the product: 256 KiB, 4000 lines, and nesting of
-//! 32 levels ([`markdown_preflight`]); over them the preview says
-//! `Preview unavailable: <reason>. Use Edit.`
+//! The editor accepts UTF-8 text of at most 2.5 MiB ([`MAX_TEXT_BYTES`]);
+//! larger or binary files do not open in either view. A Markdown preview
+//! has its own line and nesting limits ([`markdown_preflight`]); over
+//! them the preview says `Preview unavailable: <reason>. Use Edit.`
 //!
 //! # The widget
 //!
@@ -32,11 +30,12 @@ use ev_ui::{Id, PaintCx, Ui};
 use crate::editor::{EditEnv, Editor, EditorResponse};
 
 /// The most text, in bytes, that the editor and the source preview accept.
-pub const MAX_TEXT_BYTES: usize = 1 << 20;
+// keep in sync with the native file service's decoded-text limit.
+pub const MAX_TEXT_BYTES: usize = 2560 * 1024;
 /// The most a Markdown document may weigh for the rendered preview.
-pub const MARKDOWN_MAX_BYTES: usize = 256 * 1024;
+pub const MARKDOWN_MAX_BYTES: usize = MAX_TEXT_BYTES;
 /// The most lines a Markdown document may have for the rendered preview.
-pub const MARKDOWN_MAX_LINES: usize = 4000;
+pub const MARKDOWN_MAX_LINES: usize = 40_000;
 /// The deepest nesting (quotes, or indentation in half levels) the rendered
 /// preview draws.
 pub const MARKDOWN_MAX_DEPTH: usize = 32;
@@ -81,7 +80,7 @@ pub fn classify(path: &str, bytes: &[u8]) -> PreviewKind {
 pub fn unavailable(kind: PreviewKind) -> Option<&'static str> {
     match kind {
         PreviewKind::Binary | PreviewKind::TooLarge => {
-            Some("Preview unavailable: file must be UTF-8 text of at most 1 MB.")
+            Some("Preview unavailable: file must be UTF-8 text of at most 2.5 MiB.")
         }
         _ => None,
     }
@@ -92,10 +91,10 @@ pub fn unavailable(kind: PreviewKind) -> Option<&'static str> {
 /// Edit.`.
 pub fn markdown_preflight(source: &str) -> Result<(), String> {
     if source.len() > MARKDOWN_MAX_BYTES {
-        return Err("document exceeds 256 KiB".into());
+        return Err("document exceeds 2.5 MiB".into());
     }
     if source.lines().count() > MARKDOWN_MAX_LINES {
-        return Err("document exceeds 4000 lines".into());
+        return Err("document exceeds 40000 lines".into());
     }
     // front matter is metadata, not nesting
     let body = source
@@ -190,7 +189,7 @@ mod tests {
     fn the_messages_are_the_products() {
         assert_eq!(
             unavailable(PreviewKind::Binary),
-            Some("Preview unavailable: file must be UTF-8 text of at most 1 MB.")
+            Some("Preview unavailable: file must be UTF-8 text of at most 2.5 MiB.")
         );
         assert_eq!(
             unavailable(PreviewKind::TooLarge),
@@ -198,8 +197,8 @@ mod tests {
         );
         assert_eq!(unavailable(PreviewKind::Source), None);
         assert_eq!(
-            markdown_unavailable("document exceeds 4000 lines"),
-            "Preview unavailable: document exceeds 4000 lines. Use Edit."
+            markdown_unavailable("document exceeds 40000 lines"),
+            "Preview unavailable: document exceeds 40000 lines. Use Edit."
         );
     }
 
@@ -209,12 +208,12 @@ mod tests {
         let big = "a".repeat(MARKDOWN_MAX_BYTES + 1);
         assert_eq!(
             markdown_preflight(&big),
-            Err("document exceeds 256 KiB".into())
+            Err("document exceeds 2.5 MiB".into())
         );
         let tall = "a\n".repeat(MARKDOWN_MAX_LINES + 1);
         assert_eq!(
             markdown_preflight(&tall),
-            Err("document exceeds 4000 lines".into())
+            Err("document exceeds 40000 lines".into())
         );
         let deep = format!("{}x\n", ">".repeat(MARKDOWN_MAX_DEPTH + 1));
         assert_eq!(

@@ -214,9 +214,9 @@ operate on that skill's directory instead.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
-| `GET /v1/sessions/{id}/file` | client | A text file's content and `version`, with optional `git_head`. Use `git_head=defer` for working text without Git. |
+| `GET /v1/sessions/{id}/file` | client | Up to 2.5 MiB of UTF-8 text, with `version` and optional `git_head`. Use `git_head=defer` for working text without Git. |
 | `GET /v1/sessions/{id}/file/head` | client | The deferred Git baseline. Pass `path` and the earlier `head_version` as the `version` query parameter. |
-| `PUT /v1/sessions/{id}/file` | client | Saves a text file. Body: `path`, `content`, `version`, `git_head`; at most 6 MiB plus 64 KiB. A `version` that is no longer current answers `409`. |
+| `PUT /v1/sessions/{id}/file` | client | Saves up to 2.5 MiB of UTF-8 text. Body: `path`, `content`, `version`, optional `git_head` (ignored); at most 15 MiB plus 64 KiB. A stale `version` answers `409`. |
 | `GET /v1/sessions/{id}/files` | client | One directory's entries (`name`, `directory`). At most 2000 entries; `truncated` says when more exist. |
 | `GET /v1/sessions/{id}/files/status` | client | Git status of one directory's entries. |
 | `GET /v1/sessions/{id}/files/all` | client | Every file path in the working directory, up to 50,000. |

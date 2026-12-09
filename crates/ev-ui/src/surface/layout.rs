@@ -345,6 +345,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         else {
             return false;
         };
+        if !self.prepare.allow_inline(&row) {
+            return false;
+        }
         let key = JobKey {
             id: row.id(),
             // what the index holds says what the row was last known to

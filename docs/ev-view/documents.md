@@ -87,13 +87,14 @@ unavailable: <reason>. Use Edit.`
 
 | Limit | Value |
 | --- | --- |
-| Document size | 256 KiB |
-| Lines | 4000 |
+| Document size | 2.5 MiB |
+| Lines | 40,000 |
 | Nesting | 32 levels |
-| Mermaid diagrams | 50; each at most 16 KiB and 768 structural marks (newlines, `;`, `-`, `[`, `(`, `{`) |
-| List | 128 items |
-| Table | 128 rows, 16 columns |
-| One block other than a Mermaid diagram | 16 KiB |
+| Mermaid diagrams | 500; each at most 16 KiB and 768 structural marks (newlines, `;`, `-`, `[`, `(`, `{`) |
+| List | 1,280 items |
+| Table | 1,280 body rows, 16 columns |
+| List, table, or block quote | 160 KiB of parsed content, including formatting overhead |
+| Individual paragraph, list item, table row, or ordinary code block | 16 KiB of parsed content |
 | Images loaded | 8 |
 
 A Mermaid diagram over its byte or mark limit shows its source instead;
@@ -108,7 +109,7 @@ Override Mermaid limits in the viewer machine's `$EV_HOME/settings.json`
 ```json
 {
   "preview": {
-    "max_mermaid_diagrams": 50,
+    "max_mermaid_diagrams": 500,
     "max_mermaid_bytes": 16384,
     "max_mermaid_marks": 768
   }
@@ -235,8 +236,11 @@ stays in the editor, and the notice names what to do:
 | Another client controls the session | **Take control to save** |
 | Closing with unsaved edits | **Save**, **Discard draft**, **Cancel** |
 
-The editor accepts UTF-8 text files of at most 1 MiB (the server's error
-says `1 MB`). Binary files and larger files do not open.
+The editor opens UTF-8 text files of at most 2.5 MiB on updated servers.
+Binary files and larger files do not open. Update both Desk and the server
+for large files: older servers enforce a lower file size limit, and older
+clients can reject large responses that contain both working text and Git HEAD.
+The editor does not show changed-line marks when either version exceeds 2 MiB.
 
 ## For contributors
 
