@@ -4,7 +4,8 @@ fn parse(s: &str) -> Result<gantt::Diagram, ev_mermaid::Error> {
 }
 #[test]
 fn documentation_corpus() {
-    let examples: Vec<String> = serde_json::from_str(include_str!("../pele/gantt-docs.json")).unwrap();
+    let examples: Vec<String> =
+        serde_json::from_str(include_str!("../pele/gantt-docs.json")).unwrap();
     for (i, example) in examples.iter().enumerate() {
         let d = parse(example).unwrap_or_else(|e| panic!("example {i}: {e}"));
         let scene = gantt::draw(&d, &FixedWidth(0.6));
