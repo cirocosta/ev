@@ -772,38 +772,12 @@ pub(crate) struct FlushHandle {
 }
 
 impl FlushHandle {
-    #[cfg(all(target_os = "macos", feature = "probe"))]
-    fn hold_quit_probe(&self) {
-        let Some(root) = std::env::var_os("EV_DESK_QUIT_PROBE") else {
-            return;
-        };
-        let root = std::path::PathBuf::from(root);
-        // Only a disposable workbench rooted under the explicit probe directory.
-        if !root.is_absolute() || !self.records.workbench().starts_with(root.join("state")) {
-            return;
-        }
-        let hold = root.join("hold-write");
-        if !hold.is_file() {
-            return;
-        }
-        eprintln!(
-            "Desk quit probe: write held; remove {} to release",
-            hold.display()
-        );
-        let until = std::time::Instant::now() + Duration::from_secs(60);
-        while hold.is_file() && std::time::Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(25));
-        }
-    }
-
     pub(crate) fn flush_generation(&self) -> (u64, Result<(), crate::record::FlushError>) {
         #[cfg(test)]
         if let Err(TryLockError::WouldBlock) = self.shared.turn.try_lock() {
             self.shared.gate.placed();
         }
         let _turn = lock(&self.shared.turn);
-        #[cfg(all(target_os = "macos", feature = "probe"))]
-        self.hold_quit_probe();
         write_now(
             &self.shared,
             &self.recorder,
