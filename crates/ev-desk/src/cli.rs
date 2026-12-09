@@ -10,7 +10,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview [--capture DIR] | showcase [--gallery composers|controls|changes|home | --browser] [--window WxH] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR] [--layout DIR] [--guides LIST] [--only POSE,...]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview [--capture DIR] | showcase [--gallery composers|controls|changes|home | --browser] [--window WxH] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR] [--layout DIR] [--guides LIST] [--only POSE,...] | --measure selection [--trace] [--stay] [--edge top] [--mail hold|deliver] [--persist hold|write]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -71,6 +71,33 @@ pub struct Showcase {
     /// With `auto`: take only the poses whose names contain one of these
     /// fragments, and skip the measured phases. Empty takes every pose.
     pub only: Vec<String>,
+    /// A native timing run in place of the showcase.
+    pub measure: Option<Measure>,
+}
+
+/// `showcase --measure`: a native timing run in place of the showcase, in
+/// a build with the `perf` feature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Measure {
+    /// `selection`: a selection drag across history beside a streaming pane.
+    Selection(SelectionMeasure),
+}
+
+/// The options of `--measure selection`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SelectionMeasure {
+    /// `--trace`: match each painted selection to its Metal presentation.
+    pub trace: bool,
+    /// `--stay`: leave the window open after the report.
+    pub stay: bool,
+    /// `--edge top`: start lower and hold the pointer above the feed.
+    pub edge: bool,
+    /// `--mail hold|deliver`: stage a hidden file tab, whose file arrives
+    /// during the drag with `deliver` (`Some(true)`).
+    pub mail: Option<bool>,
+    /// `--persist hold|write`: seed private records, whose draft changes
+    /// during the drag with `write` (`Some(true)`).
+    pub persist: Option<bool>,
 }
 
 impl Default for Showcase {
@@ -89,6 +116,7 @@ impl Default for Showcase {
             layout: None,
             guides: None,
             only: Vec::new(),
+            measure: None,
         }
     }
 }
@@ -240,6 +268,7 @@ fn monitor(args: &[&str]) -> Result<Command, Error> {
 /// `showcase` takes its numbers as `--flag N` or `--flag=N`.
 fn showcase(args: &[&str]) -> Result<Command, Error> {
     let mut out = Showcase::default();
+    let mut measure = MeasureFlags::default();
     let mut words = args.iter().copied();
     while let Some(word) = words.next() {
         let (flag, inline) = match word.split_once('=') {
@@ -252,6 +281,14 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
         }
         if flag == "--auto" && inline.is_none() {
             out.auto = true;
+            continue;
+        }
+        if flag == "--trace" && inline.is_none() {
+            measure.trace = true;
+            continue;
+        }
+        if flag == "--stay" && inline.is_none() {
+            measure.stay = true;
             continue;
         }
         let value = inline.or_else(|| words.next()).ok_or(Error::Usage)?;
@@ -285,14 +322,20 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
                     return Err(Error::Usage);
                 }
             }
+            "--measure" => measure.name = Some(value),
+            "--edge" if value == "top" => measure.edge = true,
+            "--mail" => measure.mail = Some(choice(value, "hold", "deliver")?),
+            "--persist" => measure.persist = Some(choice(value, "hold", "write")?),
             _ => return Err(Error::Usage),
         }
     }
+    out.measure = measure.run()?;
     let captures = out.screenshot.is_some()
         || out.layout.is_some()
         || out.guides.is_some()
         || !out.only.is_empty();
     if (captures && !out.auto)
+        || (out.measure.is_some() && (out.auto || out.gallery.is_some()))
         || (out.gallery.is_some() && out.auto)
         || (out.browser
             && (out.gallery.is_some() || out.auto || out.sessions == 0 || out.follows == 0))
@@ -300,6 +343,49 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
         return Err(Error::Usage);
     }
     Ok(Command::Showcase(out))
+}
+
+/// The `--measure` flags of `showcase` as given, before they are checked
+/// against the run they belong to.
+#[derive(Default)]
+struct MeasureFlags<'a> {
+    name: Option<&'a str>,
+    trace: bool,
+    stay: bool,
+    edge: bool,
+    mail: Option<bool>,
+    persist: Option<bool>,
+}
+
+impl MeasureFlags<'_> {
+    /// The run they ask for: `None` without `--measure`, and a usage error
+    /// for an option without `--measure` or of another run.
+    fn run(self) -> Result<Option<Measure>, Error> {
+        let selection = self.edge || self.mail.is_some() || self.persist.is_some();
+        match self.name {
+            None if self.trace || self.stay || selection => Err(Error::Usage),
+            None => Ok(None),
+            Some("selection") => Ok(Some(Measure::Selection(SelectionMeasure {
+                trace: self.trace,
+                stay: self.stay,
+                edge: self.edge,
+                mail: self.mail,
+                persist: self.persist,
+            }))),
+            Some(_) => Err(Error::Usage),
+        }
+    }
+}
+
+/// One of two named values: `off` is false and `on` is true.
+fn choice(value: &str, off: &str, on: &str) -> Result<bool, Error> {
+    if value == off {
+        Ok(false)
+    } else if value == on {
+        Ok(true)
+    } else {
+        Err(Error::Usage)
+    }
 }
 
 /// A window size as `WIDTHxHEIGHT` in logical pixels, each at least 100,
@@ -620,6 +706,77 @@ mod tests {
                 Err(Error::Usage),
                 "{bad}"
             );
+        }
+    }
+
+    fn measure_of(args: &[&str]) -> Option<Measure> {
+        let Command::Showcase(show) = ok(args) else {
+            panic!("showcase");
+        };
+        show.measure
+    }
+
+    #[test]
+    fn showcase_takes_the_selection_measurement() {
+        assert_eq!(measure_of(&["showcase"]), None);
+        assert_eq!(
+            measure_of(&["showcase", "--measure", "selection"]),
+            Some(Measure::Selection(SelectionMeasure::default()))
+        );
+        assert_eq!(
+            measure_of(&[
+                "showcase",
+                "--measure=selection",
+                "--trace",
+                "--stay",
+                "--edge",
+                "top",
+            ]),
+            Some(Measure::Selection(SelectionMeasure {
+                trace: true,
+                stay: true,
+                edge: true,
+                ..SelectionMeasure::default()
+            }))
+        );
+        assert_eq!(
+            measure_of(&[
+                "showcase",
+                "--mail=deliver",
+                "--persist",
+                "hold",
+                "--measure",
+                "selection",
+            ]),
+            Some(Measure::Selection(SelectionMeasure {
+                mail: Some(true),
+                persist: Some(false),
+                ..SelectionMeasure::default()
+            }))
+        );
+        assert_eq!(
+            measure_of(&["showcase", "--measure", "selection", "--mail", "hold"]),
+            Some(Measure::Selection(SelectionMeasure {
+                mail: Some(false),
+                ..SelectionMeasure::default()
+            }))
+        );
+        for args in [
+            vec!["showcase", "--measure"],
+            vec!["showcase", "--measure", "scroll"],
+            vec!["showcase", "--trace"],
+            vec!["showcase", "--stay"],
+            vec!["showcase", "--edge", "top"],
+            vec!["showcase", "--mail", "deliver"],
+            vec!["showcase", "--persist", "write"],
+            vec!["showcase", "--measure", "selection", "--trace=on"],
+            vec!["showcase", "--measure", "selection", "--edge", "bottom"],
+            vec!["showcase", "--measure", "selection", "--mail", "send"],
+            vec!["showcase", "--measure", "selection", "--persist", "on"],
+            vec!["showcase", "--measure", "selection", "--auto"],
+            vec!["showcase", "--measure", "selection", "--gallery", "home"],
+        ] {
+            assert_eq!(parse(&args), Err(Error::Usage), "{args:?}");
         }
     }
 

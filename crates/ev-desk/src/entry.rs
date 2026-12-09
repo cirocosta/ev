@@ -280,16 +280,8 @@ fn showcase_command(args: &cli::Showcase) -> u8 {
             }
         };
     }
-    #[cfg(feature = "perf")]
-    if let Ok(capture) = std::env::var("EV_DESK_SELECTION_MEASURE") {
-        return match capture.as_str() {
-            "on" => crate::selection_run::run(args, true),
-            "off" => crate::selection_run::run(args, false),
-            _ => {
-                eprintln!("EV_DESK_SELECTION_MEASURE expects on or off");
-                2
-            }
-        };
+    if let Some(measure) = args.measure {
+        return measure_command(args, measure);
     }
     if args.auto {
         return crate::auto::run(args);
@@ -307,6 +299,20 @@ fn showcase_command(args: &cli::Showcase) -> u8 {
         setup.browser_url = args.browser.then(|| ev_host::BROWSER_BLANK_URL.to_owned());
     }
     crate::window::run(setup, None, None)
+}
+
+/// `showcase --measure`: a native timing run instead of the showcase.
+#[cfg(all(target_os = "macos", feature = "perf"))]
+fn measure_command(args: &cli::Showcase, measure: cli::Measure) -> u8 {
+    match measure {
+        cli::Measure::Selection(selection) => crate::selection_run::run(args, selection),
+    }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "perf")))]
+fn measure_command(_: &cli::Showcase, _: cli::Measure) -> u8 {
+    eprintln!("ev-view: no measurement runs are built: build with --features perf");
+    2
 }
 
 #[cfg(not(target_os = "macos"))]

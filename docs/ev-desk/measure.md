@@ -10,8 +10,8 @@ Use the same visible display and window size for both runs.
 
 ```sh
 cargo build --release -p ev-desk --features perf
-EV_DESK_SELECTION_MEASURE=off target/release/ev-view showcase
-EV_DESK_SELECTION_MEASURE=on target/release/ev-view showcase
+target/release/ev-view showcase --measure selection
+target/release/ev-view showcase --measure selection --trace
 ```
 
 The fixture drags across history while a second visible pane follows its
@@ -21,10 +21,10 @@ its earliest reported Metal presentation. It counts effective inputs that
 never produced a new paint separately from missing drawable reports. The
 timing starts on the synthetic input producer and ends at Metal's drawable
 timestamp. It omits hardware input, window-server input delivery and scanout
-measurement. Set `EV_DESK_SELECTION_MEASURE_STAY=1` to leave the window open
-after the report for a visual check.
+measurement. Add `--stay` to leave the window open after the report for a
+visual check.
 
-Set `EV_DESK_SELECTION_EDGE=top` in both runs to start lower in the feed,
+Add `--edge top` to both runs to start lower in the feed,
 then hold the pointer above the viewport until the selection reaches the
 top. This run checks the final scroll position and exact selected text.
 The trace separately reports display gaps and application-to-display
@@ -36,14 +36,13 @@ lock is part of atlas time. For a resize transaction, the wait for scheduling
 is measured separately. Commit entry to reported display includes GPU
 execution and display scheduling.
 
-To measure a file completion during the same drag, set
-`EV_DESK_SELECTION_MAIL=hold` for the control or
-`EV_DESK_SELECTION_MAIL=deliver` for the pressure run. Both stage the same
+To measure a file completion during the same drag, add `--mail hold` for
+the control or `--mail deliver` for the pressure run. Both stage the same
 hidden text tab. The pressure run releases a synthetic 1 MB file through the
 usual Desk inbox halfway through input. The report verifies the version, byte
 count, and adoption during the drag, and shows costs for the adopting frame.
 
-From the checkout, set `EV_DESK_SELECTION_PERSIST=hold` or `write` to add a
+From the checkout, add `--persist hold` or `--persist write` for a
 private seeded workbench. Both modes use fresh records under
 `.agi.local/selection-persist`. The write case changes a hidden draft twice and
 verifies successful background enqueues during the drag. The report checks
