@@ -1023,10 +1023,7 @@ impl App {
         if crate::view::linux_preview(args) && std::env::var_os("SDL_VIDEODRIVER").is_none() {
             command.env("SDL_VIDEODRIVER", "x11");
         }
-        command
-            .args(args)
-            .env("EV_BIN", &executable)
-            .env_remove("EV_VIEW_EXEC");
+        command.args(args).env_remove("EV_VIEW_EXEC");
         let unstarted = |error: std::io::Error| {
             Error::Message(format!(
                 "cannot start {VIEWER}: {error}; install it beside ev or on PATH"
