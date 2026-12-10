@@ -54,6 +54,7 @@ pub mod keys;
 pub mod log;
 mod machine_ops;
 pub mod md_preview;
+mod md_preview_disk;
 mod md_preview_ops;
 pub mod memory_ops;
 pub mod mention;

@@ -8,6 +8,8 @@
 //! words here, once, and the application matches on a type.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use ev_client::Error;
 use ev_protocol::FileContent;
@@ -15,6 +17,167 @@ use ev_protocol::FileContent;
 use crate::request::{RequestError, client_error_text};
 
 pub use ev_protocol::MAX_FILE_BYTES;
+
+/// A conditional working-file read, stamped by the connection that supplied it.
+#[derive(Debug)]
+pub struct FileCheck {
+    pub(crate) file: Option<FileContent>,
+    pub(crate) legacy: bool,
+    pub(crate) current: Option<Arc<AtomicBool>>,
+}
+
+impl FileCheck {
+    pub fn new(file: Option<FileContent>) -> Self {
+        Self {
+            file,
+            legacy: false,
+            current: None,
+        }
+    }
+}
+
+/// Changes to a watched disk file. An error keeps the last successful text.
+#[derive(Debug, Default)]
+pub struct FileWatchState {
+    pub file: Option<Arc<FileContent>>,
+    pub error: Option<FileReadError>,
+    current: Option<Arc<AtomicBool>>,
+}
+
+impl FileWatchState {
+    pub fn is_current(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_none_or(|current| current.load(Ordering::Acquire))
+    }
+
+    pub fn route(&self) -> Option<crate::source::FolderRoute> {
+        self.current
+            .as_ref()
+            .map(|current| crate::source::FolderRoute(Arc::clone(current)))
+    }
+}
+
+/// A visible consumer's read loop. Dropping it prevents new file requests.
+pub struct FileWatch {
+    slot: Option<crate::Slot<FileWatchState>>,
+    requests: crate::FileRequests,
+    cancel: tokio_util::sync::CancellationToken,
+}
+
+impl FileWatch {
+    pub(crate) fn new(
+        slot: crate::Slot<FileWatchState>,
+        requests: crate::FileRequests,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Self {
+        Self {
+            slot: Some(slot),
+            requests,
+            cancel,
+        }
+    }
+
+    pub fn slot(&self) -> &crate::Slot<FileWatchState> {
+        self.slot.as_ref().expect("watch slot")
+    }
+}
+
+impl Drop for FileWatch {
+    fn drop(&mut self) {
+        let slot = self.slot.take().expect("watch slot");
+        slot.watch(false);
+        self.cancel.cancel();
+        self.requests.retire_watch(slot);
+    }
+}
+
+pub(crate) async fn follow_file(
+    requests: crate::FileRequests,
+    session: crate::SessionKey,
+    path: String,
+    initial_version: String,
+    initial_route: Option<crate::FolderRoute>,
+    slot: crate::Slot<FileWatchState>,
+    cancel: tokio_util::sync::CancellationToken,
+) {
+    const INTERVAL: Duration = Duration::from_millis(250);
+    const SLOW: Duration = Duration::from_secs(2);
+    const BACKOFF: Duration = Duration::from_secs(4);
+    let mut version = initial_version;
+    let mut file = None;
+    let mut current = initial_route.map(|route| route.0);
+    let mut error = None;
+    let mut delay = INTERVAL;
+    let mut legacy = false;
+    while !cancel.is_cancelled() {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        requests.check_file(
+            &session,
+            &path,
+            &version,
+            current
+                .as_ref()
+                .map(|route| crate::FolderRoute(Arc::clone(route))),
+            cancel.clone(),
+            move |answer| {
+                let _ = send.send(answer);
+            },
+        );
+        let answer = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return,
+            answer = receive => match answer {
+                Ok(answer) => answer,
+                Err(_) => return,
+            },
+        };
+        match answer {
+            Ok(check) => {
+                let moved = match (&current, &check.current) {
+                    (Some(before), Some(now)) => !Arc::ptr_eq(before, now),
+                    _ => false,
+                };
+                legacy = check.legacy || (legacy && !moved && check.file.is_some());
+                delay = if legacy { SLOW } else { INTERVAL };
+                let changed = check.file.filter(|new| new.version != version);
+                current = check.current;
+                let recovered = error.take().is_some();
+                let publish = changed.is_some() || recovered || moved;
+                if let Some(new) = changed {
+                    version.clone_from(&new.version);
+                    file = Some(Arc::new(new));
+                }
+                if publish {
+                    slot.publish(Arc::new(FileWatchState {
+                        file: file.clone(),
+                        error: None,
+                        current: current.clone(),
+                    }));
+                }
+            }
+            Err(next) => {
+                // An old server may do Git work even for a check with no useful answer.
+                delay = (delay * 2)
+                    .min(BACKOFF)
+                    .max(if legacy { SLOW } else { INTERVAL });
+                if error.as_ref() != Some(&next) {
+                    error = Some(next);
+                    slot.publish(Arc::new(FileWatchState {
+                        file: file.clone(),
+                        error: error.clone(),
+                        current: current.clone(),
+                    }));
+                }
+            }
+        }
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return,
+            () = tokio::time::sleep(delay) => {},
+        }
+    }
+}
 
 /// Why the server does not serve a file as text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

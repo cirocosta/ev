@@ -120,6 +120,7 @@ struct State {
     /// The text and version of a file, by session and path; a save that
     /// names another version is refused `conflict`.
     files: HashMap<(String, String), (String, String)>,
+    file_check_gates: HashMap<(String, String), ResponseGate>,
     /// What reading a file answers instead of its text: status, code, words.
     file_refusals: HashMap<(String, String), (u16, String, String)>,
     /// What a route outside the session's own answers, by method and path
@@ -222,6 +223,7 @@ impl FakeServer {
                 dirs: HashMap::new(),
                 statuses: HashMap::new(),
                 files: HashMap::new(),
+                file_check_gates: HashMap::new(),
                 file_refusals: HashMap::new(),
                 listing: b"[]".to_vec(),
                 etag: 1,
@@ -432,6 +434,24 @@ impl FakeServer {
             s.files
                 .insert((id.into(), path.into()), (content.into(), version.into()));
         });
+    }
+
+    /// Holds the next conditional read after capturing the file it will return.
+    pub fn hold_next_file_check(&self, id: &str, path: &str) -> HeldResponse {
+        let (entered, observed) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let old = self.shared.state.lock().file_check_gates.insert(
+            (id.into(), path.into()),
+            ResponseGate {
+                entered,
+                release: held,
+            },
+        );
+        assert!(old.is_none(), "the file check is already held");
+        HeldResponse {
+            entered: observed,
+            release,
+        }
     }
 
     /// The text and version of a file now.
@@ -1157,20 +1177,39 @@ async fn file_route(
         .map(percent_decoded)
         .unwrap_or_default();
     if request.method == "GET" {
-        let (held, refusal) = {
-            let state = shared.state.lock();
+        let known = query
+            .split('&')
+            .find_map(|p| p.strip_prefix("known_version="))
+            .map(percent_decoded);
+        let (file, refusal, gate) = {
+            let mut state = shared.state.lock();
             let key = (id.to_owned(), wanted.clone());
             (
                 state.files.get(&key).cloned(),
                 state.file_refusals.get(&key).cloned(),
+                known
+                    .as_ref()
+                    .and_then(|_| state.file_check_gates.remove(&key)),
             )
         };
+        if let Some(gate) = gate {
+            let _ = gate.entered.send(());
+            if gate.release.await.is_err() {
+                return Ok(());
+            }
+        }
         if let Some((status, code, text)) = refusal {
             return refuse(stream, status, &code, &text).await;
         }
-        return match held {
+        return match file {
+            Some((_, version)) if known.as_ref() == Some(&version) => {
+                respond(stream, 200, &json_type, b"null").await
+            }
             Some((content, version)) => {
-                let body = json!({"path": wanted, "content": content, "version": version});
+                let mut body = json!({"path": wanted, "content": content, "version": version});
+                if known.is_some() {
+                    body["head_version"] = json!(version);
+                }
                 respond(stream, 200, &json_type, body.to_string().as_bytes()).await
             }
             None => refuse(stream, 404, "not_found", "no such file or directory").await,

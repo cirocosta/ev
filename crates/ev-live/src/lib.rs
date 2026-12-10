@@ -51,7 +51,7 @@ pub use directory::{
     SummaryChange, TurnEnd,
 };
 pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
-pub use file::{FileReadError, MAX_FILE_BYTES, SaveError, Unsupported};
+pub use file::{FileReadError, FileWatch, FileWatchState, MAX_FILE_BYTES, SaveError, Unsupported};
 pub use firehose::{Firehose, Params};
 pub use hub::{
     Blobs, CallsWatch, Config, DocumentImages, FILE_REQUESTS, FILE_WAITING, FileRequests, Hub,

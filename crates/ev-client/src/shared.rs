@@ -693,6 +693,29 @@ impl Transport {
         .await
     }
 
+    /// Read working text, or `None` if the server confirms `known_version`.
+    /// A server without conditional reads returns the full working file.
+    pub async fn file_working_if_changed(
+        &self,
+        session: &str,
+        path: &str,
+        known_version: &str,
+    ) -> Result<Option<crate::WorkingFile>, Error> {
+        let working = crate::file::file_path(session, path, true);
+        let route = format!("{working}&known_version={}", escape(known_version));
+        let reply = self
+            .exchange_within(
+                self.request(reqwest::Method::GET, &route),
+                ev_protocol::FILE_WITH_HEAD_JSON_BYTES,
+                Duration::from_secs(4),
+            )
+            .await?;
+        if reply.status != 200 {
+            return Err(refusal(reply.status, &reply.body));
+        }
+        decode_off_worker(&route, reply.body).await
+    }
+
     /// Fetch the optional baseline for a working version, as [`Client::file_head`] does.
     pub async fn file_head(
         &self,

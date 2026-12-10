@@ -588,6 +588,38 @@ mod async_tests {
     }
 
     #[tokio::test]
+    async fn conditional_working_reads_accept_null_and_legacy_full_replies() {
+        let (transport, mut seen, task) = serve(vec![
+            ok("null"),
+            ok(r#"{"path":"a b","content":"unchanged","version":"v&1","git_head":"old"}"#),
+            ok(r#"{"path":"a b","content":"changed","version":"v2","head_version":"head"}"#),
+        ])
+        .await;
+        for expected in [
+            None,
+            Some(("unchanged", "v&1", None)),
+            Some(("changed", "v2", Some("head"))),
+        ] {
+            let answer = transport
+                .file_working_if_changed("s/1", "a b", "v&1")
+                .await
+                .unwrap();
+            assert_eq!(
+                answer.as_ref().map(|working| (
+                    working.file.content.as_str(),
+                    working.file.version.as_str(),
+                    working.head_version.as_deref()
+                )),
+                expected
+            );
+            assert!(seen.recv().await.unwrap().head.starts_with(
+                "GET /v1/sessions/s%2F1/file?path=a%20b&git_head=defer&known_version=v%261 HTTP/1.1"
+            ));
+        }
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_save_puts_path_content_and_version_only_and_answers_the_new_version() {
         let reply = r#"{"path":"src/a b.rs","content":"new\n","version":"v2"}"#;
         let (transport, mut seen, task) = serve(vec![ok(reply), ok("not JSON")]).await;

@@ -30,8 +30,16 @@ pub(crate) fn read_session(
     session: &ev_session::Session,
     path: &str,
     defer_head: bool,
+    known_version: &str,
 ) -> Result<Value, ServerError> {
-    let (mut file, target) = session.read_file(path)?;
+    let (mut file, target) = if defer_head && !known_version.is_empty() {
+        let Some(changed) = session.read_file_if_changed(path, known_version)? else {
+            return Ok(Value::Null);
+        };
+        changed
+    } else {
+        session.read_file(path)?
+    };
     if defer_head {
         let version = file["version"].as_str().expect("working file version");
         file["head_version"] = json!(head_version(version, &target));

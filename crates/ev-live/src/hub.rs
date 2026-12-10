@@ -203,6 +203,8 @@ pub enum Retired {
     /// A replaced or rejected preview document and the ids it was
     /// compared with; either may own the last reference to its history.
     Document(Arc<crate::row::document::Document>, Arc<[u64]>),
+    File(Arc<FileContent>),
+    FileSlot(Slot<crate::FileWatchState>),
     Timeline(Arc<crate::timeline::TimelineSnap>),
     TimelineSlot(Slot<crate::timeline::TimelineSnap>),
     TimelineGraph(Arc<crate::timeline::graph::GraphSnapshot>),
@@ -2470,6 +2472,62 @@ impl FileRequests {
             .source
             .open_file(session.clone(), path.to_owned());
         run_file(&self.inner, FileClass::Interactive, None, future, done);
+    }
+
+    /// Follows the saved file through the existing route. Only changed state wakes Desk.
+    pub fn watch_file(
+        &self,
+        session: SessionKey,
+        path: String,
+        version: String,
+        route: Option<crate::FolderRoute>,
+    ) -> crate::file::FileWatch {
+        let cancel = self.inner.cancel.child_token();
+        let slot = Slot::new(Arc::default(), &self.inner.wakes);
+        slot.watch(true);
+        self.inner.tasks.spawn_on(
+            crate::file::follow_file(
+                self.clone(),
+                session,
+                path,
+                version,
+                route,
+                slot.clone(),
+                cancel.clone(),
+            ),
+            &self.inner.handle,
+        );
+        crate::file::FileWatch::new(slot, self.clone(), cancel)
+    }
+
+    pub(crate) fn retire_watch(&self, slot: Slot<crate::FileWatchState>) {
+        retire(&self.inner, Retired::FileSlot(slot));
+    }
+
+    pub(crate) fn check_file(
+        &self,
+        session: &SessionKey,
+        path: &str,
+        version: &str,
+        route: Option<crate::FolderRoute>,
+        cancel: CancellationToken,
+        done: impl FnOnce(Result<crate::file::FileCheck, FileReadError>) + Send + 'static,
+    ) {
+        let Some(future) = self.inner.source.check_file(
+            session.clone(),
+            path.to_owned(),
+            version.to_owned(),
+            route,
+        ) else {
+            return;
+        };
+        run_file(
+            &self.inner,
+            FileClass::Background,
+            Some(cancel),
+            future,
+            done,
+        );
     }
 
     /// Uses background admission. A retired load does not start queued Git work.

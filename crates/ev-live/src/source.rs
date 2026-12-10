@@ -748,6 +748,18 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async move { read.await.map(|file| (file, None)) })
     }
 
+    /// A conditional read for a background file watch. `None` means this source cannot follow files.
+    fn check_file(
+        &self,
+        session: SessionKey,
+        path: String,
+        version: String,
+        route: Option<FolderRoute>,
+    ) -> Option<BoxFuture<'static, Result<crate::file::FileCheck, crate::FileReadError>>> {
+        let _ = (session, path, version, route);
+        None
+    }
+
     /// Saves `file.content` as `file.path` if the file still has
     /// `file.version`, once. A source that has no files keeps this
     /// default, which refuses.

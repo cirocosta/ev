@@ -839,7 +839,10 @@ pub fn shown(rig: &mut Rig) {
 
 /// The texts the preview painted in its rows in view, top to bottom.
 pub fn painted(rig: &mut Rig) -> Vec<String> {
-    let preview = rig.desk().shown_preview().expect("a preview");
+    preview_text(rig.desk().shown_preview().expect("a preview"))
+}
+
+pub fn preview_text(preview: &ev_desk::md_preview::MdPreview) -> Vec<String> {
     let surface = preview.view.surface();
     let mut out: Vec<(f32, f32, String)> = surface
         .shown_rows()

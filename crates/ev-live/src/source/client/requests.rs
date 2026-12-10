@@ -1068,6 +1068,48 @@ pub(super) async fn open_file(
     Ok((working.file, head))
 }
 
+pub(super) async fn check_file(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    path: String,
+    version: String,
+    known_route: Option<crate::FolderRoute>,
+) -> Result<crate::file::FileCheck, crate::FileReadError> {
+    let route = if let Some(route) = inner.registry.routed(&session.machine) {
+        route
+    } else {
+        inner.discover_for_request().await;
+        inner
+            .registry
+            .routed(&session.machine)
+            .ok_or_else(|| RequestError::new(&inner.registry.unknown(&session.machine)))?
+    };
+    // background admission may have queued this check while discovery replaced the route.
+    let version = if known_route
+        .as_ref()
+        .is_none_or(|known| Arc::ptr_eq(&known.0, &route.current))
+    {
+        version.as_str()
+    } else {
+        ""
+    };
+    let file = route
+        .transport
+        .file_working_if_changed(&session.id, &path, version)
+        .await;
+    if !inner.registry.holds_route(&session.machine, &route) {
+        return Err(RequestError::new("The machine connection changed").into());
+    }
+    let file = file.map_err(|error| crate::file::read_error(&error))?;
+    Ok(crate::file::FileCheck {
+        legacy: file.as_ref().is_some_and(|working| {
+            working.head_version.is_none() || working.file.version == version
+        }),
+        file: file.map(|working| working.file),
+        current: Some(route.current),
+    })
+}
+
 /// Reads an image from one route, dropping the request if it moves.
 pub(super) async fn document_image(
     inner: Arc<Inner>,

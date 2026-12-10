@@ -32,7 +32,8 @@ use ev_ui::{Align, Geometry, Id, Sizing, Style, Ui};
 use crate::app::Desk;
 use crate::document::{Answered, Host, LoadFailure, Loaded, Phase, Poster, Step};
 use crate::file_doc::FileAdapter;
-use crate::md_preview::adopt::FileRevision;
+use crate::md_preview::adopt::{FileRevision, PreviewBasis, PreviewText};
+use crate::md_preview_disk::DiskPreview;
 use crate::md_preview_ops::{PreviewOpen, Source};
 use crate::panes::Resource;
 use crate::record::workbench::{FileReference, OpenFile};
@@ -903,34 +904,40 @@ impl Desk {
     }
 
     fn paint_file_preview(&mut self, cx: &mut ev_ui::PaintCx, serial: u64, split: bool) {
-        let Some(revision) = self.preview_revision(serial) else {
+        let (basis, retained) = self.preview_frame(serial);
+        if basis.is_none() && !retained {
             return;
-        };
+        }
         let Some(preview) = self.views.preview_mut(serial) else {
             return;
         };
         let hub = self.wiring.hub();
-        let geometry = preview.paint(cx, revision, split, hub, &self.md_retirement);
-        if geometry.is_some() {
-            preview.load_visible_images(revision, hub, (serial, &self.inbox, &self.cx.waker));
-        }
-        if let Some(geometry) = geometry {
+        let geometry = preview.paint(cx, basis.as_ref(), split, hub, &self.md_retirement);
+        if let (Some(geometry), Some(basis)) = (geometry, basis.filter(PreviewBasis::current)) {
+            preview.load_visible_images(basis.revision, hub, (serial, &self.inbox, &self.cx.waker));
             self.schedule_file_preview(serial, geometry);
         }
     }
 
     pub(crate) fn finalize_expansion_file(&mut self, cx: &mut ev_ui::PaintCx, serial: u64) {
-        let Some(revision) = self.preview_revision(serial) else {
+        let (basis, retained) = self.preview_frame(serial);
+        if basis.is_none() && !retained {
             return;
-        };
+        }
         let split = self
             .views
             .file(serial)
             .is_some_and(|tab| tab.mode == FileMode::Split);
         let geometry = self.views.preview_mut(serial).and_then(|preview| {
-            preview.finalize_expansion(cx, revision, split, self.wiring.hub(), &self.md_retirement)
+            preview.finalize_expansion(
+                cx,
+                basis.as_ref(),
+                split,
+                self.wiring.hub(),
+                &self.md_retirement,
+            )
         });
-        if let Some(geometry) = geometry {
+        if let (Some(geometry), Some(_)) = (geometry, basis.filter(PreviewBasis::current)) {
             self.schedule_file_preview(serial, geometry);
         }
     }
@@ -943,27 +950,60 @@ impl Desk {
     }
 
     pub(crate) fn preview_revision(&self, serial: u64) -> Option<FileRevision> {
-        if let Some(tab) = self.preview_editor(serial) {
-            return Some(FileRevision::of(tab.serial, tab.host.editor()));
-        }
+        self.preview_frame(serial).0.map(|basis| basis.revision)
+    }
+
+    fn preview_frame(&self, serial: u64) -> (Option<PreviewBasis>, bool) {
+        let basis = match self.preview_disk(serial) {
+            Some(DiskPreview::Current(_, revision, route)) => Some(PreviewBasis {
+                revision,
+                route: route.cloned(),
+            }),
+            Some(DiskPreview::Retained) => return (None, true),
+            None => self
+                .preview_editor(serial)
+                .map(|tab| FileRevision::of(tab.serial, tab.host.editor()))
+                .or_else(|| {
+                    self.saved_preview_text(serial)
+                        .map(|(_, revision)| *revision)
+                })
+                .map(|revision| PreviewBasis {
+                    revision,
+                    route: None,
+                }),
+        };
+        (basis, false)
+    }
+
+    fn saved_preview_text(
+        &self,
+        serial: u64,
+    ) -> Option<&(ev_edit::buffer::Snapshot, FileRevision)> {
         match &self.views.companion(serial)?.source {
-            Source::Saved(Some((_, revision))) => Some(*revision),
-            _ => None,
+            Source::Saved(saved) => saved.as_ref(),
+            Source::Editor(_) => None,
         }
     }
 
     fn schedule_file_preview(&mut self, serial: u64, geometry: crate::md_preview::adopt::Geometry) {
-        let Some(revision) = self.preview_revision(serial) else {
-            return;
-        };
-        let snapshot = if let Some(tab) = self.preview_editor(serial) {
-            tab.host.editor().document().buffer().snapshot()
-        } else if let Some(Source::Saved(Some((snapshot, _)))) =
-            self.views.companion(serial).map(|tab| &tab.source)
-        {
-            snapshot.clone()
-        } else {
-            return;
+        let (source, revision) = match self.preview_disk(serial) {
+            Some(DiskPreview::Current(file, revision, _)) => {
+                (PreviewText::Disk(Arc::clone(file)), revision)
+            }
+            Some(DiskPreview::Retained) => return,
+            None => {
+                if let Some(tab) = self.preview_editor(serial) {
+                    let editor = tab.host.editor();
+                    (
+                        PreviewText::Editor(editor.document().buffer().snapshot()),
+                        FileRevision::of(tab.serial, editor),
+                    )
+                } else if let Some((snapshot, revision)) = self.saved_preview_text(serial) {
+                    (PreviewText::Editor(snapshot.clone()), *revision)
+                } else {
+                    return;
+                }
+            }
         };
         let Some(preview) = self.views.preview_mut(serial) else {
             return;
@@ -971,7 +1011,7 @@ impl Desk {
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         preview.sync(
             self.wiring.hub(),
-            (&snapshot, revision),
+            (source, revision),
             geometry,
             self.settings.files.settings.as_deref(),
             move |answer| {

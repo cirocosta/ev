@@ -239,6 +239,9 @@ version and resolved path, not the commit; the follow-up reads current HEAD.
 means deleted. A mismatch or deletion runs no Git. Keep the working draft on
 failure and apply a baseline only to the load generation that requested it.
 
+A deferred read can send the save `version` as `known_version`: a match returns
+JSON `null`. Read errors still apply. Older servers may ignore the parameter.
+
 ## Session visual previews
 
 | Method and path | Access | Purpose |
