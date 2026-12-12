@@ -117,8 +117,6 @@ pub(crate) struct Job {
     pub query: Arc<Query>,
     /// The session the palette is over: not suggested.
     pub context: Option<SessionKey>,
-    /// How recently each session was used: the lower, the sooner.
-    pub recent: Arc<FxHashMap<SessionKey, usize>>,
     /// The list on screen: a query that extends its query searches only
     /// what it found.
     pub prev: Option<Arc<Ranked>>,
@@ -190,6 +188,8 @@ pub(crate) struct Taken {
 type Hook = Arc<dyn Fn(&'static str, u64) + Send + Sync>;
 
 struct Shared {
+    /// Tab order stays fixed until this palette closes.
+    recent: FxHashMap<SessionKey, usize>,
     state: Mutex<State>,
     /// The worker waits here for a job.
     work: Condvar,
@@ -215,9 +215,10 @@ pub(crate) struct Ranker {
 }
 
 impl Ranker {
-    pub fn new(waker: Waker) -> Self {
+    pub fn new(waker: Waker, recent: FxHashMap<SessionKey, usize>) -> Self {
         Self {
             shared: Arc::new(Shared {
+                recent,
                 state: Mutex::new(State::default()),
                 work: Condvar::new(),
                 idle: Condvar::new(),
@@ -242,6 +243,10 @@ impl Ranker {
     /// Items the worker built.
     pub fn built(&self) -> u64 {
         self.shared.built.load(Ordering::Relaxed)
+    }
+
+    pub fn session(&self, summary: &Summary) -> Arc<Item> {
+        Arc::new(Item::of_summary(summary, &self.shared.recent))
     }
 
     /// Candidates the searches went over, wherever they ran.
@@ -432,7 +437,7 @@ fn step(shared: &Arc<Shared>, only: Option<Kind>) -> bool {
         Work::Build(seq, (generation, rows)) => {
             let items: Tree<Arc<Item>> = rows
                 .iter()
-                .map(|summary| Arc::new(Item::of_summary(summary)))
+                .map(|summary| Arc::new(Item::of_summary(summary, &shared.recent)))
                 .collect();
             shared
                 .built
@@ -548,17 +553,10 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
         order = suggestions(job, &included, &mut seen);
     } else {
         let stale = || shared.lock().rank.wanted != seq;
-        let tie = |at: usize| -> (u8, usize, bool, u32) {
+        let tie = |at: usize, item: &Item| -> (u8, usize, bool, u32) {
             let at32 = u32::try_from(at).unwrap_or(u32::MAX);
             if at < sessions {
-                let item = corpus.item(at32);
-                let recent = item
-                    .and_then(|item| match &item.target {
-                        Target::Session(key) => job.recent.get(key).copied(),
-                        _ => None,
-                    })
-                    .unwrap_or(usize::MAX);
-                (0, recent, item.is_some_and(|item| item.worker), at32)
+                (0, item.recent.unwrap_or(usize::MAX), item.worker, at32)
             } else {
                 (1, 0, false, at32)
             }
@@ -573,7 +571,7 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
         });
         let mut score = |at: usize, item: &Item| {
             if let Some(rank) = search::rank(&item.name_key, &item.key, &job.query) {
-                scored.push((rank, tie(at)));
+                scored.push((rank, tie(at, item)));
             }
         };
         if let Some(prev) = narrow {
@@ -646,11 +644,7 @@ fn suggestions(job: &Job, included: &dyn Fn(&Item) -> bool, seen: &mut usize) ->
             continue;
         }
         let at = u32::try_from(at).unwrap_or(u32::MAX);
-        let recent = match &item.target {
-            Target::Session(key) => job.recent.get(key).copied(),
-            _ => None,
-        };
-        match recent {
+        match item.recent {
             Some(recent) => used.push((recent, item.worker, at)),
             None if item.worker => workers.push(at),
             None => plain.push(at),
