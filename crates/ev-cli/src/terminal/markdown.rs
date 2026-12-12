@@ -1,4 +1,6 @@
 //! Layout for a completed reply. Only the composer changes after these rows print.
+mod table;
+
 use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -133,10 +135,12 @@ fn render_document(source: &str, width: usize, color: bool) -> Option<String> {
     };
     let mut styles = Vec::new();
     let mut lists = Vec::new();
+    let mut table = None;
     let mut margins = Vec::new();
     let mut links = Vec::new();
     let mut budget = 64 << 10;
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let options =
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
     let mut events = Parser::new_ext(source, options);
     while let Some(event) = events.next() {
         // Reject excessive nesting and repeated expansion of reference links.
@@ -145,6 +149,16 @@ fn render_document(source: &str, width: usize, color: bool) -> Option<String> {
         }
         match event {
             Event::Start(tag) => match tag {
+                Tag::Table(alignment) => {
+                    out.block();
+                    table = Some(table::Table::new(alignment)?);
+                }
+                Tag::TableHead | Tag::TableRow => {
+                    table.as_mut()?.start_row()?;
+                    if matches!(tag, Tag::TableHead) {
+                        styles.push("1;36");
+                    }
+                }
                 Tag::Heading { level, .. } => {
                     out.block();
                     styles.push("1;36");
@@ -210,6 +224,14 @@ fn render_document(source: &str, width: usize, color: bool) -> Option<String> {
                 _ => {}
             },
             Event::End(tag) => match tag {
+                TagEnd::TableCell => table.as_mut()?.cell(std::mem::take(&mut out.line))?,
+                TagEnd::TableHead => {
+                    styles.pop();
+                }
+                TagEnd::Table => {
+                    table.take()?.print(&mut out)?;
+                    out.block();
+                }
                 TagEnd::Heading(_) => {
                     styles.pop();
                     out.flush();

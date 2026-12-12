@@ -1,0 +1,167 @@
+//! Keep short columns intact and share the remaining width among long ones.
+use pulldown_cmark::Alignment;
+use unicode_width::UnicodeWidthStr;
+
+use super::{Line, Writer, feed};
+
+pub(super) struct Table {
+    alignment: Vec<Alignment>,
+    rows: Vec<Vec<Line>>,
+}
+
+impl Table {
+    pub fn new(alignment: Vec<Alignment>) -> Option<Self> {
+        // The parser fills in missing cells. Bound sparse input before
+        // collecting the rectangular table or repeating its header.
+        if alignment.is_empty() || alignment.len() > 32 {
+            return None;
+        }
+        Some(Self {
+            alignment,
+            rows: Vec::new(),
+        })
+    }
+
+    pub fn start_row(&mut self) -> Option<()> {
+        if (self.rows.len() + 1) * self.alignment.len() > 2048 {
+            return None;
+        }
+        self.rows.push(Vec::new());
+        Some(())
+    }
+
+    pub fn cell(&mut self, line: Line) -> Option<()> {
+        self.rows.last_mut()?.push(line);
+        Some(())
+    }
+
+    pub fn print(self, out: &mut Writer) -> Option<()> {
+        let count = self.alignment.len();
+        let mut widths = vec![1; count];
+        for row in &self.rows {
+            if row.len() != count {
+                return None;
+            }
+            for (width, cell) in widths.iter_mut().zip(row) {
+                *width = (*width).max(cell.text.width());
+            }
+        }
+        // cap padding even on a PTY reporting thousands of columns.
+        let room = out.available().min(160).saturating_sub(2 * (count - 1));
+        let mut cap = room;
+        while widths.iter().map(|&w| w.min(cap)).sum::<usize>() > room {
+            cap -= 1;
+        }
+        if cap < 9 && widths.iter().any(|&w| w > cap) {
+            return self.records(out);
+        }
+        for width in &mut widths {
+            *width = (*width).min(cap);
+        }
+        for (index, row) in self.rows.iter().enumerate() {
+            let cells: Vec<_> = row
+                .iter()
+                .zip(&widths)
+                .map(|(cell, &width)| feed::wrap(&cell.text, width))
+                .collect();
+            let height = cells.iter().map(Vec::len).max()?;
+            for y in 0..height {
+                let mut line = String::new();
+                for (i, cell) in row.iter().enumerate() {
+                    if i != 0 {
+                        line.push_str("  ");
+                    }
+                    let range = cells[i].get(y).cloned().unwrap_or(0..0);
+                    let pad = widths[i].saturating_sub(cell.text[range.clone()].width());
+                    let before = match self.alignment[i] {
+                        Alignment::Right => pad,
+                        Alignment::Center => pad / 2,
+                        _ => 0,
+                    };
+                    line.push_str(&" ".repeat(before));
+                    line.push_str(&cell.paint(range, out.color));
+                    line.push_str(&" ".repeat(pad - before));
+                }
+                out.row(line.trim_end());
+            }
+            if index == 0 {
+                let rule = widths
+                    .iter()
+                    .map(|&width| "─".repeat(width))
+                    .collect::<Vec<_>>()
+                    .join("  ");
+                out.row(&feed::paint(&rule, "2", out.color));
+            }
+        }
+        Some(())
+    }
+
+    fn records(&self, out: &mut Writer) -> Option<()> {
+        let (head, rows) = self.rows.split_first()?;
+        if rows.is_empty() || head.iter().any(|cell| cell.text.len() > 96) {
+            return None;
+        }
+        for (index, row) in rows.iter().enumerate() {
+            if index > 0 {
+                out.gap = true;
+            }
+            for (i, (key, value)) in head.iter().zip(row).enumerate() {
+                let label = if key.text.is_empty() {
+                    format!("#{}", i + 1)
+                } else {
+                    key.text.clone()
+                };
+                out.line.push(&format!("{label}: "), &["1;36"]);
+                let offset = out.line.text.len();
+                out.line.text.push_str(&value.text);
+                for (span, style) in &value.spans {
+                    out.line
+                        .spans
+                        .push((span.start + offset..span.end + offset, style.clone()));
+                }
+                out.flush();
+            }
+        }
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::render;
+    use super::*;
+
+    const TABLE: &str = "| Key | Count |\n|---|---:|\n| `界` | 9 |\n| aaa | 123 |";
+
+    #[test]
+    fn grid_measures_cells_before_styling_and_aligns_numbers() {
+        assert_eq!(
+            render(TABLE, 40, false),
+            "  Key  Count\n  ───  ─────\n  界       9\n  aaa    123"
+        );
+        assert!(render(TABLE, 40, true).contains("\x1b[36m界\x1b[0m       9"));
+    }
+
+    #[test]
+    fn a_small_split_switches_to_labeled_records() {
+        assert_eq!(
+            render(TABLE, 12, false),
+            "  Key: 界\n  Count: 9\n\n  Key: aaa\n  Count:\n  123"
+        );
+    }
+
+    #[test]
+    fn wrapping_a_table_in_a_quote_keeps_every_value_and_destination() {
+        let table =
+            "> Key | Details\n> --- | ---\n> a | **one two three four**\n> b | [file](file.rs)";
+        for width in 15..45 {
+            let text = render(table, width, false);
+            assert!(text.lines().all(|line| line.width() < width), "{text}");
+            let values = text.replace("  │ ", "").replace([' ', '\n'], "");
+            assert!(
+                values.contains("onetwothreefour") && values.contains("file(file.rs)"),
+                "{text}"
+            );
+        }
+    }
+}
