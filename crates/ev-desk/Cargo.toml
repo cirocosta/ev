@@ -31,7 +31,7 @@ ev-draw.workspace = true
 # the editor of the file tabs; the composer's draft editor will reuse it.
 ev-edit = { path = "../ev-edit" }
 # IBM Plex, the old viewer's faces, registered with the text backend.
-ev-fonts = { path = "../ev-fonts" }
+ev-fonts.workspace = true
 # the counting allocator reports allocations per frame in `showcase --auto`
 # and in the perf cases.
 ev-gauge.workspace = true
@@ -65,6 +65,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 
 [dev-dependencies]
+# the image store demo generates JPEG fixtures
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = "0.28"
 ev-desk = { path = ".", features = ["probe"] }

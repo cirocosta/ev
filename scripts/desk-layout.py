@@ -2,7 +2,7 @@
 """Measure spacing and alignment in the layout dumps of the ev-desk showcase.
 
 Take the dumps with `EV_DESK_LAYOUT=<dir> ev-view showcase --auto` (one JSON
-file per pose; the format is described in crates/ev-ui/src/dump.rs). Run this
+file per pose; the format is described in the toolkit's crates/ev-ui/src/dump.rs). Run this
 script with `python3 -I scripts/desk-layout.py <command>`:
 
   gaps <dump>            every distinct padding, gap and sibling distance
