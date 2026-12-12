@@ -1473,7 +1473,7 @@ impl Editor {
                 Role::TextField,
                 Sizing::GROW,
                 Sizing::GROW,
-                ev_ui::NO_RING,
+                ev_ui::FocusIndicator::Custom,
             ));
             if focused {
                 self.inform_input_method(ui, metrics);
@@ -1511,7 +1511,7 @@ impl Editor {
                 Role::TextField,
                 Sizing::GROW,
                 Sizing::GROW,
-                ev_ui::NO_RING,
+                ev_ui::FocusIndicator::Custom,
             )
         });
         self.node_rect = response.rect();
