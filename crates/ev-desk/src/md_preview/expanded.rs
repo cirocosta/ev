@@ -334,13 +334,7 @@ impl Expanded {
             self.layout = None;
             return true;
         }
-        let layout = self
-            .view
-            .surface_mut()
-            .layout(rect, cx.scale(), Duration::ZERO);
-        if layout.needs_frame {
-            cx.request_frame();
-        }
+        let layout = self.view.surface_mut().layout_in(cx, rect, Duration::ZERO);
         let (w, h) = self.scene.diagram.size();
         self.viewport.resize(
             Size::new(rect.w, rect.h),
@@ -428,10 +422,11 @@ impl Expanded {
         true
     }
 
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn waiting(&self) -> bool {
         self.layout
             .as_ref()
-            .is_some_and(|layout| layout.needs_frame)
+            .is_some_and(|layout| layout.awaiting_worker)
     }
 }
 

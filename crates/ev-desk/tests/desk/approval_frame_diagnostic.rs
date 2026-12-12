@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::common::{approval_waits::Harness, screen};
 use ev_desk::feed::hit::Hit;
 use ev_draw::arena::Range;
-use ev_host::Event;
+use ev_host::{Event, Host};
 use ev_live::Command;
 
 fn record(h: &mut Harness, case: &str, phase: &str, row: u64) -> (u32, bool) {
@@ -57,19 +57,20 @@ fn retained(h: &mut Harness, row: u64) -> Range {
         .fore()
 }
 
-fn held_boundary(h: &mut Harness, row: u64, old: Range, case: &str) {
-    record(h, case, "unknown declaration", row);
-    if h.rig
-        .desk()
-        .feed()
-        .unwrap()
-        .view()
-        .surface()
-        .shown_viewport()
-        .is_empty()
+fn held_boundary(h: &mut Harness, row: u64, old: Range, case: &str, empty_setup: bool) {
+    let (_, requested) = record(h, case, "unknown declaration", row);
+    if (empty_setup && requested)
+        || h.rig
+            .desk()
+            .feed()
+            .unwrap()
+            .view()
+            .surface()
+            .shown_viewport()
+            .is_empty()
     {
         assert!(
-            h.rig.script.window(h.rig.window).unwrap().frame_requested(),
+            requested,
             "an empty declaration must already request its reconciliation"
         );
         // exactly one requested geometry frame; no input, pool work or nudge.
@@ -102,20 +103,9 @@ fn held_boundary(h: &mut Harness, row: u64, old: Range, case: &str) {
         h.rig.pool.queued() > 0,
         "the diagnostic must hold prepare jobs"
     );
-    assert!(
-        h.rig
-            .desk()
-            .feed()
-            .unwrap()
-            .view()
-            .layout()
-            .unwrap()
-            .needs_frame
-    );
-    assert!(
-        h.rig.script.window(h.rig.window).unwrap().frame_requested(),
-        "the unready paint must request its install frame"
-    );
+    let layout = h.rig.desk().feed().unwrap().view().layout().unwrap();
+    assert!(layout.needs_frame && layout.awaiting_worker);
+    assert!(!h.rig.script.window(h.rig.window).unwrap().frame_requested());
     assert!(
         h.rig
             .desk()
@@ -202,13 +192,24 @@ fn diagnose(empty_setup: bool) {
         Event::Visibility(true)
     });
     assert!(h.rig.script.frame(h.rig.window));
-    held_boundary(&mut h, row, old, case);
+    held_boundary(&mut h, row, old, case, empty_setup);
 
-    h.rig.pool.run_pending(usize::MAX);
+    let wake = h.rig.script.host().waker();
+    let mut polled = 0;
+    for _ in 0..16 {
+        wake.wake();
+        assert!(h.rig.script.wake_pending());
+        polled += u32::from(h.rig.script.frame_now(h.rig.window));
+    }
+    assert_eq!(polled, 0, "unrelated wakes while the prepare was held");
+    assert!(h.rig.pool.run_pending(usize::MAX) > 0);
+    assert!(h.rig.script.wake_pending());
     // no second input, Visibility event or explicit install-frame request.
     assert!(h.rig.script.frame(h.rig.window));
-    let (placeholders, _) = record(&mut h, case, "installed", row);
+    assert_eq!(h.rig.script.handler().stats().cause.kind, "wake");
+    let (placeholders, requested) = record(&mut h, case, "installed", row);
     assert_eq!(placeholders, 0);
+    assert!(!requested, "the completed row must settle");
     assert!(
         !h.rig
             .desk()

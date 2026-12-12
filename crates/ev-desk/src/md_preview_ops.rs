@@ -1029,24 +1029,6 @@ impl Desk {
         })
     }
 
-    /// Whether the preview on screen has rows in view that wait for the
-    /// prepare pool.
-    pub(crate) fn preview_rows_wait(&mut self) -> bool {
-        if self.covered() {
-            return false;
-        }
-        self.panes.selected().any(|resource| {
-            let Resource::View(serial) = resource else {
-                return false;
-            };
-            self.views
-                .preview(serial)
-                .filter(|preview| preview.words().is_none())
-                .and_then(|preview| preview.view.layout())
-                .is_some_and(|layout| layout.needs_frame)
-        })
-    }
-
     /// The previews' rows whose pictures the store reported prepare
     /// again; returns whether any did.
     pub(crate) fn previews_pictures_changed(
