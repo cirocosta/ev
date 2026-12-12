@@ -9,8 +9,15 @@ pub(crate) fn fold(text: &str) -> String {
     if text.is_ascii() {
         text.to_ascii_lowercase()
     } else {
+        // even an ASCII session has middle dots in its context
         let mut folded = String::with_capacity(text.len());
-        folded.extend(text.chars().flat_map(char::to_lowercase));
+        for ch in text.chars() {
+            if ch.is_ascii() {
+                folded.push(ch.to_ascii_lowercase());
+            } else {
+                folded.extend(ch.to_lowercase());
+            }
+        }
         folded
     }
 }
@@ -398,6 +405,12 @@ mod tests {
             .collect();
         matches.sort();
         matches.into_iter().map(|(_, i)| i).collect()
+    }
+
+    #[test]
+    fn mixed_fields_keep_per_character_lowercase_and_expansions() {
+        // sigma here must fold the same way as a single highlighted glyph
+        assert_eq!(fold("APP · ΟΣ · İTeM\n/Æ"), "app · οσ · i\u{307}tem\n/æ");
     }
 
     #[test]
