@@ -28,13 +28,26 @@ impl Block {
 #[derive(Default)]
 pub(super) struct Grouping(Option<Kind>);
 impl Grouping {
+    #[cfg(test)]
     pub fn append(&mut self, block: &Block, color: bool) -> String {
+        self.append_at(block, color, None)
+    }
+
+    pub fn append_at(&mut self, block: &Block, color: bool, columns: Option<usize>) -> String {
         let dense = |kind| matches!(kind, Kind::Detail | Kind::Context);
         let separate = self
             .0
             .is_some_and(|previous| !(dense(previous) && dense(block.kind)));
         self.0 = Some(block.kind);
-        let text = &block.text;
+        let wrapped;
+        let text = if let Some(width) = columns
+            && matches!(block.kind, Kind::Submission | Kind::User)
+        {
+            wrapped = wrap_input(&block.text, width);
+            &wrapped
+        } else {
+            &block.text
+        };
         let rendered = match block.kind {
             Kind::Banner => text
                 .lines()
@@ -62,6 +75,56 @@ impl Grouping {
         };
         format!("{}{rendered}", if separate { "\n" } else { "" })
     }
+}
+
+// keep offsets into the unstyled text so a style change never breaks a word.
+// consume at least one grapheme even if the pane is narrower than it.
+pub(super) fn wrap(text: &str, width: usize) -> Vec<std::ops::Range<usize>> {
+    let mut rows = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let mut cells = 0;
+        let mut space = None;
+        let mut content = false;
+        let mut end = text.len();
+        for (offset, g) in text[start..].grapheme_indices(true) {
+            if g == " " && content {
+                space = Some(start + offset);
+            }
+            content |= g != " ";
+            cells += if classic_xterm() {
+                xterm_cells(g)
+            } else {
+                g.width()
+            };
+            if cells > width && offset > 0 {
+                end = space.unwrap_or(start + offset);
+                break;
+            }
+        }
+        rows.push(start..end);
+        start = end + usize::from(space == Some(end));
+    }
+    if rows.is_empty() {
+        rows.push(0..0);
+    }
+    rows
+}
+
+fn wrap_input(text: &str, columns: usize) -> String {
+    let plain = super::display_text_with(text, super::layout_control).replace('\t', "    ");
+    let mut rows = Vec::new();
+    for line in plain.split('\n') {
+        let (prefix, body) = line.split_at_checked(2).unwrap_or(("", line));
+        for (i, range) in wrap(body, columns.saturating_sub(3))
+            .into_iter()
+            .enumerate()
+        {
+            let gutter = if i == 0 { prefix } else { "  " };
+            rows.push(format!("{gutter}{}", &body[range]));
+        }
+    }
+    rows.join("\n")
 }
 
 pub(super) fn colors(tty: bool, no_color: bool, term: Option<&str>) -> bool {
@@ -488,6 +551,20 @@ mod tests {
                 width,
             )
         }
+    }
+
+    #[test]
+    fn submissions_wrap_at_words_without_parsing_markdown() {
+        let block = Block::new(
+            Kind::Submission,
+            "> **read** this file\n    界界界界界界".into(),
+        );
+        let mut grouping = Grouping::default();
+        assert_eq!(
+            grouping.append_at(&block, false, Some(14)),
+            "> **read**\n  this file\n    界界界界\n  界界"
+        );
+        assert_eq!(Grouping::default().append(&block, false), block.text);
     }
 
     #[test]

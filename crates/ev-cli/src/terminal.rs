@@ -615,10 +615,14 @@ impl<'a> Ui<'a> {
     }
 
     fn print_block(&self, block: &feed::Block) -> Result<()> {
-        let text = self.grouping.borrow_mut().append(block, self.color);
+        let columns = self.tty.then(|| usize::from(self.columns()));
+        let text = self
+            .grouping
+            .borrow_mut()
+            .append_at(block, self.color, columns);
         let mut out = self.output.lock();
-        if self.tty {
-            self.erase_composer(&mut out, usize::from(self.columns()))?;
+        if let Some(columns) = columns {
+            self.erase_composer(&mut out, columns)?;
             write!(out, "{}\r\n", text.replace('\n', "\r\n"))?;
         } else {
             writeln!(out, "{text}")?;
