@@ -273,6 +273,11 @@ the matches. For example, type `/mo` and press Right when the hint offers
 `/model [ID]`. Right completes the name. The hint shows its arguments
 and a short description when space permits. Enter runs the command.
 
+Type `$` at the start of a word to see matching [skills](tools.md#skills).
+For example, if the only match for `Use $rel` is `$release-notes`, press
+Right to complete the name. Enter sends the message. The session loads
+the skill before the model starts its turn.
+
 The client handles lines that start with `/`. Double the first slash to
 send it literally. Typing `//etc/hosts` sends `/etc/hosts`. A leading space
 is also sent as part of the text.
@@ -280,6 +285,7 @@ is also sent as part of the text.
 | Command | Effect |
 | --- | --- |
 | `/help [COMMAND]` | Lists keys and commands. Use `/help close` or `/help /close` to read what one command does. |
+| `/skills [TEXT]` | Lists up to eight skills from the session's catalog. Search names, descriptions and paths with `/skills TEXT`. Use an exact name to see its location. If two entries share a name, ask the agent to use the full path shown for the one you want. |
 | `/files TEXT` | Searches paths in the attached session's workspace, ignoring case. For example, `/files build script` finds paths containing those words together. Copy a path from the list, or use Ctrl-T to insert one while composing. For a pod, both use the server copy. |
 | `/output` | Reads the latest direct shell command's recorded output from this terminal's session history. Controllers and observers can read it. At a question use `=/output` to answer with that literal text. |
 | `/shell COMMAND` | Press Enter to run a command directly in the attached session’s workspace when you control the idle session. Plan mode, read-only sessions and pods do not allow direct shell commands. Tab keeps the draft. If confirmation is lost, press Enter on the same command to retry the original request. Bare `/shell` forgets an uncertain retry locally. After a history reset, check the session before deliberately submitting a new command. |

@@ -108,6 +108,10 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
                 "Finds workspace paths containing TEXT, ignoring case. Shows up to eight complete paths. For pods, searches the server copy.",
             ),
             (
+                "/skills [TEXT]",
+                "Lists skills recorded for this session. Filter by name, description or path. Type $name in a message to load a unique skill. Right completes a visible match. For duplicate names, ask the agent to read the exact location.",
+            ),
+            (
                 "/queue [--all | edit [ID]]",
                 "Lists waiting inputs, oldest first. Use --all for every row. Use /queue edit to withdraw your latest waiting message for editing, or give its exact ID.",
             ),
@@ -216,7 +220,7 @@ fn help_index(columns: u16) -> String {
             .map(|(syntax, _)| name(syntax))
             .collect::<Vec<_>>()
             .join(" ");
-        if columns >= 41 {
+        if columns >= 42 {
             let _ = write!(text, "\n  {label:<8} {names}");
         } else {
             let _ = write!(text, "\n  {names}");
@@ -500,7 +504,7 @@ impl Ui<'_> {
         let local_command = matches!(
             words.as_slice(),
             ["/model" | "/provider" | "/effort" | "/quit" | "/exit" | "/queue"]
-                | ["/status" | "/help", ..]
+                | ["/status" | "/help" | "/skills", ..]
                 | ["/queue", "--all"]
         ) || !self.passive && words.first() == Some(&"/queue");
         let observing = !self.controls();
@@ -894,16 +898,36 @@ impl Ui<'_> {
         ))
     }
 
+    fn new_session(&mut self) -> Result<()> {
+        let settings = &self.state.session.settings;
+        let request = Create {
+            id: ev_client::new_input_id(),
+            cwd: self.session.cwd.clone(),
+            env: self.app.environment(&self.client),
+            provider: settings.provider.clone(),
+            model: settings.model.clone(),
+            effort: settings.effort.clone(),
+            permissions: settings.permissions.clone(),
+            ..Create::default()
+        };
+        self.navigate(move |client, _| Ok(Some(client.create(&request)?)))
+    }
+
     fn command(&mut self, text: &str) -> Result<()> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
             ["/help"] if self.passive => self.report(
-                "Observing this session.\n/status   /queue   /files TEXT   /edits   /output   /voice status\n/model    /provider   /effort   /resume [ID]\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
+                "Observing this session.\n/status   /queue   /files TEXT   /skills   /edits   /output   /voice status\n/model    /provider   /effort   /resume [ID]\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
             )?,
             ["/help", topics @ ..] => match help(topics, self.columns()) {
                 Ok(text) => self.report(&text)?,
                 Err(reason) => return self.print(&reason),
             },
+            ["/skills", ..] => self.report(&super::skills::report(
+                &self.state.session.skills,
+                text["/skills".len()..].trim(),
+                usize::from(self.columns()),
+            ))?,
             ["/files", _, ..] => return self.search_files(text),
             ["/edits", ..] if let Some(path) = text.strip_prefix("/edits --file ") => {
                 return self.show_edit(text, path, false);
@@ -930,20 +954,7 @@ impl Ui<'_> {
                     Ok(None)
                 })?;
             }
-            ["/new"] => {
-                let settings = &self.state.session.settings;
-                let request = Create {
-                    id: ev_client::new_input_id(),
-                    cwd: self.session.cwd.clone(),
-                    env: self.app.environment(&self.client),
-                    provider: settings.provider.clone(),
-                    model: settings.model.clone(),
-                    effort: settings.effort.clone(),
-                    permissions: settings.permissions.clone(),
-                    ..Create::default()
-                };
-                self.navigate(move |client, _| Ok(Some(client.create(&request)?)))?;
-            }
+            ["/new"] => self.new_session()?,
             ["/resume"] | ["/resume", "--all"] => self.list_sessions(words.len() == 2, None),
             ["/resume", flag, ..] if flag.starts_with("--") => {
                 match resume_search(text, &words[1..]) {
@@ -1076,7 +1087,7 @@ mod tests {
     #[test]
     fn command_index_fits_a_split_pane_and_every_topic_has_help() {
         use unicode_width::UnicodeWidthStr as _;
-        for columns in [36, 40, 41] {
+        for columns in 36..=44 {
             for line in help_index(columns).lines() {
                 assert!(
                     line.width() + 3 <= usize::from(columns),

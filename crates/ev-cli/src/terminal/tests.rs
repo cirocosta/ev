@@ -398,6 +398,8 @@ fn an_observer_reads_locally_whatever_is_pending() {
         "/model",
         "/provider",
         "/status",
+        "/skills",
+        "/skills local note",
         "/effort",
         "/help",
         "/resume",

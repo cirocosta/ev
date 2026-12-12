@@ -950,6 +950,9 @@ def skills():
     process = client()
     wait(lambda: 'session:' in text() and session(session_id())['status'] == 'idle', 'idle')
     enter(b'/effort', 'ev: effort:')
+    enter(b'/skills local note', 'Session skills')
+    assert '$fixture-note  Format a local note' in text(), text()
+    assert session(session_id())['status'] == 'idle'
     os.write(master, b'Use $fix')
     wait(lambda: 'Right: $fixture-note' in text() and 'Format a local note' in text(), 'skill hint')
     os.write(master, b'\x1b[C')
