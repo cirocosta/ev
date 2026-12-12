@@ -159,22 +159,22 @@ directory.
    ev --permissions ask "explain this repository"
    ```
 
-3. The banner shows the session ID, location, and configured model. If
-   the session has a configured effort, it appears after `#`:
+3. Check the permission mode, model, and working directory in the banner.
+   A configured effort appears after `#`.
 
    ```text
-   session: ID
+   ev  ·  ask  ·  model: MODEL#EFFORT
    cwd: DIRECTORY
-   model: MODEL#EFFORT
-
-   /help lists commands; Ctrl-D detaches
+   session: ID
+   /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach
    ```
 
-   Pod sessions show `pod:` instead of `cwd:`.
+   Pod sessions show `pod:` in place of `cwd:`. Narrow panes show fewer
+   shortcuts. Use `/help` for the full list.
 
 4. Type a message at the `> ` prompt and press Enter. The line above the
-   prompt shows what the session is doing: streamed text, the running
-   tool, or the number of queued inputs.
+   draft previews the reply or names the running tool. During a turn,
+   it also shows the queue count and keyboard hints when space permits.
 5. When the prompt changes to `approve [y/N]> `, a tool call waits for
    you. The line above it reads `TOOL requests approval: EFFECT`. Type
    `y` or `yes` and press Enter to allow it. `n`, `no`, an empty line, or
@@ -246,13 +246,14 @@ starts.
 
 ### Commands
 
-A line that starts with `/` is a command for the client, not text for the
-model. When the status row is free, typing a command prefix shows matching
-commands there. For example, typing `/mo` shows `/model [ID]`. In an ordinary
-message, double the first slash to send it literally. Typing `//etc/hosts`
-sends `/etc/hosts`. A leading space is also sent as part of the text. At an
-idle prompt, Right at the end of a uniquely matching command name completes
-it. Enter runs the command.
+Type `/` at an idle prompt to see common commands. Keep typing to narrow
+the matches. For example, type `/mo` and press Right when the hint offers
+`/model [ID]`. Right completes the name. The hint shows its arguments
+and a short description when space permits. Enter runs the command.
+
+The client handles lines that start with `/`. Double the first slash to
+send it literally. Typing `//etc/hosts` sends `/etc/hosts`. A leading space
+is also sent as part of the text.
 
 | Command | Effect |
 | --- | --- |
@@ -307,12 +308,26 @@ Type a message and press Enter to take control back. Press Enter again to
 send the message. Read-only commands such as `/status` keep the current
 controller.
 
+### Reading replies
+
+While the model writes, ev updates a single preview line above your draft.
+When a message finishes, ev adds it to the terminal's scrollback once.
+It formats Markdown headings, lists, quotes, and code at the current pane
+width. Links show their targets. A `┊` beside code marks the continuation
+of a long line. Wide tables switch to labeled rows in narrow panes.
+
+Resuming a session lays out recent messages at the new width. Resizing
+leaves earlier scrollback alone. Your input, tool output, questions, and
+approval requests stay literal. Set `NO_COLOR` to any value to keep the
+layout without terminal styles. To get the original text of the last
+completed answer, run `ev show ID` in a shell.
+
 ### Tool output
 
-The terminal client shows tool calls in a compact form. For shell commands a
-person starts directly in the session, it previews up to four lines of output
-from each run or poll. Pass `--compact=false` to see expanded tool output.
-Set the `NO_COLOR` environment variable, to any value, to turn colors off.
+The compact display keeps a failed command next to its first diagnostic
+when available. For shell commands you start directly in the session,
+ev previews up to four lines of output from each run or poll. Pass
+`--compact=false` to see expanded tool output.
 
 After `/shell make check`, enter `/output` to see the end of the recorded
 output and its last reported status. It works with either feed layout and
