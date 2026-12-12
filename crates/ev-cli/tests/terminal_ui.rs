@@ -604,6 +604,10 @@ def prompt_input():
     show_question.set()
     wait(lambda: 'Which directory?' in text(mark) and '?> 2' in text(mark), 'first displayed question kept the draft')
     assert text(mark).count('=TEXT sends literal text.') == 1, text(mark)
+    # The reader can see the flushed prompt just before ev publishes its
+    # input token. Wait for Ctrl-A to move the cursor on the same prompt.
+    os.write(master, b'\x01')
+    wait(lambda: b'?> 2\x1b[1D' in raw[mark:], 'first question accepts edits')
     mark = len(raw)
     # Hold the second question's output while the reader takes both action keys.
     # Use another open file description so nonblocking writes do not affect ev.
@@ -644,7 +648,9 @@ def prompt_input():
         os.close(writer)
     wait(lambda: 'Which branch?' in text(mark) and '?> ' in text(mark), 'second displayed question')
     assert text(mark).count('=TEXT sends literal text.') == 1, text(mark)
-    os.write(master, b'=2\r')
+    os.write(master, b'=2')
+    wait(lambda: '?> =2' in text(mark), 'literal answer in the second prompt')
+    os.write(master, b'\r')
     wait(lambda: 'fixture-answer' in text(mark) and received_replies, 'finished answers')
     assert len(received_replies) == 1 and 'tests' in str(received_replies[0]), received_replies
     with open(root+'/state/sessions/'+session_id()+'.jsonl') as journal:
