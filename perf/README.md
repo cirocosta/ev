@@ -29,12 +29,14 @@ Benchmark setup now fails if its readiness predicate times out.
 
 The round with the lowest p95 supplies the notes. Phase times, `draw_calls`,
 `instances` and `allocs_per_frame` are means over the sampled frames in that
-round. A frame that reuses the previous image counts as zero draws. An
-unsuccessful draw fails the run. Single-frame cases with frame notes wait
-for offscreen Metal completion outside the timer. `gpu_us` averages
-only the `gpu_frames` with a matching submission and disappears when that
-count is zero. A timed Metal submission with missing or zero GPU time fails
-the run so a partial mean cannot hide a failed command. Older reports used
+round. A frame that reuses the previous image counts as zero draws and
+does not increment `submitted_frames`. An unsuccessful draw fails the run.
+Single-frame cases with frame notes wait for offscreen Metal completion
+outside the timer. Each submitted Metal frame must advance the serial
+exactly once and return a positive GPU time. Otherwise the run fails.
+`gpu_us` averages those times. On Metal, `gpu_frames` must equal
+`submitted_frames`. The null renderer has no GPU timings. Reports with
+zero `gpu_frames` omit `gpu_us`. Older reports used
 the last frame's draw counts and a GPU time that could belong to an earlier
 frame.
 

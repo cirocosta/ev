@@ -96,7 +96,7 @@ fn notes(sums: &Sums) -> BTreeMap<&'static str, f64> {
 fn no_frame_does_not_reuse_setup_stats() {
     let start = FrameStart {
         frames: 4,
-        serial: 3,
+        serial: Some(3),
     };
     let mut stats = FrameStats {
         frames: 4,
@@ -118,7 +118,7 @@ fn no_frame_does_not_reuse_setup_stats() {
 fn only_the_timed_submission_gets_gpu_time() {
     let start = FrameStart {
         frames: 4,
-        serial: 3,
+        serial: Some(3),
     };
     let stats = FrameStats {
         frames: 5,
@@ -134,16 +134,38 @@ fn only_the_timed_submission_gets_gpu_time() {
     };
     let submitted = Some(Presentation::Submitted);
     assert_eq!(time(submitted, 4), completed);
-    assert_eq!(time(submitted, 3), None);
-    assert_eq!(time(submitted, 5), None);
+    for serial in [3, 5] {
+        let rejected = std::panic::catch_unwind(|| time(submitted, serial));
+        assert!(rejected.is_err(), "accepted mismatched serial {serial}");
+    }
     assert_eq!(time(None, 3), None);
+}
+
+#[test]
+fn the_first_metal_submission_is_distinct_from_an_untracked_draw() {
+    let stats = FrameStats {
+        frames: 1,
+        ..FrameStats::default()
+    };
+    let submitted = Some(Presentation::Submitted);
+    let observe = |serial| {
+        FrameStart { frames: 0, serial }
+            .observed(&stats, submitted, 0, None)
+            .unwrap()
+    };
+    assert!(std::panic::catch_unwind(|| observe(Some(0))).is_err());
+    let mut sums = Sums::default();
+    sums.add(&observe(None), 0);
+    assert_eq!(notes(&sums)["submitted_frames"], 1.);
+    assert_eq!(notes(&sums)["gpu_frames"], 0.);
+    assert!(!notes(&sums).contains_key("gpu_us"));
 }
 
 #[test]
 fn an_unsuccessful_draw_cannot_count_as_a_reused_frame() {
     let start = FrameStart {
         frames: 1,
-        serial: 1,
+        serial: Some(1),
     };
     let stats = FrameStats {
         frames: 2,
@@ -167,7 +189,7 @@ fn a_failed_second_completion_cannot_bias_the_gpu_mean() {
     let submitted = Some(Presentation::Submitted);
     let first = FrameStart {
         frames: 0,
-        serial: 0,
+        serial: Some(0),
     };
     let mut stats = FrameStats {
         frames: 1,
@@ -179,7 +201,7 @@ fn a_failed_second_completion_cannot_bias_the_gpu_mean() {
     assert_eq!(notes(&sums)["gpu_frames"], 1.);
     let second = FrameStart {
         frames: 1,
-        serial: 1,
+        serial: Some(1),
     };
     stats.frames = 2;
     stats.gpu_time = Some(ok);
@@ -222,5 +244,6 @@ fn reused_frames_count_toward_draw_means_but_have_no_gpu_sample() {
     assert_eq!(means.get("build_us"), Some(&4.0));
     assert_eq!(means.get("allocs_per_frame"), Some(&2.0));
     assert_eq!(means.get("gpu_frames"), Some(&2.0));
+    assert_eq!(means.get("submitted_frames"), Some(&2.0));
     assert!((means["gpu_us"] - 30.0).abs() < 1e-9);
 }
