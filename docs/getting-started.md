@@ -234,6 +234,10 @@ When a draft is wider than the terminal, the idle prompt shows where more
 text is hidden. `«` means left, `»` means right, and `↔` means both.
 Moving the caret reveals the rest of the draft.
 
+For a multiline draft, the idle status row shows your current line and
+the total, such as `line 2/3`. Use Ctrl-P and Ctrl-N to move between lines.
+For drafts over 16 KiB, the row shows the size in bytes.
+
 When no turn runs, Enter and Tab do the same thing: they start a turn. A
 message can hold at most 1 MB of text.
 

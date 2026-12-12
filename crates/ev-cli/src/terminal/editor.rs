@@ -289,6 +289,30 @@ impl Draft {
         (view.text, view.after)
     }
 
+    fn position_hint(&self, width: usize) -> String {
+        // Don't rescan a large paste on every edit or cursor move.
+        let (mut hint, keys) = if self.len() > 16 << 10 {
+            (format!("{} bytes", self.len()), "  ·  Ctrl-Home/End jump")
+        } else {
+            let line = self[..self.cursor].matches('\n').count() + 1;
+            let total = line + self[self.cursor..].matches('\n').count();
+            if total == 1 {
+                return String::new();
+            }
+            (
+                format!("line {line}/{total}"),
+                "  ·  Ctrl-P/N move  ·  Ctrl-J newline",
+            )
+        };
+        if hint.len() > width {
+            return String::new();
+        }
+        if hint.len() + keys.width() <= width {
+            hint.push_str(keys);
+        }
+        hint
+    }
+
     fn view(&self, width: usize) -> DraftView {
         let budget = width.saturating_sub(1);
         // a wide pane can fit more than one window's grapheme count. Keep the
@@ -604,7 +628,11 @@ impl Layout {
         use unicode_width::UnicodeWidthStr as _;
         let budget = columns.saturating_sub(1);
         let view = draft.view(columns.saturating_sub(prompt.width()));
-        let status = super::display_text(bounded_prefix(status)).replace(['\n', '\t'], " ");
+        let status = if idle_message {
+            draft.position_hint(columns.saturating_sub(3))
+        } else {
+            super::display_text(bounded_prefix(status)).replace(['\n', '\t'], " ")
+        };
         let status = if rows > 1 {
             fit(&format!("  {status}"), budget).trim_end().to_owned()
         } else {
@@ -896,6 +924,35 @@ mod tests {
             assert_eq!(Layout::new(&draft, "> ", "", 40, 1).prompt, "> ");
             assert_eq!(Layout::new(&draft, "> ", "", 160, 2).prompt, "> ");
         }
+    }
+
+    #[test]
+    fn idle_multiline_drafts_show_the_current_line_without_losing_the_clip_marker() {
+        let mut draft = Draft::default();
+        draft.insert("first\r\nthis is a longer middle line\r\n");
+        let layout = |draft: &Draft, width| Layout::new(draft, "> ", "", width, 8);
+        assert_eq!(
+            layout(&draft, 80).status,
+            "  line 3/3  ·  Ctrl-P/N move  ·  Ctrl-J newline"
+        );
+        draft.edit(key(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        let narrow = layout(&draft, 20);
+        assert_eq!(narrow.status, "  line 2/3");
+        assert_eq!(narrow.prompt, "» ");
+        assert_eq!(layout(&draft, 10).status, "");
+        assert_eq!(
+            Layout::new(&draft, "> ", "[working]", 80, 8).status,
+            "  [working]"
+        );
+        assert_eq!(
+            Layout::new(&draft, "answer [blank skips]> ", "", 80, 8).status,
+            ""
+        );
+        assert_eq!(Layout::new(&draft, "> ", "", 80, 1).status, "");
+        draft.set(r"literal\ntext");
+        assert_eq!(layout(&draft, 80).status, "");
+        draft.set(&"界".repeat(30_000));
+        assert!(layout(&draft, 80).status.contains("90000 bytes"));
     }
 
     #[test]
