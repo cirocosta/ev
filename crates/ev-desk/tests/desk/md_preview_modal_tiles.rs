@@ -19,6 +19,8 @@ use crate::common::{Rig, journal_titled};
 
 const LIMIT: Duration = Duration::from_secs(20);
 
+mod admission;
+
 struct DropEvent {
     id: usize,
     bytes: usize,

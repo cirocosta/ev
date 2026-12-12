@@ -14,6 +14,7 @@ pub mod events;
 pub mod feed_mcp;
 pub mod feed_wait_states;
 pub mod held_catalog;
+pub mod image_queue;
 pub mod ink;
 pub mod listed;
 pub mod machine;
