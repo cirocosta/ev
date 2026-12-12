@@ -78,6 +78,7 @@ enum Update {
     Finished(Completion),
     Located(Box<Located>),
     Print(String),
+    Patch(String),
     Sessions(sessions::Listing),
     FileMatches(std::sync::Weak<()>, Result<files::FileMatches>),
     SettingsAccepted {
@@ -857,6 +858,7 @@ impl<'a> Ui<'a> {
             }
             Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
+            Update::Patch(text) => self.print_block(&feed::Block::new(feed::Kind::Patch, text))?,
             Update::FileMatches(ticket, result) => self.file_matches(&ticket, result),
             Update::Sessions(listing) => self.print(&listing.render(self.columns()))?,
             Update::SettingsAccepted { history, notice } => {

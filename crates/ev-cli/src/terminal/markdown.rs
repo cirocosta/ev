@@ -121,11 +121,10 @@ impl Writer {
             self.code_row("┌", &literal(language), "2");
         }
         for line in code.split_terminator('\n') {
-            let style = match (language, line.chars().next()) {
-                ("diff" | "patch", Some('+')) => "32",
-                ("diff" | "patch", Some('-')) => "31",
-                ("diff" | "patch", Some('@')) => "36",
-                _ => "",
+            let style = if matches!(language, "diff" | "patch") {
+                feed::diff_style(line)
+            } else {
+                ""
             };
             self.code_row("│", &line.replace('\t', "    "), style);
         }

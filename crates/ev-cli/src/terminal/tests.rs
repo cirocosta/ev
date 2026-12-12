@@ -2047,7 +2047,7 @@ fn workspace_read_response(
     if switch {
         loop {
             let reply = results.recv_timeout(Duration::from_secs(5)).unwrap();
-            if matches!(reply.update, Update::Print(_)) {
+            if matches!(reply.update, Update::Print(_) | Update::Patch(_)) {
                 assert_eq!(reply.generation, generation);
                 assert_eq!(ui.receive(reply).unwrap(), Paint::Unchanged);
                 assert_eq!(&*ui.draft, "a newer draft");
@@ -2056,10 +2056,11 @@ fn workspace_read_response(
         }
     }
     let reply = drained(&ui, &listener, &results);
-    let Update::Print(ref text) = reply.update else {
-        panic!("expected listing")
+    let text = match &reply.update {
+        Update::Patch(text) if route.starts_with("changes/file?") => text.clone(),
+        Update::Print(text) if !route.starts_with("changes/file?") => text.clone(),
+        _ => panic!("expected listing or patch"),
     };
-    let text = text.clone();
     ui.receive(reply).unwrap();
     assert_eq!(&*ui.draft, "a newer draft");
     assert_eq!(ui.controller, "other");

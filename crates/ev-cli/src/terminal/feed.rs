@@ -8,6 +8,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 pub(super) enum Kind {
     Banner,
     Report,
+    Patch,
     Submission,
     User,
     // the suffix holds literal client notices outside the Markdown document.
@@ -63,6 +64,20 @@ impl Grouping {
             &block.text
         };
         let rendered = match block.kind {
+            Kind::Patch => text
+                .lines()
+                .enumerate()
+                .map(|(i, line)| {
+                    // the first two lines are the title and path, even for +file.
+                    let style = match i {
+                        0 => "1;36",
+                        1 => "",
+                        _ => diff_style(line),
+                    };
+                    format!("  {}", paint(line, style, color && !style.is_empty()))
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
             Kind::Report => report(text, columns, color),
             Kind::Banner => text
                 .lines()
@@ -181,6 +196,15 @@ fn wrap_gutter(text: &str, columns: usize) -> String {
         }
     }
     rows.join("\n")
+}
+
+pub(super) fn diff_style(line: &str) -> &'static str {
+    match line.as_bytes().first() {
+        Some(b'+') => "32",
+        Some(b'-') => "31",
+        Some(b'@') if line.starts_with("@@") => "36",
+        _ => "",
+    }
 }
 
 pub(super) fn colors(tty: bool, no_color: bool, term: Option<&str>) -> bool {
@@ -607,6 +631,17 @@ mod tests {
                 width,
             )
         }
+    }
+
+    #[test]
+    fn patch_colors_belong_to_the_diff_and_never_the_filename_or_shell() {
+        let source = "Recorded net patch\n+file\n@@ -1 +1 @@\n-old\n+new\x1b[2J";
+        let patch = Block::new(Kind::Patch, source.into());
+        let color = Grouping::default().append(&patch, true);
+        assert!(color.contains("\n  +file\n  \x1b[36m@@ -1 +1 @@\x1b[0m"));
+        assert!(color.ends_with("\x1b[31m-old\x1b[0m\n  \x1b[32m+new\\u{1b}[2J\x1b[0m"));
+        assert!(!Grouping::default().append(&patch, false).contains('\x1b'));
+        assert_eq!(styled("+not a patch", true), "+not a patch");
     }
 
     #[test]
