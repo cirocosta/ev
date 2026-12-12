@@ -177,6 +177,7 @@ pub(super) fn wrap_line(text: &str, width: usize, words: bool) -> Vec<std::ops::
     while start < text.len() {
         let mut cells = 0;
         let mut space = None;
+        let mut slash = None;
         let mut content = false;
         let mut end = text.len();
         for (offset, g) in text[start..].grapheme_indices(true) {
@@ -190,8 +191,13 @@ pub(super) fn wrap_line(text: &str, width: usize, words: bool) -> Vec<std::ops::
                 g.width()
             };
             if cells > width && offset > 0 {
-                end = space.unwrap_or(start + offset);
+                end = space.or(slash).unwrap_or(start + offset);
                 break;
+            }
+            // a long path can fill several rows. keep the next component
+            // together if the slash leaves at least half this row in use.
+            if words && g == "/" && cells >= width.div_ceil(2) {
+                slash = Some(start + offset + 1);
             }
         }
         rows.push(start..end);
@@ -690,6 +696,21 @@ mod tests {
         let block = Block::new(Kind::Banner, format!("  session: {id}"));
         let output = Grouping::default().append_at(&block, false, Some(42));
         assert_eq!(output, format!("  session:\n  {id}"));
+    }
+
+    #[test]
+    fn long_paths_wrap_between_components_outside_code() {
+        let path = "/home/ciro/projects/ev";
+        let wrapped = wrap(path, 21);
+        assert_eq!(&path[wrapped[0].clone()], "/home/ciro/projects/");
+        assert_eq!(&path[wrapped[1].clone()], "ev");
+        assert_eq!(wrap_line(path, 21, false), [0..21, 21..22]);
+        let path = "/home/界/long-name";
+        for width in 5..24 {
+            let rows = wrap(path, width);
+            assert!(rows.iter().all(|r| path[r.clone()].width() <= width));
+            assert_eq!(rows.into_iter().map(|r| &path[r]).collect::<String>(), path);
+        }
     }
 
     #[test]
