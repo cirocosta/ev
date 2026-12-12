@@ -23,7 +23,9 @@ fn record(h: &mut Harness, case: &str, phase: &str, row: u64) -> (u32, bool) {
             shown.id,
             shown.index,
             shown.rect,
-            shown.chunk.map(ev_draw::chunk::Chunk::fore)
+            shown
+                .chunk
+                .map(|chunk| chunk.fore_ranges().collect::<Vec<_>>())
         );
     }
     let placeholders = layout.placeholders;
@@ -43,7 +45,7 @@ fn record(h: &mut Harness, case: &str, phase: &str, row: u64) -> (u32, bool) {
     (placeholders, requested)
 }
 
-fn retained(h: &mut Harness, row: u64) -> Range {
+fn retained(h: &mut Harness, row: u64) -> Vec<Range> {
     h.rig
         .desk()
         .feed()
@@ -54,10 +56,11 @@ fn retained(h: &mut Harness, row: u64) -> Range {
         .find(|r| r.id == row)
         .and_then(|r| r.chunk)
         .expect("same retained approval row")
-        .fore()
+        .fore_ranges()
+        .collect()
 }
 
-fn held_boundary(h: &mut Harness, row: u64, old: Range, case: &str, empty_setup: bool) {
+fn held_boundary(h: &mut Harness, row: u64, old: &[Range], case: &str, empty_setup: bool) {
     let (_, requested) = record(h, case, "unknown declaration", row);
     if (empty_setup && requested)
         || h.rig
@@ -192,7 +195,7 @@ fn diagnose(empty_setup: bool) {
         Event::Visibility(true)
     });
     assert!(h.rig.script.frame(h.rig.window));
-    held_boundary(&mut h, row, old, case, empty_setup);
+    held_boundary(&mut h, row, &old, case, empty_setup);
 
     let wake = h.rig.script.host().waker();
     let mut polled = 0;
