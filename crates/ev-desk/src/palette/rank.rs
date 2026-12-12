@@ -564,7 +564,6 @@ impl Scores {
             None => {
                 self.first = Some(score);
                 self.counts.push(0);
-                self.rows.reserve(CHECK_EVERY);
                 0
             }
             Some(first) if score == first => 0,
@@ -790,4 +789,21 @@ fn suggestions(job: &Job, included: &dyn Fn(&Item) -> bool, seen: &mut usize) ->
         offset += 1;
     }
     shown
+}
+
+#[test]
+fn sparse_matches_do_not_reserve_a_batch_of_candidates() {
+    let score = Score {
+        rank: Rank::default(),
+        other: false,
+        recent: usize::MAX,
+        worker: false,
+    };
+    let mut scores = Scores::default();
+    for at in 0..16 {
+        scores.push(score, at);
+        // allow room for growth, but keep sparse results under one KiB
+        let bytes = scores.rows.capacity() * size_of::<(u32, u32)>();
+        assert!(bytes < 1024, "reserved {bytes} bytes after hit {}", at + 1);
+    }
 }
