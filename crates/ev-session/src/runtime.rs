@@ -579,12 +579,14 @@ impl Session {
         offer: Offer<'_>,
         decoded: Option<&mut DecodedMessages>,
     ) -> (Request, Range<usize>, u64) {
-        let (session, conversation, records, notice, has_goal, working_goal, through) = {
+        let (session, conversation, records, repeated, notice, has_goal, working_goal, through) = {
             let owner = lock(&self.inner);
+            let start = owner.state.conversation_start(provider, model);
             (
                 owner.state.session.clone(),
                 owner.state.conversation_records(provider, model),
-                owner.state.conversation_start(provider, model)..owner.state.message_records.len(),
+                start..owner.state.message_records.len(),
+                owner.state.repeated_skills(start),
                 owner
                     .state
                     .compacted_turn_notice(provider, model)
@@ -602,10 +604,13 @@ impl Session {
             )
         };
         // the records decode outside the session's lock.
-        let messages = match decoded {
+        let mut messages = match decoded {
             Some(decoded) => conversation.decode_reusing(decoded),
             None => conversation.decode(),
         };
+        // synthetic checkpoints and summaries precede the indexed records.
+        let prefix = messages.len() - records.len();
+        crate::context::reuse_skills(&mut messages[prefix..], repeated);
         // the prompt names only the tools this request offers.
         let lab = self.config.prompt_lab.as_deref();
         let (mut instructions, specs) = match offer {

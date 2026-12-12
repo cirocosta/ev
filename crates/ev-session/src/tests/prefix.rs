@@ -599,6 +599,75 @@ fn steering_memory_and_planning_add_to_the_end() {
 }
 
 #[test]
+fn repeated_skill_requests_reuse_retained_text_without_changing_the_prefix() {
+    let original = format!(
+        "original-skill-body\n{}",
+        "Step for the current task.\n".repeat(600)
+    );
+    let changed = original.replace("original-skill-body", "changed-skill-body");
+    let mut scene = Scene::with(|config, root| {
+        config.config_directory = root.join("private-config");
+        let dir = config.config_directory.join("skills/draft");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), &original).unwrap();
+    });
+    let location = scene.root.join("private-config/skills/draft/SKILL.md");
+    scene.turn(input("Use $draft"), vec![reply("one")]);
+    scene = scene.reload();
+    scene.turn(
+        input("Again $draft"),
+        vec![calls(&[("snap", json!({}))]), reply("two")],
+    );
+    let requests = scene.requests();
+    assert_eq!(requests.len(), 3);
+    assert_no_breaks(&requests);
+    for render in [codex as fn(&Request) -> Rendered, chat, chat_marked, claude] {
+        let first = render(&requests[0]).items.join("");
+        let second = render(&requests[1]).items.join("");
+        assert_eq!(first.matches("original-skill-body").count(), 1);
+        assert_eq!(
+            second.matches("original-skill-body").count(),
+            1,
+            "repeat added {} bytes",
+            second.len().saturating_sub(first.len())
+        );
+        assert!(second.len() < first.len() + 2048);
+    }
+    let deliveries = scene
+        .session
+        .events()
+        .into_iter()
+        .filter(|e| !text(&e["message"], "skill").is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(deliveries.len(), 2);
+    assert_eq!(
+        deliveries[0]["message"]["text"],
+        deliveries[1]["message"]["text"]
+    );
+    fs::write(&location, changed).unwrap();
+    scene.turn(input("Updated $draft"), vec![reply("three")]);
+    fs::write(&location, original).unwrap();
+    scene.turn(input("Reverted $draft"), vec![reply("four")]);
+    let requests = scene.requests();
+    assert_no_breaks(&requests);
+    let turns = [0, 1, 3, 4].map(|start| claude(&requests[start]));
+    assert_eq!(breaks(&turns), []);
+    assert!(mentions(&requests[3], "changed-skill-body"));
+    assert!(
+        requests[4]
+            .messages
+            .last()
+            .unwrap()
+            .text
+            .contains("original-skill-body")
+    );
+    fs::remove_file(location).unwrap();
+    scene.turn(input("Missing $draft"), vec![]);
+    assert_eq!(scene.requests().len(), 5);
+    scene.end();
+}
+
+#[test]
 fn goal_continuations_extend_the_prompt_without_repeating_instructions() {
     let script = Script::new(Vec::new());
     let (root, manager, session) = fixture(&script);

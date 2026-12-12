@@ -1036,10 +1036,22 @@ fn skill_lookup_matches_the_latest_record_in_value_and_text_folds() {
         values.conversation("codex", "m"),
         lines.conversation("codex", "m")
     );
-    assert_eq!(values.last_skills.len(), 2);
-    assert_eq!(values.last_skills, lines.last_skills);
+    assert_eq!(values.skill_records.len(), 2);
+    assert_eq!(values.skill_records, lines.skill_records);
     for state in [&values, &lines] {
         for start in 0..=state.message_records.len() {
+            let expected: Vec<usize> = state.message_records[start..]
+                .iter()
+                .enumerate()
+                .filter(|(_, record)| text(&record.value(), "skill") == draft)
+                .map(|(i, _)| i)
+                .collect();
+            let groups = state.repeated_skills(start);
+            if expected.len() > 1 {
+                assert_eq!(groups, [(Arc::from(draft), expected)]);
+            } else {
+                assert_eq!(groups, []);
+            }
             for path in [draft, review, "/missing/SKILL.md"] {
                 let expected = state.message_records[start..]
                     .iter()
@@ -1049,7 +1061,7 @@ fn skill_lookup_matches_the_latest_record_in_value_and_text_folds() {
             }
         }
     }
-    let last_draft = lines.last_skills[draft];
+    let last_draft = *lines.skill_records[draft].last().unwrap();
     lines.message_records[last_draft].make_mut()["text"] = json!("amended body");
     assert_eq!(
         text(&lines.last_skill(draft, 2).unwrap().value(), "text"),

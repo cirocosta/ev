@@ -172,6 +172,12 @@ ones and tells the model it shortened them. The session retains the
 original descriptions for `/skills` searches. This limit does not
 affect the instructions in a selected skill.
 
+Each new turn that names a skill reads its current file. The session
+records that copy even when it has not changed. If the model can still
+see the previous identical copy at the same path, ev sends a short
+reminder in its place. After compaction, the first copy the model can
+see is always complete.
+
 [Session tools](tools.md) lists the directories that ev searches and the
 format of a skill.
 

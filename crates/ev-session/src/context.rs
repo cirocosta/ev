@@ -3,9 +3,45 @@ use crate::journal::{AppendClass, decode};
 use crate::{
     AtomicBool, BTreeMap, Inner, Ordering, Result, Session, SessionError, Value, json, lock, text,
 };
-use ev_protocol::Skill;
 use ev_protocol::authority::MessageRecord;
+use ev_protocol::{Skill, model::Message};
 use std::collections::BTreeSet;
+use std::sync::Arc;
+
+/// Keep one message per record for compaction. Only refer to the latest
+/// version at the same path when it is still in this request. The journal
+/// and the decode cache always retain the original deliveries.
+pub(crate) fn reuse_skills(messages: &mut [Arc<Message>], repeated: Vec<(Arc<str>, Vec<usize>)>) {
+    for (path, indices) in repeated {
+        let notice = format!(
+            "The user requested the skill at {} again. Apply its last attached instructions, unchanged.",
+            json!(path.as_ref())
+        );
+        let mut prior: Option<Arc<Message>> = None;
+        for index in indices {
+            let current = &mut messages[index];
+            if current.role != "user"
+                || current.text.len() <= notice.len()
+                || current.replay.is_some()
+                || !current.tool_calls.is_empty()
+                || !current.tool_call_id.is_empty()
+                || !current.attachments.is_empty()
+            {
+                prior = None;
+            } else if prior.as_ref().is_some_and(|old| old.text == current.text) {
+                *current = Arc::new(Message {
+                    role: current.role.clone(),
+                    phase: current.phase.clone(),
+                    text: notice.clone(),
+                    reasoning_effort: current.reasoning_effort,
+                    ..Message::default()
+                });
+            } else {
+                prior = Some(current.clone());
+            }
+        }
+    }
+}
 
 const NORMAL_PLANNING: &str = "Planning mode is off. Earlier planning-mode guidance is historical, including inherited guidance from another session. Follow the user's current request normally within the existing permissions; do not treat a historical plan as authorization to implement it.";
 
@@ -377,6 +413,79 @@ mod tests {
                 .into_owned(),
             captured
         );
+    }
+
+    #[test]
+    fn skill_references_require_the_exact_version_in_the_selected_history() {
+        let fixture = Fixture::new();
+        fixture.begin("Use $draft");
+        let source = fixture.root.join("SKILL.md");
+        let body = "use this version".repeat(100);
+        let deliver = |path: &str| {
+            fixture.record(
+                "message",
+                "message",
+                json!({"role":"user","text":body,"skill":path}),
+            );
+        };
+        deliver(source.to_str().unwrap());
+        deliver("/other/SKILL.md");
+        fixture.record("message", "message", json!({"role":"user","text":body}));
+        let start = lock(&fixture.session.inner).state.message_records.len();
+        deliver(source.to_str().unwrap());
+        deliver(source.to_str().unwrap());
+        let request = |session: &Arc<Session>, provider: &str| {
+            session
+                .request_without_tools(provider, "test-model")
+                .0
+                .messages
+        };
+        let full = request(&fixture.session, "codex");
+        assert_eq!(full.len(), 6);
+        assert!(full[1..4].iter().all(|m| m.text == body));
+        assert!(
+            full[4..]
+                .iter()
+                .all(|m| m.text.contains("unchanged") && m.text.contains(source.to_str().unwrap()))
+        );
+        let (id, seq) = {
+            let owner = lock(&fixture.session.inner);
+            (
+                text(&owner.state.session, "id").to_owned(),
+                owner.state.last_seq,
+            )
+        };
+        let fork = fixture.manager.fork(&id, &new_id(), seq).unwrap();
+        assert_eq!(request(&fork, "codex"), full);
+
+        fixture.record("compact", "compact", json!({"start": start, "replay":{
+            "provider":"codex","model":"test-model","items":[{"type":"compaction","encrypted_content":"opaque"}]
+        }}));
+        let retained = request(&fixture.session, "codex");
+        assert_eq!(retained.len(), 3);
+        assert!(retained[0].replay.is_some());
+        assert_eq!(retained[1].text, body);
+        assert_eq!(retained[2], full[5]);
+        assert_eq!(request(&fixture.session, "other"), full);
+        fixture.record(
+            "compact",
+            "compact",
+            json!({"start": start+1, "summary": "earlier"}),
+        );
+        let retained = request(&fixture.session, "codex");
+        assert_eq!(retained.len(), 2);
+        assert_eq!(retained[1].text, body);
+        deliver(source.to_str().unwrap());
+        let outgoing = request(&fixture.session, "codex");
+        assert_eq!(&outgoing[..2], retained);
+        assert_eq!(outgoing[2], full[5]);
+        let boundary = lock(&fixture.session.inner).state.last_seq;
+        fixture.manager.shutdown().unwrap();
+        let reopened = Manager::open(Config::new(fixture.root.join("sessions"))).unwrap();
+        assert_eq!(request(&reopened.get(&id).unwrap(), "codex"), outgoing);
+        let fork = reopened.fork(&id, &new_id(), boundary).unwrap();
+        assert_eq!(request(&fork, "codex"), outgoing);
+        reopened.shutdown().unwrap();
     }
 
     #[test]
