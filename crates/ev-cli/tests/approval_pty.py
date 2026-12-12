@@ -174,8 +174,8 @@ def exercise(proc):
         os.write(master, b"y\r\x03/status\r")
         wait("Reported tokens")
         os.write(master, b"/quit\r")
-        wait("ev resume --remote fixture --observe " + other + " returns")
-        assert b"Esc interrupts" not in raw, bytes(raw)
+        departure = wait("\r\n  ev resume --remote fixture --observe " + other + "\r\n")
+        assert b"Esc to interrupt" not in departure, departure
         assert proc.wait(timeout=5) == 0
         assert commands == [], commands
         return
@@ -191,7 +191,7 @@ def exercise(proc):
         wait("Closes this session and exits the terminal client.")
         wait("loading> ")
         os.write(master, b"/quit\r")
-        wait("ev: detached; ev resume")
+        wait("ev: detached\r\n  ev resume " + sid + "\r\n")
         deadline = time.monotonic() + 5
         while proc.poll() is None and time.monotonic() < deadline:
             time.sleep(.01)

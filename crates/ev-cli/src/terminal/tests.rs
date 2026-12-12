@@ -491,14 +491,16 @@ fn detaching_reports_running_work_only_from_a_live_snapshot() {
     let app = test_app();
     let mut ui = test_ui(&app);
     ui.turn = "turn".into();
-    assert_eq!(ui.departure(), "ev: detached; ev resume abc returns");
+    assert_eq!(ui.departure(), "ev: detached\nev resume abc");
     ui.live = true;
     assert!(ui.departure().contains("keeps running"));
+    assert!(ui.departure().ends_with("\nev resume abc"));
     ui.reconnect = Reconnect::Replaying;
-    assert_eq!(ui.departure(), "ev: detached; ev resume abc returns");
+    assert_eq!(ui.departure(), "ev: detached\nev resume abc");
     ui.reconnect = Reconnect::Disconnected;
     let departure = ui.departure();
     assert!(departure.contains("unreachable"), "{departure}");
+    assert!(departure.ends_with("\nev resume abc"));
     assert!(!departure.contains("keeps running"), "{departure}");
 }
 

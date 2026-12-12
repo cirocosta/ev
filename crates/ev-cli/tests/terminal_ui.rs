@@ -477,7 +477,9 @@ def detach():
     mark = len(raw)
     os.write(master, b'\x03')
     ended(process, 'ctrl-c')
-    assert 'ev: detached; session %s keeps running; ev resume %s returns' % (id, id) in text(mark), (text(mark), bytes(raw[mark:]))
+    assert 'ev: detached. Work keeps running.' in text(mark), text(mark)
+    assert 'Esc to interrupt' in text(mark), text(mark)
+    assert '\r\n  ev resume %s\r\n' % id in text(mark), (text(mark), bytes(raw[mark:]))
     assert session(id)['status'] == 'running', 'detaching must not stop the turn'
     # an idle session has nothing running to warn of.
     start = len(raw)
@@ -491,7 +493,7 @@ def detach():
     mark = len(raw)
     os.write(master, b'\x04')
     ended(process, 'ctrl-d')
-    assert 'ev: detached; ev resume %s returns' % id in text(mark), (text(mark), bytes(raw[mark:]))
+    assert 'ev: detached\r\n  ev resume %s\r\n' % id in text(mark), (text(mark), bytes(raw[mark:]))
     assert 'keeps running' not in text(mark), (text(mark), bytes(raw[mark:]))
     # a closed session cannot be returned to.
     start = len(raw)
@@ -757,8 +759,8 @@ def outage():
     # a crash leaves its socket behind and no client replaces the server.
     server.kill()
     server.wait()
-    wait(lambda: 'ev: disconnected' in text(start), 'the outage said')
-    assert 'ev resume ' + id in text(start), text(start)
+    wait(lambda: 'ev: disconnected' in text(start) and '\r\n  ev resume %s\r\n' % id in text(start),
+         'the outage and its standalone resume command')
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline:
         pump(0.05)

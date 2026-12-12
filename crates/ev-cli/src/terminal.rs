@@ -491,41 +491,34 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// The last line as this client leaves. Stopping a client stops no
-    /// work, which is not what stopping a program usually means.
+    /// Leave the resume command on a line of its own for copying.
     fn departure(&self) -> String {
-        let id = &self.session.id;
-        let resume = crate::app::resume_command(&self.args, id);
         if self.closed {
             // scrollback is all that can hold a draft once its session is gone.
             let unsent = self.unsent();
-            if unsent.is_empty() {
+            return if unsent.is_empty() {
                 String::new()
             } else {
                 format!("ev: your unsent draft:\n{}", unsent.join("\n\n"))
-            }
-        } else if self.reconnect == Reconnect::Disconnected {
+            };
+        }
+        let resume = crate::app::resume_command(&self.args, &self.session.id);
+        let notice = if self.reconnect == Reconnect::Disconnected {
             // what was running is unknown: recovery ends a turn the server lost.
-            format!(
-                "ev: detached; the server is unreachable; try {resume} to return{}",
-                self.unconfirmed_note()
-            )
+            "ev: detached. Server unreachable."
         } else if self.live
             && self.reconnect == Reconnect::None
             && (!self.turn.is_empty() || self.state.can_stop() || !self.state.queue().is_empty())
         {
-            let interrupt = if self.passive {
-                ""
+            if self.passive {
+                "ev: detached. Work keeps running."
             } else {
-                ", then Esc interrupts"
-            };
-            format!(
-                "ev: detached; session {id} keeps running; {resume} returns{interrupt}{}",
-                self.unconfirmed_note()
-            )
+                "ev: detached. Work keeps running.\nResume and press Esc to interrupt."
+            }
         } else {
-            format!("ev: detached; {resume} returns{}", self.unconfirmed_note())
-        }
+            "ev: detached"
+        };
+        format!("{notice}\n{resume}{}", self.unconfirmed_note())
     }
 
     /// Lines sent but not yet recorded by the session. On a slow link one may
@@ -919,7 +912,7 @@ impl<'a> Ui<'a> {
                     self.reconnect = Reconnect::Disconnected;
                     let resume = crate::app::resume_command(&self.args, &self.session.id);
                     self.print(&format!(
-                        "ev: disconnected: {error}; this reconnects once a server returns; restart the server, or run {resume} in another terminal"
+                        "ev: disconnected: {error}\nRetrying. Restart the server or resume in another terminal.\n{resume}"
                     ))?;
                 }
             }
