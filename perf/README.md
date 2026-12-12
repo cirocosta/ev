@@ -25,6 +25,22 @@ exit status before accepting a baseline update: `--write-baseline` can write
 results from a failing run. Do not raise budgets to accept a regression.
 Benchmark setup now fails if its readiness predicate times out.
 
+### Reading desk frame notes
+
+The round with the lowest p95 supplies the notes. Phase times, `draw_calls`,
+`instances` and `allocs_per_frame` are means over the sampled frames in that
+round. A frame that reuses the previous image counts as zero draws. The
+offscreen Metal cases wait for completion outside the timer. `gpu_us` averages
+only the `gpu_frames` with a matching submission and disappears when that
+count is zero. Older reports used the last frame's draw counts and a GPU
+time that could belong to an earlier frame.
+
+`desk.idle` times each check for a pending wake. `wakes_delivered` counts
+checks that found one. The case checks for requested frames outside the
+timer and requires `frames_drawn` to stay zero. `desk.palette_keystroke`
+times the whole query and reports `frames_per_keystroke`. Both cases use
+the harness's per-sample timing and allocation counts and omit frame notes.
+
 ### Git review stack adoption
 
 Run `target/release/ev-view perf desk.review_stack --rounds=5` with the
