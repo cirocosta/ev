@@ -1158,7 +1158,7 @@ enum Over {
     Files,
 }
 
-/// The query of the typed cases: it matches a tenth of the sessions.
+/// The typed cases match both session titles and metadata.
 const QUERY: &str = "session 1";
 
 /// A world of `sessions` with the palette open over it.
@@ -1268,20 +1268,27 @@ fn palette_steady(run: &mut Run) {
     palette_run(10_000, Over::Typed, false, run);
 }
 
-fn palette_result(palette: Option<&crate::palette::Palette>, wanted: &str) -> bool {
+fn palette_result(
+    palette: Option<&crate::palette::Palette>,
+    wanted: &str,
+    sessions: usize,
+) -> bool {
     let palette = palette.expect("palette closed while waiting for ranked rows");
-    palette.text() == wanted && palette.current()
+    palette.text() == wanted
+        && palette.current()
+        && palette.scope() == crate::palette::Scope::All
+        && palette.ranked_sessions() == sessions
 }
 
-fn wait_for_palette(bench: &mut dyn Bench, wanted: &str) {
+fn wait_for_palette(bench: &mut dyn Bench, wanted: &str, sessions: usize) {
     let started = Instant::now();
     loop {
         bench.frame();
         assert!(
             started.elapsed() < Duration::from_secs(5),
-            "palette did not show results for {wanted:?} within 5 seconds"
+            "palette did not show results for {wanted:?} over {sessions} sessions within 5 seconds"
         );
-        if palette_result(bench.desk().palette(), wanted) {
+        if palette_result(bench.desk().palette(), wanted, sessions) {
             return;
         }
         std::thread::yield_now();
@@ -1299,7 +1306,7 @@ fn palette_keystroke(run: &mut Run) {
         ..CALM
     };
     with_world(spec, run, |bench, run| {
-        palette_world(50_000, Over::Empty, bench);
+        palette_world(spec.sessions, Over::Empty, bench);
         let mut frames = 0;
         // start each search from all the rows so it cannot narrow the
         // previous result while the empty query is still being ranked.
@@ -1321,14 +1328,15 @@ fn palette_keystroke(run: &mut Run) {
             palette.query.set_text("");
             palette.filter("");
             bench.nudge();
-            wait_for_palette(bench, "");
+            wait_for_palette(bench, "", spec.sessions);
             let wanted = queries[n % queries.len()];
             bench.text(wanted);
             let before = bench.frames();
-            run.sample(|| wait_for_palette(bench, wanted));
+            run.sample(|| wait_for_palette(bench, wanted, spec.sessions));
             frames += bench.frames() - before;
         }
         // each sample covers the entire query, potentially several frames.
+        run.note("sessions", spec.sessions as f64);
         run.note(
             "frames_per_keystroke",
             frames as f64 / PALETTE_SAMPLES as f64,

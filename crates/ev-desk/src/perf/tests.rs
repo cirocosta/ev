@@ -38,18 +38,22 @@ fn palette_waits_for_ranked_rows_on_input_and_reset() {
             .recv_timeout(Duration::from_secs(5))
             .expect("rank parked");
         assert_eq!(palette.text(), query);
-        assert!(!super::palette_result(Some(&palette), query));
+        assert!(!super::palette_result(Some(&palette), query, 1_000));
         release.send(()).expect("worker");
         palette.settle();
-        assert!(super::palette_result(Some(&palette), query));
-        assert!(!super::palette_result(Some(&palette), "other"));
+        assert!(super::palette_result(Some(&palette), query, 1_000));
+        assert!(!super::palette_result(Some(&palette), "other", 1_000));
+        assert!(
+            !super::palette_result(Some(&palette), query, 50_000),
+            "a current query over a partial listing is not ready"
+        );
     }
 }
 
 #[test]
 #[should_panic(expected = "palette closed")]
 fn a_closed_palette_cannot_finish_a_keystroke() {
-    super::palette_result(None, "session");
+    super::palette_result(None, "session", 50_000);
 }
 
 #[test]
