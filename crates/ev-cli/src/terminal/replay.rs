@@ -119,11 +119,11 @@ mod tests {
             replay_rows,
             [
                 "\x1b[90m  [4 earlier items omitted]\x1b[0m\n\x1b[90m  ev show --transcript session\x1b[0m",
-                "\n\x1b[38;2;38;38;38;48;2;248;248;248m> human\x1b[0m",
+                "\n\x1b[1;36m>\x1b[0m human",
                 "\n\x1b[90m· memory receipt\x1b[0m",
                 "\x1b[90m·\x1b[0m tool",
                 "\n  answer",
-                "\n\x1b[38;2;38;38;38;48;2;248;248;248m> human\x1b[0m",
+                "\n\x1b[1;36m>\x1b[0m human",
                 "\n\x1b[90m· memory receipt\x1b[0m",
                 "\x1b[90m·\x1b[0m tool",
                 "\n  answer",
@@ -140,7 +140,7 @@ mod tests {
                 &Block::new(Kind::Submission, "> next live input".into()),
                 true
             ),
-            "\n\x1b[38;2;38;38;38;48;2;248;248;248m> next live input\x1b[0m"
+            "\n\x1b[1;36m>\x1b[0m next live input"
         );
         let mut reset = super::super::feed::Grouping::default();
         assert_eq!(

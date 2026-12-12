@@ -81,19 +81,16 @@ impl Grouping {
                 .join("\n"),
             Kind::Report | Kind::Attention => report(text, columns, color, block.kind),
             Kind::Banner => banner(text, columns, color),
-            Kind::Submission | Kind::Context => {
-                let code = if block.kind == Kind::Submission {
-                    "38;2;38;38;38;48;2;248;248;248"
-                } else {
-                    "90"
-                };
-                text.split('\n')
-                    .map(|line| paint(line, code, color))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+            Kind::Submission if color && text.starts_with('>') => {
+                format!("\x1b[1;36m>\x1b[0m{}", super::display_text(&text[1..]))
             }
+            Kind::Context => text
+                .split('\n')
+                .map(|line| paint(line, "90", color))
+                .collect::<Vec<_>>()
+                .join("\n"),
             Kind::Detail => styled(text, color),
-            Kind::User => super::display_text(text),
+            Kind::Submission | Kind::User => super::display_text(text),
             Kind::Assistant { source_bytes } => {
                 let (source, notes) = text.split_at(source_bytes);
                 let mut reply = if source.is_empty() {
@@ -743,22 +740,16 @@ mod tests {
     }
 
     #[test]
-    fn typed_lines_preserve_geometry_and_reset_before_every_newline() {
+    fn only_the_submission_marker_uses_color() {
         let text = format!(
-            "\n  indented  \n\t界e\u{301}👩‍💻ⵏ⵿ⴾ\n{}\n\nend\n",
+            "\n  indented  \n> pasted\n│ output\n\t界e\u{301}👩‍💻ⵏ⵿ⴾ\n{}\n\nend\n",
             "x".repeat(16 << 10)
         );
         let text = block(">", text.trim_matches('\n'));
         let submission = Block::new(Kind::Submission, text.clone());
         let rendered = Grouping::default().append(&submission, true);
-        let style = "\x1b[38;2;38;38;38;48;2;248;248;248m";
-        let expected = text
-            .split('\n')
-            .map(|line| format!("{style}{line}\x1b[0m"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(rendered, expected);
-        assert!(rendered.starts_with(&format!("{style}>   indented  \x1b[0m\n")));
+        assert!(rendered.starts_with("\x1b[1;36m>\x1b[0m   indented  \n"));
+        assert_eq!(rendered, text.replacen('>', "\x1b[1;36m>\x1b[0m", 1));
         assert!(!rendered.contains("\x1b[K"));
         // no layout work: the same glyphs survive every terminal width.
         for enabled in [

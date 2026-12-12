@@ -1159,21 +1159,17 @@ try:
         assert_committed()
     start = len(raw)
     os.write(master, b'second test prompt\r')
-    wait_for(lambda: b'> second test prompt' in raw[start:] and session_info()['status'] == 'idle' and line().strip() == '>', 'second committed submission')
+    marker = b'\x1b[1;36m>\x1b[0m ' if mode == 'color' else b'> '
+    wait_for(lambda: marker + b'second test prompt' in raw[start:] and session_info()['status'] == 'idle' and line().strip() == '>', 'second committed submission')
     if presentation == 'compact':
         wait_for(lambda: b'memory: 1 recalled' in raw[start:], 'typed compact memory receipt')
         assert b'MEMORY-PTY-HIDDEN' not in raw, 'compact memory body leaked'
     else:
         wait_for(lambda: b'MEMORY-PTY-HIDDEN' in raw[start:], 'expanded memory body')
     assert_committed()
-    # The VT model ignores SGR: these byte assertions prove the style contract,
-    # not the background's appearance in a real terminal.
-    style = b'\x1b[38;2;38;38;38;48;2;248;248;248m'
+    # the VT model ignores SGR. check that only the marker gets a style.
     for prompt in (b'test prompt', b'second test prompt'):
-        if mode == 'color':
-            assert raw.count(style + b'> ' + prompt + b'\x1b[0m\r\n') == 1, 'submission not styled exactly once'
-        else:
-            assert style not in raw
+        assert raw.count(marker + prompt + b'\r\n') == 1, 'submission not printed exactly once'
     request('POST', '/v1/sessions/'+session_id+'/commands', {'type':'control.claim'})
     wait_for(lambda: y >= 2 and 'observing' in ''.join(rows[y-2]), 'observe another controller')
     assert controller() == 'observer-qa'
