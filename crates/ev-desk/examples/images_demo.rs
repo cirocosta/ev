@@ -1529,10 +1529,8 @@ mod demo {
         fn wake(&mut self) -> bool {
             self.wakes += 1;
             let generation = self.store.generation();
-            let layout_wants = self.view.layout().is_some_and(|l| l.needs_frame);
             if generation == self.seen {
-                // the prepare pool's results
-                return layout_wants;
+                return false;
             }
             self.seen = generation;
             // the rows that guessed a size and the keys that changed

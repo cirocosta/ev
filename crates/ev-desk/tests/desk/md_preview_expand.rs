@@ -1012,6 +1012,28 @@ fn an_old_presented_canvas_cannot_open_a_different_accepted_revision() {
 }
 
 #[test]
+fn expanded_canvas_sleeps_until_its_prepare_finishes() {
+    let (mut rig, _notifications) = crate::common::preview_expand::no_store();
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    assert!(rig.script.frame(rig.window));
+    assert!(rig.rect_of("Expanded diagram").is_some());
+    // the modal can change the control under the resting pointer.
+    if rig.script.frame(rig.window) {
+        assert_eq!(rig.script.handler().stats().cause.kind, "hover");
+    }
+    assert!(rig.pool.queued() > 0);
+    assert!(!rig.script.frame(rig.window), "held canvas must not poll");
+
+    assert!(rig.pool.run_pending(usize::MAX) > 0);
+    assert!(rig.script.wake_pending());
+    assert!(rig.script.frame(rig.window), "the ready canvas must paint");
+    assert_eq!(rig.script.handler().stats().cause.kind, "wake");
+    assert_rests(&mut rig, "prepared canvas");
+}
+
+#[test]
 fn no_store_open_resize_close_churn_stays_idle_without_demanding_any_modal_tiles() {
     let (mut rig, _notifications) = crate::common::preview_expand::no_store();
     let loads = rig.images.stats().loads;
