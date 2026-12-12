@@ -3466,7 +3466,7 @@ fn ignored_roles_and_whitespace_bodies_do_not_create_blocks_or_change_grouping()
     .unwrap();
     let blocks = ui.replay.take("s", &ui.args);
     assert_eq!(blocks.len(), 2);
-    assert_eq!(blocks[0].text, "  [1 recorded attachments]");
+    assert_eq!(blocks[0].text, "  [1 attachment]");
     assert!(blocks.iter().all(|block| !block.text.contains("hidden")));
 }
 
@@ -3544,10 +3544,7 @@ fn assistant_replay_formats_at_print_width_and_keeps_notices_outside_code() {
     let mut group = feed::Grouping::default();
     let printed = group.append_at(block, false, Some(14));
     assert!(printed.starts_with("  ready to\n  test\n\n  ┌ rs\n  │ a"));
-    assert!(printed.ends_with(&format!(
-        "\n  {}\n  [1 recorded attachments]",
-        replay::TRUNCATED
-    )));
+    assert!(printed.ends_with("\n  [truncated]\n  [1\n  attachment]"));
     let raw = feed::Grouping::default().append(block, false);
     assert!(raw.starts_with("  **ready** to test\n  \n  ```rs\n  a"));
 }
@@ -3631,10 +3628,10 @@ fn compact_replay_keeps_nested_results_attachments_and_attention() {
     assert_eq!(replay.len(), 3, "{replay:?}");
     assert_eq!(replay[0], "Checking the file.");
     assert!(replay[1].contains("read") && replay[1].contains("sample.txt"));
-    assert!(replay[1].ends_with("\n  [1 recorded attachments]"));
+    assert!(replay[1].ends_with("\n  [1 attachment]"));
     assert!(replay[2].starts_with("  ! read"), "{replay:?}");
     assert!(replay[2].contains("interrupted; outcome unknown"));
-    assert!(replay[2].ends_with("  [1 recorded attachments]"));
+    assert!(replay[2].ends_with("  [1 attachment]"));
     assert!(!replay.join("\n").contains("private"));
     assert!(ui.approval.is_none() && ui.question.is_none());
 }

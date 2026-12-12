@@ -1471,12 +1471,7 @@ impl<'a> Ui<'a> {
                 },
                 width,
             );
-            if !result.attachments.is_empty() {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                let _ = write!(text, "[{} recorded attachments]", result.attachments.len());
-            }
+            feed::attachments(&mut text, "", result.attachments.len());
             text
         } else {
             return Ok(());
@@ -1546,16 +1541,7 @@ impl<'a> Ui<'a> {
                     },
                 )
             };
-            if !message.attachments.is_empty() {
-                if !rendered.is_empty() {
-                    rendered.push('\n');
-                }
-                let _ = write!(
-                    rendered,
-                    "  [{} recorded attachments]",
-                    message.attachments.len()
-                );
-            }
+            feed::attachments(&mut rendered, "  ", message.attachments.len());
             self.emit_block(feed::Block::new(kind, rendered))?;
             for call in message.tool_calls {
                 let rendered = self.tools.start("", &call, width);

@@ -31,14 +31,40 @@ impl Block {
 
 pub(super) fn assistant(text: &str) -> (Kind, String) {
     let text = if text.trim().is_empty() { "" } else { text };
-    let source = grapheme_prefix(text, 16 << 10);
-    let mut rendered = source.trim_matches('\n').to_owned();
+    let mut source = grapheme_prefix(text, 16 << 10);
+    let omitted = &text[source.len()..];
+    // Avoid leaving a partial table row, list item or command at the
+    // cutoff when the preceding complete line is close by.
+    if !omitted.is_empty()
+        && !omitted.starts_with('\n')
+        && !omitted.starts_with("\r\n")
+        && let Some((complete, tail)) = source.rsplit_once('\n')
+        && tail.len() <= 128
+        && !complete.trim().is_empty()
+    {
+        source = &source[..=complete.len()];
+    }
+    while let Some(line) = source.strip_suffix('\n') {
+        source = line.strip_suffix('\r').unwrap_or(line);
+    }
+    let mut rendered = source.trim_start_matches('\n').to_owned();
     let source_bytes = rendered.len();
-    if source.len() < text.len() {
+    if !omitted.is_empty() {
         rendered.push_str("\n  ");
         rendered.push_str(super::replay::TRUNCATED);
     }
     (Kind::Assistant { source_bytes }, rendered)
+}
+
+pub(super) fn attachments(text: &mut String, indent: &str, count: usize) {
+    if count == 0 {
+        return;
+    }
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    let suffix = if count == 1 { "" } else { "s" };
+    let _ = write!(text, "{indent}[{count} attachment{suffix}]");
 }
 
 #[derive(Default)]
@@ -100,12 +126,32 @@ impl Grouping {
                 } else {
                     super::display_text(&self::block(" ", source))
                 };
-                reply.push_str(&super::display_text(notes));
+                if !notes.is_empty() {
+                    reply.push_str(&reply_notes(notes, columns));
+                }
                 reply
             }
         };
         format!("{}{rendered}", if separate { "\n" } else { "" })
     }
+}
+
+fn reply_notes(notes: &str, columns: Option<usize>) -> String {
+    let Some(columns) = columns else {
+        return super::display_text(notes);
+    };
+    let budget = columns.saturating_sub(3);
+    let full = super::replay::TRUNCATED;
+    let short = "[terminal preview truncated]";
+    if full.len() > budget && notes.contains(full) {
+        let label = if short.len() <= budget {
+            short
+        } else {
+            "[truncated]"
+        };
+        return wrap_gutter(&notes.replacen(full, label, 1), columns);
+    }
+    wrap_gutter(notes, columns)
 }
 
 fn banner(text: &str, columns: Option<usize>, color: bool) -> String {
@@ -732,6 +778,43 @@ mod tests {
             "{output}"
         );
         assert!(output.contains("\x1b[2m  session: abc\x1b[0m"));
+    }
+
+    #[test]
+    fn reply_boundaries_preserve_complete_crlf_lines_and_escape_bare_returns() {
+        for (source, expected) in [("done\r\n\r\n", "done"), ("done\r", "done\r")] {
+            assert_eq!(assistant(source).1, expected);
+        }
+        let input = format!("{}\r\nlast\r\nmore", "x".repeat((16 << 10) - 6));
+        assert!(assistant(&input).1.contains("\r\nlast\n"));
+    }
+
+    #[test]
+    fn capped_replies_end_on_a_nearby_line_and_fit_the_notice() {
+        let text = format!(
+            "{}\n\n| Command | Result | Follow-up |\n{}",
+            "ab\n".repeat(5454),
+            "xy".repeat(100)
+        );
+        let (kind, source) = assistant(&text);
+        let block = Block::new(kind, source);
+        let output = Grouping::default().append_at(&block, false, Some(36));
+        assert!(!output.contains("| Command"), "partial header");
+        assert!(output.ends_with("\n  [terminal preview truncated]"));
+        assert!(output.lines().all(|row| row.width() < 36));
+        let wide = Grouping::default().append_at(&block, false, Some(100));
+        assert!(wide.ends_with(super::super::replay::TRUNCATED));
+        // A long line still gets a full preview. Do not drop a complete line
+        // just because the next character is a line break.
+        let (kind, _) = assistant(&"x".repeat(20 << 10));
+        assert_eq!(
+            kind,
+            Kind::Assistant {
+                source_bytes: 16 << 10
+            }
+        );
+        let (_, end) = assistant(&format!("{}\nlast\nmore", "x".repeat((16 << 10) - 5)));
+        assert!(end.contains("\nlast\n"));
     }
 
     #[test]
