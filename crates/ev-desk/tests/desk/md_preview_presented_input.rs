@@ -29,8 +29,8 @@ fn hit(desk: &ev_desk::app::Desk, hit: Hit) -> Option<Point> {
 
 fn frame(rig: &mut Rig) {
     let before = rig.frames();
-    rig.script.wake_pending();
     rig.pool.run_pending(usize::MAX);
+    rig.script.wake_pending();
     assert!(rig.script.frame(rig.window));
     assert_eq!(rig.frames(), before + 1, "exactly one frame, no pump");
 }
