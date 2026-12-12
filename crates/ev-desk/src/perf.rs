@@ -351,16 +351,15 @@ impl FrameStart {
         // the driver's GPU time can belong to an earlier submission. only
         // use the completed time for this frame, excluding reuse and captures.
         let mut stats = *stats;
-        stats.gpu_time =
-            if presentation == Some(Presentation::Submitted) && serial == self.serial + 1 {
-                Some(
-                    gpu_time
-                        .filter(|elapsed| !elapsed.is_zero())
-                        .expect("Metal submission has no valid GPU time"),
-                )
-            } else {
-                None
-            };
+        stats.gpu_time = match presentation {
+            Some(Presentation::Submitted) if serial == self.serial + 1 => Some(
+                gpu_time
+                    .filter(|elapsed| !elapsed.is_zero())
+                    .expect("Metal submission has no valid GPU time"),
+            ),
+            Some(Presentation::Submitted) | None => None,
+            Some(outcome) => panic!("benchmark draw did not submit: {outcome:?}"),
+        };
         Some(stats)
     }
 }
