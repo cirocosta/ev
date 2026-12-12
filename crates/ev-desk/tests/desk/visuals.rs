@@ -247,6 +247,52 @@ fn ready_feed_svg_opens_the_shared_preview() {
 }
 
 #[test]
+fn svg_crop_retries_when_one_slot_opens() {
+    use common::image_queue::{free_slot, release_workers, saturate};
+    use ev_draw::render::Drawn;
+
+    let source = "<svg xmlns='http://www.w3.org/2000/svg' width='640' height='320'><rect width='640' height='320'/></svg>";
+    let answer = format!("```svg\n{source}\n```");
+    let mut rig = Rig::with_journal(&journal(&[("draw it", &answer)]));
+    rig.settle("ready SVG", |desk| {
+        svg_hit(desk, source, Hit::ExpandSvg).is_some()
+    });
+    let point = svg_hit(rig.desk(), source, Hit::ExpandSvg).unwrap();
+    rig.click(point.x, point.y);
+    let overview = rig.desk().preview_overview_key().unwrap();
+    let held = saturate(&mut rig);
+    let store = rig.images.clone();
+    let entries = store.stats().entries;
+    // keep the same crop alive while the queue is full.
+    rig.click_label("+");
+    rig.settle("zoomed crop registered", |_| {
+        store.stats().entries > entries
+    });
+    let drawn = |rig: &Rig| {
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved_all()
+            .into_iter()
+            .filter_map(|draw| match draw {
+                Drawn::Image(_, _, key) => Some(key),
+                Drawn::Instance(..) => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = drawn(&rig);
+    assert!(before.contains(&overview), "still showing the overview");
+    free_slot(&mut rig);
+    assert_eq!(store.stats().pending, 1026, "retry the SVG crop");
+    release_workers(&mut rig, held);
+    assert!(
+        drawn(&rig).iter().any(|key| !before.contains(key)),
+        "present the crop"
+    );
+}
+
+#[test]
 #[allow(clippy::too_many_lines)] // fit and reopen use the same in-flight crop
 #[allow(clippy::float_cmp)] // only draws with the exact overlay clip count
 fn svg_crop_keeps_the_overview_during_fit_and_close_reopen() {
