@@ -215,7 +215,7 @@ impl Expanded {
         self.refinement.close(&mut self.retired_images);
     }
 
-    pub(crate) fn admission_changed(&self) -> bool {
+    pub(crate) fn admission_changed(&mut self) -> bool {
         !self.closed && self.refinement.admission_changed(&self.scene.pictures)
     }
 
