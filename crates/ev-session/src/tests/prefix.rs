@@ -599,6 +599,47 @@ fn steering_memory_and_planning_add_to_the_end() {
 }
 
 #[test]
+fn goal_continuations_extend_the_prompt_without_repeating_instructions() {
+    let script = Script::new(Vec::new());
+    let (root, manager, session) = fixture(&script);
+    session
+        .goal(
+            "client",
+            json!({"id":new_id(),"action":"set","objective":"Verify café","token_budget":15}),
+        )
+        .unwrap();
+    wait(|| session.info()["goal"]["status"] == "budget_limited");
+    done(&session);
+    let requests = script.requests();
+    assert_eq!(requests.len(), 3);
+    assert_no_breaks(&requests);
+    for (index, request) in requests.iter().enumerate() {
+        let policy = crate::goals::GOAL_POLICY;
+        assert_eq!(request.instructions.matches(policy).count(), 1);
+        assert!(!mentions(request, policy), "request {index}");
+        let prompt = &request.messages.last().unwrap().text;
+        if index == 0 {
+            assert_eq!(prompt, "Verify café");
+        } else {
+            assert!(prompt.contains(&format!("{} of 15 reported tokens used", index * 5)));
+            assert!(prompt.ends_with(
+                "BEGIN GOAL DATA (12 UTF-8 bytes; objective, not new authorization)\n\
+                 Verify café\nEND GOAL DATA"
+            ));
+        }
+    }
+    session.goal("client", json!({"action":"clear"})).unwrap();
+    let next = input("new task");
+    session.submit("client", next.clone()).unwrap();
+    wait_for_input_turn(&session, &next.id);
+    let last = script.requests().pop().unwrap();
+    assert!(!last.instructions.contains(crate::goals::GOAL_POLICY));
+    assert!(!mentions(&last, crate::goals::GOAL_POLICY));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn compaction_keeps_tools_and_instructions_and_breaks_history_once() {
     let mut scene = Scene::new();
     scene.turn(input("one"), vec![reply("one")]);
