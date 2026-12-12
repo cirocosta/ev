@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use ev_protocol::{Event, Message};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
 
-use super::{Reconnect, Ui};
+use super::{Reconnect, Ui, feed};
 
 const BYTES: usize = 64 << 10;
 const LINES: usize = 128;
@@ -143,7 +143,7 @@ impl Output {
         if action == Some("run")
             && let Some(command) = call.arguments["command"].as_str()
         {
-            let short = super::feed::grapheme_prefix(command, 96);
+            let short = feed::grapheme_prefix(command, 256);
             super::files::push_escaped(&mut self.command, short);
             if short.len() < command.len() {
                 self.command.push('…');
@@ -306,6 +306,36 @@ fn complete_suffix(text: &str) -> &str {
     ""
 }
 
+// Ui::print indents by two cells. Leave one more for the terminal's wrap
+// margin and distinguish hard wraps from newlines emitted by the process.
+fn wrap_output(text: &str, columns: usize) -> String {
+    let width = columns.saturating_sub(3);
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        if let Some(body) = line.strip_prefix("│ ") {
+            let ranges = feed::wrap_line(body, width.saturating_sub(2), false);
+            for (index, range) in ranges.into_iter().enumerate() {
+                let gutter = if index == 0 { "│ " } else { "┊ " };
+                rows.push(format!("{gutter}{}", &body[range]));
+            }
+        } else if let Some(command) = line.strip_prefix("Command: ")
+            && width >= 24
+        {
+            for (i, r) in feed::wrap(command, width - 9).into_iter().enumerate() {
+                let label = if i == 0 { "Command: " } else { "         " };
+                rows.push(format!("{label}{}", &command[r]));
+            }
+        } else {
+            rows.extend(
+                feed::wrap(line, width)
+                    .into_iter()
+                    .map(|r| line[r].to_owned()),
+            );
+        }
+    }
+    rows.join("\n")
+}
+
 impl Ui<'_> {
     pub(super) fn show_output(&mut self, command: &str) -> crate::Result<()> {
         if command.split_whitespace().count() != 1 {
@@ -316,7 +346,11 @@ impl Ui<'_> {
             .display(self.live && self.reconnect == Reconnect::None);
         self.remember(command);
         self.draft.clear();
-        self.print(&text)
+        if self.tty {
+            self.print(&wrap_output(&text, usize::from(self.columns())))
+        } else {
+            self.print(&text)
+        }
     }
 }
 
@@ -372,6 +406,20 @@ mod tests {
             &json!({"role":"tool","human_shell":true,
             "tool_call_id":id,"text":value.to_string()}),
         );
+    }
+
+    #[test]
+    fn output_continuations_keep_spaces_empty_lines_and_wide_graphemes() {
+        let body = "   a 雪e\u{301}  文字  b";
+        let shown = wrap_output(&format!("Command: command\n│ {body}\n│ \n│ done"), 12);
+        assert!(shown.lines().all(|s| feed::cells(s) <= 9), "{shown}");
+        let joined: String = shown
+            .lines()
+            .filter_map(|s| s.strip_prefix("│ ").or_else(|| s.strip_prefix("┊ ")))
+            .collect();
+        assert_eq!(joined, format!("{body}done"));
+        assert!(shown.contains("\n│ \n│ done"), "{shown}");
+        assert!(shown.contains("e\u{301}"), "{shown}");
     }
 
     #[test]

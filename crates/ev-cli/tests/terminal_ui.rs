@@ -328,6 +328,11 @@ fn a_direct_shell_result_is_committed_once_live_and_on_reattach() {
 }
 
 #[test]
+fn recorded_shell_output_keeps_its_gutter_in_a_split_pane() {
+    client_notice_case("recorded_output");
+}
+
+#[test]
 fn only_enter_on_a_draft_takes_control() {
     client_notice_case("control");
 }
@@ -604,6 +609,28 @@ def shell_draft():
     os.write(master, b'\x04')
     ended(process, 'shell detach')
     assert text(mark).count('│ shell-marker') == 1, text(mark)
+
+def recorded_output():
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 40, 0, 0))
+    process = client()
+    wait(lambda: 'session:' in text() and '\r\n> ' in text(), 'live prompt')
+    line = 'abcdefghij' * 7
+    with open(os.path.join(root, 'shell-output'), 'w', encoding='utf-8') as f:
+        f.write(line + '\noutput-end\n')
+    os.write(master, b'/shell cat shell-output # a long command that wraps')
+    wait(lambda: '[shell]' in text() and 'wraps' in text(), 'shell draft')
+    os.write(master, b'\r')
+    wait(lambda: '│ output-end' in text(), 'command output')
+    mark = len(raw)
+    os.write(master, b'/output\r')
+    wait(lambda: '│ output-end' in text(mark), 'recorded output')
+    shown = text(mark).split('Last direct shell output', 1)[1].split('│ output-end', 1)[0]
+    rows = shown.splitlines()
+    assert all(len(row) < 40 for row in rows), rows
+    assert any(row.startswith('  ┊ ') for row in rows), rows
+    assert ''.join(row[4:] for row in rows if row.startswith(('  │ ', '  ┊ '))) == line, rows
+    os.write(master, b'\x04')
+    ended(process, 'detach')
 
 def human_shell():
     global server

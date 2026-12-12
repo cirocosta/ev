@@ -310,6 +310,8 @@ pub(super) fn styled(text: &str, enabled: bool) -> String {
                 (&line[..1], "36")
             } else if line.starts_with("  │") {
                 ("  │", "90")
+            } else if line.starts_with("  ┊") {
+                ("  ┊", "90")
             } else if line.starts_with("· ") {
                 ("·", "90")
             } else {
