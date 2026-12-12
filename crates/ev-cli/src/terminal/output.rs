@@ -286,9 +286,7 @@ impl Output {
         }
         for line in body.split_terminator('\n') {
             text.push_str("\n│ ");
-            text.push_str(
-                &super::display_text_with(line, super::layout_control).replace('\t', "    "),
-            );
+            text.push_str(&super::display_text(line).replace('\t', "    "));
         }
         text
     }

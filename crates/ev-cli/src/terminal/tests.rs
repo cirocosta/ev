@@ -3508,8 +3508,8 @@ fn action_arguments_are_sanitized_after_layout() {
 #[test]
 fn untrusted_output_cannot_insert_terminal_control_sequences() {
     assert_eq!(
-        display_text("answer\x1b[2J\rnext\nline"),
-        "answer\\u{1b}[2J\\u{d}next\nline"
+        display_text("answer\x1b[2J\rnext\nline\u{202e}x\u{2028}y"),
+        "answer\\u{1b}[2J\\u{d}next\nline\\u{202e}x\\u{2028}y"
     );
 }
 

@@ -6,12 +6,12 @@ use std::ops::Range;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use unicode_width::UnicodeWidthStr;
 
-use super::{display_text_with, feed, layout_control};
+use super::{display_text, feed};
 
 pub(super) fn render(source: &str, columns: usize, color: bool) -> String {
     // Escape CR before parsing (it is a Markdown line ending), and escape
     // decoded entities and link targets again before measuring them.
-    let safe = display_text_with(&source.replace("\r\n", "\n"), layout_control);
+    let safe = display_text(&source.replace("\r\n", "\n"));
     if columns >= 8
         && let Some(text) = render_document(&safe, columns - 3, color)
     {
@@ -21,7 +21,7 @@ pub(super) fn render(source: &str, columns: usize, color: bool) -> String {
 }
 
 fn literal(text: &str) -> String {
-    display_text_with(text, layout_control).replace(['\n', '\t'], " ")
+    display_text(text).replace(['\n', '\t'], " ")
 }
 
 // Spans index plain text. Wrap whole words before adding any terminal escapes.

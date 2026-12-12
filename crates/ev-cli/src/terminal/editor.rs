@@ -1,6 +1,4 @@
 //! UTF-8 composer editing. Network completions never own the draft.
-use std::fmt::Write as _;
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
 use unicode_width::UnicodeWidthStr as _;
@@ -398,8 +396,8 @@ fn escape(text: &str) -> String {
         match character {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("    "),
-            character if character.is_control() => {
-                let _ = write!(out, "\\u{{{:x}}}", u32::from(character));
+            character if character.is_control() || super::layout_control(character) => {
+                out.extend(character.escape_unicode());
             }
             character => out.push(character),
         }
@@ -410,14 +408,7 @@ fn escape(text: &str) -> String {
 fn logical_width(grapheme: &str) -> usize {
     match grapheme.chars().next().expect("nonempty grapheme") {
         '\t' => 4,
-        // escape writes C0 and C1 controls as \u{h} or \u{hh}.
-        ch if ch.is_control() => {
-            if u32::from(ch) < 16 {
-                5
-            } else {
-                6
-            }
-        }
+        ch if ch.is_control() || super::layout_control(ch) => ch.escape_unicode().len(),
         _ => grapheme.width(),
     }
 }
@@ -701,6 +692,7 @@ mod tests {
             ("\0", "\\u{0}"),
             ("\x7f", "\\u{7f}"),
             ("\x1b", "\\u{1b}"),
+            ("\u{202e}abc\u{2069}", r"\u{202e}abc\u{2069}"),
             ("界", "界"),
             ("👩‍💻", "👩‍💻"),
             ("a\n\t\0\x7f\x1b界👩‍💻", "a\\n    \\u{0}\\u{7f}\\u{1b}界👩‍💻"),
@@ -1262,6 +1254,8 @@ mod tests {
             ("a", "e\u{301}z", "e\u{301}"),
             ("a", "a\u{200b}z", "a\u{200b}"),
             ("12345", "\x07Z", "\x07"),
+            ("1234567", "\u{202e}z", ""),
+            ("\u{061c}", "12345678", "1234567"),
             ("\rZ", "1234567", "123456"),
             ("a", "👩‍🔧z", ""),
             ("ab", "👩‍🔧z", "👩‍🔧"),

@@ -503,7 +503,7 @@ fn one_line(text: &str) -> String {
     } else {
         text
     };
-    super::display_text_with(text, super::layout_control)
+    super::display_text(text)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

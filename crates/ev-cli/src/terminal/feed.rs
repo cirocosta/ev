@@ -128,7 +128,7 @@ fn report(text: &str, columns: Option<usize>, color: bool, accent: &str) -> Stri
     let mut rows = Vec::new();
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
-        let plain = super::display_text_with(line, super::layout_control).replace('\t', "    ");
+        let plain = super::display_text(line).replace('\t', "    ");
         let label = if let Some((label, _)) = plain.split_once("  ") {
             label.len()
         } else if rows.is_empty() || lines.peek().is_some_and(|next| next.starts_with("  ")) {
@@ -185,7 +185,7 @@ pub(super) fn wrap_line(text: &str, width: usize, words: bool) -> Vec<std::ops::
 }
 
 fn wrap_gutter(text: &str, columns: usize) -> String {
-    let plain = super::display_text_with(text, super::layout_control).replace('\t', "    ");
+    let plain = super::display_text(text).replace('\t', "    ");
     let mut rows = Vec::new();
     for line in plain.split('\n') {
         let (prefix, body) = line.split_at_checked(2).unwrap_or(("", line));
@@ -249,24 +249,10 @@ pub(super) fn styled(text: &str, enabled: bool) -> String {
 }
 
 fn preview(text: &str, width: usize, lines: usize) -> String {
-    bounded_preview(
-        text,
-        width,
-        lines,
-        text.len(),
-        |_| false,
-        "… preview truncated",
-    )
+    bounded_preview(text, width, lines, text.len(), "… preview truncated")
 }
 
-fn bounded_preview(
-    text: &str,
-    width: usize,
-    lines: usize,
-    bytes: usize,
-    extra_control: impl Fn(char) -> bool,
-    notice: &str,
-) -> String {
+fn bounded_preview(text: &str, width: usize, lines: usize, bytes: usize, notice: &str) -> String {
     if width == 0 {
         return String::new();
     }
@@ -278,7 +264,7 @@ fn bounded_preview(
         .match_indices('\n')
         .nth(lines)
         .map_or(text, |(end, _)| &text[..=end]);
-    let plain = super::display_text_with(shown, extra_control).replace('\t', "    ");
+    let plain = super::display_text(shown).replace('\t', "    ");
     let mut result = Vec::new();
     for line in plain.lines() {
         if result.len() == lines {
@@ -461,7 +447,6 @@ pub(super) fn compact_shell_preview(value: &serde_json::Value, width: usize) -> 
         width.saturating_sub(4),
         4,
         4096,
-        super::layout_control,
         "… preview truncated; /output",
     ))
 }

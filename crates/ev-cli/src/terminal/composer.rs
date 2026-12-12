@@ -14,7 +14,7 @@ use crossterm::{
 };
 
 use super::requests::{Lane, no_session};
-use super::{Ui, display_text_with, editor, feed, layout_control};
+use super::{Ui, display_text, editor, feed};
 use crate::Result;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -309,7 +309,7 @@ impl Ui<'_> {
     }
 
     fn activity_line(&self, parts: &[String], interruptible: bool, columns: usize) -> String {
-        let status = display_text_with(&parts.join("; "), layout_control);
+        let status = display_text(&parts.join("; "));
         let mut preview = format!("[{status}] ");
         if interruptible {
             let editing = !self.draft.is_empty() && !self.draft.starts_with('/');
@@ -709,7 +709,7 @@ pub(super) fn stream_preview(text: &str, columns: usize, observing: bool, queued
         return String::new();
     }
     let line = tail.rsplit('\n').next().unwrap_or_default();
-    let line = display_text_with(line, layout_control).replace('\t', " ");
+    let line = display_text(line).replace('\t', " ");
     let mut prefix = String::from(if observing { "[observing; " } else { "[" });
     if queued > 0 {
         let count = format!("{queued} queued; ");

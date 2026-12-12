@@ -588,7 +588,7 @@ impl<'a> Ui<'a> {
             &session.permissions
         };
         let location = if session.pod.is_some() { "pod" } else { "cwd" };
-        let field = |s: &str| display_text_with(&crate::selection::single_line(s), layout_control);
+        let field = |s: &str| display_text(&crate::selection::single_line(s));
         let mode = if self.passive {
             "ev  ·  observing"
         } else {
@@ -1615,9 +1615,11 @@ fn display_text(text: &str) -> String {
 fn display_text_with(text: &str, extra_control: impl Fn(char) -> bool) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
-        if (character.is_control() && !matches!(character, '\n' | '\t')) || extra_control(character)
+        if (character.is_control() && !matches!(character, '\n' | '\t'))
+            || layout_control(character)
+            || extra_control(character)
         {
-            let _ = write!(out, "\\u{{{:x}}}", u32::from(character));
+            out.extend(character.escape_unicode());
         } else {
             out.push(character);
         }
