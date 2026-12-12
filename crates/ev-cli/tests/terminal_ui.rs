@@ -897,7 +897,7 @@ for name in ('home', 'codex', 'config', 'data'):
 release = threading.Event()
 requested = threading.Event()
 errors = []
-answer = 'fixture-visible\x1b]0;PTY-INJECTED\x07\x1b[31m unsafe\x1b[0m\rOVERWRITE'
+answer = '## Results\n\n**Passed** with `cargo test`.\n\n&#27;[2J\nfixture-visible\x1b]0;PTY-INJECTED\x07\x1b[31m unsafe\x1b[0m\rOVERWRITE'
 class Provider(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -1073,6 +1073,11 @@ try:
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 60, 0, 0))
     release.set()
     wait_for(lambda: b'\x1b[31m unsafe' not in raw and sum('fixture-visible' in ''.join(row) for row in rows) >= 1 and 'draft-marker' in line() and '[fixture-visible' not in ''.join(rows[y-2]), 'completed output preserves draft')
+    visible = [''.join(row) for row in rows]
+    assert sum('Passed with cargo test.' in row for row in visible) == 1, visible
+    assert b'\x1b[2J' not in raw and any(r'\u{1b}[2J' in row for row in visible)
+    if mode == 'color':
+        assert b'\x1b[1mPassed\x1b[0m' in raw
     assert_committed()
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'Ctrl-C clears draft')

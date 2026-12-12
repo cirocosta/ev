@@ -72,14 +72,14 @@ impl Replay {
     }
 }
 
+pub(super) const TRUNCATED: &str =
+    "[terminal preview truncated; full content remains in the session]";
+
 pub(super) fn clip(text: &str, bytes: usize) -> String {
     if text.len() <= bytes {
         return text.to_owned();
     }
-    format!(
-        "{}\n[terminal preview truncated; full content remains in the session]",
-        &text[..text.floor_char_boundary(bytes)]
-    )
+    format!("{}\n{TRUNCATED}", &text[..text.floor_char_boundary(bytes)])
 }
 
 #[cfg(test)]
@@ -94,7 +94,7 @@ mod tests {
                 (Kind::Submission, "> human"),
                 (Kind::Context, "· memory receipt"),
                 (Kind::Detail, "· tool"),
-                (Kind::Assistant, "  answer"),
+                (Kind::Assistant { source_bytes: 6 }, "answer"),
             ] {
                 let block = Block::new(kind, text.into());
                 replay.push_block(block);

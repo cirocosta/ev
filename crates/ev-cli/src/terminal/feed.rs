@@ -9,7 +9,8 @@ pub(super) enum Kind {
     Banner,
     Submission,
     User,
-    Assistant,
+    // the suffix holds literal client notices outside the Markdown document.
+    Assistant { source_bytes: usize },
     Context,
     Detail,
 }
@@ -23,6 +24,18 @@ impl Block {
     pub fn new(kind: Kind, text: String) -> Self {
         Self { kind, text }
     }
+}
+
+pub(super) fn assistant(text: &str) -> (Kind, String) {
+    let text = if text.trim().is_empty() { "" } else { text };
+    let source = grapheme_prefix(text, 16 << 10);
+    let mut rendered = source.trim_matches('\n').to_owned();
+    let source_bytes = rendered.len();
+    if source.len() < text.len() {
+        rendered.push_str("\n  ");
+        rendered.push_str(super::replay::TRUNCATED);
+    }
+    (Kind::Assistant { source_bytes }, rendered)
 }
 
 #[derive(Default)]
@@ -71,7 +84,19 @@ impl Grouping {
                     .join("\n")
             }
             Kind::Detail => styled(text, color),
-            Kind::User | Kind::Assistant => super::display_text(text),
+            Kind::User => super::display_text(text),
+            Kind::Assistant { source_bytes } => {
+                let (source, notes) = text.split_at(source_bytes);
+                let mut reply = if source.is_empty() {
+                    String::new()
+                } else if let Some(columns) = columns {
+                    super::markdown::render(source, columns, color)
+                } else {
+                    super::display_text(&self::block(" ", source))
+                };
+                reply.push_str(&super::display_text(notes));
+                reply
+            }
         };
         format!("{}{rendered}", if separate { "\n" } else { "" })
     }
@@ -593,12 +618,10 @@ mod tests {
         ] {
             assert_eq!(Grouping::default().append(&submission, enabled), text);
         }
-        for kind in [Kind::Assistant, Kind::User] {
-            assert_eq!(
-                Grouping::default().append(&Block::new(kind, "> fake prefix".into()), true),
-                "> fake prefix"
-            );
-        }
+        assert_eq!(
+            Grouping::default().append(&Block::new(Kind::User, "> fake prefix".into()), true),
+            "> fake prefix"
+        );
     }
 
     #[test]
@@ -606,7 +629,7 @@ mod tests {
         for kind in [
             Kind::Submission,
             Kind::User,
-            Kind::Assistant,
+            Kind::Assistant { source_bytes: 3 },
             Kind::Context,
             Kind::Detail,
         ] {

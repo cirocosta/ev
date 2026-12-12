@@ -7,6 +7,7 @@ mod feed;
 mod file_picker;
 mod files;
 mod history;
+mod markdown;
 mod output;
 mod queue;
 mod replay;
@@ -1478,12 +1479,12 @@ impl<'a> Ui<'a> {
                     self.tools
                         .finish_from("", &result, width, message.human_shell),
                 )
+            } else if message.role == "assistant" {
+                feed::assistant(&replay::unmark(&message.text, &message.marks))
             } else {
                 let receipt = self.compact.then(|| context_receipt(&message)).flatten();
                 let text = receipt.unwrap_or_else(|| {
-                    if !matches!(message.role.as_str(), "user" | "assistant")
-                        || message.text.trim().is_empty()
-                    {
+                    if message.role != "user" || message.text.trim().is_empty() {
                         String::new()
                     } else {
                         replay::clip(&replay::unmark(&message.text, &message.marks), 16 << 10)
@@ -1503,14 +1504,11 @@ impl<'a> Ui<'a> {
                     ),
                     "user" if !message.input.is_empty() => (feed::Kind::Submission, ">"),
                     "user" => (feed::Kind::User, ">"),
-                    "assistant" => (feed::Kind::Assistant, " "),
                     _ => (feed::Kind::Detail, " "),
                 };
                 (
                     kind,
-                    if text.trim().is_empty()
-                        || !matches!(message.role.as_str(), "user" | "assistant")
-                    {
+                    if text.trim().is_empty() || message.role != "user" {
                         String::new()
                     } else {
                         feed::block(symbol, text)

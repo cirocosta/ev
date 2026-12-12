@@ -3254,7 +3254,7 @@ fn direct_notices_update_grouping_without_composer_redraw_reset() {
     ui.composer.replace(None);
     assert_eq!(
         ui.grouping.borrow_mut().append(
-            &feed::Block::new(feed::Kind::Assistant, "  answer".into()),
+            &feed::Block::new(feed::Kind::Assistant { source_bytes: 6 }, "answer".into()),
             false
         ),
         "\n  answer"
@@ -3288,6 +3288,34 @@ fn peer_mail_is_not_shown_as_the_persons_input() {
 }
 
 #[test]
+fn assistant_replay_formats_at_print_width_and_keeps_notices_outside_code() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.message(
+        1,
+        Some(ev_protocol::Message {
+            role: "assistant".into(),
+            text: format!("**ready** to test\n\n```rs\n{}", "a\n".repeat(9000)),
+            attachments: vec![ev_protocol::Attachment::default()],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let blocks = ui.replay.take("s");
+    assert_eq!(blocks.len(), 1);
+    let block = &blocks[0];
+    let mut group = feed::Grouping::default();
+    let printed = group.append_at(block, false, Some(14));
+    assert!(printed.starts_with("  ready to\n  test\n\n  ┌ rs\n  │ a"));
+    assert!(printed.ends_with(&format!(
+        "\n  {}\n  [1 recorded attachments]",
+        replay::TRUNCATED
+    )));
+    let raw = feed::Grouping::default().append(block, false);
+    assert!(raw.starts_with("  **ready** to test\n  \n  ```rs\n  a"));
+}
+
+#[test]
 fn expanded_replay_preserves_tool_payloads() {
     let app = test_app();
     let mut ui = test_ui(&app);
@@ -3318,7 +3346,7 @@ fn expanded_replay_preserves_tool_payloads() {
     assert_eq!(
         ui.replay.take_text("s"),
         vec![
-            "  A short explanation.\n  Next line.",
+            "A short explanation.\nNext line.",
             "$ cargo test",
             "  │ test passed"
         ]
@@ -3364,7 +3392,7 @@ fn compact_replay_keeps_nested_results_attachments_and_attention() {
     }
     let replay = ui.replay.take_text("s");
     assert_eq!(replay.len(), 3, "{replay:?}");
-    assert_eq!(replay[0], "  Checking the file.");
+    assert_eq!(replay[0], "Checking the file.");
     assert!(replay[1].contains("read") && replay[1].contains("sample.txt"));
     assert!(replay[1].ends_with("\n  [1 recorded attachments]"));
     assert!(replay[2].starts_with("  ! read"), "{replay:?}");
