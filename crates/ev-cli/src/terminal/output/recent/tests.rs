@@ -152,6 +152,27 @@ fn malformed_and_foreign_results_never_supply_recorded_output() {
     }
 }
 
+#[test]
+fn unconfirmed_observations_do_not_contribute_bytes() {
+    let mut tools = Tools::new(true);
+    let mut recent = Recent::default();
+    start(&mut tools, "", json!({"command":"run"}));
+    for (exit, skipped, interrupted) in [(1, false, false), (0, true, false), (0, false, true)] {
+        let facts: Facts =
+            serde_json::from_value(json!({"shell":{"id":"sh1","exit_code":exit}})).unwrap();
+        let result = Outcome {
+            id: "call",
+            text: r#"{"id":"sh1","running":false,"exit_code":0,"output":"wrong"}"#,
+            skipped,
+            interrupted,
+            facts: Some(&facts),
+            ..Default::default()
+        };
+        recent.record(&tools, "", &result, &State::default());
+        assert!(recent.0.is_empty());
+    }
+}
+
 fn lifetime() -> ShellLifetime {
     ShellLifetime {
         id: "sh1".into(),
@@ -193,10 +214,10 @@ fn eviction_caps_all_buffers_and_a_late_poll_reports_the_missing_start() {
             .sum::<usize>()
             <= 512 << 10
     );
+    let missing = recent.display("sh1", &state, true);
     assert!(
-        recent
-            .display("sh1", &state, true)
-            .contains("No recent output")
+        missing.contains("No recent output") && missing.contains("sh9, sh8"),
+        "{missing}"
     );
     start(&mut tools, "", json!({"action":"poll","id":"sh1"}));
     record(
@@ -250,6 +271,7 @@ fn stale_running_observations_never_replace_lifecycle_evidence() {
         view.contains("exit -9") && !view.contains("running"),
         "{view}"
     );
+    assert!(view.contains("before exit"), "{view}");
     process
         .stop_requests
         .push(ShellStopRequest { time, force: true });

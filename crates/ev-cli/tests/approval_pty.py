@@ -240,6 +240,8 @@ def exercise(proc):
         wait("> ")
         os.write(master, b"\x1b")
         wait("[observing")
+        os.write(master, b"/output sh27\r")
+        assert b"recorded-only" not in wait("No recent output for sh27")
         os.write(master, b"/status\r")
         wait("Reported tokens")
         received.set()  # Drop the stream and reject its cursor once.

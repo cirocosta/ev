@@ -137,18 +137,31 @@ impl Recent {
             } else {
                 "the history received so far"
             };
-            return format!(
-                "No recent output for {id} in {scope}. Kept locally for the last {LIMIT} processes."
-            );
+            let mut text = format!("No recent output for {id} in {scope}.");
+            if !self.0.is_empty() {
+                let ids = self
+                    .0
+                    .iter()
+                    .rev()
+                    .map(|e| e.id.as_str())
+                    .collect::<Vec<_>>();
+                text.push_str("\nAvailable IDs: ");
+                text.push_str(&ids.join(", "));
+            }
+            return text;
         };
         let process = state.shell_processes.get(id);
         let command = process
             .map(|p| command_preview(&p.command))
             .unwrap_or_default();
         let status = process.and_then(final_status).unwrap_or(entry.status);
-        entry
-            .tail
-            .display(&format!("Shell output {id}"), status, &command, live)
+        let mut title = format!("Shell output {id}");
+        if matches!(entry.status, Status::Running)
+            && matches!(status, Status::Exited(_) | Status::Stopped(_))
+        {
+            title.push_str(" (last observation before exit)");
+        }
+        entry.tail.display(&title, status, &command, live)
     }
 }
 
