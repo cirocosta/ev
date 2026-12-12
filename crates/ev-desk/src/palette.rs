@@ -190,16 +190,20 @@ impl Item {
             .project
             .as_deref()
             .unwrap_or(crate::sidebar::PROJECT);
-        let detail = format!("{project} \u{b7} {}", summary.key.machine);
+        // size both strings once, including long worktree paths and IDs
+        let detail = [project, " \u{b7} ", &summary.key.machine].concat();
         let worker = summary.parent.is_some();
-        let mut context = format!("{detail} \u{b7} {}", status_word(summary.status));
-        if worker {
-            context.push_str(" \u{b7} worker");
-        }
-        for part in [&*summary.cwd, &*summary.key.id] {
-            context.push('\n');
-            context.push_str(part);
-        }
+        let context = [
+            detail.as_str(),
+            " \u{b7} ",
+            status_word(summary.status),
+            if worker { " \u{b7} worker" } else { "" },
+            "\n",
+            &summary.cwd,
+            "\n",
+            &summary.key.id,
+        ]
+        .concat();
         let mut item = Self::session(label, detail, context, summary.key.clone());
         item.hide_default = summary.status == SessionStatus::Closed;
         item.worker = worker;
