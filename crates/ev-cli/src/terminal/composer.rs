@@ -21,6 +21,7 @@ use unicode_width::UnicodeWidthStr as _;
 /// The least time between paints for changes that leave the transcript
 /// and the draft alone, such as streamed text; others paint at once.
 const FRAME: Duration = Duration::from_millis(16);
+const ANSWER_PROMPT: &str = "answer [blank skips]> ";
 
 /// What a handled update asks of the composer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,7 +94,7 @@ impl Prompt {
             Self::Deciding(_) => "deciding> ",
             Self::RetryApproval(_, true, _) => "retry yes [Enter]> ",
             Self::RetryApproval(_, false, _) => "retry no [Enter]> ",
-            Self::Answer { .. } => "answer [blank skips]> ",
+            Self::Answer { .. } => ANSWER_PROMPT,
         }
     }
 }
@@ -228,6 +229,9 @@ impl Ui<'_> {
             return (status, None);
         }
         let observing = !self.controls();
+        if !observing && let Some(hint) = self.question_hint(columns) {
+            return (hint, None);
+        }
         let queued = self.state.queue().len();
         let mut preview = stream_preview(&self.streamed.text, columns, observing, queued);
         if preview.is_empty() && self.voice.here(&self.session.id) {
@@ -295,9 +299,7 @@ impl Ui<'_> {
             }
             if !parts.is_empty() {
                 preview = self.activity_line(&parts, interruptible, columns);
-            } else if self.live
-                && self.reconnect == super::Reconnect::None
-                && !self.transition
+            } else if !self.transition
                 && self.turn.is_empty()
                 && self.approval.is_none()
                 && self.question.is_none()
@@ -306,6 +308,37 @@ impl Ui<'_> {
             }
         }
         (preview, None)
+    }
+
+    fn question_hint(&self, columns: usize) -> Option<String> {
+        let question = self.question.as_ref()?;
+        let total = question.questions.len();
+        if self.transition || self.approval.is_some() || total == 0 {
+            return None;
+        }
+        let part = self.replies.len();
+        let Some(query) = question.questions.get(part) else {
+            return Some("[sending answer]".into());
+        };
+        let mut hint = if total == 1 {
+            "[question]".into()
+        } else {
+            format!("[question {}/{total}]", part + 1)
+        };
+        // The short ?> prompt has no room for the skip instruction.
+        let keys = if ANSWER_PROMPT.len() * 2 > columns.saturating_sub(1) {
+            "  blank skips"
+        } else if query.options.is_empty() {
+            ""
+        } else if query.multiple {
+            "  numbers or text"
+        } else {
+            "  number or text"
+        };
+        if hint.len() + keys.len() <= columns.saturating_sub(3) {
+            hint.push_str(keys);
+        }
+        Some(hint)
     }
 
     fn activity_line(&self, parts: &[String], interruptible: bool, columns: usize) -> String {

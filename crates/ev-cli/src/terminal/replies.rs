@@ -45,13 +45,14 @@ pub(super) fn approval(text: &str) -> Option<bool> {
 }
 
 /// One part of a question as the person reads it.
-pub(super) fn prompt(query: &Query, can_answer: bool) -> String {
+pub(super) fn prompt(query: &Query, can_answer: bool, columns: u16) -> String {
     let mut lines = vec![query.question.clone()];
     if !query.hint.trim().is_empty() {
         lines.push(query.hint.trim().to_owned());
     }
     for (index, option) in query.options.iter().enumerate() {
-        let mut line = format!("{}. {}", index + 1, option.title);
+        let marker = format!("  {}. ", index + 1);
+        let mut line = option.title.clone();
         if option.recommended {
             line.push_str(" (recommended)");
         }
@@ -59,7 +60,19 @@ pub(super) fn prompt(query: &Query, can_answer: bool) -> String {
             line.push_str(": ");
             line.push_str(option.description.trim());
         }
-        lines.push(line);
+        let width = usize::from(columns).saturating_sub(3 + marker.len());
+        if width < 8 {
+            lines.push(format!("{}. {line}", index + 1));
+            continue;
+        }
+        let indent = " ".repeat(marker.len());
+        let mut prefix = &marker;
+        for part in super::display_text(&line).replace('\t', "    ").split('\n') {
+            for row in super::feed::wrap(part, width) {
+                lines.push(format!("{prefix}{}", &part[row]));
+                prefix = &indent;
+            }
+        }
     }
     if can_answer && !query.options.is_empty() {
         if query.multiple {
@@ -241,8 +254,8 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            prompt(&query, true),
-            "Which scope?\nit matters\nsecond line\n1. small (recommended): bounded\n2. large\n\
+            prompt(&query, true, 80),
+            "Which scope?\nit matters\nsecond line\n  1. small (recommended): bounded\n  2. large\n\
              Use 1,2 or answer in words.\n=TEXT sends literal text."
         );
         let blank = Query {
@@ -250,17 +263,30 @@ mod tests {
             hint: " \n".into(),
             ..Query::default()
         };
-        assert_eq!(prompt(&blank, true), "Why?");
+        assert_eq!(prompt(&blank, true, 80), "Why?");
         assert_eq!(
-            prompt(&query, false),
-            "Which scope?\nit matters\nsecond line\n1. small (recommended): bounded\n2. large"
+            prompt(&query, false, 80),
+            "Which scope?\nit matters\nsecond line\n  1. small (recommended): bounded\n  2. large"
         );
+    }
+
+    #[test]
+    fn long_choices_wrap_beneath_the_title_and_keep_literal_text() {
+        let mut query = query(false);
+        query.options[0].title = "**Hello**".into();
+        query.options[0].description = "long choice\n界\u{202e}".into();
+        let text = prompt(&query, true, 23);
+        assert!(
+            text.contains("  1. **Hello**: long\n     choice\n     界\\u{202e}\n  2. b"),
+            "{text}"
+        );
+        assert!(prompt(&query, true, 12).contains("1. **Hello**: long choice"));
     }
 
     #[test]
     fn numbered_questions_show_one_literal_hint_after_the_options() {
         for multiple in [false, true] {
-            let prompt = prompt(&query(multiple), true);
+            let prompt = prompt(&query(multiple), true, 80);
             assert!(prompt.ends_with("\n=TEXT sends literal text."), "{prompt}");
             assert_eq!(prompt.matches("=TEXT").count(), 1);
             assert!(prompt.find("2. b").unwrap() < prompt.find("=TEXT").unwrap());

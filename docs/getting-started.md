@@ -184,8 +184,9 @@ directory.
    If the request fails, `retry yes [Enter]> ` or `retry no [Enter]> `
    shows the saved choice. Enter retries that choice for the same approval.
    Esc returns to the approval prompt. Both actions preserve the new draft.
-6. When the prompt changes to `answer [blank skips]> `, the model asked
-   you a question. Type an option number, several numbers separated by
+6. When the prompt changes to `answer [blank skips]> ` or `?> `, the
+   model asked you a question. For multiple questions, the status row
+   shows your position. Type an option number, several numbers separated by
    commas when the question allows it, or an answer in your own words. To
    give a port number such as `9090` as text, type `=9090`. The terminal
    removes this prefix, so `==port` sends `=port`. An empty line skips

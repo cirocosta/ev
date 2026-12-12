@@ -605,6 +605,8 @@ def prompt_input():
     mark = len(raw)
     show_question.set()
     wait(lambda: 'Which directory?' in text(mark) and '?> 2' in text(mark), 'first displayed question kept the draft')
+    assert '[question 1/2]  blank skips' in text(mark), text(mark)
+    assert '\r\n    1. src\r\n    2. tests\r\n' in text(mark), text(mark)
     assert text(mark).count('=TEXT sends literal text.') == 1, text(mark)
     # The reader can see the flushed prompt just before ev publishes its
     # input token. Wait for Ctrl-A to move the cursor on the same prompt.
@@ -649,6 +651,7 @@ def prompt_input():
         termios.tcflow(slave, termios.TCOON)
         os.close(writer)
     wait(lambda: 'Which branch?' in text(mark) and '?> ' in text(mark), 'second displayed question')
+    assert '[question 2/2]  blank skips' in text(mark), text(mark)
     assert text(mark).count('=TEXT sends literal text.') == 1, text(mark)
     os.write(master, b'=2')
     wait(lambda: '?> =2' in text(mark), 'literal answer in the second prompt')

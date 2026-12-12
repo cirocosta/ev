@@ -1557,7 +1557,7 @@ impl<'a> Ui<'a> {
             }
             self.attention(&text)?;
         } else if let Some(query) = question.questions.get(self.replies.len()) {
-            self.attention(&replies::prompt(query, !self.passive))?;
+            self.attention(&replies::prompt(query, !self.passive, self.columns()))?;
         }
         Ok(())
     }
