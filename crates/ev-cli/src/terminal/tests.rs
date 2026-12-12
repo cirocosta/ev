@@ -636,17 +636,30 @@ fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
     let mut ui = test_ui(&app);
     ui.live = true;
     for (draft, expected) in [
-        ("/", "/help lists commands"),
+        (
+            "/",
+            "/help lists commands  /status  /model  /resume  /edits  /shell  /plan",
+        ),
         ("/p", "/provider [NAME [MODEL]]  /plan [on|off|implement]"),
         ("/plan ", "/plan [on|off|implement]"),
         ("/plan on", ""),
-        ("/quit", ""),
+        ("/quit", "/quit  ·  Detaches this terminal."),
         (" /plan", ""),
         ("/tmp/notes", ""),
     ] {
         ui.draft.set(draft);
         assert_eq!(ui.status(80), expected, "{draft}");
     }
+    ui.draft.set("/p");
+    assert_eq!(ui.status(30), "/provider  /plan");
+    ui.draft.set("/close");
+    assert_eq!(
+        ui.status(80),
+        "/close  ·  Closes this session and exits the terminal client."
+    );
+    ui.draft.set("/clo");
+    assert_eq!(ui.status(12), "/close");
+    assert_eq!(commands::hint("/clo", true, 12).1, None);
     ui.draft.set("/mo");
     assert_eq!(ui.status(80), "Right: /model [ID]");
     ui.transition = true;

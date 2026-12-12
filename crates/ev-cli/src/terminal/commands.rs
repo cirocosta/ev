@@ -149,28 +149,53 @@ pub(super) fn usage(command: &str) -> Option<&'static str> {
 }
 
 /// A single status row for a slash command while its name is being typed.
-pub(super) fn hint(draft: &str, at_end: bool) -> (String, Option<&'static str>) {
+pub(super) fn hint(draft: &str, at_end: bool, columns: usize) -> (String, Option<&'static str>) {
+    let budget = columns.saturating_sub(3);
     if draft == "/" {
-        return ("/help lists commands".into(), None);
+        let mut hint = String::from("/help lists commands");
+        for command in ["/status", "/model", "/resume", "/edits", "/shell", "/plan"] {
+            if hint.len() + 2 + command.len() > budget {
+                break;
+            }
+            hint.push_str("  ");
+            hint.push_str(command);
+        }
+        return (hint, None);
     }
-    if !draft.starts_with('/') {
+    let Some(prefix) = draft.strip_prefix('/') else {
         return (String::new(), None);
+    };
+    if let Some((syntax, description)) = topic(prefix) {
+        let summary = description.split_inclusive('.').next().unwrap_or_default();
+        let hint = if syntax.len() + 5 + summary.len() <= budget {
+            format!("{syntax}  ·  {summary}")
+        } else {
+            syntax.to_owned()
+        };
+        return (hint, None);
     }
     let matches = entries()
         .map(|(syntax, _)| syntax)
         .filter(|usage| {
             let name = name(usage);
-            (name.starts_with(draft) && draft != *usage)
-                || (name != *usage && draft.strip_suffix(' ') == Some(name))
+            name.starts_with(draft) || (name != *usage && draft.strip_suffix(' ') == Some(name))
         })
         .collect::<Vec<_>>();
     if at_end && let [syntax] = matches.as_slice() {
         let command = name(syntax);
-        if command.len() > draft.len() {
+        if command.len() > draft.len() && "Right: ".len() + command.len() <= budget {
             return (format!("Right: {syntax}"), Some(command));
         }
     }
-    (matches.join("  "), None)
+    let mut hint = matches.join("  ");
+    if matches.len() > 1 && hint.len() > budget {
+        hint = matches
+            .iter()
+            .map(|syntax| name(syntax))
+            .collect::<Vec<_>>()
+            .join("  ");
+    }
+    (hint, None)
 }
 
 fn help_index() -> String {
@@ -962,8 +987,8 @@ mod tests {
                     [one] if prefix.len() > 1 && *one != prefix => Some(*one),
                     _ => None,
                 };
-                assert_eq!(hint(prefix, true).1, target, "{prefix}");
-                assert_eq!(hint(prefix, false).1, None);
+                assert_eq!(hint(prefix, true, 80).1, target, "{prefix}");
+                assert_eq!(hint(prefix, false, 80).1, None);
             }
         }
         for draft in [
@@ -974,7 +999,7 @@ mod tests {
             "/resu\t",
             "/unknown",
         ] {
-            assert_eq!(hint(draft, true).1, None, "{draft:?}");
+            assert_eq!(hint(draft, true, 80).1, None, "{draft:?}");
         }
     }
 

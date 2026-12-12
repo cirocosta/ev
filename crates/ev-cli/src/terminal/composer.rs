@@ -296,7 +296,7 @@ impl Ui<'_> {
                 && self.approval.is_none()
                 && self.question.is_none()
             {
-                return super::commands::hint(&self.draft, self.draft.at_end());
+                return super::commands::hint(&self.draft, self.draft.at_end(), columns);
             }
         }
         (preview, None)
