@@ -1,0 +1,466 @@
+{
+  "ev": "a0c593d5bd42fb97d987089550530dd595013a7e",
+  "ev_ui": "7f9f13d5165ee718e737f2f856a18a287f8cab79",
+  "fixture": {
+    "source": "Staged journals + Firehose::summaries, seed 11",
+    "synthetic_sessions": 50000,
+    "input": "internal ev_host events",
+    "renderer": "AppKit and Metal with a non-key, inactive accessory window",
+    "readback": "The app rendered the same scene to a private Metal texture after submitting each window frame.",
+    "app_pixels": [
+      1920,
+      1360
+    ],
+    "confirmed_window_presentations": 18,
+    "instrumentation": "The existing rank-worker test hook held each completed search before publication. The script observed the queue, selection, worker visit counts, and command dispatch."
+  },
+  "replay": {
+    "seconds": 15.4,
+    "note": "The replay repeats app frames for readability and adds captions below the app. Use the benchmark for timing.",
+    "row_indices": "zero-based",
+    "event_count": 18,
+    "video_pixels": [
+      1920,
+      1488
+    ],
+    "gif_pixels": [
+      960,
+      744
+    ],
+    "hold_order": "The worker held the search for session 424. The script typed 2: and pressed Enter before releasing that result. Enter waited for the latest result."
+  },
+  "events": [
+    {
+      "starts_at_replay_seconds": 0.0,
+      "event": "start",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": null,
+      "prior_results_released": 0,
+      "app_png_sha256": "872f9042ea7720e27cb6048baa2da57c0347dc5471f387369154003ebfb55bf2"
+    },
+    {
+      "starts_at_replay_seconds": 1.16,
+      "event": "cmd-k",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": null,
+      "prior_results_released": 0,
+      "app_png_sha256": "97e8d103c574e592224ecd9c4c5ff28fac8a60f4ffbe12a4714ad5fa9ea63e21",
+      "palette": {
+        "candidates": 50056,
+        "current": true,
+        "first_label": "session 33362: 77f7d42e",
+        "index": 0,
+        "label": "session 33362: 77f7d42e",
+        "narrowed": false,
+        "query": "",
+        "queued": false,
+        "ranked": "",
+        "rows": 48514,
+        "selected_id": "77f7d42e7426f1824119543b0a828c68",
+        "sessions": 50000,
+        "visited_since_previous": 50165,
+        "wanted": 3
+      }
+    },
+    {
+      "starts_at_replay_seconds": 2.28,
+      "event": "type",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": null,
+      "prior_results_released": 0,
+      "app_png_sha256": "6a6eb6dcbf4e4ea768a4eeb4cb6522a5dbde336d093d52aadb341c88b86c96ed",
+      "palette": {
+        "candidates": 50056,
+        "current": true,
+        "first_label": "session 0: 4b3b93d9",
+        "index": 0,
+        "label": "session 0: 4b3b93d9",
+        "narrowed": false,
+        "query": "s",
+        "queued": false,
+        "ranked": "s",
+        "rows": 50040,
+        "selected_id": "4b3b93d982810c21af864d73feae590c",
+        "sessions": 50000,
+        "visited_since_previous": 50056,
+        "wanted": 4
+      }
+    },
+    {
+      "starts_at_replay_seconds": 2.44,
+      "event": "type",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": null,
+      "prior_results_released": 0,
+      "app_png_sha256": "15a69d5ed0d6ef0878008595c38de738423cd1c00dc67ae48a28f93ae75b6847",
+      "palette": {
+        "candidates": 50056,
+        "current": true,
+        "first_label": "session 0: 4b3b93d9",
+        "index": 0,
+        "label": "session 0: 4b3b93d9",
+        "narrowed": true,
+        "query": "se",
+        "queued": false,
+        "ranked": "se",
+        "rows": 50030,
+        "selected_id": "4b3b93d982810c21af864d73feae590c",
+        "sessions": 50000,
+        "visited_since_previous": 50040,
+        "wanted": 5
+      }
+    },
+    {
+      "starts_at_replay_seconds": 2.6,
+      "event": "type",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": null,
+      "prior_results_released": 0,
+      "app_png_sha256": "85e1035b64b04e3e08e075276e9d711bb9fe7c6efc757fbc6c63517c4b2b5da2",
+      "palette": {
+        "candidates": 50056,
+        "current": true,
+        "first_label": "session 0: 4b3b93d9",
+        "index": 0,
+        "label": "session 0: 4b3b93d9",
+        "narrowed": true,
+        "query": "ses",
+        "queued": false,
+        "ranked": "ses",
+        "rows": 50020,
+        "selected_id": "4b3b93d982810c21af864d73feae590c",
+        "sessions": 50000,
+        "visited_since_previous": 50030,
+        "wanted": 6
+      }
+    },
+    {
+      "starts_at_replay_seconds": 2.76,
+      "event": "type",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": null,
+      "prior_results_released": 0,
+      "app_png_sha256": "cd6c7ad0db405567395d710d6c238f354c4f2079f852ffae1c8bce0668efbf9e",
+      "palette": {
+        "candidates": 50056,
+        "current": true,
+        "first_label": "session 0: 4b3b93d9",
+        "index": 0,
+        "label": "session 0: 4b3b93d9",
+        "narrowed": true,
+        "query": "sess",
+        "queued": false,
+        "ranked": "sess",
+        "rows": 50013,
+        "selected_id": "4b3b93d982810c21af864d73feae590c",
+        "sessions": 50000,
+        "visited_since_previous": 50020,
+        "wanted": 7
+      }
+    },
+    {
+      "starts_at_replay_seconds": 2.92,
+      "event": "type",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": null,
+      "prior_results_released": 0,
+      "app_png_sha256": "98c751683eddec4d86e31a044baa6d4d100a1451023199c0c133427831d9db8e",
+      "palette": {
+        "candidates": 50056,
+        "current": true,
+        "first_label": "session 0: 4b3b93d9",
+        "index": 0,
+        "label": "session 0: 4b3b93d9",
+        "narrowed": true,
+        "query": "sessi",
+        "queued": false,
+        "ranked": "sessi",
+        "rows": 50009,
+        "selected_id": "4b3b93d982810c21af864d73feae590c",
+        "sessions": 50000,
+        "visited_since_previous": 50013,
+        "wanted": 8
+      }
+    },
+    {
+      "starts_at_replay_seconds": 3.08,
+      "event": "type",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": null,
+      "prior_results_released": 0,
+      "app_png_sha256": "d24c5e1fed2c9c6b91737f1138f157fb81e20b36dfd217a556d6a2982e6d962f",
+      "palette": {
+        "candidates": 50056,
+        "current": true,
+        "first_label": "session 0: 4b3b93d9",
+        "index": 0,
+        "label": "session 0: 4b3b93d9",
+        "narrowed": true,
+        "query": "sessio",
+        "queued": false,
+        "ranked": "sessio",
+        "rows": 50008,
+        "selected_id": "4b3b93d982810c21af864d73feae590c",
+        "sessions": 50000,
+        "visited_since_previous": 50009,
+        "wanted": 9
+      }
+    },
+    {
+      "starts_at_replay_seconds": 3.24,
+      "event": "type",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": null,
+      "prior_results_released": 0,
+      "app_png_sha256": "9c24c1375e24828ed42a96e748dcf78f6594f8137fda1687f67467064c8b693b",
+      "palette": {
+        "candidates": 50056,
+        "current": true,
+        "first_label": "session 0: 4b3b93d9",
+        "index": 0,
+        "label": "session 0: 4b3b93d9",
+        "narrowed": true,
+        "query": "session",
+        "queued": false,
+        "ranked": "session",
+        "rows": 50008,
+        "selected_id": "4b3b93d982810c21af864d73feae590c",
+        "sessions": 50000,
+        "visited_since_previous": 50008,
+        "wanted": 10
+      }
+    },
+    {
+      "starts_at_replay_seconds": 3.56,
+      "event": "type",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": null,
+      "prior_results_released": 0,
+      "app_png_sha256": "33b419922583c73afa3c3b8357aed1ab71c736330d7d546f844e401e4096ecde",
+      "palette": {
+        "candidates": 50056,
+        "current": true,
+        "first_label": "session 44752: fcf302b2",
+        "index": 0,
+        "label": "session 44752: fcf302b2",
+        "narrowed": true,
+        "query": "session 4",
+        "queued": false,
+        "ranked": "session 4",
+        "rows": 47047,
+        "selected_id": "fcf302b2ffe7f4c6a3107a638620f192",
+        "sessions": 50000,
+        "visited_since_previous": 50008,
+        "wanted": 11
+      }
+    },
+    {
+      "starts_at_replay_seconds": 4.48,
+      "event": "type",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": null,
+      "prior_results_released": 0,
+      "app_png_sha256": "21f43596bc13283eb0d3d0838094b750760c9158a573396bf4a90b68060b485a",
+      "palette": {
+        "candidates": 50056,
+        "current": true,
+        "first_label": "session 42942: b7291c87",
+        "index": 0,
+        "label": "session 42942: b7291c87",
+        "narrowed": true,
+        "query": "session 42",
+        "queued": false,
+        "ranked": "session 42",
+        "rows": 36069,
+        "selected_id": "b7291c8721cd2027f564b442ebf64ba1",
+        "sessions": 50000,
+        "visited_since_previous": 47047,
+        "wanted": 12
+      }
+    },
+    {
+      "starts_at_replay_seconds": 5.92,
+      "event": "down",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": null,
+      "prior_results_released": 0,
+      "app_png_sha256": "2197061aeb144e15e4e5da3262a013cc516fd9efed07bb73efa06f0ff0d725cd",
+      "palette": {
+        "candidates": 50056,
+        "current": true,
+        "first_label": "session 42942: b7291c87",
+        "index": 1,
+        "label": "session 42282: fc0f565d",
+        "narrowed": false,
+        "query": "session 42",
+        "queued": false,
+        "ranked": "session 42",
+        "rows": 36069,
+        "selected_id": "fc0f565db16ab1c7c5c79b12eb2ed1f5",
+        "sessions": 50000,
+        "visited_since_previous": 0,
+        "wanted": 12
+      }
+    },
+    {
+      "starts_at_replay_seconds": 6.16,
+      "event": "down",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": null,
+      "prior_results_released": 0,
+      "app_png_sha256": "28b1fed4d1edbdae66abd2b00723424c816b1bf47b107d3d5bd66877aa2134bc",
+      "palette": {
+        "candidates": 50056,
+        "current": true,
+        "first_label": "session 42942: b7291c87",
+        "index": 2,
+        "label": "session 4278: 557046f9",
+        "narrowed": false,
+        "query": "session 42",
+        "queued": false,
+        "ranked": "session 42",
+        "rows": 36069,
+        "selected_id": "557046f96ed382f2a699a618517ad90a",
+        "sessions": 50000,
+        "visited_since_previous": 0,
+        "wanted": 12
+      }
+    },
+    {
+      "starts_at_replay_seconds": 7.36,
+      "event": "hold-rank",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": 13,
+      "prior_results_released": 0,
+      "app_png_sha256": "f3e7d05bb3875408ee6f5ebd480f5b86d521ed78db39b20a761ec0ba5f8e5c6e",
+      "palette": {
+        "candidates": 50056,
+        "current": false,
+        "first_label": "session 42942: b7291c87",
+        "index": 2,
+        "label": "session 4278: 557046f9",
+        "narrowed": false,
+        "query": "session 424",
+        "queued": false,
+        "ranked": "session 42",
+        "rows": 36069,
+        "selected_id": "557046f96ed382f2a699a618517ad90a",
+        "sessions": 50000,
+        "visited_since_previous": 36069,
+        "wanted": 13
+      }
+    },
+    {
+      "starts_at_replay_seconds": 8.8,
+      "event": "supersede",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": 13,
+      "prior_results_released": 0,
+      "app_png_sha256": "8999d29fcdebab2de926283fa95e8c59b2fe4e24ac6f88b23f669592a42502a0",
+      "palette": {
+        "candidates": 50056,
+        "current": false,
+        "first_label": "session 42942: b7291c87",
+        "index": 2,
+        "label": "session 4278: 557046f9",
+        "narrowed": false,
+        "query": "session 4242:",
+        "queued": false,
+        "ranked": "session 42",
+        "rows": 36069,
+        "selected_id": "557046f96ed382f2a699a618517ad90a",
+        "sessions": 50000,
+        "visited_since_previous": 0,
+        "wanted": 14
+      }
+    },
+    {
+      "starts_at_replay_seconds": 10.08,
+      "event": "enter",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": 13,
+      "prior_results_released": 0,
+      "app_png_sha256": "8999d29fcdebab2de926283fa95e8c59b2fe4e24ac6f88b23f669592a42502a0",
+      "palette": {
+        "candidates": 50056,
+        "current": false,
+        "first_label": "session 42942: b7291c87",
+        "index": 2,
+        "label": "session 4278: 557046f9",
+        "narrowed": false,
+        "query": "session 4242:",
+        "queued": true,
+        "ranked": "session 42",
+        "rows": 36069,
+        "selected_id": "557046f96ed382f2a699a618517ad90a",
+        "sessions": 50000,
+        "visited_since_previous": 0,
+        "wanted": 14
+      }
+    },
+    {
+      "starts_at_replay_seconds": 11.68,
+      "event": "release-stale",
+      "active_session_id": "4b3b93d982810c21af864d73feae590c",
+      "result_held_before_publish": 14,
+      "prior_results_released": 1,
+      "app_png_sha256": "8999d29fcdebab2de926283fa95e8c59b2fe4e24ac6f88b23f669592a42502a0",
+      "palette": {
+        "candidates": 50056,
+        "current": false,
+        "first_label": "session 42942: b7291c87",
+        "index": 2,
+        "label": "session 4278: 557046f9",
+        "narrowed": false,
+        "query": "session 4242:",
+        "queued": true,
+        "ranked": "session 42",
+        "rows": 36069,
+        "selected_id": "557046f96ed382f2a699a618517ad90a",
+        "sessions": 50000,
+        "visited_since_previous": 36069,
+        "wanted": 14
+      }
+    },
+    {
+      "starts_at_replay_seconds": 13.32,
+      "event": "release-latest",
+      "active_session_id": "a1a13a3102d412e1718904dff327e1c1",
+      "result_held_before_publish": null,
+      "prior_results_released": 2,
+      "app_png_sha256": "67ab211b839249b9c49ed93f50ca77cbe70f884ba8326c6db7124a0fff473a98"
+    }
+  ],
+  "only_dispatch": {
+    "current": true,
+    "id": "a1a13a3102d412e1718904dff327e1c1",
+    "index": 0,
+    "label": "session 4242: a1a13a31",
+    "machine": "alpha",
+    "matches": 41,
+    "queued": false,
+    "ranked": "session 4242:",
+    "selected_target_matches": true,
+    "sequence": 14,
+    "text": "session 4242:",
+    "visited_total": 569534
+  },
+  "files": {
+    "palette-a0c593d5.mp4": {
+      "bytes": 2209253,
+      "sha256": "808346044d7c4d06cf232d109a5ee75f9bca10a05c80aba24b9017ba56951dbd"
+    },
+    "palette-a0c593d5.gif": {
+      "bytes": 359342,
+      "sha256": "22a6da44362ac427afd9b74f143870b3302d478bb983686429097d4a352329cc"
+    },
+    "palette-a0c593d5-queued.png": {
+      "bytes": 228664,
+      "sha256": "8999d29fcdebab2de926283fa95e8c59b2fe4e24ac6f88b23f669592a42502a0"
+    },
+    "palette-a0c593d5-opened.png": {
+      "bytes": 103149,
+      "sha256": "67ab211b839249b9c49ed93f50ca77cbe70f884ba8326c6db7124a0fff473a98"
+    }
+  }
+}
