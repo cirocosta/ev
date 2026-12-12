@@ -79,8 +79,7 @@ impl Grouping {
                 })
                 .collect::<Vec<_>>()
                 .join("\n"),
-            Kind::Report => report(text, columns, color, "1;36"),
-            Kind::Attention => report(text, columns, color, "1;33"),
+            Kind::Report | Kind::Attention => report(text, columns, color, block.kind),
             Kind::Banner => text
                 .lines()
                 .enumerate()
@@ -123,12 +122,23 @@ impl Grouping {
 
 // Keep approvals and questions literal, even when they include Markdown.
 // In /status the first column names a field or introduces a group of rows.
-fn report(text: &str, columns: Option<usize>, color: bool, accent: &str) -> String {
+fn report(text: &str, columns: Option<usize>, color: bool, kind: Kind) -> String {
+    let accent = if kind == Kind::Attention {
+        "1;33"
+    } else {
+        "1;36"
+    };
     let width = columns.map_or(usize::MAX, |w| w.saturating_sub(3));
     let mut rows = Vec::new();
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
         let plain = super::display_text(line).replace('\t', "    ");
+        // Give a copyable status value the full row before breaking it.
+        let plain = if kind == Kind::Report && plain.width() > width {
+            plain.strip_prefix("  ").unwrap_or(&plain)
+        } else {
+            &plain
+        };
         let label = if let Some((label, _)) = plain.split_once("  ") {
             label.len()
         } else if rows.is_empty() || lines.peek().is_some_and(|next| next.starts_with("  ")) {
@@ -136,7 +146,7 @@ fn report(text: &str, columns: Option<usize>, color: bool, accent: &str) -> Stri
         } else {
             0
         };
-        for range in wrap(&plain, width) {
+        for range in wrap(plain, width) {
             let cut = label.clamp(range.start, range.end);
             let title = &plain[range.start..cut];
             let title = paint(title, accent, color && !title.is_empty());
@@ -652,10 +662,15 @@ mod tests {
             "/model [ID]\nShows the **current** model.",
             Some(22),
             false,
-            "1;36",
+            Kind::Report,
         );
         assert_eq!(help, "  /model [ID]\n  Shows the\n  **current** model.");
-        let status = report("Access   ask\nPlace    a\x1b[2J", Some(40), true, "1;36");
+        let status = report(
+            "Access   ask\nPlace    a\x1b[2J",
+            Some(40),
+            true,
+            Kind::Report,
+        );
         assert!(status.contains("\x1b[1;36mAccess\x1b[0m   ask"));
         assert!(status.contains(r"a\u{1b}[2J"));
     }

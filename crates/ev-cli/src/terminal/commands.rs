@@ -198,23 +198,46 @@ pub(super) fn hint(draft: &str, at_end: bool, columns: usize) -> (String, Option
     (hint, None)
 }
 
-fn help_index() -> String {
-    let mut text = String::from("Commands: /help COMMAND for details");
+fn help_index(columns: u16) -> String {
+    let mut text = String::from("Commands: /help NAME for details");
     for (label, group) in COMMANDS {
         let names = group
             .iter()
             .map(|(syntax, _)| name(syntax))
             .collect::<Vec<_>>()
             .join(" ");
-        let _ = write!(text, "\n  {label:<8} {names}");
+        if columns >= 41 {
+            let _ = write!(text, "\n  {label:<8} {names}");
+        } else {
+            let _ = write!(text, "\n  {names}");
+        }
     }
-    text.push_str("\n\nKeys:\n  Enter send/steer    Tab queue\n  Ctrl-J newline      Up/Down recall\n  Ctrl-P/N previous/next draft line\n  Ctrl-R history      Ctrl-T file path\n  Ctrl-Z suspend\n  Ctrl-W cut word     Ctrl-Y paste cut\n  Esc interrupts a running turn.\n  At approval, Esc denies the request.\n  In a search, Esc cancels.\n  Ctrl-C clears the draft.\n  Ctrl-C/D on empty draft detaches.\nWork keeps running. Use ev resume ID.\nType //quit to send /quit as text.\nA leading space is sent as typed.");
+    text.push_str(
+        "
+
+Keys:
+  Enter send/steer  Tab queue
+  Ctrl-J newline    ↑/↓ recall
+  Ctrl-P/N move between lines
+  Ctrl-R history    Ctrl-T files
+  Ctrl-W cut word   Ctrl-Y yank
+  Ctrl-Z suspend
+  Esc interrupts a turn.
+  Esc denies an approval.
+  Esc cancels a search.
+  Ctrl-C clears the draft.
+  Ctrl-C/D detach if empty.
+Work keeps running.
+Return with ev resume ID.
+Type //quit for a literal /quit.
+A leading space is sent as typed.",
+    );
     text
 }
 
-fn help(topics: &[&str]) -> std::result::Result<String, String> {
+fn help(topics: &[&str], columns: u16) -> std::result::Result<String, String> {
     match topics {
-        [] => Ok(help_index()),
+        [] => Ok(help_index(columns)),
         [command] => topic(command.strip_prefix('/').unwrap_or(command))
             .map(|(syntax, description)| format!("{syntax}\n{description}"))
             .ok_or_else(|| "ev: unknown help topic; /help lists commands; draft kept".into()),
@@ -854,7 +877,7 @@ impl Ui<'_> {
             ["/help"] if self.passive => self.report(
                 "Observing this session.\n/status   /queue   /files TEXT   /edits   /output   /voice status\n/model    /provider   /effort   /resume [ID]\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
             )?,
-            ["/help", topics @ ..] => match help(topics) {
+            ["/help", topics @ ..] => match help(topics, self.columns()) {
                 Ok(text) => self.report(&text)?,
                 Err(reason) => return self.print(&reason),
             },
@@ -1018,10 +1041,16 @@ mod tests {
 
     #[test]
     fn command_index_fits_a_split_pane_and_every_topic_has_help() {
-        let index = help_index();
-        for line in index.lines() {
-            assert!(line.len() + 2 <= 40, "{line}");
+        use unicode_width::UnicodeWidthStr as _;
+        for columns in [36, 40, 41] {
+            for line in help_index(columns).lines() {
+                assert!(
+                    line.width() + 3 <= usize::from(columns),
+                    "{columns}: {line}"
+                );
+            }
         }
+        let index = help_index(80);
         for cue in [
             "Esc interrupts",
             "Esc denies",

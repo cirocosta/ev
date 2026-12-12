@@ -263,6 +263,20 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
 }
 
 #[test]
+fn a_session_id_fits_status_in_the_same_split_as_the_banner() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.window = None;
+    ui.session.id = "0123456789abcdef0123456789abcdef".into();
+    for columns in 35..60 {
+        ui.fallback_size = (columns, 20).into();
+        let status = feed::Block::new(feed::Kind::Report, ui.session_status());
+        let shown = feed::Grouping::default().append_at(&status, false, Some(columns.into()));
+        assert!(shown.contains(&ui.session.id), "{columns} columns\n{shown}");
+    }
+}
+
+#[test]
 fn a_leading_space_sends_slash_commands_as_ordinary_text() {
     let app = test_app();
     for text in [
