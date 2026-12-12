@@ -52,7 +52,13 @@ impl Table {
         while widths.iter().map(|&w| w.min(cap)).sum::<usize>() > room {
             cap -= 1;
         }
-        if cap < 9 && widths.iter().any(|&w| w > cap) {
+        let fragmented = cap < 16
+            && self
+                .rows
+                .iter()
+                .flatten()
+                .any(|cell| cell.text.split_whitespace().any(|word| word.width() > cap));
+        if fragmented || (cap < 9 && widths.iter().any(|&w| w > cap)) {
             return self.records(out);
         }
         for width in &mut widths {
@@ -140,6 +146,13 @@ mod tests {
             "  Key  Count\n  ───  ─────\n  界       9\n  aaa    123"
         );
         assert!(render(TABLE, 40, true).contains("\x1b[36m界\x1b[0m       9"));
+    }
+
+    #[test]
+    fn cramped_columns_do_not_split_words_that_fit_in_records() {
+        let source = "Command | Purpose\n---|---\ncargo test --doc | Run documentation tests";
+        let text = render(source, 28, false);
+        assert!(text.contains("documentation"), "{text}");
     }
 
     #[test]

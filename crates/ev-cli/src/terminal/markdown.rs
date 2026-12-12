@@ -107,10 +107,18 @@ impl Writer {
         self.gap |= self.indent.is_empty();
     }
 
+    fn code_row(&mut self, marker: &str, text: &str, style: &str) {
+        let width = self.available().saturating_sub(2);
+        for (i, range) in feed::wrap_line(text, width, false).into_iter().enumerate() {
+            let guide = feed::paint(if i == 0 { marker } else { "┊" }, "2", self.color);
+            let body = feed::paint(&text[range], style, self.color && !style.is_empty());
+            self.row(&format!("{guide} {body}"));
+        }
+    }
+
     fn code(&mut self, code: &str, language: &str) {
         if !language.is_empty() {
-            let label = literal(language);
-            self.row(&feed::paint(&format!("┌ {label}"), "2", self.color));
+            self.code_row("┌", &literal(language), "2");
         }
         for line in code.split_terminator('\n') {
             let style = match (language, line.chars().next()) {
@@ -119,10 +127,7 @@ impl Writer {
                 ("diff" | "patch", Some('@')) => "36",
                 _ => "",
             };
-            let guide = feed::paint("│", "2", self.color);
-            let text = line.replace('\t', "    ");
-            let body = feed::paint(&text, style, self.color && !style.is_empty());
-            self.row(&format!("{guide} {body}"));
+            self.code_row("│", &line.replace('\t', "    "), style);
         }
     }
 }
@@ -286,8 +291,8 @@ fn render_document(source: &str, width: usize, color: bool) -> Option<String> {
                     out.flush();
                 }
             }
-            Event::SoftBreak | Event::HardBreak if !links.is_empty() => out.line.push(" ", &styles),
-            Event::SoftBreak | Event::HardBreak => out.flush(),
+            Event::HardBreak if links.is_empty() => out.flush(),
+            Event::SoftBreak | Event::HardBreak => out.line.push(" ", &styles),
             Event::Rule => {
                 out.block();
                 out.row(&feed::paint(
@@ -310,6 +315,22 @@ fn render_document(source: &str, width: usize, color: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_wrapping_flows_but_hard_breaks_survive() {
+        assert_eq!(
+            render("**one\ntwo**  \nthree", 40, false),
+            "  one two\n  three"
+        );
+    }
+
+    #[test]
+    fn continued_code_retains_every_space_and_the_quote_margin() {
+        let source = "> ```shell\n>     a   b界界c\n> ```";
+        let output = render(source, 12, false);
+        assert!(output.lines().all(|line| line.width() < 12), "{output}");
+        assert_eq!(output, "  │ ┌ shell\n  │ │     a\n  │ ┊    b\n  │ ┊ 界界c");
+    }
 
     #[test]
     fn hanging_indents_follow_nested_markers_and_quoted_tasks() {

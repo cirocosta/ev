@@ -105,6 +105,10 @@ impl Grouping {
 // keep offsets into the unstyled text so a style change never breaks a word.
 // consume at least one grapheme even if the pane is narrower than it.
 pub(super) fn wrap(text: &str, width: usize) -> Vec<std::ops::Range<usize>> {
+    wrap_line(text, width, true)
+}
+
+pub(super) fn wrap_line(text: &str, width: usize, words: bool) -> Vec<std::ops::Range<usize>> {
     let mut rows = Vec::new();
     let mut start = 0;
     while start < text.len() {
@@ -113,7 +117,7 @@ pub(super) fn wrap(text: &str, width: usize) -> Vec<std::ops::Range<usize>> {
         let mut content = false;
         let mut end = text.len();
         for (offset, g) in text[start..].grapheme_indices(true) {
-            if g == " " && content {
+            if words && g == " " && content {
                 space = Some(start + offset);
             }
             content |= g != " ";
