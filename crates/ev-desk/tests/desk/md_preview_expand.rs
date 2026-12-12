@@ -584,8 +584,8 @@ fn replace(rig: &mut crate::common::Rig, source: &str) {
 
 fn frame(rig: &mut crate::common::Rig) {
     let before = rig.frames();
-    rig.script.wake_pending();
     rig.pool.run_pending(usize::MAX);
+    rig.script.wake_pending();
     assert!(rig.script.frame(rig.window));
     assert_eq!(rig.frames(), before + 1);
 }

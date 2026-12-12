@@ -195,8 +195,8 @@ impl Harness {
 
     fn pump(&mut self) {
         for _ in 0..400 {
-            self.script.wake_pending();
             self.pool.run_pending(usize::MAX);
+            self.script.wake_pending();
             if !self.script.frame(self.window) {
                 let state = self.readiness.load(Ordering::Acquire);
                 if state & ENABLED != 0

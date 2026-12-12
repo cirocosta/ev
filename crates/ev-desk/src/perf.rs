@@ -358,8 +358,8 @@ impl Sums {
 
 impl<P: Present> World<P> {
     fn deliver(&mut self) {
-        self.script.wake_pending();
         self.pool.run_pending(usize::MAX);
+        self.script.wake_pending();
     }
 }
 
