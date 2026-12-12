@@ -32,8 +32,10 @@ The round with the lowest p95 supplies the notes. Phase times, `draw_calls`,
 round. A frame that reuses the previous image counts as zero draws. The
 offscreen Metal cases wait for completion outside the timer. `gpu_us` averages
 only the `gpu_frames` with a matching submission and disappears when that
-count is zero. Older reports used the last frame's draw counts and a GPU
-time that could belong to an earlier frame.
+count is zero. A timed Metal submission with missing or zero GPU time fails
+the run so a partial mean cannot hide a failed command. Older reports used
+the last frame's draw counts and a GPU time that could belong to an earlier
+frame.
 
 `desk.idle` times each check for a pending wake. `wakes_delivered` counts
 checks that found one. The case checks for requested frames outside the

@@ -141,6 +141,43 @@ fn only_the_timed_submission_gets_gpu_time() {
 }
 
 #[test]
+fn a_failed_second_completion_cannot_bias_the_gpu_mean() {
+    let ok = Duration::from_micros(80);
+    let submitted = Some(Presentation::Submitted);
+    let first = FrameStart {
+        frames: 0,
+        serial: 0,
+    };
+    let mut stats = FrameStats {
+        frames: 1,
+        ..FrameStats::default()
+    };
+    let measured = first.observed(&stats, submitted, 1, Some(ok)).unwrap();
+    let mut sums = Sums::default();
+    sums.add(&measured, 0);
+    assert_eq!(notes(&sums)["gpu_frames"], 1.);
+    let second = FrameStart {
+        frames: 1,
+        serial: 1,
+    };
+    stats.frames = 2;
+    stats.gpu_time = Some(ok);
+    for invalid in [None, Some(Duration::ZERO)] {
+        let rejected = std::panic::catch_unwind(|| second.observed(&stats, submitted, 2, invalid));
+        assert!(rejected.is_err(), "accepted invalid timing {invalid:?}");
+    }
+    assert_eq!(notes(&sums)["gpu_frames"], 1.);
+    assert!((notes(&sums)["gpu_us"] - 80.).abs() < 1e-9);
+    assert!(
+        second
+            .observed(&stats, None, 1, None)
+            .unwrap()
+            .gpu_time
+            .is_none()
+    );
+}
+
+#[test]
 fn reused_frames_count_toward_draw_means_but_have_no_gpu_sample() {
     let mut sums = Sums::default();
     let mut reused = FrameStats::default();
