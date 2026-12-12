@@ -1268,9 +1268,28 @@ fn palette_steady(run: &mut Run) {
     palette_run(10_000, Over::Typed, false, run);
 }
 
-/// `desk.palette_keystroke`: a character typed into the query of a
-/// palette over 50,000 sessions; a sample is the time from the key to
-/// the frame that shows the results of the new query.
+fn palette_result(palette: Option<&crate::palette::Palette>, wanted: &str) -> bool {
+    let palette = palette.expect("palette closed while waiting for ranked rows");
+    palette.text() == wanted && palette.current()
+}
+
+fn wait_for_palette(bench: &mut dyn Bench, wanted: &str) {
+    let started = Instant::now();
+    loop {
+        bench.frame();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "palette did not show results for {wanted:?} within 5 seconds"
+        );
+        if palette_result(bench.desk().palette(), wanted) {
+            return;
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// `desk.palette_keystroke` measures from the frame that takes the
+/// input through adoption of its ranked results over 50,000 sessions.
 fn palette_keystroke(run: &mut Run) {
     let spec = Spec {
         sessions: 50_000,
@@ -1282,8 +1301,8 @@ fn palette_keystroke(run: &mut Run) {
     with_world(spec, run, |bench, run| {
         palette_world(50_000, Over::Empty, bench);
         let mut frames = 0;
-        // alternate between two queries so that every key changes the
-        // query and the narrowing shortcut is not what is measured
+        // start each search from all the rows so it cannot narrow the
+        // previous result while the empty query is still being ranked.
         let queries = [
             "s",
             "se",
@@ -1295,26 +1314,18 @@ fn palette_keystroke(run: &mut Run) {
             "session 1",
         ];
         for n in 0..PALETTE_SAMPLES {
-            if let Some(p) = bench.desk().palette_mut() {
-                p.query.set_text("");
-                p.filter("");
-            }
-            bench.settle(&mut |d| d.palette().is_some_and(|p| p.text().is_empty()));
+            let palette = bench
+                .desk()
+                .palette_mut()
+                .expect("palette closed before reset");
+            palette.query.set_text("");
+            palette.filter("");
+            bench.nudge();
+            wait_for_palette(bench, "");
             let wanted = queries[n % queries.len()];
             bench.text(wanted);
             let before = bench.frames();
-            run.sample(|| {
-                // the frame that takes the key, and frames until the
-                // list is for the new query
-                bench.frame();
-                let started = Instant::now();
-                while bench.desk().palette().is_some_and(|p| p.text() != wanted)
-                    && started.elapsed() < Duration::from_secs(5)
-                {
-                    bench.frame();
-                    std::thread::yield_now();
-                }
-            });
+            run.sample(|| wait_for_palette(bench, wanted));
             frames += bench.frames() - before;
         }
         // each sample covers the entire query, potentially several frames.
