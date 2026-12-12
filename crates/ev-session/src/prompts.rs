@@ -368,6 +368,23 @@ mod tests {
     }
 
     #[test]
+    fn skill_resources_are_relative_to_the_skill_directory_in_both_runtimes() {
+        let path = "/skills/release/SKILL.md";
+        let session = json!({
+            "cwd": "/workspace",
+            "skills": [{"name":"release", "path":path, "description":"Ship a release"}],
+        });
+        for prompt in [
+            compose(&session, &tools(&["skill"]), None),
+            compose(&session, &[], None),
+            compose_claude(&session, None),
+        ] {
+            assert!(prompt.contains(path));
+            assert_eq!(prompt.matches("relative to the skill directory").count(), 1);
+        }
+    }
+
+    #[test]
     fn skill_catalog_budgets_descriptions_and_preserves_exact_locations() {
         let long = "読んで\n\"".repeat(4_000);
         let session = json!({"skills":[
