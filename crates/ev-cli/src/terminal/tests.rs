@@ -119,7 +119,7 @@ fn exceptional_turn_notice_has_one_gutter_in_replay_and_live_rendering() {
     let app = test_app();
     let mut ui = test_ui(&app);
     recorded_turn_endings(&mut ui, &[("error", "first\n  indented \x1b[31m")]);
-    let blocks = ui.replay.take("abc");
+    let blocks = ui.replay.take("abc", &ui.args);
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0].kind, feed::Kind::Detail);
     assert_eq!(
@@ -201,7 +201,7 @@ fn replayed_turn_outcome_eviction_keeps_the_normal_omission_hint() {
     assert_eq!(
         ui.replay.take_text("abc"),
         vec![
-            "  [1 earlier transcript items not shown; ev view dump --full --live abc shows the full visible history]",
+            "  [1 earlier item omitted]\n  ev show --transcript abc",
             "  ev: turn interrupted",
         ]
     );
@@ -3149,7 +3149,7 @@ fn typed_memory_is_a_receipt_before_body_processing_including_empty_text() {
             }),
         )
         .unwrap();
-        let blocks = ui.replay.take("s");
+        let blocks = ui.replay.take("s", &ui.args);
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].kind, feed::Kind::Context);
         assert_eq!(
@@ -3176,7 +3176,7 @@ fn typed_memory_is_a_receipt_before_body_processing_including_empty_text() {
             }),
         )
         .unwrap();
-        assert_eq!(ui.replay.take("s")[0].text, expected);
+        assert_eq!(ui.replay.take("s", &ui.args)[0].text, expected);
     }
     let mut ui = test_ui(&app);
     ui.compact = false;
@@ -3190,7 +3190,10 @@ fn typed_memory_is_a_receipt_before_body_processing_including_empty_text() {
         }),
     )
     .unwrap();
-    assert_eq!(ui.replay.take("s")[0].text, "· full memory inspection");
+    assert_eq!(
+        ui.replay.take("s", &ui.args)[0].text,
+        "· full memory inspection"
+    );
 }
 
 #[test]
@@ -3225,7 +3228,7 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
             let mut ui = test_ui(&app);
             ui.compact = compact;
             ui.message(1, Some(message.clone())).unwrap();
-            let blocks = ui.replay.take("s");
+            let blocks = ui.replay.take("s", &ui.args);
             assert_eq!(blocks[0].kind, kind, "{field}");
             match field {
                 "skill" if compact => assert_eq!(blocks[0].text, "· skill: draft"),
@@ -3274,7 +3277,7 @@ fn ignored_roles_and_whitespace_bodies_do_not_create_blocks_or_change_grouping()
         )
         .unwrap();
     }
-    assert!(ui.replay.take("s").is_empty());
+    assert!(ui.replay.take("s", &ui.args).is_empty());
     assert_eq!(
         ui.grouping.borrow_mut().append(
             &feed::Block::new(feed::Kind::Detail, "detail".into()),
@@ -3298,7 +3301,7 @@ fn ignored_roles_and_whitespace_bodies_do_not_create_blocks_or_change_grouping()
         }),
     )
     .unwrap();
-    let blocks = ui.replay.take("s");
+    let blocks = ui.replay.take("s", &ui.args);
     assert_eq!(blocks.len(), 2);
     assert_eq!(blocks[0].text, "  [1 recorded attachments]");
     assert!(blocks.iter().all(|block| !block.text.contains("hidden")));
@@ -3372,7 +3375,7 @@ fn assistant_replay_formats_at_print_width_and_keeps_notices_outside_code() {
         }),
     )
     .unwrap();
-    let blocks = ui.replay.take("s");
+    let blocks = ui.replay.take("s", &ui.args);
     assert_eq!(blocks.len(), 1);
     let block = &blocks[0];
     let mut group = feed::Grouping::default();

@@ -1371,7 +1371,7 @@ pub(crate) fn resume_command(args: &Args, session: &str) -> String {
 }
 
 /// `ev VERB` on `session`, naming the remote that holds it.
-fn session_command(verb: &str, args: &Args, session: &str) -> String {
+pub(crate) fn session_command(verb: &str, args: &Args, session: &str) -> String {
     let observe = if verb == "resume" && args.flag("observe") {
         " --observe"
     } else {

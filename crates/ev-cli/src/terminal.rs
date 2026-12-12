@@ -1190,7 +1190,7 @@ impl<'a> Ui<'a> {
         // a stream sends a live frame after each replay; the first one
         // shows what waits for an answer, and later events show the rest.
         let first = !std::mem::replace(&mut self.live, true);
-        for line in self.replay.take(&self.session.id) {
+        for line in self.replay.take(&self.session.id, &self.args) {
             self.print_block(&line)?;
         }
         if first {
@@ -1292,7 +1292,7 @@ impl<'a> Ui<'a> {
                 }
             }
             "close" => {
-                for line in self.replay.take(&self.session.id) {
+                for line in self.replay.take(&self.session.id, &self.args) {
                     self.print_block(&line)?;
                 }
                 self.print("ev: session closed")?;

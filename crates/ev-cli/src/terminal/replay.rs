@@ -1,5 +1,6 @@
 //! Keep a bounded recent transcript while replay reconstructs the shared fold.
 use super::feed::{Block, Kind};
+use crate::args::Args;
 use std::collections::VecDeque;
 
 const MAX_BYTES: usize = 256 << 10;
@@ -48,13 +49,16 @@ impl Replay {
         }
     }
     /// The kept lines, after a hint naming `session` when some were dropped.
-    pub fn take(&mut self, session: &str) -> Vec<Block> {
+    pub fn take(&mut self, session: &str, args: &Args) -> Vec<Block> {
         let mut lines = Vec::new();
         if self.omitted > 0 {
-            lines.push(Block::new(Kind::Context, format!(
-                "  [{} earlier transcript items not shown; ev view dump --full --live {session} shows the full visible history]",
-                self.omitted
-            )));
+            let count = self.omitted;
+            let noun = if count == 1 { "item" } else { "items" };
+            let command = crate::app::session_command("show --transcript", args, session);
+            lines.push(Block::new(
+                Kind::Context,
+                format!("  [{count} earlier {noun} omitted]\n  {command}"),
+            ));
         }
         for turn in self.turns.drain(..) {
             lines.extend(turn);
@@ -65,7 +69,7 @@ impl Replay {
     }
     #[cfg(test)]
     pub fn take_text(&mut self, session: &str) -> Vec<String> {
-        self.take(session)
+        self.take(session, &Args::default())
             .into_iter()
             .map(|block| block.text)
             .collect()
@@ -100,7 +104,7 @@ mod tests {
                 replay.push_block(block);
             }
         }
-        let blocks = replay.take("session");
+        let blocks = replay.take("session", &Args::default());
         assert_eq!(blocks.len(), 9);
         assert_eq!(blocks[0].kind, Kind::Context);
         assert_eq!(blocks[1].kind, Kind::Submission);
@@ -114,7 +118,7 @@ mod tests {
         assert_eq!(
             replay_rows,
             [
-                "\x1b[90m  [4 earlier transcript items not shown; ev view dump --full --live session shows the full visible history]\x1b[0m",
+                "\x1b[90m  [4 earlier items omitted]\x1b[0m\n\x1b[90m  ev show --transcript session\x1b[0m",
                 "\n\x1b[38;2;38;38;38;48;2;248;248;248m> human\x1b[0m",
                 "\n\x1b[90m· memory receipt\x1b[0m",
                 "\x1b[90m·\x1b[0m tool",
@@ -126,7 +130,7 @@ mod tests {
             ]
         );
         // draining replay does not erase the live grouping state.
-        assert!(replay.take("session").is_empty());
+        assert!(replay.take("session", &Args::default()).is_empty());
         assert_eq!(
             resumed.append(&Block::new(Kind::Detail, "  notice".into()), false),
             "\n  notice"
@@ -156,7 +160,7 @@ mod tests {
         let lines = replay.take_text("abc");
         assert_eq!(lines.len(), 4);
         assert!(
-            lines[0].contains("dump --full --live abc shows"),
+            lines[0].ends_with("\n  ev show --transcript abc"),
             "{lines:?}"
         );
         // transcript text keeps what it says.
@@ -165,6 +169,20 @@ mod tests {
             ["turn 98", "turn 99", "see ev view dump --live SESSION"]
         );
         assert_eq!(replay.take_text("abc"), Vec::<String>::new());
+    }
+    #[test]
+    fn history_hint_follows_the_remote_without_taking_control() {
+        let mut replay = Replay::default();
+        for _ in 0..3 {
+            replay.turn();
+            replay.push("item".into());
+        }
+        let mut args = Args::promptless(&["--observe".into()], &[], &["observe"]).unwrap();
+        args.set_remote("vm:/some path".into());
+        assert_eq!(
+            replay.take("abc", &args)[0].text,
+            "  [1 earlier item omitted]\n  ev show --transcript --remote 'vm:/some path' abc"
+        );
     }
     #[test]
     fn replay_bounds_one_long_turn_to_its_latest_items() {

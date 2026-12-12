@@ -327,6 +327,11 @@ approval requests stay literal. Set `NO_COLOR` to any value to keep the
 layout without terminal styles. To get the original text of the last
 completed answer, run `ev show ID` in a shell.
 
+When earlier items are omitted, copy the `ev show --transcript ID`
+command to read the inputs, tool statuses, and answers for all turns.
+For full tool output from a local session, use
+`ev view dump --full --live ID` with a matching [viewer](ev-view/README.md).
+
 ### Tool output
 
 The compact display keeps a failed command next to its first diagnostic
