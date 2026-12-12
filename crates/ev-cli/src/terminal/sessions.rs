@@ -33,7 +33,7 @@ struct Row {
     id: String,
     here: bool,
     details: String,
-    matched: Option<(usize, Range<usize>)>,
+    focus: Option<(usize, Range<usize>)>,
 }
 
 impl Listing {
@@ -85,14 +85,14 @@ impl Listing {
                     }
                 });
                 let status = single_line(&session.status);
-                let matched = folded_query.as_deref().and_then(|query| {
+                let focus = folded_query.as_deref().and_then(|query| {
                     match_range(&title, query).map(|range| (status.len() + 2, range))
                 });
                 Row {
                     id: single_line(id),
                     here: session.id == current,
                     details: format!("{status}  {title}"),
-                    matched,
+                    focus,
                 }
             })
             .collect();
@@ -146,19 +146,18 @@ impl Listing {
             if budget > 0 {
                 line.push_str("  ");
                 let visible = editor::fit(&row.details, budget);
-                if visible.len() != row.details.len()
-                    && let Some((field_start, range)) = &row.matched
-                    && row.details[..*field_start].width() < budget
+                if visible.len() == row.details.len() {
+                    line.push_str(&visible);
+                } else if let Some((offset, range)) = &row.focus
+                    && let (prefix, field) = row.details.split_at(*offset)
+                    && prefix.width() < budget
                 {
-                    let prefix = &row.details[..*field_start];
                     line.push_str(prefix);
                     line.push_str(&match_excerpt(
-                        &row.details[*field_start..],
+                        field,
                         range.clone(),
                         budget - prefix.width(),
                     ));
-                } else if visible.len() == row.details.len() {
-                    line.push_str(&visible);
                 } else {
                     line.push_str(&editor::fit(&row.details, budget - 1));
                     line.push('…');
@@ -212,42 +211,36 @@ fn match_range(text: &str, query: &str) -> Option<Range<usize>> {
 }
 
 fn match_excerpt(text: &str, matched: Range<usize>, budget: usize) -> String {
-    if text.width() <= budget {
-        return text.to_owned();
+    if budget == 0 {
+        return String::new();
     }
-    let match_width = text[matched.clone()].width();
-    let mut spare = budget.saturating_sub(match_width);
-    let leading = matched.start > 0 && spare > 0;
-    spare -= usize::from(leading);
-    let trailing = matched.end < text.len() && spare > 0;
-    spare -= usize::from(trailing);
-    let mut start = matched.start;
-    for (at, grapheme) in text[..start].grapheme_indices(true).rev() {
-        let width = grapheme.width();
-        if width > spare {
-            break;
-        }
-        spare -= width;
-        start = at;
+    let hit = &text[matched.clone()];
+    let width = hit.width();
+    if width > budget {
+        return format!("{}…", editor::fit(hit, budget - 1));
     }
-    let leading = leading && start > 0;
-    let mut trailing = trailing;
-    let mut available = budget - usize::from(leading) - usize::from(trailing);
-    if match_width > available && !trailing && available > 1 {
-        trailing = true;
-        available -= 1;
+    // share context between both sides so different suffixes stay visible.
+    let spare = budget - width;
+    let edges = usize::from(matched.start > 0) + usize::from(matched.end < text.len());
+    let context = spare.saturating_sub(edges);
+    let after = editor::fit(&text[matched.end..], context.div_ceil(2));
+    let before = editor::fit_status_tail(&text[..matched.start], context, after.width());
+    let start = matched.start - before.len();
+    let leading = start > 0 && spare > 0;
+    let available = budget - usize::from(leading);
+    let mut excerpt = if leading { "…".into() } else { String::new() };
+    if available == 0 {
+        return excerpt;
     }
-    let visible = editor::fit(&text[start..], available);
-    if visible.is_empty() && budget > 0 {
-        return "…".into();
+    let rest = &text[start..];
+    let shown = editor::fit(rest, available);
+    if shown.len() < rest.len() && (available > width || shown.len() < hit.len()) {
+        excerpt.push_str(&editor::fit(rest, available - 1));
+        excerpt.push('…');
+    } else {
+        excerpt.push_str(&shown);
     }
-    let clipped_end = start + visible.len() < text.len();
-    format!(
-        "{}{}{}",
-        if leading { "…" } else { "" },
-        visible,
-        if trailing && clipped_end { "…" } else { "" }
-    )
+    excerpt
 }
 
 // every row can match during /resume ID, including those outside the recent list.
@@ -439,6 +432,33 @@ mod tests {
         assert!(line.starts_with("12345678  idle  "), "{line}");
         assert!(line.contains("sample"), "{line}");
         assert!(line.contains('…'), "{line}");
+    }
+
+    #[test]
+    fn nearby_suffixes_distinguish_matches_with_a_common_prefix() {
+        for suffix in ["one", "two"] {
+            let text = format!("read the same long path/to/needle-{suffix}");
+            let range = match_range(&text, "needle").unwrap();
+            let excerpt = match_excerpt(&text, range, 16);
+            assert!(excerpt.ends_with(&format!("needle-{suffix}")), "{excerpt}");
+        }
+        for text in ["needle followed by text", "前👩‍🔧 and then needle"] {
+            let range = match_range(text, "needle").unwrap();
+            for cells in 6..30 {
+                let excerpt = match_excerpt(text, range.clone(), cells);
+                assert!(excerpt.contains("needle"), "{cells}: {excerpt}");
+                assert!(excerpt.width() <= cells, "{cells}: {excerpt}");
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_graphemes_do_not_hide_the_following_match() {
+        let text = format!("long prefix a{}needle", "\u{301}".repeat(10_000));
+        let hit = match_range(&text, "needle").unwrap();
+        assert_eq!(match_excerpt(&text, hit, 9), "…needle");
+        let zero_width = "x\u{200b}end";
+        assert_eq!(match_excerpt(zero_width, 1..4, 1), "…");
     }
 
     #[test]

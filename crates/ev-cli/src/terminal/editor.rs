@@ -556,7 +556,7 @@ pub(super) fn fit(text: &str, budget: usize) -> String {
     text[..end].to_owned()
 }
 
-/// Fits the newest visible text in a bounded stream preview.
+/// Fits a complete suffix in a bounded preview.
 pub(super) fn fit_status_tail(text: &str, columns: usize, reserved: usize) -> &str {
     let budget = columns.saturating_sub(reserved);
     // keep the closing bracket inside the layout's bounded prefix after escaping controls.
@@ -565,6 +565,7 @@ pub(super) fn fit_status_tail(text: &str, columns: usize, reserved: usize) -> &s
         text.grapheme_indices(true)
             .rev()
             .take(sequences)
+            .take_while(|(at, _)| text.len() - at <= WINDOW_SIDE_BYTES * 2)
             .last()
             .map_or(text.len(), |(at, _)| at)
     } else {
