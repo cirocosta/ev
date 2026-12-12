@@ -1182,6 +1182,45 @@ fn ambiguous_or_relayed_approvals_never_show_a_guess() {
 }
 
 #[test]
+fn only_a_recorded_refusal_replaces_the_failure_diagnostic() {
+    let approval = ev_protocol::Approval {
+        id: "a".into(),
+        call_id: "c".into(),
+        tool: "shell".into(),
+        ..Default::default()
+    };
+    let command = call("c", "shell", json!({"command":"make check"}));
+    for (id, approved, reason, declined) in [
+        ("a", false, "", true),
+        ("other", false, "", false),
+        ("a", true, "", false),
+        ("a", false, "the turn ended before a decision", false),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start("", &program_call(), 80);
+        tools.start("p", &command, 80);
+        tools.decision(
+            &approval,
+            &ev_protocol::Decision {
+                approval: id.into(),
+                approved,
+                reason: reason.into(),
+            },
+        );
+        let body = "error: the user declined this action";
+        let result = Outcome {
+            failed: true,
+            ..outcome(body)
+        };
+        let row = tools.finish("p", &result, 80);
+        assert_eq!(row.contains("make check [declined]"), declined, "{row}");
+        assert_eq!(row.contains(body), !declined, "{row}");
+        tools.start("p", &command, 80);
+        assert!(tools.finish("p", &result, 80).contains("[failed]"));
+    }
+}
+
+#[test]
 fn a_proposal_marks_every_omission_and_respects_the_row_budget() {
     let mut tools = Tools::new(true);
     let pair = json!({"old_string":"ab界".repeat(3000),"new_string":"a\n".repeat(9000)});

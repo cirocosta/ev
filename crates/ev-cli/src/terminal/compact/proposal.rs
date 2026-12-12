@@ -116,26 +116,49 @@ impl Proposal {
 }
 
 impl Tools {
+    fn approval_index(&self, approval: &Approval) -> Option<usize> {
+        if !approval.delegation.is_empty() {
+            return None;
+        }
+        let index = self.pending.iter().position(|c| c.id == approval.call_id)?;
+        let call = &self.pending[index];
+        (call.unique
+            && call.name == approval.tool
+            && (call.parent.is_empty()
+                || self.pending.iter().any(|p| {
+                    p.parent.is_empty()
+                        && p.id == call.parent
+                        && p.name == ev_protocol::CODEMODE_TOOL
+                })))
+        .then_some(index)
+    }
+
+    pub(in crate::terminal) fn decision(
+        &mut self,
+        approval: &Approval,
+        decision: &ev_protocol::Decision,
+    ) {
+        // the server also records a negative decision with a reason when
+        // a turn ends while waiting. nobody declined that request.
+        if !decision.approved
+            && decision.reason.is_empty()
+            && !approval.id.is_empty()
+            && approval.id == decision.approval
+            && let Some(index) = self.approval_index(approval)
+        {
+            self.pending[index].declined = true;
+        }
+    }
+
     pub(in crate::terminal) fn append_proposal(
         &self,
         out: &mut String,
         approval: &Approval,
         columns: usize,
     ) {
-        if columns < 20 || !approval.delegation.is_empty() {
-            return;
-        }
-        let Some(call) = self.pending.iter().find(|c| c.id == approval.call_id) else {
-            return;
-        };
-        if call.name == approval.tool
-            && let Some(proposal) = &call.proposal
-            && (call.parent.is_empty()
-                || self.pending.iter().any(|p| {
-                    p.parent.is_empty()
-                        && p.id == call.parent
-                        && p.name == ev_protocol::CODEMODE_TOOL
-                }))
+        if columns >= 20
+            && let Some(index) = self.approval_index(approval)
+            && let Some(proposal) = &self.pending[index].proposal
         {
             // leave room for the report margin and the fragment marker.
             proposal.append(out, columns - 7);

@@ -502,10 +502,13 @@ impl<'a> Ui<'a> {
         let notice = if self.reconnect == Reconnect::Disconnected {
             // what was running is unknown: recovery ends a turn the server lost.
             "ev: detached. Server unreachable."
-        } else if self.live
-            && self.reconnect == Reconnect::None
-            && (!self.turn.is_empty() || self.state.can_stop() || !self.state.queue().is_empty())
-        {
+        } else if !self.live || self.reconnect != Reconnect::None {
+            "ev: detached"
+        } else if self.approval.is_some() {
+            "ev: detached. Waiting for approval."
+        } else if self.question.is_some() {
+            "ev: detached. Waiting for an answer."
+        } else if !self.turn.is_empty() || self.state.can_stop() || !self.state.queue().is_empty() {
             if self.passive {
                 "ev: detached. Work keeps running."
             } else {
@@ -1247,7 +1250,14 @@ impl<'a> Ui<'a> {
                     self.approval = Some(*approval);
                 }
             }
-            "decision" => self.approval = None,
+            "decision" => {
+                if let Some(approval) = self.approval.take()
+                    && event.persisted()
+                    && let Some(decision) = event.decision
+                {
+                    self.tools.decision(&approval, &decision);
+                }
+            }
             TYPE_QUESTION => self.pending_question(event.question.map(|question| *question))?,
             "answer" => {
                 if let Some(answer) = &event.answer {

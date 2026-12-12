@@ -522,6 +522,17 @@ fn detaching_reports_running_work_only_from_a_live_snapshot() {
     ui.live = true;
     assert!(ui.departure().contains("keeps running"));
     assert!(ui.departure().ends_with("\nev resume abc"));
+    ui.question = Some(Question::default());
+    assert_eq!(
+        ui.departure(),
+        "ev: detached. Waiting for an answer.\nev resume abc"
+    );
+    ui.question = None;
+    ui.approval = Some(Approval::default());
+    assert_eq!(
+        ui.departure(),
+        "ev: detached. Waiting for approval.\nev resume abc"
+    );
     ui.reconnect = Reconnect::Replaying;
     assert_eq!(ui.departure(), "ev: detached\nev resume abc");
     ui.reconnect = Reconnect::Disconnected;

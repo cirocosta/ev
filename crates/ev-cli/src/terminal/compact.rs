@@ -18,6 +18,8 @@ struct Call {
     action: String,
     calls: usize,
     failed: usize,
+    unique: bool,
+    declined: bool,
     proposal: Option<proposal::Proposal>,
 }
 
@@ -126,6 +128,7 @@ impl Tools {
                 return true;
             }
             unique = false;
+            pending.unique = false;
             pending.proposal = None;
             pending.parent != parent
         });
@@ -140,6 +143,8 @@ impl Tools {
             action: one_line(call.arguments["action"].as_str().unwrap_or("run")),
             calls: 0,
             failed: 0,
+            unique,
+            declined: false,
             proposal: unique
                 .then(|| proposal::Proposal::from_call(call))
                 .flatten(),
@@ -208,8 +213,18 @@ impl Tools {
             .map_or_else(|| one_line(result.id), Call::detail);
         let action = call.as_ref().map_or("", |call| call.action.as_str());
         let mut summary = Summary::new(result, detail);
+        let declined = call.as_ref().is_some_and(|call| call.declined)
+            && result.failed
+            && !result.interrupted
+            && !result.skipped
+            && result.facts.is_none();
         let shell = name == "shell" || result.facts.is_some_and(|facts| facts.shell.is_some());
-        let output = if shell {
+        let output = if declined {
+            // the tool's refusal text gives the model guidance on alternatives.
+            summary.status = "declined".into();
+            summary.attention = false;
+            None
+        } else if shell {
             let preview_width =
                 (human_shell && name == "shell" && matches!(action, "run" | "poll"))
                     .then_some(width);
@@ -229,6 +244,7 @@ impl Tools {
             return String::new();
         }
         if result.failed
+            && !declined
             && output.is_none()
             && summary.reason.is_empty()
             && (!shell || result.failed_tests().is_none())
