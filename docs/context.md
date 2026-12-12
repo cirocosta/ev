@@ -164,6 +164,14 @@ runs. One turn can name at most 16 skills, and their bodies together can
 hold 1 MiB; past that the turn fails with `skill context exceeds 1 MiB;
 invoke fewer skills`. A name that two skills share fails with `skill
 "NAME" is ambiguous; use the skill tool with an exact location`.
+
+The prompt keeps every skill name and location. Catalog descriptions
+share 16 KiB after JSON escaping. If they exceed that budget, ev keeps
+short descriptions intact, divides the remaining space among the longer
+ones and tells the model it shortened them. The session retains the
+original descriptions for `/skills` searches. This limit does not
+affect the instructions in a selected skill.
+
 [Session tools](tools.md) lists the directories that ev searches and the
 format of a skill.
 

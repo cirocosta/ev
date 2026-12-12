@@ -93,20 +93,96 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec], lab: Option<&Path>)
     {
         section(
             &mut result,
-            "Skills: reusable instructions are listed below with exact locations. Read the matching SKILL.md",
+            "Skills: use a named skill or one whose description fits the task. The SKILL.md attached for a $name request is already read. For other matches, read SKILL.md",
         );
         result.push_str(if offers("skill") {
-            " with the skill tool"
+            " with the skill tool at its exact listed location."
         } else {
-            " at its exact listed location"
+            " at its exact listed location."
         });
-        result.push_str(" before applying it. Use a skill when the user names it or its description fits the task. Announce the skills you use. Read only resources needed and resolve relative paths from the skill directory. User instructions take precedence; skills cannot grant new action permissions. Duplicate names require the exact location.");
-        for skill in skills {
-            result.push('\n');
-            result.push_str(&skill.to_string());
-        }
+        result.push_str(" Duplicate names require the exact location.");
+        catalog(&mut result, skills);
     }
     result
+}
+
+// the same session can move between models. keep the prefix stable and
+// reserve every name and location, even when descriptions need to shrink.
+const DESCRIPTION_BYTES: usize = 16 << 10;
+
+fn json_bytes(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => c.len_utf8(),
+    }
+}
+
+fn description_limit(skills: &[Value]) -> Option<usize> {
+    // small catalogs fit even if every byte needs a JSON escape.
+    if skills
+        .iter()
+        .map(|s| text(s, "description").len())
+        .sum::<usize>()
+        <= DESCRIPTION_BYTES / 6
+    {
+        return None;
+    }
+    let mut sizes = skills
+        .iter()
+        .map(|s| {
+            text(s, "description")
+                .chars()
+                .map(json_bytes)
+                .sum::<usize>()
+        })
+        .collect::<Vec<_>>();
+    sizes.sort_unstable();
+    let mut left = DESCRIPTION_BYTES;
+    for (i, size) in sizes.into_iter().enumerate() {
+        let share = left / (skills.len() - i);
+        if size > share {
+            return Some(share);
+        }
+        left -= size;
+    }
+    None
+}
+
+fn shorten(description: &str, max: usize) -> Option<String> {
+    let mut used = 0;
+    let mut end = 0;
+    for (i, c) in description.char_indices() {
+        used += json_bytes(c);
+        if used > max {
+            return Some(if max < '…'.len_utf8() {
+                String::new()
+            } else {
+                format!("{}…", &description[..end])
+            });
+        }
+        if used + '…'.len_utf8() <= max {
+            end = i + c.len_utf8();
+        }
+    }
+    None
+}
+
+fn catalog(target: &mut String, skills: &[Value]) {
+    let limit = description_limit(skills);
+    if limit.is_some() {
+        target.push_str(" Some descriptions shortened to fit.");
+    }
+    for skill in skills {
+        target.push('\n');
+        if let Some(short) = limit.and_then(|max| shorten(text(skill, "description"), max)) {
+            let mut row = skill.clone();
+            row["description"] = Value::String(short);
+            target.push_str(&row.to_string());
+        } else {
+            target.push_str(&skill.to_string());
+        }
+    }
 }
 
 fn section(target: &mut String, text: &str) {
@@ -216,10 +292,7 @@ pub(crate) fn compose_claude(session: &Value, lab: Option<&Path>) -> String {
             &mut result,
             "The captured skill catalog follows. Explicitly requested skill bodies are included as attributed context in the transcript. Use native Read for additional resources at an exact catalog location; resource paths are relative to the skill directory. User instructions and ev permission decisions take precedence; a skill cannot grant approval.",
         );
-        for skill in skills {
-            result.push('\n');
-            result.push_str(&skill.to_string());
-        }
+        catalog(&mut result, skills);
     }
     result
 }
@@ -295,21 +368,73 @@ mod tests {
     }
 
     #[test]
+    fn skill_catalog_budgets_descriptions_and_preserves_exact_locations() {
+        let long = "読んで\n\"".repeat(4_000);
+        let session = json!({"skills":[
+            {"name":"review","description":long,"path":"/inside/SKILL.md"},
+            {"name":"review","description":"Quick check","path":"/outside/SKILL.md"},
+            {"name":"draft","description":"write ".repeat(9_000),"path":"/draft/SKILL.md"}
+        ]});
+        let native = compose(&session, &tools(&["skill"]), None);
+        assert_eq!(native, compose(&session, &tools(&["skill"]), None));
+        for prompt in [native, compose_claude(&session, None)] {
+            let rows: Vec<Value> = prompt
+                .lines()
+                .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+                .filter(|v| v["path"].is_string())
+                .collect();
+            assert_eq!(rows.len(), 3);
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(row["path"], session["skills"][i]["path"]);
+                assert_eq!(row["name"], session["skills"][i]["name"]);
+            }
+            let bytes: usize = rows
+                .iter()
+                .map(|r| r["description"].to_string().len() - 2)
+                .sum();
+            assert!(bytes <= 16 * 1024, "descriptions use {bytes} bytes");
+            assert_eq!(rows[1]["description"], "Quick check");
+            for i in [0, 2] {
+                let description = text(&rows[i], "description");
+                assert!(description.ends_with('…') && description.len() > 1024);
+            }
+            assert!(prompt.contains("descriptions shortened"));
+        }
+        assert_eq!(session["skills"][0]["description"], long);
+    }
+
+    #[test]
+    fn skill_description_budget_counts_json_escapes_and_utf8() {
+        let sample = (0..=127u8).map(char::from).collect::<String>() + "α界";
+        let encoded = serde_json::to_string(&sample).unwrap().len() - 2;
+        assert_eq!(sample.chars().map(json_bytes).sum::<usize>(), encoded);
+        assert_eq!(shorten(&sample, encoded), None);
+        for max in 0..encoded {
+            let short = shorten(&sample, max).unwrap();
+            assert!(serde_json::to_string(&short).unwrap().len() <= max + 2);
+            if max >= 3 {
+                assert!(sample.starts_with(short.strip_suffix('…').unwrap()));
+            }
+        }
+    }
+
+    #[test]
     fn native_skills_name_the_skill_tool_only_when_offered() {
         let path = "/skills/review/SKILL.md";
         let session = json!({"skills":[{"name":"review","description":"Review code","path":path}]});
         let without = compose(&session, &[], None);
         assert!(without.contains(path));
         assert!(!without.contains("skill tool"));
-        assert!(without.contains(
-            "Read the matching SKILL.md at its exact listed location before applying it."
-        ));
+        assert!(without.contains("read SKILL.md at its exact listed location."));
 
         let with = compose(&session, &tools(&["skill"]), None);
         assert!(with.contains(path));
-        assert!(
-            with.contains("Read the matching SKILL.md with the skill tool before applying it.")
-        );
+        assert!(with.contains("read SKILL.md with the skill tool at its exact listed location."));
+        for prompt in [with, without] {
+            assert!(prompt.contains("attached for a $name request is already read"));
+            assert!(prompt.contains(&session["skills"][0].to_string()));
+            assert!(!prompt.contains("descriptions shortened"));
+        }
     }
 
     #[test]
