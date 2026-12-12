@@ -287,10 +287,6 @@ struct ForkAttempt {
     input: Input,
 }
 
-fn approval_line(approval: &Approval) -> String {
-    format!("{} requests approval: {}", approval.tool, approval.effect)
-}
-
 /// What compact mode shows of context ev wrote for the model, even when its
 /// body is empty. Do not inspect or unmark the hidden notes.
 fn context_receipt(message: &ev_protocol::Message) -> Option<String> {
@@ -957,6 +953,7 @@ impl<'a> Ui<'a> {
 
     fn unreadable_history(&mut self, seq: u64) -> Result<()> {
         self.state.skip(seq);
+        self.tools.clear();
         self.recorded_output.unreadable();
         self.invalidate_settings_notices()
     }
@@ -1202,7 +1199,7 @@ impl<'a> Ui<'a> {
             self.retry_decision
                 .take_if(|retry| Some(&retry.approval) != pending);
             if let Some(approval) = &self.approval {
-                self.attention(&approval_line(approval))?;
+                self.print_approval(approval)?;
             }
             self.print_question()?;
         }
@@ -1245,7 +1242,7 @@ impl<'a> Ui<'a> {
                         self.deciding.take_if(|id| *id != approval.id);
                         self.retry_decision
                             .take_if(|retry| retry.approval != approval.id);
-                        self.attention(&approval_line(&approval))?;
+                        self.print_approval(&approval)?;
                     }
                     self.approval = Some(*approval);
                 }
@@ -1383,6 +1380,7 @@ impl<'a> Ui<'a> {
 
     fn turn_ended(&mut self, ended: Option<ev_protocol::TurnEnd>) -> Result<()> {
         self.turn.clear();
+        self.tools.clear();
         if self.live {
             self.deciding = None;
             self.retry_decision = None;
@@ -1544,6 +1542,15 @@ impl<'a> Ui<'a> {
 
     fn attention(&self, text: &str) -> Result<()> {
         self.print_block(&feed::Block::new(feed::Kind::Attention, text.to_owned()))
+    }
+
+    fn print_approval(&self, approval: &Approval) -> Result<()> {
+        let mut text = format!("{} requests approval: {}", approval.tool, approval.effect);
+        if self.tty && self.controls() {
+            self.tools
+                .append_proposal(&mut text, approval, usize::from(self.columns()));
+        }
+        self.attention(&text)
     }
 
     fn print_question(&self) -> Result<()> {

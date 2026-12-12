@@ -176,8 +176,13 @@ directory.
    draft previews the reply or names the running tool. During a turn,
    it also shows the queue count and keyboard hints when space permits.
 5. When the prompt changes to `approve [y/N]> `, a tool call waits for
-   you. Read `TOOL requests approval: EFFECT` above the prompt. Type
-   `y` or `yes` and press Enter to allow it. `n`, `no`, an empty line, or
+   you. Read `TOOL requests approval: EFFECT` above the prompt.
+   For file changes, the controlling terminal previews the proposed
+   text when it can identify the call. A write shows the proposed file
+   contents. An edit shows the text to match (`-`) and its replacement
+   (`+`). The preview uses the tool arguments without opening the file.
+   It marks truncation and shows at most two edits.
+   Type `y` or `yes` and press Enter to allow it. `n`, `no`, an empty line, or
    Esc denies it. Any other text is refused and kept as your draft.
    If you were composing a message, press Ctrl-X to cut the whole draft.
    Answer the approval, then press Ctrl-Y to paste your text back.

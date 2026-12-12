@@ -1,4 +1,5 @@
 //! Compact tool rows are a bounded projection of recorded calls and results.
+mod proposal;
 use super::feed;
 use ev_protocol::{Facts, Run, ToolCall};
 use std::collections::VecDeque;
@@ -17,6 +18,7 @@ struct Call {
     action: String,
     calls: usize,
     failed: usize,
+    proposal: Option<proposal::Proposal>,
 }
 
 impl Call {
@@ -99,15 +101,34 @@ impl Tools {
     }
 
     pub fn start(&mut self, parent: &str, call: &ToolCall, width: usize) -> String {
+        let recorded = !call.id.is_empty() && call.id.len() <= FIELD && parent.len() <= FIELD;
+        if recorded {
+            self.record(parent, call);
+        }
         if !self.compact {
             self.expanded.record(call);
             return feed::action_at(call, width);
         }
-        if call.id.is_empty() || call.id.len() > FIELD || parent.len() > FIELD {
-            return String::new();
+        // scrollback only appends, so a program's row opens above its children.
+        if recorded && parent.is_empty() && call.name == ev_protocol::CODEMODE_TOOL {
+            "λ program".into()
+        } else {
+            String::new()
         }
-        self.pending
-            .retain(|pending| pending.parent != parent || pending.id != call.id);
+    }
+
+    fn record(&mut self, parent: &str, call: &ToolCall) {
+        // approvals have a call id but no parent id. never guess between
+        // direct and nested calls, even after one of them has finished.
+        let mut unique = true;
+        self.pending.retain_mut(|pending| {
+            if pending.id != call.id {
+                return true;
+            }
+            unique = false;
+            pending.proposal = None;
+            pending.parent != parent
+        });
         if self.pending.len() == PENDING {
             self.pending.pop_front();
         }
@@ -119,15 +140,12 @@ impl Tools {
             action: one_line(call.arguments["action"].as_str().unwrap_or("run")),
             calls: 0,
             failed: 0,
+            proposal: unique
+                .then(|| proposal::Proposal::from_call(call))
+                .flatten(),
         });
         if let Some(program) = self.program(parent) {
             program.calls += 1;
-        }
-        // scrollback only appends, so a program's row opens above its children.
-        if parent.is_empty() && call.name == ev_protocol::CODEMODE_TOOL {
-            "λ program".into()
-        } else {
-            String::new()
         }
     }
 
@@ -136,6 +154,9 @@ impl Tools {
     /// is the oldest direct call. A program already has its opening row, so
     /// for one it is the newest open child, if any.
     pub fn running(&self) -> Option<String> {
+        if !self.compact {
+            return None;
+        }
         let direct = self.pending.iter().find(|call| call.parent.is_empty())?;
         let call = if direct.name == ev_protocol::CODEMODE_TOOL {
             self.pending
@@ -173,14 +194,14 @@ impl Tools {
         width: usize,
         human_shell: bool,
     ) -> String {
-        if !self.compact {
-            return self.expanded.render_outcome(result, width);
-        }
         let call = self
             .pending
             .iter()
             .position(|call| call.parent == parent && call.id == result.id)
             .and_then(|index| self.pending.remove(index));
+        if !self.compact {
+            return self.expanded.render_outcome(result, width);
+        }
         let name = call.as_ref().map_or("tool", |call| call.name.as_str());
         let detail = call
             .as_ref()

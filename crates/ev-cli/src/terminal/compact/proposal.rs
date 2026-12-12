@@ -1,0 +1,144 @@
+//! Literal excerpts from proposed file arguments, without reading the target.
+use super::{FIELD, Tools, feed};
+use ev_protocol::{Approval, ToolCall};
+use std::fmt::Write as _;
+
+pub(super) enum Proposal {
+    Write(Fragment),
+    Edit {
+        total: usize,
+        pairs: Vec<(Fragment, Fragment)>,
+    },
+}
+
+pub(super) struct Fragment {
+    text: String,
+    clipped: bool,
+}
+
+impl Fragment {
+    fn new(text: &str) -> Self {
+        let prefix = feed::grapheme_prefix(text, FIELD);
+        Self {
+            text: prefix.into(),
+            clipped: prefix.len() < text.len(),
+        }
+    }
+
+    fn append(&self, out: &mut String, marker: &str, width: usize, rows: usize) {
+        if self.text.is_empty() && !self.clipped {
+            out.push_str("\n    (empty)");
+            return;
+        }
+        let text = super::super::display_text_with(&self.text, |ch| ch == '\t');
+        let mut left = rows;
+        for line in text.split_terminator('\n') {
+            for range in feed::wrap_line(line, width, false) {
+                if left == 0 {
+                    out.push_str("\n    … truncated");
+                    return;
+                }
+                let prefix = if range.start == 0 { marker } else { "┊" };
+                let _ = write!(out, "\n  {prefix} {}", &line[range]);
+                left -= 1;
+            }
+        }
+        if self.clipped {
+            out.push_str("\n    … truncated");
+        }
+    }
+}
+
+impl Proposal {
+    pub(super) fn from_call(call: &ToolCall) -> Option<Self> {
+        let args = &call.arguments;
+        if !matches!(call.name.as_str(), "write_file" | "edit_file")
+            || args["path"].as_str()?.is_empty()
+        {
+            return None;
+        }
+        if call.name == "write_file" {
+            return Some(Self::Write(Fragment::new(args["content"].as_str()?)));
+        }
+
+        let edits = match args.get("edits") {
+            Some(list) if !list.is_null() => {
+                if args.get("old_string").is_some() || args.get("new_string").is_some() {
+                    return None;
+                }
+                list.as_array()?.as_slice()
+            }
+            _ => std::slice::from_ref(args),
+        };
+        if edits.is_empty() {
+            return None;
+        }
+        let mut pairs = Vec::new();
+        for edit in edits.iter().take(2) {
+            let old = edit["old_string"].as_str()?;
+            if old.is_empty() {
+                return None;
+            }
+            let new = match edit.get("new_string") {
+                None if args["edits"].is_null() => "",
+                value => value?.as_str()?,
+            };
+            pairs.push((Fragment::new(old), Fragment::new(new)));
+        }
+        Some(Self::Edit {
+            total: edits.len(),
+            pairs,
+        })
+    }
+
+    fn append(&self, out: &mut String, width: usize) {
+        match self {
+            Self::Write(content) => {
+                out.push_str("\n  Proposed file contents");
+                content.append(out, "│", width, 8);
+            }
+            Self::Edit { total, pairs } => {
+                let rows = 4 / pairs.len();
+                for (index, (old, new)) in pairs.iter().enumerate() {
+                    out.push_str("\n  Proposed edit");
+                    if *total > 1 {
+                        let _ = write!(out, " {}/{total}", index + 1);
+                    }
+                    old.append(out, "-", width, rows);
+                    new.append(out, "+", width, rows);
+                }
+                if *total > pairs.len() {
+                    let _ = write!(out, "\n  … {} more", total - pairs.len());
+                }
+            }
+        }
+    }
+}
+
+impl Tools {
+    pub(in crate::terminal) fn append_proposal(
+        &self,
+        out: &mut String,
+        approval: &Approval,
+        columns: usize,
+    ) {
+        if columns < 20 || !approval.delegation.is_empty() {
+            return;
+        }
+        let Some(call) = self.pending.iter().find(|c| c.id == approval.call_id) else {
+            return;
+        };
+        if call.name == approval.tool
+            && let Some(proposal) = &call.proposal
+            && (call.parent.is_empty()
+                || self.pending.iter().any(|p| {
+                    p.parent.is_empty()
+                        && p.id == call.parent
+                        && p.name == ev_protocol::CODEMODE_TOOL
+                }))
+        {
+            // leave room for the report margin and the fragment marker.
+            proposal.append(out, columns - 7);
+        }
+    }
+}

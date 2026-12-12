@@ -298,6 +298,11 @@ fn an_interrupt_names_the_shells_that_keep_running() {
 }
 
 #[test]
+fn a_pending_file_approval_shows_the_proposal_live_and_on_resume() {
+    client_notice_case("file_approval");
+}
+
+#[test]
 fn a_clipped_shell_draft_names_the_action_before_enter() {
     client_notice_case("shell_draft");
 }
@@ -386,6 +391,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if 'RUN-SHELL' in text and not any(m.get('role') == 'tool' for m in body['messages']):
             arguments = json.dumps({'command':'sleep 20'})
             self.stream({'tool_calls':[{'index':0,'id':'c1','type':'function','function':{'name':'shell','arguments':arguments}}]}, 'tool_calls')
+        elif 'PREVIEW-FILE' in text and not any(m.get('role') == 'tool' for m in body['messages']):
+            args = {'path':'sample.txt', 'content':'**literal preview**\n  \u202e\x1b[2J'}
+            self.stream({'tool_calls':[{'index':0,'id':'change','type':'function','function':{'name':'write_file','arguments':json.dumps(args)}}]}, 'tool_calls')
         elif 'ASK-TWO-PARTS' in text and not any(m.get('role') == 'tool' for m in body['messages']):
             ask_requested.set()
             assert show_question.wait(15)
@@ -524,6 +532,33 @@ def interrupt():
     assert session(session_id(start)).get('shells') == 1, 'an interrupt leaves shells running'
     os.write(master, b'/quit\r')
     ended(process, 'quit')
+
+def file_approval():
+    process = client('--permissions', 'ask', 'PREVIEW-FILE')
+    def proposal(mark):
+        wait(lambda: 'approve [y/N]> ' in text(mark), 'approval')
+        shown = text(mark)
+        assert shown.count('**literal preview**') == 1, shown
+        assert 'sample.txt' in shown and r'│   \u{202e}\u{1b}[2J' in shown, shown
+        assert b'\x1b[2J' not in raw[mark:]
+    proposal(0)
+    sid = session_id()
+    os.write(master, b'\x04')
+    ended(process, 'detach from approval')
+    mark = len(raw)
+    process = client('resume', '--observe', sid)
+    wait(lambda: 'requests approval' in text(mark) and 'observing' in text(mark), 'observed approval')
+    assert 'literal preview' not in text(mark), text(mark)
+    os.write(master, b'\x04')
+    ended(process, 'detach observer')
+    mark = len(raw)
+    process = client('resume', sid)
+    proposal(mark)
+    os.write(master, b'\x1b')
+    wait(lambda: 'fixture-answer' in text(mark), 'answer after denial')
+    assert not os.path.exists(os.path.join(root, 'sample.txt'))
+    os.write(master, b'\x04')
+    ended(process, 'detach after denial')
 
 def shell_draft():
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 52, 0, 0))

@@ -1108,6 +1108,131 @@ fn program_call() -> ToolCall {
     call("p", ev_protocol::CODEMODE_TOOL, json!({"source":source}))
 }
 
+fn proposal(tools: &Tools, name: &str, columns: usize) -> String {
+    let mut text = String::new();
+    tools.append_proposal(
+        &mut text,
+        &ev_protocol::Approval {
+            id: "decision".into(),
+            call_id: "c".into(),
+            tool: name.into(),
+            ..Default::default()
+        },
+        columns,
+    );
+    text
+}
+
+#[test]
+fn proposals_follow_the_pending_call_in_both_layouts() {
+    let edit = call(
+        "c",
+        "edit_file",
+        json!({"path":"a", "old_string":"x\ty\r\n  b"}),
+    );
+    for compact in [true, false] {
+        for parent in ["", "p"] {
+            let mut tools = Tools::new(compact);
+            if !parent.is_empty() {
+                tools.start("", &program_call(), 80);
+            }
+            assert!(!tools.start(parent, &edit, 80).contains("x\ty"));
+            assert_eq!(
+                proposal(&tools, "edit_file", 36),
+                "\n  Proposed edit\n  - x\\u{9}y\\u{d}\n  -   b\n    (empty)"
+            );
+            assert_eq!(proposal(&tools, "write_file", 80), "");
+            assert_eq!(proposal(&tools, "edit_file", 18), "");
+            tools.finish(parent, &outcome("done"), 80);
+            assert_eq!(proposal(&tools, "edit_file", 80), "");
+        }
+    }
+}
+
+#[test]
+fn ambiguous_or_relayed_approvals_never_show_a_guess() {
+    let write = call("c", "write_file", json!({"path":"a","content":"private"}));
+    for parent in ["", "p"] {
+        let mut tools = Tools::new(true);
+        tools.start("", &program_call(), 80);
+        tools.start("", &write, 80);
+        let mut text = String::new();
+        let mut approval = ev_protocol::Approval {
+            id: "c".into(),
+            tool: "write_file".into(),
+            ..Default::default()
+        };
+        tools.append_proposal(&mut text, &approval, 80);
+        approval.call_id = "c".into();
+        approval.delegation = "child".into();
+        tools.append_proposal(&mut text, &approval, 80);
+        assert_eq!(text, "");
+        tools.start(parent, &write, 80);
+        assert_eq!(proposal(&tools, "write_file", 80), "");
+        tools.finish(parent, &outcome(""), 80);
+        assert_eq!(proposal(&tools, "write_file", 80), "");
+    }
+    let mut tools = Tools::new(true);
+    tools.start("missing", &write, 80);
+    assert_eq!(proposal(&tools, "write_file", 80), "");
+    tools.clear();
+    tools.start("", &write, 80);
+    tools.clear();
+    assert_eq!(proposal(&tools, "write_file", 80), "");
+}
+
+#[test]
+fn a_proposal_marks_every_omission_and_respects_the_row_budget() {
+    let mut tools = Tools::new(true);
+    let pair = json!({"old_string":"ab界".repeat(3000),"new_string":"a\n".repeat(9000)});
+    let change = call(
+        "c",
+        "edit_file",
+        json!({"path":"b","edits":[pair, pair, pair]}),
+    );
+    tools.start("", &change, 100);
+    let text = proposal(&tools, "edit_file", 23);
+    assert!(
+        text.starts_with("\n  Proposed edit 1/3\n  - ab界ab界ab界ab界\n  ┊ ab界"),
+        "{text}"
+    );
+    assert!(text.contains("\n  Proposed edit 2/3"));
+    assert_eq!(text.matches("truncated").count(), 4);
+    assert!(text.ends_with("\n  … 1 more"));
+    assert!(text.lines().count() <= 16);
+    assert!(text.lines().all(|line| line.width() <= 20));
+    let mut tools = Tools::new(true);
+    let huge_cluster = format!("x{}", "\u{301}".repeat(FIELD));
+    tools.start(
+        "",
+        &call(
+            "c",
+            "write_file",
+            json!({"path":"a","content":huge_cluster}),
+        ),
+        80,
+    );
+    assert_eq!(
+        proposal(&tools, "write_file", 80),
+        "\n  Proposed file contents\n    … truncated"
+    );
+}
+
+#[test]
+fn incomplete_edits_do_not_describe_a_deletion() {
+    for args in [
+        json!({"path":"x","edits":[]}),
+        json!({"path":"x","old_string":"a","edits":[{"old_string":"a","new_string":"b"}]}),
+        json!({"path":"x","edits":[{"old_string":"a"}]}),
+        json!({"path":"x","old_string":"a","new_string":null}),
+        json!({"path":"x","new_string":"a"}),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start("", &call("c", "edit_file", args), 80);
+        assert_eq!(proposal(&tools, "edit_file", 80), "");
+    }
+}
+
 #[test]
 fn an_open_direct_call_shows_in_the_status_until_its_row_prints() {
     let mut tools = Tools::new(true);
