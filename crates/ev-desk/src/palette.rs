@@ -623,6 +623,16 @@ impl Palette {
             .map(|item| item.target.clone())
     }
 
+    // a new query starts at the first row. looking for the old
+    // selection could scan every result on the UI thread.
+    fn target_to_keep(&self) -> Option<Target> {
+        if self.fresh {
+            None
+        } else {
+            self.selected_target()
+        }
+    }
+
     /// Whether the scope searches the sessions: a scope that does not
     /// builds and refreshes none of their items.
     fn wants_sessions(&self) -> bool {
@@ -749,11 +759,6 @@ impl Palette {
     fn request(&mut self, fresh: bool) {
         self.fresh |= fresh;
         let corpus = self.catalog.corpus();
-        let keep = if self.fresh {
-            None
-        } else {
-            self.selected_target()
-        };
         self.ranker.rank(Job {
             corpus,
             scope: self.effective_scope,
@@ -761,7 +766,7 @@ impl Palette {
             context: self.context.clone(),
             recent: Arc::clone(&self.recent),
             prev: Some(Arc::clone(&self.ranked)),
-            keep,
+            keep: self.target_to_keep(),
         });
         self.take();
     }
@@ -844,7 +849,7 @@ impl Palette {
 
     /// Puts a finished list on screen, and the selection with it.
     fn show(&mut self, ranked: Ranked) {
-        let before = self.selected_target();
+        let before = self.target_to_keep();
         let found = if ranked.kept == before {
             ranked.kept_at
         } else {
