@@ -917,6 +917,88 @@ fn open_turn_with(session: &Session, message: &str, output_lines: usize) -> u64 
 
 #[test]
 #[ignore = "manual scoped performance comparison"]
+fn bench_server_skill_request() {
+    perf::header("one warm request with repeated 64 KiB skill deliveries");
+    let root = perf::scratch("skill-request");
+    let directory = root.join("sessions");
+    fs::create_dir_all(&directory).unwrap();
+    let tools = ev_tools::ToolSet::new(root.clone(), BTreeMap::new());
+    let settings = Settings {
+        provider: "codex".into(),
+        model: "gpt-5.5".into(),
+        permissions: "full-access".into(),
+        ..Settings::default()
+    };
+    let original = "a".repeat(64 << 10);
+    let mut changed = original.clone();
+    changed.replace_range(changed.len() - 1.., "b");
+    for (n, (count, change, cut)) in [
+        (1, 0, 0),
+        (10, 0, 0),
+        (100, 0, 0),
+        (1000, 0, 0),
+        (1000, 500, 0),
+        (1000, 0, 500),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = perf::id(n as u64 + 1);
+        let mut records = perf::journal(&id, root.to_str().unwrap(), 2, Mix::Small);
+        let at = records
+            .iter()
+            .position(|r| r["message"]["role"] == "user")
+            .unwrap()
+            + 1;
+        let time = records[at - 1]["time"].clone();
+        records.splice(at..at, (0..count).map(|i| {
+            let body = if change > 0 && i >= change { &changed } else { &original };
+            json!({"time":time,"type":"message","message":{"role":"user","skill":"/work/draft/SKILL.md","text":body}})
+        }));
+        if cut > 0 {
+            // skip the initial user input and the first 'cut' deliveries.
+            records.insert(
+                at + count,
+                json!({"time":time,"type":"compact",
+                "compact":{"start":cut + 1,"summary":"earlier work"}}),
+            );
+        }
+        for (seq, record) in records.iter_mut().enumerate().skip(at) {
+            record["seq"] = json!(seq + 1);
+        }
+        perf::write(&directory, &id, &perf::encode(&records));
+        drop(records);
+        let manager = Manager::open(config(&root)).unwrap();
+        let session = manager.get(&id).unwrap();
+        let mut decoded = DecodedMessages::default();
+        let request = session.turn_request(&settings, &tools, &mut decoded);
+        let full = request
+            .messages
+            .iter()
+            .filter(|m| m.text.len() == original.len())
+            .count();
+        assert_eq!(full, 1 + usize::from(change > 0));
+        let case = format!("{count} change={change} cut={cut}");
+        let samples = perf::repeat(2, 25, Duration::from_millis(500), || {
+            let timer = Timer::start();
+            black_box(session.turn_request(&settings, &tools, &mut decoded));
+            timer.stop()
+        });
+        perf::report(
+            "skill.request",
+            &case,
+            1,
+            ((count - cut) * original.len()) as u64,
+            &samples,
+        );
+        drop(session);
+        manager.shutdown().unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
 fn bench_server_skill_prepare() {
     perf::header("warm skill delivery checks after twelve tool rounds");
     let root = perf::scratch("skill-prepare");
