@@ -2337,6 +2337,7 @@ fn svg_rasters_share_source_and_reload_until_the_last_pane_releases_them() {
     for _ in 0..3 {
         store.advance_frame();
     }
+    wait();
     assert_eq!(store.stats().live_bytes, 0);
     assert_eq!(
         source.strong_count(),

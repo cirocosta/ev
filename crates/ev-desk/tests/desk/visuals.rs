@@ -507,6 +507,7 @@ fn an_idle_svg_pane_presents_known_size_loads_and_reloads_on_the_worker_wake() {
             for _ in 0..3 {
                 store.advance_frame();
             }
+            assert!(store.wait_idle(Duration::from_secs(10)));
             assert_eq!(store.stats().ready, 0, "the raster was evicted");
             // the retained chunk starts a reload on its first draw after eviction
             rig.nudge();
@@ -517,6 +518,7 @@ fn an_idle_svg_pane_presents_known_size_loads_and_reloads_on_the_worker_wake() {
     for _ in 0..3 {
         store.advance_frame();
     }
+    assert!(store.wait_idle(Duration::from_secs(10)));
     rig.nudge();
     waiting.recv_timeout(Duration::from_secs(10)).unwrap();
     release.send(Err("test reload failed".into())).unwrap();

@@ -542,6 +542,8 @@ fn preview_backing_is_charged_and_released_on_close() {
     settle_ready(&mut rig, SHOT1, Variant::Overview);
     rig.nudge();
     assert!(rig.rect_of("1:1").is_some());
+    // finish the last visible crop before aging its cache entry.
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(10)));
     rig.images.set_budgets(Budgets {
         decoded: 0,
         ..Budgets::default()
@@ -549,6 +551,7 @@ fn preview_backing_is_charged_and_released_on_close() {
     for _ in 0..3 {
         rig.images.advance_frame();
     }
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(10)));
     assert_eq!(rig.images.stats().decoded_bytes, 3000 * 1000 * 4);
     rig.desk().close_preview();
     let start = std::time::Instant::now();
