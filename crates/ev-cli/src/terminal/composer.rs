@@ -14,8 +14,9 @@ use crossterm::{
 };
 
 use super::requests::{Lane, no_session};
-use super::{Ui, display_text, editor, feed};
+use super::{Ui, display_text_with, editor, feed, layout_control};
 use crate::Result;
+use unicode_width::UnicodeWidthStr as _;
 
 /// The least time between paints for changes that leave the transcript
 /// and the draft alone, such as streamed text; others paint at once.
@@ -227,9 +228,10 @@ impl Ui<'_> {
             return (status, None);
         }
         let observing = !self.controls();
-        let mut preview = stream_preview(&self.streamed.text, columns, observing);
+        let queued = self.state.queue().len();
+        let mut preview = stream_preview(&self.streamed.text, columns, observing, queued);
         if preview.is_empty() && self.voice.here(&self.session.id) {
-            preview = stream_preview(&self.voice.partial, columns, observing);
+            preview = stream_preview(&self.voice.partial, columns, observing, queued);
         }
         if preview.is_empty() {
             let mut parts = Vec::new();
@@ -239,8 +241,8 @@ impl Ui<'_> {
             if let Some(edit) = &self.queue_edit {
                 parts.push(edit.status().into());
             }
-            if !self.state.queue().is_empty() {
-                parts.push(format!("{} queued", self.state.queue().len()));
+            if queued != 0 {
+                parts.push(format!("{queued} queued"));
             }
             let children = self
                 .state
@@ -287,8 +289,23 @@ impl Ui<'_> {
             {
                 parts.push(running);
             }
+            let interruptible = self.interrupt_target().is_some() && self.question.is_none();
+            if interruptible && parts.is_empty() {
+                parts.push("working".into());
+            }
             if !parts.is_empty() {
-                preview = format!("[{}] ", display_text(&parts.join("; ")));
+                let status = display_text_with(&parts.join("; "), layout_control);
+                preview = format!("[{status}] ");
+                if interruptible {
+                    let editing = !self.draft.is_empty() && !self.draft.starts_with('/');
+                    let keys = " Enter steer  ·  Tab queue  ·  Esc interrupt";
+                    let room = columns.saturating_sub(3 + preview.width());
+                    if editing && keys.width() <= room {
+                        preview.push_str(keys);
+                    } else if " Esc interrupt".len() <= room {
+                        preview.push_str(" Esc interrupt");
+                    }
+                }
             } else if self.live
                 && self.reconnect == super::Reconnect::None
                 && !self.transition
@@ -677,14 +694,20 @@ fn recent_tail(text: &str) -> &str {
     ""
 }
 
-pub(super) fn stream_preview(text: &str, columns: usize, observing: bool) -> String {
+pub(super) fn stream_preview(text: &str, columns: usize, observing: bool, queued: usize) -> String {
     let tail = recent_tail(text).trim_end();
     if tail.is_empty() {
         return String::new();
     }
     let line = tail.rsplit('\n').next().unwrap_or_default();
-    let line = display_text(line).replace('\t', " ");
-    let prefix = if observing { "[observing; " } else { "[" };
+    let line = display_text_with(line, layout_control).replace('\t', " ");
+    let mut prefix = String::from(if observing { "[observing; " } else { "[" });
+    if queued > 0 {
+        let count = format!("{queued} queued; ");
+        if prefix.len() + count.len() + 8 <= columns {
+            prefix.push_str(&count);
+        }
+    }
     // reserve the two-cell gutter, closing bracket and terminal's last column.
     let visible = editor::fit_status_tail(&line, columns, prefix.len() + 4);
     format!("{prefix}{visible}] ")

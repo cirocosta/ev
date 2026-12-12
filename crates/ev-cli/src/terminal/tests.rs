@@ -667,7 +667,7 @@ fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
     ui.transition = false;
     ui.turn = "running".into();
     ui.activity = "waiting".into();
-    assert_eq!(ui.status(80), "[waiting] ");
+    assert_eq!(ui.status(80), "[waiting]  Esc interrupt");
     ui.turn.clear();
     ui.question = Some(Question::default());
     assert_eq!(ui.status(80), "");
@@ -713,13 +713,39 @@ fn replay_progress_never_presents_a_historical_queue_as_current() {
 }
 
 #[test]
+fn working_hints_follow_input_ownership_and_leave_room_for_streamed_text() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.turn = "t".into();
+    assert_eq!(ui.status(80), "[working]  Esc interrupt");
+    ui.draft.set("note");
+    assert_eq!(
+        ui.status(80),
+        "[working]  Enter steer  ·  Tab queue  ·  Esc interrupt"
+    );
+    assert_eq!(ui.status(20), "[working] ");
+    ui.approval = Some(Approval::default());
+    assert!(!ui.status(80).contains("interrupt"));
+    ui.approval = None;
+    accepted_input(&mut ui, "pending");
+    ui.streamed.text = format!("{}done", "界".repeat(50));
+    assert!(ui.status(40).starts_with("[1 queued; "));
+    ui.controller = "other".into();
+    assert!(ui.status(40).starts_with("[observing; 1 queued; "));
+    assert!(ui.status(40).ends_with("done] "));
+    ui.streamed.text.clear();
+    assert!(!ui.status(80).contains("interrupt"));
+}
+
+#[test]
 fn a_lost_server_leaves_no_claim_of_live_work_in_the_status() {
     let app = test_app();
     let mut ui = test_ui(&app);
     ui.live = true;
     ui.turn = "turn".into();
     ui.activity = "waiting for model".into();
-    assert_eq!(ui.status(80), "[waiting for model] ");
+    assert_eq!(ui.status(80), "[waiting for model]  Esc interrupt");
     ui.reconnect = Reconnect::Disconnected;
     assert_eq!(ui.status(80), "[disconnected] ");
 }
@@ -3614,11 +3640,11 @@ fn a_long_command_leaves_what_is_pending_in_the_status() {
 
 #[test]
 fn streamed_preview_is_bounded_by_characters_and_last_line() {
-    let preview = |text: &str| stream_preview(text, 80, false);
+    let preview = |text: &str| stream_preview(text, 80, false, 0);
     assert_eq!(preview(&format!("e{}", "\u{301}".repeat(72))), "");
     assert_eq!(preview(&format!("e{}old", "\u{301}".repeat(72))), "[old] ");
     let controls = format!("{}tail", "\0".repeat(72));
-    let status = stream_preview(&controls, 400, false);
+    let status = stream_preview(&controls, 400, false, 0);
     let layout = editor::Layout::new(&editor::Draft::default(), "> ", &status, 400, 24);
     assert!(layout.status.ends_with("tail]"), "{}", layout.status);
     assert_eq!(preview("first\nsecond"), "[second] ");
@@ -3627,8 +3653,11 @@ fn streamed_preview_is_bounded_by_characters_and_last_line() {
     assert_eq!(preview(&" ".repeat(500)), "");
     assert_eq!(preview(""), "");
     assert_eq!(preview(&"é".repeat(100)), format!("[{}] ", "é".repeat(72)));
-    assert_eq!(stream_preview("old 界new", 10, false), "[界new] ");
-    assert_eq!(stream_preview("old 界new", 21, true), "[observing; 界new] ");
+    assert_eq!(stream_preview("old 界new", 10, false, 0), "[界new] ");
+    assert_eq!(
+        stream_preview("old 界new", 21, true, 0),
+        "[observing; 界new] "
+    );
 }
 
 fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {

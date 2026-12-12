@@ -585,7 +585,7 @@ def control():
     wait(lambda: session(id)['controller'] != 'observer-qa', 'Enter on a draft takes control')
     wait(lambda: 'send the draft' in text(mark), 'taking control said')
     # the server can commit the claim before the client paints its new controller.
-    wait(lambda: '[waiting for fixture-model]\r\n\r\n> mine' in text(mark),
+    wait(lambda: '[waiting for fixture-model]  Enter steer  ·  Tab queue  ·  Esc interrupt\r\n\r\n> mine' in text(mark),
          'editable draft shown under the claimed controller')
     # a second edit can paint only after the first frame published its input destination.
     mark = len(raw)
@@ -1072,7 +1072,10 @@ try:
     viewport_top = 0
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 60, 0, 0))
     release.set()
-    wait_for(lambda: b'\x1b[31m unsafe' not in raw and sum('fixture-visible' in ''.join(row) for row in rows) >= 1 and 'draft-marker' in line() and '[fixture-visible' not in ''.join(rows[y-2]), 'completed output preserves draft')
+    # The message can paint before turn.end. Wait for the idle draft with
+    # the last committed line above it before taking a scrollback snapshot.
+    wait_for(lambda: 'draft-marker' in line() and ''.join(rows[y-2]).endswith('OVERWRITE'),
+             'completed output preserves draft')
     visible = [''.join(row) for row in rows]
     assert sum('Passed with cargo test.' in row for row in visible) == 1, visible
     assert b'\x1b[2J' not in raw and any(r'\u{1b}[2J' in row for row in visible)
