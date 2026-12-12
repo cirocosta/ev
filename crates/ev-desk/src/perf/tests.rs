@@ -137,7 +137,28 @@ fn only_the_timed_submission_gets_gpu_time() {
     assert_eq!(time(submitted, 3), None);
     assert_eq!(time(submitted, 5), None);
     assert_eq!(time(None, 3), None);
-    assert_eq!(time(Some(Presentation::Failed), 4), None);
+}
+
+#[test]
+fn an_unsuccessful_draw_cannot_count_as_a_reused_frame() {
+    let start = FrameStart {
+        frames: 1,
+        serial: 1,
+    };
+    let stats = FrameStats {
+        frames: 2,
+        gpu_time: Some(Duration::from_micros(80)),
+        ..FrameStats::default()
+    };
+    for failure in [
+        Presentation::Failed,
+        Presentation::Unavailable,
+        Presentation::Covered,
+    ] {
+        let rejected =
+            std::panic::catch_unwind(|| start.observed(&stats, Some(failure), 1, stats.gpu_time));
+        assert!(rejected.is_err(), "accepted {failure:?} as reuse");
+    }
 }
 
 #[test]
