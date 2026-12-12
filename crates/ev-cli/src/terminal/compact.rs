@@ -1,6 +1,6 @@
 //! Compact tool rows are a bounded projection of recorded calls and results.
 mod proposal;
-use super::feed;
+use super::{feed, output};
 use ev_protocol::{Facts, Run, ToolCall};
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -16,6 +16,7 @@ struct Call {
     name: String,
     hint: String,
     action: String,
+    shell: Option<output::Source>,
     calls: usize,
     failed: usize,
     unique: bool,
@@ -141,6 +142,7 @@ impl Tools {
             name: one_line(&call.name),
             hint: hint(call),
             action: one_line(call.arguments["action"].as_str().unwrap_or("run")),
+            shell: output::Source::new(call),
             calls: 0,
             failed: 0,
             unique,
@@ -152,6 +154,14 @@ impl Tools {
         if let Some(program) = self.program(parent) {
             program.calls += 1;
         }
+    }
+
+    pub(super) fn shell_source(&self, parent: &str, id: &str) -> Option<&output::Source> {
+        self.pending
+            .iter()
+            .find(|call| call.parent == parent && call.id == id)?
+            .shell
+            .as_ref()
     }
 
     /// The call at work; a row prints only once its call finishes, which for

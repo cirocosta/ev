@@ -125,8 +125,8 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         "Shell",
         &[
             (
-                "/output",
-                "Shows output from the last direct shell command. Includes the exit status when known and up to 64 KiB and 128 logical lines. Observers can read it.",
+                "/output [shID]",
+                "Shows your last direct shell output or a recent process. Use /output sh3 for a process ID shown in a tool row. Keeps up to 64 KiB and 128 logical lines for each of the last 8 processes. Observers can read it.",
             ),
             (
                 "/shell COMMAND",

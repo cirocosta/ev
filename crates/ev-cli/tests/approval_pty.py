@@ -92,7 +92,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not advance.is_set():
                 self.event("session", 1, session={"id": sid, "cwd": root})
                 self.event("turn.start", 2, turn_start={"id": "turn"})
-                self.event("approval", 3, approval={"id": "a", "tool": "shell", "effect": "first"})
+                if scenario == "observe":
+                    self.event("message", 3, message={"role": "assistant", "tool_calls": [
+                        {"name": "shell", "id": "call", "arguments": {"command": "report"}}]})
+                    self.event("message", 4, message={"role": "tool", "tool_call_id": "call",
+                        "facts": {"shell": {"id": "sh27", "exit_code": 0}},
+                        "text": json.dumps({"id": "sh27", "running": False, "exit_code": 0,
+                                           "output": "recorded-only\n"})})
+                self.event("approval", 5 if scenario == "observe" else 3,
+                           approval={"id": "a", "tool": "shell", "effect": "first"})
                 if scenario == "loading-help":
                     history.set()
                     stop.wait()
@@ -100,8 +108,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.event("live", live={})
                 if scenario == "observe":
                     if advance.wait(10):
-                        self.event("decision", 4, decision={"approval": "a", "approved": True})
-                        self.event("question", 5, question={"id": "q", "questions": [
+                        self.event("decision", 6, decision={"approval": "a", "approved": True})
+                        self.event("question", 7, question={"id": "q", "questions": [
                             {"question": "Which directory?"}, {"question": "Which branch?"}]})
                         self.event("control", control={"client": self.headers["X-Ev-Client"]})
                         self.event("status", status={"activity": "owner updated"})
@@ -212,6 +220,9 @@ def exercise(proc):
         exercise_replay()
         return
     if scenario == "observe":
+        assert b"recorded-only" not in wait("[observing")
+        os.write(master, b"/output sh27\r")
+        wait("│ recorded-only")
         wait("[observing")
         os.write(master, b"y\r")
         wait("draft kept")
@@ -236,6 +247,8 @@ def exercise(proc):
         wait("requests approval: after restart")
         wait("[observing")
         wait("> ")
+        os.write(master, b"/output sh27\r")
+        assert b"recorded-only" not in wait("No recent output for sh27")
         os.write(master, b"y\r\x03/status\r")
         wait("Reported tokens")
         os.write(master, b"/quit\r")

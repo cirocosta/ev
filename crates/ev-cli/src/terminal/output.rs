@@ -1,4 +1,7 @@
-//! The latest direct shell's recorded bytes, independent of how its feed was rendered.
+//! Recorded shell output, independent of how its feed was rendered.
+mod recent;
+pub(super) use recent::{Recent, Source};
+
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 
@@ -15,7 +18,7 @@ fn trackable(id: &str) -> bool {
     !id.is_empty() && id.len() <= 1024
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 enum Status {
     #[default]
     None,
@@ -26,6 +29,8 @@ enum Status {
     TurnInterrupted,
     Unknown,
     Incomplete,
+    TrackingLost,
+    Stopped(i64),
 }
 
 #[derive(Default)]
@@ -37,9 +42,25 @@ pub(super) struct Output {
     call: String,
     stopping: bool,
     process: String,
+    tail: Tail,
+}
+
+#[derive(Default)]
+struct Tail {
     bytes: VecDeque<u8>,
     earlier: bool,
     owner_cut: bool,
+    missing_start: bool,
+}
+
+fn command_preview(command: &str) -> String {
+    let mut shown = String::new();
+    let short = feed::grapheme_prefix(command, 256);
+    super::files::push_escaped(&mut shown, short);
+    if short.len() < command.len() {
+        shown.push('…');
+    }
+    shown
 }
 
 impl Output {
@@ -143,11 +164,7 @@ impl Output {
         if action == Some("run")
             && let Some(command) = call.arguments["command"].as_str()
         {
-            let short = feed::grapheme_prefix(command, 256);
-            super::files::push_escaped(&mut self.command, short);
-            if short.len() < command.len() {
-                self.command.push('…');
-            }
+            self.command = command_preview(command);
         }
         self.stopping = action == Some("stop");
         self.call.clone_from(&call.id);
@@ -182,9 +199,9 @@ impl Output {
         {
             return self.unconfirmed();
         }
-        self.owner_cut |=
+        self.tail.owner_cut |=
             facts.is_some_and(|f| f.truncated) || value["truncated"].as_bool() == Some(true);
-        self.append(output);
+        self.tail.append(output);
         if self.process.is_empty() {
             id.clone_into(&mut self.process);
         }
@@ -203,6 +220,13 @@ impl Output {
         }
     }
 
+    fn display(&mut self, live: bool) -> String {
+        self.tail
+            .display("Last direct shell output", self.status, &self.command, live)
+    }
+}
+
+impl Tail {
     fn append(&mut self, chunk: &str) {
         let excess = (self.bytes.len() + chunk.len()).saturating_sub(BYTES);
         self.earlier |= excess != 0;
@@ -217,12 +241,12 @@ impl Output {
         self.bytes.extend(new);
     }
 
-    fn display(&mut self, live: bool) -> String {
-        let mut text = String::from("Last direct shell output");
+    fn display(&mut self, title: &str, status: Status, command: &str, live: bool) -> String {
+        let mut text = title.to_owned();
         if !live {
             text.push_str(" (last received history; not live)");
         }
-        match self.status {
+        match status {
             Status::Incomplete => {
                 text.push_str(
                     "\nSession history is incomplete; the latest direct shell output is unknown.",
@@ -250,9 +274,13 @@ impl Output {
             }
             Status::TurnInterrupted => text.push_str(" — turn interrupted; process exit unknown"),
             Status::Unknown => text.push_str(" — outcome unconfirmed"),
+            Status::TrackingLost => text.push_str(" — tracking lost, exit unknown"),
+            Status::Stopped(code) => {
+                let _ = write!(text, " — stopped (exit {code})");
+            }
         }
-        if !self.command.is_empty() {
-            let _ = write!(text, "\nCommand: {}", self.command);
+        if !command.is_empty() {
+            let _ = write!(text, "\nCommand: {command}");
         }
         let bytes = self.bytes.make_contiguous();
         let start = bytes
@@ -274,6 +302,9 @@ impl Output {
         }
         if self.owner_cut {
             text.push_str("\nThe shell owner truncated recorded output.");
+        }
+        if self.missing_start {
+            text.push_str("\nEarlier observations are unavailable.");
         }
         if self.earlier || line_cut.is_some() {
             text.push_str("\nEarlier output omitted locally (64 KiB or 128 logical lines).");
@@ -338,12 +369,15 @@ fn wrap_output(text: &str, columns: usize) -> String {
 
 impl Ui<'_> {
     pub(super) fn show_output(&mut self, command: &str) -> crate::Result<()> {
-        if command.split_whitespace().count() != 1 {
-            return self.print("ev: usage: /output; draft kept");
-        }
-        let text = self
-            .recorded_output
-            .display(self.live && self.reconnect == Reconnect::None);
+        let live = self.live && self.reconnect == Reconnect::None;
+        let mut words = command.split_whitespace().skip(1);
+        let text = match (words.next(), words.next()) {
+            (None, _) => self.recorded_output.display(live),
+            (Some(id), None) if recent::process_id(id) => {
+                self.recent_output.display(id, &self.state, live)
+            }
+            _ => return self.print("ev: usage: /output [shID]; draft kept"),
+        };
         self.remember(command);
         self.draft.clear();
         if self.tty {
@@ -655,25 +689,30 @@ mod tests {
             &json!({"id":long,"running":true,"output":"unconfirmed"}),
         );
         assert!(matches!(output.status, Status::Unknown) && output.process.is_empty());
-        assert_eq!(output.bytes.len(), 0);
+        assert_eq!(output.tail.bytes.len(), 0);
     }
 
     #[test]
     fn output_keeps_only_complete_graphemes_and_the_last_128_logical_lines() {
         let mut output = Output {
             status: Status::Exited(0),
-            owner_cut: true,
+            tail: Tail {
+                owner_cut: true,
+                ..Tail::default()
+            },
             ..Output::default()
         };
-        output.append(&("a".repeat(40000) + &"b".repeat(13000)));
-        output.append(&"c".repeat(26000));
-        assert_eq!(output.bytes.len(), BYTES);
-        assert!(output.bytes.capacity() <= BYTES);
+        output
+            .tail
+            .append(&("a".repeat(40000) + &"b".repeat(13000)));
+        output.tail.append(&"c".repeat(26000));
+        assert_eq!(output.tail.bytes.len(), BYTES);
+        assert!(output.tail.bytes.capacity() <= BYTES);
         let mut rows = String::new();
         for i in 0..140 {
             writeln!(rows, "row-{i}").unwrap();
         }
-        output.append(&rows);
+        output.tail.append(&rows);
         let view = output.display(true);
         assert_eq!(view.lines().filter(|l| l.starts_with("│ ")).count(), 128);
         assert!(view.contains("│ row-12\n") && view.contains("│ row-139"));
@@ -682,7 +721,9 @@ mod tests {
             status: Status::Exited(0),
             ..Output::default()
         };
-        giant.append(&("start".to_owned() + &"\u{301}".repeat(BYTES) + "Z\n"));
+        giant
+            .tail
+            .append(&("start".to_owned() + &"\u{301}".repeat(BYTES) + "Z\n"));
         assert_eq!(giant.display(true).lines().last(), Some("│ Z"));
     }
 }

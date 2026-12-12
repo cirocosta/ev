@@ -289,7 +289,7 @@ is also sent as part of the text.
 | `/help [COMMAND]` | Lists keys and commands. Use `/help close` or `/help /close` to read what one command does. |
 | `/skills [TEXT]` | Lists up to eight skills from the session's catalog. Search names, descriptions and paths with `/skills TEXT`. Use an exact name to see its location. If two entries share a name, ask the agent to use the full path shown for the one you want. |
 | `/files TEXT` | Searches paths in the attached session's workspace, ignoring case. For example, `/files build script` finds paths containing those words together. Copy a path from the list, or use Ctrl-T to insert one while composing. For a pod, both use the server copy. |
-| `/output` | Reads the latest direct shell command's recorded output from this terminal's session history. Controllers and observers can read it. At a question use `=/output` to answer with that literal text. |
+| `/output [shID]` | Reads the last direct shell command's recorded output or a recent process by ID. Controllers and observers can read it. At a question use `=/output` to answer with that literal text. |
 | `/shell COMMAND` | Press Enter to run a command directly in the attached session’s workspace when you control the idle session. Plan mode, read-only sessions and pods do not allow direct shell commands. Tab keeps the draft. If confirmation is lost, press Enter on the same command to retry the original request. Bare `/shell` forgets an uncertain retry locally. After a history reset, check the session before deliberately submitting a new command. |
 | `/edits [--all]` | Lists up to eight files with recorded edits in this session, in first-edit order. Each row shows the edit count and net lines added and removed when available. Observers can read the list. Use `--all` for every file. |
 | `/edits [--all] --file PATH` | Shows one recorded net patch from the attached session, including its server copy for a pod. Paste the path as printed by `/edits`, including spaces and backslash escapes. Observers can read it. The compact preview fits lines to the terminal and shows up to 24 patch rows. With `--all --file`, up to 1,024 retained rows wrap at the terminal edge. Both views show up to 4 KiB per row and report omissions. The server can omit patch lines or shorten long ones. |
@@ -367,12 +367,17 @@ ev previews up to four lines of output from each run or poll. Pass
 `--compact=false` to see expanded tool output.
 
 After `/shell make check`, enter `/output` to see the end of the recorded
-output and its last reported status. It works with either feed layout and
-does not rerun the command. Output lines start with `│`. Long lines wrap.
-The terminal keeps up to 64 KiB and shows the last 128 logical lines.
-Separate notices identify earlier output omitted locally and output the shell
-owner truncated. During replay or a disconnect the status describes the
-history this terminal has received.
+output and its last reported status. To inspect an earlier command or one
+the agent ran, use the ID from its tool row. For example, `/output sh3`
+shows the observations of `sh3`, including later polls. Both forms read
+local history without rerunning the command or taking control.
+
+The terminal keeps the last direct command and the eight most recently
+observed processes. It keeps up to 64 KiB per process and shows the last
+128 logical lines. Output lines start with `│` and continuations with `┊`.
+Separate notices identify missing earlier observations, local limits, and
+output the shell owner truncated. During replay or a disconnect the status
+describes the history this terminal has received.
 
 ## One-shot and scripted use
 

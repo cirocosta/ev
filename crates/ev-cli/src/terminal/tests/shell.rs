@@ -758,7 +758,12 @@ fn output_never_retries_an_approval_or_claims_control_and_answers_stay_literal()
         approved: true,
         ..Default::default()
     });
-    for (text, kept) in [("/output", ""), ("/output invalid", "/output invalid")] {
+    for (text, kept) in [
+        ("/output", ""),
+        ("/output sh1", ""),
+        ("/output sh1 sh2", "/output sh1 sh2"),
+        ("/output invalid", "/output invalid"),
+    ] {
         ui.draft.set(text);
         press(&mut ui, KeyCode::Enter);
         assert_eq!(&*ui.draft, kept);

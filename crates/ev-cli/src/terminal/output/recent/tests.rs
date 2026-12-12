@@ -1,0 +1,272 @@
+use super::*;
+use crate::terminal::compact::SHELL_DECODES;
+use ev_protocol::{Facts, ShellFacts, ShellStopRequest};
+use serde_json::{Value, json};
+
+fn start(tools: &mut Tools, parent: &str, args: Value) {
+    tools.start(
+        parent,
+        &ToolCall {
+            id: "call".into(),
+            name: "shell".into(),
+            arguments: args,
+        },
+        80,
+    );
+}
+
+fn record(
+    recent: &mut Recent,
+    tools: &mut Tools,
+    parent: &str,
+    id: &str,
+    value: &Value,
+    state: &State,
+) {
+    let facts = Facts {
+        shell: Some(ShellFacts {
+            id: id.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let text = value.to_string();
+    let result = Outcome {
+        id: "call",
+        text: &text,
+        facts: Some(&facts),
+        ..Default::default()
+    };
+    let before = SHELL_DECODES.get();
+    recent.record(tools, parent, &result, state);
+    tools.finish(parent, &result, 80);
+    assert!(SHELL_DECODES.get() - before <= 1);
+}
+
+fn running(id: &str, output: &str) -> Value {
+    json!({"id":id,"running":true,"output":output})
+}
+
+#[test]
+fn direct_and_nested_calls_with_the_same_id_keep_distinct_processes_across_turns() {
+    for compact in [true, false] {
+        let mut tools = Tools::new(compact);
+        let mut recent = Recent::default();
+        let state = State::default();
+        start(&mut tools, "", json!({"command":"run"}));
+        start(&mut tools, "p", json!({"action":"poll","id":"sh3"}));
+        record(
+            &mut recent,
+            &mut tools,
+            "p",
+            "sh1",
+            &running("sh1", "wrong"),
+            &state,
+        );
+        record(
+            &mut recent,
+            &mut tools,
+            "",
+            "sh1",
+            &running("sh1", "part"),
+            &state,
+        );
+        tools.clear();
+        start(&mut tools, "q", json!({"action":"poll","id":"sh1"}));
+        let done = json!({"id":"sh1","running":false,"exit_code":4,"output":"ial\n\u{1b}[2J","truncated":true});
+        record(&mut recent, &mut tools, "q", "sh1", &done, &state);
+        let view = recent.display("sh1", &state, false);
+        assert!(
+            view.contains("│ partial\n") && view.contains("exit 4"),
+            "{view}"
+        );
+        assert!(
+            view.contains("not live") && view.contains("owner truncated"),
+            "{view}"
+        );
+        assert!(!view.contains("wrong") && !view.contains('\x1b'), "{view}");
+        assert!(!view.contains("unavailable"), "{view}");
+    }
+}
+
+#[test]
+fn malformed_and_foreign_results_never_supply_recorded_output() {
+    let state = State::default();
+    let mut recent = Recent::default();
+    let mut tools = Tools::new(true);
+    for (args, parent, facts_id, result) in [
+        (
+            json!({"command":"run"}),
+            "wrong",
+            "sh1",
+            running("sh1", "a"),
+        ),
+        (json!({"command":"run"}), "", "sh2", running("sh1", "b")),
+        (
+            json!({"action":"poll","id":"sh2"}),
+            "",
+            "sh1",
+            running("sh1", "c"),
+        ),
+        (
+            json!({"action":"stop","id":"sh2"}),
+            "",
+            "sh1",
+            running("sh1", "d"),
+        ),
+        (json!({"action":"list"}), "", "sh1", running("sh1", "e")),
+        (
+            json!({"command":"run"}),
+            "",
+            "sh1",
+            json!({"id":"sh1","output":"x"}),
+        ),
+        (
+            json!({"command":"run"}),
+            "",
+            "sh1",
+            json!({"id":"sh1","running":true,"output":"x","exit_code":0}),
+        ),
+        (
+            json!({"command":"run"}),
+            "",
+            "sh1",
+            json!({"id":"sh1","running":true,"output":"x","exit_code":"invalid"}),
+        ),
+    ] {
+        start(&mut tools, "", args);
+        record(&mut recent, &mut tools, parent, facts_id, &result, &state);
+        assert!(recent.0.is_empty(), "{result}");
+        tools.clear();
+    }
+    for id in [
+        "",
+        "sh",
+        "sh+2",
+        "shx",
+        "sh2\n",
+        "sh18446744073709551616",
+        "sh000000000000000000001",
+    ] {
+        assert!(!process_id(id), "{id}");
+    }
+}
+
+fn lifetime() -> ShellLifetime {
+    ShellLifetime {
+        id: "sh1".into(),
+        call_id: "call".into(),
+        command: "first\ncommand".into(),
+        cwd: "/work".into(),
+        pid: 1,
+        started: "2026-10-23T00:00:00Z".parse().unwrap(),
+        stop_requests: vec![],
+        end: None,
+    }
+}
+
+#[test]
+fn eviction_caps_all_buffers_and_a_late_poll_reports_the_missing_start() {
+    let mut state = State::default();
+    state.shell_processes.insert("sh1".into(), lifetime());
+    let mut recent = Recent::default();
+    let mut tools = Tools::new(true);
+    let long = "z".repeat(2 * super::super::BYTES);
+    for i in 1..=LIMIT + 1 {
+        let id = format!("sh{i}");
+        start(&mut tools, "", json!({"command":"run"}));
+        record(
+            &mut recent,
+            &mut tools,
+            "",
+            &id,
+            &running(&id, &long),
+            &state,
+        );
+    }
+    assert_eq!(recent.0.len(), LIMIT);
+    assert!(
+        recent
+            .0
+            .iter()
+            .map(|e| e.tail.bytes.capacity())
+            .sum::<usize>()
+            <= 512 << 10
+    );
+    assert!(
+        recent
+            .display("sh1", &state, true)
+            .contains("No recent output")
+    );
+    start(&mut tools, "", json!({"action":"poll","id":"sh1"}));
+    record(
+        &mut recent,
+        &mut tools,
+        "",
+        "sh1",
+        &running("sh1", "late"),
+        &state,
+    );
+    let view = recent.display("sh1", &state, true);
+    assert!(
+        view.contains("Earlier observations") && view.contains("│ late"),
+        "{view}"
+    );
+    assert!(
+        view.contains(r"first\ncommand") && !view.contains("zzz"),
+        "{view}"
+    );
+    assert!(
+        recent
+            .display("sh2", &state, true)
+            .contains("No recent output")
+    );
+}
+
+#[test]
+fn stale_running_observations_never_replace_lifecycle_evidence() {
+    let mut state = State::default();
+    let mut process = lifetime();
+    let time = process.started;
+    let mut tools = Tools::new(true);
+    let mut recent = Recent::default();
+    process.end = Some(ShellEnd::Exited {
+        time,
+        duration_ms: 10,
+        exit_code: -9,
+    });
+    state.shell_processes.insert("sh1".into(), process.clone());
+    start(&mut tools, "", json!({"command":"run"}));
+    record(
+        &mut recent,
+        &mut tools,
+        "",
+        "sh1",
+        &running("sh1", "partial"),
+        &state,
+    );
+    let view = recent.display("sh1", &state, true);
+    assert!(
+        view.contains("exit -9") && !view.contains("running"),
+        "{view}"
+    );
+    process
+        .stop_requests
+        .push(ShellStopRequest { time, force: true });
+    state.shell_processes.insert("sh1".into(), process.clone());
+    assert!(
+        recent
+            .display("sh1", &state, true)
+            .contains("stopped (exit -9)")
+    );
+    process.end = Some(ShellEnd::TrackingLost {
+        time,
+        reason: "gone".into(),
+    });
+    state.shell_processes.insert("sh1".into(), process);
+    assert!(
+        recent
+            .display("sh1", &state, true)
+            .contains("tracking lost")
+    );
+}
