@@ -28,7 +28,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         &[
             (
                 "/new",
-                "Starts a session in the same directory with the current settings.",
+                "Starts a fresh session here. Keeps the directory and current settings.",
             ),
             (
                 "/resume [ID | [--all] [--search TEXT]]",
@@ -36,7 +36,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/fork [PROMPT]",
-                "Copies the conversation to a new session and switches to it. An optional prompt starts its next turn.",
+                "Switches to a copy of this conversation. An optional prompt starts its next turn.",
             ),
             (
                 "/close",
@@ -53,7 +53,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/status",
-                "Shows the session, workspace, model, permissions and reported token usage.",
+                "Shows session settings and token usage. Includes the session ID, workspace, model and permissions.",
             ),
             (
                 "/quit",
@@ -67,15 +67,15 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         &[
             (
                 "/provider [NAME [MODEL]]",
-                "Shows the current provider, or changes the provider and optional model from the next turn.",
+                "Shows or changes the provider. You can set a model at the same time. Changes apply from the next turn.",
             ),
             (
                 "/model [ID]",
-                "Shows the current model, or changes it from the next turn.",
+                "Shows or changes the model. Changes apply from the next turn.",
             ),
             (
                 "/effort [LEVEL]",
-                "Shows the current reasoning effort, or changes it from the next turn.",
+                "Shows or changes reasoning effort. Changes apply from the next turn.",
             ),
         ],
     ),
@@ -84,7 +84,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         &[
             (
                 "/edits [--all] [--file PATH]",
-                "Lists files with recorded edits in this session. Shows up to eight files with edit counts and available net line changes. Use --all for the full list. With --file, paste a listed path to read its recorded net patch. Use --all --file for up to 1,024 retained rows that wrap.",
+                "Lists edited files or shows a patch. Shows up to eight files with edit counts and available net line changes. Use --all for the full list. With --file, paste a listed path to read its recorded net patch. Use --all --file for up to 1,024 retained rows that wrap.",
             ),
             (
                 "/plan [on|off|implement]",
@@ -92,7 +92,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/goal OBJECTIVE|pause|resume|clear",
-                "Starts a goal, or pauses, resumes or clears the current goal.",
+                "Starts or manages a goal. Give an objective to start one, or pause, resume or clear the current goal.",
             ),
             (
                 "/compact",
@@ -109,11 +109,11 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/queue [--all | edit [ID]]",
-                "Shows recorded inputs still waiting, oldest first. Use --all for every row. Use /queue edit to withdraw your latest waiting message for editing, or give its exact ID.",
+                "Lists waiting inputs, oldest first. Use --all for every row. Use /queue edit to withdraw your latest waiting message for editing, or give its exact ID.",
             ),
             (
                 "/voice [status|mute|unmute|off]",
-                "Starts voice input, shows its status, mutes or unmutes it, or stops it with off or stop.",
+                "Starts or controls voice input. Check its status, mute or unmute it, or stop it with off or stop.",
             ),
         ],
     ),
@@ -122,7 +122,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         &[
             (
                 "/output",
-                "Shows the last direct shell command's recorded output, including its exit status when known. Up to 64 KiB and 128 logical lines. Observers can read it.",
+                "Shows output from the last direct shell command. Includes the exit status when known and up to 64 KiB and 128 logical lines. Observers can read it.",
             ),
             (
                 "/shell COMMAND",
@@ -1036,6 +1036,17 @@ mod tests {
             "/unknown",
         ] {
             assert_eq!(hint(draft, true, 80).1, None, "{draft:?}");
+        }
+    }
+
+    #[test]
+    fn each_command_can_explain_itself_in_an_eighty_column_pane() {
+        use unicode_width::UnicodeWidthStr as _;
+        for (syntax, description) in entries() {
+            let (hint, completion) = hint(name(syntax), true, 80);
+            assert!(hint.width() <= 77 && hint.contains("  ·  "), "{hint}");
+            assert!(description.starts_with(hint.split_once("  ·  ").unwrap().1));
+            assert!(completion.is_none());
         }
     }
 
