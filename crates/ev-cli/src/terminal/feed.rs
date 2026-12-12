@@ -6,6 +6,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
+    Banner,
     Submission,
     User,
     Assistant,
@@ -35,6 +36,16 @@ impl Grouping {
         self.0 = Some(block.kind);
         let text = &block.text;
         let rendered = match block.kind {
+            Kind::Banner => text
+                .lines()
+                .enumerate()
+                .map(|(i, line)| match i {
+                    0 => paint(line, "1;36", color),
+                    1 => super::display_text(line),
+                    _ => paint(line, "2", color),
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
             Kind::Submission | Kind::Context => {
                 let code = if block.kind == Kind::Submission {
                     "38;2;38;38;38;48;2;248;248;248"

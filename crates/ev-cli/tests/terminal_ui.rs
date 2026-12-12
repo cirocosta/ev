@@ -832,7 +832,7 @@ def resume():
     process = client()
     wait(lambda: 'session:' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
     id = session_id(start)
-    wait(lambda: 'model: fixture-model\r\n' in text(start), 'model without effort in banner')
+    assert 'ev  ·  full-access  ·  model: fixture-model\r\n' in text(start), text(start)
     enter(b'/effort', 'ev: effort:')
     os.write(master, b'/quit\r')
     ended(process, 'quit')

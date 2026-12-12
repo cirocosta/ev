@@ -337,20 +337,7 @@ pub fn run(
     let (sender, receiver) = mpsc::sync_channel(64);
     let mut ui = Ui::new(app, client, session, args, prompt, sender.clone());
     let reader = Reader::start(sender, ui.painted_prompt.token.clone());
-    let session = &ui.session;
-    let location = match &session.pod {
-        Some(pod) => format!("pod: {}", pod.place()),
-        None => format!("cwd: {}", session.cwd),
-    };
-    let model = match (session.model.as_str(), session.effort.as_str()) {
-        ("", _) => "unknown".to_owned(),
-        (model, "") => model.to_owned(),
-        (model, effort) => format!("{model}#{effort}"),
-    };
-    ui.print(&format!(
-        "session: {}\n{location}\nmodel: {model}\n\n/help lists commands; Ctrl-D detaches",
-        session.id
-    ))?;
+    ui.banner()?;
     ui.follow();
     if app.local_client(&ui.client) {
         ui.watch_voice(app.paths.client(&app.client_id));
@@ -582,6 +569,42 @@ impl<'a> Ui<'a> {
                 (!sent && !text.trim().is_empty()).then_some(text)
             }))
             .collect()
+    }
+
+    fn banner(&self) -> Result<()> {
+        let session = &self.session;
+        let model = match (session.model.as_str(), session.effort.as_str()) {
+            ("", _) => "unknown".to_owned(),
+            (model, "") => model.to_owned(),
+            (model, effort) => format!("{model}#{effort}"),
+        };
+        let access = if session.permissions.is_empty() {
+            "access unknown"
+        } else {
+            &session.permissions
+        };
+        let location = if session.pod.is_some() { "pod" } else { "cwd" };
+        let field = |s: &str| display_text_with(&crate::selection::single_line(s), layout_control);
+        let mode = if self.passive {
+            "ev  ·  observing"
+        } else {
+            "ev"
+        };
+        let title = format!("{mode}  ·  {}  ·  model: {}", field(access), field(&model));
+        let shortcuts = "/help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach";
+        let keys = if !self.passive && shortcuts.chars().count() + 2 < usize::from(self.columns()) {
+            shortcuts
+        } else {
+            "/help lists commands; Ctrl-D detaches"
+        };
+        self.print_block(&feed::Block::new(
+            feed::Kind::Banner,
+            format!(
+                "  {title}\n  {location}: {}\n  session: {}\n  {keys}",
+                field(&place(session)),
+                field(&session.id)
+            ),
+        ))
     }
 
     fn print(&self, text: &str) -> Result<()> {
@@ -987,11 +1010,7 @@ impl<'a> Ui<'a> {
         self.session = session;
         self.settings_notices.clear();
         self.streamed = ev_protocol::Streamed::default();
-        self.print(&format!(
-            "ev session {} | {}",
-            self.session.id,
-            place(&self.session)
-        ))?;
+        self.banner()?;
         self.follow();
         Ok(())
     }

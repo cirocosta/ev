@@ -180,10 +180,10 @@ def exercise(proc):
         assert commands == [], commands
         return
     if scenario == "loading-help":
-        banner = wait("/help lists commands; Ctrl-D detaches")
-        expected = (f"  session: {sid}\r\n  cwd: {root}\r\n"
-                    "  model: fixture-model#medium\r\n  \r\n"
-                    "  /help lists commands; Ctrl-D detaches")
+        banner = wait("Ctrl-D detach")
+        expected = ("  ev  ·  access unknown  ·  model: fixture-model#medium\r\n"
+                    f"  cwd: {root}\r\n  session: {sid}\r\n"
+                    "  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach")
         assert banner.endswith(expected.encode()), banner
         assert history.wait(5)
         wait("loading> ")
