@@ -1,7 +1,8 @@
 //! Session listings appended by /resume.
-use std::cmp::Reverse;
+use std::{cmp::Reverse, ops::Range};
 
 use ev_client::SessionInfo;
+use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{Ui, Update, editor, requests::Lane};
@@ -32,11 +33,17 @@ struct Row {
     id: String,
     here: bool,
     details: String,
+    matched: Option<(usize, Range<usize>)>,
 }
 
 impl Listing {
     fn new(sessions: &[SessionInfo], current: &str, all: bool, phrase: Option<&str>) -> Self {
         let matches = phrase.map(crate::selection::search_phrase);
+        let folded_query = if all {
+            None
+        } else {
+            phrase.map(|phrase| unicase::UniCase::new(phrase.trim()).to_folded_case())
+        };
         let mut selected = sessions
             .iter()
             .filter_map(|session| {
@@ -77,10 +84,15 @@ impl Listing {
                         title
                     }
                 });
+                let status = single_line(&session.status);
+                let matched = folded_query.as_deref().and_then(|query| {
+                    match_range(&title, query).map(|range| (status.len() + 2, range))
+                });
                 Row {
                     id: single_line(id),
                     here: session.id == current,
-                    details: format!("{}  {title}", single_line(&session.status)),
+                    details: format!("{status}  {title}"),
+                    matched,
                 }
             })
             .collect();
@@ -134,7 +146,18 @@ impl Listing {
             if budget > 0 {
                 line.push_str("  ");
                 let visible = editor::fit(&row.details, budget);
-                if visible.len() == row.details.len() {
+                if visible.len() != row.details.len()
+                    && let Some((field_start, range)) = &row.matched
+                    && row.details[..*field_start].width() < budget
+                {
+                    let prefix = &row.details[..*field_start];
+                    line.push_str(prefix);
+                    line.push_str(&match_excerpt(
+                        &row.details[*field_start..],
+                        range.clone(),
+                        budget - prefix.width(),
+                    ));
+                } else if visible.len() == row.details.len() {
                     line.push_str(&visible);
                 } else {
                     line.push_str(&editor::fit(&row.details, budget - 1));
@@ -163,6 +186,68 @@ impl Listing {
         }
         lines.join("\n")
     }
+}
+
+// map folded bytes back to whole graphemes, including case-fold expansions.
+fn match_range(text: &str, query: &str) -> Option<Range<usize>> {
+    let folded = unicase::UniCase::new(text).to_folded_case();
+    let start = folded.find(query)?;
+    let end = start + query.len();
+    if text.is_ascii() {
+        return Some(start..end);
+    }
+    let mut offset = 0;
+    let mut first = None;
+    for (at, grapheme) in text.grapheme_indices(true) {
+        let next = offset + unicase::UniCase::new(grapheme).to_folded_case().len();
+        if first.is_none() && next > start {
+            first = Some(at);
+        }
+        if next >= end {
+            return Some(first?..at + grapheme.len());
+        }
+        offset = next;
+    }
+    None
+}
+
+fn match_excerpt(text: &str, matched: Range<usize>, budget: usize) -> String {
+    if text.width() <= budget {
+        return text.to_owned();
+    }
+    let match_width = text[matched.clone()].width();
+    let mut spare = budget.saturating_sub(match_width);
+    let leading = matched.start > 0 && spare > 0;
+    spare -= usize::from(leading);
+    let trailing = matched.end < text.len() && spare > 0;
+    spare -= usize::from(trailing);
+    let mut start = matched.start;
+    for (at, grapheme) in text[..start].grapheme_indices(true).rev() {
+        let width = grapheme.width();
+        if width > spare {
+            break;
+        }
+        spare -= width;
+        start = at;
+    }
+    let leading = leading && start > 0;
+    let mut trailing = trailing;
+    let mut available = budget - usize::from(leading) - usize::from(trailing);
+    if match_width > available && !trailing && available > 1 {
+        trailing = true;
+        available -= 1;
+    }
+    let visible = editor::fit(&text[start..], available);
+    if visible.is_empty() && budget > 0 {
+        return "…".into();
+    }
+    let clipped_end = start + visible.len() < text.len();
+    format!(
+        "{}{}{}",
+        if leading { "…" } else { "" },
+        visible,
+        if trailing && clipped_end { "…" } else { "" }
+    )
 }
 
 // every row can match during /resume ID, including those outside the recent list.
@@ -326,6 +411,59 @@ mod tests {
             Listing::new(&rows, here, false, Some("strasse review")).render(80),
             "No matching sessions."
         );
+    }
+
+    #[test]
+    fn compact_search_shows_title_and_directory_matches() {
+        let id = "12345678000000000000000000000000";
+        let title = row(
+            id,
+            1,
+            "Read crates/ev-cli/src/terminal/file_picker.rs carefully",
+        );
+        let all = Listing::new(std::slice::from_ref(&title), id, true, Some("file_picker"));
+        assert_eq!(
+            all.render(52),
+            format!("{id} (here)  idle  Read crates/ev-cli/src/terminal/file_picker.rs carefully")
+        );
+        let result = Listing::new(&[title], id, false, Some("file_picker")).render(52);
+        let line = result.lines().nth(1).unwrap();
+        assert!(line.starts_with("12345678 (here)  idle  "), "{line}");
+        assert!(line.contains("file_picker"), "{line}");
+        assert!(line.contains('…'), "{line}");
+
+        let mut directory = row(id, 1, "unrelated");
+        directory.cwd = "/a/very/long/directory/component/sample/project".into();
+        let result = Listing::new(&[directory], "", false, Some("sample")).render(40);
+        let line = result.lines().nth(1).unwrap();
+        assert!(line.starts_with("12345678  idle  "), "{line}");
+        assert!(line.contains("sample"), "{line}");
+        assert!(line.contains('…'), "{line}");
+    }
+
+    #[test]
+    fn compact_search_handles_fold_expansions_graphemes_and_tiny_widths() {
+        let id = "12345678000000000000000000000000";
+        let title = row(id, 1, "a long prefix with 👩‍🔧 Straße and suffix");
+        let result = Listing::new(&[title], "", false, Some("STRASSE"));
+        let line = result.render(32).lines().nth(1).unwrap().to_owned();
+        assert!(line.contains("Straße"), "{line}");
+        assert!(line.starts_with("12345678  idle  "), "{line}");
+        assert!(line.width() <= 30, "{line}");
+        for columns in 1..32 {
+            let rendered = result.render(columns);
+            let line = rendered.lines().nth(1).unwrap();
+            assert!(line.contains("12345678"), "{columns}: {line}");
+            assert!(!line.contains('\u{fffd}'), "{columns}: {line}");
+        }
+        let text = "前👩‍🔧Straße界後";
+        let range = match_range(text, "strasse界").unwrap();
+        assert_eq!(&text[range.clone()], "Straße界");
+        assert_eq!(match_excerpt(text, range.clone(), 8), "Straße界");
+        let cjk = match_range(text, "界").unwrap();
+        assert_eq!(match_excerpt(text, cjk, 1), "…");
+        let partial_expansion = match_range(text, "ss").unwrap();
+        assert_eq!(&text[partial_expansion], "ß");
     }
 
     #[test]
