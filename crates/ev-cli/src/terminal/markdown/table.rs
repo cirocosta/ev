@@ -140,6 +140,24 @@ mod tests {
     const TABLE: &str = "| Key | Count |\n|---|---:|\n| `界` | 9 |\n| aaa | 123 |";
 
     #[test]
+    fn surplus_cells_never_disappear() {
+        for source in [
+            "A | B\n---|---\nx | y | important",
+            "A | B\n---|---\nx | `a | b` |",
+        ] {
+            for width in [10, 60] {
+                assert_eq!(render(source, width, true), feed::block(" ", source));
+            }
+        }
+        let valid = "A | B\n---|---\n| x | y \\| important |\n| a |";
+        let output = render(valid, 60, false);
+        assert!(
+            output.contains("y | important") && output.contains('─'),
+            "{output}"
+        );
+    }
+
+    #[test]
     fn grid_measures_cells_before_styling_and_aligns_numbers() {
         assert_eq!(
             render(TABLE, 40, false),

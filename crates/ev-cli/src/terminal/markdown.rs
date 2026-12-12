@@ -132,167 +132,198 @@ impl Writer {
     }
 }
 
+#[derive(Default)]
+struct Markup<'a> {
+    styles: Vec<&'static str>,
+    lists: Vec<Option<u64>>,
+    table: Option<table::Table>,
+    margins: Vec<usize>,
+    links: Vec<(usize, pulldown_cmark::CowStr<'a>)>,
+    // bound repeated expansion of reference links.
+    budget: usize,
+}
+
+impl<'a> Markup<'a> {
+    fn open(&mut self, tag: Tag<'a>, out: &mut Writer) -> Option<()> {
+        match tag {
+            Tag::Table(alignment) => {
+                out.block();
+                self.table = Some(table::Table::new(alignment)?);
+            }
+            Tag::TableHead | Tag::TableRow => {
+                self.table.as_mut()?.start_row()?;
+                if matches!(tag, Tag::TableHead) {
+                    self.styles.push("1;36");
+                }
+            }
+            Tag::Heading { level, .. } => {
+                out.block();
+                self.styles.push("1;36");
+                if !out.color {
+                    out.line
+                        .push(&format!("{} ", "#".repeat(level as usize)), &[]);
+                }
+            }
+            Tag::BlockQuote(_) => {
+                out.block();
+                self.margins.push(out.indent.len());
+                out.first.push_str("│ ");
+                out.indent.push_str("│ ");
+            }
+            Tag::List(start) => {
+                out.block();
+                self.lists.push(start);
+            }
+            Tag::Item => {
+                out.flush();
+                let marker = match self.lists.last_mut()? {
+                    Some(n) => {
+                        let label = format!("{n}. ");
+                        *n += 1;
+                        label
+                    }
+                    None => "• ".to_owned(),
+                };
+                self.margins.push(out.indent.len());
+                out.first.push_str(&marker);
+                out.indent.push_str(&" ".repeat(marker.width()));
+            }
+            Tag::Strong => self.styles.push("1"),
+            Tag::Emphasis => self.styles.push("3"),
+            Tag::Strikethrough => {
+                if !out.color {
+                    out.line.push("~~", &[]);
+                }
+                self.styles.push("9");
+            }
+            Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+                self.budget = usize::checked_sub(self.budget, dest_url.len())?;
+                self.links.push((out.line.text.len(), dest_url));
+                self.styles.push("4;36");
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    fn close(&mut self, tag: TagEnd, out: &mut Writer) -> Option<()> {
+        match tag {
+            TagEnd::TableCell => self.table.as_mut()?.cell(std::mem::take(&mut out.line))?,
+            TagEnd::Table => {
+                self.table.take()?.print(out)?;
+                out.block();
+            }
+            TagEnd::Heading(_) => {
+                self.styles.pop();
+                out.flush();
+            }
+            TagEnd::Paragraph | TagEnd::HtmlBlock => out.block(),
+            TagEnd::Item | TagEnd::BlockQuote(_) => {
+                out.flush();
+                if out.first != out.indent {
+                    out.row("");
+                }
+                out.indent.truncate(self.margins.pop()?);
+                out.first.clone_from(&out.indent);
+                if matches!(tag, TagEnd::BlockQuote(_)) {
+                    out.block();
+                }
+            }
+            TagEnd::List(_) => {
+                self.lists.pop();
+                out.block();
+            }
+            TagEnd::Strikethrough if !out.color => {
+                self.styles.pop();
+                out.line.push("~~", &[]);
+            }
+            TagEnd::TableHead | TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough => {
+                self.styles.pop();
+            }
+            TagEnd::Link | TagEnd::Image => {
+                self.styles.pop();
+                let (start, target) = self.links.pop()?;
+                let label = out.line.text.get(start..).unwrap_or_default();
+                if !target.is_empty() && label != target.as_ref() {
+                    let target = if label.is_empty() {
+                        target.to_string()
+                    } else {
+                        format!(" ({target})")
+                    };
+                    out.line.push(&target, &["4"]);
+                }
+            }
+            _ => {}
+        }
+        Some(())
+    }
+}
+
 fn render_document(source: &str, width: usize, color: bool) -> Option<String> {
     let mut out = Writer {
         width,
         color,
         ..Writer::default()
     };
-    let mut styles = Vec::new();
-    let mut lists = Vec::new();
-    let mut table = None;
-    let mut margins = Vec::new();
-    let mut links = Vec::new();
-    let mut budget = 64 << 10;
+    let mut markup = Markup {
+        budget: 64 << 10,
+        ..Markup::default()
+    };
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
-    let mut events = Parser::new_ext(source, options);
-    while let Some(event) = events.next() {
-        // Reject excessive nesting and repeated expansion of reference links.
-        if margins.len() + styles.len() > 24 || out.available() < 3 {
+    let mut events = Parser::new_ext(source, options).into_offset_iter();
+    let mut last_cell = 0;
+    while let Some((event, range)) = events.next() {
+        if markup.margins.len() + markup.styles.len() > 24 || out.available() < 3 {
             return None;
         }
         match event {
-            Event::Start(tag) => match tag {
-                Tag::Table(alignment) => {
-                    out.block();
-                    table = Some(table::Table::new(alignment)?);
-                }
-                Tag::TableHead | Tag::TableRow => {
-                    table.as_mut()?.start_row()?;
-                    if matches!(tag, Tag::TableHead) {
-                        styles.push("1;36");
+            Event::Start(Tag::CodeBlock(kind)) => {
+                out.block();
+                let language = match &kind {
+                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or(""),
+                    CodeBlockKind::Indented => "",
+                };
+                let mut code = String::new();
+                for (event, _) in events.by_ref() {
+                    if let Event::Text(text) = event {
+                        code.push_str(&text);
+                    } else {
+                        break;
                     }
                 }
-                Tag::Heading { level, .. } => {
-                    out.block();
-                    styles.push("1;36");
-                    if !color {
-                        out.line
-                            .push(&format!("{} ", "#".repeat(level as usize)), &[]);
-                    }
+                out.code(&code, language);
+                out.block();
+            }
+            Event::Start(tag) => markup.open(tag, &mut out)?,
+            Event::End(tag) => {
+                // GFM discards cells past the header width. Show the source
+                // if the parser left any content at the end of a body row.
+                if tag == TagEnd::TableCell {
+                    last_cell = range.end;
+                } else if tag == TagEnd::TableRow
+                    && source
+                        .get(last_cell..range.end)?
+                        .contains(|ch: char| ch != '|' && !ch.is_whitespace())
+                {
+                    return None;
                 }
-                Tag::BlockQuote(_) => {
-                    out.block();
-                    margins.push(out.indent.len());
-                    out.first.push_str("│ ");
-                    out.indent.push_str("│ ");
-                }
-                Tag::List(start) => {
-                    out.block();
-                    lists.push(start);
-                }
-                Tag::Item => {
-                    out.flush();
-                    let marker = match lists.last_mut()? {
-                        Some(n) => {
-                            let label = format!("{n}. ");
-                            *n += 1;
-                            label
-                        }
-                        None => "• ".to_owned(),
-                    };
-                    margins.push(out.indent.len());
-                    out.first.push_str(&marker);
-                    out.indent.push_str(&" ".repeat(marker.width()));
-                }
-                Tag::CodeBlock(kind) => {
-                    out.block();
-                    let language = match &kind {
-                        CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or(""),
-                        CodeBlockKind::Indented => "",
-                    };
-                    let mut code = String::new();
-                    for event in events.by_ref() {
-                        if let Event::Text(text) = event {
-                            code.push_str(&text);
-                        } else {
-                            break;
-                        }
-                    }
-                    out.code(&code, language);
-                    out.block();
-                }
-                Tag::Strong => styles.push("1"),
-                Tag::Emphasis => styles.push("3"),
-                Tag::Strikethrough => {
-                    if !color {
-                        out.line.push("~~", &[]);
-                    }
-                    styles.push("9");
-                }
-                Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
-                    budget = usize::checked_sub(budget, dest_url.len())?;
-                    links.push((out.line.text.len(), dest_url));
-                    styles.push("4;36");
-                }
-                _ => {}
-            },
-            Event::End(tag) => match tag {
-                TagEnd::TableCell => table.as_mut()?.cell(std::mem::take(&mut out.line))?,
-                TagEnd::TableHead => {
-                    styles.pop();
-                }
-                TagEnd::Table => {
-                    table.take()?.print(&mut out)?;
-                    out.block();
-                }
-                TagEnd::Heading(_) => {
-                    styles.pop();
-                    out.flush();
-                }
-                TagEnd::Paragraph | TagEnd::HtmlBlock => out.block(),
-                TagEnd::Item | TagEnd::BlockQuote(_) => {
-                    out.flush();
-                    if out.first != out.indent {
-                        out.row("");
-                    }
-                    out.indent.truncate(margins.pop()?);
-                    out.first.clone_from(&out.indent);
-                    if matches!(tag, TagEnd::BlockQuote(_)) {
-                        out.block();
-                    }
-                }
-                TagEnd::List(_) => {
-                    lists.pop();
-                    out.block();
-                }
-                TagEnd::Strikethrough if !color => {
-                    styles.pop();
-                    out.line.push("~~", &[]);
-                }
-                TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough => {
-                    styles.pop();
-                }
-                TagEnd::Link | TagEnd::Image => {
-                    styles.pop();
-                    let (start, target) = links.pop()?;
-                    let label = out.line.text.get(start..).unwrap_or_default();
-                    if !target.is_empty() && label != target.as_ref() {
-                        let target = if label.is_empty() {
-                            target.to_string()
-                        } else {
-                            format!(" ({target})")
-                        };
-                        out.line.push(&target, &["4"]);
-                    }
-                }
-                _ => {}
-            },
-            Event::Text(text) | Event::InlineHtml(text) => out.line.push(&text, &styles),
+                markup.close(tag, &mut out)?;
+            }
+            Event::Text(text) | Event::InlineHtml(text) => out.line.push(&text, &markup.styles),
             Event::Code(text) => {
-                styles.push("36");
-                out.line.push(&text, &styles);
-                styles.pop();
+                markup.styles.push("36");
+                out.line.push(&text, &markup.styles);
+                markup.styles.pop();
             }
             Event::Html(html) => {
                 for line in html.lines() {
-                    out.line.push(line, &styles);
+                    out.line.push(line, &markup.styles);
                     out.flush();
                 }
             }
-            Event::HardBreak if links.is_empty() => out.flush(),
-            Event::SoftBreak | Event::HardBreak => out.line.push(" ", &styles),
+            Event::HardBreak if markup.links.is_empty() => out.flush(),
+            Event::SoftBreak | Event::HardBreak => out.line.push(" ", &markup.styles),
             Event::Rule => {
                 out.block();
                 out.row(&feed::paint(
@@ -303,7 +334,7 @@ fn render_document(source: &str, width: usize, color: bool) -> Option<String> {
                 out.block();
             }
             Event::TaskListMarker(done) => {
-                out.line.push(if done { "[x] " } else { "[ ] " }, &["36"])
+                out.line.push(if done { "[x] " } else { "[ ] " }, &["36"]);
             }
             _ => {}
         }
