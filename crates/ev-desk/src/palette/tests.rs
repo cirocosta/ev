@@ -274,6 +274,22 @@ fn restrictive_query_extensions_agree_with_full_scans() {
 }
 
 #[test]
+fn narrowing_restores_corpus_order_when_different_scores_become_equal() {
+    let items = vec![
+        session(0, "aaaa seek"),
+        session(1, "sxxx seek"),
+        session(2, "zzz"),
+    ];
+    let mut palette = Palette::new(items, Scope::Sessions);
+    palette.filter("s");
+    assert_eq!(palette.ranked.order, [1, 0]);
+    let before = palette.visited();
+    palette.filter("se");
+    assert_eq!(palette.visited() - before, 2, "only the previous hits");
+    assert_eq!(palette.ranked.order, [0, 1], "both match at byte five");
+}
+
+#[test]
 fn tied_scores_keep_tab_worker_and_corpus_order_when_narrowing() {
     let names = ["main", "a main", "domain", "make index", "资料", "État"];
     let mut items: Vec<_> = (0..1_000)
