@@ -38,6 +38,21 @@ fn pty_script(script: &str, args: &[&str]) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    if !output.stdout.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&output.stdout));
+    }
+}
+
+#[test]
+fn terminal_keys_during_markdown_replay_reach_the_first_live_draft() {
+    pty_script(
+        include_str!("approval_pty.py"),
+        &[
+            &ev_protocol::API.to_string(),
+            "replay",
+            include_str!("fixtures/replay.md"),
+        ],
+    );
 }
 
 #[test]

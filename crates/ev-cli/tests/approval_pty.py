@@ -1,4 +1,4 @@
-"""Exercise the decision receipt and journal independently through ev's PTY."""
+"""Exercise approval receipts and journal replay through ev's PTY."""
 import http.server
 import pty
 import select
@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-binary, root, api, scenario = sys.argv[1:]
+binary, root, api, scenario, *extra = sys.argv[1:]
 for name in ("home", "state"):
     os.mkdir(os.path.join(root, name), 0o700)
 private_json("settings.json", {"tailscale": False})
@@ -68,6 +68,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.event("approval", 3, approval={"id": "again", "tool": "shell", "effect": "after restart"})
                 self.event("live", live={})
                 stop.wait(10)
+        elif self.path.startswith(path + "/events?") and scenario == "replay":
+            self.reply()
+            self.event("session", 1, session={"id": sid, "cwd": root})
+            seq = 2
+            for turn in ("first", "second"):
+                self.event("turn.start", seq, turn_start={"id": turn})
+                for index in range(3):
+                    seq += 1
+                    name = f"Reply {turn}-{index}"
+                    body = f"## {name}\n\n" + extra[0] * (16384 // len(extra[0]) + 1)
+                    self.event(
+                        "message", seq, message={"role": "assistant", "text": body}
+                    )
+                self.event("turn.end", seq + 1, turn_end={"id": turn, "status": "done"})
+                seq += 2
+            history.set()
+            if advance.wait(15):
+                self.event("live", live={})
+                stop.wait(15)
         elif self.path.startswith(path + "/events?"):
             self.reply()
             if not advance.is_set():
@@ -131,6 +150,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 master, slave = pty.openpty()
+if scenario == "replay":
+    import fcntl
+    import struct
+    import termios
+
+    session["status"] = "idle"
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 36, 0, 0))
 raw = bytearray()
 def wait(text):
     marker = text.encode()
@@ -145,7 +171,46 @@ def wait(text):
     return seen
 
 
+def exercise_replay():
+    # Drain the PTY while timing. Defer layout checks until after key echo.
+    wait("loading> ")
+    loading = time.perf_counter_ns()
+    assert history.wait(10)
+    released = time.perf_counter_ns()
+    advance.set()
+    wait("Reply first-0")
+    sent = time.perf_counter_ns()
+    os.write(master, b"k")
+    transcript = wait("\r\n> ")
+    ready = time.perf_counter_ns()
+    wait("k")
+    echo = time.perf_counter_ns()
+    os.write(master, b"eep")
+    redraw = wait("> keep")
+    typed = time.perf_counter_ns()
+    assert (
+        b"Reply second-2" in transcript
+        and transcript.count(b"terminal preview truncated") == 6
+    )
+    assert b"Command: cargo test" in transcript and b"**Completed" not in transcript, (
+        transcript[:600]
+    )
+    assert b"Reply " not in redraw and b"Completed checks" not in redraw
+    assert commands == ["control.claim"], commands
+    print(
+        f"PTY ms: launch to loading {(loading - launched) / 1e6:.2f}, "
+        f"live to composer {(ready - released) / 1e6:.2f}, "
+        f"queued key to echo {(echo - sent) / 1e6:.2f}, "
+        f"next draft redraw {(typed - echo) / 1e6:.2f}"
+    )
+    os.write(master, b"\x03\x04")
+    wait("detached")
+
+
 def exercise(proc):
+    if scenario == "replay":
+        exercise_replay()
+        return
     if scenario == "observe":
         wait("[observing")
         os.write(master, b"y\r")
@@ -250,6 +315,7 @@ else:
     args = []
 with server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    launched = time.perf_counter_ns()
     proc = subprocess.Popen([binary, "resume", *args, sid], cwd=root, env=env, stdin=slave,
                             stdout=slave, stderr=slave, start_new_session=True)
     try:

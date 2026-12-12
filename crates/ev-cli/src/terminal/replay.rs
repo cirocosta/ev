@@ -89,6 +89,74 @@ pub(super) fn clip(text: &str, bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Split the work in `print_block` for the narrow replay PTY fixture.
+    /// Report timings in release builds without imposing host-specific limits.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "release timing, run with --ignored --nocapture"]
+    fn profile_markdown_replay() {
+        use crate::terminal::feed;
+        use nix::sys::termios::{SetArg, cfmakeraw, tcgetattr, tcsetattr};
+        use std::fs::File;
+        use std::io::{self, Write as _};
+        use std::time::{Duration, Instant};
+
+        let sample = include_str!("../../tests/fixtures/replay.md");
+        let body = sample.repeat(16384 / sample.len() + 1);
+        let mut replay = Replay::default();
+        for turn in ["first", "second"] {
+            replay.turn();
+            for index in 0..3 {
+                let (kind, text) = feed::assistant(&format!("## Reply {turn}-{index}\n\n{body}"));
+                replay.push_block(Block::new(kind, text));
+            }
+        }
+        let blocks = replay.take("fixture", &Args::default());
+        assert_eq!(blocks.len(), 6);
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let mut mode = tcgetattr(&pty.slave).unwrap();
+        cfmakeraw(&mut mode);
+        tcsetattr(&pty.slave, SetArg::TCSANOW, &mode).unwrap();
+        let drain = std::thread::spawn(move || {
+            let mut master = File::from(pty.master);
+            if let Err(e) = io::copy(&mut master, &mut io::sink()) {
+                // Linux returns EIO after the last slave closes.
+                assert_eq!(e.raw_os_error(), Some(libc::EIO));
+            }
+        });
+        let mut out = io::LineWriter::new(File::from(pty.slave));
+        let mut layout = Vec::new();
+        let mut writes = Vec::new();
+        for pass in 0..=40 {
+            let mut grouping = feed::Grouping::default();
+            let mut render = Duration::ZERO;
+            let mut write = Duration::ZERO;
+            for block in &blocks {
+                let start = Instant::now();
+                let text = grouping.append_at(block, false, Some(36));
+                render += start.elapsed();
+                let start = Instant::now();
+                write!(out, "{}\r\n", text.replace('\n', "\r\n")).unwrap();
+                out.flush().unwrap();
+                write += start.elapsed();
+            }
+            if pass != 0 {
+                layout.push(render);
+                writes.push(write);
+            }
+        }
+        drop(out);
+        drain.join().unwrap();
+        for (label, mut samples) in [("Markdown layout", layout), ("PTY write and flush", writes)] {
+            samples.sort_unstable();
+            eprintln!(
+                "{label} for six replies: p50 {:?}, p95 {:?}",
+                samples[19], samples[37]
+            );
+        }
+    }
+
     #[test]
     fn replay_preserves_kinds_and_reconstructs_grouping_after_eviction() {
         let mut replay = Replay::default();
