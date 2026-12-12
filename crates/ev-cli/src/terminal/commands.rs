@@ -53,7 +53,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/status",
-                "Shows session settings and token usage. Includes the session ID, workspace, model and permissions.",
+                "Shows session settings and token usage. Includes the session ID, workspace, model, permissions and reported cache counts.",
             ),
             (
                 "/quit",
@@ -134,6 +134,16 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
 
 fn entries() -> impl Iterator<Item = HelpEntry> {
     COMMANDS.iter().flat_map(|(_, group)| group.iter().copied())
+}
+
+fn token_count(count: i64) -> String {
+    let mut number = count.to_string();
+    let mut at = number.len();
+    while at > 3 + usize::from(count < 0) {
+        at -= 3;
+        number.insert(at, ',');
+    }
+    number
 }
 
 fn name(syntax: &str) -> &str {
@@ -655,10 +665,23 @@ impl Ui<'_> {
         let model = format!("{} / {}", provider(settings), model(settings));
         let effort = effort(settings);
         let access = displayed(&settings.permissions, "not reported");
-        let tokens = format!(
+        let mut tokens = format!(
             "{} input  ·  {} output",
-            usage.input_tokens, usage.output_tokens
+            token_count(usage.input_tokens),
+            token_count(usage.output_tokens)
         );
+        // ended turns aggregate calls, including providers that omit cache
+        // counts. a zero here cannot distinguish a miss from an unknown.
+        let mut separator = "\n  ";
+        for (count, label) in [
+            (usage.cached_input_tokens, "cached input"),
+            (usage.cache_write_tokens, "written to cache"),
+        ] {
+            if count > 0 {
+                let _ = write!(tokens, "{separator}{} {label}", token_count(count));
+                separator = "  ·  ";
+            }
+        }
         if self.columns() < 56 {
             return format!(
                 "{freshness}Session  {remote}\n  {session}\nPlace\n  {place}\nModel\n  {model}\n  effort {effort}\nAccess   {access}\nReported tokens (ended turns)\n  {tokens}"

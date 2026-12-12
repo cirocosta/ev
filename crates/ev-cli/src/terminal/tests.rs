@@ -258,8 +258,35 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
     ui.state.usage.output_tokens = 140;
     assert_eq!(
         ui.session_status(),
-        "Session  abc  ·  dev\nPlace    container build on engine  ·  /work/shop\nModel    fixture / small Access  ·  effort high\nAccess   read-only\nReported tokens (ended turns)  4200 input  ·  140 output"
+        "Session  abc  ·  dev\nPlace    container build on engine  ·  /work/shop\nModel    fixture / small Access  ·  effort high\nAccess   read-only\nReported tokens (ended turns)  4,200 input  ·  140 output"
     );
+}
+
+#[test]
+fn status_distinguishes_reported_cache_counts_from_total_input() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.window = None;
+    ui.state.usage.input_tokens = 3_940_902;
+    ui.state.usage.output_tokens = 13_728;
+    assert!(!ui.session_status().contains("cached"));
+    ui.state.usage.cached_input_tokens = 3_877_632;
+    for columns in [36, 52, 80] {
+        ui.fallback_size = (columns, 20).into();
+        let status = ui.session_status();
+        assert!(
+            status.ends_with("3,940,902 input  ·  13,728 output\n  3,877,632 cached input"),
+            "{status}"
+        );
+    }
+    ui.state.usage.cache_write_tokens = 1_234;
+    assert!(
+        ui.session_status()
+            .ends_with("3,877,632 cached input  ·  1,234 written to cache")
+    );
+    ui.state.usage.cached_input_tokens = 0;
+    assert!(ui.session_status().ends_with("\n  1,234 written to cache"));
+    assert!(!ui.session_status().contains("cached input"));
 }
 
 #[test]

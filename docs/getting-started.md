@@ -287,7 +287,7 @@ is also sent as part of the text.
 | `/edits [--all] --file PATH` | Shows one recorded net patch from the attached session, including its server copy for a pod. Paste the path as printed by `/edits`, including spaces and backslash escapes. Observers can read it. The compact preview fits lines to the terminal and shows up to 24 patch rows. With `--all --file`, up to 1,024 retained rows wrap at the terminal edge. Both views show up to 4 KiB per row and report omissions. The server can omit patch lines or shorten long ones. |
 | `/queue [--all]` | Shows recorded inputs that are still waiting, oldest first. Use `--all` to see more than eight. |
 | `/queue edit [ID]` | Withdraws the latest waiting message sent by this terminal, or one with the given full input ID. The recorded withdrawal returns the message to an empty input prompt. Submitting it again gives it a new queue position. |
-| `/status` | Shows the session ID, server, workspace, model settings, permissions, and token counts reported by ended turns. Observers can read it while another client works. |
+| `/status` | Shows the session ID, server, workspace, model settings, permissions, and token counts for ended turns. Includes [prompt cache](prompt-cache.md) reads and writes when providers report positive counts. Cached input is part of total input. Observers can read it while another client works. |
 | `/quit`, `/exit` | Detaches. |
 | `/close` | Closes the session and exits. |
 | `/new` | Starts another session in the same directory with the same settings and switches to it. |
