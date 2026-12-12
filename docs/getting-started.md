@@ -245,7 +245,7 @@ Use Left, Right, Home, or End to inspect a long path. Enter inserts the
 whole path. Spaces and ordinary Unicode characters are inserted literally.
 Backslashes, control characters, and directional marks use printable escapes.
 
-For long file matches and idle drafts, the prompt shows where more text
+For long drafts, search queries and file matches, the prompt shows where more text
 is hidden. `«` means left, `»` means right, and `↔` means both.
 Moving the caret reveals the rest of the text.
 

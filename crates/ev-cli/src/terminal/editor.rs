@@ -595,8 +595,7 @@ impl Layout {
         use unicode_width::UnicodeWidthStr as _;
         // leave the last column untouched, including for the margin and prompt.
         let budget = columns.saturating_sub(1);
-        let message = prompt == "> " && rows > 1;
-        let idle_message = message && status.is_empty();
+        let idle_message = prompt == "> " && rows > 1 && status.is_empty();
         let short = if prompt.starts_with("approve") {
             "y/N> "
         } else if prompt.starts_with("retry yes") {
@@ -626,7 +625,7 @@ impl Layout {
             position.as_deref().unwrap_or(status),
             columns,
             rows,
-            idle_message || message && super::shell::command(draft).is_some(),
+            true,
         )
     }
 
@@ -879,13 +878,16 @@ mod tests {
         let mut draft = Draft::default();
         draft.set(&"x".repeat(100));
         for (prompt, short) in [
-            ("answer [blank skips]> ", "?> "),
-            ("approve [y/N]> ", "y/N> "),
+            ("answer [blank skips]> ", "?« "),
+            ("approve [y/N]> ", "y/N« "),
         ] {
             let narrow = Layout::new(&draft, prompt, "", 24, 24);
             assert_eq!(narrow.prompt, short);
             assert!(narrow.draft.width() >= 15, "{:?}", narrow.draft);
-            assert_eq!(Layout::new(&draft, prompt, "", 80, 24).prompt, prompt);
+            assert_eq!(
+                Layout::new(&draft, prompt, "", 80, 24).prompt,
+                prompt.replace('>', "«")
+            );
         }
     }
 
@@ -912,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_clipped_draft_shows_its_hidden_sides_in_the_prompt() {
+    fn clipped_drafts_show_their_hidden_sides_even_with_a_hint_or_a_single_row() {
         let mut draft = Draft::default();
         draft.set(&"0123456789".repeat(12));
         for (cursor, label) in [(0, "» "), (60, "↔ "), (120, "« ")] {
@@ -923,14 +925,21 @@ mod tests {
             assert_eq!(layout.status, "");
             assert_eq!(layout.footprint(40).rows_around_cursor(40), (1, 0));
             assert_eq!((layout.draft, layout.after), draft.display(38));
-            assert_eq!(Layout::new(&draft, "> ", "[thinking]", 40, 2).prompt, "> ");
-            for prompt in ["answer [blank skips]> ", "find> ", "loading> "] {
-                assert!(!matches!(
-                    Layout::new(&draft, prompt, "", 40, 2).prompt.as_str(),
-                    "↔ " | "« " | "» "
-                ));
+            for hint in ["[thinking]", "Right completes $fixture-note"] {
+                let active = Layout::new(&draft, "> ", hint, 40, 2);
+                assert_eq!(active.prompt, label);
+                assert_eq!(active.status.trim(), hint);
             }
-            assert_eq!(Layout::new(&draft, "> ", "", 40, 1).prompt, "> ");
+            for prompt in [
+                "answer [blank skips]> ",
+                "find> ",
+                "loading> ",
+                "retry yes [Enter]> ",
+            ] {
+                let row = Layout::new(&draft, prompt, "", 64, 2);
+                assert_eq!(row.prompt, prompt.replace("> ", label));
+            }
+            assert_eq!(Layout::new(&draft, "> ", "", 40, 1).prompt, label);
             assert_eq!(Layout::new(&draft, "> ", "", 160, 2).prompt, "> ");
         }
     }

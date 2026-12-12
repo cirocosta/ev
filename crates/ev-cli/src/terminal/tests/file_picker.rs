@@ -101,6 +101,9 @@ fn refining_a_match_restores_the_query_and_caret_and_requires_a_new_enter() {
     let row = ui.file_picker.as_ref().unwrap().layout(50, 4);
     assert_eq!(row.prompt, "file> ");
     assert_eq!(row.draft, " basil.rs ");
+    ui.paste(&"long".repeat(30));
+    let row = ui.file_picker.as_ref().unwrap().layout(32, 4);
+    assert_eq!(row.prompt, "file« ");
     assert_eq!(&*ui.draft, "parked");
     assert_eq!(
         listener.accept().unwrap_err().kind(),
