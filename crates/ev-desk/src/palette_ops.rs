@@ -154,13 +154,12 @@ impl Desk {
     fn open_palette(&mut self, scope: Scope) {
         let snap = Arc::clone(self.sidebar.snapshot());
         let others = self.palette_others();
-        let mut palette = Palette::with_waker(self.cx.waker.clone(), others, scope);
-        palette.set_machines(&snap.machines, machine_items(&snap.machines));
         let mut recent = FxHashMap::default();
         for (at, key) in self.used.iter().rev().enumerate() {
             recent.entry(key.clone()).or_insert(at);
         }
-        palette.set_recent(recent);
+        let mut palette = Palette::with_recent(self.cx.waker.clone(), others, scope, recent);
+        palette.set_machines(&snap.machines, machine_items(&snap.machines));
         palette.context = self
             .command_resource()
             .and_then(|resource| self.resource_owner(resource))

@@ -124,6 +124,8 @@ pub struct Item {
     pub hide_default: bool,
     /// A session that a parent started.
     pub worker: bool,
+    /// Tab recency at palette open, shared by every query.
+    recent: Option<usize>,
 }
 
 impl Item {
@@ -157,6 +159,7 @@ impl Item {
             target,
             hide_default: false,
             worker: false,
+            recent: None,
         }
     }
 
@@ -175,11 +178,12 @@ impl Item {
             target: Target::Session(key),
             hide_default: false,
             worker: false,
+            recent: None,
         }
     }
 
     /// The item of a listed session.
-    pub(crate) fn of_summary(summary: &Summary) -> Self {
+    fn of_summary(summary: &Summary, recent: &FxHashMap<SessionKey, usize>) -> Self {
         let label = if summary.title.trim().is_empty() {
             short(&summary.key.id).to_owned()
         } else {
@@ -202,6 +206,7 @@ impl Item {
         let mut item = Self::session(label, detail, context, summary.key.clone());
         item.hide_default = summary.status == SessionStatus::Closed;
         item.worker = worker;
+        item.recent = recent.get(&summary.key).copied();
         item
     }
 
@@ -220,6 +225,7 @@ impl Item {
             target: Target::File(path),
             hide_default: false,
             worker: false,
+            recent: None,
         }
     }
 
@@ -403,8 +409,6 @@ pub struct Palette {
     fresh: bool,
     /// Enter came while the list was not yet for the query.
     enter_queued: bool,
-    /// How recently each session was used.
-    recent: Arc<FxHashMap<SessionKey, usize>>,
     /// The count line, for the selection and the count it was made for.
     count: (Option<(Option<usize>, usize)>, String),
     /// The footer's line, for the list and the row it was made for.
@@ -465,9 +469,12 @@ impl Catalog {
 /// The sessions, the others and the files, in that order.
 type Groups = (Tree<Arc<Item>>, Arc<[Arc<Item>]>, Arc<[Arc<Item>]>);
 
-fn group(items: Vec<Item>) -> Groups {
+fn group(items: Vec<Item>, recent: &FxHashMap<SessionKey, usize>) -> Groups {
     let (mut sessions, mut others, mut files) = (Vec::new(), Vec::new(), Vec::new());
-    for item in items {
+    for mut item in items {
+        if let Target::Session(key) = &item.target {
+            item.recent = recent.get(key).copied();
+        }
         let item = Arc::new(item);
         match item.scope() {
             Scope::Sessions => sessions.push(item),
@@ -489,7 +496,16 @@ impl Palette {
     /// A palette over `items` in `scope` whose worker wakes the window
     /// through `waker`.
     pub fn with_waker(waker: Waker, items: Vec<Item>, scope: Scope) -> Self {
-        let (sessions, others, files) = group(items);
+        Self::with_recent(waker, items, scope, FxHashMap::default())
+    }
+
+    pub(crate) fn with_recent(
+        waker: Waker,
+        items: Vec<Item>,
+        scope: Scope,
+        recent: FxHashMap<SessionKey, usize>,
+    ) -> Self {
+        let (sessions, others, files) = group(items, &recent);
         let mut palette = Self {
             catalog: Catalog {
                 sessions,
@@ -503,7 +519,7 @@ impl Palette {
                 changes: Vec::new(),
             },
             ranked: Arc::new(Ranked::empty()),
-            ranker: Ranker::new(waker),
+            ranker: Ranker::new(waker, recent),
             selected: None,
             disarmed: false,
             moved: false,
@@ -513,7 +529,6 @@ impl Palette {
             text: String::new(),
             fresh: false,
             enter_queued: false,
-            recent: Arc::default(),
             count: (None, String::new()),
             footer: (None, String::new()),
             query: TextFieldState::new(),
@@ -639,12 +654,6 @@ impl Palette {
         matches!(self.effective_scope, Scope::All | Scope::Sessions)
     }
 
-    /// How recently each session was used, for the order of
-    /// suggestions and of equal matches.
-    pub(crate) fn set_recent(&mut self, recent: FxHashMap<SessionKey, usize>) {
-        self.recent = Arc::new(recent);
-    }
-
     /// Whether the session items fall behind `generation` of the
     /// directory and the scope has use for them.
     pub(crate) fn sessions_behind(&self, generation: u64) -> bool {
@@ -688,7 +697,7 @@ impl Palette {
             let items = snap
                 .rows
                 .range(change.new.clone())
-                .map(|summary| Arc::new(Item::of_summary(summary)))
+                .map(|summary| self.ranker.session(summary))
                 .collect::<Vec<_>>();
             catalog.sessions.splice(change.old.clone(), items);
         }
@@ -764,7 +773,6 @@ impl Palette {
             scope: self.effective_scope,
             query: Arc::clone(&self.wanted),
             context: self.context.clone(),
-            recent: Arc::clone(&self.recent),
             prev: Some(Arc::clone(&self.ranked)),
             keep: self.target_to_keep(),
         });

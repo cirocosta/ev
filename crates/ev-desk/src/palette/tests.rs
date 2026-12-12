@@ -327,6 +327,35 @@ fn one_changed_session_costs_the_same_items_for_a_thousand_and_fifty_thousand() 
 }
 
 #[test]
+fn recency_follows_the_session_when_directory_items_change() {
+    let waker = Waker::new(Arc::new(AtomicBool::new(false)), Arc::new(|| {}));
+    let recent = [(key(980), 0), (key(940), 1)].into_iter().collect();
+    let mut palette = Palette::with_recent(waker, Vec::new(), Scope::All, recent);
+    let mut rows: Tree<_> = (0..1_000).map(|i| summary(i, "matching")).collect();
+    palette.sync_sessions(&directory(&rows, 1));
+    palette.settle();
+    assert_eq!(palette.enter(), Some(Target::Session(key(980))));
+    palette.filter("mat");
+    palette.settle();
+    assert_eq!(palette.enter(), Some(Target::Session(key(980))));
+
+    // the first edit rebuilds a recent session, the second replaces it
+    // with a new key at the same position.
+    rows.set(980, summary(980, "match renamed"));
+    palette.sync_sessions(&directory(&rows, 2));
+    palette.settle();
+    assert_eq!(palette.enter(), Some(Target::Session(key(980))));
+    rows.set(980, summary(1001, "matching"));
+    palette.sync_sessions(&directory(&rows, 3));
+    palette.settle();
+    assert!(palette.disarmed());
+    assert_eq!(palette.row(0).unwrap().target, Target::Session(key(940)));
+    palette.filter("");
+    palette.settle();
+    assert_eq!(palette.enter(), Some(Target::Session(key(940))));
+}
+
+#[test]
 fn a_scope_that_does_not_search_sessions_builds_and_refreshes_none() {
     let (mut palette, mut rows) = over(2_000);
     palette.choose_scope(Scope::Files);
