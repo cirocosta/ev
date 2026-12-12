@@ -337,9 +337,9 @@ fn complete_suffix(text: &str) -> &str {
     ""
 }
 
-// Ui::print indents by two cells. Leave one more for the terminal's wrap
+// The feed indents by two cells. Leave one more for the terminal's wrap
 // margin and distinguish hard wraps from newlines emitted by the process.
-fn wrap_output(text: &str, columns: usize) -> String {
+pub(super) fn wrap_output(text: &str, columns: usize) -> String {
     let width = columns.saturating_sub(3);
     let mut rows = Vec::new();
     for line in text.lines() {
@@ -380,11 +380,7 @@ impl Ui<'_> {
         };
         self.remember(command);
         self.draft.clear();
-        if self.tty {
-            self.print(&wrap_output(&text, usize::from(self.columns())))
-        } else {
-            self.print(&text)
-        }
+        self.print_block(&feed::Block::new(feed::Kind::ShellOutput, text))
     }
 }
 
@@ -439,6 +435,23 @@ mod tests {
             "message",
             &json!({"role":"tool","human_shell":true,
             "tool_call_id":id,"text":value.to_string()}),
+        );
+    }
+
+    #[test]
+    fn each_lookup_has_a_separate_heading_and_a_literal_body() {
+        let mut group = feed::Grouping::default();
+        let block = feed::Block::new(
+            feed::Kind::ShellOutput,
+            "Shell output sh2 — exit 0\n│ **literal**\n│ \u{1b}[2J".into(),
+        );
+        let colored = group.append_at(&block, true, Some(40));
+        assert!(colored.starts_with("  \x1b[1;36mShell output sh2 — exit 0\x1b[0m\n"));
+        assert!(colored.contains("**literal**") && !colored.contains("\x1b[2J"));
+        let plain = group.append_at(&block, false, Some(40));
+        assert_eq!(
+            plain,
+            "\n  Shell output sh2 — exit 0\n  │ **literal**\n  │ \\u{1b}[2J"
         );
     }
 

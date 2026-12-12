@@ -8,6 +8,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 pub(super) enum Kind {
     Banner,
     Report,
+    ShellOutput,
     Attention,
     Patch,
     Submission,
@@ -106,6 +107,17 @@ impl Grouping {
                 .collect::<Vec<_>>()
                 .join("\n"),
             Kind::Report | Kind::Attention => report(text, columns, color, block.kind),
+            Kind::ShellOutput => {
+                let (title, body) = text.split_once('\n').unwrap_or((text, ""));
+                let mut shown = report(title, columns, color, Kind::Report);
+                if !body.is_empty() {
+                    let wrapped = columns.map(|width| super::output::wrap_output(body, width));
+                    let body = self::block(" ", wrapped.as_deref().unwrap_or(body));
+                    shown.push('\n');
+                    shown.push_str(&styled(&body, color));
+                }
+                shown
+            }
             Kind::Banner => banner(text, columns, color),
             Kind::Submission if color && text.starts_with('>') => {
                 format!("\x1b[1;36m>\x1b[0m{}", super::display_text(&text[1..]))
