@@ -294,18 +294,7 @@ impl Ui<'_> {
                 parts.push("working".into());
             }
             if !parts.is_empty() {
-                let status = display_text_with(&parts.join("; "), layout_control);
-                preview = format!("[{status}] ");
-                if interruptible {
-                    let editing = !self.draft.is_empty() && !self.draft.starts_with('/');
-                    let keys = " Enter steer  ·  Tab queue  ·  Esc interrupt";
-                    let room = columns.saturating_sub(3 + preview.width());
-                    if editing && keys.width() <= room {
-                        preview.push_str(keys);
-                    } else if " Esc interrupt".len() <= room {
-                        preview.push_str(" Esc interrupt");
-                    }
-                }
+                preview = self.activity_line(&parts, interruptible, columns);
             } else if self.live
                 && self.reconnect == super::Reconnect::None
                 && !self.transition
@@ -317,6 +306,22 @@ impl Ui<'_> {
             }
         }
         (preview, None)
+    }
+
+    fn activity_line(&self, parts: &[String], interruptible: bool, columns: usize) -> String {
+        let status = display_text_with(&parts.join("; "), layout_control);
+        let mut preview = format!("[{status}] ");
+        if interruptible {
+            let editing = !self.draft.is_empty() && !self.draft.starts_with('/');
+            let keys = " Enter steer  ·  Tab queue  ·  Esc interrupt";
+            let room = columns.saturating_sub(3 + preview.width());
+            if editing && keys.width() <= room {
+                preview.push_str(keys);
+            } else if " Esc interrupt".len() <= room {
+                preview.push_str(" Esc interrupt");
+            }
+        }
+        preview
     }
 
     pub(super) fn attention_waiting(&self) -> bool {
