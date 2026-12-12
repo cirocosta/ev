@@ -148,16 +148,14 @@ impl Listing {
                 let visible = editor::fit(&row.details, budget);
                 if visible.len() == row.details.len() {
                     line.push_str(&visible);
-                } else if let Some((offset, range)) = &row.focus
-                    && let (prefix, field) = row.details.split_at(*offset)
-                    && prefix.width() < budget
-                {
-                    line.push_str(prefix);
-                    line.push_str(&match_excerpt(
-                        field,
-                        range.clone(),
-                        budget - prefix.width(),
-                    ));
+                } else if let Some((offset, range)) = &row.focus {
+                    let (status, field) = row.details.split_at(*offset);
+                    let mut space = budget;
+                    if status.width() + field[range.clone()].width() <= budget {
+                        line.push_str(status);
+                        space -= status.width();
+                    }
+                    line.push_str(&match_excerpt(field, range.clone(), space));
                 } else {
                     line.push_str(&editor::fit(&row.details, budget - 1));
                     line.push('…');
@@ -432,6 +430,25 @@ mod tests {
         assert!(line.starts_with("12345678  idle  "), "{line}");
         assert!(line.contains("sample"), "{line}");
         assert!(line.contains('…'), "{line}");
+    }
+
+    #[test]
+    fn a_narrow_current_session_spends_status_cells_on_the_match() {
+        let id = "12345678000000000000000000000000";
+        let rows = [row(id, 1, "Inspect a long path/to/sample/project")];
+        let list = Listing::new(&rows, id, false, Some("sample"));
+        assert_eq!(
+            list.render(27).lines().nth(1),
+            Some("12345678 (here)  …sample…")
+        );
+        for columns in 25..=54 {
+            let text = list.render(columns);
+            let row = text.lines().nth(1).unwrap();
+            assert!(row.starts_with("12345678 (here)  "), "{row}");
+            assert!(row.contains("sample"), "{columns}: {row}");
+            assert!(row.width() + 2 <= usize::from(columns), "{columns}: {row}");
+            assert_eq!(row.contains("idle  "), columns >= 31, "{columns}: {row}");
+        }
     }
 
     #[test]
