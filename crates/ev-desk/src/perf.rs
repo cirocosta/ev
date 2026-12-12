@@ -199,6 +199,11 @@ impl Spec {
 
 /// A presenter the world can wait on after a sample.
 trait Present: Presenter + 'static {
+    /// A tracked presenter starts at zero before its first submission.
+    fn gpu_serial(&self) -> Option<u64> {
+        None
+    }
+
     /// Waits until the GPU has finished what was submitted.
     fn idle(&self) {}
 }
@@ -207,6 +212,10 @@ impl Present for NullPresenter {}
 
 #[cfg(target_os = "macos")]
 impl Present for ev_ui::MetalPresenter {
+    fn gpu_serial(&self) -> Option<u64> {
+        Some(self.serial())
+    }
+
     fn idle(&self) {
         assert!(self.wait_idle(), "benchmark GPU wait timed out");
     }
@@ -334,7 +343,7 @@ impl Measured {
 /// The frame counters just before the timed work.
 struct FrameStart {
     frames: u64,
-    serial: u64,
+    serial: Option<u64>,
 }
 
 impl FrameStart {
@@ -348,16 +357,22 @@ impl FrameStart {
         if stats.frames != self.frames + 1 {
             return None;
         }
-        // the driver's GPU time can belong to an earlier submission. only
-        // use the completed time for this frame, excluding reuse and captures.
+        // the driver's GPU time can belong to an earlier submission.
+        // these samples never request captures. require one completion
+        // per Metal submission, including the first, or fail the round.
         let mut stats = *stats;
         stats.gpu_time = match presentation {
-            Some(Presentation::Submitted) if serial == self.serial + 1 => Some(
+            Some(Presentation::Submitted) => self.serial.map(|before| {
+                assert_eq!(
+                    before.checked_add(1),
+                    Some(serial),
+                    "expected exactly one Metal submission after serial {before}"
+                );
                 gpu_time
                     .filter(|elapsed| !elapsed.is_zero())
-                    .expect("Metal submission has no valid GPU time"),
-            ),
-            Some(Presentation::Submitted) | None => None,
+                    .expect("Metal submission has no valid GPU time")
+            }),
+            None => None,
             Some(outcome) => panic!("benchmark draw did not submit: {outcome:?}"),
         };
         Some(stats)
@@ -374,6 +389,7 @@ struct Sums {
     worst_allocs: u64,
     draw_calls: f64,
     instances: f64,
+    submitted_frames: u32,
     gpu_frames: u32,
     gpu_time: Duration,
 }
@@ -390,6 +406,7 @@ impl Sums {
         self.worst_allocs = self.worst_allocs.max(allocs);
         self.draw_calls += f64::from(stats.render.draw_calls);
         self.instances += f64::from(stats.render.instances);
+        self.submitted_frames += u32::from(!stats.render.skipped);
         if let Some(gpu) = stats.gpu_time {
             self.gpu_frames += 1;
             self.gpu_time += gpu;
@@ -415,6 +432,7 @@ impl Sums {
         note("allocs_worst_frame", self.worst_allocs as f64);
         note("draw_calls", self.draw_calls / self.frames);
         note("instances", self.instances / self.frames);
+        note("submitted_frames", f64::from(self.submitted_frames));
         note("gpu_frames", f64::from(self.gpu_frames));
         if self.gpu_frames != 0 {
             note(
@@ -439,7 +457,7 @@ impl<P: Present> World<P> {
         let driver = self.script.handler();
         let before = FrameStart {
             frames: driver.stats().frames,
-            serial: driver.presenter().serial(),
+            serial: driver.presenter().gpu_serial(),
         };
         let (_, sample) = ev_gauge::measure(|| work(&mut self.script, self.window));
         let driver = self.script.handler();
