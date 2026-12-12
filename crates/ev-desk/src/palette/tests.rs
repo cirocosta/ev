@@ -467,6 +467,50 @@ fn files_build_no_session_items_and_sessions_no_file_items() {
 }
 
 #[test]
+fn enter_waits_for_matching_sessions_when_the_first_catalog_is_building() {
+    let mut palette = Palette::new(
+        vec![Item::new(
+            "Action",
+            "Quit".into(),
+            String::new(),
+            Target::Action(Action::Quit),
+        )],
+        Scope::All,
+    );
+    let (parked, reached) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let released = Mutex::new(released);
+    palette.hook(Arc::new(move |kind, _| {
+        if kind == "build" {
+            parked.send(()).expect("reader");
+            let _ = released.lock().expect("channel").recv();
+        }
+    }));
+    let rows = (0..1_000)
+        .map(|i| summary(i, if i == 999 { "Quit" } else { "other" }))
+        .collect();
+    palette.sync_sessions(&directory(&rows, 1));
+    reached
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("build parked");
+    assert!(!palette.current());
+    palette.filter("action:quit");
+    assert_eq!(palette.enter(), Some(Target::Action(Action::Quit)));
+    palette.filter("quit");
+    let pending = (
+        palette.enter(),
+        palette.current(),
+        palette.take_queued_enter(),
+    );
+    release.send(()).expect("worker");
+    assert_eq!(pending, (None, false, false));
+    palette.settle();
+    assert!(palette.take_queued_enter());
+    assert_eq!(palette.enter(), Some(Target::Session(key(999))));
+    assert!(!palette.take_queued_enter());
+}
+
+#[test]
 fn a_result_for_a_superseded_query_is_never_shown() {
     use std::sync::mpsc;
     let (mut palette, _rows) = over(2_000);
