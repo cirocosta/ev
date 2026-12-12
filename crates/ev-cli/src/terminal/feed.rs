@@ -54,9 +54,9 @@ impl Grouping {
         self.0 = Some(block.kind);
         let wrapped;
         let text = if let Some(width) = columns
-            && matches!(block.kind, Kind::Submission | Kind::User)
+            && matches!(block.kind, Kind::Submission | Kind::User | Kind::Banner)
         {
-            wrapped = wrap_input(&block.text, width);
+            wrapped = wrap_gutter(&block.text, width);
             &wrapped
         } else {
             &block.text
@@ -140,7 +140,7 @@ pub(super) fn wrap_line(text: &str, width: usize, words: bool) -> Vec<std::ops::
     rows
 }
 
-fn wrap_input(text: &str, columns: usize) -> String {
+fn wrap_gutter(text: &str, columns: usize) -> String {
     let plain = super::display_text_with(text, super::layout_control).replace('\t', "    ");
     let mut rows = Vec::new();
     for line in plain.split('\n') {
@@ -580,6 +580,14 @@ mod tests {
                 width,
             )
         }
+    }
+
+    #[test]
+    fn narrow_banner_keeps_the_whole_id_on_a_continuation_line() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let block = Block::new(Kind::Banner, format!("  session: {id}"));
+        let output = Grouping::default().append_at(&block, false, Some(42));
+        assert_eq!(output, format!("  session:\n  {id}"));
     }
 
     #[test]

@@ -591,12 +591,24 @@ impl<'a> Ui<'a> {
         } else {
             "ev"
         };
-        let title = format!("{mode}  ·  {}  ·  model: {}", field(access), field(&model));
-        let shortcuts = "/help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach";
-        let keys = if !self.passive && shortcuts.chars().count() + 2 < usize::from(self.columns()) {
-            shortcuts
+        use unicode_width::UnicodeWidthStr as _;
+        let width = usize::from(self.columns()).saturating_sub(3);
+        let mut title = format!("{mode}  ·  {}", field(access));
+        let model = format!("model: {}", field(&model));
+        title.push_str(if title.width() + 5 + model.width() <= width {
+            "  ·  "
         } else {
-            "/help lists commands; Ctrl-D detaches"
+            "\n  "
+        });
+        title.push_str(&model);
+        let shortcuts = "/help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach";
+        let compact = "/help lists commands; Ctrl-D detaches";
+        let keys = if !self.passive && shortcuts.width() <= width {
+            shortcuts
+        } else if compact.width() <= width {
+            compact
+        } else {
+            "/help  ·  Ctrl-D detach"
         };
         self.print_block(&feed::Block::new(
             feed::Kind::Banner,

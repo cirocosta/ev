@@ -443,7 +443,7 @@ def text(start=0):
 def client(*args):
     return subprocess.Popen([binary, *args], cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
 def session_id(start=0):
-    return re.search(r'session: ([a-f0-9]+)', text(start)).group(1)
+    return re.search(r'session:\s+([a-f0-9]+)', text(start)).group(1)
 def session(id):
     return request('GET', '/v1/sessions/'+id)
 def ended(process, label):
