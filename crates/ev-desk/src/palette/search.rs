@@ -31,7 +31,7 @@ impl Query {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Rank {
     not_exact: bool,
     pub metadata: usize,
@@ -107,6 +107,19 @@ fn score(key: &str, query: &str) -> Option<Match> {
     }
     if key.starts_with(query) {
         return Some(contiguous(1, 0));
+    }
+    // a single ASCII byte cannot overlap itself or span gaps. only
+    // inspect word boundaries where the byte actually occurs.
+    if let &[byte] = query.as_bytes() {
+        let mut hits = key.match_indices(char::from(byte));
+        let (first, _) = hits.next()?;
+        if boundary(key, first) {
+            return Some(contiguous(2, first));
+        }
+        return Some(match hits.find(|&(at, _)| boundary(key, at)) {
+            Some((at, _)) => contiguous(2, at),
+            None => contiguous(3, first),
+        });
     }
     if let Some(first) = key.find(query) {
         if boundary(key, first) {
@@ -316,6 +329,17 @@ mod tests {
         assert_eq!(score("a---b", "--").unwrap().class, 2);
         assert_eq!(score("a---b", "--").unwrap().start, 2);
         assert_eq!(ranked("bar", &[("foobar bar", ""), ("foobar", "")]), [0, 1]);
+    }
+
+    #[test]
+    fn single_ascii_byte_prefers_the_first_boundary_in_utf8() {
+        assert_eq!(score("1", "1").unwrap().class, 0);
+        assert_eq!(score("12", "1").unwrap().class, 1);
+        let found = score("é1x1·1 1", "1").unwrap();
+        assert_eq!((found.class, found.start, found.end), (2, 7, 8));
+        let found = score("é1x1", "1").unwrap();
+        assert_eq!((found.class, found.start, found.end), (3, 2, 3));
+        assert_eq!(score("资料", "1"), None);
     }
 
     #[test]

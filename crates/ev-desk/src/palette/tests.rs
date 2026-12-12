@@ -273,6 +273,64 @@ fn restrictive_query_extensions_agree_with_full_scans() {
     assert_eq!(labels(&narrowed), labels(&full));
 }
 
+#[test]
+fn tied_scores_keep_tab_worker_and_corpus_order_when_narrowing() {
+    let names = ["main", "a main", "domain", "make index", "资料", "État"];
+    let mut items: Vec<_> = (0..1_000)
+        .map(|i| {
+            let mut row = session(i, names[i % names.len()]);
+            row.worker = i % 5 == 0;
+            row
+        })
+        .collect();
+    items.push(Item::new(
+        "Action",
+        "main".into(),
+        String::new(),
+        Target::Action(Action::Files),
+    ));
+    items.extend(["main", "map/main", "domain", "make index"].map(|p| Item::file(p.into())));
+    let waker = Waker::new(Arc::new(AtomicBool::new(false)), Arc::new(|| {}));
+    let recent: FxHashMap<_, _> = [(key(60), 3), (key(48), 3), (key(42), 0)]
+        .into_iter()
+        .collect();
+    let mut palette = Palette::with_recent(waker, items, Scope::All, recent.clone());
+    palette.settle();
+    let corpus = Arc::clone(&palette.ranked.corpus);
+    for scope in [Scope::All, Scope::Sessions, Scope::Files, Scope::Actions] {
+        palette.switch_to(scope);
+        palette.settle();
+        for text in ["m", "ma", "mai", "main", "资料", "ét", "ev mac", "z"] {
+            let query = Query::new(text);
+            let mut expected = Vec::new();
+            let end = corpus.sessions.len() + corpus.others.len() + corpus.files.len();
+            for i in 0..u32::try_from(end).unwrap() {
+                let item = corpus.item(i).unwrap();
+                if !(item.scope() == scope || scope == Scope::All && item.scope() != Scope::Files) {
+                    continue;
+                }
+                if let Some(rank) = search::rank(&item.name_key, &item.key, &query) {
+                    let tie = match &item.target {
+                        Target::Session(k) => (
+                            false,
+                            recent.get(k).copied().unwrap_or(usize::MAX),
+                            item.worker,
+                            i,
+                        ),
+                        _ => (true, 0, false, i),
+                    };
+                    expected.push((rank, tie));
+                }
+            }
+            expected.sort_unstable();
+            palette.filter(text);
+            palette.settle();
+            let order: Vec<_> = expected.into_iter().map(|(_, (_, _, _, i))| i).collect();
+            assert_eq!(palette.ranked.order, order, "{scope:?} {text}");
+        }
+    }
+}
+
 fn summary(i: usize, title: &str) -> Arc<Summary> {
     Arc::new(Summary {
         key: key(i),

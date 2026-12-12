@@ -537,11 +537,47 @@ fn walk(corpus: &Corpus, scope: Scope) -> impl Iterator<Item = (usize, &Arc<Item
 /// How often a search checks whether a newer one was asked for.
 const CHECK_EVERY: usize = 2048;
 
+/// Matches with the same score. A full walk visits each partition in
+/// corpus order, so only recent tabs need sorting. A narrowed search
+/// visits the previous result in score order and must restore ties.
+#[derive(Default)]
+struct Ties {
+    recent: Vec<(usize, bool, u32)>,
+    plain: Vec<u32>,
+    workers: Vec<u32>,
+    others: Vec<u32>,
+}
+
+impl Ties {
+    fn push(&mut self, at: usize, item: &Item) {
+        let at = u32::try_from(at).unwrap_or(u32::MAX);
+        if item.scope() != Scope::Sessions {
+            self.others.push(at);
+        } else if let Some(recent) = item.recent {
+            self.recent.push((recent, item.worker, at));
+        } else if item.worker {
+            self.workers.push(at);
+        } else {
+            self.plain.push(at);
+        }
+    }
+
+    fn append(mut self, order: &mut Vec<u32>, narrow: bool) {
+        self.recent.sort_unstable();
+        order.extend(self.recent.into_iter().map(|(_, _, at)| at));
+        for mut rows in [self.plain, self.workers, self.others] {
+            if narrow {
+                rows.sort_unstable();
+            }
+            order.append(&mut rows);
+        }
+    }
+}
+
 /// Matches and orders the corpus for the job's query; `None` when a
 /// newer search was asked for meanwhile.
 fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
     let corpus = &job.corpus;
-    let sessions = corpus.sessions.len();
     let included = |item: &Item| match job.scope {
         Scope::All => item.scope() != Scope::Files,
         scope => item.scope() == scope,
@@ -553,25 +589,20 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
         order = suggestions(job, &included, &mut seen);
     } else {
         let stale = || shared.lock().rank.wanted != seq;
-        let tie = |at: usize, item: &Item| -> (u8, usize, bool, u32) {
-            let at32 = u32::try_from(at).unwrap_or(u32::MAX);
-            if at < sessions {
-                (0, item.recent.unwrap_or(usize::MAX), item.worker, at32)
-            } else {
-                (1, 0, false, at32)
-            }
-        };
-        let mut scored: Vec<(Rank, (u8, usize, bool, u32))> = Vec::new();
+        let mut scored = FxHashMap::<Rank, Ties>::default();
+        let mut hits = 0;
         let narrow = job.prev.as_ref().filter(|prev| {
             prev.corpus.id == corpus.id
                 && prev.scope == job.scope
+                && prev.order.len() < corpus.candidates(job.scope)
                 && !prev.query.text.is_empty()
                 && job.query.text.len() > prev.query.text.len()
                 && job.query.text.starts_with(&prev.query.text)
         });
         let mut score = |at: usize, item: &Item| {
             if let Some(rank) = search::rank(&item.name_key, &item.key, &job.query) {
-                scored.push((rank, tie(at, item)));
+                hits += 1;
+                scored.entry(rank).or_default().push(at, item);
             }
         };
         if let Some(prev) = narrow {
@@ -596,8 +627,12 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
                 }
             }
         }
-        scored.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-        order.extend(scored.iter().map(|(_, (_, _, _, at))| *at));
+        let mut scores: Vec<_> = scored.into_iter().collect();
+        scores.sort_unstable_by_key(|(rank, _)| *rank);
+        order.reserve(hits);
+        for (_, ties) in scores {
+            ties.append(&mut order, narrow.is_some());
+        }
     }
     #[cfg(feature = "probe")]
     shared.visited.fetch_add(seen as u64, Ordering::Relaxed);
@@ -629,8 +664,7 @@ fn suggestions(job: &Job, included: &dyn Fn(&Item) -> bool, seen: &mut usize) ->
     };
     // recently used first, then the sessions that are not workers, then
     // the workers, each in the directory's order
-    let mut used: Vec<(usize, bool, u32)> = Vec::new();
-    let (mut plain, mut workers) = (Vec::new(), Vec::new());
+    let mut ties = Ties::default();
     let (in_sessions, in_others, in_files) = groups(job.scope);
     for (at, item) in
         corpus
@@ -643,17 +677,10 @@ fn suggestions(job: &Job, included: &dyn Fn(&Item) -> bool, seen: &mut usize) ->
         if !included(item) || hidden(item) {
             continue;
         }
-        let at = u32::try_from(at).unwrap_or(u32::MAX);
-        match item.recent {
-            Some(recent) => used.push((recent, item.worker, at)),
-            None if item.worker => workers.push(at),
-            None => plain.push(at),
-        }
+        ties.push(at, item);
     }
-    used.sort_unstable();
-    let mut ordered: Vec<u32> = used.into_iter().map(|(_, _, at)| at).collect();
-    ordered.extend(plain);
-    ordered.extend(workers);
+    let mut ordered = Vec::new();
+    ties.append(&mut ordered, false);
     let others = corpus.others.len();
     let rest = (sessions..sessions + if in_others { others } else { 0 })
         .chain(sessions + others..sessions + others + if in_files { corpus.files.len() } else { 0 })
