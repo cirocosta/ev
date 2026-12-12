@@ -24,6 +24,30 @@ use ev_host::Event;
 #[global_allocator]
 static ALLOC: Counting = Counting;
 
+#[test]
+fn distinct_palette_scores_do_not_allocate_per_match() {
+    use ev_desk::palette::{Item, Palette, Scope};
+
+    // 256 entries rank on this thread. each title puts z at a new offset.
+    let items = (0..256)
+        .map(|i| {
+            Item::session(
+                "x".repeat(i + 1) + " z",
+                String::new(),
+                String::new(),
+                ev_live::SessionKey::new("desk", &i.to_string()),
+            )
+        })
+        .collect();
+    let mut palette = Palette::new(items, Scope::Sessions);
+    let before = thread_counts().0;
+    palette.filter("z");
+    let made = thread_counts().0 - before;
+    assert!(palette.current());
+    assert_eq!(palette.len(), 256);
+    assert!(made < 32, "{made} allocations for 256 distinct scores");
+}
+
 /// The label of the feed's jump control.
 const PILL: &str = "Jump to latest";
 
