@@ -614,7 +614,15 @@ impl Layout {
             },
             budget,
         );
-        Self::with_label(draft, prompt, status, columns, rows, idle_message)
+        let position = idle_message.then(|| draft.position_hint(columns.saturating_sub(3)));
+        Self::with_label(
+            draft,
+            prompt,
+            position.as_deref().unwrap_or(status),
+            columns,
+            rows,
+            idle_message,
+        )
     }
 
     pub(super) fn with_label(
@@ -623,22 +631,18 @@ impl Layout {
         status: &str,
         columns: usize,
         rows: u16,
-        idle_message: bool,
+        mark_hidden: bool,
     ) -> Self {
         use unicode_width::UnicodeWidthStr as _;
         let budget = columns.saturating_sub(1);
         let view = draft.view(columns.saturating_sub(prompt.width()));
-        let status = if idle_message {
-            draft.position_hint(columns.saturating_sub(3))
-        } else {
-            super::display_text(bounded_prefix(status)).replace(['\n', '\t'], " ")
-        };
         let status = if rows > 1 {
+            let status = super::display_text(bounded_prefix(status)).replace(['\n', '\t'], " ");
             fit(&format!("  {status}"), budget).trim_end().to_owned()
         } else {
             String::new()
         };
-        if idle_message && prompt == "> " {
+        if mark_hidden && prompt.ends_with("> ") {
             // Keep the hint on the cursor row when a short pane shrinks into scrollback.
             let marker = match (view.before_hidden, view.after_hidden) {
                 (true, true) => "↔ ",
@@ -646,7 +650,7 @@ impl Layout {
                 (false, true) => "» ",
                 (false, false) => "> ",
             };
-            marker.clone_into(&mut prompt);
+            prompt.replace_range(prompt.len() - 2.., marker);
         }
         Self {
             leading_gap: rows > 1 + u16::from(!status.is_empty()),

@@ -343,7 +343,7 @@ fn a_one_row_pod_picker_keeps_the_position_and_partial_listing_visible() {
     let row = picker.layout(36, 1);
     assert_eq!(row.prompt, "1/8+ partial pod> ");
     assert_eq!(row.draft, "a/basil-0界");
-    assert_eq!(picker.layout(14, 1).prompt, "1/8+> ");
+    assert_eq!(picker.layout(14, 1).prompt, "1/8+« ");
     assert_eq!(picker.layout(3, 1).prompt, "1");
     assert_eq!(row.status, "");
 }
@@ -368,12 +368,19 @@ fn a_narrow_picker_can_reveal_which_directory_a_matching_name_belongs_to() {
     let view = |ui: &Ui<'_>| ui.file_picker.as_ref().unwrap().layout(36, 1).draft;
     let tail = view(&ui);
     assert!(tail.ends_with("settings.json"));
+    let label = |ui: &Ui<'_>| ui.file_picker.as_ref().unwrap().layout(36, 1).prompt;
+    assert_eq!(label(&ui), "1/2« ");
     key(&mut ui, KeyCode::Down);
     assert_eq!(view(&ui), tail);
     let tail_token = ui.paint_prompt();
     ui.key_read(KeyCode::Home.into(), tail_token).unwrap();
     ui.key_read(KeyCode::Enter.into(), tail_token).unwrap();
     assert!(view(&ui).starts_with("web/"));
+    assert_eq!(label(&ui), "2/2» ");
+    for _ in 0..25 {
+        key(&mut ui, KeyCode::Right);
+    }
+    assert_eq!(label(&ui), "2/2↔ ");
     assert_eq!(ui.draft.display(50), parked);
     key(&mut ui, KeyCode::Up);
     key(&mut ui, KeyCode::Home);

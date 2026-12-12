@@ -92,7 +92,7 @@ impl Picker {
             self.hint(columns),
             columns,
             rows,
-            false,
+            matches!(self.stage, Stage::Matches(..)),
         )
     }
 

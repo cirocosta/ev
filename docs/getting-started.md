@@ -235,9 +235,9 @@ Use Left, Right, Home, or End to inspect a long path. Enter inserts the
 whole path. Spaces and ordinary Unicode characters are inserted literally.
 Backslashes, control characters, and directional marks use printable escapes.
 
-When a draft is wider than the terminal, the idle prompt shows where more
-text is hidden. `«` means left, `»` means right, and `↔` means both.
-Moving the caret reveals the rest of the draft.
+For long file matches and idle drafts, the prompt shows where more text
+is hidden. `«` means left, `»` means right, and `↔` means both.
+Moving the caret reveals the rest of the text.
 
 For a multiline draft, the idle status row shows your current line and
 the total, such as `line 2/3`. Use Ctrl-P and Ctrl-N to move between lines.
