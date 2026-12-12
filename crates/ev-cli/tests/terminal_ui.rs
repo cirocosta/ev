@@ -38,6 +38,21 @@ fn pty_script(script: &str, args: &[&str]) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    if !output.stdout.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&output.stdout));
+    }
+}
+
+#[test]
+fn terminal_keys_during_markdown_replay_reach_the_first_live_draft() {
+    pty_script(
+        include_str!("approval_pty.py"),
+        &[
+            &ev_protocol::API.to_string(),
+            "replay",
+            include_str!("fixtures/replay.md"),
+        ],
+    );
 }
 
 #[test]
@@ -298,6 +313,16 @@ fn an_interrupt_names_the_shells_that_keep_running() {
 }
 
 #[test]
+fn a_pending_file_approval_shows_the_proposal_live_and_on_resume() {
+    client_notice_case("file_approval");
+}
+
+#[test]
+fn a_clipped_shell_draft_names_the_action_before_enter() {
+    client_notice_case("shell_draft");
+}
+
+#[test]
 fn a_direct_shell_result_is_committed_once_live_and_on_reattach() {
     client_notice_case("human_shell");
 }
@@ -348,6 +373,11 @@ fn a_closed_stderr_does_not_fail_a_finished_close() {
 }
 
 #[test]
+fn terminal_completes_the_recorded_skill_and_shows_its_declared_name() {
+    client_notice_case("skills");
+}
+
+#[test]
 fn a_terminal_reporting_no_width_still_shows_the_draft() {
     client_notice_case("zero_columns");
 }
@@ -381,6 +411,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if 'RUN-SHELL' in text and not any(m.get('role') == 'tool' for m in body['messages']):
             arguments = json.dumps({'command':'sleep 20'})
             self.stream({'tool_calls':[{'index':0,'id':'c1','type':'function','function':{'name':'shell','arguments':arguments}}]}, 'tool_calls')
+        elif 'PREVIEW-FILE' in text and not any(m.get('role') == 'tool' for m in body['messages']):
+            args = {'path':'sample.txt', 'content':'**literal preview**\n  \u202e\x1b[2J'}
+            self.stream({'tool_calls':[{'index':0,'id':'change','type':'function','function':{'name':'write_file','arguments':json.dumps(args)}}]}, 'tool_calls')
         elif 'ASK-TWO-PARTS' in text and not any(m.get('role') == 'tool' for m in body['messages']):
             ask_requested.set()
             assert show_question.wait(15)
@@ -443,7 +476,7 @@ def text(start=0):
 def client(*args):
     return subprocess.Popen([binary, *args], cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
 def session_id(start=0):
-    return re.search(r'session: ([a-f0-9]+)', text(start)).group(1)
+    return re.search(r'session:\s+([a-f0-9]+)', text(start)).group(1)
 def session(id):
     return request('GET', '/v1/sessions/'+id)
 def ended(process, label):
@@ -477,7 +510,9 @@ def detach():
     mark = len(raw)
     os.write(master, b'\x03')
     ended(process, 'ctrl-c')
-    assert 'ev: detached; session %s keeps running; ev resume %s returns' % (id, id) in text(mark), (text(mark), bytes(raw[mark:]))
+    assert 'ev: detached. Work keeps running.' in text(mark), text(mark)
+    assert 'Esc to interrupt' in text(mark), text(mark)
+    assert '\r\n  ev resume %s\r\n' % id in text(mark), (text(mark), bytes(raw[mark:]))
     assert session(id)['status'] == 'running', 'detaching must not stop the turn'
     # an idle session has nothing running to warn of.
     start = len(raw)
@@ -491,7 +526,7 @@ def detach():
     mark = len(raw)
     os.write(master, b'\x04')
     ended(process, 'ctrl-d')
-    assert 'ev: detached; ev resume %s returns' % id in text(mark), (text(mark), bytes(raw[mark:]))
+    assert 'ev: detached\r\n  ev resume %s\r\n' % id in text(mark), (text(mark), bytes(raw[mark:]))
     assert 'keeps running' not in text(mark), (text(mark), bytes(raw[mark:]))
     # a closed session cannot be returned to.
     start = len(raw)
@@ -517,6 +552,58 @@ def interrupt():
     assert session(session_id(start)).get('shells') == 1, 'an interrupt leaves shells running'
     os.write(master, b'/quit\r')
     ended(process, 'quit')
+
+def file_approval():
+    process = client('--permissions', 'ask', 'PREVIEW-FILE')
+    def proposal(mark):
+        wait(lambda: 'approve [y/N]> ' in text(mark), 'approval')
+        shown = text(mark)
+        assert shown.count('**literal preview**') == 1, shown
+        assert 'sample.txt' in shown and r'│   \u{202e}\u{1b}[2J' in shown, shown
+        assert b'\x1b[2J' not in raw[mark:]
+    proposal(0)
+    sid = session_id()
+    os.write(master, b'\x04')
+    ended(process, 'detach from approval')
+    assert 'Waiting for approval.' in text() and 'Resume and press Esc' not in text(), text()
+    mark = len(raw)
+    process = client('resume', '--observe', sid)
+    wait(lambda: 'requests approval' in text(mark) and 'observing' in text(mark), 'observed approval')
+    assert 'literal preview' not in text(mark), text(mark)
+    os.write(master, b'\x04')
+    ended(process, 'detach observer')
+    mark = len(raw)
+    process = client('resume', sid)
+    proposal(mark)
+    os.write(master, b'\x1b')
+    wait(lambda: 'fixture-answer' in text(mark), 'answer after denial')
+    assert 'sample.txt [declined]' in text(mark), text(mark)
+    assert 'do not retry' not in text(mark) and '[failed]' not in text(mark), text(mark)
+    assert not os.path.exists(os.path.join(root, 'sample.txt'))
+    os.write(master, b'\x04')
+    ended(process, 'detach after denial')
+    mark = len(raw)
+    process = client('resume', sid)
+    wait(lambda: 'fixture-answer' in text(mark), 'replay after denial')
+    assert 'sample.txt [declined]' in text(mark), text(mark)
+    assert 'literal preview' not in text(mark) and 'do not retry' not in text(mark), text(mark)
+    os.write(master, b'\x04')
+    ended(process, 'detach after replay')
+
+def shell_draft():
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 52, 0, 0))
+    process = client()
+    wait(lambda: 'session:' in text() and '\r\n> ' in text(), 'live prompt')
+    mark = len(raw)
+    command = b'/shell printf %s shell-marker # ' + b'long-'*15 + b'tail'
+    os.write(master, command)
+    wait(lambda: re.search(r'\[shell\][^\n]*\s+« [^\n]*tail', text(mark)), 'visible shell mode')
+    assert '│ shell-marker' not in text(mark)
+    os.write(master, b'\r')
+    wait(lambda: '│ shell-marker' in text(mark), 'command output')
+    os.write(master, b'\x04')
+    ended(process, 'shell detach')
+    assert text(mark).count('│ shell-marker') == 1, text(mark)
 
 def human_shell():
     global server
@@ -585,7 +672,7 @@ def control():
     wait(lambda: session(id)['controller'] != 'observer-qa', 'Enter on a draft takes control')
     wait(lambda: 'send the draft' in text(mark), 'taking control said')
     # the server can commit the claim before the client paints its new controller.
-    wait(lambda: '[waiting for fixture-model]\r\n\r\n> mine' in text(mark),
+    wait(lambda: '[waiting for fixture-model]  Enter steer  ·  Tab queue  ·  Esc interrupt\r\n\r\n> mine' in text(mark),
          'editable draft shown under the claimed controller')
     # a second edit can paint only after the first frame published its input destination.
     mark = len(raw)
@@ -603,7 +690,13 @@ def prompt_input():
     mark = len(raw)
     show_question.set()
     wait(lambda: 'Which directory?' in text(mark) and '?> 2' in text(mark), 'first displayed question kept the draft')
+    assert '[question 1/2]  blank skips' in text(mark), text(mark)
+    assert '\r\n    1. src\r\n    2. tests\r\n' in text(mark), text(mark)
     assert text(mark).count('=TEXT sends literal text.') == 1, text(mark)
+    # The reader can see the flushed prompt just before ev publishes its
+    # input token. Wait for Ctrl-A to move the cursor on the same prompt.
+    os.write(master, b'\x01')
+    wait(lambda: b'?> 2\x1b[1D' in raw[mark:], 'first question accepts edits')
     mark = len(raw)
     # Hold the second question's output while the reader takes both action keys.
     # Use another open file description so nonblocking writes do not affect ev.
@@ -643,8 +736,11 @@ def prompt_input():
         termios.tcflow(slave, termios.TCOON)
         os.close(writer)
     wait(lambda: 'Which branch?' in text(mark) and '?> ' in text(mark), 'second displayed question')
+    assert '[question 2/2]  blank skips' in text(mark), text(mark)
     assert text(mark).count('=TEXT sends literal text.') == 1, text(mark)
-    os.write(master, b'=2\r')
+    os.write(master, b'=2')
+    wait(lambda: '?> =2' in text(mark), 'literal answer in the second prompt')
+    os.write(master, b'\r')
     wait(lambda: 'fixture-answer' in text(mark) and received_replies, 'finished answers')
     assert len(received_replies) == 1 and 'tests' in str(received_replies[0]), received_replies
     with open(root+'/state/sessions/'+session_id()+'.jsonl') as journal:
@@ -751,8 +847,8 @@ def outage():
     # a crash leaves its socket behind and no client replaces the server.
     server.kill()
     server.wait()
-    wait(lambda: 'ev: disconnected' in text(start), 'the outage said')
-    assert 'ev resume ' + id in text(start), text(start)
+    wait(lambda: 'ev: disconnected' in text(start) and '\r\n  ev resume %s\r\n' % id in text(start),
+         'the outage and its standalone resume command')
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline:
         pump(0.05)
@@ -832,7 +928,7 @@ def resume():
     process = client()
     wait(lambda: 'session:' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
     id = session_id(start)
-    wait(lambda: 'model: fixture-model\r\n' in text(start), 'model without effort in banner')
+    assert 'ev  ·  full-access  ·  model: fixture-model\r\n' in text(start), text(start)
     enter(b'/effort', 'ev: effort:')
     os.write(master, b'/quit\r')
     ended(process, 'quit')
@@ -860,6 +956,29 @@ def close_stderr():
     closed = subprocess.run([binary, 'close', asked.stderr.split()[-1]], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=write)
     os.close(write)
     assert closed.returncode == 0, closed.returncode
+
+def skills():
+    path = root + '/home/skills/other-folder'
+    os.makedirs(path)
+    with open(path + '/SKILL.md', 'w') as skill:
+        skill.write('---\nname: fixture-note\ndescription: Format a local note\n---\nprivate skill body\n')
+    process = client()
+    wait(lambda: 'session:' in text() and session(session_id())['status'] == 'idle', 'idle')
+    enter(b'/effort', 'ev: effort:')
+    enter(b'/skills local note', 'Session skills')
+    assert '$fixture-note  Format a local note' in text(), text()
+    assert session(session_id())['status'] == 'idle'
+    os.write(master, b'Use $fix')
+    wait(lambda: 'Right: $fixture-note' in text() and 'Format a local note' in text(), 'skill hint')
+    os.write(master, b'\x1b[C')
+    wait(lambda: '> Use $fixture-note' in text(), 'completed mention')
+    assert 'fixture-answer' not in text()
+    os.write(master, b'\r')
+    wait(lambda: 'fixture-answer' in text(), 'skill reply')
+    assert 'skill: fixture-note' in text() and 'other-folder' not in text(), text()
+    assert 'private skill body' not in text(), text()
+    os.write(master, b'\x04')
+    ended(process, 'skill session')
 
 def zero_columns():
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 0, 0, 0, 0))
@@ -897,7 +1016,7 @@ for name in ('home', 'codex', 'config', 'data'):
 release = threading.Event()
 requested = threading.Event()
 errors = []
-answer = 'fixture-visible\x1b]0;PTY-INJECTED\x07\x1b[31m unsafe\x1b[0m\rOVERWRITE'
+answer = '## Results\n\n**Passed** with `cargo test`.\n\n&#27;[2J\nfixture-visible\x1b]0;PTY-INJECTED\x07\x1b[31m unsafe\x1b[0m\rOVERWRITE'
 class Provider(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -1072,7 +1191,15 @@ try:
     viewport_top = 0
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 60, 0, 0))
     release.set()
-    wait_for(lambda: b'\x1b[31m unsafe' not in raw and sum('fixture-visible' in ''.join(row) for row in rows) >= 1 and 'draft-marker' in line() and '[fixture-visible' not in ''.join(rows[y-2]), 'completed output preserves draft')
+    # The message can paint before turn.end. Wait for the idle draft with
+    # the last committed line above it before taking a scrollback snapshot.
+    wait_for(lambda: 'draft-marker' in line() and ''.join(rows[y-2]).endswith('OVERWRITE'),
+             'completed output preserves draft')
+    visible = [''.join(row) for row in rows]
+    assert sum('Passed with cargo test.' in row for row in visible) == 1, visible
+    assert b'\x1b[2J' not in raw and any(r'\u{1b}[2J' in row for row in visible)
+    if mode == 'color':
+        assert b'\x1b[1mPassed\x1b[0m' in raw
     assert_committed()
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'Ctrl-C clears draft')
@@ -1081,6 +1208,7 @@ try:
         # Ctrl-A, Left and Ctrl-U clear the middle line for its replacement.
         os.write(master, b'\x01\x1b[D\x15keep new')
         wait_for(lambda: line().strip() == r'> first\nkeep new\nlast', 'edit the middle of a paste')
+        assert 'line 2/3' in ''.join(rows[y-2]), rows[y-2]
         os.write(master, b'\x15')
         wait_for(lambda: line().strip() == r'> first\n\nlast', 'cut the middle line')
         os.write(master, b'\x19!')
@@ -1119,21 +1247,17 @@ try:
         assert_committed()
     start = len(raw)
     os.write(master, b'second test prompt\r')
-    wait_for(lambda: b'> second test prompt' in raw[start:] and session_info()['status'] == 'idle' and line().strip() == '>', 'second committed submission')
+    marker = b'\x1b[1;36m>\x1b[0m ' if mode == 'color' else b'> '
+    wait_for(lambda: marker + b'second test prompt' in raw[start:] and session_info()['status'] == 'idle' and line().strip() == '>', 'second committed submission')
     if presentation == 'compact':
         wait_for(lambda: b'memory: 1 recalled' in raw[start:], 'typed compact memory receipt')
         assert b'MEMORY-PTY-HIDDEN' not in raw, 'compact memory body leaked'
     else:
         wait_for(lambda: b'MEMORY-PTY-HIDDEN' in raw[start:], 'expanded memory body')
     assert_committed()
-    # The VT model ignores SGR: these byte assertions prove the style contract,
-    # not the background's appearance in a real terminal.
-    style = b'\x1b[38;2;38;38;38;48;2;248;248;248m'
+    # the VT model ignores SGR. check that only the marker gets a style.
     for prompt in (b'test prompt', b'second test prompt'):
-        if mode == 'color':
-            assert raw.count(style + b'> ' + prompt + b'\x1b[0m\r\n') == 1, 'submission not styled exactly once'
-        else:
-            assert style not in raw
+        assert raw.count(marker + prompt + b'\r\n') == 1, 'submission not printed exactly once'
     request('POST', '/v1/sessions/'+session_id+'/commands', {'type':'control.claim'})
     wait_for(lambda: y >= 2 and 'observing' in ''.join(rows[y-2]), 'observe another controller')
     assert controller() == 'observer-qa'
@@ -1159,8 +1283,17 @@ try:
         start = len(raw)
         os.write(master, b'left  right\x01' + b'\x1b[C' * 5 + b'\x14')
         wait_for(lambda: line().strip() == 'file>', 'file query at a middle caret')
-        os.write(master, b'picker-caf\r')
+        os.write(master, b'picker-cafx\r')
+        wait_for(lambda: 'no matching paths' in line(), 'file query with a typo')
+        assert 'Ctrl-T edit query' in ''.join(rows[y-2])
+        os.write(master, b'\x14')
+        wait_for(lambda: line().strip() == 'file> picker-cafx', 'restore the search')
+        os.write(master, b'\x7f')
+        wait_for(lambda: line().strip() == 'file> picker-caf', 'correct the query')
+        assert_committed()
+        os.write(master, b'\r')
         wait_for(lambda: line().strip() == '1/1> ' + spelling, 'complete printable file choice')
+        assert 'Ctrl-T edit' in ''.join(rows[y-2])
         assert_committed()
         os.write(master, b'\r')
         wait_for(lambda: line().strip() == '> left ' + spelling + ' right', 'insert only the path')

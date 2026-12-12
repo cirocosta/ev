@@ -84,12 +84,12 @@ pub struct AuthoritativeState {
     pending_fork: Option<crate::ForkOrigin>,
     latest_turn_notice: Option<(usize, String)>,
     /// Indices of the latest record with user input and the latest with
-    /// planning guidance, the latest record per skill path, and every
+    /// planning guidance, the deliveries per skill path, and every
     /// record carrying memory facts or forgotten ids. These indices
     /// follow `message_records` as the authority retains them.
     last_input: Option<usize>,
     last_planning: Option<usize>,
-    last_skills: BTreeMap<String, usize>,
+    skill_records: BTreeMap<Arc<str>, Vec<usize>>,
     memory_records: Vec<usize>,
     checkpoint_memory: Option<Arc<BTreeMap<String, Fact>>>,
     /// Open nested calls in durable admission order.
@@ -298,6 +298,15 @@ impl Conversation {
     /// leading records that are still the same records, and keeping there
     /// those decoded now.
     pub fn decode_reusing(self, decoded: &mut DecodedMessages) -> Vec<Arc<model::Message>> {
+        self.decode_reusing_prefix(decoded).0
+    }
+
+    /// Also return the number of unchanged leading records. This excludes
+    /// the synthetic checkpoint and summary, which are always rebuilt.
+    pub fn decode_reusing_prefix(
+        self,
+        decoded: &mut DecodedMessages,
+    ) -> (Vec<Arc<model::Message>>, usize) {
         // the cache holds a copy of each record, so its address stays taken.
         let kept = self
             .records
@@ -314,7 +323,7 @@ impl Conversation {
         let mut messages = Vec::with_capacity(self.prefix.len() + decoded.messages.len());
         messages.extend(self.prefix.into_iter().map(Arc::new));
         messages.extend(decoded.messages.iter().cloned());
-        messages
+        (messages, kept)
     }
 }
 /// Model messages decoded from conversation records, by the record each
@@ -600,11 +609,25 @@ impl AuthoritativeState {
 
     /// The latest delivery of `path` at or after `start`.
     pub fn last_skill(&self, path: &str, start: usize) -> Option<&MessageRecord> {
-        self.last_skills
+        self.skill_records
             .get(path)
+            .and_then(|indices| indices.last())
             .copied()
             .filter(|&index| index >= start)
             .map(|index| &self.message_records[index])
+    }
+
+    /// Skills delivered more than once in the selected raw history.
+    /// Offsets are relative to the first record after compaction.
+    pub fn repeated_skills(&self, start: usize) -> Vec<(Arc<str>, Vec<usize>)> {
+        self.skill_records
+            .iter()
+            .filter_map(|(path, indices)| {
+                let retained = &indices[indices.partition_point(|&i| i < start)..];
+                (retained.len() > 1)
+                    .then(|| (path.clone(), retained.iter().map(|&i| i - start).collect()))
+            })
+            .collect()
     }
 
     /// The retained records at or after `start` that carry memory facts
@@ -1793,7 +1816,10 @@ impl AuthoritativeState {
             self.last_planning = Some(index);
         }
         if !message.skill.is_empty() {
-            self.last_skills.insert(message.skill.to_string(), index);
+            self.skill_records
+                .entry(Arc::from(message.skill.as_ref()))
+                .or_default()
+                .push(index);
         }
         if m["memory"]["facts"].is_array()
             || m["facts"]["memory"]["facts"].is_array()

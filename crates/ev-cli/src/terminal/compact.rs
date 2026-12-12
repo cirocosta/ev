@@ -1,4 +1,5 @@
 //! Compact tool rows are a bounded projection of recorded calls and results.
+mod proposal;
 use super::feed;
 use ev_protocol::{Facts, Run, ToolCall};
 use std::collections::VecDeque;
@@ -17,6 +18,9 @@ struct Call {
     action: String,
     calls: usize,
     failed: usize,
+    unique: bool,
+    declined: bool,
+    proposal: Option<proposal::Proposal>,
 }
 
 impl Call {
@@ -99,15 +103,35 @@ impl Tools {
     }
 
     pub fn start(&mut self, parent: &str, call: &ToolCall, width: usize) -> String {
+        let recorded = !call.id.is_empty() && call.id.len() <= FIELD && parent.len() <= FIELD;
+        if recorded {
+            self.record(parent, call);
+        }
         if !self.compact {
             self.expanded.record(call);
             return feed::action_at(call, width);
         }
-        if call.id.is_empty() || call.id.len() > FIELD || parent.len() > FIELD {
-            return String::new();
+        // scrollback only appends, so a program's row opens above its children.
+        if recorded && parent.is_empty() && call.name == ev_protocol::CODEMODE_TOOL {
+            "λ program".into()
+        } else {
+            String::new()
         }
-        self.pending
-            .retain(|pending| pending.parent != parent || pending.id != call.id);
+    }
+
+    fn record(&mut self, parent: &str, call: &ToolCall) {
+        // approvals have a call id but no parent id. never guess between
+        // direct and nested calls, even after one of them has finished.
+        let mut unique = true;
+        self.pending.retain_mut(|pending| {
+            if pending.id != call.id {
+                return true;
+            }
+            unique = false;
+            pending.unique = false;
+            pending.proposal = None;
+            pending.parent != parent
+        });
         if self.pending.len() == PENDING {
             self.pending.pop_front();
         }
@@ -119,15 +143,14 @@ impl Tools {
             action: one_line(call.arguments["action"].as_str().unwrap_or("run")),
             calls: 0,
             failed: 0,
+            unique,
+            declined: false,
+            proposal: unique
+                .then(|| proposal::Proposal::from_call(call))
+                .flatten(),
         });
         if let Some(program) = self.program(parent) {
             program.calls += 1;
-        }
-        // scrollback only appends, so a program's row opens above its children.
-        if parent.is_empty() && call.name == ev_protocol::CODEMODE_TOOL {
-            "λ program".into()
-        } else {
-            String::new()
         }
     }
 
@@ -136,6 +159,9 @@ impl Tools {
     /// is the oldest direct call. A program already has its opening row, so
     /// for one it is the newest open child, if any.
     pub fn running(&self) -> Option<String> {
+        if !self.compact {
+            return None;
+        }
         let direct = self.pending.iter().find(|call| call.parent.is_empty())?;
         let call = if direct.name == ev_protocol::CODEMODE_TOOL {
             self.pending
@@ -173,22 +199,32 @@ impl Tools {
         width: usize,
         human_shell: bool,
     ) -> String {
-        if !self.compact {
-            return self.expanded.render_outcome(result, width);
-        }
         let call = self
             .pending
             .iter()
             .position(|call| call.parent == parent && call.id == result.id)
             .and_then(|index| self.pending.remove(index));
+        if !self.compact {
+            return self.expanded.render_outcome(result, width);
+        }
         let name = call.as_ref().map_or("tool", |call| call.name.as_str());
         let detail = call
             .as_ref()
             .map_or_else(|| one_line(result.id), Call::detail);
         let action = call.as_ref().map_or("", |call| call.action.as_str());
         let mut summary = Summary::new(result, detail);
+        let declined = call.as_ref().is_some_and(|call| call.declined)
+            && result.failed
+            && !result.interrupted
+            && !result.skipped
+            && result.facts.is_none();
         let shell = name == "shell" || result.facts.is_some_and(|facts| facts.shell.is_some());
-        let output = if shell {
+        let output = if declined {
+            // the tool's refusal text gives the model guidance on alternatives.
+            summary.status = "declined".into();
+            summary.attention = false;
+            None
+        } else if shell {
             let preview_width =
                 (human_shell && name == "shell" && matches!(action, "run" | "poll"))
                     .then_some(width);
@@ -208,6 +244,7 @@ impl Tools {
             return String::new();
         }
         if result.failed
+            && !declined
             && output.is_none()
             && summary.reason.is_empty()
             && (!shell || result.failed_tests().is_none())
@@ -254,16 +291,6 @@ impl Summary {
             suppressed: false,
             failed: result.failed && !result.skipped,
         }
-    }
-
-    fn fit_detail(&self, cells: usize) -> String {
-        if self.reason.is_empty() {
-            return fit(&self.detail, cells);
-        }
-        if self.detail.is_empty() || self.reason.width() + 4 > cells {
-            return fit(&self.reason, cells);
-        }
-        fit(&format!("{} | {}", self.reason, self.detail), cells)
     }
 
     fn shell(
@@ -597,6 +624,29 @@ fn narrow_status(prefix: &str, status: &str, limit: usize) -> String {
     line
 }
 
+// Keep the first diagnostic attached to its command even when both cannot
+// fit on one row. A full-width test name is more useful than a gutter.
+fn diagnostic(reason: &str, limit: usize) -> String {
+    let width = limit.saturating_sub(4);
+    if width < 8 || (reason.width() > width && reason.width() <= limit) {
+        return format!("\n{}", fit(reason, limit.max(2)));
+    }
+    if reason.contains("::") && !reason.contains(' ') {
+        return format!("\n  │ {}", fit(reason, width));
+    }
+    let rows = feed::wrap(reason, width);
+    let mut text = String::new();
+    for (i, range) in rows.iter().take(3).enumerate() {
+        text.push_str("\n  │ ");
+        if i == 2 && rows.len() > 3 {
+            text.push_str(&fit(&reason[range.start..], width));
+        } else {
+            text.push_str(&reason[range.clone()]);
+        }
+    }
+    text
+}
+
 fn row(name: &str, summary: &Summary, width: usize) -> String {
     let ms = summary.duration;
     let status = &summary.status;
@@ -624,26 +674,33 @@ fn row(name: &str, summary: &Summary, width: usize) -> String {
         format!(" [{status}]")
     };
     let limit = width.saturating_sub(1);
-    // give the first diagnostic the space occupied by empty alignment columns.
-    let first = if summary.reason.is_empty() {
-        &summary.detail
-    } else {
-        &summary.reason
+    let combined = match (summary.reason.as_str(), summary.detail.as_str()) {
+        ("", detail) => detail.to_owned(),
+        (reason, "") => reason.to_owned(),
+        (reason, detail) => format!("{reason} | {detail}"),
     };
-    let first_width = first.width();
-    let prefix = if exceptional && prefix.width() + suffix.width() + 2 + first_width > limit {
+    let prefix = if (exceptional || ms.is_none())
+        && prefix.width() + suffix.width() + 2 + combined.width() > limit
+    {
         prefix.split_whitespace().collect::<Vec<_>>().join(" ")
     } else {
         prefix
     };
     let available = limit.saturating_sub(prefix.width() + suffix.width() + 2);
-    let (detail, continuation) = if exceptional && available < first_width.min(limit.max(2)) {
-        (
-            String::new(),
-            format!("\n{}", summary.fit_detail(limit.max(2))),
-        )
+    let mut continuation = String::new();
+    let detail = if exceptional && combined.width() > available {
+        let detail = if summary.detail.width().min(12) > available {
+            continuation = format!("\n{}", fit(&summary.detail, limit.max(2)));
+            String::new()
+        } else {
+            fit(&summary.detail, available)
+        };
+        if !summary.reason.is_empty() {
+            continuation.push_str(&diagnostic(&summary.reason, limit));
+        }
+        detail
     } else {
-        (summary.fit_detail(available), String::new())
+        fit(&combined, available)
     };
     // a long name's second row exists only to carry what follows it.
     let bare = ms.is_none() && detail.is_empty() && suffix.is_empty() && continuation.is_empty();

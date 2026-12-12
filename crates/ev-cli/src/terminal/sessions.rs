@@ -1,7 +1,8 @@
 //! Session listings appended by /resume.
-use std::cmp::Reverse;
+use std::{cmp::Reverse, ops::Range};
 
 use ev_client::SessionInfo;
+use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{Ui, Update, editor, requests::Lane};
@@ -32,11 +33,17 @@ struct Row {
     id: String,
     here: bool,
     details: String,
+    focus: Option<(usize, Range<usize>)>,
 }
 
 impl Listing {
     fn new(sessions: &[SessionInfo], current: &str, all: bool, phrase: Option<&str>) -> Self {
         let matches = phrase.map(crate::selection::search_phrase);
+        let folded_query = if all {
+            None
+        } else {
+            phrase.map(|phrase| unicase::UniCase::new(phrase.trim()).to_folded_case())
+        };
         let mut selected = sessions
             .iter()
             .filter_map(|session| {
@@ -77,10 +84,15 @@ impl Listing {
                         title
                     }
                 });
+                let status = single_line(&session.status);
+                let focus = folded_query.as_deref().and_then(|query| {
+                    match_range(&title, query).map(|range| (status.len() + 2, range))
+                });
                 Row {
                     id: single_line(id),
                     here: session.id == current,
-                    details: format!("{}  {title}", single_line(&session.status)),
+                    details: format!("{status}  {title}"),
+                    focus,
                 }
             })
             .collect();
@@ -136,6 +148,14 @@ impl Listing {
                 let visible = editor::fit(&row.details, budget);
                 if visible.len() == row.details.len() {
                     line.push_str(&visible);
+                } else if let Some((offset, range)) = &row.focus {
+                    let (status, field) = row.details.split_at(*offset);
+                    let mut space = budget;
+                    if status.width() + field[range.clone()].width() <= budget {
+                        line.push_str(status);
+                        space -= status.width();
+                    }
+                    line.push_str(&match_excerpt(field, range.clone(), space));
                 } else {
                     line.push_str(&editor::fit(&row.details, budget - 1));
                     line.push('…');
@@ -163,6 +183,62 @@ impl Listing {
         }
         lines.join("\n")
     }
+}
+
+// map folded bytes back to whole graphemes, including case-fold expansions.
+fn match_range(text: &str, query: &str) -> Option<Range<usize>> {
+    let folded = unicase::UniCase::new(text).to_folded_case();
+    let start = folded.find(query)?;
+    let end = start + query.len();
+    if text.is_ascii() {
+        return Some(start..end);
+    }
+    let mut offset = 0;
+    let mut first = None;
+    for (at, grapheme) in text.grapheme_indices(true) {
+        let next = offset + unicase::UniCase::new(grapheme).to_folded_case().len();
+        if first.is_none() && next > start {
+            first = Some(at);
+        }
+        if next >= end {
+            return Some(first?..at + grapheme.len());
+        }
+        offset = next;
+    }
+    None
+}
+
+fn match_excerpt(text: &str, matched: Range<usize>, budget: usize) -> String {
+    if budget == 0 {
+        return String::new();
+    }
+    let hit = &text[matched.clone()];
+    let width = hit.width();
+    if width > budget {
+        return format!("{}…", editor::fit(hit, budget - 1));
+    }
+    // share context between both sides so different suffixes stay visible.
+    let spare = budget - width;
+    let edges = usize::from(matched.start > 0) + usize::from(matched.end < text.len());
+    let context = spare.saturating_sub(edges);
+    let after = editor::fit(&text[matched.end..], context.div_ceil(2));
+    let before = editor::fit_status_tail(&text[..matched.start], context, after.width());
+    let start = matched.start - before.len();
+    let leading = start > 0 && spare > 0;
+    let available = budget - usize::from(leading);
+    let mut excerpt = if leading { "…".into() } else { String::new() };
+    if available == 0 {
+        return excerpt;
+    }
+    let rest = &text[start..];
+    let shown = editor::fit(rest, available);
+    if shown.len() < rest.len() && (available > width || shown.len() < hit.len()) {
+        excerpt.push_str(&editor::fit(rest, available - 1));
+        excerpt.push('…');
+    } else {
+        excerpt.push_str(&shown);
+    }
+    excerpt
 }
 
 // every row can match during /resume ID, including those outside the recent list.
@@ -326,6 +402,105 @@ mod tests {
             Listing::new(&rows, here, false, Some("strasse review")).render(80),
             "No matching sessions."
         );
+    }
+
+    #[test]
+    fn compact_search_shows_title_and_directory_matches() {
+        let id = "12345678000000000000000000000000";
+        let title = row(
+            id,
+            1,
+            "Read crates/ev-cli/src/terminal/file_picker.rs carefully",
+        );
+        let all = Listing::new(std::slice::from_ref(&title), id, true, Some("file_picker"));
+        assert_eq!(
+            all.render(52),
+            format!("{id} (here)  idle  Read crates/ev-cli/src/terminal/file_picker.rs carefully")
+        );
+        let result = Listing::new(&[title], id, false, Some("file_picker")).render(52);
+        let line = result.lines().nth(1).unwrap();
+        assert!(line.starts_with("12345678 (here)  idle  "), "{line}");
+        assert!(line.contains("file_picker"), "{line}");
+        assert!(line.contains('…'), "{line}");
+
+        let mut directory = row(id, 1, "unrelated");
+        directory.cwd = "/a/very/long/directory/component/sample/project".into();
+        let result = Listing::new(&[directory], "", false, Some("sample")).render(40);
+        let line = result.lines().nth(1).unwrap();
+        assert!(line.starts_with("12345678  idle  "), "{line}");
+        assert!(line.contains("sample"), "{line}");
+        assert!(line.contains('…'), "{line}");
+    }
+
+    #[test]
+    fn a_narrow_current_session_spends_status_cells_on_the_match() {
+        let id = "12345678000000000000000000000000";
+        let rows = [row(id, 1, "Inspect a long path/to/sample/project")];
+        let list = Listing::new(&rows, id, false, Some("sample"));
+        assert_eq!(
+            list.render(27).lines().nth(1),
+            Some("12345678 (here)  …sample…")
+        );
+        for columns in 25..=54 {
+            let text = list.render(columns);
+            let row = text.lines().nth(1).unwrap();
+            assert!(row.starts_with("12345678 (here)  "), "{row}");
+            assert!(row.contains("sample"), "{columns}: {row}");
+            assert!(row.width() + 2 <= usize::from(columns), "{columns}: {row}");
+            assert_eq!(row.contains("idle  "), columns >= 31, "{columns}: {row}");
+        }
+    }
+
+    #[test]
+    fn nearby_suffixes_distinguish_matches_with_a_common_prefix() {
+        for suffix in ["one", "two"] {
+            let text = format!("read the same long path/to/needle-{suffix}");
+            let range = match_range(&text, "needle").unwrap();
+            let excerpt = match_excerpt(&text, range, 16);
+            assert!(excerpt.ends_with(&format!("needle-{suffix}")), "{excerpt}");
+        }
+        for text in ["needle followed by text", "前👩‍🔧 and then needle"] {
+            let range = match_range(text, "needle").unwrap();
+            for cells in 6..30 {
+                let excerpt = match_excerpt(text, range.clone(), cells);
+                assert!(excerpt.contains("needle"), "{cells}: {excerpt}");
+                assert!(excerpt.width() <= cells, "{cells}: {excerpt}");
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_graphemes_do_not_hide_the_following_match() {
+        let text = format!("long prefix a{}needle", "\u{301}".repeat(10_000));
+        let hit = match_range(&text, "needle").unwrap();
+        assert_eq!(match_excerpt(&text, hit, 9), "…needle");
+        let zero_width = "x\u{200b}end";
+        assert_eq!(match_excerpt(zero_width, 1..4, 1), "…");
+    }
+
+    #[test]
+    fn compact_search_handles_fold_expansions_graphemes_and_tiny_widths() {
+        let id = "12345678000000000000000000000000";
+        let title = row(id, 1, "a long prefix with 👩‍🔧 Straße and suffix");
+        let result = Listing::new(&[title], "", false, Some("STRASSE"));
+        let line = result.render(32).lines().nth(1).unwrap().to_owned();
+        assert!(line.contains("Straße"), "{line}");
+        assert!(line.starts_with("12345678  idle  "), "{line}");
+        assert!(line.width() <= 30, "{line}");
+        for columns in 1..32 {
+            let rendered = result.render(columns);
+            let line = rendered.lines().nth(1).unwrap();
+            assert!(line.contains("12345678"), "{columns}: {line}");
+            assert!(!line.contains('\u{fffd}'), "{columns}: {line}");
+        }
+        let text = "前👩‍🔧Straße界後";
+        let range = match_range(text, "strasse界").unwrap();
+        assert_eq!(&text[range.clone()], "Straße界");
+        assert_eq!(match_excerpt(text, range.clone(), 8), "Straße界");
+        let cjk = match_range(text, "界").unwrap();
+        assert_eq!(match_excerpt(text, cjk, 1), "…");
+        let partial_expansion = match_range(text, "ss").unwrap();
+        assert_eq!(&text[partial_expansion], "ß");
     }
 
     #[test]

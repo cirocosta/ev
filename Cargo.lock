@@ -1195,6 +1195,7 @@ dependencies = [
  "libc",
  "mimalloc",
  "nix 0.31.3",
+ "pulldown-cmark",
  "rustix",
  "serde",
  "serde_json",

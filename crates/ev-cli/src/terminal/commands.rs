@@ -28,7 +28,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         &[
             (
                 "/new",
-                "Starts a session in the same directory with the current settings.",
+                "Starts a fresh session here. Keeps the directory and current settings.",
             ),
             (
                 "/resume [ID | [--all] [--search TEXT]]",
@@ -36,7 +36,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/fork [PROMPT]",
-                "Copies the conversation to a new session and switches to it. An optional prompt starts its next turn.",
+                "Switches to a copy of this conversation. An optional prompt starts its next turn.",
             ),
             (
                 "/close",
@@ -53,7 +53,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/status",
-                "Shows the session, workspace, model, permissions and reported token usage.",
+                "Shows session settings and token usage. Includes the session ID, workspace, model, permissions and reported cache counts.",
             ),
             (
                 "/quit",
@@ -67,15 +67,15 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         &[
             (
                 "/provider [NAME [MODEL]]",
-                "Shows the current provider, or changes the provider and optional model from the next turn.",
+                "Shows or changes the provider. You can set a model at the same time. Changes apply from the next turn.",
             ),
             (
                 "/model [ID]",
-                "Shows the current model, or changes it from the next turn.",
+                "Shows or changes the model. Changes apply from the next turn.",
             ),
             (
                 "/effort [LEVEL]",
-                "Shows the current reasoning effort, or changes it from the next turn.",
+                "Shows or changes reasoning effort. Changes apply from the next turn.",
             ),
         ],
     ),
@@ -84,7 +84,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         &[
             (
                 "/edits [--all] [--file PATH]",
-                "Lists files with recorded edits in this session. Shows up to eight files with edit counts and available net line changes. Use --all for the full list. With --file, paste a listed path to read its recorded net patch. Use --all --file for up to 1,024 retained rows that wrap.",
+                "Lists edited files or shows a patch. Shows up to eight files with edit counts and available net line changes. Use --all for the full list. With --file, paste a listed path to read its recorded net patch. Use --all --file for up to 1,024 retained rows that wrap.",
             ),
             (
                 "/plan [on|off|implement]",
@@ -92,7 +92,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/goal OBJECTIVE|pause|resume|clear",
-                "Starts a goal, or pauses, resumes or clears the current goal.",
+                "Starts or manages a goal. Give an objective to start one, or pause, resume or clear the current goal.",
             ),
             (
                 "/compact",
@@ -108,12 +108,16 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
                 "Finds workspace paths containing TEXT, ignoring case. Shows up to eight complete paths. For pods, searches the server copy.",
             ),
             (
+                "/skills [TEXT]",
+                "Lists skills recorded for this session. Filter by name, description or path. Type $name in a message to load a unique skill. Right completes a visible match. For duplicate names, ask the agent to read the exact location.",
+            ),
+            (
                 "/queue [--all | edit [ID]]",
-                "Shows recorded inputs still waiting, oldest first. Use --all for every row. Use /queue edit to withdraw your latest waiting message for editing, or give its exact ID.",
+                "Lists waiting inputs, oldest first. Use --all for every row. Use /queue edit to withdraw your latest waiting message for editing, or give its exact ID.",
             ),
             (
                 "/voice [status|mute|unmute|off]",
-                "Starts voice input, shows its status, mutes or unmutes it, or stops it with off or stop.",
+                "Starts or controls voice input. Check its status, mute or unmute it, or stop it with off or stop.",
             ),
         ],
     ),
@@ -122,7 +126,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         &[
             (
                 "/output",
-                "Shows the last direct shell command's recorded output, including its exit status when known. Up to 64 KiB and 128 logical lines. Observers can read it.",
+                "Shows output from the last direct shell command. Includes the exit status when known and up to 64 KiB and 128 logical lines. Observers can read it.",
             ),
             (
                 "/shell COMMAND",
@@ -134,6 +138,16 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
 
 fn entries() -> impl Iterator<Item = HelpEntry> {
     COMMANDS.iter().flat_map(|(_, group)| group.iter().copied())
+}
+
+fn token_count(count: i64) -> String {
+    let mut number = count.to_string();
+    let mut at = number.len();
+    while at > 3 + usize::from(count < 0) {
+        at -= 3;
+        number.insert(at, ',');
+    }
+    number
 }
 
 fn name(syntax: &str) -> &str {
@@ -149,47 +163,95 @@ pub(super) fn usage(command: &str) -> Option<&'static str> {
 }
 
 /// A single status row for a slash command while its name is being typed.
-pub(super) fn hint(draft: &str, at_end: bool) -> (String, Option<&'static str>) {
+pub(super) fn hint(draft: &str, at_end: bool, columns: usize) -> (String, Option<&'static str>) {
+    let budget = columns.saturating_sub(3);
     if draft == "/" {
-        return ("/help lists commands".into(), None);
+        let mut hint = String::from("/help lists commands");
+        for command in ["/status", "/model", "/resume", "/edits", "/shell", "/plan"] {
+            if hint.len() + 2 + command.len() > budget {
+                break;
+            }
+            hint.push_str("  ");
+            hint.push_str(command);
+        }
+        return (hint, None);
     }
-    if !draft.starts_with('/') {
+    let Some(prefix) = draft.strip_prefix('/') else {
         return (String::new(), None);
+    };
+    if let Some((syntax, description)) = topic(prefix) {
+        let summary = description.split_inclusive('.').next().unwrap_or_default();
+        let hint = if syntax.len() + 5 + summary.len() <= budget {
+            format!("{syntax}  ·  {summary}")
+        } else {
+            syntax.to_owned()
+        };
+        return (hint, None);
     }
     let matches = entries()
         .map(|(syntax, _)| syntax)
         .filter(|usage| {
             let name = name(usage);
-            (name.starts_with(draft) && draft != *usage)
-                || (name != *usage && draft.strip_suffix(' ') == Some(name))
+            name.starts_with(draft) || (name != *usage && draft.strip_suffix(' ') == Some(name))
         })
         .collect::<Vec<_>>();
     if at_end && let [syntax] = matches.as_slice() {
         let command = name(syntax);
-        if command.len() > draft.len() {
+        if command.len() > draft.len() && "Right: ".len() + command.len() <= budget {
             return (format!("Right: {syntax}"), Some(command));
         }
     }
-    (matches.join("  "), None)
+    let mut hint = matches.join("  ");
+    if matches.len() > 1 && hint.len() > budget {
+        hint = matches
+            .iter()
+            .map(|syntax| name(syntax))
+            .collect::<Vec<_>>()
+            .join("  ");
+    }
+    (hint, None)
 }
 
-fn help_index() -> String {
-    let mut text = String::from("Commands: try /help close");
+fn help_index(columns: u16) -> String {
+    let mut text = String::from("Commands: /help NAME for details");
     for (label, group) in COMMANDS {
         let names = group
             .iter()
             .map(|(syntax, _)| name(syntax))
             .collect::<Vec<_>>()
             .join(" ");
-        let _ = write!(text, "\n  {label:<8} {names}");
+        if columns >= 42 {
+            let _ = write!(text, "\n  {label:<8} {names}");
+        } else {
+            let _ = write!(text, "\n  {names}");
+        }
     }
-    text.push_str("\nKeys:\n  Enter send/steer    Tab queue\n  Ctrl-J newline      Up/Down recall\n  Ctrl-P/N previous/next draft line\n  Ctrl-R history      Ctrl-T file path\n  Ctrl-Z suspend\n  Ctrl-W cut word     Ctrl-Y paste cut\n  Esc interrupts a running turn.\n  At approval, Esc denies the request.\n  In a search, Esc cancels.\n  Ctrl-C clears the draft.\n  Ctrl-C/D on empty draft detaches.\nWork keeps running. Use ev resume ID.\nType //quit to send /quit as text.\nA leading space is sent as typed.");
+    text.push_str(
+        "
+
+Keys:
+  Enter send/steer  Tab queue
+  Ctrl-J newline    ↑/↓ recall
+  Ctrl-P/N move between lines
+  Ctrl-R history    Ctrl-T files
+  Ctrl-X cut draft  Ctrl-Y yank
+  Ctrl-W cut word  Ctrl-Z suspend
+  Esc interrupts a turn.
+  Esc denies an approval.
+  Esc cancels a search.
+  Ctrl-C clears the draft.
+  Ctrl-C/D detach if empty.
+Work keeps running.
+Return with ev resume ID.
+Type //quit for a literal /quit.
+A leading space is sent as typed.",
+    );
     text
 }
 
-fn help(topics: &[&str]) -> std::result::Result<String, String> {
+fn help(topics: &[&str], columns: u16) -> std::result::Result<String, String> {
     match topics {
-        [] => Ok(help_index()),
+        [] => Ok(help_index(columns)),
         [command] => topic(command.strip_prefix('/').unwrap_or(command))
             .map(|(syntax, description)| format!("{syntax}\n{description}"))
             .ok_or_else(|| "ev: unknown help topic; /help lists commands; draft kept".into()),
@@ -442,7 +504,7 @@ impl Ui<'_> {
         let local_command = matches!(
             words.as_slice(),
             ["/model" | "/provider" | "/effort" | "/quit" | "/exit" | "/queue"]
-                | ["/status" | "/help", ..]
+                | ["/status" | "/help" | "/skills", ..]
                 | ["/queue", "--all"]
         ) || !self.passive && words.first() == Some(&"/queue");
         let observing = !self.controls();
@@ -601,17 +663,36 @@ impl Ui<'_> {
             place.push_str("  ·  ");
             place.push_str(pod.workspace(&self.session.cwd));
         }
+        let session = single_line(&self.session.id);
+        let remote = displayed(self.args.get("remote"), "local");
+        let place = single_line(&place);
+        let model = format!("{} / {}", provider(settings), model(settings));
+        let effort = effort(settings);
+        let access = displayed(&settings.permissions, "not reported");
+        let mut tokens = format!(
+            "{} input  ·  {} output",
+            token_count(usage.input_tokens),
+            token_count(usage.output_tokens)
+        );
+        // ended turns aggregate calls, including providers that omit cache
+        // counts. a zero here cannot distinguish a miss from an unknown.
+        let mut separator = "\n  ";
+        for (count, label) in [
+            (usage.cached_input_tokens, "cached input"),
+            (usage.cache_write_tokens, "written to cache"),
+        ] {
+            if count > 0 {
+                let _ = write!(tokens, "{separator}{} {label}", token_count(count));
+                separator = "  ·  ";
+            }
+        }
+        if self.columns() < 56 {
+            return format!(
+                "{freshness}Session  {remote}\n  {session}\nPlace\n  {place}\nModel\n  {model}\n  effort {effort}\nAccess   {access}\nReported tokens (ended turns)\n  {tokens}"
+            );
+        }
         format!(
-            "{freshness}Session  {}  ·  {}\nPlace    {}\nModel    {} / {}  ·  effort {}\nAccess   {}\nReported tokens (ended turns)  {} input  ·  {} output",
-            single_line(&self.session.id),
-            displayed(self.args.get("remote"), "local"),
-            single_line(&place),
-            provider(settings),
-            model(settings),
-            effort(settings),
-            displayed(&settings.permissions, "not reported"),
-            usage.input_tokens,
-            usage.output_tokens,
+            "{freshness}Session  {session}  ·  {remote}\nPlace    {place}\nModel    {model}  ·  effort {effort}\nAccess   {access}\nReported tokens (ended turns)  {tokens}"
         )
     }
 
@@ -810,16 +891,43 @@ impl Ui<'_> {
         Ok(())
     }
 
+    fn report(&self, text: &str) -> Result<()> {
+        self.print_block(&super::feed::Block::new(
+            super::feed::Kind::Report,
+            text.to_owned(),
+        ))
+    }
+
+    fn new_session(&mut self) -> Result<()> {
+        let settings = &self.state.session.settings;
+        let request = Create {
+            id: ev_client::new_input_id(),
+            cwd: self.session.cwd.clone(),
+            env: self.app.environment(&self.client),
+            provider: settings.provider.clone(),
+            model: settings.model.clone(),
+            effort: settings.effort.clone(),
+            permissions: settings.permissions.clone(),
+            ..Create::default()
+        };
+        self.navigate(move |client, _| Ok(Some(client.create(&request)?)))
+    }
+
     fn command(&mut self, text: &str) -> Result<()> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
-            ["/help"] if self.passive => self.print(
-                "Observing this session.\n/status   /queue   /files TEXT   /edits   /output   /voice status\n/model    /provider   /effort   /resume [ID]\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
+            ["/help"] if self.passive => self.report(
+                "Observing this session.\n/status   /queue   /files TEXT   /skills   /edits   /output   /voice status\n/model    /provider   /effort   /resume [ID]\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
             )?,
-            ["/help", topics @ ..] => match help(topics) {
-                Ok(text) => self.print(&text)?,
+            ["/help", topics @ ..] => match help(topics, self.columns()) {
+                Ok(text) => self.report(&text)?,
                 Err(reason) => return self.print(&reason),
             },
+            ["/skills", ..] => self.report(&super::skills::report(
+                &self.state.session.skills,
+                text["/skills".len()..].trim(),
+                usize::from(self.columns()),
+            ))?,
             ["/files", _, ..] => return self.search_files(text),
             ["/edits", ..] if let Some(path) = text.strip_prefix("/edits --file ") => {
                 return self.show_edit(text, path, false);
@@ -832,7 +940,7 @@ impl Ui<'_> {
             ["/queue", "edit", id] => return self.edit_queue(Some(id)),
             ["/queue"] | ["/queue", "--all"] => return self.show_queue(text, words.len() == 2),
             ["/status"] => {
-                self.print(&self.session_status())?;
+                self.report(&self.session_status())?;
                 if self.reconnect != Reconnect::None {
                     return Ok(());
                 }
@@ -846,20 +954,7 @@ impl Ui<'_> {
                     Ok(None)
                 })?;
             }
-            ["/new"] => {
-                let settings = &self.state.session.settings;
-                let request = Create {
-                    id: ev_client::new_input_id(),
-                    cwd: self.session.cwd.clone(),
-                    env: self.app.environment(&self.client),
-                    provider: settings.provider.clone(),
-                    model: settings.model.clone(),
-                    effort: settings.effort.clone(),
-                    permissions: settings.permissions.clone(),
-                    ..Create::default()
-                };
-                self.navigate(move |client, _| Ok(Some(client.create(&request)?)))?;
-            }
+            ["/new"] => self.new_session()?,
             ["/resume"] | ["/resume", "--all"] => self.list_sessions(words.len() == 2, None),
             ["/resume", flag, ..] if flag.starts_with("--") => {
                 match resume_search(text, &words[1..]) {
@@ -962,8 +1057,8 @@ mod tests {
                     [one] if prefix.len() > 1 && *one != prefix => Some(*one),
                     _ => None,
                 };
-                assert_eq!(hint(prefix, true).1, target, "{prefix}");
-                assert_eq!(hint(prefix, false).1, None);
+                assert_eq!(hint(prefix, true, 80).1, target, "{prefix}");
+                assert_eq!(hint(prefix, false, 80).1, None);
             }
         }
         for draft in [
@@ -974,16 +1069,33 @@ mod tests {
             "/resu\t",
             "/unknown",
         ] {
-            assert_eq!(hint(draft, true).1, None, "{draft:?}");
+            assert_eq!(hint(draft, true, 80).1, None, "{draft:?}");
+        }
+    }
+
+    #[test]
+    fn each_command_can_explain_itself_in_an_eighty_column_pane() {
+        use unicode_width::UnicodeWidthStr as _;
+        for (syntax, description) in entries() {
+            let (hint, completion) = hint(name(syntax), true, 80);
+            assert!(hint.width() <= 77 && hint.contains("  ·  "), "{hint}");
+            assert!(description.starts_with(hint.split_once("  ·  ").unwrap().1));
+            assert!(completion.is_none());
         }
     }
 
     #[test]
     fn command_index_fits_a_split_pane_and_every_topic_has_help() {
-        let index = help_index();
-        for line in index.lines() {
-            assert!(line.len() + 2 <= 40, "{line}");
+        use unicode_width::UnicodeWidthStr as _;
+        for columns in 36..=44 {
+            for line in help_index(columns).lines() {
+                assert!(
+                    line.width() + 3 <= usize::from(columns),
+                    "{columns}: {line}"
+                );
+            }
         }
+        let index = help_index(80);
         for cue in [
             "Esc interrupts",
             "Esc denies",

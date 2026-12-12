@@ -159,33 +159,43 @@ directory.
    ev --permissions ask "explain this repository"
    ```
 
-3. The banner shows the session ID, location, and configured model. If
-   the session has a configured effort, it appears after `#`:
+3. Check the permission mode, model, and working directory in the banner.
+   A configured effort appears after `#`.
 
    ```text
-   session: ID
+   ev  ·  ask  ·  model: MODEL#EFFORT
    cwd: DIRECTORY
-   model: MODEL#EFFORT
-
-   /help lists commands; Ctrl-D detaches
+   session: ID
+   /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach
    ```
 
-   Pod sessions show `pod:` instead of `cwd:`.
+   Pod sessions show `pod:` in place of `cwd:`. Narrow panes show fewer
+   shortcuts. Use `/help` for the full list.
 
 4. Type a message at the `> ` prompt and press Enter. The line above the
-   prompt shows what the session is doing: streamed text, the running
-   tool, or the number of queued inputs.
+   draft previews the reply or names the running tool. During a turn,
+   it also shows the queue count and keyboard hints when space permits.
 5. When the prompt changes to `approve [y/N]> `, a tool call waits for
-   you. The line above it reads `TOOL requests approval: EFFECT`. Type
-   `y` or `yes` and press Enter to allow it. `n`, `no`, an empty line, or
+   you. Read `TOOL requests approval: EFFECT` above the prompt.
+   For file changes, the controlling terminal previews the proposed
+   text when it can identify the call. A write shows the proposed file
+   contents. An edit shows the text to match (`-`) and its replacement
+   (`+`). The preview uses the tool arguments without opening the file.
+   It marks truncation and shows at most two edits. When an edit adds
+   or removes a trailing newline, `[ends in \n]` marks the side with the
+   newline if that ending is visible.
+   Type `y` or `yes` and press Enter to allow it. `n`, `no`, an empty line, or
    Esc denies it. Any other text is refused and kept as your draft.
+   If you were composing a message, press Ctrl-X to cut the whole draft.
+   Answer the approval, then press Ctrl-Y to paste your text back.
    While `deciding> ` is displayed, ev waits for confirmation. Repeated
    Enter, Tab or Esc leaves the pending decision and any new draft alone.
    If the request fails, `retry yes [Enter]> ` or `retry no [Enter]> `
    shows the saved choice. Enter retries that choice for the same approval.
    Esc returns to the approval prompt. Both actions preserve the new draft.
-6. When the prompt changes to `answer [blank skips]> `, the model asked
-   you a question. Type an option number, several numbers separated by
+6. When the prompt changes to `answer [blank skips]> ` or `?> `, the
+   model asked you a question. For multiple questions, the status row
+   shows your position. Type an option number, several numbers separated by
    commas when the question allows it, or an answer in your own words. To
    give a port number such as `9090` as text, type `=9090`. The terminal
    removes this prefix, so `==port` sends `=port`. An empty line skips
@@ -215,6 +225,7 @@ session with `/close` or `ev close`; see [Sessions](sessions.md).
 | Home or Ctrl-A, End or Ctrl-E | Moves to the start or end of the current line in the draft. |
 | Ctrl-Home, Ctrl-End | Moves to the start or end of the whole draft. |
 | Ctrl-W or Alt-Backspace | Cuts the word before the cursor. |
+| Ctrl-X | Cuts the entire draft, including all lines, to the local cut buffer. |
 | Alt-D | Cuts the word after the cursor. |
 | Ctrl-U, Ctrl-K | Cuts to the start or end of the current line. At that boundary, cuts the adjacent newline to join the lines. |
 | Ctrl-Y | Inserts the last cut at the cursor. The draft and search queries share one cut buffer in this running client. |
@@ -223,6 +234,10 @@ Ctrl-P and Ctrl-N count terminal cells one grapheme at a time. A tab counts
 as four cells. If the column falls inside a wide character or joined emoji,
 the cursor lands before it. Combining marks stay with their base character.
 
+To refine a file search, press Ctrl-T again while waiting for results,
+looking at a match, or reading a notice. Edit the original query and
+press Enter to search again. Esc returns to your message.
+
 The path picker shows up to eight matches. A `+` after the count means more
 paths matched. `partial` means the server returned an incomplete listing.
 For pod sessions, the picker searches the server copy of the workspace.
@@ -230,9 +245,18 @@ Use Left, Right, Home, or End to inspect a long path. Enter inserts the
 whole path. Spaces and ordinary Unicode characters are inserted literally.
 Backslashes, control characters, and directional marks use printable escapes.
 
-When a draft is wider than the terminal, the idle prompt shows where more
-text is hidden. `«` means left, `»` means right, and `↔` means both.
-Moving the caret reveals the rest of the draft.
+For long drafts, search queries and file matches, the prompt shows where more text
+is hidden. `«` means left, `»` means right, and `↔` means both.
+Moving the caret reveals the rest of the text.
+
+For a multiline draft, the idle status row shows your current line and
+the total, such as `line 2/3`. Use Ctrl-P and Ctrl-N to move between lines.
+For drafts over 16 KiB, the row shows the size in bytes.
+
+While you compose a direct `/shell` command at an idle prompt, `[shell]`
+stays visible even when the start of the draft scrolls out of view.
+When space permits, the hint identifies read-only access, Plan mode, or
+a pod. Use `//shell` to send a message that starts with `/shell`.
 
 When no turn runs, Enter and Tab do the same thing: they start a turn. A
 message can hold at most 1 MB of text.
@@ -246,17 +270,24 @@ starts.
 
 ### Commands
 
-A line that starts with `/` is a command for the client, not text for the
-model. When the status row is free, typing a command prefix shows matching
-commands there. For example, typing `/mo` shows `/model [ID]`. In an ordinary
-message, double the first slash to send it literally. Typing `//etc/hosts`
-sends `/etc/hosts`. A leading space is also sent as part of the text. At an
-idle prompt, Right at the end of a uniquely matching command name completes
-it. Enter runs the command.
+Type `/` at an idle prompt to see common commands. Keep typing to narrow
+the matches. For example, type `/mo` and press Right when the hint offers
+`/model [ID]`. Right completes the name. The hint shows its arguments
+and a short description when space permits. Enter runs the command.
+
+Type `$` at the start of a word to see matching [skills](tools.md#skills).
+For example, if the only match for `Use $rel` is `$release-notes`, press
+Right to complete the name. Enter sends the message. The session loads
+the skill before the model starts its turn.
+
+The client handles lines that start with `/`. Double the first slash to
+send it literally. Typing `//etc/hosts` sends `/etc/hosts`. A leading space
+is also sent as part of the text.
 
 | Command | Effect |
 | --- | --- |
 | `/help [COMMAND]` | Lists keys and commands. Use `/help close` or `/help /close` to read what one command does. |
+| `/skills [TEXT]` | Lists up to eight skills from the session's catalog. Search names, descriptions and paths with `/skills TEXT`. Use an exact name to see its location. If two entries share a name, ask the agent to use the full path shown for the one you want. |
 | `/files TEXT` | Searches paths in the attached session's workspace, ignoring case. For example, `/files build script` finds paths containing those words together. Copy a path from the list, or use Ctrl-T to insert one while composing. For a pod, both use the server copy. |
 | `/output` | Reads the latest direct shell command's recorded output from this terminal's session history. Controllers and observers can read it. At a question use `=/output` to answer with that literal text. |
 | `/shell COMMAND` | Press Enter to run a command directly in the attached session’s workspace when you control the idle session. Plan mode, read-only sessions and pods do not allow direct shell commands. Tab keeps the draft. If confirmation is lost, press Enter on the same command to retry the original request. Bare `/shell` forgets an uncertain retry locally. After a history reset, check the session before deliberately submitting a new command. |
@@ -264,7 +295,7 @@ it. Enter runs the command.
 | `/edits [--all] --file PATH` | Shows one recorded net patch from the attached session, including its server copy for a pod. Paste the path as printed by `/edits`, including spaces and backslash escapes. Observers can read it. The compact preview fits lines to the terminal and shows up to 24 patch rows. With `--all --file`, up to 1,024 retained rows wrap at the terminal edge. Both views show up to 4 KiB per row and report omissions. The server can omit patch lines or shorten long ones. |
 | `/queue [--all]` | Shows recorded inputs that are still waiting, oldest first. Use `--all` to see more than eight. |
 | `/queue edit [ID]` | Withdraws the latest waiting message sent by this terminal, or one with the given full input ID. The recorded withdrawal returns the message to an empty input prompt. Submitting it again gives it a new queue position. |
-| `/status` | Shows the session ID, server, workspace, model settings, permissions, and token counts reported by ended turns. Observers can read it while another client works. |
+| `/status` | Shows the session ID, server, workspace, model settings, permissions, and token counts for ended turns. Includes [prompt cache](prompt-cache.md) reads and writes when providers report positive counts. Cached input is part of total input. Observers can read it while another client works. |
 | `/quit`, `/exit` | Detaches. |
 | `/close` | Closes the session and exits. |
 | `/new` | Starts another session in the same directory with the same settings and switches to it. |
@@ -307,12 +338,33 @@ Type a message and press Enter to take control back. Press Enter again to
 send the message. Read-only commands such as `/status` keep the current
 controller.
 
+### Reading replies
+
+While the model writes, ev updates a single preview line above your draft.
+When a message finishes, ev adds it to the terminal's scrollback once.
+It formats Markdown headings, lists, quotes, and code at the current pane
+width. It keeps line breaks in prose and wraps long lines. Links show
+their targets. A `┊` beside code marks the continuation of a long line.
+In tables, a blank line separates wrapped rows. Wide tables switch to
+labeled rows in narrow panes.
+
+Resuming a session lays out recent messages at the new width. Resizing
+leaves earlier scrollback alone. Your input, tool output, questions, and
+approval requests stay literal. Set `NO_COLOR` to any value to keep the
+layout without terminal styles. To get the original text of the last
+completed answer, run `ev show ID` in a shell.
+
+When earlier items are omitted, copy the `ev show --transcript ID`
+command to read the inputs, tool statuses, and answers for all turns.
+For full tool output from a local session, use
+`ev view dump --full --live ID` with a matching [viewer](ev-view/README.md).
+
 ### Tool output
 
-The terminal client shows tool calls in a compact form. For shell commands a
-person starts directly in the session, it previews up to four lines of output
-from each run or poll. Pass `--compact=false` to see expanded tool output.
-Set the `NO_COLOR` environment variable, to any value, to turn colors off.
+The compact display keeps a failed command next to its first diagnostic
+when available. For shell commands you start directly in the session,
+ev previews up to four lines of output from each run or poll. Pass
+`--compact=false` to see expanded tool output.
 
 After `/shell make check`, enter `/output` to see the end of the recorded
 output and its last reported status. It works with either feed layout and

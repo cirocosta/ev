@@ -3,9 +3,94 @@ use crate::journal::{AppendClass, decode};
 use crate::{
     AtomicBool, BTreeMap, Inner, Ordering, Result, Session, SessionError, Value, json, lock, text,
 };
-use ev_protocol::Skill;
-use ev_protocol::authority::MessageRecord;
+use ev_protocol::authority::{Conversation, DecodedMessages, MessageRecord};
+use ev_protocol::{Skill, model::Message};
 use std::collections::BTreeSet;
+use std::sync::Arc;
+
+/// One turn's decoded messages and shorter reminders for exact repeats.
+/// Indices exclude synthetic checkpoints and summaries.
+#[derive(Default)]
+pub(crate) struct RequestMessages {
+    decoded: DecodedMessages,
+    notices: Vec<(usize, Arc<Message>)>,
+}
+
+impl RequestMessages {
+    pub(crate) fn project(
+        cache: Option<&mut Self>,
+        conversation: Conversation,
+        records: usize,
+        repeated: Vec<(Arc<str>, Vec<usize>)>,
+    ) -> Vec<Arc<Message>> {
+        let mut cold = Vec::new();
+        let (mut messages, kept, notices) = if let Some(cache) = cache {
+            let (messages, kept) = conversation.decode_reusing_prefix(&mut cache.decoded);
+            (messages, kept, &mut cache.notices)
+        } else {
+            (conversation.decode(), 0, &mut cold)
+        };
+        let prefix = messages.len() - records;
+        let retained = &mut messages[prefix..];
+        let valid = notices.partition_point(|(index, _)| *index < kept);
+        notices.truncate(valid);
+        // Compare original bodies before making substitutions. Delivery
+        // order across paths may differ from their order in the catalog.
+        reuse_skills(retained, kept, repeated, notices);
+        notices[valid..].sort_unstable_by_key(|(index, _)| *index);
+        for (index, notice) in notices {
+            retained[*index] = notice.clone();
+        }
+        messages
+    }
+}
+
+fn reuse_skills(
+    messages: &[Arc<Message>],
+    kept: usize,
+    repeated: Vec<(Arc<str>, Vec<usize>)>,
+    notices: &mut Vec<(usize, Arc<Message>)>,
+) {
+    for (path, indices) in repeated {
+        let next = indices.partition_point(|&index| index < kept);
+        if next == indices.len() {
+            continue;
+        }
+        let mut notice = Arc::new(Message {
+            role: "user".into(),
+            text: format!(
+                "The user requested the skill at {} again. Apply its last attached instructions, unchanged.",
+                json!(path.as_ref())
+            ),
+            ..Message::default()
+        });
+        let mut prior: Option<&Message> = None;
+        // Start with the last delivery still visible before the new records.
+        for &index in &indices[next.saturating_sub(1)..] {
+            let current = &messages[index];
+            if current.role != "user"
+                || current.text.len() <= notice.text.len()
+                || current.replay.is_some()
+                || !current.tool_calls.is_empty()
+                || !current.tool_call_id.is_empty()
+                || !current.attachments.is_empty()
+            {
+                prior = None;
+            } else if prior.is_some_and(|old| old.text == current.text) {
+                if current.phase != notice.phase
+                    || current.reasoning_effort != notice.reasoning_effort
+                {
+                    let updated = Arc::make_mut(&mut notice);
+                    updated.phase.clone_from(&current.phase);
+                    updated.reasoning_effort = current.reasoning_effort;
+                }
+                notices.push((index, notice.clone()));
+            } else {
+                prior = Some(current);
+            }
+        }
+    }
+}
 
 const NORMAL_PLANNING: &str = "Planning mode is off. Earlier planning-mode guidance is historical, including inherited guidance from another session. Follow the user's current request normally within the existing permissions; do not treat a historical plan as authorization to implement it.";
 
@@ -208,16 +293,11 @@ fn mentioned<'a>(catalog: &'a [Skill], input: &str) -> Result<Vec<&'a Skill>> {
             continue;
         }
         index += 1;
-        let start = index;
-        if index == bytes.len() || !bytes[index].is_ascii_alphanumeric() {
+        let name = ev_tools::skills::mention_name(&input[index..]);
+        if name.is_empty() {
             continue;
         }
-        while index < bytes.len()
-            && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'-'))
-        {
-            index += 1;
-        }
-        let name = &input[start..index];
+        index += name.len();
         if !seen.insert(name) {
             continue;
         }
@@ -382,6 +462,143 @@ mod tests {
                 .into_owned(),
             captured
         );
+    }
+
+    #[test]
+    fn warm_skill_notices_follow_the_unchanged_raw_prefix() {
+        let fixture = Fixture::new();
+        fixture.begin("Use $draft");
+        let session = &fixture.session;
+        let settings = lock(&session.inner).state.view.session.settings.clone();
+        let tools = session.toolset();
+        let mut cache = RequestMessages::default();
+        let mut request = || {
+            let warm = session.turn_request(&settings, &tools, &mut cache).messages;
+            assert_eq!(warm, session.request(&settings, &tools).messages);
+            warm
+        };
+        let original = "original version".repeat(100);
+        let changed = "changed version".repeat(100);
+        let deliver = |path: &str, body: &str| {
+            fixture.record(
+                "message",
+                "message",
+                json!({"role":"user","skill":path,"text":body}),
+            );
+        };
+        for path in ["/b", "/a", "/b", "/a"] {
+            deliver(path, &original);
+        }
+        let first = request();
+        assert!(first[3].text.contains("unchanged"));
+        assert!(first[4].text.contains("unchanged"));
+        deliver("/a", &changed);
+        deliver("/b", &original);
+        let next = request();
+        assert!(Arc::ptr_eq(&first[3], &next[3]));
+        assert!(Arc::ptr_eq(&first[4], &next[4]));
+        assert_eq!(next[5].text, changed);
+        assert!(next[6].text.contains("unchanged"));
+        fixture.record(
+            "reasoning.effort",
+            "reasoning_effort",
+            json!({"effort":"high"}),
+        );
+        let edited = request();
+        assert!(edited[0].reasoning_effort.is_some());
+        lock(&session.inner).state.message_records[1].make_mut()["text"] = json!(changed);
+        let edited = request();
+        assert_eq!(edited[3].text, original);
+        assert!(edited[6].text.contains("unchanged"));
+        fixture.record("compact", "compact", json!({"start":3,"summary":"earlier"}));
+        let cut = request();
+        assert_eq!(cut[1].text, original);
+        assert_eq!(cut[2].text, original);
+        assert_eq!(cut[3].text, changed);
+        assert!(cut[4].text.contains("unchanged"));
+        deliver("/a", &changed);
+        deliver("/a", &changed);
+        deliver("/a", "short");
+        deliver("/a", &changed);
+        let appended = request();
+        assert!(Arc::ptr_eq(&cut[4], &appended[4]));
+        assert!(appended[5].text.contains("unchanged"));
+        assert!(Arc::ptr_eq(&appended[5], &appended[6]));
+        assert_eq!(appended[7].text, "short");
+        assert_eq!(appended[8].text, changed);
+    }
+
+    #[test]
+    fn skill_references_require_the_exact_version_in_the_selected_history() {
+        let fixture = Fixture::new();
+        fixture.begin("Use $draft");
+        let source = fixture.root.join("SKILL.md");
+        let body = "use this version".repeat(100);
+        let deliver = |path: &str| {
+            fixture.record(
+                "message",
+                "message",
+                json!({"role":"user","text":body,"skill":path}),
+            );
+        };
+        deliver(source.to_str().unwrap());
+        deliver("/other/SKILL.md");
+        fixture.record("message", "message", json!({"role":"user","text":body}));
+        let start = lock(&fixture.session.inner).state.message_records.len();
+        deliver(source.to_str().unwrap());
+        deliver(source.to_str().unwrap());
+        let request = |session: &Arc<Session>, provider: &str| {
+            session
+                .request_without_tools(provider, "test-model")
+                .0
+                .messages
+        };
+        let full = request(&fixture.session, "codex");
+        assert_eq!(full.len(), 6);
+        assert!(full[1..4].iter().all(|m| m.text == body));
+        assert!(
+            full[4..]
+                .iter()
+                .all(|m| m.text.contains("unchanged") && m.text.contains(source.to_str().unwrap()))
+        );
+        let (id, seq) = {
+            let owner = lock(&fixture.session.inner);
+            (
+                text(&owner.state.session, "id").to_owned(),
+                owner.state.last_seq,
+            )
+        };
+        let fork = fixture.manager.fork(&id, &new_id(), seq).unwrap();
+        assert_eq!(request(&fork, "codex"), full);
+
+        fixture.record("compact", "compact", json!({"start": start, "replay":{
+            "provider":"codex","model":"test-model","items":[{"type":"compaction","encrypted_content":"opaque"}]
+        }}));
+        let retained = request(&fixture.session, "codex");
+        assert_eq!(retained.len(), 3);
+        assert!(retained[0].replay.is_some());
+        assert_eq!(retained[1].text, body);
+        assert_eq!(retained[2], full[5]);
+        assert_eq!(request(&fixture.session, "other"), full);
+        fixture.record(
+            "compact",
+            "compact",
+            json!({"start": start+1, "summary": "earlier"}),
+        );
+        let retained = request(&fixture.session, "codex");
+        assert_eq!(retained.len(), 2);
+        assert_eq!(retained[1].text, body);
+        deliver(source.to_str().unwrap());
+        let outgoing = request(&fixture.session, "codex");
+        assert_eq!(&outgoing[..2], retained);
+        assert_eq!(outgoing[2], full[5]);
+        let boundary = lock(&fixture.session.inner).state.last_seq;
+        fixture.manager.shutdown().unwrap();
+        let reopened = Manager::open(Config::new(fixture.root.join("sessions"))).unwrap();
+        assert_eq!(request(&reopened.get(&id).unwrap(), "codex"), outgoing);
+        let fork = reopened.fork(&id, &new_id(), boundary).unwrap();
+        assert_eq!(request(&fork, "codex"), outgoing);
+        reopened.shutdown().unwrap();
     }
 
     #[test]

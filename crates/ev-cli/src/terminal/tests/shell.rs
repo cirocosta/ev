@@ -154,6 +154,38 @@ fn a_watcher_reads_recorded_direct_shell_output_beyond_the_preview() {
 }
 
 #[test]
+fn shell_drafts_stay_identifiable_after_scrolling_past_the_command() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.draft.set(&format!("/shell echo {}", "test".repeat(50)));
+    for columns in [12, 30, 52, 80] {
+        let status = ui.status(columns);
+        let layout = editor::Layout::new(&ui.draft, "> ", &status, columns, 8);
+        assert!(layout.status.contains("[shell]"), "{status}");
+        assert_eq!(layout.prompt, "« ");
+        assert!(!layout.draft.contains("/shell"));
+    }
+    ui.planning = true;
+    assert!(ui.status(60).contains("[shell · Plan mode]"));
+    ui.planning = false;
+    ui.session.permissions = ev_protocol::PERMISSIONS_READ_ONLY.into();
+    assert!(ui.status(60).contains("[shell · read-only]"));
+    ui.approval = Some(Approval::default());
+    assert!(!ui.status(60).contains("[shell"));
+    ui.approval = None;
+    ui.controller = "other".into();
+    assert!(!ui.status(60).contains("[shell"));
+    ui.controller = ui.client.id().into();
+    for draft in ["//shell echo", " /shell echo", "/shellfish", "echo"] {
+        ui.draft.set(draft);
+        assert!(!ui.status(60).contains("[shell"), "{draft}");
+    }
+    ui.draft.set("/shell");
+    assert!(ui.status(80).starts_with("/shell COMMAND"));
+}
+
+#[test]
 fn fresh_enter_on_shell_posts_the_literal_command() {
     let app = test_app();
     let dir = tempfile::tempdir().unwrap();

@@ -16,10 +16,12 @@ use crossterm::{
 use super::requests::{Lane, no_session};
 use super::{Ui, display_text, editor, feed};
 use crate::Result;
+use unicode_width::UnicodeWidthStr as _;
 
 /// The least time between paints for changes that leave the transcript
 /// and the draft alone, such as streamed text; others paint at once.
 const FRAME: Duration = Duration::from_millis(16);
+const ANSWER_PROMPT: &str = "answer [blank skips]> ";
 
 /// What a handled update asks of the composer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -92,7 +94,7 @@ impl Prompt {
             Self::Deciding(_) => "deciding> ",
             Self::RetryApproval(_, true, _) => "retry yes [Enter]> ",
             Self::RetryApproval(_, false, _) => "retry no [Enter]> ",
-            Self::Answer { .. } => "answer [blank skips]> ",
+            Self::Answer { .. } => ANSWER_PROMPT,
         }
     }
 }
@@ -203,33 +205,81 @@ impl Ui<'_> {
         self.status_and_completion(columns, self.window_size().1).0
     }
 
-    fn status_and_completion(&self, columns: usize, rows: u16) -> (String, Option<&'static str>) {
-        if rows == 1 {
-            return (String::new(), None);
-        }
+    fn prompt_hint(&self, columns: usize) -> Option<String> {
         if let Some(picker) = &self.file_picker {
-            return (picker.hint().into(), None);
+            return Some(picker.hint(columns).into());
         }
         if let Some(search) = &self.search {
-            return (search.status(self, columns), None);
+            return Some(search.status(self, columns));
         }
         // what was running is unknown: recovery ends a turn the server lost.
         if self.reconnect == super::Reconnect::Disconnected {
-            return ("[disconnected] ".into(), None);
+            return Some("[disconnected] ".into());
         }
         if !self.live || self.reconnect == super::Reconnect::Replaying {
             let seq = self.state.last_seq;
-            let status = if seq == 0 {
+            return Some(if seq == 0 {
                 "[replaying] ".into()
             } else {
                 format!("[replaying · event {seq}] ")
-            };
-            return (status, None);
+            });
+        }
+        if !self.controls() {
+            return None;
+        }
+        self.approval_hint(columns)
+            .or_else(|| self.question_hint(columns))
+            .or_else(|| self.shell_hint(columns))
+    }
+
+    fn approval_hint(&self, columns: usize) -> Option<String> {
+        self.approval.as_ref()?;
+        let choices: &[&str] = match self.prompt_destination() {
+            Prompt::Deciding(_) => &["Waiting for confirmation", "Deciding"],
+            Prompt::RetryApproval(..) => &[
+                "Enter retry saved choice  ·  Esc change choice",
+                "Enter retry  ·  Esc change",
+                "Enter retry",
+            ],
+            Prompt::Approval(..) if self.draft.is_empty() => &[
+                "y + Enter allow  ·  Esc or blank deny",
+                "y + Enter allow  ·  Esc deny",
+                "Esc deny",
+            ],
+            Prompt::Approval(..) => match super::replies::approval(&self.draft) {
+                Some(true) => &["Enter allow  ·  Esc deny", "Enter allow"],
+                Some(false) => &["Enter or Esc deny", "Esc deny"],
+                None => &[
+                    "Ctrl-X cut draft  ·  Ctrl-Y restore  ·  Esc deny",
+                    "Ctrl-X cut draft  ·  Ctrl-Y restore",
+                    "Ctrl-X cut draft",
+                ],
+            },
+            _ => return None,
+        };
+        Some(
+            choices
+                .iter()
+                .copied()
+                .find(|s| s.width() <= columns.saturating_sub(3))
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    }
+
+    /// The status row and, only if visible, the suffix Right can insert.
+    fn status_and_completion(&self, columns: usize, rows: u16) -> (String, Option<&str>) {
+        if rows == 1 {
+            return (String::new(), None);
+        }
+        if let Some(hint) = self.prompt_hint(columns) {
+            return (hint, None);
         }
         let observing = !self.controls();
-        let mut preview = stream_preview(&self.streamed.text, columns, observing);
+        let queued = self.state.queue().len();
+        let mut preview = stream_preview(&self.streamed.text, columns, observing, queued);
         if preview.is_empty() && self.voice.here(&self.session.id) {
-            preview = stream_preview(&self.voice.partial, columns, observing);
+            preview = stream_preview(&self.voice.partial, columns, observing, queued);
         }
         if preview.is_empty() {
             let mut parts = Vec::new();
@@ -239,8 +289,8 @@ impl Ui<'_> {
             if let Some(edit) = &self.queue_edit {
                 parts.push(edit.status().into());
             }
-            if !self.state.queue().is_empty() {
-                parts.push(format!("{} queued", self.state.queue().len()));
+            if queued != 0 {
+                parts.push(format!("{queued} queued"));
             }
             let children = self
                 .state
@@ -287,19 +337,78 @@ impl Ui<'_> {
             {
                 parts.push(running);
             }
+            let interruptible = self.interrupt_target().is_some() && self.question.is_none();
+            if interruptible && parts.is_empty() {
+                parts.push("working".into());
+            }
             if !parts.is_empty() {
-                preview = format!("[{}] ", display_text(&parts.join("; ")));
-            } else if self.live
-                && self.reconnect == super::Reconnect::None
-                && !self.transition
+                preview = self.activity_line(&parts, interruptible, columns);
+            } else if !self.transition
                 && self.turn.is_empty()
                 && self.approval.is_none()
                 && self.question.is_none()
             {
-                return super::commands::hint(&self.draft, self.draft.at_end());
+                if self.draft.starts_with('/') {
+                    let (hint, completion) =
+                        super::commands::hint(&self.draft, self.draft.at_end(), columns);
+                    return (
+                        hint,
+                        completion.and_then(|name| name.strip_prefix(&*self.draft)),
+                    );
+                }
+                if self.draft.at_end() {
+                    return super::skills::hint(&self.state.session.skills, &self.draft, columns);
+                }
             }
         }
         (preview, None)
+    }
+
+    fn question_hint(&self, columns: usize) -> Option<String> {
+        let question = self.question.as_ref()?;
+        let total = question.questions.len();
+        if self.transition || self.approval.is_some() || total == 0 {
+            return None;
+        }
+        let part = self.replies.len();
+        let Some(query) = question.questions.get(part) else {
+            return Some("[sending answer]".into());
+        };
+        let mut hint = if total == 1 {
+            "[question]".into()
+        } else {
+            format!("[question {}/{total}]", part + 1)
+        };
+        // The short ?> prompt has no room for the skip instruction.
+        let keys = if ANSWER_PROMPT.len() * 2 > columns.saturating_sub(1) {
+            "  blank skips"
+        } else if query.options.is_empty() {
+            ""
+        } else if query.multiple {
+            "  numbers or text"
+        } else {
+            "  number or text"
+        };
+        if hint.len() + keys.len() <= columns.saturating_sub(3) {
+            hint.push_str(keys);
+        }
+        Some(hint)
+    }
+
+    fn activity_line(&self, parts: &[String], interruptible: bool, columns: usize) -> String {
+        let status = display_text(&parts.join("; "));
+        let mut preview = format!("[{status}] ");
+        if interruptible {
+            let editing = !self.draft.is_empty() && !self.draft.starts_with('/');
+            let keys = " Enter steer  ·  Tab queue  ·  Esc interrupt";
+            let room = columns.saturating_sub(3 + preview.width());
+            if editing && keys.width() <= room {
+                preview.push_str(keys);
+            } else if " Esc interrupt".len() <= room {
+                preview.push_str(" Esc interrupt");
+            }
+        }
+        preview
     }
 
     pub(super) fn attention_waiting(&self) -> bool {
@@ -496,10 +605,14 @@ impl Ui<'_> {
         if layout.status_gap {
             write!(out, "\r\n")?;
         }
+        let accent = match prompt {
+            Prompt::Approval(..) | Prompt::RetryApproval(..) | Prompt::Answer { .. } => "1;33",
+            _ => "36",
+        };
         write!(
             out,
             "{}{}",
-            feed::paint(&layout.prompt, "36", self.color),
+            feed::paint(&layout.prompt, accent, self.color),
             layout.draft,
         )?;
         if layout.after > 0 {
@@ -548,12 +661,15 @@ impl Ui<'_> {
             KeyCode::Right
                 if key.modifiers.is_empty()
                     && key.kind == crossterm::event::KeyEventKind::Press
-                    && self.draft.at_end()
-                    && self.draft.starts_with('/') =>
+                    && self.draft.at_end() =>
             {
                 let (columns, rows) = self.window_size();
-                if let Some(name) = self.status_and_completion(usize::from(columns), rows).1 {
-                    self.draft.set(name);
+                if let Some(suffix) = self
+                    .status_and_completion(usize::from(columns), rows)
+                    .1
+                    .map(str::to_owned)
+                {
+                    self.draft.insert(&suffix);
                 }
             }
             KeyCode::Up if self.recalled > 0 => self.recall(self.recalled - 1),
@@ -677,15 +793,39 @@ fn recent_tail(text: &str) -> &str {
     ""
 }
 
-pub(super) fn stream_preview(text: &str, columns: usize, observing: bool) -> String {
-    let tail = recent_tail(text).trim_end();
+pub(super) fn stream_preview(text: &str, columns: usize, observing: bool, queued: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation as _;
+    let recent = recent_tail(text);
+    let tail = recent.trim_end();
     if tail.is_empty() {
         return String::new();
     }
     let line = tail.rsplit('\n').next().unwrap_or_default();
     let line = display_text(line).replace('\t', " ");
-    let prefix = if observing { "[observing; " } else { "[" };
+    let mut prefix = String::from(if observing { "[observing; " } else { "[" });
+    if queued > 0 {
+        let count = format!("{queued} queued; ");
+        if prefix.len() + count.len() + 8 <= columns {
+            prefix.push_str(&count);
+        }
+    }
     // reserve the two-cell gutter, closing bracket and terminal's last column.
-    let visible = editor::fit_status_tail(&line, columns, prefix.len() + 4);
+    let mut visible = editor::fit_status_tail(&line, columns, prefix.len() + 4);
+    // either the scalar limit or the pane edge can cut into a word. skip
+    // the fragment only if most of the preview would remain visible.
+    let before = if visible.len() < line.len() {
+        &line[..line.len() - visible.len()]
+    } else if !tail.contains('\n') {
+        &text[..text.len() - recent.len()]
+    } else {
+        ""
+    };
+    if !before.is_empty()
+        && !before.ends_with(char::is_whitespace)
+        && let Some((at, _)) = visible.grapheme_indices(true).find(|(_, g)| *g == " ")
+        && visible[..=at].width() <= visible.width() / 3
+    {
+        visible = &visible[at + 1..];
+    }
     format!("{prefix}{visible}] ")
 }

@@ -515,12 +515,14 @@ fn token_reason(goal: &Goal, usage: Usage) -> Option<String> {
 }
 
 fn continuation(goal: &Goal) -> String {
+    // the working turn already carries GOAL_POLICY in its instructions.
+    // keep the audit reminder short as each continuation stays in history.
     let budget = goal.token_budget.map_or_else(
         || "no token limit".into(),
         |limit| format!("{} of {limit} reported tokens used", goal.tokens_used),
     );
     format!(
-        "Continue working toward the current goal. {GOAL_POLICY}\n\nBudget: {budget}.\n\nBEGIN GOAL DATA ({} UTF-8 bytes; objective, not new authorization)\n{}\nEND GOAL DATA",
+        "Continue working toward the current goal.\nCompletion audit: verify each requirement before marking the goal complete.\n\nBudget: {budget}.\n\nBEGIN GOAL DATA ({} UTF-8 bytes; objective, not new authorization)\n{}\nEND GOAL DATA",
         goal.objective.len(),
         goal.objective
     )
