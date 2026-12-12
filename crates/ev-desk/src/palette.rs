@@ -672,6 +672,9 @@ impl Palette {
         }
         let catalog = &mut self.catalog;
         let Some((seen, rows)) = &catalog.seen else {
+            // the initial suggestions do not yet include sessions.
+            // Enter must wait for the sessions that can outrank them.
+            self.fresh = true;
             catalog.building = true;
             self.ranker.build(snap.generation, snap.rows.clone());
             self.take();
@@ -844,6 +847,9 @@ impl Palette {
         }
         if let Some((seq, ranked)) = taken.rank
             && seq == self.ranker.wanted()
+            // a query can finish inline while the first session build
+            // is pending. the completed build asks for that query again.
+            && !(self.wants_sessions() && self.catalog.building && self.catalog.seen.is_none())
         {
             self.show(ranked);
             changed = true;
