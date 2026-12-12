@@ -267,7 +267,8 @@ impl Ui<'_> {
         )
     }
 
-    fn status_and_completion(&self, columns: usize, rows: u16) -> (String, Option<&'static str>) {
+    /// The status row and, only if visible, the suffix Right can insert.
+    fn status_and_completion(&self, columns: usize, rows: u16) -> (String, Option<&str>) {
         if rows == 1 {
             return (String::new(), None);
         }
@@ -347,7 +348,17 @@ impl Ui<'_> {
                 && self.approval.is_none()
                 && self.question.is_none()
             {
-                return super::commands::hint(&self.draft, self.draft.at_end(), columns);
+                if self.draft.starts_with('/') {
+                    let (hint, completion) =
+                        super::commands::hint(&self.draft, self.draft.at_end(), columns);
+                    return (
+                        hint,
+                        completion.and_then(|name| name.strip_prefix(&*self.draft)),
+                    );
+                }
+                if self.draft.at_end() {
+                    return super::skills::hint(&self.state.session.skills, &self.draft, columns);
+                }
             }
         }
         (preview, None)
@@ -650,12 +661,15 @@ impl Ui<'_> {
             KeyCode::Right
                 if key.modifiers.is_empty()
                     && key.kind == crossterm::event::KeyEventKind::Press
-                    && self.draft.at_end()
-                    && self.draft.starts_with('/') =>
+                    && self.draft.at_end() =>
             {
                 let (columns, rows) = self.window_size();
-                if let Some(name) = self.status_and_completion(usize::from(columns), rows).1 {
-                    self.draft.set(name);
+                if let Some(suffix) = self
+                    .status_and_completion(usize::from(columns), rows)
+                    .1
+                    .map(str::to_owned)
+                {
+                    self.draft.insert(&suffix);
                 }
             }
             KeyCode::Up if self.recalled > 0 => self.recall(self.recalled - 1),

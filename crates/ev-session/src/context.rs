@@ -208,16 +208,11 @@ fn mentioned<'a>(catalog: &'a [Skill], input: &str) -> Result<Vec<&'a Skill>> {
             continue;
         }
         index += 1;
-        let start = index;
-        if index == bytes.len() || !bytes[index].is_ascii_alphanumeric() {
+        let name = ev_tools::skills::mention_name(&input[index..]);
+        if name.is_empty() {
             continue;
         }
-        while index < bytes.len()
-            && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'-'))
-        {
-            index += 1;
-        }
-        let name = &input[start..index];
+        index += name.len();
         if !seen.insert(name) {
             continue;
         }

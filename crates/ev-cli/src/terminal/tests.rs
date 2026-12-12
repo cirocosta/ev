@@ -692,6 +692,80 @@ fn right_in_an_observers_private_search_or_a_new_approval_does_not_complete() {
 }
 
 #[test]
+fn skill_hints_complete_only_a_visible_unique_name_at_an_idle_prompt() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    let note = ev_protocol::Skill {
+        name: "fixture-note".into(),
+        path: "/skills/different/SKILL.md".into(),
+        description: "Format the note".into(),
+    };
+    ui.state.session.skills.push(note.clone());
+    ui.draft.set("Use $fix");
+    assert_eq!(ui.status(80), "Right: $fixture-note  ·  Format the note");
+    assert!(!ui.status(18).contains("Right"));
+    ui.key(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(&*ui.draft, "Use $fix");
+    ui.key(KeyCode::Right.into()).unwrap();
+    assert_eq!(&*ui.draft, "Use $fixture-note");
+    assert_eq!(ui.status(80), "$fixture-note  ·  Format the note");
+    for text in ["$Fix", "word$fix", "$$fix", "/shell echo $fix", "$fix "] {
+        ui.draft.set(text);
+        ui.key(KeyCode::Right.into()).unwrap();
+        assert_eq!(&*ui.draft, text);
+        assert!(!ui.status(80).contains("fixture"));
+    }
+    ui.draft.set("$fix");
+    ui.key(KeyCode::Left.into()).unwrap();
+    assert!(!ui.status(80).contains("Right"));
+    ui.key(KeyCode::Right.into()).unwrap();
+    assert_eq!(&*ui.draft, "$fix");
+    ui.state.session.skills.push(ev_protocol::Skill {
+        path: "/b/SKILL.md".into(),
+        ..note
+    });
+    ui.key(KeyCode::Right.into()).unwrap();
+    assert_eq!(&*ui.draft, "$fix");
+    ui.draft.set("$fixture-note");
+    assert!(ui.status(80).contains("ambiguous"));
+}
+
+#[test]
+fn ready_workspace_skill_hints_follow_replay_and_escape_the_description() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.event(
+        serde_json::from_value(serde_json::json!({
+            "seq": 1, "time": "2026-11-13T00:00:00Z", "type": "session", "session": {"id":"abc"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    ui.event(
+        serde_json::from_value(serde_json::json!({
+            "seq": 2, "time": "2026-11-13T00:00:00Z", "type": "workspace_ready",
+            "workspace_ready": {"skills":[
+                {"name":"note", "description":"write a note\n\u{1b}[2J\u{202e}"},
+                {"name":"note.write", "description":"unsupported"}
+            ]}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    ui.draft.set("$no");
+    assert!(!ui.status(80).contains("note"));
+    ui.go_live(None).unwrap();
+    let hint = ui.status(80);
+    assert!(hint.starts_with("Right: $note  ·  write a note"), "{hint}");
+    assert!(!hint.contains(['\n', '\u{1b}', '\u{202e}']));
+    ui.forget_history();
+    assert_eq!(ui.state.session.skills, []);
+}
+
+#[test]
 fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
     let app = test_app();
     let mut ui = test_ui(&app);

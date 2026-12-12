@@ -15,6 +15,7 @@ mod replies;
 mod requests;
 mod sessions;
 mod shell;
+mod skills;
 mod stream;
 mod voice;
 use composer::{Pacer, Paint, PaintedPrompt};
@@ -289,7 +290,10 @@ struct ForkAttempt {
 
 /// What compact mode shows of context ev wrote for the model, even when its
 /// body is empty. Do not inspect or unmark the hidden notes.
-fn context_receipt(message: &ev_protocol::Message) -> Option<String> {
+fn context_receipt(
+    message: &ev_protocol::Message,
+    catalog: &[ev_protocol::Skill],
+) -> Option<String> {
     if let Some(recall) = &message.memory {
         let mut receipt = format!("memory: {} recalled", recall.facts.len());
         if !recall.forgotten.is_empty() {
@@ -306,7 +310,10 @@ fn context_receipt(message: &ev_protocol::Message) -> Option<String> {
     if message.skill.is_empty() {
         return None;
     }
-    // a skill's location ends in NAME/SKILL.md.
+    if let Some(skill) = catalog.iter().find(|s| s.path == message.skill) {
+        return Some(format!("skill: {}", skills::field(&skill.name, 256)));
+    }
+    // older histories can contain a location without a catalog.
     let name = message.skill.rsplit('/').nth(1);
     let name = name.filter(|name| !name.is_empty());
     Some(format!("skill: {}", name.unwrap_or(&message.skill)))
@@ -1221,6 +1228,11 @@ impl<'a> Ui<'a> {
     fn event(&mut self, event: Event) -> Result<()> {
         self.apply_history(&event)?;
         match event.kind.as_str() {
+            ev_protocol::TYPE_WORKSPACE_READY if event.persisted() => {
+                if let Some(ready) = event.workspace_ready {
+                    self.state.session.skills = ready.skills;
+                }
+            }
             TYPE_SETTINGS => {
                 self.sent_provider = None;
             }
@@ -1498,7 +1510,10 @@ impl<'a> Ui<'a> {
             } else if message.role == "assistant" {
                 feed::assistant(&replay::unmark(&message.text, &message.marks))
             } else {
-                let receipt = self.compact.then(|| context_receipt(&message)).flatten();
+                let receipt = self
+                    .compact
+                    .then(|| context_receipt(&message, &self.state.session.skills))
+                    .flatten();
                 let text = receipt.unwrap_or_else(|| {
                     if message.role != "user" || message.text.trim().is_empty() {
                         String::new()

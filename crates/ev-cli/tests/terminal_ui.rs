@@ -358,6 +358,11 @@ fn a_closed_stderr_does_not_fail_a_finished_close() {
 }
 
 #[test]
+fn terminal_completes_the_recorded_skill_and_shows_its_declared_name() {
+    client_notice_case("skills");
+}
+
+#[test]
 fn a_terminal_reporting_no_width_still_shows_the_draft() {
     client_notice_case("zero_columns");
 }
@@ -936,6 +941,26 @@ def close_stderr():
     closed = subprocess.run([binary, 'close', asked.stderr.split()[-1]], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=write)
     os.close(write)
     assert closed.returncode == 0, closed.returncode
+
+def skills():
+    path = root + '/home/skills/other-folder'
+    os.makedirs(path)
+    with open(path + '/SKILL.md', 'w') as skill:
+        skill.write('---\nname: fixture-note\ndescription: Format a local note\n---\nprivate skill body\n')
+    process = client()
+    wait(lambda: 'session:' in text() and session(session_id())['status'] == 'idle', 'idle')
+    enter(b'/effort', 'ev: effort:')
+    os.write(master, b'Use $fix')
+    wait(lambda: 'Right: $fixture-note' in text() and 'Format a local note' in text(), 'skill hint')
+    os.write(master, b'\x1b[C')
+    wait(lambda: '> Use $fixture-note' in text(), 'completed mention')
+    assert 'fixture-answer' not in text()
+    os.write(master, b'\r')
+    wait(lambda: 'fixture-answer' in text(), 'skill reply')
+    assert 'skill: fixture-note' in text() and 'other-folder' not in text(), text()
+    assert 'private skill body' not in text(), text()
+    os.write(master, b'\x04')
+    ended(process, 'skill session')
 
 def zero_columns():
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 0, 0, 0, 0))
