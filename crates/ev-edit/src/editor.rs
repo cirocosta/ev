@@ -327,6 +327,7 @@ pub struct Editor {
     pub(crate) blink_on: bool,
     want_find_focus: bool,
     want_focus: bool,
+    keyboard_from: Option<Id>,
     node_rect: Option<Rect>,
 }
 
@@ -410,6 +411,7 @@ impl Editor {
             blink_on: true,
             want_find_focus: false,
             want_focus: false,
+            keyboard_from: None,
             node_rect: None,
         };
         e.restyle();
@@ -644,6 +646,13 @@ impl Editor {
         self.want_focus = true;
     }
 
+    /// Take the keyboard from a field this editor replaces. Only the
+    /// first input pass can accept keys and plain commits for that field.
+    pub fn request_focus_from(&mut self, field: Id) {
+        self.request_focus();
+        self.keyboard_from = Some(field);
+    }
+
     /// Queues an input event for the next frame as if the host had sent it
     /// to the focused editor: scripted demos and tests.
     pub fn feed(&mut self, event: Event) {
@@ -876,6 +885,10 @@ impl Editor {
         copy: &mut Option<(usize, String)>,
     ) -> Vec<FindInput> {
         let mut find_inputs = Vec::<FindInput>::new();
+        let previous = self
+            .keyboard_from
+            .take()
+            .filter(|&id| ui.focus_requests_allowed() && ui.focused() == Some(id));
         for (at, e) in ui.events().enumerate() {
             if matches!(e.event, Event::Pointer(_)) {
                 self.reconcile_capture(e.press_epoch(), e.press_owner());
@@ -886,7 +899,15 @@ impl Editor {
             if e.consumed() && !matches!(e.event, Event::Pointer(_)) {
                 continue;
             }
-            let mine = e.target == Some(self.full);
+            // pointer geometry and IME replacement ranges still belong
+            // to the previous widget.
+            let inherited = previous.is_some()
+                && e.target == previous
+                && matches!(
+                    e.event,
+                    Event::Key(_) | Event::Text(TextEvent::Commit(_), _)
+                );
+            let mine = inherited || e.target == Some(self.full);
             if find_inputs
                 .last()
                 .is_some_and(|input| input.through.is_none_or(|end| at <= end))
@@ -903,7 +924,14 @@ impl Editor {
                 now: self.clock,
             };
             let wants_find_focus = self.want_find_focus;
-            if self.handle(&e.event, mine, focused, &cx, ui, Some(e.press_epoch())) {
+            if self.handle(
+                &e.event,
+                mine,
+                focused || inherited,
+                &cx,
+                ui,
+                Some(e.press_epoch()),
+            ) {
                 if let Some(text) = self.doc.take_copy() {
                     *copy = Some((e.order, text));
                 }
@@ -911,7 +939,7 @@ impl Editor {
                 if !wants_find_focus
                     && self.want_find_focus
                     && ui.focus_requests_allowed()
-                    && let Some(input) = self.find_input_after(ui, at)
+                    && let Some(input) = self.find_input_after(ui, at, e.target)
                 {
                     find_inputs.push(input);
                 }
@@ -931,11 +959,16 @@ impl Editor {
         find_inputs
     }
 
-    fn find_input_after(&mut self, ui: &Ui, trigger: usize) -> Option<FindInput> {
+    fn find_input_after(
+        &mut self,
+        ui: &Ui,
+        trigger: usize,
+        owner: Option<Id>,
+    ) -> Option<FindInput> {
         let mut through = None;
         let mut transfer = !self.doc.composing();
         for (at, event) in ui.events().enumerate().skip(trigger + 1) {
-            let mine = event.target == Some(self.full);
+            let mine = event.target == owner;
             let moved = match &event.event {
                 Event::Key(key) => {
                     let down = key.state == KeyState::Down;

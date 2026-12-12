@@ -4,6 +4,7 @@
 use crate::common;
 
 use common::{Rig, journal_titled};
+use ev_host::{Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
 
 const COMPOSER: &str = "Send a message, or / for commands";
 
@@ -29,8 +30,7 @@ fn chips(rig: &Rig, middle: f32) -> (usize, usize) {
     (left, removes.len() - left)
 }
 
-#[test]
-fn a_pasted_image_goes_to_the_focused_composer_in_either_pane() {
+fn split() -> Rig {
     let journal = journal_titled("Left session", &[("hi", "hello")]);
     let neighbor = ev_live::SessionKey::new("alpha", "neighbor");
     let (mut rig, _) = Rig::with_children(&journal, "", &[("neighbor", &journal)]);
@@ -46,6 +46,12 @@ fn a_pasted_image_goes_to_the_focused_composer_in_either_pane() {
     for _ in 0..4 {
         rig.nudge();
     }
+    rig
+}
+
+#[test]
+fn a_pasted_image_goes_to_the_focused_composer_in_either_pane() {
+    let mut rig = split();
     let at = composers(&rig);
     assert_eq!(at.len(), 2, "two composers: {at:?}");
     let middle = f32::midpoint(at[0].0, at[1].0);
@@ -62,4 +68,40 @@ fn a_pasted_image_goes_to_the_focused_composer_in_either_pane() {
         }
         assert_eq!(chips(&rig, middle), want, "after pasting in pane {n}");
     }
+}
+
+#[test]
+fn expanding_a_draft_does_not_take_the_next_panes_typing() {
+    let mut rig = split();
+    let at = composers(&rig);
+    rig.click(at[0].0, at[0].1);
+    let left = rig.desk().active_key().unwrap().clone();
+    rig.type_text("left");
+    rig.queue_paste(None, Some(common::png(8, 8)));
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('g'))
+            .with_modifiers(Modifiers::CTRL)
+            .with_code(code::G),
+    ));
+    assert!(rig.script.frame(rig.window));
+
+    // the other pane takes focus before the first editor declaration
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, at[1]).with_button(Button::Left),
+        ));
+    }
+    rig.type_text("right");
+    rig.type_text(" pane");
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "right pane"
+    );
+    let tabs = rig.desk().tabs();
+    let composer = &tabs.get(tabs.find(&left).unwrap()).unwrap().data.composer;
+    assert_eq!(composer.attach.chips().len(), 1);
+    assert_eq!(
+        composer.draft.as_ref().unwrap().host.editor().text(),
+        "left"
+    );
 }

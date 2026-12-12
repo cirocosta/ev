@@ -67,6 +67,8 @@ pub struct Draft {
     pub host: Host<DraftAdapter>,
     /// The editor takes the keyboard when it is next declared.
     focus: bool,
+    /// The next frame and compact field if opening after its declaration.
+    handoff: Option<(u64, Id)>,
     /// How much of the shared room the editor takes.
     pub fraction: f32,
     /// The editor had the keyboard when it was last declared: it gets it
@@ -205,6 +207,7 @@ impl Desk {
         composer.draft = Some(Draft {
             host,
             focus: true,
+            handoff: composer.field_id.map(|id| (self.draft_frames + 1, id)),
             fraction: FRACTION,
             keyboard: false,
             seen: 0,
@@ -343,6 +346,34 @@ impl Draft {
         step
     }
 
+    /// Request focus and identify the owner of this frame's editor keys.
+    fn keyboard_owner(&mut self, ui: &Ui, focus: &mut bool, frame: u64) -> Id {
+        // a question or a hidden tab may have temporarily displaced us
+        if self.seen + 1 != frame && self.keyboard {
+            self.focus = true;
+        }
+        self.seen = frame;
+        let take_focus = ui.focus_requests_allowed() && *self.host.phase() == Phase::Ready;
+        let handoff = self.handoff.take();
+        if take_focus && (std::mem::take(focus) || self.focus) {
+            self.focus = false;
+            self.keyboard = true;
+            // a mixed Ctrl-G batch finished in the compact field. the next
+            // keys still target it until this first editor frame commits.
+            if let Some((next, id)) = handoff
+                && frame == next
+                && ui.focused() == Some(id)
+            {
+                self.host.editor_mut().request_focus_from(id);
+                return id;
+            }
+            self.host.editor_mut().request_focus();
+        } else {
+            self.keyboard = ui.focused() == Some(self.host.editor().node());
+        }
+        self.host.editor().node()
+    }
+
     /// Declares the editor in place of the compact field. The host and the
     /// field remain owned by the composer, including when neither is shown.
     pub(crate) fn show(
@@ -353,19 +384,7 @@ impl Draft {
         focus: &mut bool,
         slot: Slot<'_>,
     ) -> Step {
-        // a question or a hidden tab may have temporarily displaced us
-        if self.seen + 1 != slot.frame && self.keyboard {
-            self.focus = true;
-        }
-        self.seen = slot.frame;
-        let take_focus = ui.focus_requests_allowed() && *self.host.phase() == Phase::Ready;
-        if take_focus && (std::mem::take(focus) || self.focus) {
-            self.focus = false;
-            self.keyboard = true;
-            self.host.editor_mut().request_focus();
-        } else {
-            self.keyboard = ui.focused() == Some(self.host.editor().node());
-        }
+        let owner = self.keyboard_owner(ui, focus, slot.frame);
         let room =
             (slot.pane_height - crate::chrome::metrics::TOP - crate::chrome::metrics::BOTTOM)
                 .max(0.0);
@@ -420,7 +439,7 @@ impl Draft {
                         ui.label(Id::new("loading"), "Loading draft...", &caption, false);
                         return;
                     }
-                    save_close |= save_and_close_pressed(ui, self.host.editor().node());
+                    save_close |= save_and_close_pressed(ui, owner);
                     ended = self.host.show_dressed(ui, styles, slot.marks) == Step::Close;
                     // after the editor took this frame's keys and text: a
                     // save asked before them would send the text as it was
