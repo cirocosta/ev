@@ -294,7 +294,7 @@ impl Expanded {
                             Role::List,
                             Sizing::GROW,
                             Sizing::Fixed(self.row.height),
-                            ev_ui::NO_RING,
+                            ev_ui::FocusIndicator::Custom,
                         );
                     },
                 );

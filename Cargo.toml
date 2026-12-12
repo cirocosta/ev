@@ -9,11 +9,11 @@ publish = false
 
 [workspace.dependencies]
 # upgrade the toolkit crates together to keep shared types identical
-ev-draw = { git = "https://github.com/cirocosta/ev-ui.git", rev = "475ac41e827e761e06505d8f2e7508bb451b6284" }
-ev-fonts = { git = "https://github.com/cirocosta/ev-ui.git", rev = "475ac41e827e761e06505d8f2e7508bb451b6284" }
-ev-gauge = { git = "https://github.com/cirocosta/ev-ui.git", rev = "475ac41e827e761e06505d8f2e7508bb451b6284" }
-ev-host = { git = "https://github.com/cirocosta/ev-ui.git", rev = "475ac41e827e761e06505d8f2e7508bb451b6284" }
-ev-ui = { git = "https://github.com/cirocosta/ev-ui.git", rev = "475ac41e827e761e06505d8f2e7508bb451b6284" }
+ev-draw = { git = "https://github.com/cirocosta/ev-ui.git", rev = "7a90dd787666e498bc80f7660c05255f6d9ae078" }
+ev-fonts = { git = "https://github.com/cirocosta/ev-ui.git", rev = "7a90dd787666e498bc80f7660c05255f6d9ae078" }
+ev-gauge = { git = "https://github.com/cirocosta/ev-ui.git", rev = "7a90dd787666e498bc80f7660c05255f6d9ae078" }
+ev-host = { git = "https://github.com/cirocosta/ev-ui.git", rev = "7a90dd787666e498bc80f7660c05255f6d9ae078" }
+ev-ui = { git = "https://github.com/cirocosta/ev-ui.git", rev = "7a90dd787666e498bc80f7660c05255f6d9ae078" }
 
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
