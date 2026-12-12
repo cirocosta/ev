@@ -5,6 +5,53 @@ use ev_ui::{FrameStats, Presentation};
 
 use super::{FrameStart, Sums};
 
+#[test]
+fn palette_waits_for_ranked_rows_on_input_and_reset() {
+    use std::sync::{Arc, Mutex, mpsc};
+
+    use crate::palette::{Item, Palette, Scope};
+
+    let items = (0..1_000)
+        .map(|i| {
+            Item::session(
+                format!("session {i}"),
+                String::new(),
+                String::new(),
+                ev_live::SessionKey::new("test", &i.to_string()),
+            )
+        })
+        .collect();
+    let mut palette = Palette::new(items, Scope::All);
+    palette.settle();
+    let (parked, reached) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let released = Mutex::new(released);
+    palette.hook(Arc::new(move |kind, _| {
+        if kind == "rank" {
+            parked.send(()).expect("reader");
+            let _ = released.lock().expect("channel").recv();
+        }
+    }));
+    for query in ["session 999", ""] {
+        palette.filter(query);
+        reached
+            .recv_timeout(Duration::from_secs(5))
+            .expect("rank parked");
+        assert_eq!(palette.text(), query);
+        assert!(!super::palette_result(Some(&palette), query));
+        release.send(()).expect("worker");
+        palette.settle();
+        assert!(super::palette_result(Some(&palette), query));
+        assert!(!super::palette_result(Some(&palette), "other"));
+    }
+}
+
+#[test]
+#[should_panic(expected = "palette closed")]
+fn a_closed_palette_cannot_finish_a_keystroke() {
+    super::palette_result(None, "session");
+}
+
 fn notes(sums: &Sums) -> BTreeMap<&'static str, f64> {
     let mut notes = BTreeMap::new();
     sums.notes(|name, value| {

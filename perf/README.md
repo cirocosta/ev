@@ -38,8 +38,11 @@ time that could belong to an earlier frame.
 `desk.idle` times each check for a pending wake. `wakes_delivered` counts
 checks that found one. The case checks for requested frames outside the
 timer and requires `frames_drawn` to stay zero. `desk.palette_keystroke`
-times the whole query and reports `frames_per_keystroke`. Both cases use
-the harness's per-sample timing and allocation counts and omit frame notes.
+times the first input frame through adoption of the requested ranked rows
+and reports `frames_per_keystroke`. The empty-query reset waits for its own
+rows outside the sample. A closed palette or a five-second timeout fails
+the case. Both cases use per-sample timing and allocation counts and omit
+frame notes.
 
 The preview expansion fixture sends each requested readiness frame to the
 renderer, including an unchanged scene, to verify how many tiles it drew.
