@@ -309,7 +309,7 @@ fn tied_scores_keep_tab_worker_and_corpus_order_when_narrowing() {
                 if !(item.scope() == scope || scope == Scope::All && item.scope() != Scope::Files) {
                     continue;
                 }
-                if let Some(rank) = search::rank(&item.name_key, &item.key, &query) {
+                if let Some(rank) = item.fields.rank(&query) {
                     let tie = match &item.target {
                         Target::Session(k) => (
                             false,
