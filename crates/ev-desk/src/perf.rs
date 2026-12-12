@@ -353,7 +353,11 @@ impl FrameStart {
         let mut stats = *stats;
         stats.gpu_time =
             if presentation == Some(Presentation::Submitted) && serial == self.serial + 1 {
-                gpu_time
+                Some(
+                    gpu_time
+                        .filter(|elapsed| !elapsed.is_zero())
+                        .expect("Metal submission has no valid GPU time"),
+                )
             } else {
                 None
             };
