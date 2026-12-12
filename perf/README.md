@@ -49,7 +49,10 @@ It requests a frame explicitly and verifies that the timed frame adopted
 the report. The earlier poll-start notification cannot start the timer.
 
 The preview expansion fixture sends each requested readiness frame to the
-renderer, including an unchanged scene, to verify how many tiles it drew.
+renderer, including an unchanged scene. Metal reports image draws across
+the entire frame, including inline content. Its preflight checks the fitted
+tile keys in the image store separately. The null renderer tests verify the
+exact keys drawn inside the modal clip, including a repeated observation.
 `desk.preview_expand_open` includes those submissions in its timing.
 `desk.preview_expand_resize` times one resize frame and verifies the
 resulting scene afterward. Neither case schedules extra observation frames
