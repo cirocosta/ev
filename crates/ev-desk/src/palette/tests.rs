@@ -376,6 +376,24 @@ fn summary(i: usize, title: &str) -> Arc<Summary> {
     })
 }
 
+#[test]
+fn session_context_keeps_the_original_fields_and_separators() {
+    let mut row = (*summary(0, "Title")).clone();
+    row.project = Some("Éditeur".into());
+    row.key = SessionKey::new("東京", "Item-42");
+    row.cwd = "/work/Δ".into();
+    row.status = SessionStatus::Running;
+    for (parent, suffix) in [(None, ""), (Some(key(1)), " · worker")] {
+        row.parent = parent;
+        let item = Item::of_summary(&row, &FxHashMap::default());
+        assert_eq!(item.detail, "Éditeur · 東京");
+        assert_eq!(
+            item.context,
+            format!("Éditeur · 東京 · running{suffix}\n/work/Δ\nItem-42")
+        );
+    }
+}
+
 fn directory(rows: &Tree<Arc<Summary>>, generation: u64) -> DirectorySnap {
     // field by field: the snapshot also holds a private index by key
     let mut snap = DirectorySnap::empty();
