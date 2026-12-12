@@ -546,6 +546,13 @@ impl Palette {
         self.ranked.order.len()
     }
 
+    /// Sessions in the corpus behind the displayed rows, including
+    /// those filtered out by the query or hidden from suggestions.
+    #[cfg(feature = "perf")]
+    pub(crate) fn ranked_sessions(&self) -> usize {
+        self.ranked.corpus.sessions.len()
+    }
+
     /// Whether the list is empty.
     pub fn is_empty(&self) -> bool {
         self.ranked.order.is_empty()

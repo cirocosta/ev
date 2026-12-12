@@ -40,9 +40,10 @@ checks that found one. The case checks for requested frames outside the
 timer and requires `frames_drawn` to stay zero. `desk.palette_keystroke`
 times the first input frame through adoption of the requested ranked rows
 and reports `frames_per_keystroke`. The empty-query reset waits for its own
-rows outside the sample. A closed palette or a five-second timeout fails
-the case. Both cases use per-sample timing and allocation counts and omit
-frame notes.
+rows outside the sample. Both waits require a result over all 50,000
+sessions, including sessions omitted from suggestions or filtered out by
+the query. A closed palette or a five-second timeout fails the case.
+Both cases use per-sample timing and allocation counts and omit frame notes.
 
 `desk.machine_page` waits for the completed poll outside the sample.
 It requests a frame explicitly and verifies that the timed frame adopted
