@@ -44,6 +44,10 @@ rows outside the sample. A closed palette or a five-second timeout fails
 the case. Both cases use per-sample timing and allocation counts and omit
 frame notes.
 
+`desk.machine_page` waits for the completed poll outside the sample.
+It requests a frame explicitly and verifies that the timed frame adopted
+the report. The earlier poll-start notification cannot start the timer.
+
 The preview expansion fixture sends each requested readiness frame to the
 renderer, including an unchanged scene, to verify how many tiles it drew.
 `desk.preview_expand_open` includes those submissions in its timing.

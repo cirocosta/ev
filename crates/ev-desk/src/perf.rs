@@ -1643,6 +1643,11 @@ fn archives_10k_scroll(run: &mut Run) {
     });
 }
 
+fn completed_poll(slot: &ev_live::Slot<ev_live::MachineHealth>, previous: u64) -> Option<u64> {
+    let report = slot.load();
+    (report.polls > previous && !report.polling).then_some(report.polls)
+}
+
 /// The machine page with its four charts full (40 samples each): a
 /// sample is the frame that takes a new poll, which moves every chart,
 /// so the four lines are laid again and the page's unit is painted anew.
@@ -1668,18 +1673,26 @@ fn machine_page(run: &mut Run) {
             bench.desk().poll_machine_page();
             bench.settle(&mut |d| d.machine_page_polls() > polls);
         }
+        let slot = bench.desk().machine_page_slot().expect("machine watch");
         for _ in 0..60 {
             let polls = bench.desk().machine_page_polls();
             bench.desk().poll_machine_page();
-            // the poll arrives off the frame; the sample is the frame
-            // that takes it
+            // starting a poll also publishes a snapshot. only a completed
+            // poll moves the charts, and its wake may still be in flight.
             let started = Instant::now();
-            while !bench.desk().machine_page_wants_frame() {
+            let completed = loop {
+                if let Some(next) = completed_poll(&slot, polls) {
+                    break next;
+                }
                 assert!(started.elapsed() < Duration::from_secs(10), "no poll");
                 std::thread::yield_now();
-            }
+            };
+            bench.nudge();
             bench.sample(run, &mut sums);
-            bench.settle(&mut |d| d.machine_page_polls() > polls);
+            assert!(
+                bench.desk().machine_page_polls() >= completed,
+                "the sampled frame did not adopt poll {completed}"
+            );
         }
         let quads: usize = bench.desk().machine_chart_quads().iter().sum();
         #[allow(clippy::cast_precision_loss)] // a few hundred quads

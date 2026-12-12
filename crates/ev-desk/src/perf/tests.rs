@@ -52,6 +52,34 @@ fn a_closed_palette_cannot_finish_a_keystroke() {
     super::palette_result(None, "session");
 }
 
+#[test]
+fn machine_samples_require_a_completed_report_even_without_a_wake() {
+    use std::sync::Arc;
+
+    use ev_live::{MachineHealth, Slot, Wakes};
+
+    let wakes = Wakes::new(|| {});
+    let mut report = MachineHealth {
+        polls: 41,
+        polled: true,
+        ..MachineHealth::default()
+    };
+    // keep notifications off so the reader sees the same snapshots as
+    // when it races a publish between the generation change and the wake.
+    let slot = Slot::new(Arc::new(report.clone()), &wakes);
+    let before = slot.generation();
+    report.polling = true;
+    slot.publish(Arc::new(report.clone()));
+    assert!(slot.generation() > before);
+    assert_eq!(super::completed_poll(&slot, 41), None);
+    report.polls += 1;
+    report.polling = false;
+    slot.publish(Arc::new(report));
+    assert!(!wakes.take());
+    assert_eq!(super::completed_poll(&slot, 41), Some(42));
+    assert_eq!(super::completed_poll(&slot, 42), None);
+}
+
 fn notes(sums: &Sums) -> BTreeMap<&'static str, f64> {
     let mut notes = BTreeMap::new();
     sums.notes(|name, value| {
