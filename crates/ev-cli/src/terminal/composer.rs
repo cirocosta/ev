@@ -518,10 +518,14 @@ impl Ui<'_> {
         if layout.status_gap {
             write!(out, "\r\n")?;
         }
+        let accent = match prompt {
+            Prompt::Approval(..) | Prompt::RetryApproval(..) | Prompt::Answer { .. } => "1;33",
+            _ => "36",
+        };
         write!(
             out,
             "{}{}",
-            feed::paint(&layout.prompt, "36", self.color),
+            feed::paint(&layout.prompt, accent, self.color),
             layout.draft,
         )?;
         if layout.after > 0 {

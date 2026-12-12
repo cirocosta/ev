@@ -8,6 +8,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 pub(super) enum Kind {
     Banner,
     Report,
+    Attention,
     Patch,
     Submission,
     User,
@@ -78,7 +79,8 @@ impl Grouping {
                 })
                 .collect::<Vec<_>>()
                 .join("\n"),
-            Kind::Report => report(text, columns, color),
+            Kind::Report => report(text, columns, color, "1;36"),
+            Kind::Attention => report(text, columns, color, "1;33"),
             Kind::Banner => text
                 .lines()
                 .enumerate()
@@ -119,9 +121,9 @@ impl Grouping {
     }
 }
 
-// Help and status are local, literal text. Their first column names a
-// field, and a single-column heading introduces a group of rows.
-fn report(text: &str, columns: Option<usize>, color: bool) -> String {
+// Keep approvals and questions literal, even when they include Markdown.
+// In /status the first column names a field or introduces a group of rows.
+fn report(text: &str, columns: Option<usize>, color: bool, accent: &str) -> String {
     let width = columns.map_or(usize::MAX, |w| w.saturating_sub(3));
     let mut rows = Vec::new();
     let mut lines = text.lines().peekable();
@@ -137,7 +139,7 @@ fn report(text: &str, columns: Option<usize>, color: bool) -> String {
         for range in wrap(&plain, width) {
             let cut = label.clamp(range.start, range.end);
             let title = &plain[range.start..cut];
-            let title = paint(title, "1;36", color && !title.is_empty());
+            let title = paint(title, accent, color && !title.is_empty());
             rows.push(format!("  {title}{}", &plain[cut..range.end]));
         }
     }
@@ -645,10 +647,30 @@ mod tests {
     }
 
     #[test]
+    fn approval_wraps_before_a_path_and_never_interprets_markup() {
+        let block = Block::new(
+            Kind::Attention,
+            "edit requests approval: edit /home/ciro/**file**.txt\u{202e}".into(),
+        );
+        let plain = Grouping::default().append_at(&block, false, Some(35));
+        assert_eq!(
+            plain,
+            "  edit requests approval: edit\n  /home/ciro/**file**.txt\\u{202e}"
+        );
+        let styled = Grouping::default().append_at(&block, true, Some(35));
+        assert!(styled.starts_with("  \x1b[1;33medit requests approval: edit\x1b[0m\n"));
+    }
+
+    #[test]
     fn report_wraps_literal_help_and_escapes_status_fields() {
-        let help = report("/model [ID]\nShows the **current** model.", Some(22), false);
+        let help = report(
+            "/model [ID]\nShows the **current** model.",
+            Some(22),
+            false,
+            "1;36",
+        );
         assert_eq!(help, "  /model [ID]\n  Shows the\n  **current** model.");
-        let status = report("Access   ask\nPlace    a\x1b[2J", Some(40), true);
+        let status = report("Access   ask\nPlace    a\x1b[2J", Some(40), true, "1;36");
         assert!(status.contains("\x1b[1;36mAccess\x1b[0m   ask"));
         assert!(status.contains(r"a\u{1b}[2J"));
     }

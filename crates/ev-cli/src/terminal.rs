@@ -1209,7 +1209,7 @@ impl<'a> Ui<'a> {
             self.retry_decision
                 .take_if(|retry| Some(&retry.approval) != pending);
             if let Some(approval) = &self.approval {
-                self.print(&approval_line(approval))?;
+                self.attention(&approval_line(approval))?;
             }
             self.print_question()?;
         }
@@ -1252,7 +1252,7 @@ impl<'a> Ui<'a> {
                         self.deciding.take_if(|id| *id != approval.id);
                         self.retry_decision
                             .take_if(|retry| retry.approval != approval.id);
-                        self.print(&approval_line(&approval))?;
+                        self.attention(&approval_line(&approval))?;
                     }
                     self.approval = Some(*approval);
                 }
@@ -1549,6 +1549,10 @@ impl<'a> Ui<'a> {
         Ok(())
     }
 
+    fn attention(&self, text: &str) -> Result<()> {
+        self.print_block(&feed::Block::new(feed::Kind::Attention, text.to_owned()))
+    }
+
     fn print_question(&self) -> Result<()> {
         let Some(question) = &self.question else {
             return Ok(());
@@ -1558,9 +1562,9 @@ impl<'a> Ui<'a> {
             for (part, query) in question.questions.iter().enumerate() {
                 let _ = writeln!(text, "{}. {}", part + 1, query.question);
             }
-            self.print(&text)?;
+            self.attention(&text)?;
         } else if let Some(query) = question.questions.get(self.replies.len()) {
-            self.print(&replies::prompt(query, !self.passive))?;
+            self.attention(&replies::prompt(query, !self.passive))?;
         }
         Ok(())
     }
