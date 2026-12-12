@@ -918,17 +918,16 @@ fn preview_owns_commands_before_first_frame_and_through_dismissal() {
     rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Backspace)));
     rig.send(commit("!"));
     rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Enter)));
-    rig.script.host_mut().clipboard = None;
-    rig.script.host_mut().clipboard_image = Some(png(8, 8));
-    rig.send(paste());
-    assert_eq!(reads(&mut rig), (before.0 + 2, before.1 + 1));
+    rig.queue_paste(None, Some(png(8, 8)));
+    rig.queue_paste(None, Some(png(16, 16)));
+    assert_eq!(reads(&mut rig), (before.0 + 3, before.1 + 2));
     // No frame may drain the accepted edits before the same batch opens the modal.
     rig.send(Event::Pointer(Pointer::new(PointerKind::Down, thumbnail)));
     assert!(rig.desk().preview().is_none(), "opening waits for release");
     rig.send(Event::Pointer(Pointer::new(PointerKind::Up, thumbnail)));
     rig.send(paste());
     rig.send(commit("must not reach composer"));
-    assert_eq!(reads(&mut rig), (before.0 + 2, before.1 + 1));
+    assert_eq!(reads(&mut rig), (before.0 + 3, before.1 + 2));
     let command = || Command::Menu(Action::ToggleSidebar.menu_id());
     rig.script.command(command());
     assert_eq!(rig.desk().sidebar_open(), sidebar, "opening owns commands");
@@ -937,7 +936,7 @@ fn preview_owns_commands_before_first_frame_and_through_dismissal() {
     assert_eq!(composer.field.text(), "確 paste!定");
     assert!(composer.field.composition().is_none());
     assert!(bus.sent().is_empty(), "opening must not replay Enter");
-    assert_eq!(composer.attach.chips().len(), 1);
+    assert_eq!(composer.attach.chips().len(), 2);
     let (_, picture) = rig
         .desk()
         .preview_drawn()

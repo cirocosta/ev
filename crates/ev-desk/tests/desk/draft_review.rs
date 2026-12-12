@@ -216,6 +216,36 @@ fn d4_keys_typed_one_frame_after_ctrl_g_go_to_the_editor_and_the_first_save_does
     rig.settle("the save is consumed", |d| d.documents_consumed() > before);
     assert_eq!(composer_text(&mut rig), "xabc", "the save did not conflict");
 }
+
+#[test]
+fn same_frame_pastes_reach_the_draft_before_ctrl_g_takes_over() {
+    for edit_first in [false, true] {
+        let (mut rig, bus) = session();
+        rig.cmd('l', code::L);
+        rig.type_text("look");
+        let edit = Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char('g'))
+                .with_modifiers(Modifiers::CTRL)
+                .with_code(code::G),
+        );
+        if edit_first {
+            rig.send(edit.clone());
+        }
+        rig.queue_paste(None, Some(common::png(64, 32)));
+        rig.queue_paste(Some(" here"), None);
+        rig.queue_paste(None, Some(common::png(32, 16)));
+        if !edit_first {
+            rig.send(edit);
+            rig.enter(false);
+        }
+        ready(&mut rig);
+        assert_eq!(rig.desk().feed().unwrap().composer.attach.chips().len(), 2);
+        assert_eq!(draft_text(&mut rig).as_deref(), Some("look here"));
+        assert!(rig.desk().keyboard_in_draft());
+        common::barrier::nothing_was_sent(&mut rig, &bus);
+    }
+}
+
 #[test]
 fn a_text_commit_in_the_ctrl_g_frame_reaches_the_draft_without_sending() {
     for start in ["abc", "/rename Test "] {

@@ -458,6 +458,18 @@ impl Rig {
         self.click(p.x, p.y);
     }
 
+    /// Sample the scripted clipboard now, leaving the frame to the caller.
+    pub fn queue_paste(&mut self, text: Option<&str>, image: Option<Vec<u8>>) {
+        let host = self.script.host_mut();
+        host.clipboard = text.map(str::to_owned);
+        host.clipboard_image = image;
+        self.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char('v'))
+                .with_modifiers(Modifiers::META)
+                .with_code(code::V),
+        ));
+    }
+
     pub fn key(&mut self, key: Key, modifiers: Modifiers, hardware: u16) {
         let event = KeyEvent::new(KeyState::Down, key)
             .with_modifiers(modifiers)
