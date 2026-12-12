@@ -262,6 +262,40 @@ fn compact_test_failures_name_the_case_before_runner_output() {
 }
 
 #[test]
+fn long_failures_keep_the_command_and_a_bounded_diagnostic() {
+    let error = "error: this session is read-only: its permission mode refuses every call that would change files, run or stop commands, change memory, or message other sessions, and every call that needs a person's approval; no one is asked. Do not retry it; read, search, and report instead";
+    for width in [30, 60, 94] {
+        for (parent, name, args, hint) in [
+            ("", "shell", json!({"command":"pwd"}), "pwd"),
+            (
+                "program",
+                "read_file",
+                json!({"path":"src/lib.rs"}),
+                "src/lib.rs",
+            ),
+        ] {
+            let mut tools = Tools::new(true);
+            tools.start(parent, &call("c", name, args), width);
+            let row = tools.finish(
+                parent,
+                &Outcome {
+                    failed: true,
+                    ..outcome(error)
+                },
+                width,
+            );
+            assert!(row.contains(hint) && row.contains("[failed]"), "{row}");
+            assert!(row.contains("  │ error: this session"), "{row}");
+            assert!(
+                row.lines().count() <= 4 && row.lines().all(|line| line.width() < width),
+                "{row}"
+            );
+            assert!(row.ends_with('…') || row.ends_with("instead"), "{row}");
+        }
+    }
+}
+
+#[test]
 fn narrow_test_failures_keep_the_exit_counts_and_diagnostic() {
     let qualified = "checkout::integration::catalog::recovery::retries_preserve_draft";
     for (case, output, diagnostic) in [
@@ -309,7 +343,14 @@ fn narrow_test_failures_keep_the_exit_counts_and_diagnostic() {
                 },
                 width,
             );
-            for label in ["exit 101", "24 tests", "2 failed", "1 skipped", diagnostic] {
+            for label in [
+                "cargo test",
+                "exit 101",
+                "24 tests",
+                "2 failed",
+                "1 skipped",
+                diagnostic,
+            ] {
                 assert!(
                     row.contains(label),
                     "width {width}, missing {label:?}: {row}"

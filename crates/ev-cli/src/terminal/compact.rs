@@ -256,16 +256,6 @@ impl Summary {
         }
     }
 
-    fn fit_detail(&self, cells: usize) -> String {
-        if self.reason.is_empty() {
-            return fit(&self.detail, cells);
-        }
-        if self.detail.is_empty() || self.reason.width() + 4 > cells {
-            return fit(&self.reason, cells);
-        }
-        fit(&format!("{} | {}", self.reason, self.detail), cells)
-    }
-
     fn shell(
         &mut self,
         result: &Outcome<'_>,
@@ -513,7 +503,7 @@ fn one_line(text: &str) -> String {
     } else {
         text
     };
-    super::display_text(text)
+    super::display_text_with(text, super::layout_control)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -597,6 +587,29 @@ fn narrow_status(prefix: &str, status: &str, limit: usize) -> String {
     line
 }
 
+// Keep the first diagnostic attached to its command even when both cannot
+// fit on one row. A full-width test name is more useful than a gutter.
+fn diagnostic(reason: &str, limit: usize) -> String {
+    let width = limit.saturating_sub(4);
+    if width < 8 || (reason.width() > width && reason.width() <= limit) {
+        return format!("\n{}", fit(reason, limit.max(2)));
+    }
+    if reason.contains("::") && !reason.contains(' ') {
+        return format!("\n  │ {}", fit(reason, width));
+    }
+    let rows = feed::wrap(reason, width);
+    let mut text = String::new();
+    for (i, range) in rows.iter().take(3).enumerate() {
+        text.push_str("\n  │ ");
+        if i == 2 && rows.len() > 3 {
+            text.push_str(&fit(&reason[range.start..], width));
+        } else {
+            text.push_str(&reason[range.clone()]);
+        }
+    }
+    text
+}
+
 fn row(name: &str, summary: &Summary, width: usize) -> String {
     let ms = summary.duration;
     let status = &summary.status;
@@ -624,26 +637,33 @@ fn row(name: &str, summary: &Summary, width: usize) -> String {
         format!(" [{status}]")
     };
     let limit = width.saturating_sub(1);
-    // give the first diagnostic the space occupied by empty alignment columns.
-    let first = if summary.reason.is_empty() {
-        &summary.detail
-    } else {
-        &summary.reason
+    let combined = match (summary.reason.as_str(), summary.detail.as_str()) {
+        ("", detail) => detail.to_owned(),
+        (reason, "") => reason.to_owned(),
+        (reason, detail) => format!("{reason} | {detail}"),
     };
-    let first_width = first.width();
-    let prefix = if exceptional && prefix.width() + suffix.width() + 2 + first_width > limit {
+    let prefix = if (exceptional || ms.is_none())
+        && prefix.width() + suffix.width() + 2 + combined.width() > limit
+    {
         prefix.split_whitespace().collect::<Vec<_>>().join(" ")
     } else {
         prefix
     };
     let available = limit.saturating_sub(prefix.width() + suffix.width() + 2);
-    let (detail, continuation) = if exceptional && available < first_width.min(limit.max(2)) {
-        (
-            String::new(),
-            format!("\n{}", summary.fit_detail(limit.max(2))),
-        )
+    let mut continuation = String::new();
+    let detail = if exceptional && combined.width() > available {
+        let detail = if summary.detail.width().min(12) > available {
+            continuation = format!("\n{}", fit(&summary.detail, limit.max(2)));
+            String::new()
+        } else {
+            fit(&summary.detail, available)
+        };
+        if !summary.reason.is_empty() {
+            continuation.push_str(&diagnostic(&summary.reason, limit));
+        }
+        detail
     } else {
-        (summary.fit_detail(available), String::new())
+        fit(&combined, available)
     };
     // a long name's second row exists only to carry what follows it.
     let bare = ms.is_none() && detail.is_empty() && suffix.is_empty() && continuation.is_empty();
