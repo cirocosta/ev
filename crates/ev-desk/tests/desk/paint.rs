@@ -122,8 +122,12 @@ struct Bench {
 
 impl Bench {
     fn new() -> Self {
+        Self::with_block_capacity(1 << 16)
+    }
+
+    fn with_block_capacity(capacity: u32) -> Self {
         let heap = Arc::new(HeapBlocks::new());
-        let arena = Arena::new(heap.clone(), 1 << 16);
+        let arena = Arena::new(heap.clone(), capacity);
         let shaper = FixedShaper;
         Self {
             heap,
@@ -147,8 +151,16 @@ impl Bench {
             width,
         };
         let prepared = self.prepare.prepare(row, &mut cx);
-        let back = self.heap.read(prepared.chunk.back());
-        let fore = self.heap.read(prepared.chunk.fore());
+        let back = prepared
+            .chunk
+            .back_ranges()
+            .flat_map(|range| self.heap.read(range))
+            .collect();
+        let fore = prepared
+            .chunk
+            .fore_ranges()
+            .flat_map(|range| self.heap.read(range))
+            .collect();
         Painted {
             height: prepared.height,
             chunk: prepared.chunk,
@@ -825,6 +837,19 @@ fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
             .map(Instance::rect)
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn split_chunks_keep_inline_code_backgrounds_and_glyphs_in_order() {
+    let row = markdown("use `one` before `two`", Role::Answer)
+        .get(0)
+        .unwrap();
+    let contiguous = Bench::new().paint(&row, 780.0, 1.0);
+    let split = Bench::with_block_capacity(1).paint(&row, 780.0, 1.0);
+    assert!(split.chunk.back_ranges().len() > 1);
+    assert!(split.chunk.fore_ranges().len() > 1);
+    assert_eq!(split.back, contiguous.back);
+    assert_eq!(split.fore, contiguous.fore);
 }
 
 #[test]

@@ -10,7 +10,6 @@ use ev_draw::arena::{Arena, HeapBlocks};
 use ev_draw::atlas::Atlas;
 use ev_draw::chunk::ChunkBuilder;
 use ev_draw::geom::Scale;
-use ev_draw::instance::Instance;
 use ev_draw::text::{FixedShaper, ShapeCache};
 use ev_live::row::model::NoteKind;
 use ev_live::{Folder, RowBody, Signal};
@@ -56,7 +55,8 @@ fn mode_rows() -> Vec<FeedRow> {
 
 fn paint(row: &FeedRow) -> (Vec<String>, Vec<ev_draw::geom::Rect>) {
     let heap = Arc::new(HeapBlocks::new());
-    let arena = Arena::new(heap.clone(), 1 << 16);
+    // make the rule span blocks even for the shortest label.
+    let arena = Arena::new(heap.clone(), 1);
     let atlas = Atlas::default();
     let prepare = FeedPrepare::new(
         ev_desk::theme::Styles::new(&FixedShaper),
@@ -84,11 +84,12 @@ fn paint(row: &FeedRow) -> (Vec<String>, Vec<ev_draw::geom::Rect>) {
                 .collect()
         })
         .collect();
-    let mut lines: Vec<_> = heap
-        .read(prepared.chunk.back())
-        .iter()
-        .chain(&heap.read(prepared.chunk.fore()))
-        .map(Instance::rect)
+    let mut lines: Vec<_> = prepared
+        .chunk
+        .back_ranges()
+        .chain(prepared.chunk.fore_ranges())
+        .flat_map(|range| heap.read(range))
+        .map(|instance| instance.rect())
         .filter(|r| (r.h - 1.0).abs() < 0.01)
         .collect();
     lines.sort_by(|a, b| a.x.total_cmp(&b.x));
