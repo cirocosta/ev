@@ -275,18 +275,31 @@ fn restrictive_query_extensions_agree_with_full_scans() {
 
 #[test]
 fn narrowing_restores_corpus_order_when_different_scores_become_equal() {
-    let items = vec![
-        session(0, "aaaa seek"),
-        session(1, "sxxx seek"),
-        session(2, "zzz"),
-    ];
-    let mut palette = Palette::new(items, Scope::Sessions);
-    palette.filter("s");
-    assert_eq!(palette.ranked.order, [1, 0]);
-    let before = palette.visited();
-    palette.filter("se");
-    assert_eq!(palette.visited() - before, 2, "only the previous hits");
-    assert_eq!(palette.ranked.order, [0, 1], "both match at byte five");
+    // exercise both the small direct sort and the worker's grouped sort
+    for hits in [2_u32, 1024] {
+        let mut items: Vec<_> = (0..hits)
+            .map(|i| {
+                let title = if i % 2 == 0 { "aaaa seek" } else { "sxxx seek" };
+                session(i as usize, title)
+            })
+            .collect();
+        items.push(session(hits as usize, "zzz"));
+        let mut palette = Palette::new(items, Scope::Sessions);
+        palette.filter("s");
+        palette.settle();
+        let by_score: Vec<_> = (1..hits).step_by(2).chain((0..hits).step_by(2)).collect();
+        assert_eq!(palette.ranked.order, by_score);
+        let before = palette.visited();
+        palette.filter("se");
+        palette.settle();
+        assert_eq!(
+            palette.visited() - before,
+            u64::from(hits),
+            "only previous hits"
+        );
+        let by_index: Vec<_> = (0..hits).collect();
+        assert_eq!(palette.ranked.order, by_index, "all match at byte five");
+    }
 }
 
 #[test]
