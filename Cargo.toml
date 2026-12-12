@@ -8,20 +8,23 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+# upgrade the toolkit crates together to keep shared types identical
+ev-draw = { git = "https://github.com/cirocosta/ev-ui.git", rev = "475ac41e827e761e06505d8f2e7508bb451b6284" }
+ev-fonts = { git = "https://github.com/cirocosta/ev-ui.git", rev = "475ac41e827e761e06505d8f2e7508bb451b6284" }
+ev-gauge = { git = "https://github.com/cirocosta/ev-ui.git", rev = "475ac41e827e761e06505d8f2e7508bb451b6284" }
+ev-host = { git = "https://github.com/cirocosta/ev-ui.git", rev = "475ac41e827e761e06505d8f2e7508bb451b6284" }
+ev-ui = { git = "https://github.com/cirocosta/ev-ui.git", rev = "475ac41e827e761e06505d8f2e7508bb451b6284" }
+
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "raw_value"] }
 sha2 = "0.10"
 ev-client = { path = "crates/ev-client" }
-ev-draw = { path = "crates/ev-draw" }
-ev-gauge = { path = "crates/ev-gauge" }
-ev-host = { path = "crates/ev-host" }
 ev-live = { path = "crates/ev-live" }
 ev-mermaid = { path = "crates/ev-mermaid" }
 ev-protocol = { path = "crates/ev-protocol" }
 pulldown-cmark = { version = "0.13", default-features = false }
-ev-ui = { path = "crates/ev-ui" }
 unicode-segmentation = "1"
 
 [workspace.lints.rust]
