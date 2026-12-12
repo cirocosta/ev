@@ -394,12 +394,45 @@ fn a_result_for_a_superseded_query_is_never_shown() {
         "the rows are still the ones of the first list: nothing of the
          superseded query shows"
     );
+    palette.move_by(17);
+    assert_eq!(palette.selected_target(), Some(Target::Session(key(17))));
+    assert_eq!(palette.enter(), None);
+    assert!(!palette.take_queued_enter());
     release.send(()).expect("worker");
     assert!(palette.settle());
     assert!(palette.current());
     // the first query's best row would have been "session 1999"
     assert_eq!(labels(&palette)[0], "session 7");
     assert_eq!(palette.parsed().text, "session 7");
+    assert_eq!(palette.top(), 0);
+    assert_eq!(palette.selected(), Some(0));
+    assert!(palette.take_queued_enter());
+    assert_eq!(palette.enter(), Some(Target::Session(key(7))));
+    assert!(!palette.take_queued_enter());
+}
+
+#[test]
+fn moving_while_a_refresh_waits_keeps_the_new_selection() {
+    let (mut palette, mut rows) = over(2_000);
+    let (parked, reached) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let released = Mutex::new(released);
+    palette.hook(Arc::new(move |kind, _| {
+        if kind == "rank" {
+            parked.send(()).expect("reader");
+            let _ = released.lock().expect("channel").recv();
+        }
+    }));
+    rows.splice(0..1, []);
+    palette.sync_sessions(&directory(&rows, 2));
+    reached
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("rank parked");
+    palette.move_by(17);
+    release.send(()).expect("worker");
+    assert!(palette.settle());
+    assert_eq!(palette.selected(), Some(16));
+    assert_eq!(palette.enter(), Some(Target::Session(key(17))));
 }
 
 #[test]
