@@ -57,7 +57,7 @@ impl Grouping {
         self.0 = Some(block.kind);
         let wrapped;
         let text = if let Some(width) = columns
-            && matches!(block.kind, Kind::Submission | Kind::User | Kind::Banner)
+            && matches!(block.kind, Kind::Submission | Kind::User)
         {
             wrapped = wrap_gutter(&block.text, width);
             &wrapped
@@ -80,16 +80,7 @@ impl Grouping {
                 .collect::<Vec<_>>()
                 .join("\n"),
             Kind::Report | Kind::Attention => report(text, columns, color, block.kind),
-            Kind::Banner => text
-                .lines()
-                .enumerate()
-                .map(|(i, line)| match i {
-                    0 => paint(line, "1;36", color),
-                    1 => super::display_text(line),
-                    _ => paint(line, "2", color),
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
+            Kind::Banner => banner(text, columns, color),
             Kind::Submission | Kind::Context => {
                 let code = if block.kind == Kind::Submission {
                     "38;2;38;38;38;48;2;248;248;248"
@@ -118,6 +109,24 @@ impl Grouping {
         };
         format!("{}{rendered}", if separate { "\n" } else { "" })
     }
+}
+
+fn banner(text: &str, columns: Option<usize>, color: bool) -> String {
+    // The session ID and shortcut guide follow the workspace, however
+    // many rows the model name and directory need.
+    let dim_from = text.lines().count().saturating_sub(2);
+    let mut rows = Vec::new();
+    for (index, field) in text.lines().enumerate() {
+        let wrapped = columns.map(|width| wrap_gutter(field, width));
+        for row in wrapped.as_deref().unwrap_or(field).lines() {
+            rows.push(match index {
+                0 => paint(row, "1;36", color),
+                i if i >= dim_from => paint(row, "2", color),
+                _ => super::display_text(row),
+            });
+        }
+    }
+    rows.join("\n")
 }
 
 // Keep approvals and questions literal, even when they include Markdown.
@@ -681,6 +690,21 @@ mod tests {
         let block = Block::new(Kind::Banner, format!("  session: {id}"));
         let output = Grouping::default().append_at(&block, false, Some(42));
         assert_eq!(output, format!("  session:\n  {id}"));
+    }
+
+    #[test]
+    fn a_wrapped_banner_does_not_dim_the_workspace() {
+        let banner = Block::new(
+            Kind::Banner,
+            "  ev  ·  ask\n  model: terra\n  cwd: /my/long/directory\n  session: abc\n  /help"
+                .into(),
+        );
+        let output = Grouping::default().append_at(&banner, true, Some(23));
+        assert!(
+            output.contains("\n  cwd:\n  /my/long/directory\n"),
+            "{output}"
+        );
+        assert!(output.contains("\x1b[2m  session: abc\x1b[0m"));
     }
 
     #[test]
