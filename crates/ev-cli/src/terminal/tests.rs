@@ -859,8 +859,16 @@ fn history_search_traverses_edited_inputs_and_keeps_a_recovered_draft() {
     let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
     let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
     ui.key(ctrl_r).unwrap();
+    assert_eq!(
+        ui.status(80),
+        "type to search  ·  ↑/↓ browse  ·  Esc cancel"
+    );
     ui.paste("check π");
-    assert!(ui.status(80).contains("second check π"));
+    assert_eq!(
+        ui.status(80),
+        "match: second check π  ·  Enter to edit  ·  ↑/↓ browse  ·  Esc cancel"
+    );
+    assert_eq!(ui.status(25), "match: second check π");
     ui.key(ctrl_r).unwrap();
     assert!(ui.status(80).contains(r"first\ncheck π edited"));
     ui.key(plain(KeyCode::Down)).unwrap();
@@ -2377,7 +2385,7 @@ fn an_enter_read_for_a_cleared_search_hit_cannot_accept_its_replacement() {
     ui.paste("needle");
     ui.key(KeyCode::Up.into()).unwrap();
     let before = ui.paint_prompt();
-    assert_eq!(ui.status(80), "match: needle recovery");
+    assert_eq!(ui.status(36), "match: needle recovery");
 
     accepted_input_with_id(&mut ui, &id, "needle recovery");
     ui.key_read(KeyCode::Enter.into(), before).unwrap();
