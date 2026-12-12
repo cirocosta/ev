@@ -251,10 +251,11 @@ impl Manager {
             owner.saving = false;
             session.changed.notify_all();
         }
-        result.map(|()| session).map_err(|error| {
+        result.map(|()| session).map_err(|mut error| {
             // The recorded start can be resumed even if a composition step
             // failed with a code such as invalid or conflict.
-            SessionError::unavailable(error.message)
+            error.code = ErrorCode::Unavailable;
+            error
         })
     }
 
