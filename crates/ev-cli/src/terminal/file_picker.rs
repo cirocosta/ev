@@ -32,17 +32,24 @@ impl Picker {
     }
 
     pub(super) fn hint(&self, columns: usize) -> &'static str {
-        let hints: &[&str] = match self.stage {
+        let hints: &[&str] = match &self.stage {
             Stage::Query => &[
                 "Enter searches · Esc cancels",
                 "Enter search · Esc",
                 "Enter search",
             ],
+            Stage::Matches(found, _) if found.paths.len() == 1 => &[
+                "Enter insert · ←/→ inspect · Ctrl-T edit query · Esc cancel",
+                "Enter insert · Ctrl-T edit query · Esc cancel",
+                "Enter insert · Ctrl-T edit query",
+                "Enter insert · Ctrl-T refine",
+                "Enter insert",
+            ],
             Stage::Matches(..) => &[
                 "Enter insert · ↑/↓ select · ←/→ inspect · Ctrl-T edit query · Esc cancel",
-                "Enter insert · ↑/↓ select · Ctrl-T edit · Esc",
-                "Enter insert · ↑/↓ · Ctrl-T edit",
-                "Enter insert · Ctrl-T edit",
+                "Enter insert · ↑/↓ select · Ctrl-T refine · Esc",
+                "Enter insert · ↑/↓ · Ctrl-T query",
+                "Enter insert · Ctrl-T refine",
                 "Enter insert",
             ],
             Stage::Loading(_) | Stage::Notice => &[

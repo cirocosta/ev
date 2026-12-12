@@ -94,6 +94,7 @@ fn refining_a_match_restores_the_query_and_caret_and_requires_a_new_enter() {
     ui.receive(drained(&ui, &listener, &replies)).unwrap();
     let result = ui.paint_prompt();
     assert_eq!(&*ui.file_picker.as_ref().unwrap().line, "basil.md");
+    assert!(ui.status(52).contains("↑/↓ select"));
     open(&mut ui);
     ui.key_read(KeyCode::Enter.into(), result).unwrap();
     ui.paste(".rs");
@@ -126,6 +127,11 @@ fn revising_a_pending_query_discards_its_late_reply() {
     let second = crate::test_http::accept(&listener, "GET /v1/sessions/abc/files/all");
     respond(second, "200 OK", r#"{"files":["basil.rs","basil.md"]}"#);
     ui.receive(drained(&ui, &listener, &replies)).unwrap();
+    for width in [36, 52, 80] {
+        let hint = ui.status(width);
+        assert!(!hint.contains("↑/↓"), "{hint}");
+        assert!(hint.contains("Ctrl-T edit query"), "{hint}");
+    }
     key(&mut ui, KeyCode::Enter);
     assert_eq!(&*ui.draft, "basil.rs");
 }
