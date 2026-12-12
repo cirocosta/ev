@@ -29,13 +29,15 @@ use ev_gauge::{Case, Run};
 use ev_host::{Appearance, Event, Script, WindowId, WindowOptions};
 use ev_live::{Firehose, Params, Status};
 use ev_ui::surface::Pool;
-use ev_ui::{Context, Driver, FrameStats, NullPresenter, Presenter};
+use ev_ui::{Context, Driver, FrameStats, NullPresenter, Presentation, Presenter};
 
 use crate::app::Desk;
 use crate::showcase;
 
 mod preview_expand;
 mod sidebar_catalog;
+#[cfg(test)]
+mod tests;
 use sidebar_catalog::snapshot::{self, Query as CatalogQuery, Stage as CatalogStage};
 
 /// The window's cases, with p95 budgets in microseconds.
@@ -206,7 +208,7 @@ impl Present for NullPresenter {}
 #[cfg(target_os = "macos")]
 impl Present for ev_ui::MetalPresenter {
     fn idle(&self) {
-        self.wait_idle();
+        assert!(self.wait_idle(), "benchmark GPU wait timed out");
     }
 }
 
@@ -216,12 +218,14 @@ trait Bench {
     /// Delivers wakes, runs the pool, draws frames until none is asked.
     fn settle(&mut self, done: &mut dyn FnMut(&mut Desk) -> bool);
     /// One frame, sampled; wakes and the pool run before it.
-    fn sample(&mut self, run: &mut Run, sums: &mut Sums);
+    fn sample(&mut self, run: &mut Run, sums: &mut Sums) {
+        self.measured().record(run, sums);
+    }
     /// One frame, not sampled.
     fn frame(&mut self) -> bool;
     /// One frame, measured but not recorded; wakes and the pool run
     /// before it.
-    fn measured(&mut self) -> (ev_gauge::Sample, FrameStats);
+    fn measured(&mut self) -> Measured;
     /// Asks for a frame without changing anything.
     fn nudge(&mut self);
     /// Sends one event to the window.
@@ -313,13 +317,62 @@ fn build<P: Present>(spec: Spec, parts: &Parts, scale: f32, presenter: P) -> Wor
     }
 }
 
-/// The phases of the sampled frames, summed.
+/// A refresh can be a no-op, for example while draining reset frames.
+struct Measured {
+    sample: ev_gauge::Sample,
+    stats: Option<FrameStats>,
+}
+
+impl Measured {
+    fn record(self, run: &mut Run, sums: &mut Sums) {
+        let stats = self.stats.expect("benchmark sample did not build a frame");
+        sums.add(&stats, self.sample.allocs);
+        run.record(self.sample);
+    }
+}
+
+/// The frame counters just before the timed work.
+struct FrameStart {
+    frames: u64,
+    serial: u64,
+}
+
+impl FrameStart {
+    fn observed(
+        &self,
+        stats: &FrameStats,
+        presentation: Option<Presentation>,
+        serial: u64,
+        gpu_time: Option<Duration>,
+    ) -> Option<FrameStats> {
+        if stats.frames != self.frames + 1 {
+            return None;
+        }
+        // the driver's GPU time can belong to an earlier submission. only
+        // use the completed time for this frame, excluding reuse and captures.
+        let mut stats = *stats;
+        stats.gpu_time =
+            if presentation == Some(Presentation::Submitted) && serial == self.serial + 1 {
+                gpu_time
+            } else {
+                None
+            };
+        Some(stats)
+    }
+}
+
+/// Phases and draw counts cover every measured frame, including reuse.
+/// GPU times cover only submissions with a matching completion.
 #[derive(Default)]
 struct Sums {
     frames: f64,
     phases: [f64; 6],
     allocs: f64,
     worst_allocs: u64,
+    draw_calls: f64,
+    instances: f64,
+    gpu_frames: u32,
+    gpu_time: Duration,
 }
 
 impl Sums {
@@ -332,9 +385,18 @@ impl Sums {
         self.frames += 1.0;
         self.allocs += allocs as f64;
         self.worst_allocs = self.worst_allocs.max(allocs);
+        self.draw_calls += f64::from(stats.render.draw_calls);
+        self.instances += f64::from(stats.render.instances);
+        if let Some(gpu) = stats.gpu_time {
+            self.gpu_frames += 1;
+            self.gpu_time += gpu;
+        }
     }
 
-    fn note(&self, run: &mut Run, stats: &FrameStats) {
+    fn notes(&self, mut note: impl FnMut(&'static str, f64)) {
+        if self.frames == 0.0 {
+            return;
+        }
         let names = [
             "input_us",
             "build_us",
@@ -344,14 +406,18 @@ impl Sums {
             "render_us",
         ];
         for (name, sum) in names.into_iter().zip(self.phases) {
-            run.note(name, sum / self.frames.max(1.0) / 1000.0);
+            note(name, sum / self.frames / 1000.0);
         }
-        run.note("allocs_per_frame", self.allocs / self.frames.max(1.0));
-        run.note("allocs_worst_frame", self.worst_allocs as f64);
-        run.note("draw_calls", f64::from(stats.render.draw_calls));
-        run.note("instances", f64::from(stats.render.instances));
-        if let Some(gpu) = stats.gpu_time {
-            run.note("gpu_us", gpu.as_secs_f64() * 1e6);
+        note("allocs_per_frame", self.allocs / self.frames);
+        note("allocs_worst_frame", self.worst_allocs as f64);
+        note("draw_calls", self.draw_calls / self.frames);
+        note("instances", self.instances / self.frames);
+        note("gpu_frames", f64::from(self.gpu_frames));
+        if self.gpu_frames != 0 {
+            note(
+                "gpu_us",
+                self.gpu_time.as_secs_f64() * 1e6 / f64::from(self.gpu_frames),
+            );
         }
     }
 }
@@ -360,6 +426,29 @@ impl<P: Present> World<P> {
     fn deliver(&mut self) {
         self.pool.run_pending(usize::MAX);
         self.script.wake_pending();
+    }
+
+    fn measure(
+        &mut self,
+        work: impl FnOnce(&mut Script<Driver<Desk, P>>, WindowId) -> bool,
+    ) -> Measured {
+        self.deliver();
+        let driver = self.script.handler();
+        let before = FrameStart {
+            frames: driver.stats().frames,
+            serial: driver.presenter().serial(),
+        };
+        let (_, sample) = ev_gauge::measure(|| work(&mut self.script, self.window));
+        let driver = self.script.handler();
+        let presenter = driver.presenter();
+        presenter.idle();
+        let stats = before.observed(
+            driver.stats(),
+            driver.last_presentation(),
+            presenter.serial(),
+            presenter.gpu_time(),
+        );
+        Measured { sample, stats }
     }
 }
 
@@ -388,33 +477,13 @@ impl<P: Present> Bench for World<P> {
         }
     }
 
-    fn sample(&mut self, run: &mut Run, sums: &mut Sums) {
-        self.deliver();
-        let window = self.window;
-        // counted inside the sample: the harness's own bookkeeping, which
-        // grows its vectors between samples, is not the frame's
-        let mut allocs = 0;
-        run.sample(|| {
-            let before = ev_gauge::alloc::thread_counts().0;
-            self.script.frame(window);
-            allocs = ev_gauge::alloc::thread_counts().0 - before;
-        });
-        sums.add(self.script.handler().stats(), allocs);
-        self.script.handler().presenter().idle();
-    }
-
     fn frame(&mut self) -> bool {
         self.deliver();
         self.script.frame(self.window)
     }
 
-    fn measured(&mut self) -> (ev_gauge::Sample, FrameStats) {
-        self.deliver();
-        let window = self.window;
-        let (_, sample) = ev_gauge::measure(|| self.script.frame(window));
-        let stats = *self.script.handler().stats();
-        self.script.handler().presenter().idle();
-        (sample, stats)
+    fn measured(&mut self) -> Measured {
+        self.measure(Script::frame)
     }
 
     fn nudge(&mut self) {
@@ -436,13 +505,8 @@ impl<P: Present> Bench for World<P> {
     }
 
     fn resize(&mut self, run: &mut Run, sums: &mut Sums, width: f32) {
-        self.deliver();
-        let window = self.window;
-        let before = ev_gauge::alloc::thread_counts().0;
-        run.sample(|| self.script.resize(window, (width, HEIGHT), 2.0));
-        let allocs = ev_gauge::alloc::thread_counts().0 - before;
-        sums.add(self.script.handler().stats(), allocs);
-        self.script.handler().presenter().idle();
+        self.measure(|script, window| script.resize(window, (width, HEIGHT), 2.0))
+            .record(run, sums);
     }
 
     fn placed(&self, label: &str) -> bool {
@@ -558,7 +622,11 @@ fn quiet(desk: &mut Desk) -> bool {
 }
 
 fn finish(bench: &mut dyn Bench, run: &mut Run, sums: &Sums) {
-    sums.note(run, &bench.stats());
+    sums.notes(|name, value| run.note(name, value));
+    note_retired(bench, run);
+}
+
+fn note_retired(bench: &mut dyn Bench, run: &mut Run) {
     // how the hand-off of replaced snapshots fared (see `Hub::retire`).
     let retired = bench.desk().hub().retire_stats();
     run.note("retire_peak_backlog", retired.peak_backlog as f64);
@@ -767,10 +835,9 @@ fn open_300k(run: &mut Run) {
         let mut most = 0;
         while started.elapsed() < Duration::from_secs(30) {
             bench.nudge();
-            let (sample, stats) = bench.measured();
-            most = most.max(sample.instructions);
-            sums.add(&stats, sample.allocs);
-            run.record(sample);
+            let measured = bench.measured();
+            most = most.max(measured.sample.instructions);
+            measured.record(run, &mut sums);
             if first.is_none()
                 && bench
                     .desk()
@@ -868,19 +935,19 @@ fn tab_catch_up(run: &mut Run) {
         for tab in 1..TABS {
             bench.desk().activate_tab(tab);
             bench.nudge();
-            let mut costliest: Option<(ev_gauge::Sample, FrameStats, u64, u64)> = None;
+            let mut costliest: Option<(Measured, u64, u64)> = None;
             let started = Instant::now();
             loop {
                 let (before, _) = inline(bench);
-                let (sample, stats) = bench.measured();
+                let measured = bench.measured();
                 let (after, rows) = inline(bench);
                 frames += 1;
-                slowest = slowest.max(sample.nanos);
+                slowest = slowest.max(measured.sample.nanos);
                 if costliest
                     .as_ref()
-                    .is_none_or(|(c, ..)| sample.instructions > c.instructions)
+                    .is_none_or(|(c, ..)| measured.sample.instructions > c.sample.instructions)
                 {
-                    costliest = Some((sample, stats, after.saturating_sub(before), rows));
+                    costliest = Some((measured, after.saturating_sub(before), rows));
                 }
                 let done = bench
                     .desk()
@@ -897,9 +964,8 @@ fn tab_catch_up(run: &mut Run) {
                 std::thread::sleep(Duration::from_millis(1));
                 bench.nudge();
             }
-            if let Some((sample, stats, inline_rows, rows)) = costliest {
-                sums.add(&stats, sample.allocs);
-                run.record(sample);
+            if let Some((measured, inline_rows, rows)) = costliest {
+                measured.record(run, &mut sums);
                 prepared += inline_rows;
                 drawn += rows;
             }
@@ -951,27 +1017,20 @@ fn idle(run: &mut Run) {
             bench.frame();
         }
         let before = bench.frames();
-        let mut sums = Sums::default();
+        let mut wakes = 0;
         for _ in 0..SAMPLES {
             std::thread::sleep(Duration::from_millis(1));
             // a wake is delivered when traffic published; whether or not
             // one came, no frame may follow
-            let before_wake = ev_gauge::alloc::thread_counts().0;
-            run.sample(|| {
-                let woke = bench.wake();
-                let drawn = bench.stats().frames;
-                (woke, drawn)
-            });
-            let allocs = ev_gauge::alloc::thread_counts().0 - before_wake;
-            sums.add(&bench.stats(), allocs);
+            wakes += u32::from(run.sample(|| bench.wake()));
             // not sampled: if the wake asked for a frame, it is drawn here
             // and counted below
             bench.frame();
         }
         let drawn = bench.frames() - before;
+        run.note("wakes_delivered", f64::from(wakes));
         run.note("frames_drawn", drawn as f64);
         assert_eq!(drawn, 0, "an idle window drew frames");
-        sums.note(run, &bench.stats());
     });
 }
 
@@ -1222,7 +1281,7 @@ fn palette_keystroke(run: &mut Run) {
     };
     with_world(spec, run, |bench, run| {
         palette_world(50_000, Over::Empty, bench);
-        let mut sums = Sums::default();
+        let mut frames = 0;
         // alternate between two queries so that every key changes the
         // query and the narrowing shortcut is not what is measured
         let queries = [
@@ -1243,7 +1302,7 @@ fn palette_keystroke(run: &mut Run) {
             bench.settle(&mut |d| d.palette().is_some_and(|p| p.text().is_empty()));
             let wanted = queries[n % queries.len()];
             bench.text(wanted);
-            let before = ev_gauge::alloc::thread_counts().0;
+            let before = bench.frames();
             run.sample(|| {
                 // the frame that takes the key, and frames until the
                 // list is for the new query
@@ -1256,10 +1315,14 @@ fn palette_keystroke(run: &mut Run) {
                     std::thread::yield_now();
                 }
             });
-            let allocs = ev_gauge::alloc::thread_counts().0 - before;
-            sums.add(&bench.stats(), allocs);
+            frames += bench.frames() - before;
         }
-        finish(bench, run, &sums);
+        // each sample covers the entire query, potentially several frames.
+        run.note(
+            "frames_per_keystroke",
+            frames as f64 / PALETTE_SAMPLES as f64,
+        );
+        note_retired(bench, run);
     });
 }
 
@@ -1283,7 +1346,7 @@ fn mention_dir_keystroke(run: &mut Run) {
         for n in 0..120 {
             let text = if n % 2 == 0 { "0" } else { "1" };
             bench.text(text);
-            let (sample, stats) = bench.measured();
+            let measured = bench.measured();
             let expected = if text == "0" {
                 "project-0000"
             } else {
@@ -1293,9 +1356,8 @@ fn mention_dir_keystroke(run: &mut Run) {
             // later frame was needed for it
             assert!(bench.placed(expected), "{expected} is in the timed frame");
             repaints += u32::from(bench.frame());
-            worst_ns = worst_ns.max(sample.nanos);
-            sums.add(&stats, sample.allocs);
-            run.record(sample);
+            worst_ns = worst_ns.max(measured.sample.nanos);
+            measured.record(run, &mut sums);
             assert_eq!(bench.desk().home_first_folder(), Some(expected));
             bench.send(Event::Key(
                 ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::Backspace)
