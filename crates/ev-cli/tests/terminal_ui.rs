@@ -298,6 +298,11 @@ fn an_interrupt_names_the_shells_that_keep_running() {
 }
 
 #[test]
+fn a_clipped_shell_draft_names_the_action_before_enter() {
+    client_notice_case("shell_draft");
+}
+
+#[test]
 fn a_direct_shell_result_is_committed_once_live_and_on_reattach() {
     client_notice_case("human_shell");
 }
@@ -519,6 +524,21 @@ def interrupt():
     assert session(session_id(start)).get('shells') == 1, 'an interrupt leaves shells running'
     os.write(master, b'/quit\r')
     ended(process, 'quit')
+
+def shell_draft():
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 52, 0, 0))
+    process = client()
+    wait(lambda: 'session:' in text() and '\r\n> ' in text(), 'live prompt')
+    mark = len(raw)
+    command = b'/shell printf %s shell-marker # ' + b'long-'*15 + b'tail'
+    os.write(master, command)
+    wait(lambda: re.search(r'\[shell\][^\n]*\s+« [^\n]*tail', text(mark)), 'visible shell mode')
+    assert '│ shell-marker' not in text(mark)
+    os.write(master, b'\r')
+    wait(lambda: '│ shell-marker' in text(mark), 'command output')
+    os.write(master, b'\x04')
+    ended(process, 'shell detach')
+    assert text(mark).count('│ shell-marker') == 1, text(mark)
 
 def human_shell():
     global server

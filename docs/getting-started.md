@@ -243,6 +243,11 @@ For a multiline draft, the idle status row shows your current line and
 the total, such as `line 2/3`. Use Ctrl-P and Ctrl-N to move between lines.
 For drafts over 16 KiB, the row shows the size in bytes.
 
+While you compose a direct `/shell` command at an idle prompt, `[shell]`
+stays visible even when the start of the draft scrolls out of view.
+When space permits, the hint identifies read-only access, Plan mode, or
+a pod. Use `//shell` to send a message that starts with `/shell`.
+
 When no turn runs, Enter and Tab do the same thing: they start a turn. A
 message can hold at most 1 MB of text.
 

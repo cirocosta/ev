@@ -205,33 +205,40 @@ impl Ui<'_> {
         self.status_and_completion(columns, self.window_size().1).0
     }
 
+    fn prompt_hint(&self, columns: usize) -> Option<String> {
+        if let Some(picker) = &self.file_picker {
+            return Some(picker.hint(columns).into());
+        }
+        if let Some(search) = &self.search {
+            return Some(search.status(self, columns));
+        }
+        // what was running is unknown: recovery ends a turn the server lost.
+        if self.reconnect == super::Reconnect::Disconnected {
+            return Some("[disconnected] ".into());
+        }
+        if !self.live || self.reconnect == super::Reconnect::Replaying {
+            let seq = self.state.last_seq;
+            return Some(if seq == 0 {
+                "[replaying] ".into()
+            } else {
+                format!("[replaying · event {seq}] ")
+            });
+        }
+        if !self.controls() {
+            return None;
+        }
+        self.question_hint(columns)
+            .or_else(|| self.shell_hint(columns))
+    }
+
     fn status_and_completion(&self, columns: usize, rows: u16) -> (String, Option<&'static str>) {
         if rows == 1 {
             return (String::new(), None);
         }
-        if let Some(picker) = &self.file_picker {
-            return (picker.hint(columns).into(), None);
-        }
-        if let Some(search) = &self.search {
-            return (search.status(self, columns), None);
-        }
-        // what was running is unknown: recovery ends a turn the server lost.
-        if self.reconnect == super::Reconnect::Disconnected {
-            return ("[disconnected] ".into(), None);
-        }
-        if !self.live || self.reconnect == super::Reconnect::Replaying {
-            let seq = self.state.last_seq;
-            let status = if seq == 0 {
-                "[replaying] ".into()
-            } else {
-                format!("[replaying · event {seq}] ")
-            };
-            return (status, None);
-        }
-        let observing = !self.controls();
-        if !observing && let Some(hint) = self.question_hint(columns) {
+        if let Some(hint) = self.prompt_hint(columns) {
             return (hint, None);
         }
+        let observing = !self.controls();
         let queued = self.state.queue().len();
         let mut preview = stream_preview(&self.streamed.text, columns, observing, queued);
         if preview.is_empty() && self.voice.here(&self.session.id) {

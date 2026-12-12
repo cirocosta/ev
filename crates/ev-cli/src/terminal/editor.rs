@@ -289,7 +289,7 @@ impl Draft {
         (view.text, view.after)
     }
 
-    fn position_hint(&self, width: usize) -> String {
+    pub(super) fn position_hint(&self, width: usize) -> String {
         // Don't rescan a large paste on every edit or cursor move.
         let (mut hint, keys) = if self.len() > 16 << 10 {
             (format!("{} bytes", self.len()), "  ·  Ctrl-Home/End jump")
@@ -592,7 +592,8 @@ impl Layout {
         use unicode_width::UnicodeWidthStr as _;
         // leave the last column untouched, including for the margin and prompt.
         let budget = columns.saturating_sub(1);
-        let idle_message = prompt == "> " && status.is_empty() && rows > 1;
+        let message = prompt == "> " && rows > 1;
+        let idle_message = message && status.is_empty();
         let short = if prompt.starts_with("approve") {
             "y/N> "
         } else if prompt.starts_with("retry yes") {
@@ -622,7 +623,7 @@ impl Layout {
             position.as_deref().unwrap_or(status),
             columns,
             rows,
-            idle_message,
+            idle_message || message && super::shell::command(draft).is_some(),
         )
     }
 
