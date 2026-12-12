@@ -353,17 +353,11 @@ impl Summary {
         }
         let id = one_line(id);
         if !id.is_empty() {
-            if self.status.is_empty() {
-                if self.detail != id {
-                    append(&mut self.detail, &id);
-                }
-            } else {
-                // keep correlation in the protected suffix when details clip.
-                if self.detail == id {
-                    self.detail.clear();
-                }
-                append(&mut self.status, &id);
+            // keep the lookup id in the protected suffix when details clip.
+            if self.detail == id {
+                self.detail.clear();
             }
+            append(&mut self.status, &id);
         }
         if let Some(shell) =
             shell.filter(|shell| shell.exit_code.is_some() && shell.duration_ms >= 0)
@@ -380,7 +374,7 @@ impl Summary {
             let output = value.map_or(result.text, |value| {
                 value["output"].as_str().unwrap_or_default()
             });
-            self.reason = first_line(output);
+            self.reason = shell_diagnostic(output);
         }
         self.suppressed = action == "poll"
             && running
@@ -525,6 +519,34 @@ fn first_line(text: &str) -> String {
             .find(|line| !line.trim().is_empty())
             .unwrap_or_default(),
     )
+}
+
+// A final poll may have no test facts. Prefer a failure near either end of
+// the output over the runner banner, without scanning an entire build log.
+fn shell_diagnostic(text: &str) -> String {
+    const EDGE: usize = 32 << 10;
+    let (head, tail) = if text.len() > 2 * EDGE {
+        let head = &text[..text.floor_char_boundary(EDGE)];
+        let tail = &text[text.ceil_char_boundary(text.len() - EDGE)..];
+        (head, tail.split_once('\n').map_or("", |(_, rest)| rest))
+    } else {
+        (text, "")
+    };
+    for line in head.lines().chain(tail.lines()).map(str::trim) {
+        if let Some(case) = line
+            .strip_prefix("test ")
+            .and_then(|s| s.strip_suffix(" ... FAILED"))
+        {
+            return one_line(case);
+        }
+        if ["error[", "error:", "fatal:", "--- FAIL:", "FAILED "]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+        {
+            return one_line(line);
+        }
+    }
+    first_line(head)
 }
 
 fn one_line(text: &str) -> String {

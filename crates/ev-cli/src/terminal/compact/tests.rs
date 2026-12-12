@@ -225,6 +225,62 @@ fn shell_exit_and_error_are_visible_even_without_failed_flag() {
 }
 
 #[test]
+fn failed_poll_prefers_a_diagnostic_to_the_build_banner() {
+    for (body, diagnostic) in [
+        (
+            "running 7 tests\ntest terminal::sessions::tests::shows_title ... FAILED\n",
+            "terminal::sessions::tests::shows_title",
+        ),
+        (
+            "   error[E0308]: mismatched types\n",
+            "error[E0308]: mismatched types",
+        ),
+        ("fatal: not on a branch\n", "fatal: not on a branch"),
+        (
+            "--- FAIL: TestCreate (0.01s)\n",
+            "--- FAIL: TestCreate (0.01s)",
+        ),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start(
+            "",
+            &call("c", "shell", json!({"action":"poll","id":"sh12"})),
+            64,
+        );
+        let text = json!({
+            "id":"sh12","exit_code":101,
+            "output": format!("    Finished test profile\n{}\n{body}private details", "file 界\n".repeat(10_000))
+        }).to_string();
+        let row = tools.finish("", &outcome(&text), 64);
+        assert!(row.contains(diagnostic), "{row}");
+        assert!(row.contains("exit 101") && row.contains("sh12"), "{row}");
+        assert!(
+            !row.contains("Finished") && !row.contains("private"),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn successful_shell_keeps_its_lookup_id_when_the_command_clips() {
+    for width in [24, 40, 72] {
+        let mut tools = Tools::new(true);
+        tools.start("", &call("c", "shell", json!({"command":"cargo test --locked --workspace --no-fail-fast -- --test-threads=2"})), width);
+        let row = tools.finish(
+            "",
+            &outcome(r#"{"id":"sh27","exit_code":0,"output":"hidden"}"#),
+            width,
+        );
+        assert!(
+            row.contains("sh27") && row.contains("cargo"),
+            "{width}: {row}"
+        );
+        assert!(!row.contains("hidden"), "{row}");
+        assert!(row.lines().all(|line| line.width() < width), "{row}");
+    }
+}
+
+#[test]
 fn compact_test_failures_name_the_case_before_runner_output() {
     let facts: Facts = serde_json::from_value(json!({
         "tests": {
