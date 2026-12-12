@@ -210,7 +210,7 @@ impl Ui<'_> {
             return (String::new(), None);
         }
         if let Some(picker) = &self.file_picker {
-            return (picker.hint().into(), None);
+            return (picker.hint(columns).into(), None);
         }
         if let Some(search) = &self.search {
             return (search.status(self, columns), None);

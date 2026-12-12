@@ -1897,6 +1897,9 @@ fn workspace_reads_refused_by_the_normal_lane_keep_the_draft_and_caret() {
         &*ui.file_picker.as_ref().unwrap().line,
         "request queue is full"
     );
+    ui.key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(&*ui.file_picker.as_ref().unwrap().line, "file");
     ui.key(KeyCode::Esc.into()).unwrap();
     ui.paste("!");
     assert_eq!(&*ui.draft, "draft tex!t");

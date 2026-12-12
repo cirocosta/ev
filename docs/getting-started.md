@@ -224,6 +224,10 @@ Ctrl-P and Ctrl-N count terminal cells one grapheme at a time. A tab counts
 as four cells. If the column falls inside a wide character or joined emoji,
 the cursor lands before it. Combining marks stay with their base character.
 
+To refine a file search, press Ctrl-T again while waiting for results,
+looking at a match, or reading a notice. Edit the original query and
+press Enter to search again. Esc returns to your message.
+
 The path picker shows up to eight matches. A `+` after the count means more
 paths matched. `partial` means the server returned an incomplete listing.
 For pod sessions, the picker searches the server copy of the workspace.
