@@ -4,11 +4,11 @@ mod codemode;
 mod hosted;
 mod human_shell;
 
+use crate::context::RequestMessages;
 use crate::{
     Arc, AtomicBool, Duration, Inner, Input, OpenThinking, Ordering, PathBuf, Result, Session,
     SessionError, Settings, Value, frame, json, lock, new_id, text,
 };
-use ev_protocol::authority::DecodedMessages;
 use ev_protocol::model::{Message, ToolCall, ToolSpec, Usage};
 use ev_provider::{Progress, Provider, ReasoningEffort, Request};
 use std::{
@@ -529,12 +529,12 @@ impl Session {
     }
     /// The request a turn's next provider call sends; `decoded` keeps the
     /// messages decoded for earlier calls of the turn.
-    #[cfg(all(test, feature = "perf"))]
+    #[cfg(test)]
     pub(crate) fn turn_request(
         self: &Arc<Self>,
         settings: &Settings,
         tools: &ev_tools::ToolSet,
-        decoded: &mut DecodedMessages,
+        decoded: &mut RequestMessages,
     ) -> Request {
         self.request_for(settings, Offer::Tools(tools), Some(decoded))
     }
@@ -542,7 +542,7 @@ impl Session {
         self: &Arc<Self>,
         settings: &Settings,
         offer: Offer<'_>,
-        decoded: Option<&mut DecodedMessages>,
+        decoded: Option<&mut RequestMessages>,
     ) -> Request {
         self.request_snapshot(&settings.provider, &settings.model, offer, decoded)
             .0
@@ -577,7 +577,7 @@ impl Session {
         provider: &str,
         model: &str,
         offer: Offer<'_>,
-        decoded: Option<&mut DecodedMessages>,
+        decoded: Option<&mut RequestMessages>,
     ) -> (Request, Range<usize>, u64) {
         let (session, conversation, records, repeated, notice, has_goal, working_goal, through) = {
             let owner = lock(&self.inner);
@@ -604,13 +604,7 @@ impl Session {
             )
         };
         // the records decode outside the session's lock.
-        let mut messages = match decoded {
-            Some(decoded) => conversation.decode_reusing(decoded),
-            None => conversation.decode(),
-        };
-        // synthetic checkpoints and summaries precede the indexed records.
-        let prefix = messages.len() - records.len();
-        crate::context::reuse_skills(&mut messages[prefix..], repeated);
+        let messages = RequestMessages::project(decoded, conversation, records.len(), repeated);
         // the prompt names only the tools this request offers.
         let lab = self.config.prompt_lab.as_deref();
         let (mut instructions, specs) = match offer {
@@ -803,7 +797,7 @@ impl Session {
         let goal_continuation = self.is_goal_continuation();
         let mut wrap_up = false;
         // each call sends the whole conversation; decode a record once.
-        let mut decoded = DecodedMessages::default();
+        let mut decoded = RequestMessages::default();
         let effective_model = provider.model();
         let tool_preambles = provider.supports_commentary_phase();
         loop {

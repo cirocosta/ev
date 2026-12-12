@@ -298,6 +298,15 @@ impl Conversation {
     /// leading records that are still the same records, and keeping there
     /// those decoded now.
     pub fn decode_reusing(self, decoded: &mut DecodedMessages) -> Vec<Arc<model::Message>> {
+        self.decode_reusing_prefix(decoded).0
+    }
+
+    /// Also return the number of unchanged leading records. This excludes
+    /// the synthetic checkpoint and summary, which are always rebuilt.
+    pub fn decode_reusing_prefix(
+        self,
+        decoded: &mut DecodedMessages,
+    ) -> (Vec<Arc<model::Message>>, usize) {
         // the cache holds a copy of each record, so its address stays taken.
         let kept = self
             .records
@@ -314,7 +323,7 @@ impl Conversation {
         let mut messages = Vec::with_capacity(self.prefix.len() + decoded.messages.len());
         messages.extend(self.prefix.into_iter().map(Arc::new));
         messages.extend(decoded.messages.iter().cloned());
-        messages
+        (messages, kept)
     }
 }
 /// Model messages decoded from conversation records, by the record each

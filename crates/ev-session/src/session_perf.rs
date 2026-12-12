@@ -1,9 +1,10 @@
 //! Session load, the full durable append, live fan-out, and per-call
 //! preparation, measured on deterministic journals (`make server-perf`).
 use super::*;
+use crate::context::RequestMessages;
 use crate::perf::{self, Mix, Timer};
 use bytes::Bytes;
-use ev_protocol::authority::{Any, DecodedMessages};
+use ev_protocol::authority::Any;
 use ev_protocol::model::ToolCall;
 use std::hint::black_box;
 use std::sync::atomic::AtomicU8;
@@ -769,7 +770,7 @@ fn bench_server_request_build() {
             &samples,
         );
         // a turn's later call: earlier calls decoded all but its new records.
-        let mut decoded = DecodedMessages::default();
+        let mut decoded = RequestMessages::default();
         session.turn_request(&settings, &tools, &mut decoded);
         let samples = perf::repeat(2, 10, budget, || {
             let timer = Timer::start();
@@ -852,7 +853,7 @@ fn early_edit(root: &Path, settings: &Settings, events: usize) {
     let manager = Manager::open(config(root)).unwrap();
     let session = manager.get(&id).unwrap();
     let tools = ev_tools::ToolSet::new(root.to_path_buf(), BTreeMap::new());
-    let mut decoded = DecodedMessages::default();
+    let mut decoded = RequestMessages::default();
     let request = session.turn_request(settings, &tools, &mut decoded);
     let case = format!("Real {count}, {} messages", request.messages.len());
     let samples = perf::repeat(2, 10, Duration::from_secs(2), || {
@@ -970,7 +971,7 @@ fn bench_server_skill_request() {
         drop(records);
         let manager = Manager::open(config(&root)).unwrap();
         let session = manager.get(&id).unwrap();
-        let mut decoded = DecodedMessages::default();
+        let mut decoded = RequestMessages::default();
         let request = session.turn_request(&settings, &tools, &mut decoded);
         let full = request
             .messages
