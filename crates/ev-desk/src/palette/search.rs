@@ -57,17 +57,16 @@ impl Rank {
 }
 
 /// Folded fields and the best position of each ASCII letter and digit.
-/// The low seven bits address the name followed by the metadata. The
-/// high bit marks an inner match. Longer rows use the regular matcher.
+/// A byte addresses the name followed by the metadata, with 255 reserved
+/// for a miss. Index the name even when the metadata does not fit.
 #[derive(Clone, Debug)]
 pub(super) struct Fields {
-    name: String,
-    metadata: String,
+    name: Box<str>,
+    metadata: Box<str>,
     positions: [u8; 36],
 }
 
-const INNER: u8 = 0x80;
-const MAX_LEN: usize = (INNER - 1) as usize;
+const MAX_LEN: usize = u8::MAX as usize;
 const ABSENT: u8 = u8::MAX;
 
 fn letter(byte: u8) -> Option<usize> {
@@ -80,30 +79,30 @@ fn letter(byte: u8) -> Option<usize> {
 
 impl Fields {
     pub fn new(name: &str, metadata: &str) -> Self {
-        let name = fold(name);
-        let metadata = fold(metadata);
+        let name = fold(name).into_boxed_str();
+        let metadata = fold(metadata).into_boxed_str();
         let mut positions = [ABSENT; 36];
-        if name.len() + metadata.len() <= MAX_LEN {
-            let mut seen = 0u64;
-            for (base, field) in [(0, &name), (name.len(), &metadata)] {
-                // a name hit beats every metadata hit. within a field
-                // the first word start beats any earlier inner match.
-                let mut fixed = seen;
-                for (at, byte) in field.bytes().enumerate() {
-                    let Some(slot) = letter(byte) else { continue };
-                    let bit = 1u64 << slot;
-                    if fixed & bit != 0 {
-                        continue;
-                    }
-                    let position = u8::try_from(base + at).expect("short field");
-                    if boundary(field, at) {
-                        fixed |= bit;
-                        positions[slot] = position;
-                    } else if seen & bit == 0 {
-                        positions[slot] = position | INNER;
-                    }
-                    seen |= bit;
+        let mut seen = 0u64;
+        for (base, field) in [(0, &name), (name.len(), &metadata)] {
+            if base + field.len() > MAX_LEN {
+                break;
+            }
+            // a name hit beats every metadata hit. within a field
+            // the first word start beats any earlier inner match.
+            let mut fixed = seen;
+            for (at, byte) in field.bytes().enumerate() {
+                let Some(slot) = letter(byte) else { continue };
+                let bit = 1u64 << slot;
+                if fixed & bit != 0 {
+                    continue;
                 }
+                if boundary(field, at) {
+                    fixed |= bit;
+                } else if seen & bit != 0 {
+                    continue;
+                }
+                positions[slot] = u8::try_from(base + at).expect("short field");
+                seen |= bit;
             }
         }
         Self {
@@ -116,13 +115,16 @@ impl Fields {
     fn find(&self, token: &str) -> Option<(bool, Match)> {
         if let &[byte] = token.as_bytes()
             && let Some(slot) = letter(byte)
-            && self.name.len() + self.metadata.len() <= MAX_LEN
+            && self.name.len() <= MAX_LEN
         {
             let position = self.positions[slot];
             if position == ABSENT {
+                if self.name.len() + self.metadata.len() > MAX_LEN {
+                    return score(&self.metadata, token).map(|found| (true, found));
+                }
                 return None;
             }
-            let at = usize::from(position & !INNER);
+            let at = usize::from(position);
             let metadata = at >= self.name.len();
             let (field, start) = if metadata {
                 (&self.metadata, at - self.name.len())
@@ -132,7 +134,7 @@ impl Fields {
             let class = if start == 0 {
                 u8::from(field.len() != 1)
             } else {
-                2 + u8::from(position & INNER != 0)
+                2 + u8::from(!boundary(field, start))
             };
             return Some((
                 metadata,
@@ -152,7 +154,7 @@ impl Fields {
 
     pub fn rank(&self, query: &Query) -> Option<Rank> {
         let mut rank = Rank {
-            not_exact: self.name != query.text,
+            not_exact: self.name.as_ref() != query.text,
             ..Rank::default()
         };
         for token in &query.tokens {
@@ -458,6 +460,20 @@ mod tests {
             check("", &tail);
             check("x", &tail);
         }
+    }
+
+    #[test]
+    fn the_index_keeps_short_names_when_context_overflows() {
+        let last = format!("{} z", "a".repeat(248));
+        let fields = Fields::new("title", &last);
+        assert_eq!(fields.positions[letter(b'z').unwrap()], 254);
+        assert_eq!(fields.find("z"), Some((true, score(&last, "z").unwrap())));
+
+        let longer = format!("{last}x");
+        let fields = Fields::new("title", &longer);
+        assert_eq!(fields.positions[letter(b't').unwrap()], 0);
+        assert_eq!(fields.find("x"), Some((true, score(&longer, "x").unwrap())));
+        assert_eq!(fields.find("q"), None);
     }
 
     #[test]
