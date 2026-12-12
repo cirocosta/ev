@@ -115,8 +115,7 @@ pub struct Item {
     pub detail: String,
     /// What the details panel and the second match field show.
     pub context: String,
-    name_key: String,
-    key: String,
+    fields: search::Fields,
     /// What Enter does.
     pub target: Target,
     /// Archived sessions stay searchable but are not suggestions (the
@@ -151,8 +150,7 @@ impl Item {
         built();
         Self {
             kind,
-            name_key: search::fold(&label),
-            key: search::fold(&detail),
+            fields: search::Fields::new(&label, &detail),
             context: detail.clone(),
             label,
             detail,
@@ -170,8 +168,7 @@ impl Item {
         built();
         Self {
             kind: "Session",
-            name_key: search::fold(&label),
-            key: search::fold(&context),
+            fields: search::Fields::new(&label, &context),
             label,
             detail,
             context,
@@ -220,8 +217,7 @@ impl Item {
             label: name.to_owned(),
             detail: dir.to_owned(),
             context: path.clone(),
-            name_key: search::fold(name),
-            key: search::fold(&path),
+            fields: search::Fields::new(name, &path),
             target: Target::File(path),
             hide_default: false,
             worker: false,
@@ -1051,7 +1047,8 @@ impl Palette {
         if self.ranked.query.text.is_empty() {
             "Suggested destination"
         } else {
-            search::rank(&item.name_key, &item.key, &self.ranked.query)
+            item.fields
+                .rank(&self.ranked.query)
                 .map_or("Match", Rank::reason)
         }
     }

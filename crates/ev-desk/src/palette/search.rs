@@ -56,25 +56,116 @@ impl Rank {
     }
 }
 
-pub(crate) fn rank(name: &str, metadata: &str, query: &Query) -> Option<Rank> {
-    let mut rank = Rank {
-        not_exact: name != query.text,
-        ..Rank::default()
-    };
-    for token in &query.tokens {
-        let matched = if let Some(found) = score(name, token) {
-            found
-        } else {
-            rank.metadata += 1;
-            score(metadata, token)?
-        };
-        rank.worst = rank.worst.max(matched.class);
-        rank.total += u32::from(matched.class);
-        rank.gaps += matched.gaps;
-        rank.boundaries += matched.boundaries;
-        rank.start += matched.start;
+/// Folded fields and the best position of each ASCII letter and digit.
+/// The low seven bits address the name followed by the metadata. The
+/// high bit marks an inner match. Longer rows use the regular matcher.
+#[derive(Clone, Debug)]
+pub(super) struct Fields {
+    name: String,
+    metadata: String,
+    positions: [u8; 36],
+}
+
+const INNER: u8 = 0x80;
+const MAX_LEN: usize = (INNER - 1) as usize;
+const ABSENT: u8 = u8::MAX;
+
+fn letter(byte: u8) -> Option<usize> {
+    match byte {
+        b'a'..=b'z' => Some(usize::from(byte - b'a')),
+        b'0'..=b'9' => Some(26 + usize::from(byte - b'0')),
+        _ => None,
     }
-    Some(rank)
+}
+
+impl Fields {
+    pub fn new(name: &str, metadata: &str) -> Self {
+        let name = fold(name);
+        let metadata = fold(metadata);
+        let mut positions = [ABSENT; 36];
+        if name.len() + metadata.len() <= MAX_LEN {
+            let mut seen = 0u64;
+            for (base, field) in [(0, &name), (name.len(), &metadata)] {
+                // a name hit beats every metadata hit. within a field
+                // the first word start beats any earlier inner match.
+                let mut fixed = seen;
+                for (at, byte) in field.bytes().enumerate() {
+                    let Some(slot) = letter(byte) else { continue };
+                    let bit = 1u64 << slot;
+                    if fixed & bit != 0 {
+                        continue;
+                    }
+                    let position = u8::try_from(base + at).expect("short field");
+                    if boundary(field, at) {
+                        fixed |= bit;
+                        positions[slot] = position;
+                    } else if seen & bit == 0 {
+                        positions[slot] = position | INNER;
+                    }
+                    seen |= bit;
+                }
+            }
+        }
+        Self {
+            name,
+            metadata,
+            positions,
+        }
+    }
+
+    fn find(&self, token: &str) -> Option<(bool, Match)> {
+        if let &[byte] = token.as_bytes()
+            && let Some(slot) = letter(byte)
+            && self.name.len() + self.metadata.len() <= MAX_LEN
+        {
+            let position = self.positions[slot];
+            if position == ABSENT {
+                return None;
+            }
+            let at = usize::from(position & !INNER);
+            let metadata = at >= self.name.len();
+            let (field, start) = if metadata {
+                (&self.metadata, at - self.name.len())
+            } else {
+                (&self.name, at)
+            };
+            let class = if start == 0 {
+                u8::from(field.len() != 1)
+            } else {
+                2 + u8::from(position & INNER != 0)
+            };
+            return Some((
+                metadata,
+                Match {
+                    class,
+                    start,
+                    end: start + 1,
+                    gaps: 0,
+                    boundaries: 0,
+                },
+            ));
+        }
+        score(&self.name, token)
+            .map(|found| (false, found))
+            .or_else(|| score(&self.metadata, token).map(|found| (true, found)))
+    }
+
+    pub fn rank(&self, query: &Query) -> Option<Rank> {
+        let mut rank = Rank {
+            not_exact: self.name != query.text,
+            ..Rank::default()
+        };
+        for token in &query.tokens {
+            let (metadata, matched) = self.find(token)?;
+            rank.metadata += usize::from(metadata);
+            rank.worst = rank.worst.max(matched.class);
+            rank.total += u32::from(matched.class);
+            rank.gaps += matched.gaps;
+            rank.boundaries += matched.boundaries;
+            rank.start += matched.start;
+        }
+        Some(rank)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -300,7 +391,7 @@ mod tests {
             .iter()
             .enumerate()
             .filter_map(|(i, (name, detail))| {
-                rank(&fold(name), &fold(detail), &query).map(|r| (r, i))
+                Fields::new(name, detail).rank(&query).map(|r| (r, i))
             })
             .collect();
         matches.sort();
@@ -340,6 +431,33 @@ mod tests {
         let found = score("é1x1", "1").unwrap();
         assert_eq!((found.class, found.start, found.end), (3, 2, 3));
         assert_eq!(score("资料", "1"), None);
+    }
+
+    #[test]
+    fn indexed_positions_agree_with_name_then_metadata_matching() {
+        let check = |name: &str, metadata: &str| {
+            let fields = Fields::new(name, metadata);
+            for byte in (b'a'..=b'z').chain(b'0'..=b'9') {
+                let token = char::from(byte).to_string();
+                let expected = score(&fields.name, &token)
+                    .map(|hit| (false, hit))
+                    .or_else(|| score(&fields.metadata, &token).map(|hit| (true, hit)));
+                assert_eq!(fields.find(&token), expected, "{token} {fields:?}");
+            }
+        };
+        check("A", "abc");
+        check("", "A");
+        check("aZ", "z");
+        check("9a1x1·1", "1 0 2");
+        check("", "9");
+        check("İtem·aBC éz_z z", "item a");
+        check("資料", "xyz-y z");
+        for len in [MAX_LEN - 1, MAX_LEN, MAX_LEN + 1, 32_768] {
+            let tail = format!("{}z", "a".repeat(len - 1));
+            check(&tail, "");
+            check("", &tail);
+            check("x", &tail);
+        }
     }
 
     #[test]

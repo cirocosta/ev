@@ -21,7 +21,7 @@ use ev_host::Waker;
 use ev_live::{SessionKey, Summary, Tree};
 use rustc_hash::FxHashMap;
 
-use super::search::{self, Query, Rank};
+use super::search::{Query, Rank};
 use super::{Item, Scope, Target};
 
 /// The most candidates ranked, or summaries turned into items, on the
@@ -589,6 +589,9 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
         order = suggestions(job, &included, &mut seen);
     } else {
         let stale = || shared.lock().rank.wanted != seq;
+        // short prefixes often give every match the same score. keep
+        // the first group outside the map to skip hashing those hits.
+        let mut first = None;
         let mut scored = FxHashMap::<Rank, Ties>::default();
         let mut hits = 0;
         let narrow = job.prev.as_ref().filter(|prev| {
@@ -600,9 +603,14 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
                 && job.query.text.starts_with(&prev.query.text)
         });
         let mut score = |at: usize, item: &Item| {
-            if let Some(rank) = search::rank(&item.name_key, &item.key, &job.query) {
+            if let Some(rank) = item.fields.rank(&job.query) {
                 hits += 1;
-                scored.entry(rank).or_default().push(at, item);
+                let (first_rank, ties) = first.get_or_insert_with(|| (rank, Ties::default()));
+                if *first_rank == rank {
+                    ties.push(at, item);
+                } else {
+                    scored.entry(rank).or_default().push(at, item);
+                }
             }
         };
         if let Some(prev) = narrow {
@@ -627,10 +635,10 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
                 }
             }
         }
-        let mut scores: Vec<_> = scored.into_iter().collect();
-        scores.sort_unstable_by_key(|(rank, _)| *rank);
+        let mut by_rank: Vec<_> = first.into_iter().chain(scored).collect();
+        by_rank.sort_unstable_by_key(|(rank, _)| *rank);
         order.reserve(hits);
-        for (_, ties) in scores {
+        for (_, ties) in by_rank {
             ties.append(&mut order, narrow.is_some());
         }
     }
