@@ -199,7 +199,7 @@ pub(super) fn hint(draft: &str, at_end: bool, columns: usize) -> (String, Option
 }
 
 fn help_index() -> String {
-    let mut text = String::from("Commands: try /help close");
+    let mut text = String::from("Commands: /help COMMAND for details");
     for (label, group) in COMMANDS {
         let names = group
             .iter()
@@ -208,7 +208,7 @@ fn help_index() -> String {
             .join(" ");
         let _ = write!(text, "\n  {label:<8} {names}");
     }
-    text.push_str("\nKeys:\n  Enter send/steer    Tab queue\n  Ctrl-J newline      Up/Down recall\n  Ctrl-P/N previous/next draft line\n  Ctrl-R history      Ctrl-T file path\n  Ctrl-Z suspend\n  Ctrl-W cut word     Ctrl-Y paste cut\n  Esc interrupts a running turn.\n  At approval, Esc denies the request.\n  In a search, Esc cancels.\n  Ctrl-C clears the draft.\n  Ctrl-C/D on empty draft detaches.\nWork keeps running. Use ev resume ID.\nType //quit to send /quit as text.\nA leading space is sent as typed.");
+    text.push_str("\n\nKeys:\n  Enter send/steer    Tab queue\n  Ctrl-J newline      Up/Down recall\n  Ctrl-P/N previous/next draft line\n  Ctrl-R history      Ctrl-T file path\n  Ctrl-Z suspend\n  Ctrl-W cut word     Ctrl-Y paste cut\n  Esc interrupts a running turn.\n  At approval, Esc denies the request.\n  In a search, Esc cancels.\n  Ctrl-C clears the draft.\n  Ctrl-C/D on empty draft detaches.\nWork keeps running. Use ev resume ID.\nType //quit to send /quit as text.\nA leading space is sent as typed.");
     text
 }
 
@@ -626,17 +626,23 @@ impl Ui<'_> {
             place.push_str("  ·  ");
             place.push_str(pod.workspace(&self.session.cwd));
         }
+        let session = single_line(&self.session.id);
+        let remote = displayed(self.args.get("remote"), "local");
+        let place = single_line(&place);
+        let model = format!("{} / {}", provider(settings), model(settings));
+        let effort = effort(settings);
+        let access = displayed(&settings.permissions, "not reported");
+        let tokens = format!(
+            "{} input  ·  {} output",
+            usage.input_tokens, usage.output_tokens
+        );
+        if self.columns() < 56 {
+            return format!(
+                "{freshness}Session  {remote}\n  {session}\nPlace\n  {place}\nModel\n  {model}\n  effort {effort}\nAccess   {access}\nReported tokens (ended turns)\n  {tokens}"
+            );
+        }
         format!(
-            "{freshness}Session  {}  ·  {}\nPlace    {}\nModel    {} / {}  ·  effort {}\nAccess   {}\nReported tokens (ended turns)  {} input  ·  {} output",
-            single_line(&self.session.id),
-            displayed(self.args.get("remote"), "local"),
-            single_line(&place),
-            provider(settings),
-            model(settings),
-            effort(settings),
-            displayed(&settings.permissions, "not reported"),
-            usage.input_tokens,
-            usage.output_tokens,
+            "{freshness}Session  {session}  ·  {remote}\nPlace    {place}\nModel    {model}  ·  effort {effort}\nAccess   {access}\nReported tokens (ended turns)  {tokens}"
         )
     }
 
@@ -835,14 +841,21 @@ impl Ui<'_> {
         Ok(())
     }
 
+    fn report(&self, text: &str) -> Result<()> {
+        self.print_block(&super::feed::Block::new(
+            super::feed::Kind::Report,
+            text.to_owned(),
+        ))
+    }
+
     fn command(&mut self, text: &str) -> Result<()> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
-            ["/help"] if self.passive => self.print(
+            ["/help"] if self.passive => self.report(
                 "Observing this session.\n/status   /queue   /files TEXT   /edits   /output   /voice status\n/model    /provider   /effort   /resume [ID]\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
             )?,
             ["/help", topics @ ..] => match help(topics) {
-                Ok(text) => self.print(&text)?,
+                Ok(text) => self.report(&text)?,
                 Err(reason) => return self.print(&reason),
             },
             ["/files", _, ..] => return self.search_files(text),
@@ -857,7 +870,7 @@ impl Ui<'_> {
             ["/queue", "edit", id] => return self.edit_queue(Some(id)),
             ["/queue"] | ["/queue", "--all"] => return self.show_queue(text, words.len() == 2),
             ["/status"] => {
-                self.print(&self.session_status())?;
+                self.report(&self.session_status())?;
                 if self.reconnect != Reconnect::None {
                     return Ok(());
                 }

@@ -7,6 +7,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     Banner,
+    Report,
     Submission,
     User,
     // the suffix holds literal client notices outside the Markdown document.
@@ -62,6 +63,7 @@ impl Grouping {
             &block.text
         };
         let rendered = match block.kind {
+            Kind::Report => report(text, columns, color),
             Kind::Banner => text
                 .lines()
                 .enumerate()
@@ -100,6 +102,31 @@ impl Grouping {
         };
         format!("{}{rendered}", if separate { "\n" } else { "" })
     }
+}
+
+// Help and status are local, literal text. Their first column names a
+// field, and a single-column heading introduces a group of rows.
+fn report(text: &str, columns: Option<usize>, color: bool) -> String {
+    let width = columns.map_or(usize::MAX, |w| w.saturating_sub(3));
+    let mut rows = Vec::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let plain = super::display_text_with(line, super::layout_control).replace('\t', "    ");
+        let label = if let Some((label, _)) = plain.split_once("  ") {
+            label.len()
+        } else if rows.is_empty() || lines.peek().is_some_and(|next| next.starts_with("  ")) {
+            plain.len()
+        } else {
+            0
+        };
+        for range in wrap(&plain, width) {
+            let cut = label.clamp(range.start, range.end);
+            let title = &plain[range.start..cut];
+            let title = paint(title, "1;36", color && !title.is_empty());
+            rows.push(format!("  {title}{}", &plain[cut..range.end]));
+        }
+    }
+    rows.join("\n")
 }
 
 // keep offsets into the unstyled text so a style change never breaks a word.
@@ -580,6 +607,15 @@ mod tests {
                 width,
             )
         }
+    }
+
+    #[test]
+    fn report_wraps_literal_help_and_escapes_status_fields() {
+        let help = report("/model [ID]\nShows the **current** model.", Some(22), false);
+        assert_eq!(help, "  /model [ID]\n  Shows the\n  **current** model.");
+        let status = report("Access   ask\nPlace    a\x1b[2J", Some(40), true);
+        assert!(status.contains("\x1b[1;36mAccess\x1b[0m   ask"));
+        assert!(status.contains(r"a\u{1b}[2J"));
     }
 
     #[test]

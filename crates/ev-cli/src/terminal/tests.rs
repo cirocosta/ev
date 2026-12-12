@@ -227,6 +227,13 @@ fn live_turn_endings_do_not_enter_replay() {
 fn session_status_reports_the_selected_place_settings_and_ended_usage() {
     let app = test_app();
     let mut ui = test_ui(&app);
+    ui.window = None;
+    ui.fallback_size = (42, 20).into();
+    assert!(
+        ui.session_status()
+            .starts_with("Session  local\n  abc\nPlace\n  /tmp")
+    );
+    ui.fallback_size = (80, 20).into();
     let initial = ui.session_status();
     assert_eq!(
         initial,

@@ -573,6 +573,8 @@ impl<'a> Ui<'a> {
     }
 
     fn banner(&self) -> Result<()> {
+        use unicode_width::UnicodeWidthStr as _;
+
         let session = &self.session;
         let model = match (session.model.as_str(), session.effort.as_str()) {
             ("", _) => "unknown".to_owned(),
@@ -591,7 +593,6 @@ impl<'a> Ui<'a> {
         } else {
             "ev"
         };
-        use unicode_width::UnicodeWidthStr as _;
         let width = usize::from(self.columns()).saturating_sub(3);
         let mut title = format!("{mode}  ·  {}", field(access));
         let model = format!("model: {}", field(&model));
