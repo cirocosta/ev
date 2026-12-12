@@ -3671,6 +3671,29 @@ fn a_long_command_leaves_what_is_pending_in_the_status() {
 }
 
 #[test]
+fn streamed_prose_starts_on_a_word_when_the_preview_scrolls() {
+    let line = "explaining the next step";
+    for columns in 18..=24 {
+        assert_eq!(stream_preview(line, columns, false, 0), "[the next step] ");
+    }
+    assert_eq!(
+        stream_preview(line, 39, false, 1),
+        "[1 queued; explaining the next step] "
+    );
+    let tail = "last few words ".repeat(4);
+    let long = format!("{} {tail}", "introductory".repeat(2));
+    assert_eq!(
+        stream_preview(&long, 90, false, 0),
+        format!("[{}] ", tail.trim_end())
+    );
+    // keep useful context when the only boundary is near the right edge.
+    assert_eq!(
+        stream_preview("some/long/unbroken/path.rs ok", 20, false, 0),
+        "[oken/path.rs ok] "
+    );
+}
+
+#[test]
 fn streamed_preview_is_bounded_by_characters_and_last_line() {
     let preview = |text: &str| stream_preview(text, 80, false, 0);
     assert_eq!(preview(&format!("e{}", "\u{301}".repeat(72))), "");

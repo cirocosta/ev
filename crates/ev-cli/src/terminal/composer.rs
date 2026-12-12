@@ -737,7 +737,9 @@ fn recent_tail(text: &str) -> &str {
 }
 
 pub(super) fn stream_preview(text: &str, columns: usize, observing: bool, queued: usize) -> String {
-    let tail = recent_tail(text).trim_end();
+    use unicode_segmentation::UnicodeSegmentation as _;
+    let recent = recent_tail(text);
+    let tail = recent.trim_end();
     if tail.is_empty() {
         return String::new();
     }
@@ -751,6 +753,22 @@ pub(super) fn stream_preview(text: &str, columns: usize, observing: bool, queued
         }
     }
     // reserve the two-cell gutter, closing bracket and terminal's last column.
-    let visible = editor::fit_status_tail(&line, columns, prefix.len() + 4);
+    let mut visible = editor::fit_status_tail(&line, columns, prefix.len() + 4);
+    // either the scalar limit or the pane edge can cut into a word. skip
+    // the fragment only if most of the preview would remain visible.
+    let before = if visible.len() < line.len() {
+        &line[..line.len() - visible.len()]
+    } else if !tail.contains('\n') {
+        &text[..text.len() - recent.len()]
+    } else {
+        ""
+    };
+    if !before.is_empty()
+        && !before.ends_with(char::is_whitespace)
+        && let Some((at, _)) = visible.grapheme_indices(true).find(|(_, g)| *g == " ")
+        && visible[..=at].width() <= visible.width() / 3
+    {
+        visible = &visible[at + 1..];
+    }
     format!("{prefix}{visible}] ")
 }
