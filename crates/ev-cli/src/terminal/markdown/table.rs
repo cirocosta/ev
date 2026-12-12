@@ -1,6 +1,5 @@
 //! Keep short columns intact and share the remaining width among long ones.
 use pulldown_cmark::Alignment;
-use unicode_width::UnicodeWidthStr;
 
 use super::{Line, Writer, feed};
 
@@ -43,7 +42,7 @@ impl Table {
                 return None;
             }
             for (width, cell) in widths.iter_mut().zip(row) {
-                *width = (*width).max(cell.text.width());
+                *width = (*width).max(feed::cells(&cell.text));
             }
         }
         // cap padding even on a PTY reporting thousands of columns.
@@ -53,11 +52,11 @@ impl Table {
             cap -= 1;
         }
         let fragmented = cap < 16
-            && self
-                .rows
-                .iter()
-                .flatten()
-                .any(|cell| cell.text.split_whitespace().any(|word| word.width() > cap));
+            && self.rows.iter().flatten().any(|cell| {
+                cell.text
+                    .split_whitespace()
+                    .any(|word| feed::cells(word) > cap)
+            });
         if fragmented || (cap < 9 && widths.iter().any(|&w| w > cap)) {
             return self.records(out);
         }
@@ -82,7 +81,7 @@ impl Table {
                         line.push_str("  ");
                     }
                     let range = cells[i].get(y).cloned().unwrap_or(0..0);
-                    let pad = widths[i].saturating_sub(cell.text[range.clone()].width());
+                    let pad = widths[i].saturating_sub(feed::cells(&cell.text[range.clone()]));
                     let before = match self.alignment[i] {
                         Alignment::Right => pad,
                         Alignment::Center => pad / 2,
@@ -140,8 +139,30 @@ impl Table {
 mod tests {
     use super::super::render;
     use super::*;
+    use unicode_width::UnicodeWidthStr;
 
     const TABLE: &str = "| Key | Count |\n|---|---:|\n| `界` | 9 |\n| aaa | 123 |";
+
+    #[test]
+    fn joined_emoji_use_the_same_cell_budget_for_wrapping_and_padding() {
+        let glyph = "👩‍💻";
+        let source = format!("A | B\n---|---\n{} | x", glyph.repeat(10));
+        let text = render(&source, 30, false);
+        let cells = |line: &str| {
+            if feed::classic_xterm() {
+                line.chars()
+                    .filter_map(unicode_width::UnicodeWidthChar::width)
+                    .sum()
+            } else {
+                line.width()
+            }
+        };
+        let header = text.lines().next().unwrap();
+        let row = text.lines().find(|line| line.ends_with('x')).unwrap();
+        assert_eq!(text.matches(glyph).count(), 10);
+        assert!(text.lines().all(|line| cells(line) < 30), "{text}");
+        assert_eq!(cells(header), cells(row), "{text}");
+    }
 
     #[test]
     fn surplus_cells_never_disappear() {

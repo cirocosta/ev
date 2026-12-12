@@ -168,6 +168,15 @@ pub(super) fn wrap(text: &str, width: usize) -> Vec<std::ops::Range<usize>> {
     wrap_line(text, width, true)
 }
 
+/// Match the cell counts used when breaking a row into graphemes.
+pub(super) fn cells(text: &str) -> usize {
+    if classic_xterm() && !text.is_ascii() {
+        text.graphemes(true).map(xterm_cells).sum()
+    } else {
+        text.width()
+    }
+}
+
 pub(super) fn wrap_line(text: &str, width: usize, words: bool) -> Vec<std::ops::Range<usize>> {
     let mut rows = Vec::new();
     let mut start = 0;
