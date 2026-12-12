@@ -4,7 +4,6 @@
 use crate::common;
 
 use common::{Rig, journal_titled};
-use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers};
 
 const COMPOSER: &str = "Send a message, or / for commands";
 
@@ -53,12 +52,10 @@ fn a_pasted_image_goes_to_the_focused_composer_in_either_pane() {
     for (n, (x, y)) in at.iter().enumerate() {
         rig.click(*x, *y);
         rig.pump();
-        rig.script.host_mut().clipboard_image = Some(common::png(16, 16));
-        rig.send(Event::Key(
-            KeyEvent::new(KeyState::Down, Key::char('v')).with_modifiers(Modifiers::META),
-        ));
-        // the chip appears once the attachment worker has read the image
-        let want = if n == 0 { (1, 0) } else { (1, 1) };
+        rig.queue_paste(None, Some(common::png(16, 16)));
+        rig.queue_paste(None, Some(common::png(8, 8)));
+        // the chips appear once the attachment worker has read the images
+        let want = if n == 0 { (2, 0) } else { (2, 2) };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while chips(&rig, middle) != want && std::time::Instant::now() < deadline {
             rig.nudge();

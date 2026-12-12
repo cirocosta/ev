@@ -223,20 +223,22 @@ impl Desk {
         else {
             return;
         };
-        // Let the compact widget process text (including IME replacement)
-        // before snapshotting it when the events arrive in the same frame.
-        if ui
-            .events()
-            .any(|e| e.target == Some(field) && !e.consumed() && matches!(e.event, Event::Text(..)))
-        {
-            return;
-        }
-        if let Some(event) = ui.events().find(|e| {
+        // only open early for Ctrl-G alone. otherwise let the compact
+        // field replay its edits, including pastes, before taking its draft.
+        let mut input = ui.events().filter(|e| {
             e.target == Some(field)
                 && !e.consumed()
-                && matches!(&e.event, Event::Key(key)
-                    if self.keys.composer_action(key) == Some(crate::keys::ComposerAction::Edit))
-        }) {
+                && match &e.event {
+                    Event::Text(..) => true,
+                    Event::Key(key) => key.state == KeyState::Down,
+                    _ => false,
+                }
+        });
+        if let Some(event) = input.next()
+            && let Event::Key(key) = &event.event
+            && self.keys.composer_action(key) == Some(crate::keys::ComposerAction::Edit)
+            && input.next().is_none()
+        {
             event.consume();
             self.open_draft_at(tab_index);
         }

@@ -1972,7 +1972,7 @@ impl Desk {
         let mut retry = false;
         let mut edit = false;
         let mut remove = None;
-        let mut pasted = None;
+        let mut preparations = Vec::new();
         let field_id = Id::new("message-field");
         let field = conversation_field(ui);
         pending.feed.declare(ui);
@@ -2024,7 +2024,8 @@ impl Desk {
                 if ui.focus_requests_allowed() && std::mem::take(&mut pending.draft.focus) {
                     ui.focus(field_id);
                 }
-                ui.accept_pasted_image(field_id);
+                let full = ui.scoped(field_id);
+                ui.accept_pasted_image(full);
                 pending.draft.refs.follow_edits(&pending.draft.message);
                 pending.draft.refs.paint_marks(&mut pending.draft.message);
                 let mut pills = pending.draft.refs.keys(&pending.draft.message);
@@ -2038,16 +2039,18 @@ impl Desk {
                 let asked = std::mem::take(&mut pills.asked);
                 pending.draft.refs.asked(&asked);
                 pending.draft.refs.follow_edits(&pending.draft.message);
-                pasted = ui.take_pasted_image_for(field_id);
+                preparations.extend(
+                    ui.drain_pasted_images_for(full)
+                        .map(|image| pending.images.paste(image)),
+                );
                 retry |= response.submitted && prep.failed.is_some();
             });
         });
         if let Some(id) = remove {
             pending.images.remove(id);
         }
-        if let Some(image) = pasted {
-            let owner = pending.owner;
-            let work = pending.images.paste(image);
+        let owner = pending.owner;
+        for work in preparations {
             self.local_attachment_work(owner, work);
         }
         if retry {
@@ -2512,9 +2515,11 @@ impl Desk {
         if start.locked() {
             return;
         }
-        if let Some(image) = out.pasted.clone() {
+        if !out.pasted.is_empty() {
             self.home_image_notice = None;
-            let work = self.home_images.paste(image);
+        }
+        for image in &out.pasted {
+            let work = self.home_images.paste(image.clone());
             self.home_work(work);
         }
         if let Some(id) = out.images.remove {
