@@ -344,7 +344,7 @@ fn wrap_output(text: &str, columns: usize) -> String {
     let mut rows = Vec::new();
     for line in text.lines() {
         if let Some(body) = line.strip_prefix("│ ") {
-            let ranges = feed::wrap_line(body, width.saturating_sub(2), false);
+            let ranges = feed::wrap_line(body, width.saturating_sub(2), feed::Wrap::Log);
             for (index, range) in ranges.into_iter().enumerate() {
                 let gutter = if index == 0 { "│ " } else { "┊ " };
                 rows.push(format!("{gutter}{}", &body[range]));
@@ -440,6 +440,13 @@ mod tests {
             &json!({"role":"tool","human_shell":true,
             "tool_call_id":id,"text":value.to_string()}),
         );
+    }
+
+    #[test]
+    fn a_log_wrap_prefers_a_nearby_space_but_keeps_every_character() {
+        let body = "1024 filtered out; finished in 0.01s";
+        let shown = wrap_output(&format!("│ {body}"), 28);
+        assert_eq!(shown, "│ 1024 filtered out; \n┊ finished in 0.01s");
     }
 
     #[test]

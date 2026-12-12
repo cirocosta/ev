@@ -211,7 +211,7 @@ fn report(text: &str, columns: Option<usize>, color: bool, kind: Kind) -> String
 // keep offsets into the unstyled text so a style change never breaks a word.
 // consume at least one grapheme even if the pane is narrower than it.
 pub(super) fn wrap(text: &str, width: usize) -> Vec<std::ops::Range<usize>> {
-    wrap_line(text, width, true)
+    wrap_line(text, width, Wrap::Words)
 }
 
 /// Match the cell counts used when breaking a row into graphemes.
@@ -223,7 +223,14 @@ pub(super) fn cells(text: &str) -> usize {
     }
 }
 
-pub(super) fn wrap_line(text: &str, width: usize, words: bool) -> Vec<std::ops::Range<usize>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Wrap {
+    Words,
+    Literal,
+    Log,
+}
+
+pub(super) fn wrap_line(text: &str, width: usize, mode: Wrap) -> Vec<std::ops::Range<usize>> {
     let mut rows = Vec::new();
     let mut start = 0;
     while start < text.len() {
@@ -233,7 +240,7 @@ pub(super) fn wrap_line(text: &str, width: usize, words: bool) -> Vec<std::ops::
         let mut content = false;
         let mut end = text.len();
         for (offset, g) in text[start..].grapheme_indices(true) {
-            if words && g == " " && content {
+            if mode == Wrap::Words && g == " " && content {
                 space = Some(start + offset);
             }
             content |= g != " ";
@@ -246,14 +253,18 @@ pub(super) fn wrap_line(text: &str, width: usize, words: bool) -> Vec<std::ops::
                 end = space.or(slash).unwrap_or(start + offset);
                 break;
             }
-            // a long path can fill several rows. keep the next component
-            // together if the slash leaves at least half this row in use.
-            if words && g == "/" && cells >= width.div_ceil(2) {
-                slash = Some(start + offset + 1);
+            if cells >= width.div_ceil(2) {
+                // keep long path components together. log rows can also
+                // break after a nearby space, retaining the separator.
+                if mode != Wrap::Literal && g == "/" {
+                    slash = Some(start + offset + 1);
+                } else if mode == Wrap::Log && g == " " && content {
+                    space = Some(start + offset + 1);
+                }
             }
         }
         rows.push(start..end);
-        start = end + usize::from(space == Some(end));
+        start = end + usize::from(mode == Wrap::Words && space == Some(end));
     }
     if rows.is_empty() {
         rows.push(0..0);
@@ -758,7 +769,7 @@ mod tests {
         let wrapped = wrap(path, 21);
         assert_eq!(&path[wrapped[0].clone()], "/home/ciro/projects/");
         assert_eq!(&path[wrapped[1].clone()], "ev");
-        assert_eq!(wrap_line(path, 21, false), [0..21, 21..22]);
+        assert_eq!(wrap_line(path, 21, Wrap::Literal), [0..21, 21..22]);
         let path = "/home/界/long-name";
         for width in 5..24 {
             let rows = wrap(path, width);
