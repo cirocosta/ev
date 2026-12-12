@@ -64,6 +64,7 @@ impl Table {
         for width in &mut widths {
             *width = (*width).min(cap);
         }
+        let mut previous_wrapped = false;
         for (index, row) in self.rows.iter().enumerate() {
             let cells: Vec<_> = row
                 .iter()
@@ -71,6 +72,9 @@ impl Table {
                 .map(|(cell, &width)| feed::wrap(&cell.text, width))
                 .collect();
             let height = cells.iter().map(Vec::len).max()?;
+            // the rule already separates the header from the first record.
+            out.gap |= index > 1 && (previous_wrapped || height > 1);
+            previous_wrapped = height > 1;
             for y in 0..height {
                 let mut line = String::new();
                 for (i, cell) in row.iter().enumerate() {
@@ -164,6 +168,18 @@ mod tests {
             "  Key  Count\n  ───  ─────\n  界       9\n  aaa    123"
         );
         assert!(render(TABLE, 40, true).contains("\x1b[36m界\x1b[0m       9"));
+    }
+
+    #[test]
+    fn wrapped_grid_rows_stay_distinct_from_their_neighbors() {
+        let source =
+            "ID | Event\n---|---\nA | begin\nB | the second search finishes\nC | done\nD | idle";
+        let text = render(source, 22, false);
+        assert_eq!(
+            text,
+            "  ID  Event\n  ──  ───────────────\n  A   begin\n\n  B   the second\n      search finishes\n\n  C   done\n  D   idle"
+        );
+        assert!(!render(source, 80, false).contains("\n\n"));
     }
 
     #[test]

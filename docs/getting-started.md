@@ -322,8 +322,10 @@ controller.
 While the model writes, ev updates a single preview line above your draft.
 When a message finishes, ev adds it to the terminal's scrollback once.
 It formats Markdown headings, lists, quotes, and code at the current pane
-width. Links show their targets. A `┊` beside code marks the continuation
-of a long line. Wide tables switch to labeled rows in narrow panes.
+width. It keeps line breaks in prose and wraps long lines. Links show
+their targets. A `┊` beside code marks the continuation of a long line.
+In tables, a blank line separates wrapped rows. Wide tables switch to
+labeled rows in narrow panes.
 
 Resuming a session lays out recent messages at the new width. Resizing
 leaves earlier scrollback alone. Your input, tool output, questions, and
