@@ -235,6 +235,8 @@ fn invalidated_revision_and_resize_need_a_new_current_paint_and_owner() {
 #[test]
 #[ignore = "explicit unmeasured offscreen Metal preflight"]
 fn metal_setup_publishes_the_full_scene_without_timing() {
+    use ev_ui::Presenter;
+
     let mut window = ImageWorld::metal().expect("offscreen Metal device");
     let point = fixture(&mut window);
     window.arm_modal(WIDTH);
@@ -251,6 +253,15 @@ fn metal_setup_publishes_the_full_scene_without_timing() {
         images.loads,
         images.pending
     );
+    assert!(window.world.stats().render.images >= window.expected().tiles);
+    assert_eq!(window.world.stats().render.images_missing, 0);
+
+    // a second observation of the same pose needs its own tile evidence.
+    let serial = window.world.script.handler().presenter().serial();
+    window.arm_modal(WIDTH);
+    window.modal();
+    window.idle();
+    assert!(window.world.script.handler().presenter().serial() > serial);
     assert!(window.world.stats().render.images >= window.expected().tiles);
     assert_eq!(window.world.stats().render.images_missing, 0);
 }

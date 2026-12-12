@@ -41,6 +41,13 @@ timer and requires `frames_drawn` to stay zero. `desk.palette_keystroke`
 times the whole query and reports `frames_per_keystroke`. Both cases use
 the harness's per-sample timing and allocation counts and omit frame notes.
 
+The preview expansion fixture sends each requested readiness frame to the
+renderer, including an unchanged scene, to verify how many tiles it drew.
+`desk.preview_expand_open` includes those submissions in its timing.
+`desk.preview_expand_resize` times one resize frame and verifies the
+resulting scene afterward. Neither case schedules extra observation frames
+to obtain render counters.
+
 ### Git review stack adoption
 
 Run `target/release/ev-view perf desk.review_stack --rounds=5` with the
