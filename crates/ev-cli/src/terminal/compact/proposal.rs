@@ -25,7 +25,7 @@ impl Fragment {
         }
     }
 
-    fn append(&self, out: &mut String, marker: &str, width: usize, rows: usize) {
+    fn append(&self, out: &mut String, marker: &str, width: usize, rows: usize, show_end: bool) {
         if self.text.is_empty() && !self.clipped {
             out.push_str("\n    (empty)");
             return;
@@ -45,6 +45,8 @@ impl Fragment {
         }
         if self.clipped {
             out.push_str("\n    … truncated");
+        } else if show_end && self.text.ends_with('\n') {
+            out.push_str("\n    [ends in \\n]");
         }
     }
 }
@@ -95,7 +97,7 @@ impl Proposal {
         match self {
             Self::Write(content) => {
                 out.push_str("\n  Proposed file contents");
-                content.append(out, "│", width, 8);
+                content.append(out, "│", width, 8, false);
             }
             Self::Edit { total, pairs } => {
                 let rows = 4 / pairs.len();
@@ -104,8 +106,12 @@ impl Proposal {
                     if *total > 1 {
                         let _ = write!(out, " {}/{total}", index + 1);
                     }
-                    old.append(out, "-", width, rows);
-                    new.append(out, "+", width, rows);
+                    // a trailing newline otherwise disappears in split_terminator.
+                    let show_end = !old.clipped
+                        && !new.clipped
+                        && old.text.ends_with('\n') != new.text.ends_with('\n');
+                    old.append(out, "-", width, rows, show_end);
+                    new.append(out, "+", width, rows, show_end);
                 }
                 if *total > pairs.len() {
                     let _ = write!(out, "\n  … {} more", total - pairs.len());

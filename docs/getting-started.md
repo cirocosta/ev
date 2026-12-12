@@ -181,7 +181,9 @@ directory.
    text when it can identify the call. A write shows the proposed file
    contents. An edit shows the text to match (`-`) and its replacement
    (`+`). The preview uses the tool arguments without opening the file.
-   It marks truncation and shows at most two edits.
+   It marks truncation and shows at most two edits. When an edit adds
+   or removes a trailing newline, `[ends in \n]` marks the side with the
+   newline if that ending is visible.
    Type `y` or `yes` and press Enter to allow it. `n`, `no`, an empty line, or
    Esc denies it. Any other text is refused and kept as your draft.
    If you were composing a message, press Ctrl-X to cut the whole draft.

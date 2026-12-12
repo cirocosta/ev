@@ -1221,6 +1221,28 @@ fn only_a_recorded_refusal_replaces_the_failure_diagnostic() {
 }
 
 #[test]
+fn edit_previews_distinguish_a_final_newline_when_the_end_is_visible() {
+    let preview = |old: &str, new: &str| {
+        let mut tools = Tools::new(true);
+        let args = json!({"path":"never-opened", "old_string":old, "new_string":new});
+        tools.start("", &call("c", "edit_file", args), 80);
+        proposal(&tools, "edit_file", 20)
+    };
+    assert_eq!(
+        preview("a\n", "a"),
+        "\n  Proposed edit\n  - a\n    [ends in \\n]\n  + a"
+    );
+    assert_eq!(
+        preview("a", "a\n"),
+        "\n  Proposed edit\n  - a\n  + a\n    [ends in \\n]"
+    );
+    assert_eq!(preview("a\n", "b\n"), "\n  Proposed edit\n  - a\n  + b");
+    assert!(!preview("a", "a\nb\nc\nd\ne\n").contains("ends in"));
+    assert!(!preview(&"x".repeat(FIELD + 1), "a\n").contains("ends in"));
+    assert!(preview("a\r\n", "a").contains("a\\u{d}\n    [ends in \\n]"));
+}
+
+#[test]
 fn a_proposal_marks_every_omission_and_respects_the_row_budget() {
     let mut tools = Tools::new(true);
     let pair = json!({"old_string":"ab界".repeat(3000),"new_string":"a\n".repeat(9000)});
