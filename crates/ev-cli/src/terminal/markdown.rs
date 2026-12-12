@@ -321,8 +321,14 @@ fn render_document(source: &str, width: usize, color: bool) -> Option<String> {
                     out.flush();
                 }
             }
-            Event::HardBreak if markup.links.is_empty() => out.flush(),
-            Event::SoftBreak | Event::HardBreak => out.line.push(" ", &markup.styles),
+            Event::SoftBreak | Event::HardBreak => {
+                // keep a label with its target, and a table cell in its row.
+                if markup.links.is_empty() && markup.table.is_none() {
+                    out.flush();
+                } else {
+                    out.line.push(" ", &markup.styles);
+                }
+            }
             Event::Rule => {
                 out.block();
                 out.row(&feed::paint(
@@ -347,10 +353,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn source_wrapping_flows_but_hard_breaks_survive() {
+    fn separate_answers_and_commands_keep_their_line_breaks() {
+        assert_eq!(render("Text\nNewcomer", 40, false), "  Text\n  Newcomer");
         assert_eq!(
-            render("**one\ntwo**  \nthree", 40, false),
-            "  one two\n  three"
+            render("`cargo fmt`\n`cargo test`  \n**done**", 40, false),
+            "  cargo fmt\n  cargo test\n  done"
+        );
+        assert_eq!(
+            render("- **one\ntwo**", 40, true),
+            "  \x1b[2m• \x1b[0m\x1b[1mone\x1b[0m\n    \x1b[1mtwo\x1b[0m"
         );
     }
 
