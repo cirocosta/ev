@@ -37,10 +37,13 @@ impl Ui<'_> {
 }
 
 pub(super) fn approval(text: &str) -> Option<bool> {
-    match text.trim().to_ascii_lowercase().as_str() {
-        "y" | "yes" => Some(true),
-        "" | "n" | "no" => Some(false),
-        _ => None,
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("y") || text.eq_ignore_ascii_case("yes") {
+        Some(true)
+    } else if text.is_empty() || text.eq_ignore_ascii_case("n") || text.eq_ignore_ascii_case("no") {
+        Some(false)
+    } else {
+        None
     }
 }
 

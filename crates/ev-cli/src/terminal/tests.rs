@@ -696,7 +696,7 @@ fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
     assert_eq!(ui.status(80), "");
     ui.question = None;
     ui.approval = Some(Approval::default());
-    assert_eq!(ui.status(80), "");
+    assert!(ui.status(80).contains("Ctrl-X cut draft"));
     ui.approval = None;
     ui.controller = "another client".into();
     assert_eq!(ui.status(80), "[observing] ");
@@ -1221,6 +1221,52 @@ fn an_approval_failure_before_repaint_needs_a_fresh_retry_key() {
     assert!(ui.deciding.is_none());
     ui.key_read(KeyCode::Enter.into(), retry).unwrap();
     assert_eq!(ui.deciding.as_deref(), Some("first"));
+}
+
+#[test]
+fn a_pending_approval_explains_how_to_keep_an_unrelated_multiline_draft() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.turn = "turn".into();
+    ui.activity = "run a long shell command".into();
+    let draft = "two lines\nwith 字";
+    ui.paste(draft);
+    ui.key(ctrl('a')).unwrap();
+    ui.approval = Some(Approval {
+        id: "a".into(),
+        ..Approval::default()
+    });
+    let hint = ui.status(80);
+    assert!(
+        hint.contains("Ctrl-X cut draft") && hint.contains("Ctrl-Y"),
+        "{hint}"
+    );
+    assert!(!hint.contains("interrupt") && !hint.contains("run a long"));
+    ui.key(ctrl('x')).unwrap();
+    assert!(ui.draft.is_empty());
+    assert!(ui.status(80).contains("y + Enter"));
+    assert!(ui.status(36).contains("Esc deny"));
+    assert!(ui.deciding.is_none());
+    ui.key(ctrl('x')).unwrap();
+    ui.paste("y");
+    assert!(ui.status(80).contains("Enter allow"));
+    ui.retry_decision = Some(ev_protocol::Decision {
+        approval: "a".into(),
+        approved: false,
+        ..Default::default()
+    });
+    assert!(!ui.status(80).contains("allow"));
+    assert!(ui.status(80).contains("retry"));
+    ui.deciding = Some("a".into());
+    assert!(!ui.status(80).contains("Esc"));
+    ui.approval = None;
+    ui.draft.clear();
+    ui.key(ctrl('y')).unwrap();
+    assert_eq!(&*ui.draft, draft);
+    assert_eq!(ui.history, Vec::<String>::new());
 }
 
 #[test]

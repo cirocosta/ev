@@ -220,8 +220,8 @@ Keys:
   Ctrl-J newline    ↑/↓ recall
   Ctrl-P/N move between lines
   Ctrl-R history    Ctrl-T files
-  Ctrl-W cut word   Ctrl-Y yank
-  Ctrl-Z suspend
+  Ctrl-X cut draft  Ctrl-Y yank
+  Ctrl-W cut word  Ctrl-Z suspend
   Esc interrupts a turn.
   Esc denies an approval.
   Esc cancels a search.

@@ -254,6 +254,9 @@ impl Draft {
                 self.erase(self.cursor, self.next());
             }
             KeyCode::Char('d') if alt => return self.cut(self.cursor, self.word_right()),
+            KeyCode::Char('x') if key.modifiers == KeyModifiers::CONTROL => {
+                return self.cut(0, self.text.len());
+            }
             KeyCode::Char('w') if ctrl => return self.cut(self.word_left(), self.cursor),
             KeyCode::Char('u') if ctrl => {
                 let start = self.line_start();

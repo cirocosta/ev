@@ -227,8 +227,44 @@ impl Ui<'_> {
         if !self.controls() {
             return None;
         }
-        self.question_hint(columns)
+        self.approval_hint(columns)
+            .or_else(|| self.question_hint(columns))
             .or_else(|| self.shell_hint(columns))
+    }
+
+    fn approval_hint(&self, columns: usize) -> Option<String> {
+        self.approval.as_ref()?;
+        let choices: &[&str] = match self.prompt_destination() {
+            Prompt::Deciding(_) => &["Waiting for confirmation", "Deciding"],
+            Prompt::RetryApproval(..) => &[
+                "Enter retry saved choice  ·  Esc change choice",
+                "Enter retry  ·  Esc change",
+                "Enter retry",
+            ],
+            Prompt::Approval(..) if self.draft.is_empty() => &[
+                "y + Enter allow  ·  Esc or blank deny",
+                "y + Enter allow  ·  Esc deny",
+                "Esc deny",
+            ],
+            Prompt::Approval(..) => match super::replies::approval(&self.draft) {
+                Some(true) => &["Enter allow  ·  Esc deny", "Enter allow"],
+                Some(false) => &["Enter or Esc deny", "Esc deny"],
+                None => &[
+                    "Ctrl-X cut draft  ·  Ctrl-Y restore  ·  Esc deny",
+                    "Ctrl-X cut draft  ·  Ctrl-Y restore",
+                    "Ctrl-X cut draft",
+                ],
+            },
+            _ => return None,
+        };
+        Some(
+            choices
+                .iter()
+                .copied()
+                .find(|s| s.width() <= columns.saturating_sub(3))
+                .unwrap_or_default()
+                .to_owned(),
+        )
     }
 
     fn status_and_completion(&self, columns: usize, rows: u16) -> (String, Option<&'static str>) {

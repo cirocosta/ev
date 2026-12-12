@@ -198,7 +198,15 @@ def exercise(proc):
         assert proc.returncode == 0 and not stop.is_set(), (proc.returncode, commands)
         assert commands == ["control.claim"], commands  # the initial attachment only
         return
+    wait("y + Enter allow")
     wait("approve [y/N]> ")
+    if scenario == "refused":
+        os.write(master, b"work in progress\x01")
+        wait("Ctrl-X cut draft")
+        wait("approve [y/N]> work in progress")
+        os.write(master, b"\x18")
+        wait("y + Enter allow")
+        wait("approve [y/N]> ")
     os.write(master, b"yes\r")
     wait("deciding> ")
     assert received.wait(5)
@@ -224,6 +232,9 @@ def exercise(proc):
     wait(prompt + draft)
     os.write(master, b"X")
     wait(prompt + "X" + draft)
+    if scenario == "refused":
+        os.write(master, b"\x03\x19")
+        wait(prompt + "work in progress")
     os.write(master, b"\x03\x04")
     wait("detached")
     assert decisions == [("a", True)] * (2 if scenario == "refused" else 1), decisions

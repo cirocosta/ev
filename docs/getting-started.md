@@ -176,9 +176,11 @@ directory.
    draft previews the reply or names the running tool. During a turn,
    it also shows the queue count and keyboard hints when space permits.
 5. When the prompt changes to `approve [y/N]> `, a tool call waits for
-   you. The line above it reads `TOOL requests approval: EFFECT`. Type
+   you. Read `TOOL requests approval: EFFECT` above the prompt. Type
    `y` or `yes` and press Enter to allow it. `n`, `no`, an empty line, or
    Esc denies it. Any other text is refused and kept as your draft.
+   If you were composing a message, press Ctrl-X to cut the whole draft.
+   Answer the approval, then press Ctrl-Y to paste your text back.
    While `deciding> ` is displayed, ev waits for confirmation. Repeated
    Enter, Tab or Esc leaves the pending decision and any new draft alone.
    If the request fails, `retry yes [Enter]> ` or `retry no [Enter]> `
@@ -216,6 +218,7 @@ session with `/close` or `ev close`; see [Sessions](sessions.md).
 | Home or Ctrl-A, End or Ctrl-E | Moves to the start or end of the current line in the draft. |
 | Ctrl-Home, Ctrl-End | Moves to the start or end of the whole draft. |
 | Ctrl-W or Alt-Backspace | Cuts the word before the cursor. |
+| Ctrl-X | Cuts the entire draft, including all lines, to the local cut buffer. |
 | Alt-D | Cuts the word after the cursor. |
 | Ctrl-U, Ctrl-K | Cuts to the start or end of the current line. At that boundary, cuts the adjacent newline to join the lines. |
 | Ctrl-Y | Inserts the last cut at the cursor. The draft and search queries share one cut buffer in this running client. |
