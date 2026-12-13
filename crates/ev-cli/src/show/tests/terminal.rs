@@ -17,6 +17,77 @@ fn poll(call: &str, id: &str, exit: Option<i64>) -> [Value; 2] {
 }
 
 #[test]
+fn a_question_keeps_its_place_and_each_reply_state_only_in_the_terminal() {
+    let mut events = vec![
+        start("t"),
+        calls("c", "ask"),
+        json!({"type":"question", "question":{"id":"q", "call_id":"c","questions":[
+            {"question":"Which **directory**?", "hint":"hidden hint", "options":[{"title":"hidden option"}]},
+            {"question":"Which branch?\x1b[2J"}]}}),
+    ];
+    let pending = history(&events);
+    let text = pending.terminal(72, 1);
+    assert!(text.contains("? waiting  Which **directory**?"), "{text}");
+    assert!(
+        text.contains(r"? waiting  Which branch?\u{1b}[2J"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("hidden") && !text.contains("· ask"),
+        "{text}"
+    );
+    assert!(text.ends_with("turn running\n"));
+    assert_eq!(pending.text(), history(&events[..2]).text());
+    assert_eq!(turns(&pending), turns(&history(&events[..2])));
+
+    events.push(
+        json!({"type":"answer", "answer":{"question":"q","answers":[{"text":"hidden reply"},{}]}}),
+    );
+    events.extend([result("c", ""), says("Proceeding."), end("t", "done", "")]);
+    let answered = history(&events);
+    let text = answered.terminal(72, 1);
+    let (before, after) = text.split_once("? answered  Which **directory**?").unwrap();
+    assert!(
+        before.contains("working") && after.contains("Proceeding."),
+        "{text}"
+    );
+    assert!(after.contains("? skipped  Which branch?"), "{text}");
+    assert!(
+        !text.contains("hidden") && !text.contains("· ask"),
+        "{text}"
+    );
+    assert!(
+        answered
+            .terminal(19, 1)
+            .lines()
+            .all(|line| line.width() < 19)
+    );
+    events[3] = json!({"type":"answer","answer":{"question":"q","reason":"hidden reason"}});
+    let text = history(&events).terminal(72, 1);
+    assert_eq!(text.matches("? withdrawn").count(), 2, "{text}");
+    assert!(!text.contains("hidden"));
+    events.drain(2..4);
+    assert_eq!(answered.text(), history(&events).text());
+    assert_eq!(turns(&answered), turns(&history(&events)));
+}
+
+#[test]
+fn a_question_never_hides_an_interrupted_call_or_waits_after_turn_end() {
+    let loaded = history(&[
+        start("t"),
+        calls("c", "ask"),
+        json!({"type":"question","question":{"id":"q","call_id":"c","questions":[{"question":"Ready?"}]}}),
+        end("t", "interrupted", ""),
+    ]);
+    let text = loaded.terminal(72, 1);
+    assert!(
+        text.contains("ask [interrupted; outcome unknown]"),
+        "{text}"
+    );
+    assert!(text.contains("? unanswered  Ready?"), "{text}");
+}
+
+#[test]
 fn concurrent_children_keep_their_own_identity_and_status() {
     let mut events = vec![start("t")];
     for (call, status, machine) in [

@@ -2,7 +2,7 @@
 //! full text of every selected reply and without any composer or replay cap.
 use std::io::{self, Write};
 
-use ev_protocol::{COMPACT_LABEL, Item, Transcript, Turn};
+use ev_protocol::{Answer, COMPACT_LABEL, Item, Question, Transcript, Turn};
 
 use super::{
     compact,
@@ -92,7 +92,25 @@ impl TerminalTranscript {
                         text.to_owned(),
                     )?;
                 }
+                Item::Question {
+                    question, answer, ..
+                } => {
+                    let text = prompts(question, answer.as_ref(), turn.end.is_some());
+                    self.write(out, Kind::Report, text)?;
+                }
                 Item::Tool(tool) => {
+                    // The card says more than a bare "ask". Keep exceptional
+                    // results and calls without a matching adjacent card.
+                    if tool.call.name == "ask"
+                        && let Some(Item::Question { question, .. }) = items.as_slice().first()
+                        && question.call_id == tool.call.id
+                        && !question.questions.is_empty()
+                        && tool.result.as_ref().map_or(turn.end.is_none(), |result| {
+                            !result.failed && !result.interrupted && !result.skipped
+                        })
+                    {
+                        continue;
+                    }
                     let nested = tool.message_seq == 0 && !tool.human_shell;
                     let width = if nested {
                         self.columns.saturating_sub(2)
@@ -120,4 +138,24 @@ impl TerminalTranscript {
         }
         Ok(())
     }
+}
+
+fn prompts(question: &Question, answer: Option<&Answer>, ended: bool) -> String {
+    let mut lines = Vec::new();
+    for (i, query) in question.questions.iter().enumerate() {
+        let state = match answer {
+            None if !ended => "waiting",
+            Some(a) if !a.reason.is_empty() => "withdrawn",
+            Some(a) if let Some(reply) = a.answers.get(i) => {
+                if reply.options.is_empty() && reply.text.trim().is_empty() {
+                    "skipped"
+                } else {
+                    "answered"
+                }
+            }
+            _ => "unanswered",
+        };
+        lines.push(format!("? {state}  {}", query.question));
+    }
+    lines.join("\n")
 }

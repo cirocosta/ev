@@ -358,8 +358,8 @@ model nothing, so the answer is that of the turn before it.
 
 `ev show --transcript` prints all turns in order, including a running turn.
 In a terminal, it wraps replies at the current width and renders Markdown.
-Public progress stays beside its tools. A shell row can combine a command
-with its adjacent polls and show a short label, duration, and process ID.
+Progress stays beside its tools. Questions show their status and omit replies.
+Shell rows can group adjacent polls and show a label, duration, and process ID.
 Raw tool output stays out. Set `NO_COLOR` to keep the layout without colors.
 
 Pipes and `--transcript --plain` use a fixed format with a blank line between turns.
