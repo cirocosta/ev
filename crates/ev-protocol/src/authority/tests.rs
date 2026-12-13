@@ -794,6 +794,31 @@ fn repeated_skills_share_only_exact_messages_within_the_selected_history() {
 }
 
 #[test]
+fn skill_matches_do_not_pin_synthetic_values_or_decoded_bodies() {
+    let mut matches = SkillMatches::default();
+    let build = || MessageRecord::from(json!({"role":"user","skill":"a","text":"x".repeat(8192)}));
+    let record = build();
+    let Retained::Message(value) = &record.0 else {
+        unreachable!();
+    };
+    let value = Arc::downgrade(value);
+    let conversation = Conversation {
+        prefix: vec![],
+        records: vec![record, build()],
+    };
+    let (messages, _) = matches.decode(
+        conversation,
+        &mut DecodedMessages::default(),
+        0,
+        &[(Arc::from("a"), vec![0, 1])],
+    );
+    let body = Arc::downgrade(&messages[0]);
+    drop(messages);
+    assert!(body.upgrade().is_none());
+    assert!(value.upgrade().is_none());
+}
+
+#[test]
 fn reused_decodes_match_fresh_ones() {
     fn kept(s: &mut AuthoritativeState, kind: &str, key: &str, p: Value) {
         let raw = event(s, kind, key, p);

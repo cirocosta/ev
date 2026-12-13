@@ -386,19 +386,22 @@ impl SkillMatches {
                 let current = &records[index];
                 // An index locates a candidate. Only identity of both records,
                 // including their selected effort, proves the comparison holds.
-                let key = start + index;
+                let key = start.saturating_add(index);
                 let prior = &messages[previous];
-                if self
-                    .0
-                    .get(&key)
-                    .is_some_and(|(a, b)| old.same(a) && current.same(b))
-                {
-                    messages.push(prior.clone());
-                    continue;
+                if let Some((a, b)) = self.0.get(&key) {
+                    if old.same(a) && current.same(b) {
+                        messages.push(prior.clone());
+                        continue;
+                    }
+                    self.0.remove(&key);
                 }
                 let message = current.message();
                 if message.is_plain_user_text() && message == **prior {
-                    self.0.insert(key, (old.clone(), current.clone()));
+                    // A synthetic or amended record owns decoded JSON. Keep
+                    // only references to lines the journal retains already.
+                    if old.line().is_some() && current.line().is_some() {
+                        self.0.insert(key, (old.clone(), current.clone()));
+                    }
                     messages.push(prior.clone());
                 } else {
                     messages.push(Arc::new(message));
