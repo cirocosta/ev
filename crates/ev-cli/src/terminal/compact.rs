@@ -451,6 +451,17 @@ impl Summary {
                 ),
             );
         }
+        if let Some(plan) = &facts.plan
+            && !plan.steps.is_empty()
+            && !result.failed
+            && !result.skipped
+            && !result.interrupted
+        {
+            append(
+                &mut self.status,
+                &format!("{}/{} done", plan.done(), plan.steps.len()),
+            );
+        }
     }
 
     fn facts(&mut self, facts: &Facts, result: &Outcome<'_>) {
@@ -467,14 +478,12 @@ impl Summary {
         }
         if let Some(plan) = &facts.plan {
             self.detail = one_line(&plan.title);
-            if !result.failed && !result.skipped && !result.interrupted && !plan.steps.is_empty() {
-                if let Some(step) = plan.current() {
-                    append(&mut self.detail, &one_line(&step.text));
-                }
-                append(
-                    &mut self.status,
-                    &format!("{}/{} done", plan.done(), plan.steps.len()),
-                );
+            if !result.failed
+                && !result.skipped
+                && !result.interrupted
+                && let Some(step) = plan.current()
+            {
+                append(&mut self.detail, &one_line(&step.text));
             }
         }
     }
@@ -685,6 +694,31 @@ fn diagnostic(reason: &str, limit: usize) -> String {
     text
 }
 
+fn row_prefix(label: &str, summary: &Summary, room: usize, detail: usize) -> String {
+    let mark = if summary.attention { "!" } else { "·" };
+    let compact = format!("{mark} {label}");
+    if detail == 0 && summary.duration.is_none() {
+        return compact;
+    }
+    let timing = summary.duration.map_or(String::new(), duration);
+    let aligned = format!(
+        "{compact}{} {timing:>6}",
+        " ".repeat(8_usize.saturating_sub(label.width()))
+    );
+    let needed = if detail == 0 { 0 } else { detail + 2 };
+    if aligned.width() + needed <= room {
+        return aligned;
+    }
+    // In a split pane spend padding, then timing, before clipping the action.
+    // Failure diagnostics can already continue on their own line.
+    let timed = format!("{compact} {timing}");
+    if !timing.is_empty() && timed.width() + if summary.attention { 0 } else { needed } <= room {
+        timed
+    } else {
+        compact
+    }
+}
+
 fn row(name: &str, summary: &Summary, width: usize) -> String {
     let ms = summary.duration;
     let status = &summary.status;
@@ -700,12 +734,6 @@ fn row(name: &str, summary: &Summary, width: usize) -> String {
     } else {
         String::new()
     };
-    let timing = ms.map_or(String::new(), duration);
-    let prefix = format!(
-        "{} {label}{} {timing:>6}",
-        if exceptional { "!" } else { "·" },
-        " ".repeat(8_usize.saturating_sub(label.width()))
-    );
     let suffix = if status.is_empty() {
         String::new()
     } else {
@@ -717,13 +745,12 @@ fn row(name: &str, summary: &Summary, width: usize) -> String {
         (reason, "") => reason.to_owned(),
         (reason, detail) => format!("{reason} | {detail}"),
     };
-    let prefix = if (exceptional || ms.is_none())
-        && prefix.width() + suffix.width() + 2 + combined.width() > limit
-    {
-        prefix.split_whitespace().collect::<Vec<_>>().join(" ")
-    } else {
-        prefix
-    };
+    let prefix = row_prefix(
+        label,
+        summary,
+        limit.saturating_sub(suffix.width()),
+        combined.width(),
+    );
     let available = limit.saturating_sub(prefix.width() + suffix.width() + 2);
     let mut continuation = String::new();
     let detail = if exceptional && combined.width() > available {
@@ -744,7 +771,7 @@ fn row(name: &str, summary: &Summary, width: usize) -> String {
     let bare = ms.is_none() && detail.is_empty() && suffix.is_empty() && continuation.is_empty();
     let line = if !heading.is_empty() && bare {
         heading.trim_end().to_owned()
-    } else if exceptional && !status.is_empty() && prefix.width() + suffix.width() > limit {
+    } else if !status.is_empty() && prefix.width() + suffix.width() > limit {
         format!(
             "{heading}{}{continuation}",
             narrow_status(&prefix, status, limit)

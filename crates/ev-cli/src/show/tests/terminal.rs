@@ -17,6 +17,48 @@ fn poll(call: &str, id: &str, exit: Option<i64>) -> [Value; 2] {
 }
 
 #[test]
+fn split_panes_keep_the_command_and_id_before_padding_and_duration() {
+    let mut events = vec![start("t")];
+    events.extend(process(
+        "c",
+        &json!({"command":"cargo test --locked"}),
+        "sh6",
+        Some(0),
+    ));
+    events.extend(process(
+        "d",
+        &json!({"command":"gh pr create --draft"}),
+        "sh10",
+        Some(0),
+    ));
+    events.push(end("t", "done", ""));
+    let loaded = history(&events);
+    let narrow = loaded.terminal(31, 1);
+    assert!(narrow.contains("cargo test … [sh6]"), "{narrow}");
+    assert!(narrow.contains("gh pr create … [sh10]"), "{narrow}");
+    assert!(narrow.lines().all(|line| line.width() < 31), "{narrow}");
+    assert_eq!(narrow.lines().count(), 2, "{narrow}");
+    assert_eq!(loaded.terminal(48, 1).matches("1.2s").count(), 2);
+}
+
+#[test]
+fn a_plan_update_shows_progress_without_reprinting_the_plan() {
+    let loaded = history(&[
+        start("t"),
+        message(
+            &json!({"role":"assistant","tool_calls":[{"name":"plan","id":"c","arguments":{}}]}),
+        ),
+        message(
+            &json!({"role":"tool","tool_call_id":"c","text":"hidden payload",
+            "facts":{"plan":{"title":"hidden title","steps":[
+                {"text":"hidden one","status":"done"},{"text":"hidden two","status":"in_progress"}]}}}),
+        ),
+        end("t", "done", ""),
+    ]);
+    assert_eq!(loaded.terminal(80, 1), "· plan [1/2 done]\n");
+}
+
+#[test]
 fn shell_labels_omit_arguments_and_keep_the_recorded_process() {
     let mut events = vec![start("t")];
     for (i, command) in [
