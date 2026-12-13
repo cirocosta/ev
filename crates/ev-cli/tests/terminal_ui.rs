@@ -44,6 +44,11 @@ fn pty_script(script: &str, args: &[&str]) {
 }
 
 #[test]
+fn transcript_styles_only_terminal_stdout_and_keeps_plain_and_json_exact() {
+    client_notice_case("transcript");
+}
+
+#[test]
 fn terminal_keys_during_markdown_replay_reach_the_first_live_draft() {
     pty_script(
         include_str!("approval_pty.py"),
@@ -433,6 +438,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
         elif 'ASK-TWO-PARTS' in text:
             received_replies.extend(m.get('content', '') for m in body['messages'] if m.get('role') == 'tool')
             self.stream({'content':'fixture-answer'}, 'stop')
+        elif 'READ-BACK' in text:
+            self.stream({'content':'**Passed** all the tests without retries.'}, 'stop')
         elif 'HANG' in text:
             time.sleep(60)
         elif 'PARTIAL' in text:
@@ -547,6 +554,31 @@ def detach():
     os.write(master, b'/close\r')
     ended(process, 'close')
     assert 'detached' not in text(mark) and 'ev resume' not in text(mark), (text(mark), bytes(raw[mark:]))
+
+def transcript():
+    def pipe(*args):
+        return subprocess.check_output([binary, *args], cwd=root, env=env, stdin=subprocess.DEVNULL, timeout=10)
+    prompt = '**READ-BACK**'
+    sid = json.loads(pipe('ask', '--json', prompt))['session']
+    def tty(*args):
+        mark = len(raw)
+        process = subprocess.Popen([binary, 'show', sid, *args], cwd=root, env=env,
+                                   stdin=subprocess.DEVNULL, stdout=slave, stderr=slave)
+        ended(process, 'show')
+        return bytes(raw[mark:]).replace(b'\r\n', b'\n')
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 23, 0, 0))
+    rendered = tty('--transcript', '--last', '1')
+    assert rendered.startswith(b'> **READ-BACK**\n\n  Passed'), rendered
+    assert b'\x1b' not in rendered and max(map(len, rendered.splitlines())) < 23, rendered
+    assert b' '.join(rendered.split()) == b'> **READ-BACK** Passed all the tests without retries.', rendered
+    env.pop('NO_COLOR')
+    styled = tty('--transcript')
+    assert b'\x1b[1mPassed\x1b[0m' in styled and re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == rendered, styled
+    plain = pipe('show', sid, '--transcript')
+    assert plain == b'> **READ-BACK**\n**Passed** all the tests without retries.\n', plain
+    assert tty('--transcript', '--plain') == plain
+    for args in [('--transcript', '--json'), ('--answer',), ('--answer', '--json')]:
+        assert tty(*args) == pipe('show', sid, *args), args
 
 def interrupt():
     start = len(raw)

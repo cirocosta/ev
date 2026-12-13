@@ -17,6 +17,7 @@ mod sessions;
 mod shell;
 mod skills;
 mod stream;
+mod transcript;
 mod voice;
 use composer::{Pacer, Paint, PaintedPrompt};
 use editor::{Draft, Recovery};
@@ -31,6 +32,7 @@ use std::sync::{
     mpsc,
 };
 use std::time::{Duration, Instant};
+pub(crate) use transcript::TerminalTranscript;
 
 use crossterm::{
     cursor,

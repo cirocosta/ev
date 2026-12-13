@@ -2,7 +2,7 @@
 //! without attaching: it claims no control and sends the session nothing.
 
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{IsTerminal as _, Write as _};
 use std::ops::ControlFlow;
 
 use ev_client::{Client, Signal};
@@ -20,7 +20,7 @@ impl App {
         let args = Args::plain(
             input,
             &["remote", "last"],
-            &["answer", "transcript", "json"],
+            &["answer", "transcript", "json", "plain"],
         )?;
         let app = Self::find()?;
         let reference = match args.words.as_slice() {
@@ -43,6 +43,16 @@ impl App {
                 "--answer and --transcript are two views; give one".into(),
             ));
         }
+        if args.flag("plain") {
+            if !args.flag("transcript") {
+                return Err(Error::Usage("--plain requires --transcript".into()));
+            }
+            if args.flag("json") {
+                return Err(Error::Usage(
+                    "--plain and --json select different formats".into(),
+                ));
+            }
+        }
         let last = last_turns(&args)?;
         let (client, session, _) = app.locate(&args, reference)?;
         let view = if args.flag("transcript") {
@@ -52,7 +62,7 @@ impl App {
         };
         let history = History::read(&client, &session.id, view)?;
         match history.view {
-            View::Transcript => history.print_turns(last, args.flag("json")),
+            View::Transcript => history.print_turns(last, args.flag("json"), args.flag("plain")),
             View::Answer => history.print_answer(args.flag("json")),
         }
     }
@@ -104,11 +114,11 @@ struct ShownTurn<'a> {
 
 /// A tool call of a turn, and how it came out.
 #[derive(Serialize)]
-struct Tool<'a> {
+pub(crate) struct Tool<'a> {
     name: &'a str,
-    status: &'static str,
+    pub(crate) status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    exit_code: Option<i64>,
+    pub(crate) exit_code: Option<i64>,
 }
 
 impl<'a> ShownTurn<'a> {
@@ -243,7 +253,7 @@ fn shell_failure(tool: &ToolCallItem, seq: u64, transcript: &Transcript) -> Opti
 }
 
 impl<'a> Tool<'a> {
-    fn new(tool: &'a ToolCallItem, ended: bool, transcript: &Transcript) -> Self {
+    pub(crate) fn new(tool: &'a ToolCallItem, ended: bool, transcript: &Transcript) -> Self {
         // a subagent call returns once its child starts, but the child's work continues.
         let child_runs = tool.child.is_some()
             && transcript
@@ -419,22 +429,35 @@ impl History {
         }
     }
 
-    /// Prints the turns as plain text, or as one JSON array on a line.
-    fn print_turns(&self, last: usize, json: bool) -> Result<()> {
-        let mut out = std::io::BufWriter::with_capacity(64 << 10, std::io::stdout().lock());
-        self.write_turns(last, json, &mut out)?;
+    /// Select the same turns for all three presentations.
+    fn turns(&self, last: usize) -> impl Iterator<Item = (&Turn, &Outcome)> {
+        // both grow by one at each turn's start.
+        self.transcript
+            .turns()
+            .zip(&self.outcomes)
+            .skip(self.outcomes.len().saturating_sub(last))
+    }
+
+    fn print_turns(&self, last: usize, json: bool, plain: bool) -> Result<()> {
+        let stdout = std::io::stdout().lock();
+        let terminal = !json && !plain && stdout.is_terminal();
+        let mut out = std::io::BufWriter::with_capacity(64 << 10, stdout);
+        if terminal {
+            let mut view = crate::terminal::TerminalTranscript::for_stdout(out.get_ref());
+            for (turn, outcome) in self.turns(last) {
+                view.turn(&mut out, &self.transcript, turn, outcome)?;
+            }
+        } else {
+            self.write_turns(last, json, &mut out)?;
+        }
         Ok(out.flush()?)
     }
 
     /// Writes the turns as they are formatted, so the output is never
     /// held whole: plain text with an empty line between two, or JSON.
     fn write_turns(&self, last: usize, json: bool, out: &mut impl std::io::Write) -> Result<()> {
-        // both grow by one at each turn's start.
         let turns = self
-            .transcript
-            .turns()
-            .zip(&self.outcomes)
-            .skip(self.outcomes.len().saturating_sub(last))
+            .turns(last)
             .map(|(turn, outcome)| ShownTurn::new(turn, outcome, &self.transcript));
         if json {
             use serde::Serializer as _;
@@ -456,6 +479,8 @@ impl History {
 
 #[cfg(test)]
 mod tests {
+    mod terminal;
+
     use serde_json::{Value, json};
 
     use super::*;

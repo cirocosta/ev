@@ -1,7 +1,9 @@
 //! Compact tool rows are a bounded projection of recorded calls and results.
 mod proposal;
+mod recorded;
 use super::{feed, output};
 use ev_protocol::{Facts, Run, ToolCall};
+pub(super) use recorded::recorded_row;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use unicode_segmentation::UnicodeSegmentation;
@@ -398,7 +400,7 @@ impl Summary {
         output
     }
 
-    fn facts(&mut self, facts: &Facts, result: &Outcome<'_>) {
+    fn work_facts(&mut self, facts: &Facts, result: &Outcome<'_>) {
         if let Some(tests) = &facts.tests {
             self.suppressed = false;
             let totals = &tests.totals;
@@ -449,6 +451,10 @@ impl Summary {
                 ),
             );
         }
+    }
+
+    fn facts(&mut self, facts: &Facts, result: &Outcome<'_>) {
+        self.work_facts(facts, result);
         if let Some(child) = &facts.subagent {
             append(&mut self.detail, &one_line(&child.child));
             if !child.machine.is_empty() {
