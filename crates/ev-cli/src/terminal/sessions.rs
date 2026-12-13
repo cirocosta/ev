@@ -253,7 +253,7 @@ impl SessionRows {
         };
         lines.push(first);
         let id = safe(&session.id);
-        let machine = safe(machine);
+        let machine = self.machine(safe(machine));
         let access = safe(&session.permissions);
         let mut info = String::new();
         let gap = if self.width >= 54 { "  " } else { " " };
@@ -276,19 +276,26 @@ impl SessionRows {
             info.push_str(field);
         }
         let space = self.width.saturating_sub(info.width() + 2);
-        let mut details = info;
-        if !secondary.is_empty() && space >= 8 {
-            let preview = Self::excerpt(secondary, None, space, !path_first);
-            details.push_str("  ");
-            details.push_str(&feed::paint(&preview, "2", self.color));
+        if !secondary.is_empty() && secondary != primary {
+            // identical titles are common across checkouts. give the
+            // directory its own line if no useful suffix fits beside the ID.
+            let budget = if space < 8 {
+                lines.push(std::mem::take(&mut info));
+                self.width.saturating_sub(2)
+            } else {
+                space
+            };
+            let preview = Self::excerpt(secondary, None, budget, !path_first);
+            info.push_str("  ");
+            info.push_str(&feed::paint(&preview, "2", self.color));
         }
-        lines.push(details);
+        lines.push(info);
         if let Some(parent) = &session.parent {
             let machine = safe(&parent.machine);
             let label = if machine.is_empty() {
                 "parent".into()
             } else {
-                format!("parent on {machine}")
+                self.machine(format!("parent on {machine}"))
             };
             let id = safe(&parent.session);
             let sep = if label.width() + 2 + id.width() <= self.width {
@@ -299,6 +306,15 @@ impl SessionRows {
             lines.push(feed::paint(&format!("{label}{sep}{id}"), "2", self.color));
         }
         lines.join("\n")
+    }
+
+    fn machine(&self, name: String) -> String {
+        if name.width() <= self.width {
+            return name;
+        }
+        let head = editor::fit(&name, self.width / 2);
+        let tail = editor::fit_status_tail(&name, self.width, head.width() + 1);
+        format!("{head}…{tail}")
     }
 
     fn excerpt(field: &str, hit: Option<Range<usize>>, space: usize, path: bool) -> String {
@@ -475,6 +491,43 @@ mod tests {
                 .next()
                 .unwrap()
                 .ends_with("terminal")
+        );
+    }
+
+    #[test]
+    fn narrow_terminal_rows_distinguish_equal_titles_and_preserve_the_id() {
+        let id = "abcde012300000000000000000000001";
+        let mut session = row(id, 1, "Run the tests");
+        session.permissions = "full-access".into();
+        for columns in [32, 52] {
+            for project in ["guide", "pricing"] {
+                session.cwd = format!("/work/{}projects/{project}", "sub/".repeat(20));
+                let shown = terminal_listing(columns, "", &session);
+                assert!(
+                    shown.contains(id)
+                        && shown.contains("Run the tests")
+                        && shown.contains(project),
+                    "{shown}"
+                );
+                assert!(
+                    shown
+                        .lines()
+                        .all(|line| line.width() < columns || line == id),
+                    "{shown}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_machines_and_pod_contexts_do_not_wrap_into_the_next_row() {
+        let session = row("abcde012300000000000000000000001", 1, "Run the tests");
+        let machine = format!("builder/{}east", "us-".repeat(40));
+        let shown = SessionRows::new(40, false, "").render(&session, &machine);
+        assert!(shown.lines().all(|line| line.width() < 40), "{shown}");
+        assert!(
+            shown.contains("builder/") && shown.contains('…') && shown.contains("east"),
+            "{shown}"
         );
     }
 
