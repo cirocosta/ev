@@ -3,6 +3,7 @@
 //! only the visible rows pay for mapping lowercase match offsets back to
 //! UTF-8 ranges.
 
+use std::cell::OnceCell;
 use std::ops::Range;
 
 use memchr::memmem::{self, Finder};
@@ -34,7 +35,7 @@ pub(crate) struct Query {
 /// arbitrarily many terms, so keep only a fixed number of searchers.
 pub(super) struct Matcher<'q> {
     query: &'q Query,
-    finders: [Option<Finder<'q>>; 4],
+    finders: Option<[OnceCell<Finder<'q>>; 4]>,
 }
 
 impl Query {
@@ -61,27 +62,19 @@ impl Query {
     }
 
     pub(super) fn matcher(&self, prepare: bool) -> Matcher<'_> {
-        let mut finders = [const { None }; 4];
-        if prepare {
-            for (slot, word) in finders.iter_mut().zip(self.words()) {
-                if (2..=64).contains(&word.len()) {
-                    *slot = Some(Finder::new(word));
-                }
-            }
-        }
         Matcher {
             query: self,
-            finders,
+            finders: prepare.then(Default::default),
         }
     }
 }
 
-impl Matcher<'_> {
-    fn parts(&self) -> impl Iterator<Item = (&str, Option<&Finder<'_>>)> {
+impl<'q> Matcher<'q> {
+    fn parts(&self) -> impl Iterator<Item = (&'q str, Option<&OnceCell<Finder<'q>>>)> {
         self.query
             .words()
             .enumerate()
-            .map(|(i, word)| (word, self.finders.get(i).and_then(Option::as_ref)))
+            .map(|(i, word)| (word, self.finders.as_ref().and_then(|slots| slots.get(i))))
     }
 }
 
@@ -132,7 +125,11 @@ impl Fields {
         }
     }
 
-    fn find(&self, token: &str, finder: Option<&Finder<'_>>) -> Option<(bool, Match)> {
+    fn find<'q>(
+        &self,
+        token: &'q str,
+        finder: Option<&OnceCell<Finder<'q>>>,
+    ) -> Option<(bool, Match)> {
         let (name, metadata) = self.folded.split_at(self.name_len);
         score(name, token, finder)
             .map(|found| (false, found))
@@ -175,7 +172,7 @@ fn boundary(key: &str, at: usize) -> bool {
             .is_some_and(|c| !c.is_alphanumeric())
 }
 
-fn score(key: &str, query: &str, finder: Option<&Finder<'_>>) -> Option<Match> {
+fn score<'q>(key: &str, query: &'q str, finder: Option<&OnceCell<Finder<'q>>>) -> Option<Match> {
     // both strings are folded. even a subsequence needs all the bytes
     // of the query, so skip needle setup for an oversized paste.
     if query.len() > key.len() {
@@ -210,7 +207,7 @@ fn score(key: &str, query: &str, finder: Option<&Finder<'_>>) -> Option<Match> {
     // A UTF-8 substring always starts on a character boundary.
     let first = finder.map_or_else(
         || memmem::find(key.as_bytes(), query.as_bytes()),
-        |finder| finder.find(key.as_bytes()),
+        |slot| slot.get_or_init(|| Finder::new(query)).find(key.as_bytes()),
     );
     if let Some(first) = first {
         if boundary(key, first) {
@@ -402,7 +399,9 @@ mod tests {
             assert!(fields.rank(&query.matcher(true)).is_some());
         }
         let paste = Query::new(&"x".repeat(65_536));
-        assert!(fields.rank(&paste.matcher(true)).is_none());
+        let matcher = paste.matcher(true);
+        assert!(fields.rank(&matcher).is_none());
+        assert!(matcher.finders.unwrap()[0].get().is_none());
         assert!(highlights("xxx", &paste).is_empty());
     }
 
@@ -430,14 +429,12 @@ mod tests {
             highlights("a---b abc", &Query::new("vv ww xx zz -- abc")),
             [2..4, 6..9]
         );
-        assert!(
-            Query::new(&long)
-                .matcher(true)
-                .parts()
-                .next()
-                .unwrap()
-                .1
-                .is_none()
+        let query = Query::new(&long);
+        let matcher = query.matcher(true);
+        assert!(fields.rank(&matcher).is_some());
+        assert_eq!(
+            matcher.finders.unwrap()[0].get().unwrap().needle(),
+            long.as_bytes()
         );
     }
 
