@@ -1,0 +1,32 @@
+RUST_TEST_THREADS=1 trial=1
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.33s
+RUST_TEST_THREADS=1 trial=2
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.31s
+RUST_TEST_THREADS=1 trial=3
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.32s
+RUST_TEST_THREADS=1 trial=4
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.33s
+RUST_TEST_THREADS=1 trial=5
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.31s
+RUST_TEST_THREADS=1 trial=6
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.34s
+RUST_TEST_THREADS=1 trial=7
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.32s
+RUST_TEST_THREADS=1 trial=8
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.33s
+RUST_TEST_THREADS=2 trial=1
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.29s
+RUST_TEST_THREADS=2 trial=2
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.29s
+RUST_TEST_THREADS=2 trial=3
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.31s
+RUST_TEST_THREADS=2 trial=4
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.30s
+RUST_TEST_THREADS=2 trial=5
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.32s
+RUST_TEST_THREADS=2 trial=6
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.31s
+RUST_TEST_THREADS=2 trial=7
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.30s
+RUST_TEST_THREADS=2 trial=8
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 0.32s
