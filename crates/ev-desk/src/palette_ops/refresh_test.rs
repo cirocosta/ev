@@ -580,13 +580,13 @@ fn poll_until(palette: &mut Palette, ready: impl Fn(&Palette) -> bool) {
     }
 }
 
-struct BuildGate {
+pub(crate) struct BuildGate {
     arrived: mpsc::Receiver<u64>,
-    release: mpsc::Sender<()>,
+    pub(crate) release: mpsc::Sender<()>,
 }
 
 impl BuildGate {
-    fn next(&self) -> u64 {
+    pub(crate) fn next(&self) -> u64 {
         self.arrived
             .recv_timeout(WAIT)
             .expect("palette worker parked before publish")
@@ -597,12 +597,13 @@ fn park_builds(palette: &Palette) -> BuildGate {
     park_work(palette, "files")
 }
 
-fn park_work(palette: &Palette, target: &'static str) -> BuildGate {
+pub(crate) fn park_work(palette: &Palette, target: &'static str) -> BuildGate {
     let (arrived, builds) = mpsc::channel();
     let (release, parked) = mpsc::channel();
     let parked = Mutex::new(parked);
+    let owner = std::thread::current().id();
     palette.hook(Arc::new(move |kind, seq| {
-        if kind == target && arrived.send(seq).is_ok() {
+        if kind == target && std::thread::current().id() != owner && arrived.send(seq).is_ok() {
             // Dropping the test's sender releases a parked worker on unwind.
             let _ = parked.lock().unwrap().recv();
         }

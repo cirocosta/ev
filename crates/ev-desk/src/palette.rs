@@ -716,30 +716,41 @@ impl Palette {
         self.request();
     }
 
-    /// Whether the machines the items name are not these.
-    pub(crate) fn machines_differ(&self, machines: &Arc<[MachineSnap]>) -> bool {
-        self.catalog
+    // Replace machines and sessions from one snapshot before ranking.
+    // An intermediate corpus can cross the inline limit and release Enter
+    // before a better session match from the same snapshot is considered.
+    fn sync_machines(&mut self, machines: &Arc<[MachineSnap]>) -> bool {
+        if self
+            .catalog
             .machines
             .as_ref()
-            .is_none_or(|known| !Arc::ptr_eq(known, machines))
-    }
-
-    /// The machines' items, which replace the ones there were.
-    pub(crate) fn set_machines(&mut self, machines: &Arc<[MachineSnap]>, items: Vec<Item>) {
-        let mut others: Vec<Arc<Item>> = self
+            .is_some_and(|known| Arc::ptr_eq(known, machines))
+        {
+            return false;
+        }
+        let mut others: Vec<_> = self
             .catalog
             .others
             .iter()
             .filter(|item| item.scope() != Scope::Machines)
             .cloned()
             .collect();
-        others.extend(items.into_iter().map(Arc::new));
+        others.extend(machines.iter().map(|machine| {
+            let state = match machine.status {
+                ev_live::MachineStatus::Connected => "machine page",
+                ev_live::MachineStatus::Lost(_) => "unavailable",
+            };
+            Arc::new(Item::new(
+                "Machine",
+                machine.name.to_string(),
+                state.to_owned(),
+                Target::Machine(machine.name.to_string()),
+            ))
+        }));
         self.catalog.others = others.into();
         self.catalog.machines = Some(Arc::clone(machines));
         self.catalog.corpus = None;
-        if self.effective_scope != Scope::Files {
-            self.request();
-        }
+        self.effective_scope != Scope::Files
     }
 
     /// The workspace's files came in as paths: the worker makes their
@@ -786,23 +797,30 @@ impl Palette {
     }
 
     fn apply_input(&mut self, directory: Option<&Arc<DirectorySnap>>, edited: bool) {
-        if self.waiting_for_sessions() {
-            if let Some(snap) = directory {
-                self.catalog.after_build = Some(Arc::clone(snap));
+        let mut rerank = edited;
+        if let Some(snap) = directory {
+            rerank |= self.sync_machines(&snap.machines);
+            let behind = self.sessions_behind(snap.generation);
+            // A wake may have finished the query since the last frame.
+            // Until that frame runs, its queued Enter still belongs to
+            // the latest directory, not the intermediate selection.
+            if self.enter_queued && (behind || rerank) {
+                self.fresh = true;
             }
-        } else if let Some(snap) = directory
-            && self.sessions_behind(snap.generation)
-        {
-            // syncing already requests a rank, immediately or on build completion.
-            self.sync_sessions(snap);
-            return;
-        } else if edited {
-            self.request();
-            return;
+            if self.waiting_for_sessions() {
+                self.catalog.after_build = Some(Arc::clone(snap));
+                self.take();
+                return;
+            }
+            if behind {
+                // sync requests a rank immediately or on build completion.
+                self.sync_sessions(snap);
+                return;
+            }
         }
-        // sync and request take their own answers. otherwise poll here,
-        // once the frame's directory has invalidated any obsolete result.
-        if directory.is_some() {
+        if rerank {
+            self.request();
+        } else if directory.is_some() {
             self.take();
         }
     }
@@ -850,12 +868,13 @@ impl Palette {
     /// what it was on entry. Both steps count: a small corpus is ranked
     /// where `sync_sessions` asks, which takes the answer there, so a
     /// poll alone would find nothing new for a change that did draw.
-    pub(crate) fn follow(&mut self, snap: Option<&DirectorySnap>) -> bool {
+    pub(crate) fn follow(&mut self, snap: Option<&Arc<DirectorySnap>>) -> bool {
         let before = Shown::of(self);
         if let Some(snap) = snap {
-            self.sync_sessions(snap);
+            self.apply_input(Some(snap), false);
+        } else {
+            self.take();
         }
-        self.take();
         !before.same(self)
     }
 
