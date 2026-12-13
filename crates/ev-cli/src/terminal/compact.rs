@@ -1,6 +1,7 @@
 //! Compact tool rows are a bounded projection of recorded calls and results.
 mod proposal;
 mod recorded;
+mod test_run;
 use super::{feed, output};
 use ev_protocol::{Facts, Run, ToolCall};
 pub(super) use recorded::{recorded_row, refusals};
@@ -19,6 +20,7 @@ struct Call {
     hint: String,
     action: String,
     shell: Option<output::Source>,
+    test_runner: Option<&'static str>,
     calls: usize,
     failed: usize,
     unique: bool,
@@ -147,6 +149,7 @@ impl Tools {
             hint: hint(call),
             action: one_line(call.arguments["action"].as_str().unwrap_or("run")),
             shell: output::Source::new(call),
+            test_runner: test_run::runner(call),
             calls: 0,
             failed: 0,
             unique,
@@ -220,6 +223,13 @@ impl Tools {
             .and_then(|index| self.pending.remove(index));
         if !self.compact {
             return self.expanded.render_outcome(result, width);
+        }
+        if human_shell
+            && parent.is_empty()
+            && let Some(call) = &call
+            && let Some(row) = test_run::render(call, result, width)
+        {
+            return row;
         }
         let name = call.as_ref().map_or("tool", |call| call.name.as_str());
         let detail = call
@@ -821,7 +831,15 @@ fn row(name: &str, summary: &Summary, width: usize) -> String {
     );
     let available = limit.saturating_sub(prefix.width() + suffix.width() + 2);
     let mut continuation = String::new();
-    let detail = if exceptional && combined.width() > available {
+    // If a protected status crowds out even the command name, carry the
+    // action onto a second line instead of leaving a bare ellipsis.
+    let crowded = !status.is_empty()
+        && summary
+            .detail
+            .split_whitespace()
+            .next()
+            .is_some_and(|word| word.width() >= available);
+    let detail = if (exceptional || crowded) && combined.width() > available {
         let detail = if summary.detail.width().min(12) > available {
             continuation = format!("\n{}", fit(&summary.detail, limit.max(2)));
             String::new()
