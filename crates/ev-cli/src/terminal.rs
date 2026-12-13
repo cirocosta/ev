@@ -23,6 +23,7 @@ use composer::{Pacer, Paint, PaintedPrompt};
 use editor::{Draft, Recovery};
 pub(crate) use replay::{child_activity, turn_outcome, unmark};
 use requests::{Completion, Failure, Lane, PendingReply, Requests};
+pub(crate) use sessions::SessionRows;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
@@ -1627,6 +1628,20 @@ impl<'a> Ui<'a> {
             });
         });
     }
+}
+
+fn stdout_style(stdout: &io::StdoutLock<'_>) -> (usize, bool) {
+    let columns = rustix::termios::tcgetwinsize(stdout)
+        .ok()
+        .map(|size| usize::from(size.ws_col))
+        .filter(|width| *width != 0)
+        .unwrap_or(80);
+    let color = feed::colors(
+        true,
+        std::env::var_os("NO_COLOR").is_some(),
+        std::env::var("TERM").ok().as_deref(),
+    );
+    (columns, color)
 }
 
 fn layout_control(ch: char) -> bool {

@@ -19,16 +19,7 @@ pub(crate) struct TerminalTranscript {
 
 impl TerminalTranscript {
     pub(crate) fn for_stdout(stdout: &io::StdoutLock<'_>) -> Self {
-        let columns = rustix::termios::tcgetwinsize(stdout)
-            .ok()
-            .map(|size| usize::from(size.ws_col))
-            .filter(|width| *width != 0)
-            .unwrap_or(80);
-        let color = feed::colors(
-            true,
-            std::env::var_os("NO_COLOR").is_some(),
-            std::env::var("TERM").ok().as_deref(),
-        );
+        let (columns, color) = super::stdout_style(stdout);
         Self::new(columns, color)
     }
 

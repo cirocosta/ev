@@ -125,26 +125,24 @@ removed when you delete the session.
 
 ## List sessions
 
-`ev sessions` prints one tab-separated row per session under this header:
+`ev sessions` fits titles and paths to the terminal. Copy a full ID into
+`ev resume ID`. Set `NO_COLOR` to disable color. With `--plain`, a pipe or
+redirection, each session occupies one tab-separated row.
 
 ```text
 ID	MACHINE	PARENT	STATUS	UPDATED	DIRECTORY	TITLE	PERMISSIONS
 ```
 
-`MACHINE` is the server that holds the session; for a pod session, the
-pod's context follows it after a `/`. `PARENT` is the ID of the session
-that started this one as a subagent, or `-`; see
-[Subagents](subagents.md). `UPDATED` is in your local time zone,
-as month-day and hour:minute. Within a machine, the most recently updated
-session comes first. `TITLE` is the session's title, or else the first
-line of its first input. `PERMISSIONS` is the session's permission mode,
-or `-` from a server that does not report it; it is the last column, so
-the columns before it keep their positions.
+`MACHINE` names the server, with `/CONTEXT` for a pod. `PARENT` is the
+[parent session](subagents.md) ID or `-`. `UPDATED` uses local time
+(`MM-DD HH:MM`), newest first per machine. `TITLE` falls back to the first
+line of the first input. `PERMISSIONS` is `-` if the server omits it.
 
 | Flag | Effect |
 | --- | --- |
 | `--last N` | Prints up to N matching sessions across the listed machines, newest first. Ties use machine name, then full session ID, in ascending order. N must be a positive integer. Without text search, counts up to 64 let each machine send just its newest candidates. |
 | `--search TEXT` | Keeps sessions whose displayed title or working directory contains the phrase, using Unicode case folding. For example, `STRASSE` also matches `Straße`. |
+| `--plain` | Prints the full tab-separated rows even on a terminal. |
 | `--status STATUSES` | Keeps sessions whose status is in the comma-separated list. |
 | `--top-level` | Leaves out subagent sessions. |
 | `--remote NAME` | Lists only that server. Without it, the listing also covers the other machines your server knows; see [Remote work](remote.md). |
