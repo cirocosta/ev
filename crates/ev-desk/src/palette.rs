@@ -758,6 +758,9 @@ impl Palette {
     /// Filters for `query` and selects the first row once the list for
     /// it is in: the rows on screen stay until then.
     pub fn filter(&mut self, query: &str) {
+        // Enter belongs to this edit and scope. Catalog refreshes of the
+        // same query go through request(false) and keep it queued.
+        self.enter_queued = false;
         query.clone_into(&mut self.text);
         let (scope, query) = scoped_query(query);
         self.effective_scope = scope.unwrap_or(self.scope);
@@ -942,8 +945,8 @@ impl Palette {
     /// list is for the query: Enter then waits for it (see
     /// [`Palette::take_queued_enter`]).
     pub fn enter(&mut self) -> Option<Target> {
+        self.enter_queued = self.fresh;
         if self.fresh {
-            self.enter_queued = true;
             return None;
         }
         if self.disarmed {

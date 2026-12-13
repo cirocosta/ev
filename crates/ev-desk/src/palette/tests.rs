@@ -525,8 +525,17 @@ fn enter_waits_for_matching_sessions_when_the_first_catalog_is_building() {
         .recv_timeout(std::time::Duration::from_secs(5))
         .expect("build parked");
     assert!(!palette.current());
+    // A delayed Enter must not activate an unrelated result after an edit.
+    palette.filter("no-such-session");
+    assert_eq!(palette.enter(), None);
     palette.filter("action:quit");
+    assert!(!palette.take_queued_enter());
     assert_eq!(palette.enter(), Some(Target::Action(Action::Quit)));
+    palette.filter("quit");
+    assert_eq!(palette.enter(), None);
+    palette.switch_to(Scope::Actions);
+    assert!(!palette.take_queued_enter());
+    palette.switch_to(Scope::All);
     palette.filter("quit");
     let pending = (
         palette.enter(),
