@@ -1061,7 +1061,7 @@ impl Palette {
             "Suggested destination"
         } else {
             item.fields
-                .rank(&self.ranked.query)
+                .rank(&self.ranked.query.matcher(false))
                 .map_or("Match", Rank::reason)
         }
     }

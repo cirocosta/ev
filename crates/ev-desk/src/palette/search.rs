@@ -25,15 +25,16 @@ fn fold_into(text: &str, folded: &mut String) {
 }
 
 #[derive(Debug)]
-struct Token {
-    span: Range<usize>,
-    finder: Option<Box<Finder<'static>>>,
-}
-
-#[derive(Debug)]
 pub(crate) struct Query {
     text: String,
-    tokens: Vec<Token>,
+    tokens: Vec<Range<usize>>,
+}
+
+/// Borrow the folded terms for one ranking pass. A paste can have
+/// arbitrarily many terms, so keep only a fixed number of searchers.
+pub(super) struct Matcher<'q> {
+    query: &'q Query,
+    finders: [Option<Finder<'q>>; 4],
 }
 
 impl Query {
@@ -46,13 +47,7 @@ impl Query {
             }
             let start = text.len();
             fold_into(part, &mut text);
-            let span = start..text.len();
-            let word = &text[span.clone()];
-            // Reuse the same substring search across thousands of rows.
-            // Bound both the search state and the copied bytes on paste.
-            let finder = (tokens.len() < 4 && (2..=64).contains(&word.len()))
-                .then(|| Box::new(Finder::new(word).into_owned()));
-            tokens.push(Token { span, finder });
+            tokens.push(start..text.len());
         }
         Self { text, tokens }
     }
@@ -61,10 +56,32 @@ impl Query {
         &self.text
     }
 
-    fn parts(&self) -> impl Iterator<Item = (&str, Option<&Finder<'static>>)> {
-        self.tokens
-            .iter()
-            .map(|t| (&self.text[t.span.clone()], t.finder.as_deref()))
+    fn words(&self) -> impl Iterator<Item = &str> {
+        self.tokens.iter().map(|span| &self.text[span.clone()])
+    }
+
+    pub(super) fn matcher(&self, prepare: bool) -> Matcher<'_> {
+        let mut finders = [const { None }; 4];
+        if prepare {
+            for (slot, word) in finders.iter_mut().zip(self.words()) {
+                if (2..=64).contains(&word.len()) {
+                    *slot = Some(Finder::new(word));
+                }
+            }
+        }
+        Matcher {
+            query: self,
+            finders,
+        }
+    }
+}
+
+impl Matcher<'_> {
+    fn parts(&self) -> impl Iterator<Item = (&str, Option<&Finder<'_>>)> {
+        self.query
+            .words()
+            .enumerate()
+            .map(|(i, word)| (word, self.finders.get(i).and_then(Option::as_ref)))
     }
 }
 
@@ -122,12 +139,13 @@ impl Fields {
             .or_else(|| score(metadata, token, finder).map(|found| (true, found)))
     }
 
-    pub fn rank(&self, query: &Query) -> Option<Rank> {
+    pub fn rank(&self, matcher: &Matcher<'_>) -> Option<Rank> {
+        let query = matcher.query;
         let mut rank = Rank {
             not_exact: self.name_len != query.text.len() || !self.folded.starts_with(&query.text),
             ..Rank::default()
         };
-        for (token, finder) in query.parts() {
+        for (token, finder) in matcher.parts() {
             let (metadata, matched) = self.find(token, finder)?;
             rank.metadata += usize::from(metadata);
             rank.worst = rank.worst.max(matched.class);
@@ -158,6 +176,11 @@ fn boundary(key: &str, at: usize) -> bool {
 }
 
 fn score(key: &str, query: &str, finder: Option<&Finder<'_>>) -> Option<Match> {
+    // both strings are folded. even a subsequence needs all the bytes
+    // of the query, so skip needle setup for an oversized paste.
+    if query.len() > key.len() {
+        return None;
+    }
     let contiguous = |class, start| Match {
         class,
         gaps: 0,
@@ -302,8 +325,8 @@ pub(crate) fn highlights_into(
             mapping[first].1.start..mapping[last - 1].1.end
         }
     };
-    for (token, finder) in query.parts() {
-        let Some(found) = score(normalized, token, finder) else {
+    for token in query.words() {
+        let Some(found) = score(normalized, token, None) else {
             continue;
         };
         if found.class != 4 {
@@ -372,6 +395,18 @@ mod tests {
     }
 
     #[test]
+    fn length_check_uses_folded_utf8_on_both_sides() {
+        let fields = Fields::new("İ", "aÅbc");
+        for word in ["i\u{307}", "åc"] {
+            let query = Query::new(word);
+            assert!(fields.rank(&query.matcher(true)).is_some());
+        }
+        let paste = Query::new(&"x".repeat(65_536));
+        assert!(fields.rank(&paste.matcher(true)).is_none());
+        assert!(highlights("xxx", &paste).is_empty());
+    }
+
+    #[test]
     fn prepared_and_one_shot_searches_agree_on_folded_terms() {
         let long = "λ".repeat(33);
         let query = Query::new(&format!("  İ\t--  ÉTAT  abc\t-- İ {long} "));
@@ -381,26 +416,39 @@ mod tests {
             query.text(),
             format!("i\u{307} -- état abc -- i\u{307} {long}")
         );
-        for (i, (word, finder)) in query.parts().enumerate() {
+        let matcher = query.matcher(true);
+        for (i, (word, finder)) in matcher.parts().enumerate() {
             assert_eq!(finder.is_some(), i < 4);
             let hit = fields.find(word, finder).unwrap();
             assert_eq!(hit, (false, score(&key, word).unwrap()));
         }
-        assert!(fields.rank(&query).is_some());
+        assert!(fields.rank(&matcher).is_some());
+        let inline = query.matcher(false);
+        assert!(inline.parts().all(|(_, finder)| finder.is_none()));
+        assert_eq!(fields.rank(&matcher), fields.rank(&inline));
         assert_eq!(
             highlights("a---b abc", &Query::new("vv ww xx zz -- abc")),
             [2..4, 6..9]
         );
-        assert!(Query::new(&long).parts().next().unwrap().1.is_none());
+        assert!(
+            Query::new(&long)
+                .matcher(true)
+                .parts()
+                .next()
+                .unwrap()
+                .1
+                .is_none()
+        );
     }
 
     fn ranked(query: &str, rows: &[(&str, &str)]) -> Vec<usize> {
         let query = Query::new(query);
+        let matcher = query.matcher(true);
         let mut matches: Vec<_> = rows
             .iter()
             .enumerate()
             .filter_map(|(i, (name, detail))| {
-                Fields::new(name, detail).rank(&query).map(|r| (r, i))
+                Fields::new(name, detail).rank(&matcher).map(|r| (r, i))
             })
             .collect();
         matches.sort();
@@ -423,7 +471,10 @@ mod tests {
         assert_eq!(fields.find("i\u{307}a", None), None);
         assert_eq!(fields.find("ia", None), None);
         assert_eq!(
-            fields.rank(&Query::new("İ")).unwrap().reason(),
+            fields
+                .rank(&Query::new("İ").matcher(false))
+                .unwrap()
+                .reason(),
             "Exact name"
         );
         assert_eq!(fold("A · B·C · Z"), "a · b·c · z");

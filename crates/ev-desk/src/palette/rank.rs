@@ -636,11 +636,16 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
                 && query.starts_with(prev.query.text())
         });
         let limit = narrow.map_or_else(|| corpus.candidates(job.scope), |prev| prev.order.len());
+        // only prepare searches that survived the hand-off to the worker.
+        if limit > INLINE_MAX && stale() {
+            return None;
+        }
+        let matcher = job.query.matcher(limit > INLINE_MAX);
         // sorting a small candidate set directly costs less than grouping
         let mut grouped = Scores::default();
         let mut flat = Vec::new();
         let mut score = |at: usize, item: &Item| {
-            let Some(rank) = item.fields.rank(&job.query) else {
+            let Some(rank) = item.fields.rank(&matcher) else {
                 return;
             };
             let score = Score {
