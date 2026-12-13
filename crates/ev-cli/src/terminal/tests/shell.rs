@@ -746,6 +746,21 @@ fn an_attention_prompt_or_a_literal_message_never_schedules_a_shell_command() {
 }
 
 #[test]
+fn an_output_lookup_entered_during_replay_needs_a_fresh_enter_once_live() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let loading = ui.paint_prompt();
+    ui.draft.set("/output sh1");
+    ui.go_live(None).unwrap();
+    ui.key_read(KeyCode::Enter.into(), loading).unwrap();
+    let live = ui.paint_prompt();
+    ui.key_read(KeyCode::Enter.into(), loading).unwrap();
+    assert_eq!(&*ui.draft, "/output sh1");
+    ui.key_read(KeyCode::Enter.into(), live).unwrap();
+    assert_eq!(&*ui.draft, "");
+}
+
+#[test]
 fn output_never_retries_an_approval_or_claims_control_and_answers_stay_literal() {
     let app = test_app();
     let dir = tempfile::tempdir().unwrap();

@@ -763,12 +763,16 @@ def human_shell():
             if fresh:
                 process = client('resume', sid)
                 wait(lambda: '… /output sh1' in text(start), 'fresh replay of final poll')
+                # the hint is printed before the live prompt accepts Enter.
+                wait(lambda: '[planning]\r\n\r\n> ' in text(start), 'live prompt after replay')
             shown = text(start)
             for marker in ('│ shell-first', '│ shell-last', '│ 界\\u{202e}abc\\u{202c}', '[exit 7 | sh1]', '… /output sh1'):
                 assert shown.count(marker) == 1, (marker, shown)
             assert 'omitted-fifth' not in shown and 'ev: discarded' not in shown, shown
             lookup = len(raw)
-            os.write(master, b'/output sh1\r')
+            os.write(master, b'/output sh1')
+            wait(lambda: '> /output sh1' in text(lookup), 'lookup draft under the live prompt')
+            os.write(master, b'\r')
             wait(lambda: '│ omitted-fifth' in text(lookup), 'lookup after reconnect')
             os.write(master, b'\x04')
             ended(process, 'detach')
