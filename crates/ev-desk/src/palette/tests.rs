@@ -331,6 +331,7 @@ fn tied_scores_keep_tab_worker_and_corpus_order_when_narrowing() {
         palette.settle();
         for text in ["m", "ma", "mai", "main", "资料", "ét", "ev mac", "z"] {
             let query = Query::new(text);
+            let matcher = query.matcher(false);
             let mut expected = Vec::new();
             let end = corpus.sessions.len() + corpus.others.len() + corpus.files.len();
             for i in 0..u32::try_from(end).unwrap() {
@@ -338,7 +339,7 @@ fn tied_scores_keep_tab_worker_and_corpus_order_when_narrowing() {
                 if !(item.scope() == scope || scope == Scope::All && item.scope() != Scope::Files) {
                     continue;
                 }
-                if let Some(rank) = item.fields.rank(&query) {
+                if let Some(rank) = item.fields.rank(&matcher) {
                     let tie = match &item.target {
                         Target::Session(k) => (
                             false,
