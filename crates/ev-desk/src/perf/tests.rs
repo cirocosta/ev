@@ -31,16 +31,36 @@ fn changing_palette_opens_on_the_full_typed_listing() {
 }
 
 #[test]
-fn a_complete_warmup_listing_does_not_prove_refresh_progress() {
-    use super::Over;
+fn changing_rounds_require_sustained_rank_progress() {
+    use super::{Over, PALETTE_SAMPLES, PaletteProgress, RANK_STALL};
 
-    for over in [Over::Empty, Over::Typed, Over::Files] {
-        assert!(!over.made_progress(0, 1));
-        assert!(over.made_progress(1, 1));
+    let mut stale = PaletteProgress::default();
+    let mut coalesced = PaletteProgress::default();
+    for frame in 0..PALETTE_SAMPLES {
+        stale.observe(true, frame == 0);
+        coalesced.observe(true, frame % 4 == 3);
     }
-    assert!(!Over::Empty.made_progress(200, 0));
-    assert!(!Over::Typed.made_progress(200, 0));
-    assert!(Over::Files.made_progress(200, 0));
+    assert_eq!(stale.longest, PALETTE_SAMPLES - 1);
+    assert_eq!(coalesced.longest, 3);
+    for over in [Over::Empty, Over::Typed] {
+        assert!(!stale.advanced(over));
+        assert!(coalesced.advanced(over));
+    }
+    assert!(stale.advanced(Over::Files));
+
+    let mut progress = PaletteProgress::default();
+    progress.observe(false, true);
+    assert!(!progress.advanced(Over::Files));
+    assert!(!progress.advanced(Over::Typed));
+    for _ in 1..RANK_STALL {
+        progress.observe(true, false);
+        progress.observe(false, false);
+    }
+    assert!(progress.advanced(Over::Typed));
+    progress.observe(true, false);
+    progress.observe(false, true);
+    assert_eq!(progress.longest, RANK_STALL);
+    assert!(!progress.advanced(Over::Typed));
 }
 
 #[test]
