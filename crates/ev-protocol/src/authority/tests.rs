@@ -768,12 +768,12 @@ fn repeated_skills_share_only_exact_messages_within_the_selected_history() {
         assert_eq!(kept, 0);
         assert_eq!(direct, shared);
         shared.remove(0);
-        let changes = shared
+        let expected = shared
             .windows(2)
             .enumerate()
             .filter_map(|(i, pair)| (pair[0].text != pair[1].text).then_some(i + 1))
             .collect::<Vec<_>>();
-        assert_eq!(changed, changes);
+        assert_eq!(changed, expected);
         shared
     };
     let first = project(&records, 0);
@@ -818,7 +818,7 @@ fn skill_matches_do_not_pin_synthetic_values_or_decoded_bodies() {
         0,
         &[(Arc::from("a"), vec![0, 1])],
     );
-    assert!(changed.is_empty());
+    assert_eq!(changed, [] as [usize; 0]);
     let body = Arc::downgrade(&messages[0]);
     drop(messages);
     assert!(body.upgrade().is_none());
