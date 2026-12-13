@@ -547,31 +547,51 @@ struct Score {
     worker: bool,
 }
 
-/// Count each distinct score in one table. Keep all matches in one
-/// buffer, even when every match has a different score.
-#[derive(Default)]
+/// Short queries tend to tie many rows at the same offset. Keep one
+/// score per slot, and handle collisions with the full score map.
 struct Scores {
-    first: Option<Score>,
+    slots: [[u16; OFFSETS]; 2],
+    direct: Vec<(Score, usize)>,
     more: FxHashMap<Score, usize>,
     counts: Vec<usize>,
     rows: Vec<(u32, u32)>,
 }
 
+const OFFSETS: usize = 128;
+
+impl Default for Scores {
+    fn default() -> Self {
+        Self {
+            slots: [[0; OFFSETS]; 2],
+            direct: Vec::new(),
+            more: FxHashMap::default(),
+            counts: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+}
+
 impl Scores {
     fn push(&mut self, score: Score, at: u32) {
-        // many short prefixes give every row the same score
-        let group = match self.first {
-            None => {
-                self.first = Some(score);
-                self.counts.push(0);
-                0
-            }
-            Some(first) if score == first => 0,
-            Some(_) => *self.more.entry(score).or_insert_with(|| {
-                let group = self.counts.len();
-                self.counts.push(0);
+        let slot = &mut self.slots[usize::from(score.worker)][score.rank.start() % OFFSETS];
+        // zero is vacant. a slot's first score stays there for the whole search.
+        let group = if *slot == 0 {
+            let group = self.counts.len();
+            self.counts.push(0);
+            self.direct.push((score, group));
+            *slot = u16::try_from(self.direct.len()).expect("one score per slot");
+            group
+        } else {
+            let (first, group) = self.direct[usize::from(*slot - 1)];
+            if score == first {
                 group
-            }),
+            } else {
+                *self.more.entry(score).or_insert_with(|| {
+                    let group = self.counts.len();
+                    self.counts.push(0);
+                    group
+                })
+            }
         };
         self.counts[group] += 1;
         self.rows.push((
@@ -581,10 +601,8 @@ impl Scores {
     }
 
     fn finish(mut self, narrow: bool) -> Vec<u32> {
-        let Some(first) = self.first else {
-            return Vec::new();
-        };
-        let mut groups: Vec<_> = std::iter::once((first, 0)).chain(self.more).collect();
+        let mut groups = self.direct;
+        groups.extend(self.more);
         groups.sort_unstable();
         // convert counts to write offsets in score order. scattering in
         // visit order preserves the corpus order of a full walk.
@@ -656,8 +674,11 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
             };
             let at = u32::try_from(at).unwrap_or(u32::MAX);
             if limit <= INLINE_MAX {
+                // a single match need not reserve space for every candidate.
                 if flat.is_empty() {
-                    flat.reserve(limit);
+                    flat.reserve(limit.min(8));
+                } else if flat.len() == 8 {
+                    flat.reserve_exact(limit - flat.len());
                 }
                 flat.push((score, at));
             } else {
@@ -795,6 +816,42 @@ fn suggestions(job: &Job, included: &dyn Fn(&Item) -> bool, seen: &mut usize) ->
         offset += 1;
     }
     shown
+}
+
+#[test]
+fn offset_collisions_preserve_the_full_order_including_narrowed_ties() {
+    let query = Query::new("λ");
+    let matcher = query.matcher(true);
+    let at = |n| {
+        super::search::Fields::new(&format!("{}λ", ".".repeat(n)), "")
+            .rank(&matcher)
+            .unwrap()
+    };
+    let first = at(1);
+    let collision = at(1 + OFFSETS);
+    let late = at(2 + 65_536);
+    let mut scores = Scores::default();
+    let mut push = |rank, recent, row| {
+        scores.push(
+            Score {
+                rank,
+                recent,
+                worker: false,
+                other: false,
+            },
+            row,
+        );
+    };
+    // only the direct slot index is small. group numbers must not truncate.
+    let n = u32::from(u16::MAX) + 2;
+    for i in (0..n).rev() {
+        push(first, i as usize, i);
+    }
+    push(late, 0, n + 3);
+    push(collision, 0, n + 1);
+    push(collision, 0, n);
+    push(late, 0, n + 2);
+    assert!(scores.finish(true).into_iter().eq(0..n + 4));
 }
 
 #[test]

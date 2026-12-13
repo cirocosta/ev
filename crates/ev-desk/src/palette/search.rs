@@ -90,6 +90,11 @@ pub(crate) struct Rank {
 }
 
 impl Rank {
+    /// A hint for grouping ties. Different ranks may share an offset.
+    pub(super) fn start(self) -> usize {
+        self.start
+    }
+
     pub fn reason(self) -> &'static str {
         if !self.not_exact {
             "Exact name"
@@ -136,13 +141,13 @@ impl Fields {
             .or_else(|| score(metadata, token, finder).map(|found| (true, found)))
     }
 
-    pub fn rank(&self, matcher: &Matcher<'_>) -> Option<Rank> {
-        let query = matcher.query;
+    pub fn rank(&self, search: &Matcher<'_>) -> Option<Rank> {
+        let query = search.query;
         let mut rank = Rank {
             not_exact: self.name_len != query.text.len() || !self.folded.starts_with(&query.text),
             ..Rank::default()
         };
-        for (token, finder) in matcher.parts() {
+        for (token, finder) in search.parts() {
             let (metadata, matched) = self.find(token, finder)?;
             rank.metadata += usize::from(metadata);
             rank.worst = rank.worst.max(matched.class);
@@ -402,7 +407,7 @@ mod tests {
         let matcher = paste.matcher(true);
         assert!(fields.rank(&matcher).is_none());
         assert!(matcher.finders.unwrap()[0].get().is_none());
-        assert!(highlights("xxx", &paste).is_empty());
+        assert_eq!(highlights("xxx", &paste), Vec::<Range<usize>>::new());
     }
 
     #[test]
@@ -440,12 +445,12 @@ mod tests {
 
     fn ranked(query: &str, rows: &[(&str, &str)]) -> Vec<usize> {
         let query = Query::new(query);
-        let matcher = query.matcher(true);
+        let search = query.matcher(true);
         let mut matches: Vec<_> = rows
             .iter()
             .enumerate()
             .filter_map(|(i, (name, detail))| {
-                Fields::new(name, detail).rank(&matcher).map(|r| (r, i))
+                Fields::new(name, detail).rank(&search).map(|r| (r, i))
             })
             .collect();
         matches.sort();
