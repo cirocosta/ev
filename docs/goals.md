@@ -16,7 +16,9 @@ permissions. There is no goal-specific turn or time limit.
 
 ## Lifecycle
 
-A session has at most one goal. Setting a new one replaces the old one.
+A session has at most one goal. In the terminal, starting a new goal
+while another is unfinished puts a `/goal replace` command in the
+composer. Press Enter to confirm or Ctrl-C to keep the current goal.
 
 | Status | Meaning |
 | --- | --- |
@@ -91,9 +93,11 @@ goal starts fresh.
 | `/goal` | Show the current goal's objective, status, token usage, and last milestone in the terminal. |
 | `/goal OBJECTIVE` | Set a goal and start its first turn. |
 | `/goal --budget TOKENS OBJECTIVE` | Start a goal with a token cap. |
+| `/goal replace OBJECTIVE` | Explicitly replace the current goal. Accepts the same `--budget TOKENS` option. |
 | `/goal pause` | Pause continuation. |
 | `/goal resume` | Resume work; the model inspects what is already done. |
 | `/goal clear` | Clear the goal. |
+| `/goal edit` | Load the current objective into the terminal composer. Edit it and press Enter to save. |
 | `/goal edit OBJECTIVE` | Change the current goal's objective in the viewer or terminal. |
 | `/goal budget TOKENS\|off` | Set or remove the current goal's token cap in the terminal. |
 | `/goal -- OBJECTIVE` | Start a goal with an objective that begins with a reserved goal command. |

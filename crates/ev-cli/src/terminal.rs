@@ -711,7 +711,7 @@ impl<'a> Ui<'a> {
             Ok(None) => Ok(()),
             Err(error) => match completion.failure {
                 Failure::QueueEdit(ticket) => self.queue_edit_failed(&ticket, &error),
-                Failure::Goal(text) => self.goal_failed(&text, &error),
+                Failure::Goal(text, target) => self.goal_failed(&text, target, &error),
                 other => self.failed(&error, other),
             },
         }
@@ -973,11 +973,17 @@ impl<'a> Ui<'a> {
         }
     }
 
-    fn goal_failed(&mut self, draft: &str, error: &Error) -> Result<()> {
+    fn goal_failed(
+        &mut self,
+        draft: &str,
+        target: Option<Box<editor::GoalTarget>>,
+        error: &Error,
+    ) -> Result<()> {
         self.failed(error, Failure::Report)?;
         if definitive_refusal(error) {
             if self.draft.is_empty() {
                 self.recover_draft(draft);
+                self.draft.goal_target = target;
             }
             Ok(())
         } else {

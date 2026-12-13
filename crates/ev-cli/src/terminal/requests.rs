@@ -22,7 +22,7 @@ pub(super) enum Failure {
     QueueEdit(std::sync::Weak<str>),
     Implementation,
     Transition,
-    Goal(String),
+    Goal(String, Option<Box<super::editor::GoalTarget>>),
     Decision(ev_protocol::Decision),
     Input(Box<Input>),
     Reply(Arc<Answer>),

@@ -7,7 +7,9 @@ use ev_protocol::command::{self, Command};
 use ev_protocol::{Answer, Decision, Input, Question};
 
 use super::requests::{Failure, Lane, PendingReply, no_session};
-use super::{Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replies};
+use super::{
+    Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, editor::GoalTarget, replies,
+};
 use crate::selection::single_line;
 use crate::{Error, Result};
 
@@ -92,7 +94,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/goal [OBJECTIVE|pause|resume|clear]",
-                "Shows or manages the current goal. Give an objective to start a goal, or pause, resume or clear it. Use /goal --budget TOKENS OBJECTIVE to set a cap before the first turn. Use /goal edit OBJECTIVE to change the goal in place. Use /goal budget TOKENS to change the cap, or /goal budget off to remove it. Use /goal -- OBJECTIVE when the objective begins with a goal command.",
+                "Shows or manages the current goal. Give an objective to start a goal, or pause, resume or clear it. Replacing unfinished work asks for confirmation. Use /goal edit to load the current objective into the composer, or /goal edit OBJECTIVE to change it directly. Use /goal --budget TOKENS OBJECTIVE to set a cap before the first turn, or /goal budget TOKENS to change it. Use /goal budget off to remove the cap. Use /goal -- OBJECTIVE for objectives that begin with a goal command.",
             ),
             (
                 "/compact",
@@ -905,18 +907,20 @@ impl Ui<'_> {
         });
     }
 
+    fn current_goal(&self) -> Option<&ev_protocol::Goal> {
+        self.state
+            .goal
+            .as_ref()
+            .filter(|g| g.status != ev_protocol::GOAL_CLEARED)
+    }
+
     pub(super) fn goal_status(&self) -> String {
         let mut report = if self.reconnect == Reconnect::None {
             String::new()
         } else {
             String::from("ev: last known goal\n")
         };
-        let Some(goal) = self
-            .state
-            .goal
-            .as_ref()
-            .filter(|g| g.status != ev_protocol::GOAL_CLEARED)
-        else {
+        let Some(goal) = self.current_goal() else {
             report.push_str("No goal set. Use /goal OBJECTIVE to start one.");
             return report;
         };
@@ -941,18 +945,100 @@ impl Ui<'_> {
             let _ = write!(report, "\nLatest milestone ({})", goal.milestones);
             goal_field(&mut report, &goal.milestone);
         }
+        if self.controls()
+            && self.reconnect == Reconnect::None
+            && matches!(
+                goal.status.as_str(),
+                ev_protocol::GOAL_PAUSED
+                    | ev_protocol::GOAL_BLOCKED
+                    | ev_protocol::GOAL_BUDGET_LIMITED
+            )
+        {
+            let next = if goal.token_budget.is_some_and(|cap| goal.tokens_used >= cap) {
+                "Raise the cap with /goal budget TOKENS, then /goal resume"
+            } else {
+                "/goal resume"
+            };
+            let _ = write!(report, "\nNext  {next}");
+        }
         report
     }
 
+    fn prefill_goal(&mut self, text: &str, target: GoalTarget, hint: &str) -> Result<bool> {
+        self.recover_draft(text);
+        self.draft.goal_target = Some(Box::new(target));
+        self.print(hint)?;
+        Ok(false)
+    }
+
     fn change_goal(&mut self, text: &str) -> Result<bool> {
-        let command = match goal_command(text["/goal".len()..].trim()) {
+        let arguments = text["/goal".len()..].trim();
+        let goal = self.current_goal();
+        if arguments == "edit" {
+            if let Some(goal) = goal {
+                return self.prefill_goal(
+                    &format!("/goal edit {}", goal.objective),
+                    goal.into(),
+                    "ev: edit the objective and press Enter to save",
+                );
+            }
+            self.print("ev: no goal to edit. Use /goal OBJECTIVE to start one.")?;
+            return Ok(false);
+        }
+        let mut parts = arguments.splitn(2, char::is_whitespace);
+        let replace = parts.next() == Some("replace");
+        let body = if replace {
+            let Some(body) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                self.print("ev: usage: /goal replace OBJECTIVE; draft kept")?;
+                return Ok(false);
+            };
+            body
+        } else {
+            arguments
+        };
+        let command = match goal_command(body) {
             Ok(command) => command,
             Err(usage) => {
                 self.print(&format!("ev: {usage}. Draft kept."))?;
                 return Ok(false);
             }
         };
-        let failure = Failure::Goal(text.to_owned());
+        let sets_goal = matches!(command, Command::GoalSet(_));
+        if replace && !sets_goal {
+            self.print("ev: /goal replace needs a new objective; use /goal replace -- OBJECTIVE for literal text")?;
+            return Ok(false);
+        }
+        let edits_objective =
+            matches!(&command, Command::GoalEdit(edit) if !edit.objective.is_empty());
+        if (replace || edits_objective)
+            && let Some(target) = &self.draft.goal_target
+            && goal.is_none_or(|g| g.id != target.id || g.objective != target.objective)
+        {
+            self.print("ev: the goal changed while you were editing; draft kept. Check /goal before retrying.")?;
+            return Ok(false);
+        }
+        if sets_goal
+            && !replace
+            && let Some(goal) = goal
+            && !matches!(
+                goal.status.as_str(),
+                ev_protocol::GOAL_COMPLETED | ev_protocol::GOAL_VERIFIED
+            )
+        {
+            return self.prefill_goal(
+                &format!("/goal replace {arguments}"),
+                goal.into(),
+                "ev: replace the unfinished goal? Enter confirms · Ctrl-C cancels",
+            );
+        }
+        if let Command::GoalEdit(edit) = &command
+            && edits_objective
+            && goal.is_some_and(|g| g.objective == edit.objective)
+        {
+            self.print("ev: goal unchanged")?;
+            return Ok(true);
+        }
+        let failure = Failure::Goal(text.to_owned(), self.draft.goal_target.clone());
         if self
             .schedule(Lane::Normal, failure, move |client, id| {
                 no_session(client.command(&id, &command).map(drop))

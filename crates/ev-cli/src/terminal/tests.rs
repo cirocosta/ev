@@ -2418,6 +2418,61 @@ fn bare_goal_is_a_local_read_for_an_observer() {
 }
 
 #[test]
+fn goal_edit_prefills_multiline_text_and_preserves_it_if_the_goal_changes() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.state.goal = Some(ev_protocol::Goal {
+        id: "first".into(),
+        objective: "Check the build\nReport the result".into(),
+        status: ev_protocol::GOAL_PAUSED.into(),
+        ..Default::default()
+    });
+    ui.draft.set("/goal edit");
+    ui.send_line("/goal edit".into(), "queue").unwrap();
+    assert_eq!(&*ui.draft, "/goal edit Check the build\nReport the result");
+    assert_eq!(ui.history, Vec::<String>::new());
+    assert!(ui.goal_status().contains("Next  /goal resume"));
+
+    let goal = ui.state.goal.as_mut().unwrap();
+    goal.token_budget = Some(1000);
+    goal.tokens_used = 1234;
+    assert!(ui.goal_status().contains("Next  Raise the cap"));
+
+    ui.state.goal.as_mut().unwrap().id = "replacement".into();
+    ui.draft.insert(" briefly");
+    let proposed = ui.draft.to_string();
+    ui.send_line(proposed.clone(), "queue").unwrap();
+    assert_eq!(&*ui.draft, proposed);
+    assert_eq!(ui.history, Vec::<String>::new());
+}
+
+#[test]
+fn replacing_an_unfinished_goal_requires_a_second_submission() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.state.goal = Some(ev_protocol::Goal {
+        id: "first".into(),
+        objective: "Keep working".into(),
+        status: ev_protocol::GOAL_WORKING.into(),
+        ..Default::default()
+    });
+    let command = "/goal --budget 5000 Finish a different job";
+    ui.draft.set(command);
+    let visible = ui.paint_prompt();
+    ui.key_read(KeyCode::Enter.into(), visible).unwrap();
+    let confirmation = "/goal replace --budget 5000 Finish a different job";
+    assert_eq!(&*ui.draft, confirmation);
+    ui.key_read(KeyCode::Enter.into(), visible).unwrap();
+    assert_eq!(ui.history, Vec::<String>::new());
+    let visible = ui.paint_prompt();
+    ui.key_read(KeyCode::Enter.into(), visible).unwrap();
+    assert_eq!(ui.history, [confirmation]);
+}
+
+#[test]
 fn a_refused_fork_frees_the_next_fork_and_an_uncertain_one_keeps_it() {
     let app = test_app();
     let mut ui = test_ui(&app);
