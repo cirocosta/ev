@@ -18,25 +18,34 @@ pub(crate) struct RequestMessages {
 
 impl RequestMessages {
     pub(crate) fn project(
+        session: &Session,
         cache: Option<&mut Self>,
         conversation: Conversation,
-        records: usize,
+        records: &std::ops::Range<usize>,
         repeated: Vec<(Arc<str>, Vec<usize>)>,
     ) -> Vec<Arc<Message>> {
-        let mut cold = Vec::new();
-        let (mut messages, kept, notices) = if let Some(cache) = cache {
-            let (messages, kept) = conversation.decode_reusing_prefix(&mut cache.decoded);
-            (messages, kept, &mut cache.notices)
+        if cache.is_none() && repeated.is_empty() {
+            return conversation.decode();
+        }
+        let mut fresh = Self::default();
+        let Self { decoded, notices } = cache.unwrap_or(&mut fresh);
+        // Never wait on another request's decode. Both paths produce the
+        // same original messages before any reminders are substituted.
+        let (mut messages, kept, changed) = if !repeated.is_empty()
+            && let Ok(mut matches) = session.skill_matches.try_lock()
+        {
+            matches.decode(conversation, decoded, records.start, &repeated)
         } else {
-            (conversation.decode(), 0, &mut cold)
+            let (messages, kept) = conversation.decode_reusing_prefix(decoded);
+            (messages, kept, Vec::new())
         };
-        let prefix = messages.len() - records;
+        let prefix = messages.len() - records.len();
         let retained = &mut messages[prefix..];
         let valid = notices.partition_point(|(index, _)| *index < kept);
         notices.truncate(valid);
         // Compare original bodies before making substitutions. Delivery
         // order across paths may differ from their order in the catalog.
-        reuse_skills(retained, kept, repeated, notices);
+        reuse_skills(retained, kept, repeated, &changed, notices);
         notices[valid..].sort_unstable_by_key(|(index, _)| *index);
         for (index, notice) in notices {
             retained[*index] = notice.clone();
@@ -49,6 +58,7 @@ fn reuse_skills(
     messages: &[Arc<Message>],
     kept: usize,
     repeated: Vec<(Arc<str>, Vec<usize>)>,
+    changed: &[usize],
     notices: &mut Vec<(usize, Arc<Message>)>,
 ) {
     for (path, indices) in repeated {
@@ -64,19 +74,18 @@ fn reuse_skills(
             ),
             ..Message::default()
         });
-        let mut prior: Option<&Message> = None;
+        let mut prior: Option<&Arc<Message>> = None;
         // Start with the last delivery still visible before the new records.
         for &index in &indices[next.saturating_sub(1)..] {
             let current = &messages[index];
-            if current.role != "user"
-                || current.text.len() <= notice.text.len()
-                || current.replay.is_some()
-                || !current.tool_calls.is_empty()
-                || !current.tool_call_id.is_empty()
-                || !current.attachments.is_empty()
-            {
+            if !current.is_plain_user_text() || current.text.len() <= notice.text.len() {
                 prior = None;
-            } else if prior.is_some_and(|old| old.text == current.text) {
+            } else if prior.is_some_and(|old| {
+                // equal bodies with different metadata and the contended
+                // decoder both need a text comparison here.
+                Arc::ptr_eq(old, current)
+                    || changed.binary_search(&index).is_err() && old.text == current.text
+            }) {
                 if current.phase != notice.phase
                     || current.reasoning_effort != notice.reasoning_effort
                 {
@@ -526,6 +535,78 @@ mod tests {
         assert!(Arc::ptr_eq(&appended[5], &appended[6]));
         assert_eq!(appended[7].text, "short");
         assert_eq!(appended[8].text, changed);
+    }
+
+    #[test]
+    fn first_requests_preserve_versions_when_another_decoder_is_busy() {
+        let fixture = Fixture::new();
+        fixture.begin("Use $draft");
+        let session = &fixture.session;
+        let a = "use version A".repeat(128);
+        let b = format!("{}B", &a[..a.len() - 1]);
+        for text in [&a, &a, &b, &a, &a] {
+            fixture.record(
+                "message",
+                "message",
+                json!({"role":"user","skill":"a","text":text}),
+            );
+        }
+        fixture.record(
+            "message",
+            "message",
+            json!({"role":"user","skill":"a","text":a,
+            "attachments":[{"ref":"asset","name":"draft.txt"}]}),
+        );
+        // one path changes its last byte while the other changes only
+        // the phase. the reminder must follow the right delivery.
+        for (path, text, phase) in [
+            ("b", &a, ""),
+            ("a", &a, ""),
+            ("b", &b, ""),
+            ("a", &a, "commentary"),
+            ("b", &b, ""),
+        ] {
+            fixture.record(
+                "message",
+                "message",
+                json!({"role":"user","skill":path,"text":text,"phase":phase}),
+            );
+        }
+        let request = || {
+            session
+                .request_without_tools("codex", "test-model")
+                .0
+                .messages
+        };
+        let original = request();
+        for i in [1, 4, 6, 7, 8] {
+            assert_eq!(original[i].text, a);
+        }
+        assert_eq!(original[3].text, b);
+        assert_eq!(original[9].text, b);
+        assert_eq!(original[6].attachments.len(), 1);
+        for i in [2, 5, 10, 11] {
+            assert!(original[i].text.contains("unchanged"));
+        }
+        assert_eq!(original[10].phase, "commentary");
+        assert_eq!(request(), original);
+        let settings = lock(&session.inner).state.view.session.settings.clone();
+        let tools = session.toolset();
+        let mut cache = RequestMessages::default();
+        for _ in 0..2 {
+            let warm = session.turn_request(&settings, &tools, &mut cache);
+            assert_eq!(warm.messages, original);
+        }
+        // Exercise the contended path deterministically. Release the lock
+        // before joining even if a regression causes the reader to block.
+        std::thread::scope(|scope| {
+            let held = lock(&session.skill_matches);
+            let (tx, rx) = std::sync::mpsc::channel();
+            scope.spawn(move || tx.send(request()).unwrap());
+            let result = rx.recv_timeout(std::time::Duration::from_secs(5));
+            drop(held);
+            assert_eq!(result.unwrap(), original);
+        });
     }
 
     #[test]
