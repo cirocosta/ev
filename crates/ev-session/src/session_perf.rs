@@ -919,17 +919,10 @@ fn open_turn_with(session: &Session, message: &str, output_lines: usize) -> u64 
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_skill_request() {
-    perf::header("one warm request with repeated 64 KiB skill deliveries");
+    perf::header("one request with repeated 64 KiB skill deliveries");
     let root = perf::scratch("skill-request");
     let directory = root.join("sessions");
     fs::create_dir_all(&directory).unwrap();
-    let tools = ev_tools::ToolSet::new(root.clone(), BTreeMap::new());
-    let settings = Settings {
-        provider: "codex".into(),
-        model: "gpt-5.5".into(),
-        permissions: "full-access".into(),
-        ..Settings::default()
-    };
     let original = "a".repeat(64 << 10);
     let mut changed = original.clone();
     changed.replace_range(changed.len() - 1.., "b");
@@ -969,33 +962,125 @@ fn bench_server_skill_request() {
         }
         perf::write(&directory, &id, &perf::encode(&records));
         drop(records);
-        let manager = Manager::open(config(&root)).unwrap();
-        let session = manager.get(&id).unwrap();
-        let mut decoded = RequestMessages::default();
-        let request = session.turn_request(&settings, &tools, &mut decoded);
-        let full = request
-            .messages
-            .iter()
-            .filter(|m| m.text.len() == original.len())
-            .count();
-        assert_eq!(full, 1 + usize::from(change > 0));
-        let case = format!("{count} change={change} cut={cut}");
-        let samples = perf::repeat(2, 25, Duration::from_millis(500), || {
-            let timer = Timer::start();
-            black_box(session.turn_request(&settings, &tools, &mut decoded));
-            timer.stop()
-        });
-        perf::report(
-            "skill.request",
-            &case,
-            1,
-            ((count - cut) * original.len()) as u64,
-            &samples,
+        skill_requests(
+            &root,
+            &id,
+            &format!("{count} change={change} cut={cut}"),
+            count - cut,
+            original.len(),
+            1 + usize::from(change > 0),
         );
-        drop(session);
-        manager.shutdown().unwrap();
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_skill_request_turns() {
+    perf::header("one request after separate turns requesting a 4 KiB skill");
+    let root = perf::scratch("skill-turns");
+    let directory = root.join("sessions");
+    fs::create_dir_all(&directory).unwrap();
+    let body = "Check the draft\n".repeat(256);
+    for count in [0, 1, 10, 100] {
+        let id = perf::id(count + 1);
+        let mut records = perf::journal(&id, root.to_str().unwrap(), 2, Mix::Small);
+        records.truncate(1);
+        let time = records[0]["time"].clone();
+        for i in 0..count.max(1) {
+            let input = perf::id(i * 2 + 1);
+            let turn = perf::id(i * 2 + 2);
+            let text = if count == 0 {
+                "Review this."
+            } else {
+                "Use $draft."
+            };
+            records.extend([
+                json!({"type":"input","input":{"id":input,"mode":"queue","text":text}}),
+                json!({"type":"turn.start","turn_start":{"id":turn}}),
+                json!({"type":"message","message":{"role":"user","input":input,"text":text}}),
+            ]);
+            if count > 0 {
+                records.push(json!({"type":"message","message":{"role":"user",
+                    "skill":"/work/draft/SKILL.md","text":body}}));
+            }
+            records.extend([
+                json!({"type":"message","message":{"role":"assistant","text":"Reviewed."}}),
+                json!({"type":"turn.end","turn_end":{"id":turn,"status":"done"}}),
+            ]);
+        }
+        for (seq, record) in records.iter_mut().enumerate().skip(1) {
+            record["seq"] = json!(seq + 1);
+            record["time"] = time.clone();
+        }
+        perf::write(&directory, &id, &perf::encode(&records));
+        drop(records);
+        skill_requests(
+            &root,
+            &id,
+            &format!("{count} in turns"),
+            usize::try_from(count).unwrap(),
+            body.len(),
+            usize::from(count > 0),
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn skill_requests(root: &Path, id: &str, case: &str, count: usize, size: usize, full: usize) {
+    let tools = ev_tools::ToolSet::new(root.to_owned(), BTreeMap::new());
+    let settings = Settings {
+        provider: "codex".into(),
+        model: "gpt-5.5".into(),
+        permissions: "full-access".into(),
+        ..Settings::default()
+    };
+    let bytes = (count * size) as u64;
+    // exclude journal loading, but include dropping the request and its
+    // turn-local decoder. the first projection has no prior derived data.
+    let fresh = |session: &Arc<Session>| {
+        let timer = Timer::start();
+        black_box(session.turn_request(&settings, &tools, &mut RequestMessages::default()));
+        timer.stop()
+    };
+    let samples = perf::repeat(1, 5, Duration::from_millis(300), || {
+        let manager = Manager::open(config(root)).unwrap();
+        let sample = fresh(&manager.get(id).unwrap());
+        manager.shutdown().unwrap();
+        sample
+    });
+    perf::report("skill.first", case, 1, bytes, &samples);
+
+    let manager = Manager::open(config(root)).unwrap();
+    let session = manager.get(id).unwrap();
+    let mut decoded = RequestMessages::default();
+    let request = session.turn_request(&settings, &tools, &mut decoded);
+    assert_eq!(
+        request
+            .messages
+            .iter()
+            .filter(|m| m.text.len() == size)
+            .count(),
+        full
+    );
+    assert_eq!(
+        request.messages,
+        session
+            .turn_request(&settings, &tools, &mut RequestMessages::default())
+            .messages
+    );
+    drop(request);
+    let samples = perf::repeat(2, 25, Duration::from_millis(500), || {
+        let timer = Timer::start();
+        black_box(session.turn_request(&settings, &tools, &mut decoded));
+        timer.stop()
+    });
+    perf::report("skill.request", case, 1, bytes, &samples);
+    drop(decoded);
+    let samples = perf::repeat(2, 10, Duration::from_millis(500), || fresh(&session));
+    perf::report("skill.turn", case, 1, bytes, &samples);
+    drop(session);
+    manager.shutdown().unwrap();
 }
 
 #[test]
