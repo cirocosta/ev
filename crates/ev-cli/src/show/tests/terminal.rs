@@ -204,7 +204,7 @@ fn distinct_failed_and_skipped_operations_stay_visible() {
     let text = history(&events).terminal(72, 1);
     assert_eq!(text.lines().count(), 5, "{text}");
     assert!(
-        text.contains("failed") && text.contains("skipped") && text.contains("exit 4"),
+        text.contains("failed") && text.contains("sh2 [skipped]") && text.contains("exit 4"),
         "{text}"
     );
 }

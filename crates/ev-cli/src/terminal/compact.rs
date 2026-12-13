@@ -444,9 +444,15 @@ impl Summary {
             append(
                 &mut self.detail,
                 &format!(
-                    "{} matches in {} files{}",
+                    "{} {} in {} {}{}",
                     search.matches,
+                    if search.matches == 1 {
+                        "match"
+                    } else {
+                        "matches"
+                    },
                     search.files,
+                    if search.files == 1 { "file" } else { "files" },
                     if search.limited { ", limited" } else { "" }
                 ),
             );
@@ -701,6 +707,9 @@ fn diagnostic(reason: &str, limit: usize) -> String {
 fn row_prefix(label: &str, summary: &Summary, room: usize, detail: usize) -> String {
     let mark = if summary.attention { "!" } else { "·" };
     let compact = format!("{mark} {label}");
+    let Some(ms) = summary.duration else {
+        return compact;
+    };
     // A diagnostic that needs another line even without timing should
     // not move the command out of alignment with adjacent commands.
     let detail = if summary.attention && compact.width() + 2 + detail > room {
@@ -708,10 +717,7 @@ fn row_prefix(label: &str, summary: &Summary, room: usize, detail: usize) -> Str
     } else {
         detail
     };
-    if detail == 0 && summary.duration.is_none() {
-        return compact;
-    }
-    let timing = summary.duration.map_or(String::new(), duration);
+    let timing = duration(ms);
     let aligned = format!(
         "{compact}{} {timing:>6}",
         " ".repeat(8_usize.saturating_sub(label.width()))
@@ -723,7 +729,7 @@ fn row_prefix(label: &str, summary: &Summary, room: usize, detail: usize) -> Str
     // In a split pane spend padding, then timing, before clipping the action.
     // Failure diagnostics can already continue on their own line.
     let timed = format!("{compact} {timing}");
-    if !timing.is_empty() && timed.width() + if summary.attention { 0 } else { needed } <= room {
+    if timed.width() + if summary.attention { 0 } else { needed } <= room {
         timed
     } else {
         compact

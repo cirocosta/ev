@@ -38,7 +38,7 @@ fn a_long_name_with_nothing_to_report_is_one_row() {
     summary.status = "failed".into();
     assert_eq!(
         row("present_plan", &summary, 80),
-        "! present_plan\n! tool             presented [failed]"
+        "! present_plan\n! tool  presented [failed]"
     );
 }
 
@@ -514,6 +514,16 @@ fn facts_show_changes_tests_search_limits_and_child_status() {
             "grep_files",
             json!({"search":{"matches":3,"files":2,"limited":true}}),
             "3 matches in 2 files, limited",
+        ),
+        (
+            "grep_files",
+            json!({"search":{"matches":1,"files":1}}),
+            "· grep  1 match in 1 file",
+        ),
+        (
+            "grep_files",
+            json!({"search":{"matches":2,"files":1}}),
+            "· grep  2 matches in 1 file",
         ),
         (
             "shell",
@@ -1491,7 +1501,7 @@ fn failed_program_row_gives_the_reason_and_counts_without_the_source() {
     );
     assert_eq!(
         row,
-        "! program          error: line 1, column 9: read_file failed | 1 call, 1 failed [failed]"
+        "! program  error: line 1, column 9: read_file failed | 1 call, 1 failed [failed]"
     );
 }
 
