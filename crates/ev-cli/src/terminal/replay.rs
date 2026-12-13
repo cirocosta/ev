@@ -296,16 +296,17 @@ pub(crate) fn turn_outcome(end: &ev_protocol::TurnEnd) -> String {
     }
 }
 
+pub(super) fn short_child(id: &str) -> &str {
+    &id[..id.floor_char_boundary(12)]
+}
+
 pub(crate) fn child_activity(activity: &ev_protocol::ChildActivity) -> String {
     let machine = if activity.machine.is_empty() {
         "this machine"
     } else {
         &activity.machine
     };
-    let short = activity
-        .child
-        .get(..activity.child.len().min(12))
-        .unwrap_or(&activity.child);
+    let short = short_child(&activity.child);
     format!(
         "subagent {short} on {machine}: {} ({}){}",
         activity.tool,

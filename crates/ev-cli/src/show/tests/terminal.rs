@@ -17,6 +17,39 @@ fn poll(call: &str, id: &str, exit: Option<i64>) -> [Value; 2] {
 }
 
 #[test]
+fn concurrent_children_keep_their_own_identity_and_status() {
+    let mut events = vec![start("t")];
+    for (call, status, machine) in [
+        ("first", "running", ""),
+        ("second", ev_protocol::TURN_FAILED, "builder"),
+    ] {
+        let child = ev_protocol::child_id("abc", call);
+        events.extend([
+            message(&json!({"role":"assistant","tool_calls":[{"id":call,"name":"subagent","arguments":{"task":"hidden arguments"}}]})),
+            json!({"type":"delegation","delegation":{"action":"start","call":call,
+                "child":child,"machine":machine,"task":"hidden task","permissions":"ask","status":"starting"}}),
+            result(call, ""),
+            json!({"type":"delegation","delegation":{"action":"update","child":child,"status":status}}),
+        ]);
+    }
+    events.push(end("t", "done", ""));
+    let text = history(&events).terminal(72, 1);
+    let rows: Vec<_> = text.lines().collect();
+    assert_eq!(rows.len(), 2, "{text}");
+    for (line, name, status) in [(rows[0], "first", "running"), (rows[1], "second", "failed")] {
+        let id = ev_protocol::child_id("abc", name);
+        assert!(
+            line.contains(&id[..12]) && !line.contains(&id) && line.contains(status),
+            "{line}"
+        );
+    }
+    assert!(
+        rows[1].contains("builder") && !text.contains("hidden"),
+        "{text}"
+    );
+}
+
+#[test]
 fn split_panes_keep_the_command_and_id_before_padding_and_duration() {
     let mut events = vec![start("t")];
     events.extend(process(

@@ -3,7 +3,7 @@
 
 use ev_protocol::{Item, ShellEnd, ToolCallItem, Transcript};
 
-use super::{Outcome, Summary, append, output, row, verb};
+use super::{Outcome, Summary, append, one_line, output, row, verb};
 use crate::show::{Shell, Tool};
 
 pub(in crate::terminal) fn recorded_row<'a>(
@@ -30,6 +30,13 @@ pub(in crate::terminal) fn recorded_row<'a>(
             .as_str()
             .and_then(command_label)
             .unwrap_or_else(|| "shell command".into())
+    } else if let Some(child) = &first.child
+        && let Some(delegation) = transcript.delegation_by_call(&first.call.id)
+        && delegation.child == child.session
+    {
+        let mut detail = one_line(crate::terminal::replay::short_child(&child.session));
+        append(&mut detail, &one_line(&child.machine));
+        detail
     } else {
         String::new()
     };
