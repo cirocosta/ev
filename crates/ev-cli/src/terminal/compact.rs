@@ -675,7 +675,11 @@ fn narrow_status(prefix: &str, status: &str, limit: usize) -> String {
 // fit on one row. A full-width test name is more useful than a gutter.
 fn diagnostic(reason: &str, limit: usize) -> String {
     let width = limit.saturating_sub(4);
-    if width < 8 || (reason.width() > width && reason.width() <= limit) {
+    if reason.width() > width && reason.width() <= limit {
+        let indent = " ".repeat((limit - reason.width()).min(2));
+        return format!("\n{indent}{reason}");
+    }
+    if width < 8 {
         return format!("\n{}", fit(reason, limit.max(2)));
     }
     if reason.contains("::") && !reason.contains(' ') {
@@ -697,6 +701,13 @@ fn diagnostic(reason: &str, limit: usize) -> String {
 fn row_prefix(label: &str, summary: &Summary, room: usize, detail: usize) -> String {
     let mark = if summary.attention { "!" } else { "·" };
     let compact = format!("{mark} {label}");
+    // A diagnostic that needs another line even without timing should
+    // not move the command out of alignment with adjacent commands.
+    let detail = if summary.attention && compact.width() + 2 + detail > room {
+        summary.detail.width()
+    } else {
+        detail
+    };
     if detail == 0 && summary.duration.is_none() {
         return compact;
     }

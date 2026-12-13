@@ -352,6 +352,29 @@ fn long_failures_keep_the_command_and_a_bounded_diagnostic() {
 }
 
 #[test]
+fn diagnostics_move_below_a_command_without_shifting_its_column() {
+    let mut summary = Summary::new(&outcome(""), "cargo test …".into());
+    summary.duration = Some(199);
+    summary.status = "sh6".into();
+    let normal = row("run", &summary, 72);
+    summary.attention = true;
+    summary.reason =
+        "pods::tests::pool_capacity_refusal_survives_replay_and_clears_on_retry".into();
+    summary.status = "exit 101 | sh7 | 1 test, 1 failed".into();
+    let failed = row("run", &summary, 72);
+    assert_eq!(
+        failed.split_once("cargo test").unwrap().0.width(),
+        normal.split_once("cargo test").unwrap().0.width(),
+        "{failed}"
+    );
+    assert!(
+        failed.contains(&format!("\n {}", summary.reason)),
+        "{failed}"
+    );
+    assert!(failed.lines().all(|line| line.width() < 72));
+}
+
+#[test]
 fn narrow_test_failures_keep_the_exit_counts_and_diagnostic() {
     let qualified = "checkout::integration::catalog::recovery::retries_preserve_draft";
     for (case, output, diagnostic) in [
