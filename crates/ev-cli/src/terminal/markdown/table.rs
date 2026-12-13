@@ -170,9 +170,17 @@ mod tests {
             "A | B\n---|---\nx | y | important",
             "A | B\n---|---\nx | `a | b` |",
         ] {
-            for width in [10, 60] {
-                assert_eq!(render(source, width, true), feed::block(" ", source));
-            }
+            assert_eq!(render(source, 60, true), feed::block(" ", source));
+            let narrow = render(source, 10, true);
+            assert!(
+                narrow
+                    .lines()
+                    .all(|line| line.starts_with("  ") && line.width() < 10)
+            );
+            assert_eq!(
+                narrow.lines().map(|l| &l[2..]).collect::<String>(),
+                source.replace('\n', "")
+            );
         }
         let valid = "A | B\n---|---\n| x | y \\| important |\n| a |";
         let output = render(valid, 60, false);

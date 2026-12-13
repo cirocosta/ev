@@ -108,7 +108,8 @@ mod tests {
         for turn in ["first", "second"] {
             replay.turn();
             for index in 0..3 {
-                let (kind, text) = feed::assistant(&format!("## Reply {turn}-{index}\n\n{body}"));
+                let (kind, text) =
+                    feed::assistant(&format!("## Reply {turn}-{index}\n\n{body}"), false);
                 replay.push_block(Block::new(kind, text));
             }
         }
@@ -166,7 +167,13 @@ mod tests {
                 (Kind::Submission, "> human"),
                 (Kind::Context, "· memory receipt"),
                 (Kind::Detail, "· tool"),
-                (Kind::Assistant { source_bytes: 6 }, "answer"),
+                (
+                    Kind::Assistant {
+                        source_bytes: 6,
+                        commentary: false,
+                    },
+                    "answer",
+                ),
             ] {
                 let block = Block::new(kind, text.into());
                 replay.push_block(block);
@@ -289,16 +296,17 @@ pub(crate) fn turn_outcome(end: &ev_protocol::TurnEnd) -> String {
     }
 }
 
+pub(super) fn short_child(id: &str) -> &str {
+    &id[..id.floor_char_boundary(12)]
+}
+
 pub(crate) fn child_activity(activity: &ev_protocol::ChildActivity) -> String {
     let machine = if activity.machine.is_empty() {
         "this machine"
     } else {
         &activity.machine
     };
-    let short = activity
-        .child
-        .get(..activity.child.len().min(12))
-        .unwrap_or(&activity.child);
+    let short = short_child(&activity.child);
     format!(
         "subagent {short} on {machine}: {} ({}){}",
         activity.tool,

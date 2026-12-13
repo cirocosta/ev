@@ -356,8 +356,13 @@ added up their usage; `ev show` gives the last turn's, and
 `--transcript` has them all. A turn that `/compact` started sends the
 model nothing, so the answer is that of the turn before it.
 
-`ev show --transcript` prints every turn in order, the one that runs
-included, with an empty line between two turns:
+`ev show --transcript` prints all turns in order, including a running turn.
+In a terminal, it wraps replies at the current width and renders Markdown.
+Progress stays beside its tools. Questions show their status and omit replies.
+Shell rows can group adjacent polls and show a label, duration, and process ID.
+Raw tool output stays out. Set `NO_COLOR` to keep the layout without colors.
+
+Pipes and `--transcript --plain` use a fixed format with a blank line between turns.
 
 ```text
 > summarize the open TODOs
@@ -384,9 +389,6 @@ order, in plain text or JSON. N must be a positive integer. Each started
 turn counts, including a running turn, a local shell command, a reader
 compaction, or a turn started by a subagent's result. Queued inputs and
 session notes do not count. The command still reads the full history.
-
-The parts of a turn always come in this order. The output has no colors
-and does not change with the terminal.
 
 `ev show --transcript --json` prints one array on one line, with an
 object for each turn: the fields of `ev ask --json`, and these two. A

@@ -38,7 +38,7 @@ fn a_long_name_with_nothing_to_report_is_one_row() {
     summary.status = "failed".into();
     assert_eq!(
         row("present_plan", &summary, 80),
-        "! present_plan\n! tool             presented [failed]"
+        "! present_plan\n! tool  presented [failed]"
     );
 }
 
@@ -352,6 +352,29 @@ fn long_failures_keep_the_command_and_a_bounded_diagnostic() {
 }
 
 #[test]
+fn diagnostics_move_below_a_command_without_shifting_its_column() {
+    let mut summary = Summary::new(&outcome(""), "cargo test …".into());
+    summary.duration = Some(199);
+    summary.status = "sh6".into();
+    let normal = row("run", &summary, 72);
+    summary.attention = true;
+    summary.reason =
+        "pods::tests::pool_capacity_refusal_survives_replay_and_clears_on_retry".into();
+    summary.status = "exit 101 | sh7 | 1 test, 1 failed".into();
+    let failed = row("run", &summary, 72);
+    assert_eq!(
+        failed.split_once("cargo test").unwrap().0.width(),
+        normal.split_once("cargo test").unwrap().0.width(),
+        "{failed}"
+    );
+    assert!(
+        failed.contains(&format!("\n {}", summary.reason)),
+        "{failed}"
+    );
+    assert!(failed.lines().all(|line| line.width() < 72));
+}
+
+#[test]
 fn narrow_test_failures_keep_the_exit_counts_and_diagnostic() {
     let qualified = "checkout::integration::catalog::recovery::retries_preserve_draft";
     for (case, output, diagnostic) in [
@@ -491,6 +514,16 @@ fn facts_show_changes_tests_search_limits_and_child_status() {
             "grep_files",
             json!({"search":{"matches":3,"files":2,"limited":true}}),
             "3 matches in 2 files, limited",
+        ),
+        (
+            "grep_files",
+            json!({"search":{"matches":1,"files":1}}),
+            "· grep  1 match in 1 file",
+        ),
+        (
+            "grep_files",
+            json!({"search":{"matches":2,"files":1}}),
+            "· grep  2 matches in 1 file",
         ),
         (
             "shell",
@@ -1468,7 +1501,7 @@ fn failed_program_row_gives_the_reason_and_counts_without_the_source() {
     );
     assert_eq!(
         row,
-        "! program          error: line 1, column 9: read_file failed | 1 call, 1 failed [failed]"
+        "! program  error: line 1, column 9: read_file failed | 1 call, 1 failed [failed]"
     );
 }
 

@@ -3471,6 +3471,53 @@ fn ignored_roles_and_whitespace_bodies_do_not_create_blocks_or_change_grouping()
 }
 
 #[test]
+fn public_progress_stays_with_tool_rows_and_the_answer_stands_apart() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    for (phase, text) in [
+        ("commentary", "**Checking** the logs."),
+        ("final_answer", "All clear."),
+    ] {
+        ui.message(
+            1,
+            Some(ev_protocol::Message {
+                role: "assistant".into(),
+                phase: phase.into(),
+                text: text.into(),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        if phase == "commentary" {
+            ui.emit("· read  sample.txt".into()).unwrap();
+        }
+    }
+    let mut group = feed::Grouping::default();
+    let blocks = ui.replay.take("s", &ui.args);
+    let rows = blocks
+        .iter()
+        .map(|b| group.append_at(b, false, Some(40)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            "• Checking the logs.",
+            "· read  sample.txt",
+            "\n  All clear."
+        ]
+    );
+    let mut styled = feed::Grouping::default();
+    assert!(
+        styled
+            .append_at(&blocks[0], true, Some(40))
+            .starts_with("\x1b[90m•\x1b[0m ")
+    );
+    let mut raw = feed::Grouping::default();
+    assert_eq!(raw.append(&blocks[0], false), "  **Checking** the logs.");
+    assert_eq!(raw.append(&blocks[1], false), "\n· read  sample.txt");
+}
+
+#[test]
 fn direct_notices_update_grouping_without_composer_redraw_reset() {
     let app = test_app();
     let mut ui = test_ui(&app);
@@ -3491,7 +3538,13 @@ fn direct_notices_update_grouping_without_composer_redraw_reset() {
     ui.composer.replace(None);
     assert_eq!(
         ui.grouping.borrow_mut().append(
-            &feed::Block::new(feed::Kind::Assistant { source_bytes: 6 }, "answer".into()),
+            &feed::Block::new(
+                feed::Kind::Assistant {
+                    source_bytes: 6,
+                    commentary: false
+                },
+                "answer".into()
+            ),
             false
         ),
         "\n  answer"

@@ -17,6 +17,7 @@ mod sessions;
 mod shell;
 mod skills;
 mod stream;
+mod transcript;
 mod voice;
 use composer::{Pacer, Paint, PaintedPrompt};
 use editor::{Draft, Recovery};
@@ -31,6 +32,7 @@ use std::sync::{
     mpsc,
 };
 use std::time::{Duration, Instant};
+pub(crate) use transcript::TerminalTranscript;
 
 use crossterm::{
     cursor,
@@ -1510,7 +1512,10 @@ impl<'a> Ui<'a> {
                         .finish_from("", &result, width, message.human_shell),
                 )
             } else if message.role == "assistant" {
-                feed::assistant(&replay::unmark(&message.text, &message.marks))
+                feed::assistant(
+                    &replay::unmark(&message.text, &message.marks),
+                    message.phase == "commentary" && !message.interrupted && !message.human_shell,
+                )
             } else {
                 let receipt = self
                     .compact

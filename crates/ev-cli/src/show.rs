@@ -2,7 +2,7 @@
 //! without attaching: it claims no control and sends the session nothing.
 
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{IsTerminal as _, Write as _};
 use std::ops::ControlFlow;
 
 use ev_client::{Client, Signal};
@@ -15,12 +15,15 @@ use serde::Serialize;
 use crate::app::App;
 use crate::{Error, Result, args::Args, selection::single_line, turn::Outcome};
 
+mod shell;
+pub(crate) use shell::Shell;
+
 impl App {
     pub fn show(input: &[String]) -> Result<()> {
         let args = Args::plain(
             input,
             &["remote", "last"],
-            &["answer", "transcript", "json"],
+            &["answer", "transcript", "json", "plain"],
         )?;
         let app = Self::find()?;
         let reference = match args.words.as_slice() {
@@ -43,6 +46,16 @@ impl App {
                 "--answer and --transcript are two views; give one".into(),
             ));
         }
+        if args.flag("plain") {
+            if !args.flag("transcript") {
+                return Err(Error::Usage("--plain requires --transcript".into()));
+            }
+            if args.flag("json") {
+                return Err(Error::Usage(
+                    "--plain and --json select different formats".into(),
+                ));
+            }
+        }
         let last = last_turns(&args)?;
         let (client, session, _) = app.locate(&args, reference)?;
         let view = if args.flag("transcript") {
@@ -52,7 +65,7 @@ impl App {
         };
         let history = History::read(&client, &session.id, view)?;
         match history.view {
-            View::Transcript => history.print_turns(last, args.flag("json")),
+            View::Transcript => history.print_turns(last, args.flag("json"), args.flag("plain")),
             View::Answer => history.print_answer(args.flag("json")),
         }
     }
@@ -104,11 +117,11 @@ struct ShownTurn<'a> {
 
 /// A tool call of a turn, and how it came out.
 #[derive(Serialize)]
-struct Tool<'a> {
+pub(crate) struct Tool<'a> {
     name: &'a str,
-    status: &'static str,
+    pub(crate) status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    exit_code: Option<i64>,
+    pub(crate) exit_code: Option<i64>,
 }
 
 impl<'a> ShownTurn<'a> {
@@ -190,60 +203,32 @@ fn shell_failure(tool: &ToolCallItem, seq: u64, transcript: &Transcript) -> Opti
     {
         return None;
     }
-    let at = transcript.source(seq)?;
-    let process = transcript.shells.process(at)?;
-    // a run can yield before a later poll observes the exit.
-    let index = process
-        .observations
-        .binary_search_by_key(&seq, |o| o.seq)
-        .ok()?;
-    let observation = &process.observations[index];
-    let measured_exit = || {
-        let lifetime = transcript.state.shell_processes.get(&process.id)?;
-        let origin = transcript.tool(process.origin.0, process.origin.1)?;
-        if lifetime.call_id != origin.call.id {
-            return None;
-        }
-        let ev_protocol::ShellEnd::Exited {
-            exit_code, time, ..
-        } = lifetime.end.as_ref()?
-        else {
-            return None;
-        };
-        let stopped =
-            *exit_code < 0 && lifetime.stop_requests.iter().any(|stop| stop.time <= *time);
-        Some((*exit_code, stopped))
-    };
+    let shell = Shell::at(transcript, seq)?;
+    let observation = shell.observation;
     if observation.running != Some(true) {
         let exit = observation.exit_code.filter(|&exit| exit != 0)?;
-        if exit < 0 && measured_exit() == Some((exit, true)) {
+        if exit < 0
+            && shell
+                .exit()
+                .is_some_and(|e| e.code == exit && e.stop_requested)
+        {
             return None;
         }
         return Some(exit);
     }
-    if process.origin != at {
+    if shell.process.origin != observation.at {
         return None;
     }
-    let (exit_code, stopped) = measured_exit()?;
-    if stopped || exit_code == 0 {
+    let exit = shell.exit()?;
+    if exit.code == 0 || (exit.stop_requested && exit.code < 0) {
         return None;
     }
     // only the originating row looks ahead. a poll that reported the exit owns it.
-    let reported = process.observations[index + 1..].iter().any(|later| {
-        later.running != Some(true)
-            && later.exit_code == Some(exit_code)
-            && transcript.tool(later.at.0, later.at.1).is_some_and(|call| {
-                call.call.arguments["action"] == "poll"
-                    && call.result.as_ref().is_some_and(|result| {
-                        result.seq == later.seq && !result.interrupted && !result.skipped
-                    })
-            })
-    });
-    (!reported).then_some(exit_code)
+    (!shell.reported_later(transcript, exit.code, false)).then_some(exit.code)
 }
 
 impl<'a> Tool<'a> {
-    fn new(tool: &'a ToolCallItem, ended: bool, transcript: &Transcript) -> Self {
+    pub(crate) fn new(tool: &'a ToolCallItem, ended: bool, transcript: &Transcript) -> Self {
         // a subagent call returns once its child starts, but the child's work continues.
         let child_runs = tool.child.is_some()
             && transcript
@@ -419,22 +404,35 @@ impl History {
         }
     }
 
-    /// Prints the turns as plain text, or as one JSON array on a line.
-    fn print_turns(&self, last: usize, json: bool) -> Result<()> {
-        let mut out = std::io::BufWriter::with_capacity(64 << 10, std::io::stdout().lock());
-        self.write_turns(last, json, &mut out)?;
+    /// Select the same turns for all three presentations.
+    fn turns(&self, last: usize) -> impl Iterator<Item = (&Turn, &Outcome)> {
+        // both grow by one at each turn's start.
+        self.transcript
+            .turns()
+            .zip(&self.outcomes)
+            .skip(self.outcomes.len().saturating_sub(last))
+    }
+
+    fn print_turns(&self, last: usize, json: bool, plain: bool) -> Result<()> {
+        let stdout = std::io::stdout().lock();
+        let terminal = !json && !plain && stdout.is_terminal();
+        let mut out = std::io::BufWriter::with_capacity(64 << 10, stdout);
+        if terminal {
+            let mut view = crate::terminal::TerminalTranscript::for_stdout(out.get_ref());
+            for (turn, outcome) in self.turns(last) {
+                view.turn(&mut out, &self.transcript, turn, outcome)?;
+            }
+        } else {
+            self.write_turns(last, json, &mut out)?;
+        }
         Ok(out.flush()?)
     }
 
     /// Writes the turns as they are formatted, so the output is never
     /// held whole: plain text with an empty line between two, or JSON.
     fn write_turns(&self, last: usize, json: bool, out: &mut impl std::io::Write) -> Result<()> {
-        // both grow by one at each turn's start.
         let turns = self
-            .transcript
-            .turns()
-            .zip(&self.outcomes)
-            .skip(self.outcomes.len().saturating_sub(last))
+            .turns(last)
             .map(|(turn, outcome)| ShownTurn::new(turn, outcome, &self.transcript));
         if json {
             use serde::Serializer as _;
@@ -456,6 +454,8 @@ impl History {
 
 #[cfg(test)]
 mod tests {
+    mod terminal;
+
     use serde_json::{Value, json};
 
     use super::*;

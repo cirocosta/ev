@@ -121,6 +121,16 @@ impl Proposal {
     }
 }
 
+pub(super) fn reader_declined(approval: &Approval, decision: &ev_protocol::Decision) -> bool {
+    // The server records a reason when the turn ends while waiting.
+    // Nobody declined that request.
+    !decision.approved
+        && decision.reason.is_empty()
+        && approval.delegation.is_empty()
+        && !approval.id.is_empty()
+        && approval.id == decision.approval
+}
+
 impl Tools {
     fn approval_index(&self, approval: &Approval) -> Option<usize> {
         if !approval.delegation.is_empty() {
@@ -144,12 +154,7 @@ impl Tools {
         approval: &Approval,
         decision: &ev_protocol::Decision,
     ) {
-        // the server also records a negative decision with a reason when
-        // a turn ends while waiting. nobody declined that request.
-        if !decision.approved
-            && decision.reason.is_empty()
-            && !approval.id.is_empty()
-            && approval.id == decision.approval
+        if reader_declined(approval, decision)
             && let Some(index) = self.approval_index(approval)
         {
             self.pending[index].declined = true;

@@ -1,6 +1,6 @@
 //! Recorded shell output, independent of how its feed was rendered.
 mod recent;
-pub(super) use recent::{Recent, Source};
+pub(super) use recent::{Recent, Source, process_id};
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;

@@ -12,12 +12,25 @@ pub(super) fn render(source: &str, columns: usize, color: bool) -> String {
     // Escape CR before parsing (it is a Markdown line ending), and escape
     // decoded entities and link targets again before measuring them.
     let safe = display_text(&source.replace("\r\n", "\n"));
+    // Full transcripts can contain arbitrarily large messages. Bound parser
+    // work per message, never the amount the reader can recover.
     if columns >= 8
+        && safe.len() <= 64 << 10
         && let Some(text) = render_document(&safe, columns - 3, color)
     {
         return text;
     }
-    feed::block(" ", &safe)
+    let mut text = String::new();
+    for line in safe.replace('\t', "    ").split('\n') {
+        for range in feed::wrap_line(line, columns.saturating_sub(3), feed::Wrap::Log) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str("  ");
+            text.push_str(&line[range]);
+        }
+    }
+    text
 }
 
 fn literal(text: &str) -> String {
@@ -440,6 +453,11 @@ mod tests {
         let nested = format!("{}**content**", "> ".repeat(50));
         assert_eq!(render(&nested, 200, true), format!("  {nested}"));
         let references = format!("{}\n\n[x]: {}", "[x] ".repeat(1000), "a".repeat(1024));
-        assert_eq!(render(&references, 80, true), feed::block(" ", &references));
+        let literal = render(&references, 80, true);
+        assert!(literal.lines().all(|line| line.width() < 80));
+        assert_eq!(
+            literal.lines().map(|l| &l[2..]).collect::<String>(),
+            references.replace('\n', "")
+        );
     }
 }

@@ -4240,7 +4240,7 @@ fn show_only_reads_the_events() {
 }
 
 #[test]
-fn show_rejects_invalid_turn_limits_before_contacting_the_server() {
+fn show_rejects_invalid_views_and_turn_limits_before_contacting_the_server() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
@@ -4248,6 +4248,11 @@ fn show_rejects_invalid_turn_limits_before_contacting_the_server() {
     let asked = replaying_server(root, id, "200 OK", LIVE.to_owned());
     for (args, expected) in [
         (&[id, "--last", "1"][..], "--last requires --transcript"),
+        (&[id, "--plain"], "--plain requires --transcript"),
+        (
+            &[id, "--transcript", "--plain", "--json"],
+            "--plain and --json",
+        ),
         (
             &[id, "--answer", "--last=2"],
             "--last requires --transcript",
