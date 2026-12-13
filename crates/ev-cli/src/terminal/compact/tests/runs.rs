@@ -147,6 +147,24 @@ fn a_successful_test_count_cannot_explain_a_failed_command_or_vice_versa() {
 }
 
 #[test]
+fn requested_pytest_output_survives_combined_flags() {
+    let (mut facts, body) = run();
+    facts["tests"]["runner"] = json!("pytest");
+    for flags in [
+        "-s",
+        "-vs",
+        "-sv",
+        "-xvs",
+        "--capture=no",
+        "--show-capture=all",
+    ] {
+        let command = format!("uv run pytest {flags} test_collect.py");
+        let text = direct(&command, &facts, &body, 80, Some("sh7"));
+        assert!(text.contains("Compiling"), "{command}: {text}");
+    }
+}
+
+#[test]
 fn incomplete_or_ambiguous_test_runs_keep_the_actual_output() {
     let (facts, body) = run();
     for command in [

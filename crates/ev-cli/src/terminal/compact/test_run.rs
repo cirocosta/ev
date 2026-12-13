@@ -31,11 +31,20 @@ pub(super) fn runner(call: &ToolCall) -> Option<&'static str> {
     };
     for word in words {
         let flag = word.split_once('=').map_or(word, |(flag, _)| flag);
+        // pytest accepts -s in short option groups such as -xvs.
+        if runner == "pytest"
+            && flag.starts_with('-')
+            && !flag.starts_with("--")
+            && flag.contains('s')
+        {
+            return None;
+        }
         if matches!(
             flag,
             "--nocapture"
                 | "--no-capture"
                 | "--show-output"
+                | "--show-capture"
                 | "--capture"
                 | "-s"
                 | "--list"
