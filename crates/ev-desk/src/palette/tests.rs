@@ -498,9 +498,8 @@ fn files_build_no_session_items_and_sessions_no_file_items() {
     assert_eq!(palette.len(), 2_000, "All lists no files");
 }
 
-#[test]
-fn enter_waits_for_matching_sessions_when_the_first_catalog_is_building() {
-    let mut palette = Palette::new(
+fn with_quit() -> Palette {
+    Palette::new(
         vec![Item::new(
             "Action",
             "Quit".into(),
@@ -508,7 +507,12 @@ fn enter_waits_for_matching_sessions_when_the_first_catalog_is_building() {
             Target::Action(Action::Quit),
         )],
         Scope::All,
-    );
+    )
+}
+
+#[test]
+fn enter_waits_for_matching_sessions_when_the_first_catalog_is_building() {
+    let mut palette = with_quit();
     let (parked, reached) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel();
     let released = Mutex::new(released);
@@ -552,15 +556,7 @@ fn enter_waits_for_matching_sessions_when_the_first_catalog_is_building() {
 }
 
 fn queued_enter_during_growth(before: usize, added: usize, wait_for: &'static str) {
-    let mut palette = Palette::new(
-        vec![Item::new(
-            "Action",
-            "Quit".into(),
-            String::new(),
-            Target::Action(Action::Quit),
-        )],
-        Scope::All,
-    );
+    let mut palette = with_quit();
     let mut rows: Tree<_> = (0..before).map(|i| summary(i, "other")).collect();
     palette.sync_sessions(&directory(&rows, 1));
     palette.settle();
@@ -582,7 +578,7 @@ fn queued_enter_during_growth(before: usize, added: usize, wait_for: &'static st
             let _ = released.lock().unwrap().recv();
         }
     }));
-    let snap = directory(&rows, 2);
+    let snap = Arc::new(directory(&rows, 2));
     if wait_for == "build" {
         palette.edit_scope(Scope::All);
     } else {
@@ -608,6 +604,37 @@ fn enter_waits_when_a_scope_switch_needs_a_new_catalog() {
 #[test]
 fn enter_waits_when_a_directory_edit_crosses_the_inline_limit() {
     queued_enter_during_growth(rank::INLINE_MAX - 1, 1, "rank");
+}
+
+#[test]
+fn enter_waits_for_the_snapshot_seen_during_an_older_build() {
+    let mut palette = with_quit();
+    let (parked, reached) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let released = Mutex::new(released);
+    palette.hook(Arc::new(move |kind, seq| {
+        if kind == "build" && seq == 1 {
+            parked.send(()).unwrap();
+            let _ = released.lock().unwrap().recv();
+        }
+    }));
+    let mut rows: Tree<_> = (0..1_000).map(|i| summary(i, "other")).collect();
+    palette.sync_sessions(&directory(&rows, 1));
+    reached
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("build parked");
+    rows.splice(1_000..1_000, [summary(1_000, "Quit")]);
+    let snap = Arc::new(directory(&rows, 2));
+    palette.edit("quit");
+    palette.apply_input(Some(&snap), true);
+    let pending = palette.enter();
+    release.send(()).unwrap();
+    assert_eq!(pending, None);
+    palette.settle();
+    assert!(palette.take_queued_enter());
+    assert_eq!(palette.enter(), Some(Target::Session(key(1_000))));
+    // catch up with one changed row rather than rebuilding the catalog.
+    assert_eq!(palette.built_off_thread(), 1_000);
 }
 
 #[test]

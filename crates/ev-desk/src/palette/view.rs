@@ -11,6 +11,8 @@
 //! taken here before the field sees them, and Escape comes from the
 //! modal as `dismissed`.
 
+use std::sync::Arc;
+
 use ev_draw::color::Paint;
 use ev_draw::geom::Point;
 use ev_draw::text::TextStyle;
@@ -231,7 +233,7 @@ pub(crate) fn declare_with_directory(
     ui: &mut Ui,
     styles: &Styles,
     palette: &mut Palette,
-    directory: Option<&DirectorySnap>,
+    directory: Option<&Arc<DirectorySnap>>,
 ) -> Out {
     let mut out = Out::default();
     let window = (ui.input().size.w, ui.input().size.h);
@@ -281,7 +283,7 @@ fn panel_body(
     ui: &mut Ui,
     styles: &Styles,
     palette: &mut Palette,
-    directory: Option<&DirectorySnap>,
+    directory: Option<&Arc<DirectorySnap>>,
     (window, width): ((f32, f32), f32),
     out: &mut Out,
 ) {
