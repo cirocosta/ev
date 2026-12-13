@@ -140,7 +140,7 @@ fn entries() -> impl Iterator<Item = HelpEntry> {
     COMMANDS.iter().flat_map(|(_, group)| group.iter().copied())
 }
 
-fn token_count(count: impl ToString) -> String {
+fn token_count(count: impl ToString + Copy) -> String {
     let mut number = count.to_string();
     let mut at = number.len();
     while at > 3 + usize::from(number.starts_with('-')) {
@@ -1107,12 +1107,8 @@ impl Ui<'_> {
                     return Ok(());
                 }
             }
-            ["/plan", "show"] => {
-                if self.reconnect != Reconnect::None {
-                    return self.show_plan();
-                }
-                self.show_plan()?;
-            }
+            ["/plan", "show"] if self.reconnect != Reconnect::None => return self.show_plan(),
+            ["/plan", "show"] => self.show_plan()?,
             ["/plan", "implement"] | ["/plan", "implement", "goal"] => {
                 self.implement_plan()?;
             }
@@ -1275,7 +1271,7 @@ mod tests {
             let Command::GoalEdit(edit) = goal_command(&format!("budget {arg}")).unwrap() else {
                 panic!("expected a budget edit");
             };
-            assert!(edit.objective.is_empty());
+            assert_eq!(edit.objective, "");
             assert_eq!(edit.token_budget, Some(expected));
         }
         for invalid in ["edit", "budget", "budget -1", "budget 42 extra", "--"] {

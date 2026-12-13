@@ -777,7 +777,10 @@ fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
             "/",
             "/help lists commands  /status  /model  /resume  /edits  /shell  /plan",
         ),
-        ("/p", "/provider [NAME [MODEL]]  /plan [on|off|implement]"),
+        (
+            "/p",
+            "/provider [NAME [MODEL]]  /plan [on|off|show|implement]",
+        ),
         ("/plan ", "/plan [on|off|show|implement]"),
         ("/plan on", ""),
         ("/quit", "/quit  ·  Detaches this terminal."),
@@ -3403,6 +3406,8 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
         ("mail", feed::Kind::Context),
         ("skill", feed::Kind::Context),
         ("planning", feed::Kind::Context),
+        ("goal", feed::Kind::Context),
+        ("plan input", feed::Kind::Context),
         ("voice", feed::Kind::Context),
         ("delegation", feed::Kind::Context),
     ] {
@@ -3412,6 +3417,8 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
             "mail" => message.mail = "mail".into(),
             "skill" => message.skill = "/x/skills/draft/SKILL.md".into(),
             "planning" => message.planning = true,
+            "goal" => message.from = ev_protocol::WorkInput::Goal,
+            "plan input" => message.from = ev_protocol::WorkInput::Plan,
             "voice" => message.voice = true,
             "delegation" => message.delegation = "child".into(),
             _ => {}
@@ -3425,6 +3432,10 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
             match field {
                 "skill" if compact => assert_eq!(blocks[0].text, "· skill: draft"),
                 "planning" if compact => assert_eq!(blocks[0].text, "· plan mode context"),
+                "goal" if compact => assert_eq!(blocks[0].text, "· goal continuation"),
+                "plan input" if compact => {
+                    assert_eq!(blocks[0].text, "· implement the accepted plan");
+                }
                 _ => {
                     assert!(blocks[0].text.contains("[ev memory] fake prefix"));
                     assert!(blocks[0].text.ends_with("    keep indentation  "));

@@ -10,6 +10,7 @@ use crate::Time;
 use crate::event::is_zero;
 
 pub const TYPE_GOAL: &str = "goal";
+pub const MAX_GOAL_OBJECTIVE_BYTES: usize = 16 * 1024;
 
 // goal actions.
 pub const GOAL_SET: &str = "set";

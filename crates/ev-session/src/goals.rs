@@ -689,7 +689,9 @@ fn validate_change(change: &mut Value, action: &str) -> Result<()> {
     }
     if matches!(action, "set" | "edit") {
         let objective = text(change, "objective").trim().to_owned();
-        if objective.len() > 16 << 10 || (action == "set" && objective.is_empty()) {
+        if objective.len() > ev_protocol::MAX_GOAL_OBJECTIVE_BYTES
+            || (action == "set" && objective.is_empty())
+        {
             return Err(SessionError::invalid(
                 "a goal needs an objective of 1 to 16384 UTF-8 bytes",
             ));

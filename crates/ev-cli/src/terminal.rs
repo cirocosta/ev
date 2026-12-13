@@ -299,6 +299,9 @@ fn context_receipt(
     message: &ev_protocol::Message,
     catalog: &[ev_protocol::Skill],
 ) -> Option<String> {
+    if let Some(label) = generated_work_input(message.from) {
+        return Some(label.into());
+    }
     if let Some(recall) = &message.memory {
         let mut receipt = format!("memory: {} recalled", recall.facts.len());
         if !recall.forgotten.is_empty() {
@@ -322,6 +325,14 @@ fn context_receipt(
     let name = message.skill.rsplit('/').nth(1);
     let name = name.filter(|name| !name.is_empty());
     Some(format!("skill: {}", name.unwrap_or(&message.skill)))
+}
+
+fn generated_work_input(from: ev_protocol::WorkInput) -> Option<&'static str> {
+    match from {
+        ev_protocol::WorkInput::Goal => Some("goal continuation"),
+        ev_protocol::WorkInput::Plan => Some("implement the accepted plan"),
+        ev_protocol::WorkInput::Other => None,
+    }
 }
 
 /// Where a session works: its directory, or for a pod session the pod,
@@ -698,6 +709,7 @@ impl<'a> Ui<'a> {
             Ok(None) => Ok(()),
             Err(error) => match completion.failure {
                 Failure::QueueEdit(ticket) => self.queue_edit_failed(&ticket, &error),
+                Failure::Goal(text) => self.goal_failed(&text, &error),
                 other => self.failed(&error, other),
             },
         }
@@ -767,13 +779,6 @@ impl<'a> Ui<'a> {
                 }
             }
             Failure::Transition => self.transition = false,
-            Failure::Goal(text) => {
-                if definitive_refusal(error) && self.draft.is_empty() {
-                    self.recover_draft(&text);
-                } else if !definitive_refusal(error) {
-                    self.print("ev: goal change unconfirmed; check /goal before retrying")?;
-                }
-            }
             Failure::Fork(refused) => {
                 self.transition = false;
                 // a later /fork may start anew: an earlier try's fork would
@@ -875,14 +880,7 @@ impl<'a> Ui<'a> {
             Update::FileMatches(ticket, result) => self.file_matches(&ticket, result),
             Update::Sessions(listing) => self.print(&listing.render(self.columns()))?,
             Update::SettingsAccepted { history, notice } => {
-                if history != self.settings_history || notice.seq == 0 {
-                    self.print(
-                        "ev: settings change accepted; check the current settings after replay",
-                    )?;
-                } else {
-                    self.settings_notices.push_back(notice);
-                    self.acknowledge_settings()?;
-                }
+                self.settings_accepted(history, notice)?;
             }
             Update::Closed => {
                 self.closed = true;
@@ -962,6 +960,27 @@ impl<'a> Ui<'a> {
             self.print(notice.message(&self.state.session.settings))?;
         }
         Ok(())
+    }
+
+    fn settings_accepted(&mut self, history: u64, notice: SettingsNotice) -> Result<()> {
+        if history != self.settings_history || notice.seq == 0 {
+            self.print("ev: settings change accepted; check the current settings after replay")
+        } else {
+            self.settings_notices.push_back(notice);
+            self.acknowledge_settings()
+        }
+    }
+
+    fn goal_failed(&mut self, draft: &str, error: &Error) -> Result<()> {
+        self.failed(error, Failure::Report)?;
+        if definitive_refusal(error) {
+            if self.draft.is_empty() {
+                self.recover_draft(draft);
+            }
+            Ok(())
+        } else {
+            self.print("ev: goal change unconfirmed; check /goal before retrying")
+        }
     }
 
     fn invalidate_settings_notices(&mut self) -> Result<()> {
@@ -1253,23 +1272,7 @@ impl<'a> Ui<'a> {
                 self.sent_provider = None;
             }
             ev_protocol::TYPE_GOAL if self.live && event.persisted() => {
-                if let Some(change) = event.goal.as_deref() {
-                    let notice = match change.action.as_str() {
-                        ev_protocol::GOAL_SET => "goal started",
-                        ev_protocol::GOAL_EDIT => "goal updated",
-                        ev_protocol::GOAL_PAUSE => "goal paused",
-                        ev_protocol::GOAL_RESUME => "goal resumed",
-                        ev_protocol::GOAL_CLEAR => "goal cleared",
-                        ev_protocol::GOAL_COMPLETE => "goal complete",
-                        ev_protocol::GOAL_BLOCK => "goal blocked",
-                        ev_protocol::GOAL_LIMIT => "goal budget reached",
-                        ev_protocol::GOAL_MILESTONE => "goal milestone recorded",
-                        _ => "",
-                    };
-                    if !notice.is_empty() {
-                        self.print(&format!("ev: {notice}"))?;
-                    }
-                }
+                self.goal_changed(event.goal.as_deref())?;
             }
             TYPE_LIVE => self.go_live(event.live.as_deref())?,
             TYPE_TURN_START => {
@@ -1412,17 +1415,18 @@ impl<'a> Ui<'a> {
     }
 
     fn print_plan(&self, file: &ev_protocol::FileContent) -> Result<()> {
-        let planning = self.state.planning.as_ref();
-        let status = if !planning.is_some_and(|p| p.enabled) {
-            "Saved plan (Plan mode off)"
-        } else {
-            match planning.and_then(|p| p.proposal.as_ref()) {
+        let status = match self.state.planning.as_ref().filter(|p| p.enabled) {
+            _ if file.content.len() > ev_protocol::MAX_GOAL_OBJECTIVE_BYTES => {
+                "Plan preview shortened · shorten the saved plan to 16 KiB and present it again"
+            }
+            Some(plan) => match plan.proposal.as_ref() {
                 Some(proposal) if proposal.version == file.version => {
                     "Presented plan · /plan implement"
                 }
                 Some(_) => "Plan changed since presentation · ask the model to present it again",
                 None => "Draft plan · ask the model to present it when ready",
-            }
+            },
+            None => "Saved plan (Plan mode off)",
         };
         let path = crate::selection::single_line(&file.path);
         self.print_block(&feed::Block::new(
@@ -1434,6 +1438,22 @@ impl<'a> Ui<'a> {
             return self.print("ev: the saved plan is empty");
         }
         self.print_block(&feed::Block::new(kind, body))
+    }
+
+    fn goal_changed(&self, change: Option<&ev_protocol::GoalChange>) -> Result<()> {
+        let notice = match change.map(|change| change.action.as_str()) {
+            Some(ev_protocol::GOAL_SET) => "goal started",
+            Some(ev_protocol::GOAL_EDIT) => "goal updated",
+            Some(ev_protocol::GOAL_PAUSE) => "goal paused",
+            Some(ev_protocol::GOAL_RESUME) => "goal resumed",
+            Some(ev_protocol::GOAL_CLEAR) => "goal cleared",
+            Some(ev_protocol::GOAL_COMPLETE) => "goal complete",
+            Some(ev_protocol::GOAL_BLOCK) => "goal blocked",
+            Some(ev_protocol::GOAL_LIMIT) => "goal budget reached",
+            Some(ev_protocol::GOAL_MILESTONE) => "goal milestone recorded",
+            _ => return Ok(()),
+        };
+        self.print(&format!("ev: {notice}"))
     }
 
     fn pending_question(&mut self, question: Option<Question>) -> Result<()> {
@@ -1590,6 +1610,7 @@ impl<'a> Ui<'a> {
                     || !message.skill.is_empty()
                     || message.planning
                     || message.voice
+                    || generated_work_input(message.from).is_some()
                     || !message.delegation.is_empty();
                 let (kind, symbol) = match message.role.as_str() {
                     "user" if generated => (

@@ -1094,7 +1094,7 @@ def settings():
     # a malformed command stays editable and names its accepted arguments.
     mark = len(raw)
     os.write(master, b'/plan typo\r')
-    wait(lambda: 'usage: /plan [on|off|implement]; draft kept' in text(mark), 'specific usage')
+    wait(lambda: 'usage: /plan [on|off|show|implement]; draft kept' in text(mark), 'specific usage')
     os.write(master, b'\x17on\r')
     wait(lambda: 'ev: plan mode on' in text(mark), 'correct the same draft')
     enter(b'/plan off', 'ev: plan mode off')
@@ -1194,8 +1194,11 @@ def plan_preview():
     ended(process, 'plan session')
     mark = len(raw)
     observer = client('resume', '--observe', sid)
-    wait(lambda: '[observing; planning]' in text(mark) or 'observing;' in text(mark), 'observer')
+    wait(lambda: '[observing; planning]' in text(mark), 'observer')
     enter(b'/plan show', 'Plan changed since presentation')
+    with open(path, 'a', encoding='utf-8') as file:
+        file.write('Additional plan text.\n' * 1000)
+    enter(b'/plan show', 'Plan preview shortened')
     os.write(master, b'\x04')
     ended(observer, 'plan observer')
 
