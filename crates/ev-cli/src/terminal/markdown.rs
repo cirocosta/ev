@@ -109,7 +109,10 @@ impl Writer {
 
     fn code_row(&mut self, marker: &str, text: &str, style: &str) {
         let width = self.available().saturating_sub(2);
-        for (i, range) in feed::wrap_line(text, width, false).into_iter().enumerate() {
+        for (i, range) in feed::wrap_line(text, width, feed::Wrap::Literal)
+            .into_iter()
+            .enumerate()
+        {
             let guide = feed::paint(if i == 0 { marker } else { "┊" }, "2", self.color);
             let body = feed::paint(&text[range], style, self.color && !style.is_empty());
             self.row(&format!("{guide} {body}"));

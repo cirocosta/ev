@@ -33,7 +33,7 @@ impl Fragment {
         let text = super::super::display_text_with(&self.text, |ch| ch == '\t');
         let mut left = rows;
         for line in text.split_terminator('\n') {
-            for range in feed::wrap_line(line, width, false) {
+            for range in feed::wrap_line(line, width, feed::Wrap::Literal) {
                 if left == 0 {
                     out.push_str("\n    … truncated");
                     return;

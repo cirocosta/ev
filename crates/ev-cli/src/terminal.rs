@@ -246,6 +246,7 @@ struct Ui<'a> {
     retry_input: Option<Input>,
     shell: Option<shell::Attempt>,
     recorded_output: output::Output,
+    recent_output: output::Recent,
     shell_control: bool,
     /// Lines sent this run, by input id, until the session records them;
     /// a detach names any left, as they may not have arrived.
@@ -451,6 +452,7 @@ impl<'a> Ui<'a> {
             retry_input: None,
             shell: None,
             recorded_output: output::Output::default(),
+            recent_output: output::Recent::default(),
             shell_control: !passive,
             unconfirmed: Vec::new(),
             queued_here: HashSet::new(),
@@ -965,6 +967,7 @@ impl<'a> Ui<'a> {
         self.state.skip(seq);
         self.tools.clear();
         self.recorded_output.unreadable();
+        self.recent_output = output::Recent::default();
         self.invalidate_settings_notices()
     }
 
@@ -974,6 +977,7 @@ impl<'a> Ui<'a> {
         // a full replay cannot prove which journal accepted an earlier request.
         self.reset_shell_proof();
         self.recorded_output = output::Output::default();
+        self.recent_output = output::Recent::default();
         self.queued_here.clear();
         self.queue_edit = None;
         self.withdrawn_edit = None;
@@ -1247,8 +1251,10 @@ impl<'a> Ui<'a> {
                 }
             }
             TYPE_TURN_END => self.turn_ended(event.turn_end.map(|end| *end))?,
-            TYPE_MESSAGE => self.message(event.seq, event.message)?,
-            ev_protocol::TYPE_CODEMODE_CALL | ev_protocol::TYPE_CODEMODE_RESULT => {
+            TYPE_MESSAGE if event.persisted() => self.message(event.seq, event.message)?,
+            ev_protocol::TYPE_CODEMODE_CALL | ev_protocol::TYPE_CODEMODE_RESULT
+                if event.persisted() =>
+            {
                 self.nested(event)?;
             }
             TYPE_APPROVAL => {
@@ -1457,20 +1463,19 @@ impl<'a> Ui<'a> {
         let text = if let Some(nested) = event.codemode_call {
             self.tools.start(&nested.parent, &nested.call, width)
         } else if let Some(result) = event.codemode_result {
-            let mut text = self.tools.finish(
-                &result.parent,
-                &compact::Outcome {
-                    id: &result.call,
-                    text: &result.text,
-                    failed: result.failed,
-                    interrupted: result.interrupted,
-                    skipped: false,
-                    facts: result.facts.as_deref(),
-                    run: result.run.as_ref(),
-                    parsed: std::cell::OnceCell::new(),
-                },
-                width,
-            );
+            let outcome = compact::Outcome {
+                id: &result.call,
+                text: &result.text,
+                failed: result.failed,
+                interrupted: result.interrupted,
+                skipped: false,
+                facts: result.facts.as_deref(),
+                run: result.run.as_ref(),
+                parsed: std::cell::OnceCell::new(),
+            };
+            self.recent_output
+                .record(&self.tools, &result.parent, &outcome, &self.state);
+            let mut text = self.tools.finish(&result.parent, &outcome, width);
             feed::attachments(&mut text, "", result.attachments.len());
             text
         } else {
@@ -1497,6 +1502,8 @@ impl<'a> Ui<'a> {
                 if seq != 0 && message.human_shell {
                     self.recorded_output.result(&result);
                 }
+                self.recent_output
+                    .record(&self.tools, "", &result, &self.state);
                 (
                     feed::Kind::Detail,
                     self.tools

@@ -328,6 +328,16 @@ fn a_direct_shell_result_is_committed_once_live_and_on_reattach() {
 }
 
 #[test]
+fn recorded_shell_output_keeps_its_gutter_in_a_split_pane() {
+    client_notice_case("recorded_output");
+}
+
+#[test]
+fn a_full_line_of_recorded_output_preserves_the_next_key() {
+    client_notice_case("long_output");
+}
+
+#[test]
 fn only_enter_on_a_draft_takes_control() {
     client_notice_case("control");
 }
@@ -604,6 +614,71 @@ def shell_draft():
     os.write(master, b'\x04')
     ended(process, 'shell detach')
     assert text(mark).count('│ shell-marker') == 1, text(mark)
+
+def recorded_output():
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 40, 0, 0))
+    process = client()
+    wait(lambda: 'session:' in text() and '\r\n> ' in text(), 'live prompt')
+    line = 'abcdefghij' * 7
+    with open(os.path.join(root, 'shell-output'), 'w', encoding='utf-8') as f:
+        f.write(line + '\noutput-end\n')
+    os.write(master, b'/shell cat shell-output # a long command that wraps')
+    wait(lambda: '[shell]' in text() and 'wraps' in text(), 'shell draft')
+    os.write(master, b'\r')
+    wait(lambda: '│ output-end' in text(), 'command output')
+    mark = len(raw)
+    os.write(master, b'/output\r')
+    wait(lambda: '│ output-end' in text(mark), 'recorded output')
+    shown = text(mark).split('Last direct shell output', 1)[1].split('│ output-end', 1)[0]
+    rows = shown.splitlines()
+    assert all(len(row) < 40 for row in rows), rows
+    assert any(row.startswith('  ┊ ') for row in rows), rows
+    assert ''.join(row[4:] for row in rows if row.startswith(('  │ ', '  ┊ '))) == line, rows
+    mark = len(raw)
+    os.write(master, b'/shell echo newer')
+    wait(lambda: '[shell]' in text(mark) and 'newer' in text(mark), 'second shell draft')
+    os.write(master, b'\r')
+    wait(lambda: '│ newer' in text(mark), 'second command output')
+    mark = len(raw)
+    os.write(master, b'/output sh1\r')
+    wait(lambda: '│ output-end' in text(mark), 'earlier command')
+    assert '│ newer' not in text(mark) and 'exit 0' in text(mark), text(mark)
+    mark = len(raw)
+    os.write(master, b'/output\r')
+    wait(lambda: '│ newer' in text(mark), 'most recent direct command')
+    os.write(master, b'\x04')
+    ended(process, 'detach')
+
+def long_output():
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 40, 0, 0))
+    process = client()
+    wait(lambda: 'session:' in text() and '\r\n> ' in text(), 'live prompt')
+    # The envelope counts against a single observation's byte limit.
+    # Force a yield so the terminal receives a whole 64 KiB logical line.
+    half = 'x' * (32 << 10)
+    with open(os.path.join(root, 'long-line'), 'w', encoding='ascii') as f:
+        f.write(half)
+    os.write(master, b'/shell cat long-line; while [ ! -f ready ]; do sleep .05; done; cat long-line')
+    wait(lambda: '[shell]' in text() and 'done; cat long-line' in text(), 'shell draft')
+    os.write(master, b'\r')
+    try:
+        wait(lambda: '│ xxxxx' in text(), 'first half')
+    finally:
+        open(os.path.join(root, 'ready'), 'a').close()
+    wait(lambda: text().count('│ xxxxx') == 2 and session(session_id())['status'] == 'idle', 'second half')
+    os.write(master, b'/output')
+    wait(lambda: '> /output' in text(), 'output draft')
+    mark = len(raw)
+    sent = time.perf_counter_ns()
+    os.write(master, b'\rk')
+    wait(lambda: raw.find(b'> k', mark) != -1, 'queued key')
+    echo = time.perf_counter_ns()
+    rows = [r for r in text(mark).splitlines() if r.startswith(('  │ ', '  ┊ '))]
+    assert ''.join(r[4:] for r in rows) == half * 2, (len(rows), rows[:2], rows[-2:])
+    assert all(len(r) < 40 for r in rows)
+    print(f'PTY output rows={len(rows)} enter_to_key_ms={(echo-sent)/1e6:.2f}')
+    os.write(master, b'\x03\x04')
+    ended(process, 'detach')
 
 def human_shell():
     global server

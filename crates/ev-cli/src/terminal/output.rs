@@ -1,11 +1,14 @@
-//! The latest direct shell's recorded bytes, independent of how its feed was rendered.
+//! Recorded shell output, independent of how its feed was rendered.
+mod recent;
+pub(super) use recent::{Recent, Source};
+
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use ev_protocol::{Event, Message};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
 
-use super::{Reconnect, Ui};
+use super::{Reconnect, Ui, feed};
 
 const BYTES: usize = 64 << 10;
 const LINES: usize = 128;
@@ -15,17 +18,18 @@ fn trackable(id: &str) -> bool {
     !id.is_empty() && id.len() <= 1024
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 enum Status {
     #[default]
     None,
     Pending,
     Running,
     Exited(i64),
-    Interrupted(Option<i64>),
+    StopRequested(Option<i64>),
     TurnInterrupted,
     Unknown,
     Incomplete,
+    TrackingLost,
 }
 
 #[derive(Default)]
@@ -37,9 +41,25 @@ pub(super) struct Output {
     call: String,
     stopping: bool,
     process: String,
+    tail: Tail,
+}
+
+#[derive(Default)]
+struct Tail {
     bytes: VecDeque<u8>,
     earlier: bool,
     owner_cut: bool,
+    missing_start: bool,
+}
+
+fn command_preview(command: &str) -> String {
+    let mut shown = String::new();
+    let short = feed::grapheme_prefix(command, 256);
+    super::files::push_escaped(&mut shown, short);
+    if short.len() < command.len() {
+        shown.push('…');
+    }
+    shown
 }
 
 impl Output {
@@ -143,11 +163,7 @@ impl Output {
         if action == Some("run")
             && let Some(command) = call.arguments["command"].as_str()
         {
-            let short = super::feed::grapheme_prefix(command, 96);
-            super::files::push_escaped(&mut self.command, short);
-            if short.len() < command.len() {
-                self.command.push('…');
-            }
+            self.command = command_preview(command);
         }
         self.stopping = action == Some("stop");
         self.call.clone_from(&call.id);
@@ -182,9 +198,9 @@ impl Output {
         {
             return self.unconfirmed();
         }
-        self.owner_cut |=
+        self.tail.owner_cut |=
             facts.is_some_and(|f| f.truncated) || value["truncated"].as_bool() == Some(true);
-        self.append(output);
+        self.tail.append(output);
         if self.process.is_empty() {
             id.clone_into(&mut self.process);
         }
@@ -193,7 +209,7 @@ impl Output {
         if running && exit.is_none() && !message.failed {
             self.status = Status::Running;
         } else if self.stopping && !running && (exit.is_some() || !message.failed) {
-            self.status = Status::Interrupted(exit);
+            self.status = Status::StopRequested(exit);
         } else if let Some(code) = exit
             && !running
         {
@@ -203,6 +219,13 @@ impl Output {
         }
     }
 
+    fn display(&mut self, live: bool) -> String {
+        self.tail
+            .display("Last direct shell output", self.status, &self.command, live)
+    }
+}
+
+impl Tail {
     fn append(&mut self, chunk: &str) {
         let excess = (self.bytes.len() + chunk.len()).saturating_sub(BYTES);
         self.earlier |= excess != 0;
@@ -217,12 +240,12 @@ impl Output {
         self.bytes.extend(new);
     }
 
-    fn display(&mut self, live: bool) -> String {
-        let mut text = String::from("Last direct shell output");
+    fn display(&mut self, title: &str, status: Status, command: &str, live: bool) -> String {
+        let mut text = title.to_owned();
         if !live {
             text.push_str(" (last received history; not live)");
         }
-        match self.status {
+        match status {
             Status::Incomplete => {
                 text.push_str(
                     "\nSession history is incomplete; the latest direct shell output is unknown.",
@@ -242,17 +265,16 @@ impl Output {
             Status::Exited(code) => {
                 let _ = write!(text, " — exit {code}");
             }
-            Status::Interrupted(code) => {
-                text.push_str(" — interrupted");
-                if let Some(code) = code {
-                    let _ = write!(text, " (exit {code})");
-                }
+            Status::StopRequested(Some(code)) => {
+                let _ = write!(text, " — exit {code} · stop requested");
             }
+            Status::StopRequested(None) => text.push_str(" — stop requested, exit unknown"),
             Status::TurnInterrupted => text.push_str(" — turn interrupted; process exit unknown"),
             Status::Unknown => text.push_str(" — outcome unconfirmed"),
+            Status::TrackingLost => text.push_str(" — tracking lost, exit unknown"),
         }
-        if !self.command.is_empty() {
-            let _ = write!(text, "\nCommand: {}", self.command);
+        if !command.is_empty() {
+            let _ = write!(text, "\nCommand: {command}");
         }
         let bytes = self.bytes.make_contiguous();
         let start = bytes
@@ -274,6 +296,9 @@ impl Output {
         }
         if self.owner_cut {
             text.push_str("\nThe shell owner truncated recorded output.");
+        }
+        if self.missing_start {
+            text.push_str("\nEarlier observations are unavailable.");
         }
         if self.earlier || line_cut.is_some() {
             text.push_str("\nEarlier output omitted locally (64 KiB or 128 logical lines).");
@@ -306,17 +331,49 @@ fn complete_suffix(text: &str) -> &str {
     ""
 }
 
+// The feed indents by two cells. Leave one more for the terminal's wrap
+// margin and distinguish hard wraps from newlines emitted by the process.
+pub(super) fn append_rows(shown: &mut String, text: &str, columns: Option<usize>, color: bool) {
+    let width = columns.map_or(usize::MAX, |c| c.saturating_sub(3));
+    let first = feed::paint("  │", "90", color);
+    let more = feed::paint("  ┊", "90", color);
+    shown.reserve(text.len());
+    for line in super::display_text(text).lines() {
+        if let Some(body) = line.strip_prefix("│ ") {
+            let ranges = feed::wrap_line(body, width.saturating_sub(2), feed::Wrap::Log);
+            for (index, range) in ranges.into_iter().enumerate() {
+                let gutter = if index == 0 { &first } else { &more };
+                let _ = write!(shown, "\n{gutter} {}", &body[range]);
+            }
+        } else if let Some(command) = line.strip_prefix("Command: ")
+            && width >= 24
+        {
+            for (i, r) in feed::wrap(command, width - 9).into_iter().enumerate() {
+                let label = if i == 0 { "Command: " } else { "         " };
+                let _ = write!(shown, "\n  {label}{}", &command[r]);
+            }
+        } else {
+            for r in feed::wrap(line, width) {
+                let _ = write!(shown, "\n  {}", &line[r]);
+            }
+        }
+    }
+}
+
 impl Ui<'_> {
     pub(super) fn show_output(&mut self, command: &str) -> crate::Result<()> {
-        if command.split_whitespace().count() != 1 {
-            return self.print("ev: usage: /output; draft kept");
-        }
-        let text = self
-            .recorded_output
-            .display(self.live && self.reconnect == Reconnect::None);
+        let live = self.live && self.reconnect == Reconnect::None;
+        let mut words = command.split_whitespace().skip(1);
+        let text = match (words.next(), words.next()) {
+            (None, _) => self.recorded_output.display(live),
+            (Some(id), None) if recent::process_id(id) => {
+                self.recent_output.display(id, &self.state, live)
+            }
+            _ => return self.print("ev: usage: /output [shID]; draft kept"),
+        };
         self.remember(command);
         self.draft.clear();
-        self.print(&text)
+        self.print_block(&feed::Block::new(feed::Kind::ShellOutput, text))
     }
 }
 
@@ -375,6 +432,51 @@ mod tests {
     }
 
     #[test]
+    fn each_lookup_has_a_separate_heading_and_a_literal_body() {
+        let mut group = feed::Grouping::default();
+        let block = feed::Block::new(
+            feed::Kind::ShellOutput,
+            "Shell output sh2 — exit 0\n│ **literal**\n│ \u{1b}[2J".into(),
+        );
+        let colored = group.append_at(&block, true, Some(40));
+        assert!(colored.starts_with("  \x1b[1;36mShell output sh2 — exit 0\x1b[0m\n"));
+        assert!(colored.contains("**literal**") && !colored.contains("\x1b[2J"));
+        let plain = group.append_at(&block, false, Some(40));
+        assert_eq!(
+            plain,
+            "\n  Shell output sh2 — exit 0\n  │ **literal**\n  │ \\u{1b}[2J"
+        );
+    }
+
+    #[test]
+    fn a_log_wrap_prefers_a_nearby_space_but_keeps_every_character() {
+        let body = "1024 filtered out; finished in 0.01s";
+        let mut shown = String::new();
+        append_rows(&mut shown, &format!("│ {body}"), Some(28), false);
+        assert_eq!(shown, "\n  │ 1024 filtered out; \n  ┊ finished in 0.01s");
+    }
+
+    #[test]
+    fn output_continuations_keep_spaces_empty_lines_and_wide_graphemes() {
+        let body = "   a 雪e\u{301}  文字  b";
+        let mut shown = String::new();
+        append_rows(
+            &mut shown,
+            &format!("Command: command\n│ {body}\n│ \n│ done"),
+            Some(12),
+            false,
+        );
+        assert!(shown.lines().all(|s| feed::cells(s) < 12), "{shown}");
+        let joined: String = shown
+            .lines()
+            .filter_map(|s| s.strip_prefix("  │ ").or_else(|| s.strip_prefix("  ┊ ")))
+            .collect();
+        assert_eq!(joined, format!("{body}done"));
+        assert!(shown.contains("\n  │ \n  │ done"), "{shown}");
+        assert!(shown.contains("e\u{301}"), "{shown}");
+    }
+
+    #[test]
     fn distinct_poll_and_stop_calls_join_chunks_and_keep_empty_completion() {
         let mut output = Output::default();
         turn(&mut output);
@@ -410,7 +512,7 @@ mod tests {
             &json!({"id":"sh7","running":false,"exit_code":-9,"output":""}),
         );
         let text = output.display(false);
-        assert!(text.contains("not live") && text.contains("interrupted (exit -9)"));
+        assert!(text.contains("not live") && text.contains("exit -9 · stop requested"));
         assert!(text.contains(r"Command: echo\nX\u{202e}"));
         assert_eq!(
             text.lines()
@@ -607,25 +709,30 @@ mod tests {
             &json!({"id":long,"running":true,"output":"unconfirmed"}),
         );
         assert!(matches!(output.status, Status::Unknown) && output.process.is_empty());
-        assert_eq!(output.bytes.len(), 0);
+        assert_eq!(output.tail.bytes.len(), 0);
     }
 
     #[test]
     fn output_keeps_only_complete_graphemes_and_the_last_128_logical_lines() {
         let mut output = Output {
             status: Status::Exited(0),
-            owner_cut: true,
+            tail: Tail {
+                owner_cut: true,
+                ..Tail::default()
+            },
             ..Output::default()
         };
-        output.append(&("a".repeat(40000) + &"b".repeat(13000)));
-        output.append(&"c".repeat(26000));
-        assert_eq!(output.bytes.len(), BYTES);
-        assert!(output.bytes.capacity() <= BYTES);
+        output
+            .tail
+            .append(&("a".repeat(40000) + &"b".repeat(13000)));
+        output.tail.append(&"c".repeat(26000));
+        assert_eq!(output.tail.bytes.len(), BYTES);
+        assert!(output.tail.bytes.capacity() <= BYTES);
         let mut rows = String::new();
         for i in 0..140 {
             writeln!(rows, "row-{i}").unwrap();
         }
-        output.append(&rows);
+        output.tail.append(&rows);
         let view = output.display(true);
         assert_eq!(view.lines().filter(|l| l.starts_with("│ ")).count(), 128);
         assert!(view.contains("│ row-12\n") && view.contains("│ row-139"));
@@ -634,7 +741,9 @@ mod tests {
             status: Status::Exited(0),
             ..Output::default()
         };
-        giant.append(&("start".to_owned() + &"\u{301}".repeat(BYTES) + "Z\n"));
+        giant
+            .tail
+            .append(&("start".to_owned() + &"\u{301}".repeat(BYTES) + "Z\n"));
         assert_eq!(giant.display(true).lines().last(), Some("│ Z"));
     }
 }

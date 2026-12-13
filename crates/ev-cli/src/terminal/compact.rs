@@ -1,6 +1,6 @@
 //! Compact tool rows are a bounded projection of recorded calls and results.
 mod proposal;
-use super::feed;
+use super::{feed, output};
 use ev_protocol::{Facts, Run, ToolCall};
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -16,6 +16,7 @@ struct Call {
     name: String,
     hint: String,
     action: String,
+    shell: Option<output::Source>,
     calls: usize,
     failed: usize,
     unique: bool,
@@ -141,6 +142,7 @@ impl Tools {
             name: one_line(&call.name),
             hint: hint(call),
             action: one_line(call.arguments["action"].as_str().unwrap_or("run")),
+            shell: output::Source::new(call),
             calls: 0,
             failed: 0,
             unique,
@@ -152,6 +154,14 @@ impl Tools {
         if let Some(program) = self.program(parent) {
             program.calls += 1;
         }
+    }
+
+    pub(super) fn shell_source(&self, parent: &str, id: &str) -> Option<&output::Source> {
+        self.pending
+            .iter()
+            .find(|call| call.parent == parent && call.id == id)?
+            .shell
+            .as_ref()
     }
 
     /// The call at work; a row prints only once its call finishes, which for
@@ -323,14 +333,14 @@ impl Summary {
             .unwrap_or_default();
         let truncated = shell.is_some_and(|shell| shell.truncated)
             || value.is_some_and(|value| value["truncated"] == true);
-        // a stop's own signal is the outcome it asked for.
-        let stopped = action == "stop" && !result.failed && exit.is_some_and(|exit| exit < 0);
+        // The request precedes signaling. A signal exit does not identify its sender.
+        let stop_signal = action == "stop" && !result.failed && exit.is_some_and(|exit| exit < 0);
         if !result.skipped && !result.interrupted {
-            if stopped {
-                self.status = "stopped".into();
-            } else if let Some(exit) = exit {
-                if exit != 0 || result.failed {
+            if let Some(exit) = exit {
+                if exit != 0 || result.failed || action == "stop" {
                     self.status = format!("exit {exit}");
+                }
+                if exit != 0 && !stop_signal || result.failed {
                     self.attention = true;
                     self.failed = true;
                 }
@@ -353,17 +363,11 @@ impl Summary {
         }
         let id = one_line(id);
         if !id.is_empty() {
-            if self.status.is_empty() {
-                if self.detail != id {
-                    append(&mut self.detail, &id);
-                }
-            } else {
-                // keep correlation in the protected suffix when details clip.
-                if self.detail == id {
-                    self.detail.clear();
-                }
-                append(&mut self.status, &id);
+            // keep the lookup id in the protected suffix when details clip.
+            if self.detail == id {
+                self.detail.clear();
             }
+            append(&mut self.status, &id);
         }
         if let Some(shell) =
             shell.filter(|shell| shell.exit_code.is_some() && shell.duration_ms >= 0)
@@ -374,13 +378,13 @@ impl Summary {
         if output.is_none()
             && self.reason.is_empty()
             && (result.failed
-                || !stopped && exit.is_some_and(|e| e != 0)
+                || !stop_signal && exit.is_some_and(|e| e != 0)
                 || result.failed_tests().is_some())
         {
             let output = value.map_or(result.text, |value| {
                 value["output"].as_str().unwrap_or_default()
             });
-            self.reason = first_line(output);
+            self.reason = shell_diagnostic(output);
         }
         self.suppressed = action == "poll"
             && running
@@ -525,6 +529,34 @@ fn first_line(text: &str) -> String {
             .find(|line| !line.trim().is_empty())
             .unwrap_or_default(),
     )
+}
+
+// A final poll may have no test facts. Prefer a failure near either end of
+// the output over the runner banner, without scanning an entire build log.
+fn shell_diagnostic(text: &str) -> String {
+    const EDGE: usize = 32 << 10;
+    let (head, tail) = if text.len() > 2 * EDGE {
+        let head = &text[..text.floor_char_boundary(EDGE)];
+        let tail = &text[text.ceil_char_boundary(text.len() - EDGE)..];
+        (head, tail.split_once('\n').map_or("", |(_, rest)| rest))
+    } else {
+        (text, "")
+    };
+    for line in head.lines().chain(tail.lines()).map(str::trim) {
+        if let Some(case) = line
+            .strip_prefix("test ")
+            .and_then(|s| s.strip_suffix(" ... FAILED"))
+        {
+            return one_line(case);
+        }
+        if ["error[", "error:", "fatal:", "--- FAIL:", "FAILED "]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+        {
+            return one_line(line);
+        }
+    }
+    first_line(head)
 }
 
 fn one_line(text: &str) -> String {
