@@ -759,7 +759,7 @@ fn repeated_skills_share_only_exact_messages_within_the_selected_history() {
         };
         let groups = [(Arc::from("a"), (0..records.len() - start).collect())];
         let direct = conversation.clone().decode();
-        let (mut shared, kept) = matches.decode(
+        let (mut shared, kept, changed) = matches.decode(
             conversation,
             &mut DecodedMessages::default(),
             start,
@@ -768,6 +768,12 @@ fn repeated_skills_share_only_exact_messages_within_the_selected_history() {
         assert_eq!(kept, 0);
         assert_eq!(direct, shared);
         shared.remove(0);
+        let changes = shared
+            .windows(2)
+            .enumerate()
+            .filter_map(|(i, pair)| (pair[0].text != pair[1].text).then_some(i + 1))
+            .collect::<Vec<_>>();
+        assert_eq!(changed, changes);
         shared
     };
     let first = project(&records, 0);
@@ -806,12 +812,13 @@ fn skill_matches_do_not_pin_synthetic_values_or_decoded_bodies() {
         prefix: vec![],
         records: vec![record, build()],
     };
-    let (messages, _) = matches.decode(
+    let (messages, _, changed) = matches.decode(
         conversation,
         &mut DecodedMessages::default(),
         0,
         &[(Arc::from("a"), vec![0, 1])],
     );
+    assert!(changed.is_empty());
     let body = Arc::downgrade(&messages[0]);
     drop(messages);
     assert!(body.upgrade().is_none());

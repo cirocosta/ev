@@ -357,14 +357,17 @@ impl SkillMatches {
     /// Decode as [`Conversation::decode_reusing_prefix`] does, sharing exact
     /// repeats with their predecessor in this request. The groups come from
     /// [`AuthoritativeState::repeated_skills`] for the same conversation.
+    /// Also return the sorted retained indices where a newly decoded body
+    /// differs from the preceding delivery of its skill.
     pub fn decode(
         &mut self,
         conversation: Conversation,
         decoded: &mut DecodedMessages,
         start: usize,
         groups: &[(Arc<str>, Vec<usize>)],
-    ) -> (Vec<Arc<model::Message>>, usize) {
-        conversation.decode_with(decoded, |records, messages| {
+    ) -> (Vec<Arc<model::Message>>, usize, Vec<usize>) {
+        let mut changed = Vec::new();
+        let (messages, kept) = conversation.decode_with(decoded, |records, messages| {
             if messages.len() == records.len() {
                 return;
             }
@@ -396,19 +399,24 @@ impl SkillMatches {
                     self.0.remove(&key);
                 }
                 let message = current.message();
-                if message.is_plain_user_text() && message == **prior {
+                if message.text != prior.text {
+                    changed.push(index);
+                } else if let Some(metadata) = message.plain_user_metadata()
+                    && prior.plain_user_metadata() == Some(metadata)
+                {
                     // A synthetic or amended record owns decoded JSON. Keep
                     // only references to lines the journal retains already.
                     if old.line().is_some() && current.line().is_some() {
                         self.0.insert(key, (old.clone(), current.clone()));
                     }
                     messages.push(prior.clone());
-                } else {
-                    messages.push(Arc::new(message));
+                    continue;
                 }
+                messages.push(Arc::new(message));
             }
             decode_remaining(records, messages);
-        })
+        });
+        (messages, kept, changed)
     }
 }
 
