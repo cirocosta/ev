@@ -1,0 +1,1345 @@
+fixture	arm	query	title_only_hits	hits_using_metadata	one_byte_index_eligible	other_paths
+long	boxlane	s	31250	18750	30405	19595
+long	boxlane	se	18750	31250	0	50000
+long	boxlane	ses	12500	37500	0	50000
+long	boxlane	q	0	3537	0	50000
+long	boxlane	z	0	220	0	50000
+long	boxlane	x	6250	2270	6080	43920
+long	boxlane	1	23756	23022	23107	26893
+long	boxlane	session 1	1669	45109	0	50000
+long	boxtier	s	31250	18750	30405	19595
+long	boxtier	se	18750	31250	0	50000
+long	boxtier	ses	12500	37500	0	50000
+long	boxtier	q	0	3537	0	50000
+long	boxtier	z	0	220	0	50000
+long	boxtier	x	6250	2270	6080	43920
+long	boxtier	1	23756	23022	23107	26893
+long	boxtier	session 1	1669	45109	0	50000
+long	boxtitle	s	31250	18750	30405	19595
+long	boxtitle	se	18750	31250	0	50000
+long	boxtitle	ses	12500	37500	0	50000
+long	boxtitle	q	0	3537	0	50000
+long	boxtitle	z	0	220	0	50000
+long	boxtitle	x	6250	2270	6080	43920
+long	boxtitle	1	23756	23022	23107	26893
+long	boxtitle	session 1	1669	45109	0	50000
+long	clean	s	31250	18750	30405	19595
+long	clean	se	18750	31250	0	50000
+long	clean	ses	12500	37500	0	50000
+long	clean	q	0	3537	0	50000
+long	clean	z	0	220	0	50000
+long	clean	x	6250	2270	6080	43920
+long	clean	1	23756	23022	23107	26893
+long	clean	session 1	1669	45109	0	50000
+long	finder	s	31250	18750	0	50000
+long	finder	se	18750	31250	0	50000
+long	finder	ses	12500	37500	0	50000
+long	finder	q	0	3537	0	50000
+long	finder	z	0	220	0	50000
+long	finder	x	6250	2270	0	50000
+long	finder	1	23756	23022	0	50000
+long	finder	session 1	1669	45109	0	50000
+long	first	s	31250	18750	0	50000
+long	first	se	18750	31250	0	50000
+long	first	ses	12500	37500	0	50000
+long	first	q	0	3537	0	50000
+long	first	z	0	220	0	50000
+long	first	x	6250	2270	0	50000
+long	first	1	23756	23022	0	50000
+long	first	session 1	1669	45109	0	50000
+long	firstmem	s	31250	18750	0	50000
+long	firstmem	se	18750	31250	0	50000
+long	firstmem	ses	12500	37500	0	50000
+long	firstmem	q	0	3537	0	50000
+long	firstmem	z	0	220	0	50000
+long	firstmem	x	6250	2270	0	50000
+long	firstmem	1	23756	23022	0	50000
+long	firstmem	session 1	1669	45109	0	50000
+long	greedy	s	31250	18750	0	50000
+long	greedy	se	18750	31250	0	50000
+long	greedy	ses	12500	37500	0	50000
+long	greedy	q	0	3537	0	50000
+long	greedy	z	0	220	0	50000
+long	greedy	x	6250	2270	0	50000
+long	greedy	1	23756	23022	0	50000
+long	greedy	session 1	1669	45109	0	50000
+long	greedydot	s	31250	18750	0	50000
+long	greedydot	se	18750	31250	0	50000
+long	greedydot	ses	12500	37500	0	50000
+long	greedydot	q	0	3537	0	50000
+long	greedydot	z	0	220	0	50000
+long	greedydot	x	6250	2270	0	50000
+long	greedydot	1	23756	23022	0	50000
+long	greedydot	session 1	1669	45109	0	50000
+long	head	s	31250	18750	30405	19595
+long	head	se	18750	31250	0	50000
+long	head	ses	12500	37500	0	50000
+long	head	q	0	3537	0	50000
+long	head	z	0	220	0	50000
+long	head	x	6250	2270	6080	43920
+long	head	1	23756	23022	23107	26893
+long	head	session 1	1669	45109	0	50000
+long	lanedot	s	31250	18750	30405	19595
+long	lanedot	se	18750	31250	0	50000
+long	lanedot	ses	12500	37500	0	50000
+long	lanedot	q	0	3537	0	50000
+long	lanedot	z	0	220	0	50000
+long	lanedot	x	6250	2270	6080	43920
+long	lanedot	1	23756	23022	23107	26893
+long	lanedot	session 1	1669	45109	0	50000
+long	lean	s	31250	18750	0	50000
+long	lean	se	18750	31250	0	50000
+long	lean	ses	12500	37500	0	50000
+long	lean	q	0	3537	0	50000
+long	lean	z	0	220	0	50000
+long	lean	x	6250	2270	0	50000
+long	lean	1	23756	23022	0	50000
+long	lean	session 1	1669	45109	0	50000
+long	memgreedy	s	31250	18750	0	50000
+long	memgreedy	se	18750	31250	0	50000
+long	memgreedy	ses	12500	37500	0	50000
+long	memgreedy	q	0	3537	0	50000
+long	memgreedy	z	0	220	0	50000
+long	memgreedy	x	6250	2270	0	50000
+long	memgreedy	1	23756	23022	0	50000
+long	memgreedy	session 1	1669	45109	0	50000
+long	needle	s	31250	18750	0	50000
+long	needle	se	18750	31250	0	50000
+long	needle	ses	12500	37500	0	50000
+long	needle	q	0	3537	0	50000
+long	needle	z	0	220	0	50000
+long	needle	x	6250	2270	0	50000
+long	needle	1	23756	23022	0	50000
+long	needle	session 1	1669	45109	0	50000
+long	off	s	31250	18750	0	50000
+long	off	se	18750	31250	0	50000
+long	off	ses	12500	37500	0	50000
+long	off	q	0	3537	0	50000
+long	off	z	0	220	0	50000
+long	off	x	6250	2270	0	50000
+long	off	1	23756	23022	0	50000
+long	off	session 1	1669	45109	0	50000
+long	oneshot	s	31250	18750	0	50000
+long	oneshot	se	18750	31250	0	50000
+long	oneshot	ses	12500	37500	0	50000
+long	oneshot	q	0	3537	0	50000
+long	oneshot	z	0	220	0	50000
+long	oneshot	x	6250	2270	0	50000
+long	oneshot	1	23756	23022	0	50000
+long	oneshot	session 1	1669	45109	0	50000
+long	plain	s	31250	18750	0	50000
+long	plain	se	18750	31250	0	50000
+long	plain	ses	12500	37500	0	50000
+long	plain	q	0	3537	0	50000
+long	plain	z	0	220	0	50000
+long	plain	x	6250	2270	0	50000
+long	plain	1	23756	23022	0	50000
+long	plain	session 1	1669	45109	0	50000
+long	rf	s	31250	18750	30405	19595
+long	rf	se	18750	31250	0	50000
+long	rf	ses	12500	37500	0	50000
+long	rf	q	0	3537	0	50000
+long	rf	z	0	220	0	50000
+long	rf	x	6250	2270	6080	43920
+long	rf	1	23756	23022	23107	26893
+long	rf	session 1	1669	45109	0	50000
+long	scalar	s	31250	18750	0	50000
+long	scalar	se	18750	31250	0	50000
+long	scalar	ses	12500	37500	0	50000
+long	scalar	q	0	3537	0	50000
+long	scalar	z	0	220	0	50000
+long	scalar	x	6250	2270	0	50000
+long	scalar	1	23756	23022	0	50000
+long	scalar	session 1	1669	45109	0	50000
+long	slim	s	31250	18750	0	50000
+long	slim	se	18750	31250	0	50000
+long	slim	ses	12500	37500	0	50000
+long	slim	q	0	3537	0	50000
+long	slim	z	0	220	0	50000
+long	slim	x	6250	2270	0	50000
+long	slim	1	23756	23022	0	50000
+long	slim	session 1	1669	45109	0	50000
+long	tierc	s	31250	18750	30405	19595
+long	tierc	se	18750	31250	0	50000
+long	tierc	ses	12500	37500	0	50000
+long	tierc	q	0	3537	0	50000
+long	tierc	z	0	220	0	50000
+long	tierc	x	6250	2270	6080	43920
+long	tierc	1	23756	23022	23107	26893
+long	tierc	session 1	1669	45109	0	50000
+long	tokenall	s	31250	18750	0	50000
+long	tokenall	se	18750	31250	0	50000
+long	tokenall	ses	12500	37500	0	50000
+long	tokenall	q	0	3537	0	50000
+long	tokenall	z	0	220	0	50000
+long	tokenall	x	6250	2270	0	50000
+long	tokenall	1	23756	23022	0	50000
+long	tokenall	session 1	1669	45109	0	50000
+long	tokenbox	s	31250	18750	0	50000
+long	tokenbox	se	18750	31250	0	50000
+long	tokenbox	ses	12500	37500	0	50000
+long	tokenbox	q	0	3537	0	50000
+long	tokenbox	z	0	220	0	50000
+long	tokenbox	x	6250	2270	0	50000
+long	tokenbox	1	23756	23022	0	50000
+long	tokenbox	session 1	1669	45109	0	50000
+long	tokenfew	s	31250	18750	0	50000
+long	tokenfew	se	18750	31250	0	50000
+long	tokenfew	ses	12500	37500	0	50000
+long	tokenfew	q	0	3537	0	50000
+long	tokenfew	z	0	220	0	50000
+long	tokenfew	x	6250	2270	0	50000
+long	tokenfew	1	23756	23022	0	50000
+long	tokenfew	session 1	1669	45109	0	50000
+long	tokeninline	s	31250	18750	0	50000
+long	tokeninline	se	18750	31250	0	50000
+long	tokeninline	ses	12500	37500	0	50000
+long	tokeninline	q	0	3537	0	50000
+long	tokeninline	z	0	220	0	50000
+long	tokeninline	x	6250	2270	0	50000
+long	tokeninline	1	23756	23022	0	50000
+long	tokeninline	session 1	1669	45109	0	50000
+long	tokenonce	s	31250	18750	0	50000
+long	tokenonce	se	18750	31250	0	50000
+long	tokenonce	ses	12500	37500	0	50000
+long	tokenonce	q	0	3537	0	50000
+long	tokenonce	z	0	220	0	50000
+long	tokenonce	x	6250	2270	0	50000
+long	tokenonce	1	23756	23022	0	50000
+long	tokenonce	session 1	1669	45109	0	50000
+long	tokenone	s	31250	18750	0	50000
+long	tokenone	se	18750	31250	0	50000
+long	tokenone	ses	12500	37500	0	50000
+long	tokenone	q	0	3537	0	50000
+long	tokenone	z	0	220	0	50000
+long	tokenone	x	6250	2270	0	50000
+long	tokenone	1	23756	23022	0	50000
+long	tokenone	session 1	1669	45109	0	50000
+long	tuned	s	31250	18750	30405	19595
+long	tuned	se	18750	31250	0	50000
+long	tuned	ses	12500	37500	0	50000
+long	tuned	q	0	3537	0	50000
+long	tuned	z	0	220	0	50000
+long	tuned	x	6250	2270	6080	43920
+long	tuned	1	23756	23022	23107	26893
+long	tuned	session 1	1669	45109	0	50000
+mixed	boxlane	s	31250	18750	50000	0
+mixed	boxlane	se	18750	31250	0	50000
+mixed	boxlane	ses	12500	3031	0	50000
+mixed	boxlane	q	0	2472	49611	389
+mixed	boxlane	z	0	0	49611	389
+mixed	boxlane	x	6250	0	49611	389
+mixed	boxlane	1	23756	24073	49822	178
+mixed	boxlane	session 1	1669	1342	0	50000
+mixed	boxtier	s	31250	18750	50000	0
+mixed	boxtier	se	18750	31250	0	50000
+mixed	boxtier	ses	12500	3031	0	50000
+mixed	boxtier	q	0	2472	50000	0
+mixed	boxtier	z	0	0	50000	0
+mixed	boxtier	x	6250	0	50000	0
+mixed	boxtier	1	23756	24073	50000	0
+mixed	boxtier	session 1	1669	1342	0	50000
+mixed	boxtitle	s	31250	18750	31250	18750
+mixed	boxtitle	se	18750	31250	0	50000
+mixed	boxtitle	ses	12500	3031	0	50000
+mixed	boxtitle	q	0	2472	0	50000
+mixed	boxtitle	z	0	0	0	50000
+mixed	boxtitle	x	6250	0	6250	43750
+mixed	boxtitle	1	23756	24073	23756	26244
+mixed	boxtitle	session 1	1669	1342	0	50000
+mixed	clean	s	31250	18750	50000	0
+mixed	clean	se	18750	31250	0	50000
+mixed	clean	ses	12500	3031	0	50000
+mixed	clean	q	0	2472	49611	389
+mixed	clean	z	0	0	49611	389
+mixed	clean	x	6250	0	49611	389
+mixed	clean	1	23756	24073	49822	178
+mixed	clean	session 1	1669	1342	0	50000
+mixed	finder	s	31250	18750	0	50000
+mixed	finder	se	18750	31250	0	50000
+mixed	finder	ses	12500	3031	0	50000
+mixed	finder	q	0	2472	0	50000
+mixed	finder	z	0	0	0	50000
+mixed	finder	x	6250	0	0	50000
+mixed	finder	1	23756	24073	0	50000
+mixed	finder	session 1	1669	1342	0	50000
+mixed	first	s	31250	18750	0	50000
+mixed	first	se	18750	31250	0	50000
+mixed	first	ses	12500	3031	0	50000
+mixed	first	q	0	2472	0	50000
+mixed	first	z	0	0	0	50000
+mixed	first	x	6250	0	0	50000
+mixed	first	1	23756	24073	0	50000
+mixed	first	session 1	1669	1342	0	50000
+mixed	firstmem	s	31250	18750	0	50000
+mixed	firstmem	se	18750	31250	0	50000
+mixed	firstmem	ses	12500	3031	0	50000
+mixed	firstmem	q	0	2472	0	50000
+mixed	firstmem	z	0	0	0	50000
+mixed	firstmem	x	6250	0	0	50000
+mixed	firstmem	1	23756	24073	0	50000
+mixed	firstmem	session 1	1669	1342	0	50000
+mixed	greedy	s	31250	18750	0	50000
+mixed	greedy	se	18750	31250	0	50000
+mixed	greedy	ses	12500	3031	0	50000
+mixed	greedy	q	0	2472	0	50000
+mixed	greedy	z	0	0	0	50000
+mixed	greedy	x	6250	0	0	50000
+mixed	greedy	1	23756	24073	0	50000
+mixed	greedy	session 1	1669	1342	0	50000
+mixed	greedydot	s	31250	18750	0	50000
+mixed	greedydot	se	18750	31250	0	50000
+mixed	greedydot	ses	12500	3031	0	50000
+mixed	greedydot	q	0	2472	0	50000
+mixed	greedydot	z	0	0	0	50000
+mixed	greedydot	x	6250	0	0	50000
+mixed	greedydot	1	23756	24073	0	50000
+mixed	greedydot	session 1	1669	1342	0	50000
+mixed	head	s	31250	18750	50000	0
+mixed	head	se	18750	31250	0	50000
+mixed	head	ses	12500	3031	0	50000
+mixed	head	q	0	2472	50000	0
+mixed	head	z	0	0	50000	0
+mixed	head	x	6250	0	50000	0
+mixed	head	1	23756	24073	50000	0
+mixed	head	session 1	1669	1342	0	50000
+mixed	lanedot	s	31250	18750	50000	0
+mixed	lanedot	se	18750	31250	0	50000
+mixed	lanedot	ses	12500	3031	0	50000
+mixed	lanedot	q	0	2472	49611	389
+mixed	lanedot	z	0	0	49611	389
+mixed	lanedot	x	6250	0	49611	389
+mixed	lanedot	1	23756	24073	49822	178
+mixed	lanedot	session 1	1669	1342	0	50000
+mixed	lean	s	31250	18750	0	50000
+mixed	lean	se	18750	31250	0	50000
+mixed	lean	ses	12500	3031	0	50000
+mixed	lean	q	0	2472	0	50000
+mixed	lean	z	0	0	0	50000
+mixed	lean	x	6250	0	0	50000
+mixed	lean	1	23756	24073	0	50000
+mixed	lean	session 1	1669	1342	0	50000
+mixed	memgreedy	s	31250	18750	0	50000
+mixed	memgreedy	se	18750	31250	0	50000
+mixed	memgreedy	ses	12500	3031	0	50000
+mixed	memgreedy	q	0	2472	0	50000
+mixed	memgreedy	z	0	0	0	50000
+mixed	memgreedy	x	6250	0	0	50000
+mixed	memgreedy	1	23756	24073	0	50000
+mixed	memgreedy	session 1	1669	1342	0	50000
+mixed	needle	s	31250	18750	0	50000
+mixed	needle	se	18750	31250	0	50000
+mixed	needle	ses	12500	3031	0	50000
+mixed	needle	q	0	2472	0	50000
+mixed	needle	z	0	0	0	50000
+mixed	needle	x	6250	0	0	50000
+mixed	needle	1	23756	24073	0	50000
+mixed	needle	session 1	1669	1342	0	50000
+mixed	off	s	31250	18750	0	50000
+mixed	off	se	18750	31250	0	50000
+mixed	off	ses	12500	3031	0	50000
+mixed	off	q	0	2472	0	50000
+mixed	off	z	0	0	0	50000
+mixed	off	x	6250	0	0	50000
+mixed	off	1	23756	24073	0	50000
+mixed	off	session 1	1669	1342	0	50000
+mixed	oneshot	s	31250	18750	0	50000
+mixed	oneshot	se	18750	31250	0	50000
+mixed	oneshot	ses	12500	3031	0	50000
+mixed	oneshot	q	0	2472	0	50000
+mixed	oneshot	z	0	0	0	50000
+mixed	oneshot	x	6250	0	0	50000
+mixed	oneshot	1	23756	24073	0	50000
+mixed	oneshot	session 1	1669	1342	0	50000
+mixed	plain	s	31250	18750	0	50000
+mixed	plain	se	18750	31250	0	50000
+mixed	plain	ses	12500	3031	0	50000
+mixed	plain	q	0	2472	0	50000
+mixed	plain	z	0	0	0	50000
+mixed	plain	x	6250	0	0	50000
+mixed	plain	1	23756	24073	0	50000
+mixed	plain	session 1	1669	1342	0	50000
+mixed	rf	s	31250	18750	50000	0
+mixed	rf	se	18750	31250	0	50000
+mixed	rf	ses	12500	3031	0	50000
+mixed	rf	q	0	2472	50000	0
+mixed	rf	z	0	0	50000	0
+mixed	rf	x	6250	0	50000	0
+mixed	rf	1	23756	24073	50000	0
+mixed	rf	session 1	1669	1342	0	50000
+mixed	scalar	s	31250	18750	0	50000
+mixed	scalar	se	18750	31250	0	50000
+mixed	scalar	ses	12500	3031	0	50000
+mixed	scalar	q	0	2472	0	50000
+mixed	scalar	z	0	0	0	50000
+mixed	scalar	x	6250	0	0	50000
+mixed	scalar	1	23756	24073	0	50000
+mixed	scalar	session 1	1669	1342	0	50000
+mixed	slim	s	31250	18750	0	50000
+mixed	slim	se	18750	31250	0	50000
+mixed	slim	ses	12500	3031	0	50000
+mixed	slim	q	0	2472	0	50000
+mixed	slim	z	0	0	0	50000
+mixed	slim	x	6250	0	0	50000
+mixed	slim	1	23756	24073	0	50000
+mixed	slim	session 1	1669	1342	0	50000
+mixed	tierc	s	31250	18750	50000	0
+mixed	tierc	se	18750	31250	0	50000
+mixed	tierc	ses	12500	3031	0	50000
+mixed	tierc	q	0	2472	50000	0
+mixed	tierc	z	0	0	50000	0
+mixed	tierc	x	6250	0	50000	0
+mixed	tierc	1	23756	24073	50000	0
+mixed	tierc	session 1	1669	1342	0	50000
+mixed	tokenall	s	31250	18750	0	50000
+mixed	tokenall	se	18750	31250	0	50000
+mixed	tokenall	ses	12500	3031	0	50000
+mixed	tokenall	q	0	2472	0	50000
+mixed	tokenall	z	0	0	0	50000
+mixed	tokenall	x	6250	0	0	50000
+mixed	tokenall	1	23756	24073	0	50000
+mixed	tokenall	session 1	1669	1342	0	50000
+mixed	tokenbox	s	31250	18750	0	50000
+mixed	tokenbox	se	18750	31250	0	50000
+mixed	tokenbox	ses	12500	3031	0	50000
+mixed	tokenbox	q	0	2472	0	50000
+mixed	tokenbox	z	0	0	0	50000
+mixed	tokenbox	x	6250	0	0	50000
+mixed	tokenbox	1	23756	24073	0	50000
+mixed	tokenbox	session 1	1669	1342	0	50000
+mixed	tokenfew	s	31250	18750	0	50000
+mixed	tokenfew	se	18750	31250	0	50000
+mixed	tokenfew	ses	12500	3031	0	50000
+mixed	tokenfew	q	0	2472	0	50000
+mixed	tokenfew	z	0	0	0	50000
+mixed	tokenfew	x	6250	0	0	50000
+mixed	tokenfew	1	23756	24073	0	50000
+mixed	tokenfew	session 1	1669	1342	0	50000
+mixed	tokeninline	s	31250	18750	0	50000
+mixed	tokeninline	se	18750	31250	0	50000
+mixed	tokeninline	ses	12500	3031	0	50000
+mixed	tokeninline	q	0	2472	0	50000
+mixed	tokeninline	z	0	0	0	50000
+mixed	tokeninline	x	6250	0	0	50000
+mixed	tokeninline	1	23756	24073	0	50000
+mixed	tokeninline	session 1	1669	1342	0	50000
+mixed	tokenonce	s	31250	18750	0	50000
+mixed	tokenonce	se	18750	31250	0	50000
+mixed	tokenonce	ses	12500	3031	0	50000
+mixed	tokenonce	q	0	2472	0	50000
+mixed	tokenonce	z	0	0	0	50000
+mixed	tokenonce	x	6250	0	0	50000
+mixed	tokenonce	1	23756	24073	0	50000
+mixed	tokenonce	session 1	1669	1342	0	50000
+mixed	tokenone	s	31250	18750	0	50000
+mixed	tokenone	se	18750	31250	0	50000
+mixed	tokenone	ses	12500	3031	0	50000
+mixed	tokenone	q	0	2472	0	50000
+mixed	tokenone	z	0	0	0	50000
+mixed	tokenone	x	6250	0	0	50000
+mixed	tokenone	1	23756	24073	0	50000
+mixed	tokenone	session 1	1669	1342	0	50000
+mixed	tuned	s	31250	18750	50000	0
+mixed	tuned	se	18750	31250	0	50000
+mixed	tuned	ses	12500	3031	0	50000
+mixed	tuned	q	0	2472	49611	389
+mixed	tuned	z	0	0	49611	389
+mixed	tuned	x	6250	0	49611	389
+mixed	tuned	1	23756	24073	49822	178
+mixed	tuned	session 1	1669	1342	0	50000
+overflow	boxlane	s	37500	0	37500	12500
+overflow	boxlane	se	25000	0	0	50000
+overflow	boxlane	ses	12500	0	0	50000
+overflow	boxlane	q	0	0	0	50000
+overflow	boxlane	z	0	0	0	50000
+overflow	boxlane	x	0	0	0	50000
+overflow	boxlane	1	23756	23019	23756	26244
+overflow	boxlane	session 1	5048	6536	0	50000
+overflow	boxtier	s	37500	0	37500	12500
+overflow	boxtier	se	25000	0	0	50000
+overflow	boxtier	ses	12500	0	0	50000
+overflow	boxtier	q	0	0	0	50000
+overflow	boxtier	z	0	0	0	50000
+overflow	boxtier	x	0	0	0	50000
+overflow	boxtier	1	23756	23019	23756	26244
+overflow	boxtier	session 1	5048	6536	0	50000
+overflow	boxtitle	s	37500	0	37500	12500
+overflow	boxtitle	se	25000	0	0	50000
+overflow	boxtitle	ses	12500	0	0	50000
+overflow	boxtitle	q	0	0	0	50000
+overflow	boxtitle	z	0	0	0	50000
+overflow	boxtitle	x	0	0	0	50000
+overflow	boxtitle	1	23756	23019	23756	26244
+overflow	boxtitle	session 1	5048	6536	0	50000
+overflow	clean	s	37500	0	37500	12500
+overflow	clean	se	25000	0	0	50000
+overflow	clean	ses	12500	0	0	50000
+overflow	clean	q	0	0	0	50000
+overflow	clean	z	0	0	0	50000
+overflow	clean	x	0	0	0	50000
+overflow	clean	1	23756	23019	23756	26244
+overflow	clean	session 1	5048	6536	0	50000
+overflow	finder	s	37500	0	0	50000
+overflow	finder	se	25000	0	0	50000
+overflow	finder	ses	12500	0	0	50000
+overflow	finder	q	0	0	0	50000
+overflow	finder	z	0	0	0	50000
+overflow	finder	x	0	0	0	50000
+overflow	finder	1	23756	23019	0	50000
+overflow	finder	session 1	5048	6536	0	50000
+overflow	first	s	37500	0	0	50000
+overflow	first	se	25000	0	0	50000
+overflow	first	ses	12500	0	0	50000
+overflow	first	q	0	0	0	50000
+overflow	first	z	0	0	0	50000
+overflow	first	x	0	0	0	50000
+overflow	first	1	23756	23019	0	50000
+overflow	first	session 1	5048	6536	0	50000
+overflow	firstmem	s	37500	0	0	50000
+overflow	firstmem	se	25000	0	0	50000
+overflow	firstmem	ses	12500	0	0	50000
+overflow	firstmem	q	0	0	0	50000
+overflow	firstmem	z	0	0	0	50000
+overflow	firstmem	x	0	0	0	50000
+overflow	firstmem	1	23756	23019	0	50000
+overflow	firstmem	session 1	5048	6536	0	50000
+overflow	greedy	s	37500	0	0	50000
+overflow	greedy	se	25000	0	0	50000
+overflow	greedy	ses	12500	0	0	50000
+overflow	greedy	q	0	0	0	50000
+overflow	greedy	z	0	0	0	50000
+overflow	greedy	x	0	0	0	50000
+overflow	greedy	1	23756	23019	0	50000
+overflow	greedy	session 1	5048	6536	0	50000
+overflow	greedydot	s	37500	0	0	50000
+overflow	greedydot	se	25000	0	0	50000
+overflow	greedydot	ses	12500	0	0	50000
+overflow	greedydot	q	0	0	0	50000
+overflow	greedydot	z	0	0	0	50000
+overflow	greedydot	x	0	0	0	50000
+overflow	greedydot	1	23756	23019	0	50000
+overflow	greedydot	session 1	5048	6536	0	50000
+overflow	head	s	37500	0	37500	12500
+overflow	head	se	25000	0	0	50000
+overflow	head	ses	12500	0	0	50000
+overflow	head	q	0	0	0	50000
+overflow	head	z	0	0	0	50000
+overflow	head	x	0	0	0	50000
+overflow	head	1	23756	23019	23756	26244
+overflow	head	session 1	5048	6536	0	50000
+overflow	lanedot	s	37500	0	37500	12500
+overflow	lanedot	se	25000	0	0	50000
+overflow	lanedot	ses	12500	0	0	50000
+overflow	lanedot	q	0	0	0	50000
+overflow	lanedot	z	0	0	0	50000
+overflow	lanedot	x	0	0	0	50000
+overflow	lanedot	1	23756	23019	23756	26244
+overflow	lanedot	session 1	5048	6536	0	50000
+overflow	lean	s	37500	0	0	50000
+overflow	lean	se	25000	0	0	50000
+overflow	lean	ses	12500	0	0	50000
+overflow	lean	q	0	0	0	50000
+overflow	lean	z	0	0	0	50000
+overflow	lean	x	0	0	0	50000
+overflow	lean	1	23756	23019	0	50000
+overflow	lean	session 1	5048	6536	0	50000
+overflow	memgreedy	s	37500	0	0	50000
+overflow	memgreedy	se	25000	0	0	50000
+overflow	memgreedy	ses	12500	0	0	50000
+overflow	memgreedy	q	0	0	0	50000
+overflow	memgreedy	z	0	0	0	50000
+overflow	memgreedy	x	0	0	0	50000
+overflow	memgreedy	1	23756	23019	0	50000
+overflow	memgreedy	session 1	5048	6536	0	50000
+overflow	needle	s	37500	0	0	50000
+overflow	needle	se	25000	0	0	50000
+overflow	needle	ses	12500	0	0	50000
+overflow	needle	q	0	0	0	50000
+overflow	needle	z	0	0	0	50000
+overflow	needle	x	0	0	0	50000
+overflow	needle	1	23756	23019	0	50000
+overflow	needle	session 1	5048	6536	0	50000
+overflow	off	s	37500	0	0	50000
+overflow	off	se	25000	0	0	50000
+overflow	off	ses	12500	0	0	50000
+overflow	off	q	0	0	0	50000
+overflow	off	z	0	0	0	50000
+overflow	off	x	0	0	0	50000
+overflow	off	1	23756	23019	0	50000
+overflow	off	session 1	5048	6536	0	50000
+overflow	oneshot	s	37500	0	0	50000
+overflow	oneshot	se	25000	0	0	50000
+overflow	oneshot	ses	12500	0	0	50000
+overflow	oneshot	q	0	0	0	50000
+overflow	oneshot	z	0	0	0	50000
+overflow	oneshot	x	0	0	0	50000
+overflow	oneshot	1	23756	23019	0	50000
+overflow	oneshot	session 1	5048	6536	0	50000
+overflow	plain	s	37500	0	0	50000
+overflow	plain	se	25000	0	0	50000
+overflow	plain	ses	12500	0	0	50000
+overflow	plain	q	0	0	0	50000
+overflow	plain	z	0	0	0	50000
+overflow	plain	x	0	0	0	50000
+overflow	plain	1	23756	23019	0	50000
+overflow	plain	session 1	5048	6536	0	50000
+overflow	rf	s	37500	0	37500	12500
+overflow	rf	se	25000	0	0	50000
+overflow	rf	ses	12500	0	0	50000
+overflow	rf	q	0	0	0	50000
+overflow	rf	z	0	0	0	50000
+overflow	rf	x	0	0	0	50000
+overflow	rf	1	23756	23019	23756	26244
+overflow	rf	session 1	5048	6536	0	50000
+overflow	scalar	s	37500	0	0	50000
+overflow	scalar	se	25000	0	0	50000
+overflow	scalar	ses	12500	0	0	50000
+overflow	scalar	q	0	0	0	50000
+overflow	scalar	z	0	0	0	50000
+overflow	scalar	x	0	0	0	50000
+overflow	scalar	1	23756	23019	0	50000
+overflow	scalar	session 1	5048	6536	0	50000
+overflow	slim	s	37500	0	0	50000
+overflow	slim	se	25000	0	0	50000
+overflow	slim	ses	12500	0	0	50000
+overflow	slim	q	0	0	0	50000
+overflow	slim	z	0	0	0	50000
+overflow	slim	x	0	0	0	50000
+overflow	slim	1	23756	23019	0	50000
+overflow	slim	session 1	5048	6536	0	50000
+overflow	tierc	s	37500	0	37500	12500
+overflow	tierc	se	25000	0	0	50000
+overflow	tierc	ses	12500	0	0	50000
+overflow	tierc	q	0	0	0	50000
+overflow	tierc	z	0	0	0	50000
+overflow	tierc	x	0	0	0	50000
+overflow	tierc	1	23756	23019	23756	26244
+overflow	tierc	session 1	5048	6536	0	50000
+overflow	tokenall	s	37500	0	0	50000
+overflow	tokenall	se	25000	0	0	50000
+overflow	tokenall	ses	12500	0	0	50000
+overflow	tokenall	q	0	0	0	50000
+overflow	tokenall	z	0	0	0	50000
+overflow	tokenall	x	0	0	0	50000
+overflow	tokenall	1	23756	23019	0	50000
+overflow	tokenall	session 1	5048	6536	0	50000
+overflow	tokenbox	s	37500	0	0	50000
+overflow	tokenbox	se	25000	0	0	50000
+overflow	tokenbox	ses	12500	0	0	50000
+overflow	tokenbox	q	0	0	0	50000
+overflow	tokenbox	z	0	0	0	50000
+overflow	tokenbox	x	0	0	0	50000
+overflow	tokenbox	1	23756	23019	0	50000
+overflow	tokenbox	session 1	5048	6536	0	50000
+overflow	tokenfew	s	37500	0	0	50000
+overflow	tokenfew	se	25000	0	0	50000
+overflow	tokenfew	ses	12500	0	0	50000
+overflow	tokenfew	q	0	0	0	50000
+overflow	tokenfew	z	0	0	0	50000
+overflow	tokenfew	x	0	0	0	50000
+overflow	tokenfew	1	23756	23019	0	50000
+overflow	tokenfew	session 1	5048	6536	0	50000
+overflow	tokeninline	s	37500	0	0	50000
+overflow	tokeninline	se	25000	0	0	50000
+overflow	tokeninline	ses	12500	0	0	50000
+overflow	tokeninline	q	0	0	0	50000
+overflow	tokeninline	z	0	0	0	50000
+overflow	tokeninline	x	0	0	0	50000
+overflow	tokeninline	1	23756	23019	0	50000
+overflow	tokeninline	session 1	5048	6536	0	50000
+overflow	tokenonce	s	37500	0	0	50000
+overflow	tokenonce	se	25000	0	0	50000
+overflow	tokenonce	ses	12500	0	0	50000
+overflow	tokenonce	q	0	0	0	50000
+overflow	tokenonce	z	0	0	0	50000
+overflow	tokenonce	x	0	0	0	50000
+overflow	tokenonce	1	23756	23019	0	50000
+overflow	tokenonce	session 1	5048	6536	0	50000
+overflow	tokenone	s	37500	0	0	50000
+overflow	tokenone	se	25000	0	0	50000
+overflow	tokenone	ses	12500	0	0	50000
+overflow	tokenone	q	0	0	0	50000
+overflow	tokenone	z	0	0	0	50000
+overflow	tokenone	x	0	0	0	50000
+overflow	tokenone	1	23756	23019	0	50000
+overflow	tokenone	session 1	5048	6536	0	50000
+overflow	tuned	s	37500	0	37500	12500
+overflow	tuned	se	25000	0	0	50000
+overflow	tuned	ses	12500	0	0	50000
+overflow	tuned	q	0	0	0	50000
+overflow	tuned	z	0	0	0	50000
+overflow	tuned	x	0	0	0	50000
+overflow	tuned	1	23756	23019	23756	26244
+overflow	tuned	session 1	5048	6536	0	50000
+paths	boxlane	s	50000	0	50000	0
+paths	boxlane	se	29644	20356	0	50000
+paths	boxlane	ses	29644	15278	0	50000
+paths	boxlane	q	507	311	14845	35155
+paths	boxlane	z	110	54	14542	35458
+paths	boxlane	x	800	49200	15006	34994
+paths	boxlane	1	11897	28035	23850	26150
+paths	boxlane	session 1	11860	15462	0	50000
+paths	boxtier	s	50000	0	50000	0
+paths	boxtier	se	29644	20356	0	50000
+paths	boxtier	ses	29644	15278	0	50000
+paths	boxtier	q	507	311	25251	24749
+paths	boxtier	z	110	54	25055	24945
+paths	boxtier	x	800	49200	25399	24601
+paths	boxtier	1	11897	28035	31039	18961
+paths	boxtier	session 1	11860	15462	0	50000
+paths	boxtitle	s	50000	0	50000	0
+paths	boxtitle	se	29644	20356	0	50000
+paths	boxtitle	ses	29644	15278	0	50000
+paths	boxtitle	q	507	311	507	49493
+paths	boxtitle	z	110	54	110	49890
+paths	boxtitle	x	800	49200	800	49200
+paths	boxtitle	1	11897	28035	11897	38103
+paths	boxtitle	session 1	11860	15462	0	50000
+paths	clean	s	50000	0	50000	0
+paths	clean	se	29644	20356	0	50000
+paths	clean	ses	29644	15278	0	50000
+paths	clean	q	507	311	14845	35155
+paths	clean	z	110	54	14542	35458
+paths	clean	x	800	49200	15006	34994
+paths	clean	1	11897	28035	23850	26150
+paths	clean	session 1	11860	15462	0	50000
+paths	finder	s	50000	0	0	50000
+paths	finder	se	29644	20356	0	50000
+paths	finder	ses	29644	15278	0	50000
+paths	finder	q	507	311	0	50000
+paths	finder	z	110	54	0	50000
+paths	finder	x	800	49200	0	50000
+paths	finder	1	11897	28035	0	50000
+paths	finder	session 1	11860	15462	0	50000
+paths	first	s	50000	0	0	50000
+paths	first	se	29644	20356	0	50000
+paths	first	ses	29644	15278	0	50000
+paths	first	q	507	311	0	50000
+paths	first	z	110	54	0	50000
+paths	first	x	800	49200	0	50000
+paths	first	1	11897	28035	0	50000
+paths	first	session 1	11860	15462	0	50000
+paths	firstmem	s	50000	0	0	50000
+paths	firstmem	se	29644	20356	0	50000
+paths	firstmem	ses	29644	15278	0	50000
+paths	firstmem	q	507	311	0	50000
+paths	firstmem	z	110	54	0	50000
+paths	firstmem	x	800	49200	0	50000
+paths	firstmem	1	11897	28035	0	50000
+paths	firstmem	session 1	11860	15462	0	50000
+paths	greedy	s	50000	0	0	50000
+paths	greedy	se	29644	20356	0	50000
+paths	greedy	ses	29644	15278	0	50000
+paths	greedy	q	507	311	0	50000
+paths	greedy	z	110	54	0	50000
+paths	greedy	x	800	49200	0	50000
+paths	greedy	1	11897	28035	0	50000
+paths	greedy	session 1	11860	15462	0	50000
+paths	greedydot	s	50000	0	0	50000
+paths	greedydot	se	29644	20356	0	50000
+paths	greedydot	ses	29644	15278	0	50000
+paths	greedydot	q	507	311	0	50000
+paths	greedydot	z	110	54	0	50000
+paths	greedydot	x	800	49200	0	50000
+paths	greedydot	1	11897	28035	0	50000
+paths	greedydot	session 1	11860	15462	0	50000
+paths	head	s	50000	0	50000	0
+paths	head	se	29644	20356	0	50000
+paths	head	ses	29644	15278	0	50000
+paths	head	q	507	311	49986	14
+paths	head	z	110	54	49986	14
+paths	head	x	800	49200	49986	14
+paths	head	1	11897	28035	49986	14
+paths	head	session 1	11860	15462	0	50000
+paths	lanedot	s	50000	0	50000	0
+paths	lanedot	se	29644	20356	0	50000
+paths	lanedot	ses	29644	15278	0	50000
+paths	lanedot	q	507	311	14845	35155
+paths	lanedot	z	110	54	14542	35458
+paths	lanedot	x	800	49200	15006	34994
+paths	lanedot	1	11897	28035	23850	26150
+paths	lanedot	session 1	11860	15462	0	50000
+paths	lean	s	50000	0	0	50000
+paths	lean	se	29644	20356	0	50000
+paths	lean	ses	29644	15278	0	50000
+paths	lean	q	507	311	0	50000
+paths	lean	z	110	54	0	50000
+paths	lean	x	800	49200	0	50000
+paths	lean	1	11897	28035	0	50000
+paths	lean	session 1	11860	15462	0	50000
+paths	memgreedy	s	50000	0	0	50000
+paths	memgreedy	se	29644	20356	0	50000
+paths	memgreedy	ses	29644	15278	0	50000
+paths	memgreedy	q	507	311	0	50000
+paths	memgreedy	z	110	54	0	50000
+paths	memgreedy	x	800	49200	0	50000
+paths	memgreedy	1	11897	28035	0	50000
+paths	memgreedy	session 1	11860	15462	0	50000
+paths	needle	s	50000	0	0	50000
+paths	needle	se	29644	20356	0	50000
+paths	needle	ses	29644	15278	0	50000
+paths	needle	q	507	311	0	50000
+paths	needle	z	110	54	0	50000
+paths	needle	x	800	49200	0	50000
+paths	needle	1	11897	28035	0	50000
+paths	needle	session 1	11860	15462	0	50000
+paths	off	s	50000	0	0	50000
+paths	off	se	29644	20356	0	50000
+paths	off	ses	29644	15278	0	50000
+paths	off	q	507	311	0	50000
+paths	off	z	110	54	0	50000
+paths	off	x	800	49200	0	50000
+paths	off	1	11897	28035	0	50000
+paths	off	session 1	11860	15462	0	50000
+paths	oneshot	s	50000	0	0	50000
+paths	oneshot	se	29644	20356	0	50000
+paths	oneshot	ses	29644	15278	0	50000
+paths	oneshot	q	507	311	0	50000
+paths	oneshot	z	110	54	0	50000
+paths	oneshot	x	800	49200	0	50000
+paths	oneshot	1	11897	28035	0	50000
+paths	oneshot	session 1	11860	15462	0	50000
+paths	plain	s	50000	0	0	50000
+paths	plain	se	29644	20356	0	50000
+paths	plain	ses	29644	15278	0	50000
+paths	plain	q	507	311	0	50000
+paths	plain	z	110	54	0	50000
+paths	plain	x	800	49200	0	50000
+paths	plain	1	11897	28035	0	50000
+paths	plain	session 1	11860	15462	0	50000
+paths	rf	s	50000	0	50000	0
+paths	rf	se	29644	20356	0	50000
+paths	rf	ses	29644	15278	0	50000
+paths	rf	q	507	311	49986	14
+paths	rf	z	110	54	49986	14
+paths	rf	x	800	49200	49986	14
+paths	rf	1	11897	28035	49986	14
+paths	rf	session 1	11860	15462	0	50000
+paths	scalar	s	50000	0	0	50000
+paths	scalar	se	29644	20356	0	50000
+paths	scalar	ses	29644	15278	0	50000
+paths	scalar	q	507	311	0	50000
+paths	scalar	z	110	54	0	50000
+paths	scalar	x	800	49200	0	50000
+paths	scalar	1	11897	28035	0	50000
+paths	scalar	session 1	11860	15462	0	50000
+paths	slim	s	50000	0	0	50000
+paths	slim	se	29644	20356	0	50000
+paths	slim	ses	29644	15278	0	50000
+paths	slim	q	507	311	0	50000
+paths	slim	z	110	54	0	50000
+paths	slim	x	800	49200	0	50000
+paths	slim	1	11897	28035	0	50000
+paths	slim	session 1	11860	15462	0	50000
+paths	tierc	s	50000	0	50000	0
+paths	tierc	se	29644	20356	0	50000
+paths	tierc	ses	29644	15278	0	50000
+paths	tierc	q	507	311	25251	24749
+paths	tierc	z	110	54	25055	24945
+paths	tierc	x	800	49200	25399	24601
+paths	tierc	1	11897	28035	31039	18961
+paths	tierc	session 1	11860	15462	0	50000
+paths	tokenall	s	50000	0	0	50000
+paths	tokenall	se	29644	20356	0	50000
+paths	tokenall	ses	29644	15278	0	50000
+paths	tokenall	q	507	311	0	50000
+paths	tokenall	z	110	54	0	50000
+paths	tokenall	x	800	49200	0	50000
+paths	tokenall	1	11897	28035	0	50000
+paths	tokenall	session 1	11860	15462	0	50000
+paths	tokenbox	s	50000	0	0	50000
+paths	tokenbox	se	29644	20356	0	50000
+paths	tokenbox	ses	29644	15278	0	50000
+paths	tokenbox	q	507	311	0	50000
+paths	tokenbox	z	110	54	0	50000
+paths	tokenbox	x	800	49200	0	50000
+paths	tokenbox	1	11897	28035	0	50000
+paths	tokenbox	session 1	11860	15462	0	50000
+paths	tokenfew	s	50000	0	0	50000
+paths	tokenfew	se	29644	20356	0	50000
+paths	tokenfew	ses	29644	15278	0	50000
+paths	tokenfew	q	507	311	0	50000
+paths	tokenfew	z	110	54	0	50000
+paths	tokenfew	x	800	49200	0	50000
+paths	tokenfew	1	11897	28035	0	50000
+paths	tokenfew	session 1	11860	15462	0	50000
+paths	tokeninline	s	50000	0	0	50000
+paths	tokeninline	se	29644	20356	0	50000
+paths	tokeninline	ses	29644	15278	0	50000
+paths	tokeninline	q	507	311	0	50000
+paths	tokeninline	z	110	54	0	50000
+paths	tokeninline	x	800	49200	0	50000
+paths	tokeninline	1	11897	28035	0	50000
+paths	tokeninline	session 1	11860	15462	0	50000
+paths	tokenonce	s	50000	0	0	50000
+paths	tokenonce	se	29644	20356	0	50000
+paths	tokenonce	ses	29644	15278	0	50000
+paths	tokenonce	q	507	311	0	50000
+paths	tokenonce	z	110	54	0	50000
+paths	tokenonce	x	800	49200	0	50000
+paths	tokenonce	1	11897	28035	0	50000
+paths	tokenonce	session 1	11860	15462	0	50000
+paths	tokenone	s	50000	0	0	50000
+paths	tokenone	se	29644	20356	0	50000
+paths	tokenone	ses	29644	15278	0	50000
+paths	tokenone	q	507	311	0	50000
+paths	tokenone	z	110	54	0	50000
+paths	tokenone	x	800	49200	0	50000
+paths	tokenone	1	11897	28035	0	50000
+paths	tokenone	session 1	11860	15462	0	50000
+paths	tuned	s	50000	0	50000	0
+paths	tuned	se	29644	20356	0	50000
+paths	tuned	ses	29644	15278	0	50000
+paths	tuned	q	507	311	14845	35155
+paths	tuned	z	110	54	14542	35458
+paths	tuned	x	800	49200	15006	34994
+paths	tuned	1	11897	28035	23850	26150
+paths	tuned	session 1	11860	15462	0	50000
+seed	boxlane	s	50000	0	50000	0
+seed	boxlane	se	50000	0	0	50000
+seed	boxlane	ses	50000	0	0	50000
+seed	boxlane	q	0	2472	50000	0
+seed	boxlane	z	0	0	50000	0
+seed	boxlane	x	0	0	50000	0
+seed	boxlane	1	34215	13614	50000	0
+seed	boxlane	session 1	34215	13614	0	50000
+seed	boxtier	s	50000	0	50000	0
+seed	boxtier	se	50000	0	0	50000
+seed	boxtier	ses	50000	0	0	50000
+seed	boxtier	q	0	2472	50000	0
+seed	boxtier	z	0	0	50000	0
+seed	boxtier	x	0	0	50000	0
+seed	boxtier	1	34215	13614	50000	0
+seed	boxtier	session 1	34215	13614	0	50000
+seed	boxtitle	s	50000	0	50000	0
+seed	boxtitle	se	50000	0	0	50000
+seed	boxtitle	ses	50000	0	0	50000
+seed	boxtitle	q	0	2472	0	50000
+seed	boxtitle	z	0	0	0	50000
+seed	boxtitle	x	0	0	0	50000
+seed	boxtitle	1	34215	13614	34215	15785
+seed	boxtitle	session 1	34215	13614	0	50000
+seed	clean	s	50000	0	50000	0
+seed	clean	se	50000	0	0	50000
+seed	clean	ses	50000	0	0	50000
+seed	clean	q	0	2472	50000	0
+seed	clean	z	0	0	50000	0
+seed	clean	x	0	0	50000	0
+seed	clean	1	34215	13614	50000	0
+seed	clean	session 1	34215	13614	0	50000
+seed	finder	s	50000	0	0	50000
+seed	finder	se	50000	0	0	50000
+seed	finder	ses	50000	0	0	50000
+seed	finder	q	0	2472	0	50000
+seed	finder	z	0	0	0	50000
+seed	finder	x	0	0	0	50000
+seed	finder	1	34215	13614	0	50000
+seed	finder	session 1	34215	13614	0	50000
+seed	first	s	50000	0	0	50000
+seed	first	se	50000	0	0	50000
+seed	first	ses	50000	0	0	50000
+seed	first	q	0	2472	0	50000
+seed	first	z	0	0	0	50000
+seed	first	x	0	0	0	50000
+seed	first	1	34215	13614	0	50000
+seed	first	session 1	34215	13614	0	50000
+seed	firstmem	s	50000	0	0	50000
+seed	firstmem	se	50000	0	0	50000
+seed	firstmem	ses	50000	0	0	50000
+seed	firstmem	q	0	2472	0	50000
+seed	firstmem	z	0	0	0	50000
+seed	firstmem	x	0	0	0	50000
+seed	firstmem	1	34215	13614	0	50000
+seed	firstmem	session 1	34215	13614	0	50000
+seed	greedy	s	50000	0	0	50000
+seed	greedy	se	50000	0	0	50000
+seed	greedy	ses	50000	0	0	50000
+seed	greedy	q	0	2472	0	50000
+seed	greedy	z	0	0	0	50000
+seed	greedy	x	0	0	0	50000
+seed	greedy	1	34215	13614	0	50000
+seed	greedy	session 1	34215	13614	0	50000
+seed	greedydot	s	50000	0	0	50000
+seed	greedydot	se	50000	0	0	50000
+seed	greedydot	ses	50000	0	0	50000
+seed	greedydot	q	0	2472	0	50000
+seed	greedydot	z	0	0	0	50000
+seed	greedydot	x	0	0	0	50000
+seed	greedydot	1	34215	13614	0	50000
+seed	greedydot	session 1	34215	13614	0	50000
+seed	head	s	50000	0	50000	0
+seed	head	se	50000	0	0	50000
+seed	head	ses	50000	0	0	50000
+seed	head	q	0	2472	50000	0
+seed	head	z	0	0	50000	0
+seed	head	x	0	0	50000	0
+seed	head	1	34215	13614	50000	0
+seed	head	session 1	34215	13614	0	50000
+seed	lanedot	s	50000	0	50000	0
+seed	lanedot	se	50000	0	0	50000
+seed	lanedot	ses	50000	0	0	50000
+seed	lanedot	q	0	2472	50000	0
+seed	lanedot	z	0	0	50000	0
+seed	lanedot	x	0	0	50000	0
+seed	lanedot	1	34215	13614	50000	0
+seed	lanedot	session 1	34215	13614	0	50000
+seed	lean	s	50000	0	0	50000
+seed	lean	se	50000	0	0	50000
+seed	lean	ses	50000	0	0	50000
+seed	lean	q	0	2472	0	50000
+seed	lean	z	0	0	0	50000
+seed	lean	x	0	0	0	50000
+seed	lean	1	34215	13614	0	50000
+seed	lean	session 1	34215	13614	0	50000
+seed	memgreedy	s	50000	0	0	50000
+seed	memgreedy	se	50000	0	0	50000
+seed	memgreedy	ses	50000	0	0	50000
+seed	memgreedy	q	0	2472	0	50000
+seed	memgreedy	z	0	0	0	50000
+seed	memgreedy	x	0	0	0	50000
+seed	memgreedy	1	34215	13614	0	50000
+seed	memgreedy	session 1	34215	13614	0	50000
+seed	needle	s	50000	0	0	50000
+seed	needle	se	50000	0	0	50000
+seed	needle	ses	50000	0	0	50000
+seed	needle	q	0	2472	0	50000
+seed	needle	z	0	0	0	50000
+seed	needle	x	0	0	0	50000
+seed	needle	1	34215	13614	0	50000
+seed	needle	session 1	34215	13614	0	50000
+seed	off	s	50000	0	0	50000
+seed	off	se	50000	0	0	50000
+seed	off	ses	50000	0	0	50000
+seed	off	q	0	2472	0	50000
+seed	off	z	0	0	0	50000
+seed	off	x	0	0	0	50000
+seed	off	1	34215	13614	0	50000
+seed	off	session 1	34215	13614	0	50000
+seed	oneshot	s	50000	0	0	50000
+seed	oneshot	se	50000	0	0	50000
+seed	oneshot	ses	50000	0	0	50000
+seed	oneshot	q	0	2472	0	50000
+seed	oneshot	z	0	0	0	50000
+seed	oneshot	x	0	0	0	50000
+seed	oneshot	1	34215	13614	0	50000
+seed	oneshot	session 1	34215	13614	0	50000
+seed	plain	s	50000	0	0	50000
+seed	plain	se	50000	0	0	50000
+seed	plain	ses	50000	0	0	50000
+seed	plain	q	0	2472	0	50000
+seed	plain	z	0	0	0	50000
+seed	plain	x	0	0	0	50000
+seed	plain	1	34215	13614	0	50000
+seed	plain	session 1	34215	13614	0	50000
+seed	rf	s	50000	0	50000	0
+seed	rf	se	50000	0	0	50000
+seed	rf	ses	50000	0	0	50000
+seed	rf	q	0	2472	50000	0
+seed	rf	z	0	0	50000	0
+seed	rf	x	0	0	50000	0
+seed	rf	1	34215	13614	50000	0
+seed	rf	session 1	34215	13614	0	50000
+seed	scalar	s	50000	0	0	50000
+seed	scalar	se	50000	0	0	50000
+seed	scalar	ses	50000	0	0	50000
+seed	scalar	q	0	2472	0	50000
+seed	scalar	z	0	0	0	50000
+seed	scalar	x	0	0	0	50000
+seed	scalar	1	34215	13614	0	50000
+seed	scalar	session 1	34215	13614	0	50000
+seed	slim	s	50000	0	0	50000
+seed	slim	se	50000	0	0	50000
+seed	slim	ses	50000	0	0	50000
+seed	slim	q	0	2472	0	50000
+seed	slim	z	0	0	0	50000
+seed	slim	x	0	0	0	50000
+seed	slim	1	34215	13614	0	50000
+seed	slim	session 1	34215	13614	0	50000
+seed	tierc	s	50000	0	50000	0
+seed	tierc	se	50000	0	0	50000
+seed	tierc	ses	50000	0	0	50000
+seed	tierc	q	0	2472	50000	0
+seed	tierc	z	0	0	50000	0
+seed	tierc	x	0	0	50000	0
+seed	tierc	1	34215	13614	50000	0
+seed	tierc	session 1	34215	13614	0	50000
+seed	tokenall	s	50000	0	0	50000
+seed	tokenall	se	50000	0	0	50000
+seed	tokenall	ses	50000	0	0	50000
+seed	tokenall	q	0	2472	0	50000
+seed	tokenall	z	0	0	0	50000
+seed	tokenall	x	0	0	0	50000
+seed	tokenall	1	34215	13614	0	50000
+seed	tokenall	session 1	34215	13614	0	50000
+seed	tokenbox	s	50000	0	0	50000
+seed	tokenbox	se	50000	0	0	50000
+seed	tokenbox	ses	50000	0	0	50000
+seed	tokenbox	q	0	2472	0	50000
+seed	tokenbox	z	0	0	0	50000
+seed	tokenbox	x	0	0	0	50000
+seed	tokenbox	1	34215	13614	0	50000
+seed	tokenbox	session 1	34215	13614	0	50000
+seed	tokenfew	s	50000	0	0	50000
+seed	tokenfew	se	50000	0	0	50000
+seed	tokenfew	ses	50000	0	0	50000
+seed	tokenfew	q	0	2472	0	50000
+seed	tokenfew	z	0	0	0	50000
+seed	tokenfew	x	0	0	0	50000
+seed	tokenfew	1	34215	13614	0	50000
+seed	tokenfew	session 1	34215	13614	0	50000
+seed	tokeninline	s	50000	0	0	50000
+seed	tokeninline	se	50000	0	0	50000
+seed	tokeninline	ses	50000	0	0	50000
+seed	tokeninline	q	0	2472	0	50000
+seed	tokeninline	z	0	0	0	50000
+seed	tokeninline	x	0	0	0	50000
+seed	tokeninline	1	34215	13614	0	50000
+seed	tokeninline	session 1	34215	13614	0	50000
+seed	tokenonce	s	50000	0	0	50000
+seed	tokenonce	se	50000	0	0	50000
+seed	tokenonce	ses	50000	0	0	50000
+seed	tokenonce	q	0	2472	0	50000
+seed	tokenonce	z	0	0	0	50000
+seed	tokenonce	x	0	0	0	50000
+seed	tokenonce	1	34215	13614	0	50000
+seed	tokenonce	session 1	34215	13614	0	50000
+seed	tokenone	s	50000	0	0	50000
+seed	tokenone	se	50000	0	0	50000
+seed	tokenone	ses	50000	0	0	50000
+seed	tokenone	q	0	2472	0	50000
+seed	tokenone	z	0	0	0	50000
+seed	tokenone	x	0	0	0	50000
+seed	tokenone	1	34215	13614	0	50000
+seed	tokenone	session 1	34215	13614	0	50000
+seed	tuned	s	50000	0	50000	0
+seed	tuned	se	50000	0	0	50000
+seed	tuned	ses	50000	0	0	50000
+seed	tuned	q	0	2472	50000	0
+seed	tuned	z	0	0	50000	0
+seed	tuned	x	0	0	50000	0
+seed	tuned	1	34215	13614	50000	0
+seed	tuned	session 1	34215	13614	0	50000
+short	boxlane	s	37500	0	50000	0
+short	boxlane	se	25000	0	0	50000
+short	boxlane	ses	12500	0	0	50000
+short	boxlane	q	0	0	50000	0
+short	boxlane	z	0	0	50000	0
+short	boxlane	x	0	0	50000	0
+short	boxlane	1	23756	23019	50000	0
+short	boxlane	session 1	5048	6536	0	50000
+short	boxtier	s	37500	0	50000	0
+short	boxtier	se	25000	0	0	50000
+short	boxtier	ses	12500	0	0	50000
+short	boxtier	q	0	0	50000	0
+short	boxtier	z	0	0	50000	0
+short	boxtier	x	0	0	50000	0
+short	boxtier	1	23756	23019	50000	0
+short	boxtier	session 1	5048	6536	0	50000
+short	boxtitle	s	37500	0	37500	12500
+short	boxtitle	se	25000	0	0	50000
+short	boxtitle	ses	12500	0	0	50000
+short	boxtitle	q	0	0	0	50000
+short	boxtitle	z	0	0	0	50000
+short	boxtitle	x	0	0	0	50000
+short	boxtitle	1	23756	23019	23756	26244
+short	boxtitle	session 1	5048	6536	0	50000
+short	clean	s	37500	0	50000	0
+short	clean	se	25000	0	0	50000
+short	clean	ses	12500	0	0	50000
+short	clean	q	0	0	50000	0
+short	clean	z	0	0	50000	0
+short	clean	x	0	0	50000	0
+short	clean	1	23756	23019	50000	0
+short	clean	session 1	5048	6536	0	50000
+short	finder	s	37500	0	0	50000
+short	finder	se	25000	0	0	50000
+short	finder	ses	12500	0	0	50000
+short	finder	q	0	0	0	50000
+short	finder	z	0	0	0	50000
+short	finder	x	0	0	0	50000
+short	finder	1	23756	23019	0	50000
+short	finder	session 1	5048	6536	0	50000
+short	first	s	37500	0	0	50000
+short	first	se	25000	0	0	50000
+short	first	ses	12500	0	0	50000
+short	first	q	0	0	0	50000
+short	first	z	0	0	0	50000
+short	first	x	0	0	0	50000
+short	first	1	23756	23019	0	50000
+short	first	session 1	5048	6536	0	50000
+short	firstmem	s	37500	0	0	50000
+short	firstmem	se	25000	0	0	50000
+short	firstmem	ses	12500	0	0	50000
+short	firstmem	q	0	0	0	50000
+short	firstmem	z	0	0	0	50000
+short	firstmem	x	0	0	0	50000
+short	firstmem	1	23756	23019	0	50000
+short	firstmem	session 1	5048	6536	0	50000
+short	greedy	s	37500	0	0	50000
+short	greedy	se	25000	0	0	50000
+short	greedy	ses	12500	0	0	50000
+short	greedy	q	0	0	0	50000
+short	greedy	z	0	0	0	50000
+short	greedy	x	0	0	0	50000
+short	greedy	1	23756	23019	0	50000
+short	greedy	session 1	5048	6536	0	50000
+short	greedydot	s	37500	0	0	50000
+short	greedydot	se	25000	0	0	50000
+short	greedydot	ses	12500	0	0	50000
+short	greedydot	q	0	0	0	50000
+short	greedydot	z	0	0	0	50000
+short	greedydot	x	0	0	0	50000
+short	greedydot	1	23756	23019	0	50000
+short	greedydot	session 1	5048	6536	0	50000
+short	head	s	37500	0	50000	0
+short	head	se	25000	0	0	50000
+short	head	ses	12500	0	0	50000
+short	head	q	0	0	50000	0
+short	head	z	0	0	50000	0
+short	head	x	0	0	50000	0
+short	head	1	23756	23019	50000	0
+short	head	session 1	5048	6536	0	50000
+short	lanedot	s	37500	0	50000	0
+short	lanedot	se	25000	0	0	50000
+short	lanedot	ses	12500	0	0	50000
+short	lanedot	q	0	0	50000	0
+short	lanedot	z	0	0	50000	0
+short	lanedot	x	0	0	50000	0
+short	lanedot	1	23756	23019	50000	0
+short	lanedot	session 1	5048	6536	0	50000
+short	lean	s	37500	0	0	50000
+short	lean	se	25000	0	0	50000
+short	lean	ses	12500	0	0	50000
+short	lean	q	0	0	0	50000
+short	lean	z	0	0	0	50000
+short	lean	x	0	0	0	50000
+short	lean	1	23756	23019	0	50000
+short	lean	session 1	5048	6536	0	50000
+short	memgreedy	s	37500	0	0	50000
+short	memgreedy	se	25000	0	0	50000
+short	memgreedy	ses	12500	0	0	50000
+short	memgreedy	q	0	0	0	50000
+short	memgreedy	z	0	0	0	50000
+short	memgreedy	x	0	0	0	50000
+short	memgreedy	1	23756	23019	0	50000
+short	memgreedy	session 1	5048	6536	0	50000
+short	needle	s	37500	0	0	50000
+short	needle	se	25000	0	0	50000
+short	needle	ses	12500	0	0	50000
+short	needle	q	0	0	0	50000
+short	needle	z	0	0	0	50000
+short	needle	x	0	0	0	50000
+short	needle	1	23756	23019	0	50000
+short	needle	session 1	5048	6536	0	50000
+short	off	s	37500	0	0	50000
+short	off	se	25000	0	0	50000
+short	off	ses	12500	0	0	50000
+short	off	q	0	0	0	50000
+short	off	z	0	0	0	50000
+short	off	x	0	0	0	50000
+short	off	1	23756	23019	0	50000
+short	off	session 1	5048	6536	0	50000
+short	oneshot	s	37500	0	0	50000
+short	oneshot	se	25000	0	0	50000
+short	oneshot	ses	12500	0	0	50000
+short	oneshot	q	0	0	0	50000
+short	oneshot	z	0	0	0	50000
+short	oneshot	x	0	0	0	50000
+short	oneshot	1	23756	23019	0	50000
+short	oneshot	session 1	5048	6536	0	50000
+short	plain	s	37500	0	0	50000
+short	plain	se	25000	0	0	50000
+short	plain	ses	12500	0	0	50000
+short	plain	q	0	0	0	50000
+short	plain	z	0	0	0	50000
+short	plain	x	0	0	0	50000
+short	plain	1	23756	23019	0	50000
+short	plain	session 1	5048	6536	0	50000
+short	rf	s	37500	0	50000	0
+short	rf	se	25000	0	0	50000
+short	rf	ses	12500	0	0	50000
+short	rf	q	0	0	50000	0
+short	rf	z	0	0	50000	0
+short	rf	x	0	0	50000	0
+short	rf	1	23756	23019	50000	0
+short	rf	session 1	5048	6536	0	50000
+short	scalar	s	37500	0	0	50000
+short	scalar	se	25000	0	0	50000
+short	scalar	ses	12500	0	0	50000
+short	scalar	q	0	0	0	50000
+short	scalar	z	0	0	0	50000
+short	scalar	x	0	0	0	50000
+short	scalar	1	23756	23019	0	50000
+short	scalar	session 1	5048	6536	0	50000
+short	slim	s	37500	0	0	50000
+short	slim	se	25000	0	0	50000
+short	slim	ses	12500	0	0	50000
+short	slim	q	0	0	0	50000
+short	slim	z	0	0	0	50000
+short	slim	x	0	0	0	50000
+short	slim	1	23756	23019	0	50000
+short	slim	session 1	5048	6536	0	50000
+short	tierc	s	37500	0	50000	0
+short	tierc	se	25000	0	0	50000
+short	tierc	ses	12500	0	0	50000
+short	tierc	q	0	0	50000	0
+short	tierc	z	0	0	50000	0
+short	tierc	x	0	0	50000	0
+short	tierc	1	23756	23019	50000	0
+short	tierc	session 1	5048	6536	0	50000
+short	tokenall	s	37500	0	0	50000
+short	tokenall	se	25000	0	0	50000
+short	tokenall	ses	12500	0	0	50000
+short	tokenall	q	0	0	0	50000
+short	tokenall	z	0	0	0	50000
+short	tokenall	x	0	0	0	50000
+short	tokenall	1	23756	23019	0	50000
+short	tokenall	session 1	5048	6536	0	50000
+short	tokenbox	s	37500	0	0	50000
+short	tokenbox	se	25000	0	0	50000
+short	tokenbox	ses	12500	0	0	50000
+short	tokenbox	q	0	0	0	50000
+short	tokenbox	z	0	0	0	50000
+short	tokenbox	x	0	0	0	50000
+short	tokenbox	1	23756	23019	0	50000
+short	tokenbox	session 1	5048	6536	0	50000
+short	tokenfew	s	37500	0	0	50000
+short	tokenfew	se	25000	0	0	50000
+short	tokenfew	ses	12500	0	0	50000
+short	tokenfew	q	0	0	0	50000
+short	tokenfew	z	0	0	0	50000
+short	tokenfew	x	0	0	0	50000
+short	tokenfew	1	23756	23019	0	50000
+short	tokenfew	session 1	5048	6536	0	50000
+short	tokeninline	s	37500	0	0	50000
+short	tokeninline	se	25000	0	0	50000
+short	tokeninline	ses	12500	0	0	50000
+short	tokeninline	q	0	0	0	50000
+short	tokeninline	z	0	0	0	50000
+short	tokeninline	x	0	0	0	50000
+short	tokeninline	1	23756	23019	0	50000
+short	tokeninline	session 1	5048	6536	0	50000
+short	tokenonce	s	37500	0	0	50000
+short	tokenonce	se	25000	0	0	50000
+short	tokenonce	ses	12500	0	0	50000
+short	tokenonce	q	0	0	0	50000
+short	tokenonce	z	0	0	0	50000
+short	tokenonce	x	0	0	0	50000
+short	tokenonce	1	23756	23019	0	50000
+short	tokenonce	session 1	5048	6536	0	50000
+short	tokenone	s	37500	0	0	50000
+short	tokenone	se	25000	0	0	50000
+short	tokenone	ses	12500	0	0	50000
+short	tokenone	q	0	0	0	50000
+short	tokenone	z	0	0	0	50000
+short	tokenone	x	0	0	0	50000
+short	tokenone	1	23756	23019	0	50000
+short	tokenone	session 1	5048	6536	0	50000
+short	tuned	s	37500	0	50000	0
+short	tuned	se	25000	0	0	50000
+short	tuned	ses	12500	0	0	50000
+short	tuned	q	0	0	50000	0
+short	tuned	z	0	0	50000	0
+short	tuned	x	0	0	50000	0
+short	tuned	1	23756	23019	50000	0
+short	tuned	session 1	5048	6536	0	50000
