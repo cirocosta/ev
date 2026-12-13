@@ -69,8 +69,8 @@ turn; interrupt the turn separately to stop it.
 
 ## Token budget
 
-Goals run without a token cap unless one is set through `goal.set` or
-`goal.edit`. The cap counts reported input plus output tokens from turns
+Use `/goal --budget TOKENS OBJECTIVE` to set a token cap before the first
+turn. Goals run without a cap by default. The cap counts reported input plus output tokens from turns
 that opened while the goal was working. Cached input and reasoning are
 not added again. Missing usage counts as zero. This is not a hard
 spending ceiling: tokens are reported after provider calls. When a call
@@ -78,9 +78,11 @@ reaches the cap while the goal is still working, ev skips requested
 tools and asks for a short wrap-up without tools if needed. No automatic
 goal turn follows a spent cap.
 
-To continue a spent goal, use `goal.edit` to raise `token_budget` above
-recorded usage or set it to `0` to remove the cap, then resume. Editing
-does not start work or reset usage. A new goal starts fresh.
+To continue a spent goal, use `/goal budget TOKENS` with a cap above
+recorded usage or `/goal budget off` to remove the cap, then resume.
+The API equivalent is `goal.edit` with `token_budget`. Use `0` to
+remove the cap. Changing the budget preserves recorded usage. A new
+goal starts fresh.
 
 ## Controls
 
@@ -88,13 +90,16 @@ does not start work or reset usage. A new goal starts fresh.
 | --- | --- |
 | `/goal` | Show the current goal's objective, status, token usage, and last milestone in the terminal. |
 | `/goal OBJECTIVE` | Set a goal and start its first turn. |
+| `/goal --budget TOKENS OBJECTIVE` | Start a goal with a token cap. |
 | `/goal pause` | Pause continuation. |
 | `/goal resume` | Resume work; the model inspects what is already done. |
 | `/goal clear` | Clear the goal. |
-| `/goal edit OBJECTIVE` | Change the objective in the viewer. In the terminal `edit OBJECTIVE` is treated as a new objective. |
+| `/goal edit OBJECTIVE` | Change the current goal's objective in the viewer or terminal. |
+| `/goal budget TOKENS\|off` | Set or remove the current goal's token cap in the terminal. |
+| `/goal -- OBJECTIVE` | Start a goal with an objective that begins with a reserved goal command. |
 
 The desktop Goal section shows the state, reason, token budget, and full
-objective. Token-budget editing is API-only, including for iOS users. A fork does not copy the goal. [Plan mode](ev-view/planning.md)
+objective. A fork does not copy the goal. [Plan mode](ev-view/planning.md)
 can start a goal with the accepted plan as its objective.
 
 The [HTTP API](http-api-commands.md#goals) lists the command fields, exact

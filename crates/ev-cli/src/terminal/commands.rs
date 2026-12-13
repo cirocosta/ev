@@ -92,7 +92,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/goal [OBJECTIVE|pause|resume|clear]",
-                "Shows or manages the current goal. Give an objective to start a goal, or pause, resume or clear it.",
+                "Shows or manages the current goal. Give an objective to start a goal, or pause, resume or clear it. Use /goal --budget TOKENS OBJECTIVE to set a cap before the first turn. Use /goal edit OBJECTIVE to change the goal in place. Use /goal budget TOKENS to change the cap, or /goal budget off to remove it. Use /goal -- OBJECTIVE when the objective begins with a goal command.",
             ),
             (
                 "/compact",
@@ -161,6 +161,51 @@ fn goal_field(report: &mut String, value: &str) {
     for line in value.lines() {
         let _ = write!(report, "\n  {line}");
     }
+}
+
+fn goal_command(arguments: &str) -> std::result::Result<Command, &'static str> {
+    let (verb, rest) = arguments
+        .split_once(char::is_whitespace)
+        .map_or((arguments, ""), |(verb, rest)| (verb, rest.trim()));
+    Ok(match (verb, rest) {
+        ("pause", "") => Command::GoalPause(command::Empty {}),
+        ("resume", "") => Command::GoalResume(command::Empty {}),
+        ("clear", "") => Command::GoalClear(command::Empty {}),
+        ("edit", "") => return Err("usage: /goal edit OBJECTIVE"),
+        ("edit", objective) => Command::GoalEdit(command::GoalEdit {
+            objective: objective.to_owned(),
+            token_budget: None,
+        }),
+        ("budget", value) => {
+            let tokens = if value == "off" {
+                0
+            } else {
+                value
+                    .parse::<u64>()
+                    .map_err(|_| "usage: /goal budget TOKENS|off")?
+            };
+            Command::GoalEdit(command::GoalEdit {
+                token_budget: Some(tokens),
+                ..Default::default()
+            })
+        }
+        ("--budget", rest) => {
+            const USAGE: &str = "usage: /goal --budget TOKENS OBJECTIVE";
+            let (budget, objective) = rest.split_once(char::is_whitespace).ok_or(USAGE)?;
+            let tokens = budget.parse::<u64>().ok().filter(|n| *n > 0).ok_or(USAGE)?;
+            Command::GoalSet(command::GoalSet {
+                id: ev_client::new_input_id(),
+                objective: objective.trim().to_owned(),
+                token_budget: Some(tokens),
+            })
+        }
+        ("--", "") => return Err("usage: /goal -- OBJECTIVE"),
+        _ => Command::GoalSet(command::GoalSet {
+            id: ev_client::new_input_id(),
+            objective: if verb == "--" { rest } else { arguments }.to_owned(),
+            token_budget: None,
+        }),
+    })
 }
 
 fn name(syntax: &str) -> &str {
@@ -862,21 +907,25 @@ impl Ui<'_> {
         report
     }
 
-    fn change_goal(&self, text: &str) {
-        let objective = text.trim_start_matches("/goal").trim();
-        let command = match objective {
-            "pause" => Command::GoalPause(command::Empty {}),
-            "resume" => Command::GoalResume(command::Empty {}),
-            "clear" => Command::GoalClear(command::Empty {}),
-            _ => Command::GoalSet(command::GoalSet {
-                id: ev_client::new_input_id(),
-                objective: objective.to_owned(),
-                token_budget: None,
-            }),
+    fn change_goal(&mut self, text: &str) -> Result<bool> {
+        let command = match goal_command(text["/goal".len()..].trim()) {
+            Ok(command) => command,
+            Err(usage) => {
+                self.print(&format!("ev: {usage}. Draft kept."))?;
+                return Ok(false);
+            }
         };
-        self.action(Lane::Normal, move |client, id| {
-            no_session(client.command(&id, &command).map(drop))
-        });
+        let failure = Failure::Goal(text.to_owned());
+        if self
+            .schedule(Lane::Normal, failure, move |client, id| {
+                no_session(client.command(&id, &command).map(drop))
+            })
+            .is_err()
+        {
+            self.print("ev: request queue is full; draft kept")?;
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     fn navigate(
@@ -1053,7 +1102,11 @@ impl Ui<'_> {
                 }
             }
             ["/goal"] => self.report(&self.goal_status())?,
-            ["/goal", ..] => self.change_goal(text),
+            ["/goal", ..] => {
+                if !self.change_goal(text)? {
+                    return Ok(());
+                }
+            }
             ["/compact"] => self.compact(),
             ["/voice"] | ["/voice", "status" | "mute" | "unmute" | "off" | "stop"] => {
                 self.voice(words.get(1).copied().unwrap_or("start"));
@@ -1182,5 +1235,35 @@ mod tests {
         let warning = settled(&change, &models, "");
         assert!(warning.contains("model-7 and 392 more"), "{warning}");
         assert!(!warning.contains("model-8"), "{warning}");
+    }
+    #[test]
+    fn goal_edits_preserve_the_objective_or_budget_that_was_not_supplied() {
+        let Command::GoalEdit(edit) = goal_command("edit  First line\nSecond line").unwrap() else {
+            panic!("expected an edit");
+        };
+        assert_eq!(edit.objective, "First line\nSecond line");
+        assert_eq!(edit.token_budget, None);
+        for (arg, expected) in [("5000", 5000), ("off", 0)] {
+            let Command::GoalEdit(edit) = goal_command(&format!("budget {arg}")).unwrap() else {
+                panic!("expected a budget edit");
+            };
+            assert!(edit.objective.is_empty());
+            assert_eq!(edit.token_budget, Some(expected));
+        }
+        for invalid in ["edit", "budget", "budget -1", "budget 42 extra", "--"] {
+            assert!(goal_command(invalid).is_err(), "{invalid}");
+        }
+        let Command::GoalSet(set) = goal_command("-- edit the report").unwrap() else {
+            panic!("expected a new goal");
+        };
+        assert_eq!(set.objective, "edit the report");
+        let Command::GoalSet(set) = goal_command("--budget 5000  Check\nthen report").unwrap()
+        else {
+            panic!("expected a new goal");
+        };
+        assert_eq!(set.token_budget, Some(5000));
+        assert_eq!(set.objective, "Check\nthen report");
+        assert!(goal_command("--budget 0 Check").is_err());
+        assert!(goal_command("--budget 5000").is_err());
     }
 }

@@ -766,6 +766,13 @@ impl<'a> Ui<'a> {
                 }
             }
             Failure::Transition => self.transition = false,
+            Failure::Goal(text) => {
+                if definitive_refusal(error) && self.draft.is_empty() {
+                    self.recover_draft(&text);
+                } else if !definitive_refusal(error) {
+                    self.print("ev: goal change unconfirmed; check /goal before retrying")?;
+                }
+            }
             Failure::Fork(refused) => {
                 self.transition = false;
                 // a later /fork may start anew: an earlier try's fork would
