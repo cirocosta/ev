@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+mod runs;
 
 fn call(id: &str, name: &str, arguments: serde_json::Value) -> ToolCall {
     ToolCall {
@@ -12,12 +13,7 @@ fn outcome(text: &str) -> Outcome<'_> {
     Outcome {
         id: "c",
         text,
-        failed: false,
-        interrupted: false,
-        skipped: false,
-        facts: None,
-        run: None,
-        parsed: std::cell::OnceCell::new(),
+        ..Default::default()
     }
 }
 
@@ -221,6 +217,131 @@ fn shell_exit_and_error_are_visible_even_without_failed_flag() {
         let row = tools.finish("", &outcome(text), 100);
         assert!(row.contains(expected) && row.contains("sh1"), "{row}");
         assert!(!row.contains("private details"), "{row}");
+    }
+}
+
+#[test]
+fn shell_warning_keeps_the_reported_exit_and_surfaces_a_late_diagnostic() {
+    for (action, body, expected) in [
+        (
+            "run",
+            "one\ntwo\nthree\nfour\nerror[E0308]: mismatched types\n",
+            "error[E0308]",
+        ),
+        (
+            "poll",
+            "one\ntwo\nthree\nfour\nthread 'fixture' panicked at line 1\n",
+            "panicked",
+        ),
+        ("run", "error[E0308]: fixture\n", "error[E0308]"),
+    ] {
+        for width in [32, 56, 86] {
+            let mut tools = Tools::new(true);
+            tools.start(
+                "",
+                &call(
+                    "c",
+                    "shell",
+                    json!({"command":"check | cat", "action":action}),
+                ),
+                width,
+            );
+            let text = json!({"id":"sh4","running":false,"exit_code":0,
+                "warning":"hidden model guidance","output":body})
+            .to_string();
+            let shown = tools.finish_from("", &outcome(&text), width, true);
+            assert!(
+                shown.starts_with("! ")
+                    && shown.contains("exit 0")
+                    && shown.contains("check output"),
+                "{shown}"
+            );
+            assert!(
+                shown.contains("sh4") && !shown.contains("hidden") && !shown.contains("failed"),
+                "{shown}"
+            );
+            assert_eq!(shown.matches(expected).count(), 1, "{shown}");
+            if body.starts_with("one") {
+                let (_, tail) = shown.split_once("│ four").unwrap();
+                assert!(
+                    tail.contains("diagnostic") && tail.contains(expected),
+                    "{shown}"
+                );
+            }
+            assert!(shown.lines().all(|s| s.width() < width), "{shown}");
+        }
+    }
+}
+
+#[test]
+fn a_clipped_diagnostic_prefix_cannot_hide_a_different_error() {
+    let mut tools = Tools::new(true);
+    tools.start("", &call("c", "shell", json!({"command":"build"})), 24);
+    let text = json!({"id":"sh1", "running":false, "exit_code":2,
+        "output":"error[E0499]: cannot borrow more than once\n"})
+    .to_string();
+    let row = tools.finish_from("", &outcome(&text), 24, true);
+    assert!(row.contains("diagnostic") && row.contains("once"), "{row}");
+    assert!(row.lines().all(|line| line.width() < 24), "{row}");
+}
+
+#[test]
+fn a_shell_warning_does_not_turn_a_program_call_into_a_failure() {
+    let mut tools = Tools::new(true);
+    tools.start("", &program_call(), 80);
+    tools.start("p", &call("c", "shell", json!({"command":"check"})), 80);
+    let text = json!({"id":"sh2","running":false,"exit_code":0,
+        "warning":"possible mismatch","output":"error[E0308]: private fixture"})
+    .to_string();
+    let shown = tools.finish("p", &outcome(&text), 80);
+    assert!(
+        shown.contains("exit 0 | check output") && !shown.contains("private"),
+        "{shown}"
+    );
+    let program = tools.finish(
+        "",
+        &Outcome {
+            id: "p",
+            ..outcome("")
+        },
+        80,
+    );
+    assert!(
+        program.contains("1 call") && !program.contains("failed"),
+        "{program}"
+    );
+    for (action, result) in [
+        ("stop", outcome(&text)),
+        (
+            "run",
+            Outcome {
+                skipped: true,
+                ..outcome(&text)
+            },
+        ),
+        (
+            "poll",
+            Outcome {
+                interrupted: true,
+                ..outcome(&text)
+            },
+        ),
+        (
+            "run",
+            outcome(r#"{"id":"sh2","running":false,"exit_code":0,"warning":""}"#),
+        ),
+        (
+            "run",
+            outcome(r#"{"id":"sh2","running":false,"exit_code":2,"warning":"hint"}"#),
+        ),
+        (
+            "poll",
+            outcome(r#"{"id":"sh2","running":true,"warning":"hint"}"#),
+        ),
+    ] {
+        tools.start("", &call("c", "shell", json!({"action":action})), 80);
+        let row = tools.finish("", &result, 80);
+        assert!(!row.contains("check output"), "{row}");
     }
 }
 
@@ -1536,6 +1657,14 @@ fn a_narrow_shell_preview_keeps_the_filename_grapheme() {
         "id":"sh1", "running":false, "exit_code":0, "output":"snapshots/workers/👩🏽‍💻.snap"
     });
     let row = tools.finish_from("", &outcome(&envelope.to_string()), 25, true);
+    assert_eq!(row.lines().nth(1), Some("  │ snapshots/workers/…"));
+    assert!(row.lines().all(|line| feed::cells(line) < 25), "{row}");
+    tools.start(
+        "",
+        &call("c", "shell", json!({"command":"git ls-files"})),
+        26,
+    );
+    let row = tools.finish_from("", &outcome(&envelope.to_string()), 26, true);
     let expected = if feed::classic_xterm() {
         "  │ snapshots/workers/…"
     } else {

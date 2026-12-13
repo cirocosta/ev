@@ -53,9 +53,20 @@ struct Tail {
 }
 
 fn command_preview(command: &str) -> String {
-    let mut shown = String::new();
+    if command.is_empty() {
+        return String::new();
+    }
     let short = feed::grapheme_prefix(command, 256);
-    super::files::push_escaped(&mut shown, short);
+    let mut shown = if short
+        .chars()
+        .any(|c| c.is_control() || super::layout_control(c))
+    {
+        let mut text = String::from("Command (escaped): ");
+        super::files::push_escaped(&mut text, short);
+        text
+    } else {
+        format!("Command: {short}")
+    };
     if short.len() < command.len() {
         shown.push('…');
     }
@@ -274,7 +285,7 @@ impl Tail {
             Status::TrackingLost => text.push_str(" — tracking lost, exit unknown"),
         }
         if !command.is_empty() {
-            let _ = write!(text, "\nCommand: {command}");
+            let _ = write!(text, "\n{command}");
         }
         let bytes = self.bytes.make_contiguous();
         let start = bytes
@@ -345,12 +356,19 @@ pub(super) fn append_rows(shown: &mut String, text: &str, columns: Option<usize>
                 let gutter = if index == 0 { &first } else { &more };
                 let _ = write!(shown, "\n{gutter} {}", &body[range]);
             }
-        } else if let Some(command) = line.strip_prefix("Command: ")
-            && width >= 24
+        } else if let Some((label, _)) = line.split_once(": ")
+            && matches!(label, "Command" | "Command (escaped)")
         {
-            for (i, r) in feed::wrap(command, width - 9).into_iter().enumerate() {
-                let label = if i == 0 { "Command: " } else { "         " };
-                let _ = write!(shown, "\n  {label}{}", &command[r]);
+            let indent = if width >= label.len() + 12 {
+                label.len() + 2
+            } else {
+                0
+            };
+            let (label, command) = line.split_at(indent);
+            let ranges = feed::wrap_line(command, width - indent, feed::Wrap::Log);
+            for (i, r) in ranges.into_iter().enumerate() {
+                let prefix = if i == 0 { label } else { "" };
+                let _ = write!(shown, "\n  {prefix:indent$}{}", &command[r]);
             }
         } else {
             for r in feed::wrap(line, width) {
@@ -477,6 +495,26 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_backslashes_and_spaces_survive_command_preview_and_wrapping() {
+        let command = r"printf 'two  words\n' && cat dir/file\ name";
+        let preview = command_preview(command);
+        assert_eq!(preview, format!("Command: {command}"));
+        let mut shown = String::new();
+        append_rows(&mut shown, &preview, Some(30), false);
+        assert!(shown.lines().all(|s| feed::cells(s) < 30), "{shown}");
+        let joined: String = shown.lines().skip(1).map(|s| &s[11..]).collect();
+        assert_eq!(joined, command);
+        shown.clear();
+        append_rows(&mut shown, &preview, Some(15), false);
+        let narrow: String = shown.lines().skip(1).map(|s| &s[2..]).collect();
+        assert_eq!(narrow, preview);
+        assert_eq!(
+            command_preview("echo \\\nnext"),
+            r"Command (escaped): echo \\\nnext"
+        );
+    }
+
+    #[test]
     fn distinct_poll_and_stop_calls_join_chunks_and_keep_empty_completion() {
         let mut output = Output::default();
         turn(&mut output);
@@ -513,7 +551,7 @@ mod tests {
         );
         let text = output.display(false);
         assert!(text.contains("not live") && text.contains("exit -9 · stop requested"));
-        assert!(text.contains(r"Command: echo\nX\u{202e}"));
+        assert!(text.contains(r"Command (escaped): echo\nX\u{202e}"));
         assert_eq!(
             text.lines()
                 .filter(|line| line.starts_with("│ "))

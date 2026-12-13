@@ -35,6 +35,8 @@ pub struct ShellObservation {
     pub output: Option<ShellOutput>,
     pub running: Option<bool>,
     pub exit_code: Option<i64>,
+    /// The shell flagged failure-like text despite reporting exit zero.
+    pub output_warning: bool,
     pub truncated: bool,
 }
 
@@ -56,6 +58,8 @@ struct Parsed<'a> {
     id: Cow<'a, str>,
     #[serde(borrow)]
     output: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    warning: Option<&'a serde_json::value::RawValue>,
     running: Option<bool>,
     exit_code: Option<i64>,
     #[serde(default)]
@@ -64,6 +68,7 @@ struct Parsed<'a> {
 
 struct Observation {
     output: ShellOutput,
+    output_warning: bool,
     running: Option<bool>,
     exit_code: Option<i64>,
     truncated: bool,
@@ -216,6 +221,7 @@ fn decode(
         Some((
             Parsed {
                 id,
+                warning,
                 running,
                 exit_code,
                 truncated,
@@ -226,6 +232,12 @@ fn decode(
             Some(id),
             output.map(|output| Observation {
                 output,
+                // Read only the presence of a nonempty string, without
+                // retaining advice or rejecting an unknown warning shape.
+                output_warning: running == Some(false)
+                    && exit_code == Some(0)
+                    && warning
+                        .is_some_and(|raw| matches!(raw.get().as_bytes(), [b'"', _, .., b'"'])),
                 running,
                 exit_code,
                 truncated,
@@ -279,6 +291,9 @@ fn decode(
             seq,
             running,
             exit_code,
+            output_warning: running == Some(false)
+                && exit_code == Some(0)
+                && json.as_ref().is_some_and(|j| j.output_warning),
             truncated,
             output: json.map(|j| j.output),
         },
@@ -305,6 +320,7 @@ mod tests {
         #[derive(Deserialize)]
         struct Observation {
             output: String,
+            warning: Option<serde_json::Value>,
             running: Option<bool>,
             exit_code: Option<i64>,
             #[serde(default)]
@@ -354,6 +370,16 @@ mod tests {
                 seq: 1,
                 running,
                 exit_code,
+                output_warning: running == Some(false)
+                    && exit_code == Some(0)
+                    && json.as_ref().is_some_and(|j| {
+                        j.running == Some(false)
+                            && j.exit_code == Some(0)
+                            && j.warning
+                                .as_ref()
+                                .and_then(serde_json::Value::as_str)
+                                .is_some_and(|s| !s.is_empty())
+                    }),
                 truncated,
                 output: json.map(|j| j.output.into()),
             },
@@ -416,6 +442,11 @@ mod tests {
     fn single_pass_matches_two_pass_decoding() {
         let texts = [
             r#"{"id":"sh1","running":false,"exit_code":0,"output":"a\nb"}"#,
+            r#"{"id":"sh1","running":false,"exit_code":0,"output":"a","warning":"check"}"#,
+            r#"{"id":"sh1","running":false,"exit_code":0,"output":"a","warning":""}"#,
+            r#"{"id":"sh1","running":false,"exit_code":0,"output":"a","warning":{}}"#,
+            r#"{"id":"sh1","running":true,"exit_code":0,"output":"a","warning":"check"}"#,
+            r#"{"id":"sh1","running":false,"exit_code":1,"output":"a","warning":"check"}"#,
             r#"{"exit_code":0,"id":"sh1","output":"x","running":true,"truncated":true}"#,
             r#"{"id":"sh1","output":null,"exit_code":1}"#,
             r#"{"id":"sh1","exit_code":1}"#,
@@ -440,6 +471,11 @@ mod tests {
             Some(ShellFacts {
                 id: "sh1".into(),
                 exit_code: Some(0),
+                ..ShellFacts::default()
+            }),
+            Some(ShellFacts {
+                id: "sh1".into(),
+                exit_code: Some(1),
                 ..ShellFacts::default()
             }),
             Some(ShellFacts {

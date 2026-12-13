@@ -163,6 +163,108 @@ fn a_plan_update_shows_progress_without_reprinting_the_plan() {
 }
 
 #[test]
+fn a_recorded_shell_warning_survives_output_release_without_leaking_text() {
+    let mut events = vec![start("t")];
+    events.extend(process("r", &json!({"command":"cargo test"}), "sh9", None));
+    events.extend(poll("p", "sh9", Some(0)));
+    events.push(end("t", "done", ""));
+    let plain = history(&events);
+    for (warning, expected) in [
+        (json!("hidden advice"), true),
+        (json!(""), false),
+        (Value::Null, false),
+        (json!({"text":"hidden advice"}), false),
+    ] {
+        events[4]["message"]["text"] = json!(
+            json!({"id":"sh9","running":false,
+            "exit_code":0,"warning":warning,"output":"hidden fixture"})
+            .to_string()
+        );
+        let recorded = history(&events);
+        let shown = recorded.terminal(72, 1);
+        assert_eq!(shown.contains("exit 0 | check output"), expected, "{shown}");
+        assert_eq!(shown.starts_with("! run"), expected, "{shown}");
+        assert_eq!(shown.matches("sh9").count(), 1, "{shown}");
+        assert!(
+            !shown.contains("hidden") && !shown.contains("failed"),
+            "{shown}"
+        );
+        assert_eq!(recorded.text(), plain.text());
+        assert_eq!(turns(&recorded), turns(&plain));
+    }
+}
+
+#[test]
+fn recorded_test_outcomes_keep_commands_and_omit_arguments_and_messages() {
+    for (command, runner) in [
+        ("cargo test", "cargo"),
+        ("uv run pytest", "pytest"),
+        ("go test", "go"),
+        ("python3 -m pytest", "pytest"),
+    ] {
+        let [call, mut observation] = process(
+            "run",
+            &json!({"command":format!("{command} hidden")}),
+            "sh9",
+            Some(0),
+        );
+        observation["message"]["facts"]["tests"] = json!({
+            "runner":runner,
+            "totals":{"tests":4,"passed":3,"skipped":1},
+            "files":[{"cases":[{"name":"fixture","status":"pass","message":"hidden output"}]}]
+        });
+        let text = history(&[
+            start("t"),
+            call.clone(),
+            observation.clone(),
+            end("t", "done", ""),
+        ])
+        .terminal(96, 1);
+        assert!(
+            text.contains("3 passed, 1 skipped")
+                && text.contains(command)
+                && !text.contains("hidden"),
+            "{text}"
+        );
+        observation["message"]["facts"]["shell"]["truncated"] = json!(true);
+        let text = history(&[start("t"), call, observation, end("t", "done", "")]).terminal(96, 1);
+        assert!(
+            text.contains("output truncated") && !text.contains("passed"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_redacted_command_does_not_add_a_placeholder_line_in_a_split_pane() {
+    let mut events = vec![start("t")];
+    for i in 1..=8 {
+        events.extend(process(
+            &format!("c{i}"),
+            &json!({"command":"compile hidden && report"}),
+            &format!("sh{i}"),
+            Some(0),
+        ));
+    }
+    events.push(end("t", "done", ""));
+    let history = history(&events);
+    for width in [16, 20, 23, 32, 80] {
+        let text = history.terminal(width, 1);
+        assert_eq!(text.lines().count(), 8, "{text}");
+        assert!(
+            text.lines()
+                .all(|line| line.starts_with("· run") && line.width() < width),
+            "{text}"
+        );
+        assert_eq!(text.matches("[sh").count(), 8, "{text}");
+        assert!(
+            !text.contains("hidden") && !text.contains("shell command"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn shell_labels_omit_arguments_and_keep_the_recorded_process() {
     let mut events = vec![start("t")];
     for (i, command) in [

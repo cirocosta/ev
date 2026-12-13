@@ -666,7 +666,8 @@ def recorded_output():
     os.write(master, b'/shell cat shell-output # a long command that wraps')
     wait(lambda: '[shell]' in text() and 'wraps' in text(), 'shell draft')
     os.write(master, b'\r')
-    wait(lambda: '│ output-end' in text(), 'command output')
+    wait(lambda: '… /output sh1' in text(), 'recorded command hint')
+    assert '│ output-end' in text(), text()
     mark = len(raw)
     os.write(master, b'/output\r')
     wait(lambda: '│ output-end' in text(mark), 'recorded output')
@@ -676,7 +677,7 @@ def recorded_output():
     assert any(row.startswith('  ┊ ') for row in rows), rows
     assert ''.join(row[4:] for row in rows if row.startswith(('  │ ', '  ┊ '))) == line, rows
     mark = len(raw)
-    os.write(master, b'/shell echo newer')
+    os.write(master, b'/shell printf \'newer\\n\'')
     wait(lambda: '[shell]' in text(mark) and 'newer' in text(mark), 'second shell draft')
     os.write(master, b'\r')
     wait(lambda: '│ newer' in text(mark), 'second command output')
@@ -687,6 +688,17 @@ def recorded_output():
     mark = len(raw)
     os.write(master, b'/output\r')
     wait(lambda: '│ newer' in text(mark), 'most recent direct command')
+    assert 'Command: printf \'newer\\n\'' in text(mark), text(mark)
+    with open(os.path.join(root, 'build.log'), 'w', encoding='utf-8') as f:
+        f.write('one\ntwo\nthree\nfour\nerror[E0308]: mismatch\n')
+    mark = len(raw)
+    os.write(master, b'/shell cat build.log | cat')
+    wait(lambda: '[shell]' in text(mark) and 'build.log | cat' in text(mark), 'pipeline draft')
+    os.write(master, b'\r')
+    wait(lambda: 'diagnostic  error[E0308]' in text(mark), 'late diagnostic')
+    shown = text(mark)
+    assert 'exit 0 | check output' in shown and '… /output sh3' in shown, shown
+    assert shown.index('│ four') < shown.index('error[E0308]'), shown
     os.write(master, b'\x04')
     ended(process, 'detach')
 
@@ -750,13 +762,20 @@ def human_shell():
             start = len(raw) if fresh else 0
             if fresh:
                 process = client('resume', sid)
-                wait(lambda: '│ shell-last' in text(start), 'fresh replay of final poll')
-            os.write(master, b'\x04')
-            ended(process, 'detach')
+                wait(lambda: '… /output sh1' in text(start), 'fresh replay of final poll')
             shown = text(start)
-            for marker in ('│ shell-first', '│ shell-last', '│ 界\\u{202e}abc\\u{202c}', '[exit 7 |', '… preview truncated'):
+            for marker in ('│ shell-first', '│ shell-last', '│ 界\\u{202e}abc\\u{202c}', '[exit 7 | sh1]', '… /output sh1'):
                 assert shown.count(marker) == 1, (marker, shown)
             assert 'omitted-fifth' not in shown and 'ev: discarded' not in shown, shown
+            lookup = len(raw)
+            os.write(master, b'/output sh1\r')
+            wait(lambda: '│ omitted-fifth' in text(lookup), 'lookup after reconnect')
+            os.write(master, b'\x04')
+            ended(process, 'detach')
+            output = text(lookup)
+            assert 'Shell output sh1 — exit 7' in output, output
+            for marker in ('│ shell-first', '│ shell-last', '│ omitted-fifth'):
+                assert output.count(marker) == 1, (marker, output)
     finally:
         open(gate, 'a').close()
         if process.poll() is None:

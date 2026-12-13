@@ -1465,7 +1465,7 @@ impl<'a> Ui<'a> {
         let text = if let Some(nested) = event.codemode_call {
             self.tools.start(&nested.parent, &nested.call, width)
         } else if let Some(result) = event.codemode_result {
-            let outcome = compact::Outcome {
+            let mut outcome = compact::Outcome {
                 id: &result.call,
                 text: &result.text,
                 failed: result.failed,
@@ -1473,10 +1473,11 @@ impl<'a> Ui<'a> {
                 skipped: false,
                 facts: result.facts.as_deref(),
                 run: result.run.as_ref(),
-                parsed: std::cell::OnceCell::new(),
+                ..Default::default()
             };
-            self.recent_output
-                .record(&self.tools, &result.parent, &outcome, &self.state);
+            outcome.lookup =
+                self.recent_output
+                    .record(&self.tools, &result.parent, &outcome, &self.state);
             let mut text = self.tools.finish(&result.parent, &outcome, width);
             feed::attachments(&mut text, "", result.attachments.len());
             text
@@ -1491,7 +1492,7 @@ impl<'a> Ui<'a> {
         if let Some(message) = message {
             let width = usize::from(self.columns());
             let (kind, mut rendered) = if message.role == "tool" {
-                let result = compact::Outcome {
+                let mut result = compact::Outcome {
                     id: &message.tool_call_id,
                     text: &message.text,
                     failed: message.failed,
@@ -1499,12 +1500,13 @@ impl<'a> Ui<'a> {
                     skipped: message.skipped,
                     facts: message.facts.as_deref(),
                     run: message.run.as_ref(),
-                    parsed: std::cell::OnceCell::new(),
+                    ..Default::default()
                 };
                 if seq != 0 && message.human_shell {
                     self.recorded_output.result(&result);
                 }
-                self.recent_output
+                result.lookup = self
+                    .recent_output
                     .record(&self.tools, "", &result, &self.state);
                 (
                     feed::Kind::Detail,

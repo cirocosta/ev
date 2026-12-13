@@ -95,6 +95,7 @@ fn a_watcher_reads_recorded_direct_shell_output_beyond_the_preview() {
         );
         let (preview, output) = stdout.split_once("REQUEST RECORDED OUTPUT").unwrap();
         assert!(!preview.contains("last-recorded-line"), "{preview}");
+        assert!(preview.contains("… /output sh1"), "{preview}");
         assert!(output.contains("last-recorded-line"), "{output}");
         return;
     }
@@ -147,7 +148,7 @@ fn a_watcher_reads_recorded_direct_shell_output_beyond_the_preview() {
         record(&mut ui, kind, field, &body);
     }
     println!("REQUEST RECORDED OUTPUT");
-    ui.draft.set("/output");
+    ui.draft.set("/output sh1");
     press(&mut ui, KeyCode::Enter);
     quiet(&ui, &updates, &listener);
     assert_eq!(ui.controller, "other");

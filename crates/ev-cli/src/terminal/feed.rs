@@ -375,7 +375,13 @@ fn preview(text: &str, width: usize, lines: usize) -> String {
     bounded_preview(text, width, lines, text.len(), "… preview truncated")
 }
 
-fn bounded_preview(text: &str, width: usize, lines: usize, bytes: usize, notice: &str) -> String {
+pub(super) fn bounded_preview(
+    text: &str,
+    width: usize,
+    lines: usize,
+    bytes: usize,
+    notice: &str,
+) -> String {
     if width == 0 {
         return String::new();
     }
@@ -563,14 +569,19 @@ fn xterm_cells(grapheme: &str) -> usize {
     cells.max(first.width().unwrap_or(0) + chars.filter_map(UnicodeWidthChar::width).sum::<usize>())
 }
 
-pub(super) fn compact_shell_preview(value: &serde_json::Value, width: usize) -> Option<String> {
+pub(super) fn compact_shell_preview(
+    value: &serde_json::Value,
+    width: usize,
+    lookup: Option<&str>,
+) -> Option<String> {
     let (_, body) = shell_body(value)?;
+    let notice = lookup.map(|id| format!("… /output {id}"));
     Some(bounded_preview(
         body,
-        width.saturating_sub(4),
+        width.saturating_sub(5),
         4,
         4096,
-        "… preview truncated; /output",
+        notice.as_deref().unwrap_or("… preview truncated; /output"),
     ))
 }
 
@@ -1079,12 +1090,16 @@ mod tests {
         let value =
             serde_json::json!({"id":"sh1", "running":false, "output":"a\u{202e}界\u{202c}b\nnext"});
         assert_eq!(
-            compact_shell_preview(&value, 40).unwrap(),
+            compact_shell_preview(&value, 40, None).unwrap(),
             "a\\u{202e}界\\u{202c}b\nnext"
         );
         assert_eq!(
-            compact_shell_preview(&value, 16).unwrap(),
+            compact_shell_preview(&value, 17, None).unwrap(),
             "a\\u{202e}界…\nnext\n… truncated"
+        );
+        assert_eq!(
+            compact_shell_preview(&value, 16, None).unwrap(),
+            "a\\u{202e}…\nnext\n… truncated"
         );
     }
 
@@ -1097,7 +1112,7 @@ mod tests {
             (26, "… preview truncated"),
             (8, "…"),
         ] {
-            let text = compact_shell_preview(&envelope, width).unwrap();
+            let text = compact_shell_preview(&envelope, width, None).unwrap();
             assert_eq!(text.lines().last(), Some(last));
             assert_eq!(text.lines().count(), 5);
         }
@@ -1111,7 +1126,7 @@ mod tests {
     fn a_compact_shell_preview_bounds_even_zero_width_output() {
         let body = format!("a{}last", "\u{301}".repeat(3000));
         let value = serde_json::json!({"id":"sh1","running":false,"output":body});
-        let preview = compact_shell_preview(&value, 40).unwrap();
+        let preview = compact_shell_preview(&value, 40, None).unwrap();
         assert_eq!(preview, "… preview truncated; /output");
     }
 
@@ -1127,7 +1142,7 @@ mod tests {
             let first = "x".repeat(4096 - "\na\nb\n".len() - at_limit.len());
             let body = format!("{first}\na\nb\n{at_limit}{after}");
             let envelope = serde_json::json!({"id":"sh1","running":false,"output":body});
-            let preview = compact_shell_preview(&envelope, 40).unwrap();
+            let preview = compact_shell_preview(&envelope, 40, None).unwrap();
             assert_eq!(preview.lines().nth(3), Some(expected));
             assert!(preview.ends_with("… preview truncated; /output"));
         }
