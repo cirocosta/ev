@@ -932,6 +932,7 @@ fn bench_server_skill_request() {
         (100, 0, 0),
         (1000, 0, 0),
         (1000, 500, 0),
+        (1000, 1, 0),
         (1000, 0, 500),
     ]
     .into_iter()
@@ -946,7 +947,9 @@ fn bench_server_skill_request() {
             + 1;
         let time = records[at - 1]["time"].clone();
         records.splice(at..at, (0..count).map(|i| {
-            let body = if change > 0 && i >= change { &changed } else { &original };
+            // when change is one, every comparison reaches the final
+            // byte and still misses.
+            let body = if change > 0 && (i / change) % 2 == 1 { &changed } else { &original };
             json!({"time":time,"type":"message","message":{"role":"user","skill":"/work/draft/SKILL.md","text":body}})
         }));
         if cut > 0 {
@@ -968,7 +971,11 @@ fn bench_server_skill_request() {
             &format!("{count} change={change} cut={cut}"),
             count - cut,
             original.len(),
-            1 + usize::from(change > 0),
+            if change == 0 {
+                1
+            } else {
+                count.div_ceil(change)
+            },
         );
     }
     fs::remove_dir_all(root).unwrap();
