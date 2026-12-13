@@ -655,16 +655,42 @@ fn a_wake_during_the_initial_build_keeps_the_newer_directory() {
     assert_eq!(palette.enter(), Some(Target::Session(key(0))));
 }
 
+fn machine(name: &str) -> ev_live::MachineSnap {
+    ev_live::MachineSnap {
+        name: name.into(),
+        status: ev_live::MachineStatus::Connected,
+        sessions: 0,
+    }
+}
+
+#[test]
+fn an_old_session_build_cannot_undo_a_new_machine_selection() {
+    let mut palette = with_quit();
+    let gate = park_work(&palette, "build");
+    let rows = (0..1_000).map(|i| summary(i, "other")).collect();
+    let first = Arc::new(directory(&rows, 1));
+    palette.apply_input(Some(&first), false);
+    gate.next();
+    palette.apply_input(Some(&first), false);
+
+    let mut next = directory(&rows, 2);
+    next.machines = Arc::from([machine("new")]);
+    let next = Arc::new(next);
+    palette.query.set_text("machine:new");
+    palette.edit_field();
+    palette.apply_input(Some(&next), true);
+    let target = Some(Target::Machine("new".into()));
+    assert_eq!(palette.selected_target(), target);
+    drop(gate);
+    palette.settle();
+    assert_eq!(palette.enter(), target);
+}
+
 #[test]
 fn changing_machines_and_sessions_ranks_one_catalog() {
     let mut palette = with_quit();
     let count = rank::INLINE_MAX - 2;
     let mut rows: Tree<_> = (0..count).map(|i| summary(i, "other")).collect();
-    let machine = |name: &str| ev_live::MachineSnap {
-        name: name.into(),
-        status: ev_live::MachineStatus::Connected,
-        sessions: 0,
-    };
     let mut before = directory(&rows, 1);
     before.machines = Arc::from([machine("mac"), machine("gone")]);
     let before = Arc::new(before);

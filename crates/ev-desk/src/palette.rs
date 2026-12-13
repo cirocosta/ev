@@ -905,8 +905,15 @@ impl Palette {
             catalog.seen = Some((built.generation, built.rows));
             catalog.building = false;
             catalog.corpus = None;
-            let pending = catalog.after_build.take();
-            self.apply_input(pending.as_ref(), true);
+            // Catch up only the session rows. Replaying the entire snapshot
+            // can put back an obsolete machine list after a scope change.
+            if let Some(snap) = catalog.after_build.take()
+                && self.sessions_behind(snap.generation)
+            {
+                self.sync_sessions(&snap);
+            } else {
+                self.request();
+            }
             changed = true;
         }
         if let Some(files) = taken.files {
