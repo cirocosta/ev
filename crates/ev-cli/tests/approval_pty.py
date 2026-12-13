@@ -24,6 +24,7 @@ session = dict(id=sid, cwd=root, status="running", updated=stamp,
                model="fixture-model", effort="medium")
 decisions = []
 commands = []
+previews = []
 history = threading.Event()
 received = threading.Event()
 receipt = threading.Event()
@@ -53,10 +54,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/v1/voice/events":
             self.reply()
             stop.wait(15)
-        elif scenario == "navigation" and self.path.startswith((path + "/events?", other_path + "/events?")):
+        elif scenario == "preview" and self.path.startswith((path + "/file?", other_path + "/file?")):
+            previews.append(self.path)
+            if self.path.startswith(other_path):
+                body = "Current session preview"
+            elif len(previews) == 1:
+                history.set()
+                assert receipt.wait(15)
+                body = "First preview"
+            else:
+                replay.set()
+                assert advance.wait(15)
+                body = "Stale session preview"
+            self.reply({"path": "plan.md", "version": "v1", "content": body})
+        elif scenario in ("navigation", "preview") and self.path.startswith((path + "/events?", other_path + "/events?")):
             self.reply()
             current = other if self.path.startswith(other_path) else sid
             self.event("session", 1, session={"id": current, "cwd": root})
+            if scenario == "preview":
+                self.event("planning", 2, planning={"enabled": True})
             self.event("live", live={"controller": self.headers["X-Ev-Client"]})
             stop.wait(15)
         elif self.path.startswith(other_path + "/events?"):
@@ -151,6 +167,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if cmd["type"] == "control.claim":
             self.reply({})
             return
+        if scenario == "preview" and cmd["type"] == "goal.pause":
+            received.set()
+            self.reply({})
+            return
         assert self.path == path + "/commands" and cmd["type"] == "approval.decide", cmd
         decisions.append((cmd["approval"], cmd["approved"]))
         received.set()
@@ -233,6 +253,36 @@ def exercise(proc):
         wait("session: " + other)
         wait("\r\n> ")
         assert commands == ["control.claim", "control.claim"], commands
+        os.write(master, b"/quit\r")
+        assert proc.wait(timeout=5) == 0
+        return
+    if scenario == "preview":
+        wait("\r\n> ")
+        os.write(master, b"/plan show\r")
+        assert history.wait(5), previews
+        os.write(master, b"/goal pause\r")
+        assert received.wait(3), ("goal.pause waited behind the plan preview", commands)
+        os.write(master, b"/plan show\r")
+        wait("plan preview is already loading")
+        assert len(previews) == 1, previews
+        receipt.set()
+        wait("First preview")
+        wait("\r\n> ")
+        os.write(master, b"/plan show\r")
+        assert replay.wait(5), previews
+        os.write(master, ("/resume " + other + "\r").encode())
+        seen = wait("session: " + other) + wait("\r\n> ")
+        advance.set()
+        for _ in range(5):
+            os.write(master, b"/plan show\r")
+            end = time.monotonic() + .3
+            while time.monotonic() < end and b"Current session preview" not in raw:
+                if select.select([master], [], [], .05)[0]:
+                    raw.extend(os.read(master, 65536))
+            if b"Current session preview" in raw:
+                break
+        assert b"Stale session preview" not in seen + wait("Current session preview")
+        assert len(previews) == 3, previews
         os.write(master, b"/quit\r")
         assert proc.wait(timeout=5) == 0
         return
@@ -337,7 +387,7 @@ def exercise(proc):
     assert decisions == [("a", True)] * (2 if scenario == "refused" else 1), decisions
 
 
-if scenario == "navigation":
+if scenario in ("navigation", "preview"):
     session["status"] = "idle"
 if scenario == "observe":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)

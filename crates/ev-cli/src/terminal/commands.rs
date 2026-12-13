@@ -524,25 +524,40 @@ impl Ui<'_> {
         Ok(())
     }
 
-    fn show_plan(&self) -> Result<()> {
+    fn show_plan(&mut self) -> Result<()> {
         if self.reconnect != Reconnect::None {
             return self.print("ev: reconnecting; /plan show needs the saved file. Draft kept.");
         }
         let Some(planning) = &self.state.planning else {
             return self.print("ev: no plan yet. Use /plan on to start planning.");
         };
+        if self.plan_preview.strong_count() != 0 {
+            return self.print("ev: plan preview is already loading");
+        }
         let path = planning.path.clone();
+        let client = self.client.clone();
+        let id = self.session.id.clone();
         let report = self.reporter();
-        self.action(Lane::Normal, move |client, id| {
-            match client.file_working(&id, &path) {
-                Ok(working) => report(Update::PlanPreview(working.file)),
-                Err(error) if error.code() == Some("not_found") => report(Update::Print(
-                    "ev: no saved plan at this path yet. Ask the model to draft a plan.".into(),
-                )),
-                Err(error) => return Err(error.into()),
-            }
-            Ok(None)
-        });
+        // keep one preview per terminal even across session switches. the
+        // generation-tagged reporter discards output for a detached session.
+        let in_flight = std::sync::Arc::new(());
+        self.plan_preview = std::sync::Arc::downgrade(&in_flight);
+        if let Err(error) = std::thread::Builder::new()
+            .name("ev-plan-preview".into())
+            .spawn(move || {
+                let update = match client.file_working(&id, &path) {
+                    Ok(working) => Update::PlanPreview(working.file),
+                    Err(error) if error.code() == Some("not_found") => Update::Print(
+                        "ev: no saved plan at this path yet. Ask the model to draft a plan.".into(),
+                    ),
+                    Err(error) => Update::Print(format!("ev: {error}")),
+                };
+                report(update);
+                drop(in_flight);
+            })
+        {
+            self.print(&format!("ev: could not load plan preview: {error}"))?;
+        }
         Ok(())
     }
 

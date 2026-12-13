@@ -341,6 +341,14 @@ fn plan_preview_distinguishes_the_presented_revision_from_new_edits() {
 }
 
 #[test]
+fn a_pending_plan_preview_allows_goal_commands_and_drops_results_from_the_old_session() {
+    pty_script(
+        include_str!("approval_pty.py"),
+        &[&ev_protocol::API.to_string(), "preview"],
+    );
+}
+
+#[test]
 fn a_clipped_shell_draft_names_the_action_before_enter() {
     client_notice_case("shell_draft");
 }
