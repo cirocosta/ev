@@ -108,7 +108,8 @@ mod tests {
         for turn in ["first", "second"] {
             replay.turn();
             for index in 0..3 {
-                let (kind, text) = feed::assistant(&format!("## Reply {turn}-{index}\n\n{body}"));
+                let (kind, text) =
+                    feed::assistant(&format!("## Reply {turn}-{index}\n\n{body}"), false);
                 replay.push_block(Block::new(kind, text));
             }
         }
@@ -166,7 +167,13 @@ mod tests {
                 (Kind::Submission, "> human"),
                 (Kind::Context, "· memory receipt"),
                 (Kind::Detail, "· tool"),
-                (Kind::Assistant { source_bytes: 6 }, "answer"),
+                (
+                    Kind::Assistant {
+                        source_bytes: 6,
+                        commentary: false,
+                    },
+                    "answer",
+                ),
             ] {
                 let block = Block::new(kind, text.into());
                 replay.push_block(block);

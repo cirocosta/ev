@@ -1510,7 +1510,10 @@ impl<'a> Ui<'a> {
                         .finish_from("", &result, width, message.human_shell),
                 )
             } else if message.role == "assistant" {
-                feed::assistant(&replay::unmark(&message.text, &message.marks))
+                feed::assistant(
+                    &replay::unmark(&message.text, &message.marks),
+                    message.phase == "commentary" && !message.interrupted && !message.human_shell,
+                )
             } else {
                 let receipt = self
                     .compact

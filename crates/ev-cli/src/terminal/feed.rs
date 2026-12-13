@@ -14,7 +14,10 @@ pub(super) enum Kind {
     Submission,
     User,
     // the suffix holds literal client notices outside the Markdown document.
-    Assistant { source_bytes: usize },
+    Assistant {
+        source_bytes: usize,
+        commentary: bool,
+    },
     Context,
     Detail,
 }
@@ -30,7 +33,7 @@ impl Block {
     }
 }
 
-pub(super) fn assistant(text: &str) -> (Kind, String) {
+pub(super) fn assistant(text: &str, commentary: bool) -> (Kind, String) {
     let text = if text.trim().is_empty() { "" } else { text };
     let mut source = grapheme_prefix(text, 16 << 10);
     let omitted = &text[source.len()..];
@@ -54,7 +57,13 @@ pub(super) fn assistant(text: &str) -> (Kind, String) {
         rendered.push_str("\n  ");
         rendered.push_str(super::replay::TRUNCATED);
     }
-    (Kind::Assistant { source_bytes }, rendered)
+    (
+        Kind::Assistant {
+            source_bytes,
+            commentary,
+        },
+        rendered,
+    )
 }
 
 pub(super) fn attachments(text: &mut String, indent: &str, count: usize) {
@@ -77,7 +86,17 @@ impl Grouping {
     }
 
     pub fn append_at(&mut self, block: &Block, color: bool, columns: Option<usize>) -> String {
-        let dense = |kind| matches!(kind, Kind::Detail | Kind::Context);
+        let dense = |kind| {
+            matches!(kind, Kind::Detail | Kind::Context)
+                || (columns.is_some()
+                    && matches!(
+                        kind,
+                        Kind::Assistant {
+                            commentary: true,
+                            ..
+                        }
+                    ))
+        };
         let separate = self
             .0
             .is_some_and(|previous| !(dense(previous) && dense(block.kind)));
@@ -124,12 +143,19 @@ impl Grouping {
                 .join("\n"),
             Kind::Detail => styled(text, color),
             Kind::Submission | Kind::User => super::display_text(text),
-            Kind::Assistant { source_bytes } => {
+            Kind::Assistant {
+                source_bytes,
+                commentary,
+            } => {
                 let (source, notes) = text.split_at(source_bytes);
                 let mut reply = if source.is_empty() {
                     String::new()
                 } else if let Some(columns) = columns {
-                    super::markdown::render(source, columns, color)
+                    let mut body = super::markdown::render(source, columns, color);
+                    if commentary && body.starts_with("  ") {
+                        body.replace_range(..1, &paint("•", "90", color));
+                    }
+                    body
                 } else {
                     super::display_text(&self::block(" ", source))
                 };
@@ -803,10 +829,10 @@ mod tests {
     #[test]
     fn reply_boundaries_preserve_complete_crlf_lines_and_escape_bare_returns() {
         for (source, expected) in [("done\r\n\r\n", "done"), ("done\r", "done\r")] {
-            assert_eq!(assistant(source).1, expected);
+            assert_eq!(assistant(source, false).1, expected);
         }
         let input = format!("{}\r\nlast\r\nmore", "x".repeat((16 << 10) - 6));
-        assert!(assistant(&input).1.contains("\r\nlast\n"));
+        assert!(assistant(&input, false).1.contains("\r\nlast\n"));
     }
 
     #[test]
@@ -816,7 +842,7 @@ mod tests {
             "ab\n".repeat(5454),
             "xy".repeat(100)
         );
-        let (kind, source) = assistant(&text);
+        let (kind, source) = assistant(&text, false);
         let block = Block::new(kind, source);
         let output = Grouping::default().append_at(&block, false, Some(36));
         assert!(!output.contains("| Command"), "partial header");
@@ -826,14 +852,18 @@ mod tests {
         assert!(wide.ends_with(super::super::replay::TRUNCATED));
         // A long line still gets a full preview. Do not drop a complete line
         // just because the next character is a line break.
-        let (kind, _) = assistant(&"x".repeat(20 << 10));
+        let (kind, _) = assistant(&"x".repeat(20 << 10), false);
         assert_eq!(
             kind,
             Kind::Assistant {
-                source_bytes: 16 << 10
+                source_bytes: 16 << 10,
+                commentary: false
             }
         );
-        let (_, end) = assistant(&format!("{}\nlast\nmore", "x".repeat((16 << 10) - 5)));
+        let (_, end) = assistant(
+            &format!("{}\nlast\nmore", "x".repeat((16 << 10) - 5)),
+            false,
+        );
         assert!(end.contains("\nlast\n"));
     }
 
@@ -882,7 +912,10 @@ mod tests {
         for kind in [
             Kind::Submission,
             Kind::User,
-            Kind::Assistant { source_bytes: 3 },
+            Kind::Assistant {
+                source_bytes: 3,
+                commentary: false,
+            },
             Kind::Context,
             Kind::Detail,
         ] {
