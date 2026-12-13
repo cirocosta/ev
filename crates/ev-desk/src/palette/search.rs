@@ -6,11 +6,18 @@
 use std::ops::Range;
 
 pub(crate) fn fold(text: &str) -> String {
-    if text.is_ascii() {
-        text.to_ascii_lowercase()
+    let mut folded = String::with_capacity(text.len());
+    fold_into(text, &mut folded);
+    folded
+}
+
+fn fold_into(text: &str, folded: &mut String) {
+    // context joins ASCII labels with uncased middle dots.
+    if text.is_ascii() || text.split('·').all(str::is_ascii) {
+        let start = folded.len();
+        folded.push_str(text);
+        folded[start..].make_ascii_lowercase();
     } else {
-        // even an ASCII session has middle dots in its context
-        let mut folded = String::with_capacity(text.len());
         for ch in text.chars() {
             if ch.is_ascii() {
                 folded.push(ch.to_ascii_lowercase());
@@ -18,7 +25,6 @@ pub(crate) fn fold(text: &str) -> String {
                 folded.extend(ch.to_lowercase());
             }
         }
-        folded
     }
 }
 
@@ -63,105 +69,38 @@ impl Rank {
     }
 }
 
-/// Folded fields and the best position of each ASCII letter and digit.
-/// A byte addresses the name followed by the metadata, with 255 reserved
-/// for a miss. Index the name even when the metadata does not fit.
+/// Lowercase search fields.
 #[derive(Clone, Debug)]
 pub(super) struct Fields {
-    name: Box<str>,
-    metadata: Box<str>,
-    positions: [u8; 36],
-}
-
-const MAX_LEN: usize = u8::MAX as usize;
-const ABSENT: u8 = u8::MAX;
-
-fn letter(byte: u8) -> Option<usize> {
-    match byte {
-        b'a'..=b'z' => Some(usize::from(byte - b'a')),
-        b'0'..=b'9' => Some(26 + usize::from(byte - b'0')),
-        _ => None,
-    }
+    // both fields share an allocation. lowercase can change the split point.
+    folded: Box<str>,
+    name_len: usize,
 }
 
 impl Fields {
     pub fn new(name: &str, metadata: &str) -> Self {
-        let name = fold(name).into_boxed_str();
-        let metadata = fold(metadata).into_boxed_str();
-        let mut positions = [ABSENT; 36];
-        let mut seen = 0u64;
-        for (base, field) in [(0, &name), (name.len(), &metadata)] {
-            if base + field.len() > MAX_LEN {
-                break;
-            }
-            // a name hit beats every metadata hit. within a field
-            // the first word start beats any earlier inner match.
-            let mut fixed = seen;
-            for (at, byte) in field.bytes().enumerate() {
-                let Some(slot) = letter(byte) else { continue };
-                let bit = 1u64 << slot;
-                if fixed & bit != 0 {
-                    continue;
-                }
-                if boundary(field, at) {
-                    fixed |= bit;
-                } else if seen & bit != 0 {
-                    continue;
-                }
-                positions[slot] = u8::try_from(base + at).expect("short field");
-                seen |= bit;
-            }
-        }
+        let mut folded = String::with_capacity(name.len() + metadata.len());
+        fold_into(name, &mut folded);
+        let name_len = folded.len();
+        // an expanding name can leave too little room for a long context.
+        folded.reserve_exact(metadata.len());
+        fold_into(metadata, &mut folded);
         Self {
-            name,
-            metadata,
-            positions,
+            folded: folded.into_boxed_str(),
+            name_len,
         }
     }
 
     fn find(&self, token: &str) -> Option<(bool, Match)> {
-        if let &[byte] = token.as_bytes()
-            && let Some(slot) = letter(byte)
-            && self.name.len() <= MAX_LEN
-        {
-            let position = self.positions[slot];
-            if position == ABSENT {
-                if self.name.len() + self.metadata.len() > MAX_LEN {
-                    return score(&self.metadata, token).map(|found| (true, found));
-                }
-                return None;
-            }
-            let at = usize::from(position);
-            let metadata = at >= self.name.len();
-            let (field, start) = if metadata {
-                (&self.metadata, at - self.name.len())
-            } else {
-                (&self.name, at)
-            };
-            let class = if start == 0 {
-                u8::from(field.len() != 1)
-            } else {
-                2 + u8::from(!boundary(field, start))
-            };
-            return Some((
-                metadata,
-                Match {
-                    class,
-                    start,
-                    end: start + 1,
-                    gaps: 0,
-                    boundaries: 0,
-                },
-            ));
-        }
-        score(&self.name, token)
+        let (name, metadata) = self.folded.split_at(self.name_len);
+        score(name, token)
             .map(|found| (false, found))
-            .or_else(|| score(&self.metadata, token).map(|found| (true, found)))
+            .or_else(|| score(metadata, token).map(|found| (true, found)))
     }
 
     pub fn rank(&self, query: &Query) -> Option<Rank> {
         let mut rank = Rank {
-            not_exact: self.name.as_ref() != query.text,
+            not_exact: self.name_len != query.text.len() || !self.folded.starts_with(&query.text),
             ..Rank::default()
         };
         for token in &query.tokens {
@@ -211,13 +150,13 @@ fn score(key: &str, query: &str) -> Option<Match> {
     // a single ASCII byte cannot overlap itself or span gaps. only
     // inspect word boundaries where the byte actually occurs.
     if let &[byte] = query.as_bytes() {
-        let mut hits = key.match_indices(char::from(byte));
-        let (first, _) = hits.next()?;
+        let mut hits = memchr::memchr_iter(byte, key.as_bytes());
+        let first = hits.next()?;
         if boundary(key, first) {
             return Some(contiguous(2, first));
         }
-        return Some(match hits.find(|&(at, _)| boundary(key, at)) {
-            Some((at, _)) => contiguous(2, at),
+        return Some(match hits.find(|&at| boundary(key, at)) {
+            Some(at) => contiguous(2, at),
             None => contiguous(3, first),
         });
     }
@@ -238,22 +177,21 @@ fn score(key: &str, query: &str) -> Option<Match> {
         return Some(contiguous(3, first));
     }
     // one greedy pass, with no alignment enumeration or per-candidate allocation.
-    let mut chars = key.char_indices().enumerate();
     let mut start = None;
-    let mut previous = 0;
     let mut gaps = 0;
     let mut boundaries = 0;
     let mut end = 0;
     for wanted in query.chars() {
-        let (position, (at, c)) = chars.find(|(_, (_, c))| *c == wanted)?;
+        let rest = &key[end..];
+        let offset = rest.find(wanted)?;
+        let at = end + offset;
         if start.is_some() {
-            gaps += position - previous - 1;
+            gaps += rest[..offset].chars().count();
         } else {
             start = Some(at);
         }
         boundaries += usize::from(!boundary(key, at));
-        previous = position;
-        end = at + c.len_utf8();
+        end = at + wanted.len_utf8();
     }
     Some(Match {
         class: 4,
@@ -414,6 +352,19 @@ mod tests {
     }
 
     #[test]
+    fn the_split_follows_expanding_lowercase_without_joining_fields() {
+        let fields = Fields::new("İ", "A");
+        assert_eq!(fields.find("a"), Some((true, score("a", "a").unwrap())));
+        assert_eq!(fields.find("i\u{307}a"), None);
+        assert_eq!(fields.find("ia"), None);
+        assert_eq!(
+            fields.rank(&Query::new("İ")).unwrap().reason(),
+            "Exact name"
+        );
+        assert_eq!(fold("A · B·C · Z"), "a · b·c · z");
+    }
+
+    #[test]
     fn golden_exact_names_and_fields() {
         assert_eq!(
             ranked(
@@ -449,25 +400,27 @@ mod tests {
     }
 
     #[test]
-    fn indexed_positions_agree_with_name_then_metadata_matching() {
+    fn single_letters_agree_with_name_then_metadata_matching() {
         let check = |name: &str, metadata: &str| {
             let fields = Fields::new(name, metadata);
+            let (name, metadata) = (fold(name), fold(metadata));
             for byte in (b'a'..=b'z').chain(b'0'..=b'9') {
                 let token = char::from(byte).to_string();
-                let expected = score(&fields.name, &token)
+                let expected = score(&name, &token)
                     .map(|hit| (false, hit))
-                    .or_else(|| score(&fields.metadata, &token).map(|hit| (true, hit)));
+                    .or_else(|| score(&metadata, &token).map(|hit| (true, hit)));
                 assert_eq!(fields.find(&token), expected, "{token} {fields:?}");
             }
         };
         check("A", "abc");
         check("", "A");
         check("aZ", "z");
+        check("πz", "z é1·1µ2");
         check("9a1x1·1", "1 0 2");
         check("", "9");
         check("İtem·aBC éz_z z", "item a");
         check("資料", "xyz-y z");
-        for len in [MAX_LEN - 1, MAX_LEN, MAX_LEN + 1, 32_768] {
+        for len in [2, 256, 32_768] {
             let tail = format!("{}z", "a".repeat(len - 1));
             check(&tail, "");
             check("", &tail);
@@ -476,17 +429,15 @@ mod tests {
     }
 
     #[test]
-    fn the_index_keeps_short_names_when_context_overflows() {
-        let last = format!("{} z", "a".repeat(248));
-        let fields = Fields::new("title", &last);
-        assert_eq!(fields.positions[letter(b'z').unwrap()], 254);
-        assert_eq!(fields.find("z"), Some((true, score(&last, "z").unwrap())));
-
-        let longer = format!("{last}x");
-        let fields = Fields::new("title", &longer);
-        assert_eq!(fields.positions[letter(b't').unwrap()], 0);
-        assert_eq!(fields.find("x"), Some((true, score(&longer, "x").unwrap())));
-        assert_eq!(fields.find("q"), None);
+    fn long_context_preserves_name_hits() {
+        let fields = Fields::new("title", &format!("{}·i x", "a".repeat(32_768)));
+        // an inner name match takes priority even over a context word start.
+        let (metadata, hit) = fields.find("i").unwrap();
+        assert!(!metadata);
+        assert_eq!((hit.class, hit.start), (3, 1));
+        let (metadata, hit) = fields.find("x").unwrap();
+        assert!(metadata);
+        assert_eq!((hit.class, hit.start), (2, 32_772));
     }
 
     #[test]
@@ -537,6 +488,15 @@ mod tests {
         assert!(score(&long, "aaaab").is_none());
         assert!(score(&long, "a_a").is_none());
         assert!(score(&long, "aaaa").is_some());
+    }
+
+    #[test]
+    fn abbreviation_gaps_count_characters_while_the_range_counts_bytes() {
+        let hit = score("λ·a.短b-éx", "abé").unwrap();
+        assert_eq!(
+            (hit.class, hit.gaps, hit.boundaries, hit.start, hit.end),
+            (4, 3, 1, 4, 13)
+        );
     }
 
     #[test]
