@@ -581,7 +581,7 @@ fn a_result_for_a_superseded_query_is_never_shown() {
     assert!(palette.current());
     // the first query's best row would have been "session 1999"
     assert_eq!(labels(&palette)[0], "session 7");
-    assert_eq!(palette.parsed().text, "session 7");
+    assert_eq!(palette.parsed().text(), "session 7");
     assert_eq!(palette.top(), 0);
     assert_eq!(palette.selected(), Some(0));
     assert!(palette.take_queued_enter());
