@@ -53,6 +53,8 @@ pub(super) struct Outcome<'a> {
     pub skipped: bool,
     pub facts: Option<&'a Facts>,
     pub run: Option<&'a Run>,
+    // A direct preview can name a lookup only after Recent accepts the observation.
+    pub indexed: bool,
     pub parsed: std::cell::OnceCell<Option<serde_json::Value>>,
 }
 
@@ -376,7 +378,8 @@ impl Summary {
         {
             self.duration = Some(shell.duration_ms);
         }
-        let output = preview_width.and_then(|width| feed::compact_shell_preview(value?, width));
+        let output = preview_width
+            .and_then(|width| feed::compact_shell_preview(value?, width, result.indexed));
         if output.is_none()
             && self.reason.is_empty()
             && (result.failed

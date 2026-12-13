@@ -22,7 +22,7 @@ fn record(
     id: &str,
     value: &Value,
     state: &State,
-) {
+) -> bool {
     let facts = Facts {
         shell: Some(ShellFacts {
             id: id.into(),
@@ -38,9 +38,10 @@ fn record(
         ..Default::default()
     };
     let before = SHELL_DECODES.get();
-    recent.record(tools, parent, &result, state);
+    let indexed = recent.record(tools, parent, &result, state);
     tools.finish(parent, &result, 80);
     assert!(SHELL_DECODES.get() - before <= 1);
+    indexed
 }
 
 fn running(id: &str, output: &str) -> Value {
@@ -135,7 +136,14 @@ fn malformed_and_foreign_results_never_supply_recorded_output() {
         ),
     ] {
         start(&mut tools, "", args);
-        record(&mut recent, &mut tools, parent, facts_id, &result, &state);
+        assert!(!record(
+            &mut recent,
+            &mut tools,
+            parent,
+            facts_id,
+            &result,
+            &state
+        ));
         assert!(recent.0.is_empty(), "{result}");
         tools.clear();
     }

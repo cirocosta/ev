@@ -12,12 +12,7 @@ fn outcome(text: &str) -> Outcome<'_> {
     Outcome {
         id: "c",
         text,
-        failed: false,
-        interrupted: false,
-        skipped: false,
-        facts: None,
-        run: None,
-        parsed: std::cell::OnceCell::new(),
+        ..Default::default()
     }
 }
 
