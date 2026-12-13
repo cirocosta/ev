@@ -1218,7 +1218,7 @@ fn fetch_after_fold(run: &mut Run) {
 }
 
 /// What an open palette is measured over.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Over {
     /// The All scope, nothing typed.
     Empty,
@@ -1239,9 +1239,35 @@ impl Over {
             Self::Files => None,
         }
     }
+}
 
-    fn made_progress(self, generations: u64, ranked_generations: u32) -> bool {
-        generations > 0 && (self == Self::Files || ranked_generations > 0)
+// allow coalescing, but reject a quarter of the round's worth of directory
+// changes without a single new result. idle ticks do not add to the gap.
+const RANK_STALL: usize = PALETTE_SAMPLES / 4;
+
+#[derive(Default)]
+struct PaletteProgress {
+    generations: usize,
+    ranked: usize,
+    pending: usize,
+    longest: usize,
+}
+
+impl PaletteProgress {
+    fn observe(&mut self, changed: bool, adopted: bool) {
+        self.generations += usize::from(changed);
+        if adopted {
+            self.ranked += 1;
+            self.pending = 0;
+        } else if changed {
+            self.pending += 1;
+            self.longest = self.longest.max(self.pending);
+        }
+    }
+
+    fn advanced(&self, over: Over) -> bool {
+        self.generations > 0
+            && (over == Over::Files || (self.ranked > 0 && self.longest < RANK_STALL))
     }
 }
 
@@ -1365,10 +1391,10 @@ fn palette_run(sessions: usize, over: Over, change: bool, run: &mut Run) {
         palette_world(spec, over, bench);
         bench.take_palette_wakes();
         let mut sums = Sums::default();
-        let (mut built, mut worst, mut generations) = (0u64, 0u64, 0u64);
+        let (mut built, mut worst) = (0u64, 0u64);
         let mut last = bench.desk().sidebar().snapshot().generation;
         let mut ranked = ranked_version(bench, over, sessions);
-        let mut ranked_generations = 0u32;
+        let mut progress = PaletteProgress::default();
         for _ in 0..PALETTE_SAMPLES {
             let before = crate::palette::built_here();
             bench.palette_tick();
@@ -1378,26 +1404,37 @@ fn palette_run(sessions: usize, over: Over, change: bool, run: &mut Run) {
             built += now;
             worst = worst.max(now);
             let generation = bench.desk().sidebar().snapshot().generation;
-            generations += u64::from(generation != last);
-            last = generation;
             let next = ranked_version(bench, over, sessions);
-            ranked_generations += u32::from(next != ranked);
+            progress.observe(generation != last, next != ranked);
+            last = generation;
             ranked = next;
         }
         if change {
-            // notes describe only the best round. reject a stalled
-            // directory or a retained warmup listing in any round.
+            // the gauge keeps only the best round's notes. log each
+            // measured round after collecting its last frame.
+            if over != Over::Files {
+                if !run.warming() {
+                    eprintln!(
+                        "palette {over:?} {sessions}: directory={} ranked={} longest_rank_gap={}",
+                        progress.generations, progress.ranked, progress.longest
+                    );
+                }
+                run.note("longest_rank_gap", progress.longest as f64);
+            }
             assert!(
-                over.made_progress(generations, ranked_generations),
-                "palette stalled with {generations} directory changes and {ranked_generations} ranked changes"
+                progress.advanced(over),
+                "palette {over:?} stalled with {} directory changes, {} ranked changes and a gap of {}",
+                progress.generations,
+                progress.ranked,
+                progress.longest
             );
             bench.take_palette_wakes().notes(run);
         }
         let palette = bench.desk().palette().expect("open palette");
         run.note("ranked_sessions", palette.ranked_sessions() as f64);
-        run.note("ranked_generations", f64::from(ranked_generations));
+        run.note("ranked_generations", progress.ranked as f64);
         run.note("sessions", sessions as f64);
-        run.note("generations", generations as f64);
+        run.note("generations", progress.generations as f64);
         run.note(
             "items_built_per_frame",
             built as f64 / PALETTE_SAMPLES as f64,

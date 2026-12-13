@@ -69,8 +69,12 @@ generation changed and `ranked_generations` counts frames where the
 displayed corpus changed. A frame can retain an older complete result
 while its replacement is pending. Several updates can count as one.
 Every changing round must see a new sidebar generation. All and query
-must also adopt a new ranked corpus during that round. These checks
-apply even to rounds whose notes the report omits.
+must adopt a new ranked corpus and stay below 50 directory advances
+without an adoption (a quarter of the 200 samples). Each advance counts
+once. Idle ticks neither increase nor reset the gap. An adoption resets
+the gap, even on a tick without a directory change. The runner prints
+`longest_rank_gap` for each timed All and query round on stderr. The JSON
+notes describe the best round. The checks apply to warmup too.
 
 `desk.machine_page` waits for the completed poll outside the sample.
 It requests a frame explicitly and verifies that the timed frame adopted
