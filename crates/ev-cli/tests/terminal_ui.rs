@@ -676,7 +676,7 @@ def recorded_output():
     assert any(row.startswith('  ┊ ') for row in rows), rows
     assert ''.join(row[4:] for row in rows if row.startswith(('  │ ', '  ┊ '))) == line, rows
     mark = len(raw)
-    os.write(master, b'/shell echo newer')
+    os.write(master, b'/shell printf \'newer\\n\'')
     wait(lambda: '[shell]' in text(mark) and 'newer' in text(mark), 'second shell draft')
     os.write(master, b'\r')
     wait(lambda: '│ newer' in text(mark), 'second command output')
@@ -687,6 +687,7 @@ def recorded_output():
     mark = len(raw)
     os.write(master, b'/output\r')
     wait(lambda: '│ newer' in text(mark), 'most recent direct command')
+    assert 'Command: printf \'newer\\n\'' in text(mark), text(mark)
     os.write(master, b'\x04')
     ended(process, 'detach')
 
