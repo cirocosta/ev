@@ -1,0 +1,47 @@
+{
+  "note": "",
+  "cases": {
+    "desk.palette_query_50k": {
+      "p50_ns": 71000,
+      "p95_ns": 94375,
+      "p99_ns": 127084,
+      "max_ns": 175750,
+      "samples": 200,
+      "pooled_samples": 600,
+      "over_8ms": 0,
+      "over_16ms": 0,
+      "allocs": 9,
+      "allocs_max": 47,
+      "allocs_total": 5862,
+      "alloc_bytes": 322,
+      "instructions": 264437,
+      "notes": {
+        "allocs_per_frame": 9.725,
+        "allocs_worst_frame": 20.0,
+        "build_us": 53.87933,
+        "draw_calls": 0.0,
+        "generations": 200.0,
+        "gpu_frames": 0.0,
+        "hash_us": 0.027489999999999997,
+        "input_us": 0.0,
+        "instances": 0.0,
+        "items_built_per_frame": 1.51,
+        "items_built_worst_frame": 14.0,
+        "layout_us": 2.94794,
+        "paint_us": 9.41376,
+        "ranked_generations": 199.0,
+        "ranked_sessions": 50000.0,
+        "render_us": 2.517315,
+        "retire_caller_frees": 0.0,
+        "retire_peak_backlog": 2.0,
+        "retire_runtime_frees": 723.0,
+        "sessions": 50000.0,
+        "submitted_frames": 0.0,
+        "wake_allocs_per_frame": 24.395,
+        "wake_instructions_per_frame": 41746.51,
+        "wake_us_per_frame": 19.324794999999998,
+        "wakes_delivered": 415.0
+      }
+    }
+  }
+}

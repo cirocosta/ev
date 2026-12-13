@@ -1,0 +1,61 @@
+macOS sample  |  37 tracks  |  957 symbols
+    1   Thread_143666662: main   204 stacks   0 marks   25047 samples
+    2   Thread_143668239   2 stacks   0 marks   7198 samples
+    3   Thread_143668277   2 stacks   0 marks   7149 samples
+    4   Thread_143668238   3 stacks   0 marks   3675 samples
+    5   Thread_143668241: ev-arena   1 stacks   0 marks   1869 samples
+    6   Thread_143668253: ev-live   61 stacks   0 marks   1804 samples
+    7   Thread_143668252: ev-live   7 stacks   0 marks   1796 samples
+    8   Thread_143668250: ev-live   14 stacks   0 marks   1795 samples
+    9   Thread_143668251: ev-live   23 stacks   0 marks   1795 samples
+   10   Thread_143669229: ev-arena   1 stacks   0 marks   1791 samples
+   11   Thread_143669054: ev-live   14 stacks   0 marks   1789 samples
+   12   Thread_143669234: ev-live   24 stacks   0 marks   1789 samples
+   13   Thread_143669049: ev-arena   1 stacks   0 marks   1788 samples
+   14   Thread_143669232: ev-live   22 stacks   0 marks   1782 samples
+   15   Thread_143669389: ev-arena   1 stacks   0 marks   1782 samples
+   16   Thread_143669053: ev-live   66 stacks   0 marks   1780 samples
+   17   Thread_143669231: ev-live   1 stacks   0 marks   1780 samples
+   18   Thread_143669233: ev-live   39 stacks   0 marks   1780 samples
+   19   Thread_143669051: ev-live   25 stacks   0 marks   1779 samples
+   20   Thread_143669052: ev-live   26 stacks   0 marks   1779 samples
+   21   Thread_143669392: ev-live   6 stacks   0 marks   1778 samples
+   22   Thread_143669395: ev-live   13 stacks   0 marks   1774 samples
+   23   Thread_143669393: ev-live   47 stacks   0 marks   1772 samples
+   24   Thread_143669394: ev-live   25 stacks   0 marks   1772 samples
+>  25   Thread_143668284: palette-rank   31 stacks   0 marks   1753 samples
+   26   Thread_143669245: palette-rank   33 stacks   0 marks   1745 samples
+   27   Thread_143669063: palette-rank   33 stacks   0 marks   1738 samples
+   28   Thread_143669404: palette-rank   32 stacks   0 marks   1736 samples
+   29   Thread_143668239   DispatchQueue_90: com.apple.MTLCompilerConnectionQueue  (serial)   2 stacks   0 marks   55 samples
+   30   Thread_143668277   DispatchQueue_147: com.Metal.CommandQueueDispatch  (serial)   1 stacks   0 marks   3 samples
+   31   Thread_143668238   DispatchQueue_77: com.Metal.CommandQueueDispatch  (serial)   1 stacks   0 marks   1 samples
+   32   Thread_143668238   DispatchQueue_13: com.apple.root.default-qos  (concurrent)   1 stacks   0 marks   1 samples
+   33   Thread_143668238   DispatchQueue_19: com.apple.root.user-interactive-qos  (concurrent)   1 stacks   0 marks   1 samples
+   34   Thread_143668239   DispatchQueue_13: com.apple.root.default-qos  (concurrent)   1 stacks   0 marks   1 samples
+   35   Thread_143668277   DispatchQueue_136: com.Metal.CommandQueueDispatch  (serial)   1 stacks   0 marks   1 samples
+   36   Thread_143668277   DispatchQueue_124: com.Metal.NotificationQueueCleaupQueue  (serial)   1 stacks   0 marks   1 samples
+   37   Thread_143668277   DispatchQueue_125: com.Metal.CommandQueueDispatch  (serial)   1 stacks   0 marks   1 samples
+
+Track 25  |  Bottom-up (samples)
+          Self           Total   Self %  Function
+          1338            1338   76.33%  __psynch_cvwait  libsystem_kernel.dylib
+           203             286   11.58%  ev_desk::palette::search::score  head2
+            59             337    3.37%  <ev_desk::palette::search::Fields>::rank  head2
+            47              47    2.68%  ev_desk::palette::search::boundary  head2
+            36             385    2.05%  ev_desk::palette::rank::compute::{closure#5}  head2
+            34              34    1.94%  _platform_memcmp  libsystem_platform.dylib
+            11            1749    0.63%  ev_desk::palette::rank::step  head2
+             6               6    0.34%  DYLD-STUB$$memcmp  head2
+             4               4    0.23%  _platform_memmove  libsystem_platform.dylib
+             4               4    0.23%  <deduplicated_symbol>  head2
+             2               4    0.11%  alloc::str::join_generic_copy::<str, u8, &str>  head2
+             2               2    0.11%  ev_desk::palette::search::fold_into  head2
+             1               9    0.06%  <ev_desk::palette::Item>::of_summary  head2
+             1               1    0.06%  _malloc_zone_malloc  libsystem_malloc.dylib
+             1               1    0.06%  _xzm_malloc_tc  libsystem_malloc.dylib
+             1               1    0.06%  _tlv_get_addr  libdyld.dylib
+             1               1    0.06%  <core::iter::adapters::take::Take<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<u8>>> as core::iter::traits::iterator::Iterator>::nth  head2
+             1               1    0.06%  <alloc::raw_vec::RawVecInner>::finish_grow  head2
+             1               1    0.06%  <core::fmt::Formatter>::pad  head2
+Note   Samples include waiting threads. Each thread is counted independently.

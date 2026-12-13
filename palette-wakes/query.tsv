@@ -1,0 +1,2 @@
+case	samples	p50_us	p95_us	p99_us	max_us	frame_allocs	frame_ins	ranked_sessions	changed	ranked_changed	wakes	wake_us	wake_allocs	wake_ins	built	submissions	gpu_frames
+desk.palette_query_50k	600	71.0	94.375	127.084	175.75	9	264437	50000.0	200.0	199.0	415.0	19.324794999999998	24.395	41746.51	1.51	0.0	0.0
