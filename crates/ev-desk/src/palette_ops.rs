@@ -95,25 +95,6 @@ impl Focused {
     }
 }
 
-/// The machines' items.
-fn machine_items(machines: &Arc<[ev_live::MachineSnap]>) -> Vec<Item> {
-    machines
-        .iter()
-        .map(|machine| {
-            let state = match machine.status {
-                ev_live::MachineStatus::Connected => "machine page",
-                ev_live::MachineStatus::Lost(_) => "unavailable",
-            };
-            Item::new(
-                "Machine",
-                machine.name.to_string(),
-                state.to_owned(),
-                Target::Machine(machine.name.to_string()),
-            )
-        })
-        .collect()
-}
-
 impl Desk {
     /// The palette, when it is open.
     pub fn palette(&self) -> Option<&Palette> {
@@ -159,7 +140,6 @@ impl Desk {
             recent.entry(key.clone()).or_insert(at);
         }
         let mut palette = Palette::with_recent(self.cx.waker.clone(), others, scope, recent);
-        palette.set_machines(&snap.machines, machine_items(&snap.machines));
         palette.context = self
             .command_resource()
             .and_then(|resource| self.resource_owner(resource))
@@ -168,7 +148,7 @@ impl Desk {
         palette.back = self.focused.kind();
         // the sessions come from the directory: the palette builds
         // their items for the scopes that search them
-        palette.sync_sessions(&snap);
+        palette.follow(Some(&snap));
         self.picker_crawl.restart();
         self.palette = Some(palette);
         self.palette_sync_files(true);
@@ -377,9 +357,6 @@ impl Desk {
         // a generation costs the sessions that changed in it, and the
         // worker's answers are taken before the rows are declared
         let snap = Arc::clone(self.sidebar.snapshot());
-        if palette.machines_differ(&snap.machines) {
-            palette.set_machines(&snap.machines, machine_items(&snap.machines));
-        }
         let out = palette::declare_with_directory(ui, &self.styles, palette, Some(&snap));
         // A scope change and Enter can share a frame. Check the file target
         // against the listing generation before syncing the palette below.

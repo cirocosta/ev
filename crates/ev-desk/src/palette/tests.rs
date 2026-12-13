@@ -7,6 +7,7 @@ use ev_live::{DirectorySnap, SessionKey, SessionStatus, Summary, Tree};
 
 use super::*;
 use crate::keys::Action;
+use crate::palette_ops::refresh_test::park_work;
 
 fn key(i: usize) -> SessionKey {
     SessionKey::new("mac", &format!("{i:032x}"))
@@ -637,6 +638,96 @@ fn enter_waits_for_the_snapshot_seen_during_an_older_build() {
     assert_eq!(palette.enter(), Some(Target::Session(key(1_000))));
     // catch up with one changed row rather than rebuilding the catalog.
     assert_eq!(palette.built_off_thread(), 1_000);
+}
+
+#[test]
+fn a_wake_during_the_initial_build_keeps_the_newer_directory() {
+    let mut palette = with_quit();
+    let build = park_work(&palette, "build");
+    let mut rows: Tree<_> = (0..1_000).map(|i| summary(i, "other")).collect();
+    palette.sync_sessions(&directory(&rows, 1));
+    build.next();
+    palette.filter("quit");
+    rows.splice(0..1, [summary(0, "Quit")]);
+    palette.follow(Some(&Arc::new(directory(&rows, 2))));
+    build.release.send(()).unwrap();
+    palette.settle();
+    assert_eq!(palette.enter(), Some(Target::Session(key(0))));
+}
+
+#[test]
+fn changing_machines_and_sessions_ranks_one_catalog() {
+    let mut palette = with_quit();
+    let count = rank::INLINE_MAX - 2;
+    let mut rows: Tree<_> = (0..count).map(|i| summary(i, "other")).collect();
+    let machine = |name: &str| ev_live::MachineSnap {
+        name: name.into(),
+        status: ev_live::MachineStatus::Connected,
+        sessions: 0,
+    };
+    let mut before = directory(&rows, 1);
+    before.machines = Arc::from([machine("mac"), machine("gone")]);
+    let before = Arc::new(before);
+    palette.apply_input(Some(&before), false);
+    palette.settle();
+    let gate = park_work(&palette, "rank");
+    palette.filter("quit");
+    gate.next();
+
+    // Forgetting an empty machine takes the old corpus down to the
+    // inline limit. A session in this same snapshot takes it back up.
+    rows.splice(count..count, [summary(count, "Quit")]);
+    let mut next = directory(&rows, 2);
+    next.machines = Arc::from([machine("mac")]);
+    let next = Arc::new(next);
+    palette.apply_input(Some(&next), false);
+    let early = palette.enter();
+    drop(gate);
+    assert_eq!(early, None);
+    palette.settle();
+    assert!(palette.take_queued_enter());
+    assert_eq!(palette.enter(), Some(Target::Session(key(count))));
+}
+
+#[test]
+fn a_directory_change_after_the_wake_keeps_enter_pending_until_the_frame() {
+    let mut palette = with_quit();
+    let mut rows: Tree<_> = (0..1_000).map(|i| summary(i, "other")).collect();
+    palette.sync_sessions(&directory(&rows, 1));
+    palette.settle();
+    let gate = park_work(&palette, "rank");
+    palette.filter("quit");
+    gate.next();
+    assert_eq!(palette.enter(), None);
+    gate.release.send(()).unwrap();
+    palette.ranker.wait_idle();
+    assert!(palette.poll());
+    // The rank is in but the UI has not dispatched the queued Enter.
+    rows.splice(0..1, [summary(0, "Quit")]);
+    palette.apply_input(Some(&Arc::new(directory(&rows, 2))), false);
+    gate.next();
+    let early = palette.take_queued_enter();
+    drop(gate);
+    assert!(!early);
+    palette.settle();
+    assert!(palette.take_queued_enter());
+    assert_eq!(palette.enter(), Some(Target::Session(key(0))));
+}
+
+#[test]
+fn a_ready_enter_requests_a_frame_even_when_the_rows_are_identical() {
+    let (mut palette, _) = over(1_000);
+    palette.filter("session 7");
+    palette.settle();
+    let gate = park_work(&palette, "rank");
+    palette.filter("session 7");
+    gate.next();
+    assert_eq!(palette.enter(), None);
+    drop(gate);
+    palette.ranker.wait_idle();
+    assert!(palette.poll(), "the frame must dispatch Enter");
+    assert!(palette.take_queued_enter());
+    assert_eq!(palette.enter(), Some(Target::Session(key(7))));
 }
 
 #[test]
