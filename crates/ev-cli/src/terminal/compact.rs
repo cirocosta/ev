@@ -54,7 +54,7 @@ pub(super) struct Outcome<'a> {
     pub facts: Option<&'a Facts>,
     pub run: Option<&'a Run>,
     // A direct preview can name a lookup only after Recent accepts the observation.
-    pub indexed: bool,
+    pub lookup: Option<&'a str>,
     pub parsed: std::cell::OnceCell<Option<serde_json::Value>>,
 }
 
@@ -265,10 +265,19 @@ impl Tools {
         {
             summary.reason = first_line(result.text);
         }
-        let mut rendered = row(verb(name, action), &summary, width);
-        if let Some(output) = output.filter(|text| !text.is_empty()) {
-            rendered.push('\n');
-            rendered.push_str(&feed::output(&output, false));
+        let label = verb(name, action);
+        let Some(output) = output.filter(|text| !text.is_empty()) else {
+            return row(label, &summary, width);
+        };
+        // A diagnostic may come from much later in the log. Keep it outside
+        // the output gutter so the preview still reads in command order.
+        let note = std::mem::take(&mut summary.reason);
+        let mut rendered = row(label, &summary, width);
+        rendered.push('\n');
+        rendered.push_str(&feed::output(&output, false));
+        if !note.is_empty() {
+            let note = format!("diagnostic  {note}");
+            rendered.push_str(&wrapped_reason(&note, width.saturating_sub(3), "  "));
         }
         rendered
     }
@@ -339,6 +348,18 @@ impl Summary {
             || value.is_some_and(|value| value["truncated"] == true);
         // The request precedes signaling. A signal exit does not identify its sender.
         let stop_signal = action == "stop" && !result.failed && exit.is_some_and(|exit| exit < 0);
+        let warning = matches!(action, "" | "run" | "poll")
+            && !result.failed
+            && !result.skipped
+            && !result.interrupted
+            && exit == Some(0)
+            && !running
+            && error.is_empty()
+            && value.is_some_and(|v| {
+                v["running"] == false
+                    && v["exit_code"] == 0
+                    && v["warning"].as_str().is_some_and(|s| !s.is_empty())
+            });
         if !result.skipped && !result.interrupted {
             if let Some(exit) = exit {
                 if exit != 0 || result.failed || action == "stop" {
@@ -359,6 +380,8 @@ impl Summary {
                 self.attention = true;
                 self.failed = true;
                 self.reason = one_line(error);
+            } else if warning {
+                self.output_warning();
             }
         }
         if truncated {
@@ -379,17 +402,13 @@ impl Summary {
             self.duration = Some(shell.duration_ms);
         }
         let output = preview_width
-            .and_then(|width| feed::compact_shell_preview(value?, width, result.indexed));
-        if output.is_none()
-            && self.reason.is_empty()
-            && (result.failed
-                || !stop_signal && exit.is_some_and(|e| e != 0)
-                || result.failed_tests().is_some())
-        {
-            let output = value.map_or(result.text, |value| {
-                value["output"].as_str().unwrap_or_default()
-            });
-            self.reason = shell_diagnostic(output);
+            .and_then(|width| feed::compact_shell_preview(value?, width, result.lookup));
+        if self.reason.is_empty() && !result.skipped && !result.interrupted && !stop_signal {
+            let failed = self.failed || result.failed_tests().is_some();
+            if failed || warning && output.is_some() {
+                let body = value.map_or(result.text, |v| v["output"].as_str().unwrap_or_default());
+                self.reason = shell_diagnostic(body, output.as_deref());
+            }
         }
         self.suppressed = action == "poll"
             && running
@@ -401,6 +420,12 @@ impl Summary {
             && !truncated
             && value.as_ref().and_then(|value| value["output"].as_str()) == Some("");
         output
+    }
+
+    fn output_warning(&mut self) {
+        // A fixture or an expected panic can trigger the same advisory.
+        self.status = "exit 0 | check output".into();
+        self.attention = true;
     }
 
     fn work_facts(&mut self, facts: &Facts, result: &Outcome<'_>) {
@@ -557,7 +582,7 @@ fn first_line(text: &str) -> String {
 
 // A final poll may have no test facts. Prefer a failure near either end of
 // the output over the runner banner, without scanning an entire build log.
-fn shell_diagnostic(text: &str) -> String {
+fn shell_diagnostic(text: &str, preview: Option<&str>) -> String {
     const EDGE: usize = 32 << 10;
     let (head, tail) = if text.len() > 2 * EDGE {
         let head = &text[..text.floor_char_boundary(EDGE)];
@@ -567,20 +592,38 @@ fn shell_diagnostic(text: &str) -> String {
         (text, "")
     };
     for line in head.lines().chain(tail.lines()).map(str::trim) {
-        if let Some(case) = line
+        let diagnostic = if let Some(case) = line
             .strip_prefix("test ")
             .and_then(|s| s.strip_suffix(" ... FAILED"))
         {
-            return one_line(case);
-        }
-        if ["error[", "error:", "fatal:", "--- FAIL:", "FAILED "]
-            .iter()
-            .any(|prefix| line.starts_with(prefix))
+            case
+        } else if [
+            "error[",
+            "error:",
+            "fatal:",
+            "--- FAIL:",
+            "FAILED ",
+            "test result: FAILED",
+            "Traceback (most recent call last)",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+            || line.starts_with("thread '") && line.contains("panicked at")
         {
-            return one_line(line);
+            line
+        } else {
+            continue;
+        };
+        if preview.is_some_and(|shown| shown.lines().any(|row| row.trim() == line)) {
+            return String::new();
         }
+        return one_line(diagnostic);
     }
-    first_line(head)
+    if preview.is_some() {
+        String::new()
+    } else {
+        first_line(head)
+    }
 }
 
 fn one_line(text: &str) -> String {
@@ -694,10 +737,15 @@ fn diagnostic(reason: &str, limit: usize) -> String {
     if reason.contains("::") && !reason.contains(' ') {
         return format!("\n  │ {}", fit(reason, width));
     }
+    wrapped_reason(reason, width, "  │ ")
+}
+
+fn wrapped_reason(reason: &str, width: usize, gutter: &str) -> String {
     let rows = feed::wrap(reason, width);
     let mut text = String::new();
     for (i, range) in rows.iter().take(3).enumerate() {
-        text.push_str("\n  │ ");
+        text.push('\n');
+        text.push_str(gutter);
         if i == 2 && rows.len() > 3 {
             text.push_str(&fit(&reason[range.start..], width));
         } else {

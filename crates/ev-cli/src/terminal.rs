@@ -1504,7 +1504,7 @@ impl<'a> Ui<'a> {
                 if seq != 0 && message.human_shell {
                     self.recorded_output.result(&result);
                 }
-                result.indexed = self
+                result.lookup = self
                     .recent_output
                     .record(&self.tools, "", &result, &self.state);
                 (

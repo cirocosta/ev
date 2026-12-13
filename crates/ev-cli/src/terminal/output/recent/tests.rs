@@ -38,7 +38,7 @@ fn record(
         ..Default::default()
     };
     let before = SHELL_DECODES.get();
-    let indexed = recent.record(tools, parent, &result, state);
+    let indexed = recent.record(tools, parent, &result, state).is_some();
     tools.finish(parent, &result, 80);
     assert!(SHELL_DECODES.get() - before <= 1);
     indexed

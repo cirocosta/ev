@@ -53,35 +53,27 @@ struct Entry {
 pub(in crate::terminal) struct Recent(VecDeque<Entry>);
 
 impl Recent {
-    pub(in crate::terminal) fn record(
+    pub(in crate::terminal) fn record<'a>(
         &mut self,
         tools: &Tools,
         parent: &str,
-        result: &Outcome<'_>,
+        result: &Outcome<'a>,
         state: &State,
-    ) -> bool {
+    ) -> Option<&'a str> {
         if result.skipped || result.interrupted {
-            return false;
+            return None;
         }
-        let Some(facts) = result.facts.and_then(|f| f.shell.as_ref()) else {
-            return false;
-        };
-        let Some(source) = tools.shell_source(parent, result.id) else {
-            return false;
-        };
-        let Some(value) = result.shell_value() else {
-            return false;
-        };
-        let Some((id, body)) = super::feed::shell_body(value) else {
-            return false;
-        };
+        let facts = result.facts.and_then(|f| f.shell.as_ref())?;
+        let source = tools.shell_source(parent, result.id)?;
+        let value = result.shell_value()?;
+        let (id, body) = super::feed::shell_body(value)?;
         let exit = value["exit_code"].as_i64();
         if !process_id(id)
             || id != facts.id
             || (!value["exit_code"].is_null() && exit.is_none())
             || exit.zip(facts.exit_code).is_some_and(|(a, b)| a != b)
         {
-            return false;
+            return None;
         }
         let exit = exit.or(facts.exit_code);
         let status = match (value["running"] == true, exit) {
@@ -90,7 +82,7 @@ impl Recent {
                 Status::StopRequested(Some(code))
             }
             (false, Some(code)) => Status::Exited(code),
-            _ => return false,
+            _ => return None,
         };
         let index = self.0.iter().position(|entry| entry.id == id);
         match source {
@@ -101,10 +93,10 @@ impl Recent {
                         .get(id)
                         .is_some_and(|p| p.call_id != result.id)
                 {
-                    return false;
+                    return None;
                 }
             }
-            Source::Poll(target) | Source::Stop(target) if id != target => return false,
+            Source::Poll(target) | Source::Stop(target) if id != target => return None,
             _ => {}
         }
         let mut entry = index
@@ -126,7 +118,7 @@ impl Recent {
         entry.tail.owner_cut |= facts.truncated || value["truncated"] == true;
         entry.tail.append(body);
         self.0.push_back(entry);
-        true
+        Some(&facts.id)
     }
 
     pub(super) fn display(&mut self, id: &str, state: &State, live: bool) -> String {
