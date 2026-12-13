@@ -4225,6 +4225,29 @@ fn replaying_server(
     asked
 }
 
+#[test]
+fn session_listing_reuses_a_compatible_server_without_testing_for_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned(), ev_protocol::API);
+    let output = checked(run(root, &["sessions"]));
+    assert!(String::from_utf8_lossy(&output.stdout).contains(id));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "GET /v1/info",
+            "GET /v1/info",
+            "GET /v1/machines",
+            "GET /v1/sessions"
+        ]
+    );
+    asked.lock().unwrap().clear();
+    checked(run(root, &["sessions", "--remote", "local"]));
+    assert_eq!(*asked.lock().unwrap(), ["GET /v1/info", "GET /v1/sessions"]);
+}
+
 /// Showing a session asks the server for its events and nothing more: no
 /// command claims the session or sends it input.
 #[test]
@@ -4640,7 +4663,9 @@ fn show_fails_as_the_ask_of_a_failed_turn_did() {
 /// A server on the socket of the state under `root` whose timing route
 /// answers with `readings` in turn, starting again after the last.
 fn timing_server(root: &Path, readings: Vec<String>) {
-    let (listener, info, _) = fixture_server(root, "unused");
+    let (listener, _, _) = fixture_server(root, "unused");
+    // a monitor must leave the compatible server whose counters it reads in place.
+    let info = json!({"api":ev_protocol::API,"build":"other-build"}).to_string();
     std::thread::spawn(move || {
         let mut next = 0;
         for socket in listener.incoming() {

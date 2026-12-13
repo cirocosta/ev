@@ -233,6 +233,11 @@ impl App {
         self.connect_to(remote, LocalServer::UpgradeIdle)
     }
 
+    // replacing a compatible daemon disconnects readers and resets its counters.
+    pub(super) fn connect_for_read(&self, remote: &str) -> Result<Client> {
+        self.connect_to(remote, LocalServer::StartIfMissing)
+    }
+
     // an attached client can outlive its executable and the original
     // server. never replace a newer daemon from inside that client.
     pub(super) fn local_while_attached(&self, passive: bool) -> Result<Client> {
@@ -668,7 +673,7 @@ impl App {
         {
             return Err(Error::Usage("--status must be a comma-separated list of idle,running,approval,question,closed,provisioning".into()));
         }
-        let client = app.connect(args.get("remote"))?;
+        let client = app.connect_for_read(args.get("remote"))?;
         let servers = if args.get("remote").is_empty() {
             ev_client::discover(&client)?
         } else {
