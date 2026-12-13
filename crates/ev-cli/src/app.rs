@@ -154,6 +154,28 @@ struct ListedSession<'a> {
     session: SessionInfo,
 }
 
+fn session_statuses(args: &Args) -> Result<Vec<&str>> {
+    if !args.has("status") {
+        return Ok(Vec::new());
+    }
+    let allowed = [
+        "idle",
+        "running",
+        "approval",
+        "question",
+        "closed",
+        "provisioning",
+    ];
+    let statuses = args.get("status").split(',').collect::<Vec<_>>();
+    if statuses.iter().any(|status| !allowed.contains(status)) {
+        return Err(Error::Usage(format!(
+            "--status must be a comma-separated list of {}",
+            allowed.join(",")
+        )));
+    }
+    Ok(statuses)
+}
+
 impl ListedSession<'_> {
     fn newest_first(&self, other: &Self) -> std::cmp::Ordering {
         other
@@ -164,13 +186,20 @@ impl ListedSession<'_> {
             .then_with(|| self.session.id.cmp(&other.session.id))
     }
 
-    fn write(&self, out: &mut impl Write) -> std::io::Result<()> {
+    fn write(
+        &self,
+        out: &mut impl Write,
+        layout: Option<&terminal::SessionRows>,
+    ) -> std::io::Result<()> {
         let session = &self.session;
         // a pod session runs on its machine's cluster context.
         let machine = session.pod.as_ref().map_or_else(
             || single_line(self.machine),
             |pod| single_line(&format!("{}/{}", self.machine, pod.context)),
         );
+        if let Some(layout) = layout {
+            return writeln!(out, "{}", layout.render(session, &machine));
+        }
         writeln!(
             out,
             "{}\t{machine}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -231,6 +260,11 @@ impl App {
 
     pub fn connect(&self, remote: &str) -> Result<Client> {
         self.connect_to(remote, LocalServer::UpgradeIdle)
+    }
+
+    // replacing a compatible daemon disconnects readers and resets its counters.
+    pub(super) fn connect_for_read(&self, remote: &str) -> Result<Client> {
+        self.connect_to(remote, LocalServer::StartIfMissing)
     }
 
     // an attached client can outlive its executable and the original
@@ -645,30 +679,15 @@ impl App {
         let args = Args::plain(
             input,
             &["remote", "status", "search", "last"],
-            &["top-level"],
+            &["top-level", "plain"],
         )?;
         let last_count = args.last_count()?;
         let app = Self::find()?;
         no_words(&args)?;
         let search = args.get("search").trim();
         let matches = crate::selection::search_phrase(search);
-        let statuses = args.get("status").split(',').collect::<Vec<_>>();
-        if args.has("status")
-            && statuses.iter().any(|status| {
-                ![
-                    "idle",
-                    "running",
-                    "approval",
-                    "question",
-                    "closed",
-                    "provisioning",
-                ]
-                .contains(status)
-            })
-        {
-            return Err(Error::Usage("--status must be a comma-separated list of idle,running,approval,question,closed,provisioning".into()));
-        }
-        let client = app.connect(args.get("remote"))?;
+        let statuses = session_statuses(&args)?;
+        let client = app.connect_for_read(args.get("remote"))?;
         let servers = if args.get("remote").is_empty() {
             ev_client::discover(&client)?
         } else {
@@ -680,12 +699,17 @@ impl App {
                 build: String::new(),
             }]
         };
-        let mut out = std::io::stdout();
-        writeln!(
-            out,
-            "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS"
-        )?;
+        let mut out = std::io::stdout().lock();
+        let layout = (out.is_terminal() && !args.flag("plain"))
+            .then(|| terminal::SessionRows::for_stdout(&out, search));
+        if layout.is_none() {
+            writeln!(
+                out,
+                "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS"
+            )?;
+        }
         let mut recent = Vec::new();
+        let mut empty = true;
         let status_hint = args.get("status").to_owned();
         let top_level = args.flag("top-level");
         let owner_limit = last_count.filter(|_| search.is_empty());
@@ -705,7 +729,7 @@ impl App {
                 sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
             }
             for session in sessions {
-                if args.has("status") && !statuses.contains(&session.status.as_str())
+                if !statuses.is_empty() && !statuses.contains(&session.status.as_str())
                     || top_level && session.parent.is_some()
                     || !search.is_empty()
                         && !matches(&single_line(session.display_title()))
@@ -713,6 +737,7 @@ impl App {
                 {
                     continue;
                 }
+                empty = false;
                 let row = ListedSession {
                     machine: &server.machine,
                     session,
@@ -725,7 +750,7 @@ impl App {
                         recent.truncate(limit);
                     }
                 } else {
-                    row.write(&mut out)?;
+                    row.write(&mut out, layout.as_ref())?;
                 }
             }
             Ok::<_, Error>(())
@@ -733,7 +758,14 @@ impl App {
         if let Some(limit) = last_count {
             recent.sort_unstable_by(ListedSession::newest_first);
             for row in recent.into_iter().take(limit) {
-                row.write(&mut out)?;
+                row.write(&mut out, layout.as_ref())?;
+            }
+        }
+        if layout.is_some() && empty {
+            if !search.is_empty() || top_level || !statuses.is_empty() {
+                writeln!(out, "No matching sessions.")?;
+            } else {
+                writeln!(out, "No sessions listed.")?;
             }
         }
         Ok(())

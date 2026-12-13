@@ -36,7 +36,7 @@ impl App {
         } else {
             INTERVAL
         };
-        let client = app.connect(args.get("remote"))?;
+        let client = app.connect_for_read(args.get("remote"))?;
         let mut jitter = Jitter::new();
         let (mut before, mut at) = read(&client)?;
         let mut stdout = std::io::stdout();
