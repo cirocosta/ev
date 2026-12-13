@@ -50,6 +50,28 @@ sessions, including sessions omitted from suggestions or filtered out by
 the query. A closed palette or a five-second timeout fails the case.
 Both cases use per-sample timing and allocation counts and omit frame notes.
 
+The changing `desk.palette_all_*`, `desk.palette_query_*` and
+`desk.palette_files_*` cases service scripted wakes during each 10 ms
+pause, including warmup. Each sample still times one frame. The separate
+`wakes_delivered` count includes callbacks during the pause and just before
+the frame. `wake_us_per_frame`, `wake_allocs_per_frame` and
+`wake_instructions_per_frame` average that callback work over all sampled
+frames. They exclude the wait and the inline pool. The item build counts
+cover the entire interval, including wake callbacks.
+
+The changing All and query cases give the first rank five seconds to
+finish on a fixed directory snapshot. Before sampling and after every
+frame, both cases and `desk.palette_steady` require the requested query,
+a selection and a full page of results over the full listing. `ranked_sessions`
+counts sessions in the displayed corpus before filtering. Files searches
+build no session rows. `generations` counts frames where the sidebar
+generation changed and `ranked_generations` counts frames where the
+displayed corpus changed. A frame can retain an older complete result
+while its replacement is pending. Several updates can count as one.
+Every changing round must see a new sidebar generation. All and query
+must also adopt a new ranked corpus during that round. These checks
+apply even to rounds whose notes the report omits.
+
 `desk.machine_page` waits for the completed poll outside the sample.
 It requests a frame explicitly and verifies that the timed frame adopted
 the report. The earlier poll-start notification cannot start the timer.

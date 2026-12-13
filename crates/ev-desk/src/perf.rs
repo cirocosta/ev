@@ -18,7 +18,7 @@
 // fixture arithmetic on counts far below any precision limit
 #![allow(clippy::cast_precision_loss)]
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use ev_draw::arena::{Arena, HeapBlocks};
@@ -167,6 +167,7 @@ struct Spec {
     /// of the firehose's (zero: the firehose's own).
     timed: usize,
     directory_picker: bool,
+    palette_wakes: bool,
 }
 
 const CALM: Spec = Spec {
@@ -179,6 +180,7 @@ const CALM: Spec = Spec {
     archived: 0,
     timed: 0,
     directory_picker: false,
+    palette_wakes: false,
 };
 
 impl Spec {
@@ -248,6 +250,8 @@ trait Bench {
     fn placed(&self, label: &str) -> bool;
     fn frames(&self) -> u64;
     fn wake(&mut self) -> bool;
+    fn palette_tick(&mut self);
+    fn take_palette_wakes(&mut self) -> PaletteWakes;
 }
 
 struct World<P: Present> {
@@ -256,6 +260,7 @@ struct World<P: Present> {
     pool: Arc<Pool>,
     // the firehose stops with the world
     _firehose: Arc<Firehose>,
+    clock: Option<PaletteClock>,
 }
 
 /// The pieces of the stack that do not depend on the presenter.
@@ -283,7 +288,22 @@ fn build<P: Present>(spec: Spec, parts: &Parts, scale: f32, presenter: P) -> Wor
     if spec.paused {
         firehose.pause_live();
     }
-    let mut script = Script::with_waker(|waker| {
+    // the script already coalesces wakes. one token suffices to interrupt
+    // a changing palette's wait, even if several publishers wake at once.
+    let mut clock = None;
+    let notify: Arc<dyn Fn() + Send + Sync> = if spec.palette_wakes {
+        let (tx, rx) = mpsc::sync_channel(1);
+        clock = Some(PaletteClock {
+            signal: rx,
+            wakes: PaletteWakes::default(),
+        });
+        Arc::new(move || {
+            let _ = tx.try_send(());
+        })
+    } else {
+        Arc::new(|| {})
+    };
+    let mut script = Script::with_wake_signal(notify, |waker| {
         let context = Context {
             shaper: Arc::clone(&parts.shaper),
             shapes: Arc::new(ShapeCache::new(ev_draw::text::DEFAULT_CACHE_BYTES)),
@@ -323,6 +343,7 @@ fn build<P: Present>(spec: Spec, parts: &Parts, scale: f32, presenter: P) -> Wor
         window,
         pool: Arc::clone(&parts.pool),
         _firehose: firehose,
+        clock,
     }
 }
 
@@ -446,7 +467,11 @@ impl Sums {
 impl<P: Present> World<P> {
     fn deliver(&mut self) {
         self.pool.run_pending(usize::MAX);
-        self.script.wake_pending();
+        if let Some(clock) = &mut self.clock {
+            clock.wakes.deliver(|| self.script.wake_pending());
+        } else {
+            self.script.wake_pending();
+        }
     }
 
     fn measure(
@@ -548,6 +573,30 @@ impl<P: Present> Bench for World<P> {
 
     fn wake(&mut self) -> bool {
         self.script.wake_pending()
+    }
+
+    fn palette_tick(&mut self) {
+        let tick = Duration::from_millis(10);
+        let Some(clock) = &mut self.clock else {
+            std::thread::sleep(tick);
+            return;
+        };
+        // let completed ranks reach the desk before the next directory
+        // change can supersede them. leave drawing to the next frame.
+        let end = Instant::now() + tick;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            if clock.signal.recv_timeout(left).is_err() {
+                break;
+            }
+            clock.wakes.deliver(|| self.script.wake_pending());
+        }
+    }
+
+    fn take_palette_wakes(&mut self) -> PaletteWakes {
+        self.clock
+            .as_mut()
+            .map(|clock| std::mem::take(&mut clock.wakes))
+            .unwrap_or_default()
     }
 }
 
@@ -1182,9 +1231,73 @@ enum Over {
 /// The typed cases match both session titles and metadata.
 const QUERY: &str = "session 1";
 
-/// A world of `sessions` with the palette open over it.
-fn palette_world(sessions: usize, over: Over, bench: &mut dyn Bench) {
-    bench.settle(&mut |d| quiet(d) && d.sidebar().snapshot().total as usize >= sessions);
+impl Over {
+    fn session_query(self) -> Option<&'static str> {
+        match self {
+            Self::Empty => Some(""),
+            Self::Typed => Some(QUERY),
+            Self::Files => None,
+        }
+    }
+
+    fn made_progress(self, generations: u64, ranked_generations: u32) -> bool {
+        generations > 0 && (self == Self::Files || ranked_generations > 0)
+    }
+}
+
+struct PaletteClock {
+    signal: mpsc::Receiver<()>,
+    wakes: PaletteWakes,
+}
+
+/// Script callbacks outside the frame timer, including the final
+/// pre-frame delivery, but excluding the wait for a signal.
+#[derive(Default)]
+struct PaletteWakes {
+    delivered: u32,
+    nanos: u64,
+    allocs: u64,
+    instructions: u64,
+}
+
+impl PaletteWakes {
+    fn deliver(&mut self, wake: impl FnOnce() -> bool) {
+        let (delivered, work) = ev_gauge::measure(wake);
+        // the preceding frame may already have consumed this signal.
+        if delivered {
+            self.delivered += 1;
+            self.nanos += work.nanos;
+            self.allocs += work.allocs;
+            self.instructions += work.instructions;
+        }
+    }
+
+    fn notes(&self, run: &mut Run) {
+        let frames = PALETTE_SAMPLES as f64;
+        run.note("wakes_delivered", f64::from(self.delivered));
+        run.note("wake_us_per_frame", self.nanos as f64 / 1000.0 / frames);
+        run.note("wake_allocs_per_frame", self.allocs as f64 / frames);
+        run.note(
+            "wake_instructions_per_frame",
+            self.instructions as f64 / frames,
+        );
+    }
+}
+
+fn palette_spec(sessions: usize, change: bool) -> Spec {
+    Spec {
+        sessions,
+        follows: 1,
+        replay: 200,
+        summary: if change { 100.0 } else { 0.0 },
+        palette_wakes: change,
+        ..CALM
+    }
+}
+
+/// A world with the palette open over it.
+fn palette_world(spec: Spec, over: Over, bench: &mut dyn Bench) {
+    bench.settle(&mut |d| quiet(d) && d.sidebar().snapshot().total as usize >= spec.sessions);
     let scope = if over == Over::Files {
         crate::palette::Scope::Files
     } else {
@@ -1198,34 +1311,68 @@ fn palette_world(sessions: usize, over: Over, bench: &mut dyn Bench) {
     }
     // the first listing, and whatever the palette builds for it, is
     // not the steady state
-    for _ in 0..30 {
+    for step in 0..30 {
         bench.nudge();
         bench.frame();
-        std::thread::sleep(Duration::from_millis(10));
+        if step == 0
+            && spec.palette_wakes
+            && let Some(wanted) = over.session_query()
+        {
+            // finish the first listing without delivering another
+            // directory change that could supersede its rank.
+            let palette = bench.desk().palette_mut().expect("open palette");
+            let started = Instant::now();
+            while !palette_result(Some(palette), wanted, spec.sessions) {
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "initial palette rank for {wanted:?} timed out"
+                );
+                if !palette.ready() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                palette.poll();
+            }
+        }
+        bench.palette_tick();
     }
 }
 
-/// An open palette while one session changes per frame (the firehose
-/// sends 100 changes a second, one to a 10 ms tick, and a sample is the
-/// frame after one): frame time and the items the UI thread builds.
+fn ranked_version(bench: &mut dyn Bench, over: Over, sessions: usize) -> u64 {
+    let palette = bench
+        .desk()
+        .palette()
+        .expect("palette closed during benchmark");
+    if let Some(wanted) = over.session_query() {
+        assert!(
+            palette_result(Some(palette), wanted, sessions),
+            "palette does not show {wanted:?} over {sessions} sessions"
+        );
+        assert_eq!(palette.parsed().text(), wanted);
+        assert!(palette.selected().is_some());
+        assert!(palette.len() >= crate::palette::SHOWN);
+    } else {
+        assert_eq!(palette.scope(), crate::palette::Scope::Files);
+        assert_eq!(palette.ranked_sessions(), 0);
+    }
+    palette.ranked_corpus_id()
+}
+
+/// An open palette on a 10 ms tick. With changes, the firehose sends
+/// 100 summary updates a second. A sample is the frame after a tick.
 fn palette_run(sessions: usize, over: Over, change: bool, run: &mut Run) {
-    let spec = Spec {
-        sessions,
-        follows: 1,
-        replay: 200,
-        summary: if change { 100.0 } else { 0.0 },
-        paused: true,
-        ..CALM
-    };
+    let spec = palette_spec(sessions, change);
     with_world(spec, run, |bench, run| {
-        palette_world(sessions, over, bench);
+        palette_world(spec, over, bench);
+        bench.take_palette_wakes();
         let mut sums = Sums::default();
         let (mut built, mut worst, mut generations) = (0u64, 0u64, 0u64);
         let mut last = bench.desk().sidebar().snapshot().generation;
+        let mut ranked = ranked_version(bench, over, sessions);
+        let mut ranked_generations = 0u32;
         for _ in 0..PALETTE_SAMPLES {
-            std::thread::sleep(Duration::from_millis(10));
-            bench.nudge();
             let before = crate::palette::built_here();
+            bench.palette_tick();
+            bench.nudge();
             bench.sample(run, &mut sums);
             let now = crate::palette::built_here() - before;
             built += now;
@@ -1233,7 +1380,22 @@ fn palette_run(sessions: usize, over: Over, change: bool, run: &mut Run) {
             let generation = bench.desk().sidebar().snapshot().generation;
             generations += u64::from(generation != last);
             last = generation;
+            let next = ranked_version(bench, over, sessions);
+            ranked_generations += u32::from(next != ranked);
+            ranked = next;
         }
+        if change {
+            // notes describe only the best round. reject a stalled
+            // directory or a retained warmup listing in any round.
+            assert!(
+                over.made_progress(generations, ranked_generations),
+                "palette stalled with {generations} directory changes and {ranked_generations} ranked changes"
+            );
+            bench.take_palette_wakes().notes(run);
+        }
+        let palette = bench.desk().palette().expect("open palette");
+        run.note("ranked_sessions", palette.ranked_sessions() as f64);
+        run.note("ranked_generations", f64::from(ranked_generations));
         run.note("sessions", sessions as f64);
         run.note("generations", generations as f64);
         run.note(
@@ -1319,15 +1481,9 @@ fn wait_for_palette(bench: &mut dyn Bench, wanted: &str, sessions: usize) {
 /// `desk.palette_keystroke` measures from the frame that takes the
 /// input through adoption of its ranked results over 50,000 sessions.
 fn palette_keystroke(run: &mut Run) {
-    let spec = Spec {
-        sessions: 50_000,
-        follows: 1,
-        replay: 200,
-        paused: true,
-        ..CALM
-    };
+    let spec = palette_spec(50_000, false);
     with_world(spec, run, |bench, run| {
-        palette_world(spec.sessions, Over::Empty, bench);
+        palette_world(spec, Over::Empty, bench);
         let mut frames = 0;
         // start each search from all the rows so it cannot narrow the
         // previous result while the empty query is still being ranked.

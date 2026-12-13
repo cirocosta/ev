@@ -355,6 +355,7 @@ fn build<P: Present>(
             window,
             pool,
             _firehose: firehose,
+            clock: None,
         },
         images,
         received,

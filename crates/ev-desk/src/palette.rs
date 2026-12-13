@@ -573,6 +573,12 @@ impl Palette {
         self.ranked.corpus.sessions.len()
     }
 
+    /// Which version of the corpus produced the displayed rows.
+    #[cfg(feature = "perf")]
+    pub(crate) fn ranked_corpus_id(&self) -> u64 {
+        self.ranked.corpus.id
+    }
+
     /// Whether the list is empty.
     pub fn is_empty(&self) -> bool {
         self.ranked.order.is_empty()
