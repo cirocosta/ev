@@ -333,32 +333,31 @@ fn complete_suffix(text: &str) -> &str {
 
 // The feed indents by two cells. Leave one more for the terminal's wrap
 // margin and distinguish hard wraps from newlines emitted by the process.
-pub(super) fn wrap_output(text: &str, columns: usize) -> String {
-    let width = columns.saturating_sub(3);
-    let mut rows = Vec::new();
-    for line in text.lines() {
+pub(super) fn append_rows(shown: &mut String, text: &str, columns: Option<usize>, color: bool) {
+    let width = columns.map_or(usize::MAX, |c| c.saturating_sub(3));
+    let first = feed::paint("  │", "90", color);
+    let more = feed::paint("  ┊", "90", color);
+    shown.reserve(text.len());
+    for line in super::display_text(text).lines() {
         if let Some(body) = line.strip_prefix("│ ") {
             let ranges = feed::wrap_line(body, width.saturating_sub(2), feed::Wrap::Log);
             for (index, range) in ranges.into_iter().enumerate() {
-                let gutter = if index == 0 { "│ " } else { "┊ " };
-                rows.push(format!("{gutter}{}", &body[range]));
+                let gutter = if index == 0 { &first } else { &more };
+                let _ = write!(shown, "\n{gutter} {}", &body[range]);
             }
         } else if let Some(command) = line.strip_prefix("Command: ")
             && width >= 24
         {
             for (i, r) in feed::wrap(command, width - 9).into_iter().enumerate() {
                 let label = if i == 0 { "Command: " } else { "         " };
-                rows.push(format!("{label}{}", &command[r]));
+                let _ = write!(shown, "\n  {label}{}", &command[r]);
             }
         } else {
-            rows.extend(
-                feed::wrap(line, width)
-                    .into_iter()
-                    .map(|r| line[r].to_owned()),
-            );
+            for r in feed::wrap(line, width) {
+                let _ = write!(shown, "\n  {}", &line[r]);
+            }
         }
     }
-    rows.join("\n")
 }
 
 impl Ui<'_> {
@@ -452,21 +451,28 @@ mod tests {
     #[test]
     fn a_log_wrap_prefers_a_nearby_space_but_keeps_every_character() {
         let body = "1024 filtered out; finished in 0.01s";
-        let shown = wrap_output(&format!("│ {body}"), 28);
-        assert_eq!(shown, "│ 1024 filtered out; \n┊ finished in 0.01s");
+        let mut shown = String::new();
+        append_rows(&mut shown, &format!("│ {body}"), Some(28), false);
+        assert_eq!(shown, "\n  │ 1024 filtered out; \n  ┊ finished in 0.01s");
     }
 
     #[test]
     fn output_continuations_keep_spaces_empty_lines_and_wide_graphemes() {
         let body = "   a 雪e\u{301}  文字  b";
-        let shown = wrap_output(&format!("Command: command\n│ {body}\n│ \n│ done"), 12);
-        assert!(shown.lines().all(|s| feed::cells(s) <= 9), "{shown}");
+        let mut shown = String::new();
+        append_rows(
+            &mut shown,
+            &format!("Command: command\n│ {body}\n│ \n│ done"),
+            Some(12),
+            false,
+        );
+        assert!(shown.lines().all(|s| feed::cells(s) < 12), "{shown}");
         let joined: String = shown
             .lines()
-            .filter_map(|s| s.strip_prefix("│ ").or_else(|| s.strip_prefix("┊ ")))
+            .filter_map(|s| s.strip_prefix("  │ ").or_else(|| s.strip_prefix("  ┊ ")))
             .collect();
         assert_eq!(joined, format!("{body}done"));
-        assert!(shown.contains("\n│ \n│ done"), "{shown}");
+        assert!(shown.contains("\n  │ \n  │ done"), "{shown}");
         assert!(shown.contains("e\u{301}"), "{shown}");
     }
 

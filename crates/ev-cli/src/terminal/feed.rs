@@ -110,12 +110,7 @@ impl Grouping {
             Kind::ShellOutput => {
                 let (title, body) = text.split_once('\n').unwrap_or((text, ""));
                 let mut shown = report(title, columns, color, Kind::Report);
-                if !body.is_empty() {
-                    let wrapped = columns.map(|width| super::output::wrap_output(body, width));
-                    let body = self::block(" ", wrapped.as_deref().unwrap_or(body));
-                    shown.push('\n');
-                    shown.push_str(&styled(&body, color));
-                }
+                super::output::append_rows(&mut shown, body, columns, color);
                 shown
             }
             Kind::Banner => banner(text, columns, color),
