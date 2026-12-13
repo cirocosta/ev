@@ -26,6 +26,7 @@ use ev_ui::{Id, TextFieldState};
 use rustc_hash::FxHashMap;
 
 use crate::keys::Action;
+pub(crate) use view::declare_with_directory;
 pub use view::{Out, declare};
 
 use rank::{Corpus, Job, Ranked, Ranker};

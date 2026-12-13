@@ -380,9 +380,8 @@ impl Desk {
         if palette.machines_differ(&snap.machines) {
             palette.set_machines(&snap.machines, machine_items(&snap.machines));
         }
-        palette.sync_sessions(&snap);
         palette.poll();
-        let out = palette::declare(ui, &self.styles, palette);
+        let out = palette::declare_with_directory(ui, &self.styles, palette, Some(&snap));
         // A scope change and Enter can share a frame. Check the file target
         // against the listing generation before syncing the palette below.
         let run = out.run.filter(|target| {
