@@ -514,22 +514,12 @@ fn with_quit() -> Palette {
 #[test]
 fn enter_waits_for_matching_sessions_when_the_first_catalog_is_building() {
     let mut palette = with_quit();
-    let (parked, reached) = std::sync::mpsc::channel();
-    let (release, released) = std::sync::mpsc::channel();
-    let released = Mutex::new(released);
-    palette.hook(Arc::new(move |kind, _| {
-        if kind == "build" {
-            parked.send(()).expect("reader");
-            let _ = released.lock().expect("channel").recv();
-        }
-    }));
+    let gate = park_work(&palette, "build");
     let rows = (0..1_000)
         .map(|i| summary(i, if i == 999 { "Quit" } else { "other" }))
         .collect();
     palette.sync_sessions(&directory(&rows, 1));
-    reached
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .expect("build parked");
+    gate.next();
     assert!(!palette.current());
     // A delayed Enter must not activate an unrelated result after an edit.
     palette.filter("no-such-session");
@@ -548,7 +538,7 @@ fn enter_waits_for_matching_sessions_when_the_first_catalog_is_building() {
         palette.current(),
         palette.take_queued_enter(),
     );
-    release.send(()).expect("worker");
+    gate.release.send(()).expect("worker");
     assert_eq!(pending, (None, false, false));
     palette.settle();
     assert!(palette.take_queued_enter());
@@ -569,16 +559,7 @@ fn queued_enter_during_growth(before: usize, added: usize, wait_for: &'static st
         before..before,
         (before..before + added).map(|i| summary(i, "Quit")),
     );
-    let (parked, reached) = std::sync::mpsc::channel();
-    let (release, released) = std::sync::mpsc::channel();
-    let released = Mutex::new(released);
-    let ui = std::thread::current().id();
-    palette.hook(Arc::new(move |kind, _| {
-        if kind == wait_for && std::thread::current().id() != ui {
-            parked.send(()).unwrap();
-            let _ = released.lock().unwrap().recv();
-        }
-    }));
+    let gate = park_work(&palette, wait_for);
     let snap = Arc::new(directory(&rows, 2));
     if wait_for == "build" {
         palette.edit_scope(Scope::All);
@@ -587,11 +568,9 @@ fn queued_enter_during_growth(before: usize, added: usize, wait_for: &'static st
         palette.edit_field();
     }
     palette.apply_input(Some(&snap), true);
-    reached
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .expect("worker parked");
+    gate.next();
     let provisional = palette.enter();
-    release.send(()).unwrap();
+    gate.release.send(()).unwrap();
     assert_eq!(provisional, None);
     palette.settle();
     assert!(palette.take_queued_enter());
@@ -611,27 +590,17 @@ fn enter_waits_when_a_directory_edit_crosses_the_inline_limit() {
 #[test]
 fn enter_waits_for_the_snapshot_seen_during_an_older_build() {
     let mut palette = with_quit();
-    let (parked, reached) = std::sync::mpsc::channel();
-    let (release, released) = std::sync::mpsc::channel();
-    let released = Mutex::new(released);
-    palette.hook(Arc::new(move |kind, seq| {
-        if kind == "build" && seq == 1 {
-            parked.send(()).unwrap();
-            let _ = released.lock().unwrap().recv();
-        }
-    }));
+    let gate = park_work(&palette, "build");
     let mut rows: Tree<_> = (0..1_000).map(|i| summary(i, "other")).collect();
     palette.sync_sessions(&directory(&rows, 1));
-    reached
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .expect("build parked");
+    gate.next();
     rows.splice(1_000..1_000, [summary(1_000, "Quit")]);
     let snap = Arc::new(directory(&rows, 2));
     palette.query.set_text("quit");
     palette.edit_field();
     palette.apply_input(Some(&snap), true);
     let pending = palette.enter();
-    release.send(()).unwrap();
+    drop(gate);
     assert_eq!(pending, None);
     palette.settle();
     assert!(palette.take_queued_enter());
@@ -762,32 +731,19 @@ fn input_frame_syncs_the_directory_before_adopting_a_finished_search() {
     let mut rows: Tree<_> = (0..1_000).map(|i| summary(i, "other")).collect();
     palette.sync_sessions(&directory(&rows, 1));
     palette.settle();
-    let (parked, reached) = std::sync::mpsc::channel();
-    let (release, released) = std::sync::mpsc::channel();
-    let released = Mutex::new(released);
-    palette.hook(Arc::new(move |kind, _| {
-        if kind == "rank" {
-            parked.send(()).unwrap();
-            let _ = released.lock().unwrap().recv();
-        }
-    }));
-    let wait = || {
-        reached
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("rank parked")
-    };
+    let gate = park_work(&palette, "rank");
     palette.filter("quit");
-    wait();
+    gate.next();
     rows.splice(1_000..1_000, [summary(1_000, "Quit")]);
     let snap = Arc::new(directory(&rows, 2));
-    release.send(()).unwrap();
+    gate.release.send(()).unwrap();
     palette.ranker.wait_idle();
     // the old rank finished between frames. the first Enter arrives
     // in the frame that also learns of the new matching session.
     palette.apply_input(Some(&snap), false);
-    wait();
+    gate.next();
     let pending = palette.enter();
-    release.send(()).unwrap();
+    gate.release.send(()).unwrap();
     assert_eq!(pending, None);
     palette.settle();
     assert!(palette.take_queued_enter());
