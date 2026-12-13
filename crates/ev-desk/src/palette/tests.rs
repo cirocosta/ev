@@ -640,6 +640,44 @@ fn enter_waits_for_the_snapshot_seen_during_an_older_build() {
 }
 
 #[test]
+fn input_frame_syncs_the_directory_before_adopting_a_finished_search() {
+    let mut palette = with_quit();
+    let mut rows: Tree<_> = (0..1_000).map(|i| summary(i, "other")).collect();
+    palette.sync_sessions(&directory(&rows, 1));
+    palette.settle();
+    let (parked, reached) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let released = Mutex::new(released);
+    palette.hook(Arc::new(move |kind, _| {
+        if kind == "rank" {
+            parked.send(()).unwrap();
+            let _ = released.lock().unwrap().recv();
+        }
+    }));
+    let wait = || {
+        reached
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("rank parked")
+    };
+    palette.filter("quit");
+    wait();
+    rows.splice(1_000..1_000, [summary(1_000, "Quit")]);
+    let snap = Arc::new(directory(&rows, 2));
+    release.send(()).unwrap();
+    palette.ranker.wait_idle();
+    // the old rank finished between frames. the first Enter arrives
+    // in the frame that also learns of the new matching session.
+    palette.apply_input(Some(&snap), false);
+    wait();
+    let pending = palette.enter();
+    release.send(()).unwrap();
+    assert_eq!(pending, None);
+    palette.settle();
+    assert!(palette.take_queued_enter());
+    assert_eq!(palette.enter(), Some(Target::Session(key(1_000))));
+}
+
+#[test]
 fn a_result_for_a_superseded_query_is_never_shown() {
     use std::sync::mpsc;
     let (mut palette, _rows) = over(2_000);
