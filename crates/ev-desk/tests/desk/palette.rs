@@ -864,6 +864,51 @@ fn named(id: &str, title: &str) -> ev_live::Summary {
     }
 }
 
+#[test]
+fn switching_from_files_to_all_and_pressing_enter_waits_for_sessions() {
+    let active = named("a", "one");
+    let other = named("b", "Quit");
+    let source = Roster {
+        first: vec![active.clone(), other.clone()],
+        later: std::sync::Arc::default(),
+    };
+    let setup = ev_desk::app::Setup::new(std::sync::Arc::new(source));
+    let firehose = std::sync::Arc::new(ev_live::Firehose::new(ev_live::Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("the listing", |desk| desk.sidebar().snapshot().total == 2);
+    rig.desk().open_session(&active.key);
+    rig.pump();
+    rig.cmd('p', code::P);
+    rig.type_text("quit");
+    assert_eq!(palette(&mut rig).scope(), Scope::Files);
+    assert_eq!(palette(&mut rig).text(), "quit");
+
+    // until the first session build finishes only the Quit action matches.
+    let (c, hw) = common::digit(1);
+    rig.send(Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::char(c))
+            .with_modifiers(Modifiers::CTRL)
+            .with_code(hw),
+    ));
+    rig.send(Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::Enter).with_code(code::RETURN),
+    ));
+    assert!(rig.script.frame(rig.window));
+    rig.pump();
+    assert!(!rig.desk().quit_requested(), "ran the provisional action");
+    assert!(
+        rig.desk().palette().is_some() || rig.desk().active_key() == Some(&other.key),
+        "closed the palette without opening the matching session"
+    );
+    rig.settle("opened the matching session", |desk| {
+        desk.active_key() == Some(&other.key)
+    });
+    assert!(!rig.desk().quit_requested());
+}
+
 /// A window over three sessions with the sidebar hidden and the palette
 /// open on the query "name": a small directory, so the palette ranks
 /// inline, and nothing streams.
