@@ -15,6 +15,9 @@ use serde::Serialize;
 use crate::app::App;
 use crate::{Error, Result, args::Args, selection::single_line, turn::Outcome};
 
+mod shell;
+pub(crate) use shell::Shell;
+
 impl App {
     pub fn show(input: &[String]) -> Result<()> {
         let args = Args::plain(
@@ -200,56 +203,28 @@ fn shell_failure(tool: &ToolCallItem, seq: u64, transcript: &Transcript) -> Opti
     {
         return None;
     }
-    let at = transcript.source(seq)?;
-    let process = transcript.shells.process(at)?;
-    // a run can yield before a later poll observes the exit.
-    let index = process
-        .observations
-        .binary_search_by_key(&seq, |o| o.seq)
-        .ok()?;
-    let observation = &process.observations[index];
-    let measured_exit = || {
-        let lifetime = transcript.state.shell_processes.get(&process.id)?;
-        let origin = transcript.tool(process.origin.0, process.origin.1)?;
-        if lifetime.call_id != origin.call.id {
-            return None;
-        }
-        let ev_protocol::ShellEnd::Exited {
-            exit_code, time, ..
-        } = lifetime.end.as_ref()?
-        else {
-            return None;
-        };
-        let stopped =
-            *exit_code < 0 && lifetime.stop_requests.iter().any(|stop| stop.time <= *time);
-        Some((*exit_code, stopped))
-    };
+    let shell = Shell::at(transcript, seq)?;
+    let observation = shell.observation;
     if observation.running != Some(true) {
         let exit = observation.exit_code.filter(|&exit| exit != 0)?;
-        if exit < 0 && measured_exit() == Some((exit, true)) {
+        if exit < 0
+            && shell
+                .exit()
+                .is_some_and(|e| e.code == exit && e.stop_requested)
+        {
             return None;
         }
         return Some(exit);
     }
-    if process.origin != at {
+    if shell.process.origin != observation.at {
         return None;
     }
-    let (exit_code, stopped) = measured_exit()?;
-    if stopped || exit_code == 0 {
+    let exit = shell.exit()?;
+    if exit.code == 0 || (exit.stop_requested && exit.code < 0) {
         return None;
     }
     // only the originating row looks ahead. a poll that reported the exit owns it.
-    let reported = process.observations[index + 1..].iter().any(|later| {
-        later.running != Some(true)
-            && later.exit_code == Some(exit_code)
-            && transcript.tool(later.at.0, later.at.1).is_some_and(|call| {
-                call.call.arguments["action"] == "poll"
-                    && call.result.as_ref().is_some_and(|result| {
-                        result.seq == later.seq && !result.interrupted && !result.skipped
-                    })
-            })
-    });
-    (!reported).then_some(exit_code)
+    (!shell.reported_later(transcript, exit.code, false)).then_some(exit.code)
 }
 
 impl<'a> Tool<'a> {

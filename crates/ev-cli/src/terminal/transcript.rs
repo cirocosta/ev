@@ -61,7 +61,8 @@ impl TerminalTranscript {
         if turn.compact_requested() {
             self.write(out, Kind::Submission, feed::block(">", COMPACT_LABEL))?;
         }
-        for item in &turn.items {
+        let mut items = turn.items.iter();
+        while let Some(item) = items.next() {
             match item {
                 Item::User {
                     input,
@@ -91,8 +92,20 @@ impl TerminalTranscript {
                     )?;
                 }
                 Item::Tool(tool) => {
-                    let row =
-                        compact::recorded_row(tool, transcript, turn.end.is_some(), self.columns);
+                    let nested = tool.message_seq == 0 && !tool.human_shell;
+                    let width = if nested {
+                        self.columns.saturating_sub(2)
+                    } else {
+                        self.columns
+                    };
+                    let row = compact::recorded_row(
+                        tool,
+                        &mut items,
+                        transcript,
+                        turn.end.is_some(),
+                        width,
+                    );
+                    let row = if nested { feed::nested(&row) } else { row };
                     self.write(out, Kind::Detail, row)?;
                 }
                 _ => {}

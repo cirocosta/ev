@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 // Each tail is capped at 64 KiB, so the whole index holds at most 512 KiB.
 const LIMIT: usize = 8;
 
-pub(super) fn process_id(id: &str) -> bool {
+pub(in crate::terminal) fn process_id(id: &str) -> bool {
     id.strip_prefix("sh").is_some_and(|n| {
         n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u64>().is_ok()
     })

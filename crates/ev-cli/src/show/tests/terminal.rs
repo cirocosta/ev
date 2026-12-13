@@ -2,6 +2,181 @@ use super::*;
 use crate::terminal::TerminalTranscript;
 use unicode_width::UnicodeWidthStr as _;
 
+fn process(call: &str, args: &Value, id: &str, exit: Option<i64>) -> [Value; 2] {
+    [
+        message(&json!({"role":"assistant","tool_calls":[
+            {"id":call, "name":"shell", "arguments":args}]})),
+        message(&json!({"role":"tool","tool_call_id":call,
+            "text":json!({"id":id,"running":exit.is_none(),"exit_code":exit,"output":"hidden result"}).to_string(),
+            "facts":{"shell":{"id":id, "background":exit.is_none(), "exit_code":exit, "duration_ms":1234}}})),
+    ]
+}
+
+fn poll(call: &str, id: &str, exit: Option<i64>) -> [Value; 2] {
+    process(call, &json!({"action":"poll","id":id}), id, exit)
+}
+
+#[test]
+fn shell_labels_omit_arguments_and_keep_the_recorded_process() {
+    let mut events = vec![start("t")];
+    for (i, command) in [
+        "gh pr create --title 'hidden title' --body-file hidden-file",
+        "cargo test --locked -p ev-cli hidden-arg",
+        "cargo test; printf hidden-text",
+        "git status && git push",
+        "git diff > hidden-path",
+        "gh issue create --title 'unterminated",
+        "cargo test $(hidden)",
+        "cargo test\nhidden",
+        "gh pr hidden",
+    ]
+    .iter()
+    .enumerate()
+    {
+        events.extend(process(
+            &format!("c{i}"),
+            &json!({"command":command}),
+            &format!("sh{i}"),
+            Some(0),
+        ));
+    }
+    events.push(end("t", "done", ""));
+    let text = history(&events).terminal(72, 1);
+    assert!(!text.contains("hidden"), "{text}");
+    assert!(
+        text.contains("gh pr create … [sh0]") && text.contains("cargo test … [sh1]"),
+        "{text}"
+    );
+    assert_eq!(text.matches("cargo test").count(), 1, "{text}");
+    assert!(
+        !text.contains("git ") && !text.contains("gh issue"),
+        "{text}"
+    );
+    assert_eq!(text.matches("[sh").count(), 9, "{text}");
+    assert!(text.contains("1.2s"), "{text}");
+}
+
+#[test]
+fn group_only_the_contiguous_observations_of_the_run_in_view() {
+    let mut events = vec![start("t1")];
+    events.extend(process("c", &json!({"command":"cargo test"}), "sh1", None));
+    events.extend(poll("p", "sh1", None));
+    events.extend(poll("q", "sh1", Some(7)));
+    events.push(end("t1", "done", ""));
+    let text = history(&events).terminal(72, 1);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(
+        text.contains("! run") && text.contains("exit 7") && text.contains("sh1"),
+        "{text}"
+    );
+    events.insert(
+        5,
+        message(&json!({"role":"assistant","phase":"commentary","text":"Still waiting."})),
+    );
+    let text = history(&events).terminal(72, 1);
+    let (before, after) = text.split_once("• Still waiting.").unwrap();
+    assert!(
+        before.contains("run") && !before.contains("exit 7"),
+        "{text}"
+    );
+    assert!(
+        after.contains("observe") && after.contains("exit 7"),
+        "{text}"
+    );
+    events.extend([start("t2")]);
+    events.extend(poll("r", "sh1", Some(7)));
+    events.push(end("t2", "done", ""));
+    let loaded = history(&events);
+    let last = loaded.terminal(72, 1);
+    assert!(
+        last.contains("observe") && last.contains("sh1") && last.contains("exit 7"),
+        "{last}"
+    );
+    assert_eq!(loaded.terminal(72, 2).matches("exit 7").count(), 2);
+    assert_eq!(loaded.text().matches("tool shell:").count(), 4);
+}
+
+#[test]
+fn approval_metadata_does_not_split_an_approved_process() {
+    let [call, result] = process("c", &json!({"command":"gh pr create"}), "sh1", None);
+    let mut events = vec![
+        start("t"),
+        call,
+        json!({"type":"approval","approval":{"id":"a","call_id":"c","tool":"shell","effect":"hidden approval"}}),
+        json!({"type":"decision","decision":{"approval":"a","approved":true}}),
+        result,
+    ];
+    events.extend(poll("p", "sh1", Some(0)));
+    events.push(end("t", "done", ""));
+    let text = history(&events).terminal(72, 1);
+    assert!(text.contains("gh pr create [sh1]"), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+}
+
+#[test]
+fn distinct_failed_and_skipped_operations_stay_visible() {
+    let mut events = vec![start("t")];
+    events.extend(process("c", &json!({"command":"cargo test"}), "sh1", None));
+    events.extend(process("d", &json!({"command":"cargo build"}), "sh2", None));
+    let [poll1, mut failure] = poll("p1", "sh2", None);
+    failure["message"]["failed"] = true.into();
+    events.extend([poll1, failure]);
+    let [poll2, mut skipped] = poll("p2", "sh2", None);
+    skipped["message"]["skipped"] = true.into();
+    events.extend([poll2, skipped]);
+    events.extend(poll("p3", "sh1", Some(4)));
+    events.push(end("t", "done", ""));
+    let text = history(&events).terminal(72, 1);
+    assert_eq!(text.lines().count(), 5, "{text}");
+    assert!(
+        text.contains("failed") && text.contains("skipped") && text.contains("exit 4"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_yield_takes_its_outcome_only_from_matching_evidence() {
+    let time = "2026-11-13T00:00:02Z";
+    let mut events = yielded("sh1", "c1");
+    let render = |events: &[Value]| history(events).terminal(80, 1);
+    assert!(render(&events).contains("running"));
+    events.push(lifecycle(
+        "sh1",
+        json!({"phase":"tracking_lost","reason":"restart"}),
+        time,
+    ));
+    assert!(render(&events).contains("outcome unknown"));
+    events.pop();
+    events.push(lifecycle(
+        "sh1",
+        json!({"phase":"exited","duration_ms":2000,"exit_code":7}),
+        time,
+    ));
+    let line = render(&events);
+    assert!(
+        line.starts_with("! run") && line.contains("2.0s") && line.contains("exit 7"),
+        "{line}"
+    );
+    let mut wrong = yielded("sh1", "another");
+    wrong.push(events.pop().unwrap());
+    assert!(!render(&wrong).contains("exit 7"));
+    events.push(lifecycle(
+        "sh1",
+        json!({"phase":"stop_requested","force":true}),
+        "2026-11-13T00:00:01Z",
+    ));
+    events.push(lifecycle(
+        "sh1",
+        json!({"phase":"exited","duration_ms":2000,"exit_code":-9}),
+        time,
+    ));
+    let line = render(&events);
+    assert!(
+        line.starts_with("· run") && line.contains("exit -9 | stop requested"),
+        "{line}"
+    );
+}
+
 impl History {
     fn terminal(&self, columns: usize, last: usize) -> String {
         let mut view = TerminalTranscript::new(columns, false);
