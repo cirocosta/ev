@@ -763,19 +763,24 @@ impl Palette {
     /// Filters for `query` and selects the first row once the list for
     /// it is in: the rows on screen stay until then.
     pub fn filter(&mut self, query: &str) {
-        self.edit(query);
+        query.clone_into(&mut self.text);
+        self.parse_edit();
         self.request();
     }
 
     // stage all input before ranking. the field, a scope change and
     // Enter can arrive together with a new directory snapshot.
-    fn edit(&mut self, query: &str) {
+    fn edit_field(&mut self) {
+        self.query.text().clone_into(&mut self.text);
+        self.parse_edit();
+    }
+
+    fn parse_edit(&mut self) {
         self.fresh = true;
         // Enter belongs to this edit and scope. Catalog refreshes of the
         // same query go through request() and keep it queued.
         self.enter_queued = false;
-        query.clone_into(&mut self.text);
-        let (scope, query) = scoped_query(query);
+        let (scope, query) = scoped_query(&self.text);
         self.effective_scope = scope.unwrap_or(self.scope);
         self.wanted = Arc::new(Query::new(query));
     }
@@ -809,7 +814,12 @@ impl Palette {
             corpus,
             scope: self.effective_scope,
             query: Arc::clone(&self.wanted),
-            context: self.context.clone(),
+            // only empty-query suggestions hide the open session.
+            context: if self.wanted.text().is_empty() {
+                self.context.clone()
+            } else {
+                None
+            },
             prev: Some(Arc::clone(&self.ranked)),
             keep: self.target_to_keep(),
         });
@@ -1016,12 +1026,11 @@ impl Palette {
     }
 
     fn edit_scope(&mut self, scope: Scope) {
-        let text = self.query.text().to_owned();
-        let (_, query) = scoped_query(&text);
-        let query = query.to_owned();
+        let (_, query) = scoped_query(self.query.text());
+        query.clone_into(&mut self.text);
         self.scope = scope;
-        self.query.set_text(&query);
-        self.edit(&query);
+        self.query.set_text(&self.text);
+        self.parse_edit();
         self.focus = true;
     }
 
@@ -1038,7 +1047,8 @@ impl Palette {
     ) {
         self.scope = scope;
         self.query.set_text("");
-        self.edit("");
+        self.text.clear();
+        self.parse_edit();
         self.apply_input(directory, true);
     }
 

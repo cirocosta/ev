@@ -582,7 +582,8 @@ fn queued_enter_during_growth(before: usize, added: usize, wait_for: &'static st
     if wait_for == "build" {
         palette.edit_scope(Scope::All);
     } else {
-        palette.edit("quit");
+        palette.query.set_text("quit");
+        palette.edit_field();
     }
     palette.apply_input(Some(&snap), true);
     reached
@@ -625,7 +626,8 @@ fn enter_waits_for_the_snapshot_seen_during_an_older_build() {
         .expect("build parked");
     rows.splice(1_000..1_000, [summary(1_000, "Quit")]);
     let snap = Arc::new(directory(&rows, 2));
-    palette.edit("quit");
+    palette.query.set_text("quit");
+    palette.edit_field();
     palette.apply_input(Some(&snap), true);
     let pending = palette.enter();
     release.send(()).unwrap();

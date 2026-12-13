@@ -318,8 +318,7 @@ fn panel_body(
             &field_style,
         );
         if field.changed {
-            let text = palette.query.text().to_owned();
-            palette.edit(&text);
+            palette.edit_field();
             out.changed = true;
         }
     });
