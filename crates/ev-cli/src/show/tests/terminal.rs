@@ -236,6 +236,35 @@ fn recorded_test_outcomes_keep_commands_and_omit_arguments_and_messages() {
 }
 
 #[test]
+fn a_redacted_command_does_not_add_a_placeholder_line_in_a_split_pane() {
+    let mut events = vec![start("t")];
+    for i in 1..=8 {
+        events.extend(process(
+            &format!("c{i}"),
+            &json!({"command":"compile hidden && report"}),
+            &format!("sh{i}"),
+            Some(0),
+        ));
+    }
+    events.push(end("t", "done", ""));
+    let history = history(&events);
+    for width in [16, 20, 23, 32, 80] {
+        let text = history.terminal(width, 1);
+        assert_eq!(text.lines().count(), 8, "{text}");
+        assert!(
+            text.lines()
+                .all(|line| line.starts_with("· run") && line.width() < width),
+            "{text}"
+        );
+        assert_eq!(text.matches("[sh").count(), 8, "{text}");
+        assert!(
+            !text.contains("hidden") && !text.contains("shell command"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn shell_labels_omit_arguments_and_keep_the_recorded_process() {
     let mut events = vec![start("t")];
     for (i, command) in [

@@ -867,7 +867,12 @@ fn row(name: &str, summary: &Summary, width: usize) -> String {
             .is_some_and(|word| word.width() >= available);
     let detail = if (exceptional || crowded) && combined.width() > available {
         let detail = if summary.detail.width().min(12) > available {
-            continuation = format!("\n{}", fit(&summary.detail, limit.max(2)));
+            let indent = limit.saturating_sub(2).min(2);
+            continuation = format!(
+                "\n{:indent$}{}",
+                "",
+                fit(&summary.detail, limit.max(2) - indent)
+            );
             String::new()
         } else {
             fit(&summary.detail, available)

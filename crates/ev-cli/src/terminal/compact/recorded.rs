@@ -77,7 +77,7 @@ pub(in crate::terminal) fn recorded_row<'a>(
         first.call.arguments["command"]
             .as_str()
             .and_then(command_label)
-            .unwrap_or_else(|| "shell command".into())
+            .unwrap_or_default()
     } else if matches!(call.status, "running" | "skipped" | "interrupted")
         && let Some(output::Source::Poll(id) | output::Source::Stop(id)) =
             output::Source::new(&first.call)
