@@ -599,23 +599,21 @@ def sessions():
     assert sid in narrow and b'release' in narrow and b'\t' not in narrow, narrow
 
 def transcript():
-    def tty_show(*args):
-        return tty_command('show', *args)
     prompt = '**READ-BACK**'
     sid = json.loads(pipe('ask', '--json', prompt))['session']
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 23, 0, 0))
-    rendered = tty_show(sid, '--transcript', '--last', '1')
+    rendered = tty_command('show', sid, '--transcript', '--last', '1')
     assert rendered.startswith(b'> **READ-BACK**\n\n  Passed'), rendered
     assert b'\x1b' not in rendered and max(map(len, rendered.splitlines())) < 23, rendered
     assert b' '.join(rendered.split()) == b'> **READ-BACK** Passed all the tests without retries.', rendered
     env.pop('NO_COLOR')
-    styled = tty_show(sid, '--transcript')
+    styled = tty_command('show', sid, '--transcript')
     assert b'\x1b[1mPassed\x1b[0m' in styled and re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == rendered, styled
     plain = pipe('show', sid, '--transcript')
     assert plain == b'> **READ-BACK**\n**Passed** all the tests without retries.\n', plain
-    assert tty_show(sid, '--transcript', '--plain') == plain
+    assert tty_command('show', sid, '--transcript', '--plain') == plain
     for args in [('--transcript', '--json'), ('--answer',), ('--answer', '--json')]:
-        assert tty_show(sid, *args) == pipe('show', sid, *args), args
+        assert tty_command('show', sid, *args) == pipe('show', sid, *args), args
 
 def interrupt():
     start = len(raw)
@@ -928,7 +926,7 @@ def prompt_input():
     sid = session_id()
     os.write(master, b'/quit\r')
     ended(process, 'quit after answering')
-    saved = tty_show(sid, '--transcript')
+    saved = tty_command('show', sid, '--transcript')
     assert b'? answered  Which directory?\n  ? answered  Which branch?' in saved, saved
     assert b'tests' not in saved and b' ask' not in saved, saved
 
