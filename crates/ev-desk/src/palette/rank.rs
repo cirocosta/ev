@@ -622,7 +622,8 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
         scope => item.scope() == scope,
     };
     let mut seen = 0usize;
-    let order = if job.query.text.is_empty() {
+    let query = job.query.text();
+    let order = if query.is_empty() {
         suggestions(job, &included, &mut seen)
     } else {
         let stale = || shared.lock().rank.wanted != seq;
@@ -630,9 +631,9 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
             prev.corpus.id == corpus.id
                 && prev.scope == job.scope
                 && prev.order.len() < corpus.candidates(job.scope)
-                && !prev.query.text.is_empty()
-                && job.query.text.len() > prev.query.text.len()
-                && job.query.text.starts_with(&prev.query.text)
+                && !prev.query.text().is_empty()
+                && query.len() > prev.query.text().len()
+                && query.starts_with(prev.query.text())
         });
         let limit = narrow.map_or_else(|| corpus.candidates(job.scope), |prev| prev.order.len());
         // sorting a small candidate set directly costs less than grouping

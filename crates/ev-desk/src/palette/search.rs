@@ -5,11 +5,7 @@
 
 use std::ops::Range;
 
-pub(crate) fn fold(text: &str) -> String {
-    let mut folded = String::with_capacity(text.len());
-    fold_into(text, &mut folded);
-    folded
-}
+use memchr::memmem::{self, Finder};
 
 fn fold_into(text: &str, folded: &mut String) {
     // context joins ASCII labels with uncased middle dots.
@@ -29,18 +25,46 @@ fn fold_into(text: &str, folded: &mut String) {
 }
 
 #[derive(Debug)]
+struct Token {
+    span: Range<usize>,
+    finder: Option<Box<Finder<'static>>>,
+}
+
+#[derive(Debug)]
 pub(crate) struct Query {
-    pub text: String,
-    tokens: Vec<String>,
+    text: String,
+    tokens: Vec<Token>,
 }
 
 impl Query {
-    pub fn new(text: &str) -> Self {
-        let tokens: Vec<_> = text.split_whitespace().map(fold).collect();
-        Self {
-            text: tokens.join(" "),
-            tokens,
+    pub fn new(raw: &str) -> Self {
+        let mut text = String::with_capacity(raw.len());
+        let mut tokens = Vec::new();
+        for part in raw.split_whitespace() {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            let start = text.len();
+            fold_into(part, &mut text);
+            let span = start..text.len();
+            let word = &text[span.clone()];
+            // Reuse the same substring search across thousands of rows.
+            // Bound both the search state and the copied bytes on paste.
+            let finder = (tokens.len() < 4 && (2..=64).contains(&word.len()))
+                .then(|| Box::new(Finder::new(word).into_owned()));
+            tokens.push(Token { span, finder });
         }
+        Self { text, tokens }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn parts(&self) -> impl Iterator<Item = (&str, Option<&Finder<'static>>)> {
+        self.tokens
+            .iter()
+            .map(|t| (&self.text[t.span.clone()], t.finder.as_deref()))
     }
 }
 
@@ -91,11 +115,11 @@ impl Fields {
         }
     }
 
-    fn find(&self, token: &str) -> Option<(bool, Match)> {
+    fn find(&self, token: &str, finder: Option<&Finder<'_>>) -> Option<(bool, Match)> {
         let (name, metadata) = self.folded.split_at(self.name_len);
-        score(name, token)
+        score(name, token, finder)
             .map(|found| (false, found))
-            .or_else(|| score(metadata, token).map(|found| (true, found)))
+            .or_else(|| score(metadata, token, finder).map(|found| (true, found)))
     }
 
     pub fn rank(&self, query: &Query) -> Option<Rank> {
@@ -103,8 +127,8 @@ impl Fields {
             not_exact: self.name_len != query.text.len() || !self.folded.starts_with(&query.text),
             ..Rank::default()
         };
-        for token in &query.tokens {
-            let (metadata, matched) = self.find(token)?;
+        for (token, finder) in query.parts() {
+            let (metadata, matched) = self.find(token, finder)?;
             rank.metadata += usize::from(metadata);
             rank.worst = rank.worst.max(matched.class);
             rank.total += u32::from(matched.class);
@@ -133,7 +157,7 @@ fn boundary(key: &str, at: usize) -> bool {
             .is_some_and(|c| !c.is_alphanumeric())
 }
 
-fn score(key: &str, query: &str) -> Option<Match> {
+fn score(key: &str, query: &str, finder: Option<&Finder<'_>>) -> Option<Match> {
     let contiguous = |class, start| Match {
         class,
         gaps: 0,
@@ -160,7 +184,12 @@ fn score(key: &str, query: &str) -> Option<Match> {
             None => contiguous(3, first),
         });
     }
-    if let Some(first) = key.find(query) {
+    // A UTF-8 substring always starts on a character boundary.
+    let first = finder.map_or_else(
+        || memmem::find(key.as_bytes(), query.as_bytes()),
+        |finder| finder.find(key.as_bytes()),
+    );
+    if let Some(first) = first {
         if boundary(key, first) {
             return Some(contiguous(2, first));
         }
@@ -273,8 +302,8 @@ pub(crate) fn highlights_into(
             mapping[first].1.start..mapping[last - 1].1.end
         }
     };
-    for token in &query.tokens {
-        let Some(found) = score(normalized, token) else {
+    for (token, finder) in query.parts() {
+        let Some(found) = score(normalized, token, finder) else {
             continue;
         };
         if found.class != 4 {
@@ -332,6 +361,39 @@ pub(crate) fn highlights_into(
 mod tests {
     use super::*;
 
+    fn fold(text: &str) -> String {
+        let mut folded = String::with_capacity(text.len());
+        fold_into(text, &mut folded);
+        folded
+    }
+
+    fn score(key: &str, word: &str) -> Option<Match> {
+        super::score(key, word, None)
+    }
+
+    #[test]
+    fn prepared_and_one_shot_searches_agree_on_folded_terms() {
+        let long = "λ".repeat(33);
+        let query = Query::new(&format!("  İ\t--  ÉTAT  abc\t-- İ {long} "));
+        let key = format!("x---b abc état i\u{307} λ{long}");
+        let fields = Fields::new(&key, "");
+        assert_eq!(
+            query.text(),
+            format!("i\u{307} -- état abc -- i\u{307} {long}")
+        );
+        for (i, (word, finder)) in query.parts().enumerate() {
+            assert_eq!(finder.is_some(), i < 4);
+            let hit = fields.find(word, finder).unwrap();
+            assert_eq!(hit, (false, score(&key, word).unwrap()));
+        }
+        assert!(fields.rank(&query).is_some());
+        assert_eq!(
+            highlights("a---b abc", &Query::new("vv ww xx zz -- abc")),
+            [2..4, 6..9]
+        );
+        assert!(Query::new(&long).parts().next().unwrap().1.is_none());
+    }
+
     fn ranked(query: &str, rows: &[(&str, &str)]) -> Vec<usize> {
         let query = Query::new(query);
         let mut matches: Vec<_> = rows
@@ -354,9 +416,12 @@ mod tests {
     #[test]
     fn the_split_follows_expanding_lowercase_without_joining_fields() {
         let fields = Fields::new("İ", "A");
-        assert_eq!(fields.find("a"), Some((true, score("a", "a").unwrap())));
-        assert_eq!(fields.find("i\u{307}a"), None);
-        assert_eq!(fields.find("ia"), None);
+        assert_eq!(
+            fields.find("a", None),
+            Some((true, score("a", "a").unwrap()))
+        );
+        assert_eq!(fields.find("i\u{307}a", None), None);
+        assert_eq!(fields.find("ia", None), None);
         assert_eq!(
             fields.rank(&Query::new("İ")).unwrap().reason(),
             "Exact name"
@@ -409,7 +474,7 @@ mod tests {
                 let expected = score(&name, &token)
                     .map(|hit| (false, hit))
                     .or_else(|| score(&metadata, &token).map(|hit| (true, hit)));
-                assert_eq!(fields.find(&token), expected, "{token} {fields:?}");
+                assert_eq!(fields.find(&token, None), expected, "{token} {fields:?}");
             }
         };
         check("A", "abc");
@@ -432,10 +497,10 @@ mod tests {
     fn long_context_preserves_name_hits() {
         let fields = Fields::new("title", &format!("{}·i x", "a".repeat(32_768)));
         // an inner name match takes priority even over a context word start.
-        let (metadata, hit) = fields.find("i").unwrap();
+        let (metadata, hit) = fields.find("i", None).unwrap();
         assert!(!metadata);
         assert_eq!((hit.class, hit.start), (3, 1));
-        let (metadata, hit) = fields.find("x").unwrap();
+        let (metadata, hit) = fields.find("x", None).unwrap();
         assert!(metadata);
         assert_eq!((hit.class, hit.start), (2, 32_772));
     }

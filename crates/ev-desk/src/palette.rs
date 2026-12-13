@@ -1054,7 +1054,7 @@ impl Palette {
 
     /// Why the selected row matched, for the footer.
     pub fn reason(&self, item: &Item) -> &'static str {
-        if self.ranked.query.text.is_empty() {
+        if self.ranked.query.text().is_empty() {
             "Suggested destination"
         } else {
             item.fields
