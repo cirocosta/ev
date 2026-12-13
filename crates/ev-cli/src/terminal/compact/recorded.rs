@@ -224,6 +224,8 @@ impl Summary {
             }
             if requested {
                 append(&mut self.status, "stop requested");
+            } else if observed.output_warning && !result.failed && action != "stop" {
+                self.output_warning();
             }
             self.attention |= code != 0 && !(code < 0 && (requested || action == "stop"));
         } else if !result.failed {

@@ -163,6 +163,38 @@ fn a_plan_update_shows_progress_without_reprinting_the_plan() {
 }
 
 #[test]
+fn a_recorded_shell_warning_survives_output_release_without_leaking_text() {
+    let mut events = vec![start("t")];
+    events.extend(process("r", &json!({"command":"cargo test"}), "sh9", None));
+    events.extend(poll("p", "sh9", Some(0)));
+    events.push(end("t", "done", ""));
+    let plain = history(&events);
+    for (warning, expected) in [
+        (json!("hidden advice"), true),
+        (json!(""), false),
+        (Value::Null, false),
+        (json!({"text":"hidden advice"}), false),
+    ] {
+        events[4]["message"]["text"] = json!(
+            json!({"id":"sh9","running":false,
+            "exit_code":0,"warning":warning,"output":"hidden fixture"})
+            .to_string()
+        );
+        let recorded = history(&events);
+        let shown = recorded.terminal(72, 1);
+        assert_eq!(shown.contains("exit 0 | check output"), expected, "{shown}");
+        assert_eq!(shown.starts_with("! run"), expected, "{shown}");
+        assert_eq!(shown.matches("sh9").count(), 1, "{shown}");
+        assert!(
+            !shown.contains("hidden") && !shown.contains("failed"),
+            "{shown}"
+        );
+        assert_eq!(recorded.text(), plain.text());
+        assert_eq!(turns(&recorded), turns(&plain));
+    }
+}
+
+#[test]
 fn shell_labels_omit_arguments_and_keep_the_recorded_process() {
     let mut events = vec![start("t")];
     for (i, command) in [
