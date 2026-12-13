@@ -1,0 +1,407 @@
+arm,case,coalesced,index,max_ms,metric,mode,n,overtaken,p50_ms,p95_ms,p99_ms,planned,prefix,valid
+baseline,burst,0,1,40.322751,covered,appkit-metal,3,3,40.125334,40.322751,40.322751,3,s,3
+baseline,burst,0,1,40.322751,exact,appkit-metal,3,3,40.125334,40.322751,40.322751,3,s,3
+baseline,burst,0,1,23.654959,echo,appkit-metal,3,3,23.457501,23.654959,23.654959,3,s,3
+baseline,burst,0,1,40.655459,from_due,appkit-metal,3,3,40.458209,40.655459,40.655459,3,s,3
+baseline,burst,0,1,40.324001,from_received,appkit-metal,3,3,40.126709,40.324001,40.324001,3,s,3
+baseline,burst,0,1,0.332875,dispatch_late,appkit-metal,3,3,0.332708,0.332875,0.332875,3,s,3
+baseline,burst,0,1,40.322751,reuse_cover,appkit-metal,3,3,40.125334,40.322751,40.322751,3,s,3
+baseline,burst,3,2,82.342334,covered,appkit-metal,3,3,82.0245,82.342334,82.342334,3,se,3
+baseline,burst,3,2,,exact,appkit-metal,0,3,,,,3,se,3
+baseline,burst,3,2,49.006709,echo,appkit-metal,3,3,48.688834,49.006709,49.006709,3,se,3
+baseline,burst,3,2,86.658875,from_due,appkit-metal,3,3,86.461709,86.658875,86.658875,3,se,3
+baseline,burst,3,2,82.343751,from_received,appkit-metal,3,3,82.02575,82.343751,82.343751,3,se,3
+baseline,burst,3,2,4.678625,dispatch_late,appkit-metal,3,3,4.281583,4.678625,4.678625,3,se,3
+baseline,burst,3,2,82.342334,reuse_cover,appkit-metal,3,3,82.0245,82.342334,82.342334,3,se,3
+baseline,burst,0,3,65.681042,covered,appkit-metal,3,3,65.457625,65.681042,65.681042,3,ses,3
+baseline,burst,0,3,65.681042,exact,appkit-metal,3,3,65.457625,65.681042,65.681042,3,ses,3
+baseline,burst,0,3,49.013167,echo,appkit-metal,3,3,48.78975,49.013167,49.013167,3,ses,3
+baseline,burst,0,3,82.658875,from_due,appkit-metal,3,3,82.461709,82.658875,82.658875,3,ses,3
+baseline,burst,0,3,65.682459,from_received,appkit-metal,3,3,65.45875,65.682459,65.682459,3,ses,3
+baseline,burst,0,3,17.22975,dispatch_late,appkit-metal,3,3,16.848458,17.22975,17.22975,3,ses,3
+baseline,burst,0,3,65.681042,reuse_cover,appkit-metal,3,3,65.457625,65.681042,65.681042,3,ses,3
+baseline,burst,3,4,149.202584,covered,appkit-metal,3,3,148.880418,149.202584,149.202584,3,sess,3
+baseline,burst,3,4,,exact,appkit-metal,0,3,,,,3,sess,3
+baseline,burst,3,4,49.195709,echo,appkit-metal,3,3,48.873626,49.195709,49.195709,3,sess,3
+baseline,burst,3,4,195.333584,from_due,appkit-metal,3,3,195.136251,195.333584,195.333584,3,sess,3
+baseline,burst,3,4,149.203668,from_received,appkit-metal,3,3,148.881876,149.203668,149.203668,3,sess,3
+baseline,burst,3,4,46.255833,dispatch_late,appkit-metal,3,3,46.195458,46.255833,46.255833,3,sess,3
+baseline,burst,3,4,149.202584,reuse_cover,appkit-metal,3,3,148.880418,149.202584,149.202584,3,sess,3
+baseline,burst,3,5,132.347293,covered,appkit-metal,3,3,132.176626,132.347293,132.347293,3,sessi,3
+baseline,burst,3,5,,exact,appkit-metal,0,3,,,,3,sessi,3
+baseline,burst,3,5,49.008376,echo,appkit-metal,3,3,48.837501,49.008376,49.008376,3,sessi,3
+baseline,burst,3,5,191.333584,from_due,appkit-metal,3,3,191.136251,191.333584,191.333584,3,sessi,3
+baseline,burst,3,5,132.348501,from_received,appkit-metal,3,3,132.177709,132.348501,132.348501,3,sessi,3
+baseline,burst,3,5,59.156958,dispatch_late,appkit-metal,3,3,58.850041,59.156958,59.156958,3,sessi,3
+baseline,burst,3,5,132.347293,reuse_cover,appkit-metal,3,3,132.176626,132.347293,132.347293,3,sessi,3
+baseline,burst,3,6,115.667084,covered,appkit-metal,3,3,115.517043,115.667084,115.667084,3,sessio,3
+baseline,burst,3,6,,exact,appkit-metal,0,3,,,,3,sessio,3
+baseline,burst,3,6,48.995834,echo,appkit-metal,3,3,48.845793,48.995834,48.995834,3,sessio,3
+baseline,burst,3,6,187.333584,from_due,appkit-metal,3,3,187.136251,187.333584,187.333584,3,sessio,3
+baseline,burst,3,6,115.668293,from_received,appkit-metal,3,3,115.518043,115.668293,115.668293,3,sessio,3
+baseline,burst,3,6,71.816541,dispatch_late,appkit-metal,3,3,71.618166,71.816541,71.816541,3,sessio,3
+baseline,burst,3,6,115.667084,reuse_cover,appkit-metal,3,3,115.517043,115.667084,115.667084,3,sessio,3
+baseline,burst,3,7,98.996876,covered,appkit-metal,3,3,98.937084,98.996876,98.996876,3,session,3
+baseline,burst,3,7,,exact,appkit-metal,0,3,,,,3,session,3
+baseline,burst,3,7,48.993501,echo,appkit-metal,3,3,48.933583,48.993501,48.993501,3,session,3
+baseline,burst,3,7,183.333584,from_due,appkit-metal,3,3,183.136251,183.333584,183.333584,3,session,3
+baseline,burst,3,7,98.998168,from_received,appkit-metal,3,3,98.938168,98.998168,98.998168,3,session,3
+baseline,burst,3,7,84.3965,dispatch_late,appkit-metal,3,3,84.139375,84.3965,84.3965,3,session,3
+baseline,burst,3,7,98.996876,reuse_cover,appkit-metal,3,3,98.937084,98.996876,98.996876,3,session,3
+baseline,burst,3,8,82.399459,covered,appkit-metal,3,3,82.251876,82.399459,82.399459,3,session ,3
+baseline,burst,3,8,,exact,appkit-metal,0,3,,,,3,session ,3
+baseline,burst,3,8,49.063875,echo,appkit-metal,3,3,48.91625,49.063875,49.063875,3,session ,3
+baseline,burst,3,8,179.333584,from_due,appkit-metal,3,3,179.136251,179.333584,179.333584,3,session ,3
+baseline,burst,3,8,82.400626,from_received,appkit-metal,3,3,82.252918,82.400626,82.400626,3,session ,3
+baseline,burst,3,8,97.155958,dispatch_late,appkit-metal,3,3,96.736792,97.155958,97.155958,3,session ,3
+baseline,burst,3,8,82.399459,reuse_cover,appkit-metal,3,3,82.251876,82.399459,82.399459,3,session ,3
+baseline,burst,0,9,65.676543,covered,appkit-metal,3,0,65.599251,65.676543,65.676543,3,session 1,3
+baseline,burst,0,9,65.676543,exact,appkit-metal,3,0,65.599251,65.676543,65.676543,3,session 1,3
+baseline,burst,0,9,49.008834,echo,appkit-metal,3,0,48.9315,49.008834,49.008834,3,session 1,3
+baseline,burst,0,9,175.333584,from_due,appkit-metal,3,0,175.136251,175.333584,175.333584,3,session 1,3
+baseline,burst,0,9,65.677626,from_received,appkit-metal,3,0,65.600334,65.677626,65.677626,3,session 1,3
+baseline,burst,0,9,109.810333,dispatch_late,appkit-metal,3,0,109.459708,109.810333,109.810333,3,session 1,3
+baseline,burst,0,9,65.676543,reuse_cover,appkit-metal,3,0,65.599251,65.676543,65.676543,3,session 1,3
+baseline,four,0,1,40.446709,covered,appkit-metal,6,6,40.035417,40.446709,40.446709,6,s,6
+baseline,four,0,1,40.446709,exact,appkit-metal,6,6,40.035417,40.446709,40.446709,6,s,6
+baseline,four,0,1,23.778917,echo,appkit-metal,6,6,23.367605,23.778917,23.778917,6,s,6
+baseline,four,0,1,40.803209,from_due,appkit-metal,6,6,40.364459,40.803209,40.803209,6,s,6
+baseline,four,0,1,40.447625,from_received,appkit-metal,6,6,40.0364795,40.447625,40.447625,6,s,6
+baseline,four,0,1,0.392459,dispatch_late,appkit-metal,6,6,0.345042,0.392459,0.392459,6,s,6
+baseline,four,0,1,40.446709,reuse_cover,appkit-metal,6,6,40.035417,40.446709,40.446709,6,s,6
+baseline,four,0,2,41.98275,covered,appkit-metal,6,6,41.5773965,41.98275,41.98275,6,se,6
+baseline,four,0,2,41.98275,exact,appkit-metal,6,6,41.5773965,41.98275,41.98275,6,se,6
+baseline,four,0,2,25.314959,echo,appkit-metal,6,6,24.909563,25.314959,25.314959,6,se,6
+baseline,four,0,2,42.138834,from_due,appkit-metal,6,6,41.700105,42.138834,42.138834,6,se,6
+baseline,four,0,2,41.98375,from_received,appkit-metal,6,6,41.5785215,41.98375,41.98375,6,se,6
+baseline,four,0,2,0.251625,dispatch_late,appkit-metal,6,6,0.174188,0.251625,0.251625,6,se,6
+baseline,four,0,2,41.98275,reuse_cover,appkit-metal,6,6,41.5773965,41.98275,41.98275,6,se,6
+baseline,four,6,3,76.398542,covered,appkit-metal,6,6,76.238042,76.398542,76.398542,6,se ,6
+baseline,four,6,3,,exact,appkit-metal,0,6,,,,6,se ,6
+baseline,four,6,3,26.395292,echo,appkit-metal,6,6,26.234667,26.395292,26.395292,6,se ,6
+baseline,four,6,3,76.810084,from_due,appkit-metal,6,6,76.371313,76.810084,76.810084,6,se ,6
+baseline,four,6,3,76.400292,from_received,appkit-metal,6,6,76.239521,76.400292,76.400292,6,se ,6
+baseline,four,6,3,0.439375,dispatch_late,appkit-metal,6,6,0.1400835,0.439375,0.439375,6,se ,6
+baseline,four,6,3,26.395292,reuse_cover,appkit-metal,6,6,26.234667,26.395292,26.395292,6,se ,6
+baseline,four,0,4,44.449959,covered,appkit-metal,6,6,44.1516255,44.449959,44.449959,6,se s,6
+baseline,four,0,4,44.449959,exact,appkit-metal,6,6,44.1516255,44.449959,44.449959,6,se s,6
+baseline,four,0,4,27.782126,echo,appkit-metal,6,6,27.483813,27.782126,27.782126,6,se s,6
+baseline,four,0,4,44.810084,from_due,appkit-metal,6,6,44.371313,44.810084,44.810084,6,se s,6
+baseline,four,0,4,44.451292,from_received,appkit-metal,6,6,44.152521,44.451292,44.451292,6,se s,6
+baseline,four,0,4,0.677959,dispatch_late,appkit-metal,6,6,0.4033335,0.677959,0.677959,6,se s,6
+baseline,four,0,4,44.449959,reuse_cover,appkit-metal,6,6,44.1516255,44.449959,44.449959,6,se s,6
+baseline,four,0,5,45.926292,covered,appkit-metal,6,6,45.43873,45.926292,45.926292,6,se ss,6
+baseline,four,0,5,45.926292,exact,appkit-metal,6,6,45.43873,45.926292,45.926292,6,se ss,6
+baseline,four,0,5,29.258459,echo,appkit-metal,6,6,28.7709585,29.258459,29.258459,6,se ss,6
+baseline,four,0,5,46.145709,from_due,appkit-metal,6,6,45.706938,46.145709,46.145709,6,se ss,6
+baseline,four,0,5,45.927125,from_received,appkit-metal,6,6,45.439709,45.927125,45.927125,6,se ss,6
+baseline,four,0,5,0.293333,dispatch_late,appkit-metal,6,6,0.239292,0.293333,0.293333,6,se ss,6
+baseline,four,0,5,45.926292,reuse_cover,appkit-metal,6,6,45.43873,45.926292,45.926292,6,se ss,6
+baseline,four,6,6,113.9325,covered,appkit-metal,6,6,113.505459,113.9325,113.9325,6,se ss ,6
+baseline,four,6,6,,exact,appkit-metal,0,6,,,,6,se ss ,6
+baseline,four,6,6,30.780751,echo,appkit-metal,6,6,30.29973,30.780751,30.780751,6,se ss ,6
+baseline,four,6,6,113.958292,from_due,appkit-metal,6,6,113.59873,113.958292,113.958292,6,se ss ,6
+baseline,four,6,6,113.936084,from_received,appkit-metal,6,6,113.506292,113.936084,113.936084,6,se ss ,6
+baseline,four,6,6,0.104042,dispatch_late,appkit-metal,6,6,0.0711875,0.104042,0.104042,6,se ss ,6
+baseline,four,6,6,30.780751,reuse_cover,appkit-metal,6,6,30.29973,30.780751,30.780751,6,se ss ,6
+baseline,four,6,7,81.832667,covered,appkit-metal,6,6,81.421709,81.832667,81.832667,6,se ss s,6
+baseline,four,6,7,,exact,appkit-metal,0,6,,,,6,se ss s,6
+baseline,four,6,7,32.045542,echo,appkit-metal,6,6,31.5195425,32.045542,32.045542,6,se ss s,6
+baseline,four,6,7,81.958292,from_due,appkit-metal,6,6,81.59873,81.958292,81.958292,6,se ss s,6
+baseline,four,6,7,81.833917,from_received,appkit-metal,6,6,81.4225635,81.833917,81.833917,6,se ss s,6
+baseline,four,6,7,0.204542,dispatch_late,appkit-metal,6,6,0.177021,0.204542,0.204542,6,se ss s,6
+baseline,four,6,7,65.381126,reuse_cover,appkit-metal,6,6,31.5195425,65.381126,65.381126,6,se ss s,6
+baseline,four,0,8,49.866334,covered,appkit-metal,6,6,49.5141465,49.866334,49.866334,6,se ss si,6
+baseline,four,0,8,49.866334,exact,appkit-metal,6,6,49.5141465,49.866334,49.866334,6,se ss si,6
+baseline,four,0,8,33.198626,echo,appkit-metal,6,6,32.8463965,33.198626,33.198626,6,se ss si,6
+baseline,four,0,8,49.958292,from_due,appkit-metal,6,6,49.59873,49.958292,49.958292,6,se ss si,6
+baseline,four,0,8,49.867667,from_received,appkit-metal,6,6,49.515084,49.867667,49.867667,6,se ss si,6
+baseline,four,0,8,0.340458,dispatch_late,appkit-metal,6,6,0.0807295,0.340458,0.340458,6,se ss si,6
+baseline,four,0,8,49.866334,reuse_cover,appkit-metal,6,6,49.5141465,49.866334,49.866334,6,se ss si,6
+baseline,four,6,9,67.993834,covered,appkit-metal,6,6,67.569147,67.993834,67.993834,6,se ss si ,6
+baseline,four,6,9,,exact,appkit-metal,0,6,,,,6,se ss si ,6
+baseline,four,6,9,34.514001,echo,appkit-metal,6,6,34.094772,34.514001,34.514001,6,se ss si ,6
+baseline,four,6,9,68.155959,from_due,appkit-metal,6,6,67.717272,68.155959,68.155959,6,se ss si ,6
+baseline,four,6,9,67.995084,from_received,appkit-metal,6,6,67.570501,67.995084,67.995084,6,se ss si ,6
+baseline,four,6,9,0.191125,dispatch_late,appkit-metal,6,6,0.166875,0.191125,0.191125,6,se ss si ,6
+baseline,four,6,9,67.849543,reuse_cover,appkit-metal,6,6,67.430376,67.849543,67.849543,6,se ss si ,6
+baseline,four,0,10,35.725293,covered,appkit-metal,6,6,35.3401675,35.725293,35.725293,6,se ss si o,6
+baseline,four,0,10,35.725293,exact,appkit-metal,6,6,35.3401675,35.725293,35.725293,6,se ss si o,6
+baseline,four,0,10,19.057459,echo,appkit-metal,6,6,18.672334,19.057459,19.057459,6,se ss si o,6
+baseline,four,0,10,36.155959,from_due,appkit-metal,6,6,35.717272,36.155959,36.155959,6,se ss si o,6
+baseline,four,0,10,35.728501,from_received,appkit-metal,6,6,35.3409595,35.728501,35.728501,6,se ss si o,6
+baseline,four,0,10,1.026167,dispatch_late,appkit-metal,6,6,0.263875,1.026167,1.026167,6,se ss si o,6
+baseline,four,0,10,35.725293,reuse_cover,appkit-metal,6,6,35.3401675,35.725293,35.725293,6,se ss si o,6
+baseline,four,0,11,37.108042,covered,appkit-metal,6,0,36.7292505,37.108042,37.108042,6,se ss si on,6
+baseline,four,0,11,37.108042,exact,appkit-metal,6,0,36.7292505,37.108042,37.108042,6,se ss si on,6
+baseline,four,0,11,20.44025,echo,appkit-metal,6,0,20.06148,20.44025,20.44025,6,se ss si on,6
+baseline,four,0,11,37.491626,from_due,appkit-metal,6,0,37.052834,37.491626,37.491626,6,se ss si on,6
+baseline,four,0,11,37.109334,from_received,appkit-metal,6,0,36.7305835,37.109334,37.109334,6,se ss si on,6
+baseline,four,0,11,0.384625,dispatch_late,appkit-metal,6,0,0.363375,0.384625,0.384625,6,se ss si on,6
+baseline,four,0,11,37.108042,reuse_cover,appkit-metal,6,0,36.7292505,37.108042,37.108042,6,se ss si on,6
+baseline,nav-burst,0,1,24.168376,covered,appkit-metal,3,3,23.485834,24.168376,24.168376,3,,3
+baseline,nav-burst,0,1,24.168376,exact,appkit-metal,3,3,23.485834,24.168376,24.168376,3,,3
+baseline,nav-burst,0,1,24.168376,echo,appkit-metal,3,3,23.485834,24.168376,24.168376,3,,3
+baseline,nav-burst,0,1,24.503584,from_due,appkit-metal,3,3,23.809834,24.503584,24.503584,3,,3
+baseline,nav-burst,0,1,24.169376,from_received,appkit-metal,3,3,23.487042,24.169376,24.169376,3,,3
+baseline,nav-burst,0,1,0.335208,dispatch_late,appkit-metal,3,3,0.330958,0.335208,0.335208,3,,3
+baseline,nav-burst,0,1,24.168376,reuse_cover,appkit-metal,3,3,23.485834,24.168376,24.168376,3,,3
+baseline,nav-burst,3,2,36.862501,covered,appkit-metal,3,3,36.308917,36.862501,36.862501,3,,3
+baseline,nav-burst,3,2,,exact,appkit-metal,0,3,,,,3,,3
+baseline,nav-burst,3,2,,echo,appkit-metal,0,3,,,,3,,3
+baseline,nav-burst,3,2,37.171292,from_due,appkit-metal,3,3,36.477584,37.171292,37.171292,3,,3
+baseline,nav-burst,3,2,36.863209,from_received,appkit-metal,3,3,36.310251,36.863209,36.863209,3,,3
+baseline,nav-burst,3,2,0.314208,dispatch_late,appkit-metal,3,3,0.308791,0.314208,0.314208,3,,3
+baseline,nav-burst,3,2,36.862501,reuse_cover,appkit-metal,3,3,36.308917,36.862501,36.862501,3,,3
+baseline,nav-burst,3,3,32.884376,covered,appkit-metal,3,3,32.199376,32.884376,32.884376,3,,3
+baseline,nav-burst,3,3,,exact,appkit-metal,0,3,,,,3,,3
+baseline,nav-burst,3,3,,echo,appkit-metal,0,3,,,,3,,3
+baseline,nav-burst,3,3,33.171292,from_due,appkit-metal,3,3,32.477584,33.171292,33.171292,3,,3
+baseline,nav-burst,3,3,32.885251,from_received,appkit-metal,3,3,32.200417,32.885251,32.885251,3,,3
+baseline,nav-burst,3,3,0.286916,dispatch_late,appkit-metal,3,3,0.286125,0.286916,0.286916,3,,3
+baseline,nav-burst,3,3,32.884376,reuse_cover,appkit-metal,3,3,32.199376,32.884376,32.884376,3,,3
+baseline,nav-burst,3,4,28.917292,covered,appkit-metal,3,3,28.226709,28.917292,28.917292,3,,3
+baseline,nav-burst,3,4,,exact,appkit-metal,0,3,,,,3,,3
+baseline,nav-burst,3,4,,echo,appkit-metal,0,3,,,,3,,3
+baseline,nav-burst,3,4,29.171292,from_due,appkit-metal,3,3,28.477584,29.171292,29.171292,3,,3
+baseline,nav-burst,3,4,28.918167,from_received,appkit-metal,3,3,28.227542,28.918167,28.918167,3,,3
+baseline,nav-burst,3,4,0.261958,dispatch_late,appkit-metal,3,3,0.254,0.261958,0.261958,3,,3
+baseline,nav-burst,3,4,28.917292,reuse_cover,appkit-metal,3,3,28.226709,28.917292,28.917292,3,,3
+baseline,nav-burst,3,5,24.949834,covered,appkit-metal,3,3,24.252042,24.949834,24.949834,3,,3
+baseline,nav-burst,3,5,,exact,appkit-metal,0,3,,,,3,,3
+baseline,nav-burst,3,5,,echo,appkit-metal,0,3,,,,3,,3
+baseline,nav-burst,3,5,25.171292,from_due,appkit-metal,3,3,24.477584,25.171292,25.171292,3,,3
+baseline,nav-burst,3,5,24.950584,from_received,appkit-metal,3,3,24.252834,24.950584,24.950584,3,,3
+baseline,nav-burst,3,5,0.225542,dispatch_late,appkit-metal,3,3,0.223958,0.225542,0.225542,3,,3
+baseline,nav-burst,3,5,24.949834,reuse_cover,appkit-metal,3,3,24.252042,24.949834,24.949834,3,,3
+baseline,nav-burst,0,6,20.976376,covered,appkit-metal,3,3,20.288751,20.976376,20.976376,3,,3
+baseline,nav-burst,0,6,20.976376,exact,appkit-metal,3,3,20.288751,20.976376,20.976376,3,,3
+baseline,nav-burst,0,6,20.976376,echo,appkit-metal,3,3,20.288751,20.976376,20.976376,3,,3
+baseline,nav-burst,0,6,21.171292,from_due,appkit-metal,3,3,20.477584,21.171292,21.171292,3,,3
+baseline,nav-burst,0,6,20.977084,from_received,appkit-metal,3,3,20.289542,20.977084,20.977084,3,,3
+baseline,nav-burst,0,6,0.194916,dispatch_late,appkit-metal,3,3,0.194083,0.194916,0.194916,3,,3
+baseline,nav-burst,0,6,20.976376,reuse_cover,appkit-metal,3,3,20.288751,20.976376,20.976376,3,,3
+baseline,nav-burst,3,7,33.662417,covered,appkit-metal,3,3,32.972959,33.662417,33.662417,3,,3
+baseline,nav-burst,3,7,,exact,appkit-metal,0,3,,,,3,,3
+baseline,nav-burst,3,7,,echo,appkit-metal,0,3,,,,3,,3
+baseline,nav-burst,3,7,33.839167,from_due,appkit-metal,3,3,33.145376,33.839167,33.839167,3,,3
+baseline,nav-burst,3,7,33.663167,from_received,appkit-metal,3,3,32.973793,33.663167,33.663167,3,,3
+baseline,nav-burst,3,7,0.17675,dispatch_late,appkit-metal,3,3,0.172417,0.17675,0.17675,3,,3
+baseline,nav-burst,3,7,33.662417,reuse_cover,appkit-metal,3,3,32.972959,33.662417,33.662417,3,,3
+baseline,nav-burst,3,8,29.710792,covered,appkit-metal,3,3,29.034876,29.710792,29.710792,3,,3
+baseline,nav-burst,3,8,,exact,appkit-metal,0,3,,,,3,,3
+baseline,nav-burst,3,8,,echo,appkit-metal,0,3,,,,3,,3
+baseline,nav-burst,3,8,29.839167,from_due,appkit-metal,3,3,29.145376,29.839167,29.839167,3,,3
+baseline,nav-burst,3,8,29.711501,from_received,appkit-metal,3,3,29.035918,29.711501,29.711501,3,,3
+baseline,nav-burst,3,8,0.128375,dispatch_late,appkit-metal,3,3,0.1105,0.128375,0.128375,3,,3
+baseline,nav-burst,3,8,29.710792,reuse_cover,appkit-metal,3,3,29.034876,29.710792,29.710792,3,,3
+baseline,nav-burst,0,9,25.757501,covered,appkit-metal,3,0,25.098584,25.757501,25.757501,3,,3
+baseline,nav-burst,0,9,25.757501,exact,appkit-metal,3,0,25.098584,25.757501,25.757501,3,,3
+baseline,nav-burst,0,9,25.757501,echo,appkit-metal,3,0,25.098584,25.757501,25.757501,3,,3
+baseline,nav-burst,0,9,25.839167,from_due,appkit-metal,3,0,25.145376,25.839167,25.839167,3,,3
+baseline,nav-burst,0,9,25.758209,from_received,appkit-metal,3,0,25.099334,25.758209,25.758209,3,,3
+baseline,nav-burst,0,9,0.081666,dispatch_late,appkit-metal,3,0,0.061041,0.081666,0.081666,3,,3
+baseline,nav-burst,0,9,25.757501,reuse_cover,appkit-metal,3,0,25.098584,25.757501,25.757501,3,,3
+baseline,nav-four,0,1,23.773543,covered,appkit-metal,6,0,23.388688,23.773543,23.773543,6,,6
+baseline,nav-four,0,1,23.773543,exact,appkit-metal,6,0,23.388688,23.773543,23.773543,6,,6
+baseline,nav-four,0,1,23.773543,echo,appkit-metal,6,0,23.388688,23.773543,23.773543,6,,6
+baseline,nav-four,0,1,24.106668,from_due,appkit-metal,6,0,23.7216885,24.106668,24.106668,6,,6
+baseline,nav-four,0,1,23.774543,from_received,appkit-metal,6,0,23.389688,23.774543,23.774543,6,,6
+baseline,nav-four,0,1,0.334167,dispatch_late,appkit-metal,6,0,0.332771,0.334167,0.334167,6,,6
+baseline,nav-four,0,1,23.773543,reuse_cover,appkit-metal,6,0,23.388688,23.773543,23.773543,6,,6
+baseline,nav-four,0,2,25.09625,covered,appkit-metal,6,0,24.59073,25.09625,25.09625,6,,6
+baseline,nav-four,0,2,25.09625,exact,appkit-metal,6,0,24.59073,25.09625,25.09625,6,,6
+baseline,nav-four,0,2,25.09625,echo,appkit-metal,6,0,24.59073,25.09625,25.09625,6,,6
+baseline,nav-four,0,2,25.442418,from_due,appkit-metal,6,0,25.0573135,25.442418,25.442418,6,,6
+baseline,nav-four,0,2,25.097292,from_received,appkit-metal,6,0,24.5916045,25.097292,25.097292,6,,6
+baseline,nav-four,0,2,1.024792,dispatch_late,appkit-metal,6,0,0.4665835,1.024792,1.024792,6,,6
+baseline,nav-four,0,2,25.09625,reuse_cover,appkit-metal,6,0,24.59073,25.09625,25.09625,6,,6
+baseline,nav-four,0,3,26.102292,covered,appkit-metal,6,0,25.769938,26.102292,26.102292,6,,6
+baseline,nav-four,0,3,26.102292,exact,appkit-metal,6,0,25.769938,26.102292,26.102292,6,,6
+baseline,nav-four,0,3,26.102292,echo,appkit-metal,6,0,25.769938,26.102292,26.102292,6,,6
+baseline,nav-four,0,3,26.778001,from_due,appkit-metal,6,0,26.3929595,26.778001,26.778001,6,,6
+baseline,nav-four,0,3,26.103584,from_received,appkit-metal,6,0,25.77173,26.103584,26.103584,6,,6
+baseline,nav-four,0,3,0.675709,dispatch_late,appkit-metal,6,0,0.616125,0.675709,0.675709,6,,6
+baseline,nav-four,0,3,26.102292,reuse_cover,appkit-metal,6,0,25.769938,26.102292,26.102292,6,,6
+baseline,nav-four,0,4,27.503876,covered,appkit-metal,6,0,27.1252925,27.503876,27.503876,6,,6
+baseline,nav-four,0,4,27.503876,exact,appkit-metal,6,0,27.1252925,27.503876,27.503876,6,,6
+baseline,nav-four,0,4,27.503876,echo,appkit-metal,6,0,27.1252925,27.503876,27.503876,6,,6
+baseline,nav-four,0,4,28.113626,from_due,appkit-metal,6,0,27.7285845,28.113626,28.113626,6,,6
+baseline,nav-four,0,4,27.504751,from_received,appkit-metal,6,0,27.1262095,27.504751,27.504751,6,,6
+baseline,nav-four,0,4,0.675375,dispatch_late,appkit-metal,6,0,0.6171875,0.675375,0.675375,6,,6
+baseline,nav-four,0,4,27.503876,reuse_cover,appkit-metal,6,0,27.1252925,27.503876,27.503876,6,,6
+baseline,nav-four,0,5,29.398792,covered,appkit-metal,6,0,28.9714795,29.398792,29.398792,6,,6
+baseline,nav-four,0,5,29.398792,exact,appkit-metal,6,0,28.9714795,29.398792,29.398792,6,,6
+baseline,nav-four,0,5,29.398792,echo,appkit-metal,6,0,28.9714795,29.398792,29.398792,6,,6
+baseline,nav-four,0,5,29.449209,from_due,appkit-metal,6,0,29.064209,29.449209,29.449209,6,,6
+baseline,nav-four,0,5,29.399667,from_received,appkit-metal,6,0,28.9722505,29.399667,29.399667,6,,6
+baseline,nav-four,0,5,0.181791,dispatch_late,appkit-metal,6,0,0.083229,0.181791,0.181791,6,,6
+baseline,nav-four,0,5,29.398792,reuse_cover,appkit-metal,6,0,28.9714795,29.398792,29.398792,6,,6
+baseline,nav-four,0,6,30.688959,covered,appkit-metal,6,0,30.283897,30.688959,30.688959,6,,6
+baseline,nav-four,0,6,30.688959,exact,appkit-metal,6,0,30.283897,30.688959,30.688959,6,,6
+baseline,nav-four,0,6,30.688959,echo,appkit-metal,6,0,30.283897,30.688959,30.688959,6,,6
+baseline,nav-four,0,6,30.784876,from_due,appkit-metal,6,0,30.3998345,30.784876,30.784876,6,,6
+baseline,nav-four,0,6,30.689751,from_received,appkit-metal,6,0,30.2847925,30.689751,30.689751,6,,6
+baseline,nav-four,0,6,0.133667,dispatch_late,appkit-metal,6,0,0.1193125,0.133667,0.133667,6,,6
+baseline,nav-four,0,6,30.688959,reuse_cover,appkit-metal,6,0,30.283897,30.688959,30.688959,6,,6
+baseline,nav-four,0,7,32.011334,covered,appkit-metal,6,1,31.5961255,32.011334,32.011334,6,,6
+baseline,nav-four,0,7,32.011334,exact,appkit-metal,6,1,31.5961255,32.011334,32.011334,6,,6
+baseline,nav-four,0,7,32.011334,echo,appkit-metal,6,1,31.5961255,32.011334,32.011334,6,,6
+baseline,nav-four,0,7,32.120459,from_due,appkit-metal,6,1,31.7354175,32.120459,32.120459,6,,6
+baseline,nav-four,0,7,32.012084,from_received,appkit-metal,6,1,31.597167,32.012084,32.012084,6,,6
+baseline,nav-four,0,7,0.166792,dispatch_late,appkit-metal,6,1,0.1176455,0.166792,0.166792,6,,6
+baseline,nav-four,0,7,32.011334,reuse_cover,appkit-metal,6,1,31.5961255,32.011334,32.011334,6,,6
+baseline,nav-four,0,8,33.045584,covered,appkit-metal,6,5,32.849625,33.045584,33.045584,6,,6
+baseline,nav-four,0,8,33.045584,exact,appkit-metal,6,5,32.849625,33.045584,33.045584,6,,6
+baseline,nav-four,0,8,33.045584,echo,appkit-metal,6,5,32.849625,33.045584,33.045584,6,,6
+baseline,nav-four,0,8,33.288834,from_due,appkit-metal,6,5,33.0020625,33.288834,33.288834,6,,6
+baseline,nav-four,0,8,33.046626,from_received,appkit-metal,6,5,32.8505415,33.046626,33.046626,6,,6
+baseline,nav-four,0,8,0.24325,dispatch_late,appkit-metal,6,5,0.103417,0.24325,0.24325,6,,6
+baseline,nav-four,0,8,33.045584,reuse_cover,appkit-metal,6,5,32.849625,33.045584,33.045584,6,,6
+baseline,nav-four,0,9,33.764125,covered,appkit-metal,6,1,17.534355,33.764125,33.764125,6,,6
+baseline,nav-four,0,9,33.764125,exact,appkit-metal,6,1,17.534355,33.764125,33.764125,6,,6
+baseline,nav-four,0,9,33.764125,echo,appkit-metal,6,1,17.534355,33.764125,33.764125,6,,6
+baseline,nav-four,0,9,34.791709,from_due,appkit-metal,6,1,17.738897,34.791709,34.791709,6,,6
+baseline,nav-four,0,9,33.765,from_received,appkit-metal,6,1,17.535105,33.765,33.765,6,,6
+baseline,nav-four,0,9,1.027584,dispatch_late,appkit-metal,6,1,0.2091455,1.027584,1.027584,6,,6
+baseline,nav-four,0,9,33.764125,reuse_cover,appkit-metal,6,1,17.534355,33.764125,33.764125,6,,6
+baseline,nav-four,0,10,19.3535,covered,appkit-metal,6,0,18.049042,19.3535,19.3535,6,,6
+baseline,nav-four,0,10,19.3535,exact,appkit-metal,6,0,18.049042,19.3535,19.3535,6,,6
+baseline,nav-four,0,10,19.3535,echo,appkit-metal,6,0,18.049042,19.3535,19.3535,6,,6
+baseline,nav-four,0,10,19.459542,from_due,appkit-metal,6,0,19.074459,19.459542,19.459542,6,,6
+baseline,nav-four,0,10,19.354583,from_received,appkit-metal,6,0,18.0498965,19.354583,19.354583,6,,6
+baseline,nav-four,0,10,1.040541,dispatch_late,appkit-metal,6,0,1.025417,1.040541,1.040541,6,,6
+baseline,nav-four,0,10,19.3535,reuse_cover,appkit-metal,6,0,18.049042,19.3535,19.3535,6,,6
+baseline,nav-four,0,11,20.006584,covered,appkit-metal,6,0,19.8623545,20.006584,20.006584,6,,6
+baseline,nav-four,0,11,20.006584,exact,appkit-metal,6,0,19.8623545,20.006584,20.006584,6,,6
+baseline,nav-four,0,11,20.006584,echo,appkit-metal,6,0,19.8623545,20.006584,20.006584,6,,6
+baseline,nav-four,0,11,20.795126,from_due,appkit-metal,6,0,20.4101255,20.795126,20.795126,6,,6
+baseline,nav-four,0,11,20.014792,from_received,appkit-metal,6,0,19.863271,20.014792,20.014792,6,,6
+baseline,nav-four,0,11,1.025667,dispatch_late,appkit-metal,6,0,0.8492085,1.025667,1.025667,6,,6
+baseline,nav-four,0,11,20.006584,reuse_cover,appkit-metal,6,0,19.8623545,20.006584,20.006584,6,,6
+baseline,nav-normal,0,1,23.860542,covered,appkit-metal,6,0,23.371876,23.860542,23.860542,6,,6
+baseline,nav-normal,0,1,23.860542,exact,appkit-metal,6,0,23.371876,23.860542,23.860542,6,,6
+baseline,nav-normal,0,1,23.860542,echo,appkit-metal,6,0,23.371876,23.860542,23.860542,6,,6
+baseline,nav-normal,0,1,24.185709,from_due,appkit-metal,6,0,23.7059175,24.185709,24.185709,6,,6
+baseline,nav-normal,0,1,23.861626,from_received,appkit-metal,6,0,23.372813,23.861626,23.861626,6,,6
+baseline,nav-normal,0,1,0.796916,dispatch_late,appkit-metal,6,0,0.332958,0.796916,0.796916,6,,6
+baseline,nav-normal,0,1,23.860542,reuse_cover,appkit-metal,6,0,23.371876,23.860542,23.860542,6,,6
+baseline,nav-normal,0,2,25.089625,covered,appkit-metal,6,0,24.600042,25.089625,25.089625,6,,6
+baseline,nav-normal,0,2,25.089625,exact,appkit-metal,6,0,24.600042,25.089625,25.089625,6,,6
+baseline,nav-normal,0,2,25.089625,echo,appkit-metal,6,0,24.600042,25.089625,25.089625,6,,6
+baseline,nav-normal,0,2,25.521417,from_due,appkit-metal,6,0,25.041542,25.521417,25.521417,6,,6
+baseline,nav-normal,0,2,25.0905,from_received,appkit-metal,6,0,24.600834,25.0905,25.0905,6,,6
+baseline,nav-normal,0,2,1.025916,dispatch_late,appkit-metal,6,0,0.4415,1.025916,1.025916,6,,6
+baseline,nav-normal,0,2,25.089625,reuse_cover,appkit-metal,6,0,24.600042,25.089625,25.089625,6,,6
+baseline,nav-normal,0,3,26.270709,covered,appkit-metal,6,0,25.800167,26.270709,26.270709,6,,6
+baseline,nav-normal,0,3,26.270709,exact,appkit-metal,6,0,25.800167,26.270709,26.270709,6,,6
+baseline,nav-normal,0,3,26.270709,echo,appkit-metal,6,0,25.800167,26.270709,26.270709,6,,6
+baseline,nav-normal,0,3,26.857001,from_due,appkit-metal,6,0,26.3771255,26.857001,26.857001,6,,6
+baseline,nav-normal,0,3,26.271584,from_received,appkit-metal,6,0,25.800938,26.271584,26.271584,6,,6
+baseline,nav-normal,0,3,0.642375,dispatch_late,appkit-metal,6,0,0.570104,0.642375,0.642375,6,,6
+baseline,nav-normal,0,3,26.270709,reuse_cover,appkit-metal,6,0,25.800167,26.270709,26.270709,6,,6
+baseline,nav-normal,0,4,28.106292,covered,appkit-metal,6,0,27.2147295,28.106292,28.106292,6,,6
+baseline,nav-normal,0,4,28.106292,exact,appkit-metal,6,0,27.2147295,28.106292,28.106292,6,,6
+baseline,nav-normal,0,4,28.106292,echo,appkit-metal,6,0,27.2147295,28.106292,28.106292,6,,6
+baseline,nav-normal,0,4,28.192709,from_due,appkit-metal,6,0,27.7127505,28.192709,28.192709,6,,6
+baseline,nav-normal,0,4,28.107417,from_received,appkit-metal,6,0,27.215605,28.107417,28.107417,6,,6
+baseline,nav-normal,0,4,0.557667,dispatch_late,appkit-metal,6,0,0.3818125,0.557667,0.557667,6,,6
+baseline,nav-normal,0,4,28.106292,reuse_cover,appkit-metal,6,0,27.2147295,28.106292,28.106292,6,,6
+baseline,nav-normal,0,5,29.394959,covered,appkit-metal,6,0,28.960146,29.394959,29.394959,6,,6
+baseline,nav-normal,0,5,29.394959,exact,appkit-metal,6,0,28.960146,29.394959,29.394959,6,,6
+baseline,nav-normal,0,5,29.394959,echo,appkit-metal,6,0,28.960146,29.394959,29.394959,6,,6
+baseline,nav-normal,0,5,29.528292,from_due,appkit-metal,6,0,29.0483755,29.528292,29.528292,6,,6
+baseline,nav-normal,0,5,29.395917,from_received,appkit-metal,6,0,28.9611465,29.395917,29.395917,6,,6
+baseline,nav-normal,0,5,0.503625,dispatch_late,appkit-metal,6,0,0.1190835,0.503625,0.503625,6,,6
+baseline,nav-normal,0,5,29.394959,reuse_cover,appkit-metal,6,0,28.960146,29.394959,29.394959,6,,6
+baseline,nav-normal,0,6,30.710084,covered,appkit-metal,6,0,30.258938,30.710084,30.710084,6,,6
+baseline,nav-normal,0,6,30.710084,exact,appkit-metal,6,0,30.258938,30.710084,30.710084,6,,6
+baseline,nav-normal,0,6,30.710084,echo,appkit-metal,6,0,30.258938,30.710084,30.710084,6,,6
+baseline,nav-normal,0,6,30.863876,from_due,appkit-metal,6,0,30.3840635,30.863876,30.863876,6,,6
+baseline,nav-normal,0,6,30.711168,from_received,appkit-metal,6,0,30.259688,30.711168,30.711168,6,,6
+baseline,nav-normal,0,6,0.270833,dispatch_late,appkit-metal,6,0,0.1529585,0.270833,0.270833,6,,6
+baseline,nav-normal,0,6,30.710084,reuse_cover,appkit-metal,6,0,30.258938,30.710084,30.710084,6,,6
+baseline,nav-normal,0,7,32.080126,covered,appkit-metal,6,0,31.5746465,32.080126,32.080126,6,,6
+baseline,nav-normal,0,7,32.080126,exact,appkit-metal,6,0,31.5746465,32.080126,32.080126,6,,6
+baseline,nav-normal,0,7,32.080126,echo,appkit-metal,6,0,31.5746465,32.080126,32.080126,6,,6
+baseline,nav-normal,0,7,32.199584,from_due,appkit-metal,6,0,31.719626,32.199584,32.199584,6,,6
+baseline,nav-normal,0,7,32.081042,from_received,appkit-metal,6,0,31.5754385,32.081042,32.081042,6,,6
+baseline,nav-normal,0,7,0.419833,dispatch_late,appkit-metal,6,0,0.144458,0.419833,0.419833,6,,6
+baseline,nav-normal,0,7,32.080126,reuse_cover,appkit-metal,6,0,31.5746465,32.080126,32.080126,6,,6
+baseline,nav-normal,0,8,33.058334,covered,appkit-metal,6,4,32.7535005,33.058334,33.058334,6,,6
+baseline,nav-normal,0,8,33.058334,exact,appkit-metal,6,4,32.7535005,33.058334,33.058334,6,,6
+baseline,nav-normal,0,8,33.058334,echo,appkit-metal,6,4,32.7535005,33.058334,33.058334,6,,6
+baseline,nav-normal,0,8,33.124834,from_due,appkit-metal,6,4,32.8398335,33.124834,33.124834,6,,6
+baseline,nav-normal,0,8,33.059084,from_received,appkit-metal,6,4,32.754396,33.059084,33.059084,6,,6
+baseline,nav-normal,0,8,0.223667,dispatch_late,appkit-metal,6,4,0.0765,0.223667,0.223667,6,,6
+baseline,nav-normal,0,8,33.058334,reuse_cover,appkit-metal,6,4,32.7535005,33.058334,33.058334,6,,6
+baseline,nav-normal,0,9,32.691917,covered,appkit-metal,6,0,17.579105,32.691917,32.691917,6,,6
+baseline,nav-normal,0,9,32.691917,exact,appkit-metal,6,0,17.579105,32.691917,32.691917,6,,6
+baseline,nav-normal,0,9,32.691917,echo,appkit-metal,6,0,17.579105,32.691917,32.691917,6,,6
+baseline,nav-normal,0,9,32.981958,from_due,appkit-metal,6,0,17.780709,32.981958,32.981958,6,,6
+baseline,nav-normal,0,9,32.698167,from_received,appkit-metal,6,0,17.579834,32.698167,32.698167,6,,6
+baseline,nav-normal,0,9,0.290041,dispatch_late,appkit-metal,6,0,0.2121665,0.290041,0.290041,6,,6
+baseline,nav-normal,0,9,32.691917,reuse_cover,appkit-metal,6,0,17.579105,32.691917,32.691917,6,,6
+baseline,normal,0,1,40.556834,covered,appkit-metal,6,6,40.1879585,40.556834,40.556834,6,s,6
+baseline,normal,0,1,40.556834,exact,appkit-metal,6,6,40.1879585,40.556834,40.556834,6,s,6
+baseline,normal,0,1,23.889125,echo,appkit-metal,6,6,23.5201045,23.889125,23.889125,6,s,6
+baseline,normal,0,1,40.917543,from_due,appkit-metal,6,6,40.5195005,40.917543,40.917543,6,s,6
+baseline,normal,0,1,40.558126,from_received,appkit-metal,6,6,40.1889795,40.558126,40.558126,6,s,6
+baseline,normal,0,1,0.360709,dispatch_late,appkit-metal,6,6,0.3309585,0.360709,0.360709,6,s,6
+baseline,normal,0,1,40.556834,reuse_cover,appkit-metal,6,6,40.1879585,40.556834,40.556834,6,s,6
+baseline,normal,0,2,42.140417,covered,appkit-metal,6,6,41.743084,42.140417,42.140417,6,se,6
+baseline,normal,0,2,42.140417,exact,appkit-metal,6,6,41.743084,42.140417,42.140417,6,se,6
+baseline,normal,0,2,25.472626,echo,appkit-metal,6,6,25.0752715,25.472626,25.472626,6,se,6
+baseline,normal,0,2,42.253209,from_due,appkit-metal,6,6,41.855105,42.253209,42.253209,6,se,6
+baseline,normal,0,2,42.14125,from_received,appkit-metal,6,6,41.74398,42.14125,42.14125,6,se,6
+baseline,normal,0,2,0.387,dispatch_late,appkit-metal,6,6,0.140146,0.387,0.387,6,se,6
+baseline,normal,0,2,42.140417,reuse_cover,appkit-metal,6,6,41.743084,42.140417,42.140417,6,se,6
+baseline,normal,0,3,43.153959,covered,appkit-metal,6,6,43.012813,43.153959,43.153959,6,ses,6
+baseline,normal,0,3,43.153959,exact,appkit-metal,6,6,43.012813,43.153959,43.153959,6,ses,6
+baseline,normal,0,3,26.486126,echo,appkit-metal,6,6,26.3450005,26.486126,26.486126,6,ses,6
+baseline,normal,0,3,43.588917,from_due,appkit-metal,6,6,43.1906885,43.588917,43.588917,6,ses,6
+baseline,normal,0,3,43.155167,from_received,appkit-metal,6,6,43.0142505,43.155167,43.155167,6,ses,6
+baseline,normal,0,3,0.515917,dispatch_late,appkit-metal,6,6,0.182146,0.515917,0.515917,6,ses,6
+baseline,normal,0,3,43.153959,reuse_cover,appkit-metal,6,6,43.012813,43.153959,43.153959,6,ses,6
+baseline,normal,0,4,44.556959,covered,appkit-metal,6,6,44.0655215,44.556959,44.556959,6,sess,6
+baseline,normal,0,4,44.556959,exact,appkit-metal,6,6,44.0655215,44.556959,44.556959,6,sess,6
+baseline,normal,0,4,27.889168,echo,appkit-metal,6,6,27.397771,27.889168,27.889168,6,sess,6
+baseline,normal,0,4,44.924459,from_due,appkit-metal,6,6,44.5262925,44.924459,44.924459,6,sess,6
+baseline,normal,0,4,44.55825,from_received,appkit-metal,6,6,44.066417,44.55825,44.55825,6,sess,6
+baseline,normal,0,4,0.5,dispatch_late,appkit-metal,6,6,0.4345835,0.5,0.5,6,sess,6
+baseline,normal,0,4,44.556959,reuse_cover,appkit-metal,6,6,44.0655215,44.556959,44.556959,6,sess,6
+baseline,normal,0,5,46.065959,covered,appkit-metal,6,6,45.64998,46.065959,46.065959,6,sessi,6
+baseline,normal,0,5,46.065959,exact,appkit-metal,6,6,45.64998,46.065959,46.065959,6,sessi,6
+baseline,normal,0,5,29.398167,echo,appkit-metal,6,6,28.982168,29.398167,29.398167,6,sessi,6
+baseline,normal,0,5,46.260126,from_due,appkit-metal,6,6,45.861959,46.260126,46.260126,6,sessi,6
+baseline,normal,0,5,46.066792,from_received,appkit-metal,6,6,45.6508755,46.066792,46.066792,6,sessi,6
+baseline,normal,0,5,0.414583,dispatch_late,appkit-metal,6,6,0.218521,0.414583,0.414583,6,sessi,6
+baseline,normal,0,5,46.065959,reuse_cover,appkit-metal,6,6,45.64998,46.065959,46.065959,6,sessi,6
+baseline,normal,0,6,47.437417,covered,appkit-metal,6,6,47.1405215,47.437417,47.437417,6,sessio,6
+baseline,normal,0,6,47.437417,exact,appkit-metal,6,6,47.1405215,47.437417,47.437417,6,sessio,6
+baseline,normal,0,6,30.769625,echo,appkit-metal,6,6,30.4727715,30.769625,30.769625,6,sessio,6
+baseline,normal,0,6,47.595709,from_due,appkit-metal,6,6,47.1975635,47.595709,47.595709,6,sessio,6
+baseline,normal,0,6,47.4385,from_received,appkit-metal,6,6,47.1413345,47.4385,47.4385,6,sessio,6
+baseline,normal,0,6,0.286667,dispatch_late,appkit-metal,6,6,0.0931045,0.286667,0.286667,6,sessio,6
+baseline,normal,0,6,47.437417,reuse_cover,appkit-metal,6,6,47.1405215,47.437417,47.437417,6,sessio,6
+baseline,normal,0,7,48.533793,covered,appkit-metal,6,6,48.079938,48.533793,48.533793,6,session,6
+baseline,normal,0,7,48.533793,exact,appkit-metal,6,6,48.079938,48.533793,48.533793,6,session,6
+baseline,normal,0,7,31.866043,echo,appkit-metal,6,6,31.4121465,31.866043,31.866043,6,session,6
+baseline,normal,0,7,48.931293,from_due,appkit-metal,6,6,48.533209,48.931293,48.931293,6,session,6
+baseline,normal,0,7,48.534709,from_received,appkit-metal,6,6,48.080813,48.534709,48.534709,6,session,6
+baseline,normal,0,7,0.48625,dispatch_late,appkit-metal,6,6,0.4365835,0.48625,0.48625,6,session,6
+baseline,normal,0,7,48.533793,reuse_cover,appkit-metal,6,6,48.079938,48.533793,48.533793,6,session,6
+baseline,normal,6,8,80.942458,covered,appkit-metal,6,6,66.306771,80.942458,80.942458,6,session ,6
+baseline,normal,6,8,,exact,appkit-metal,0,6,,,,6,session ,6
+baseline,normal,6,8,33.416751,echo,appkit-metal,6,6,32.925709,33.416751,33.416751,6,session ,6
+baseline,normal,6,8,81.45975,from_due,appkit-metal,6,6,66.589813,81.45975,81.45975,6,session ,6
+baseline,normal,6,8,80.945083,from_received,appkit-metal,6,6,66.3078545,80.945083,80.945083,6,session ,6
+baseline,normal,6,8,0.517292,dispatch_late,appkit-metal,6,6,0.2746255,0.517292,0.517292,6,session ,6
+baseline,normal,6,8,66.752334,reuse_cover,appkit-metal,6,6,66.261292,66.752334,66.752334,6,session ,6
+baseline,normal,0,9,49.4335,covered,appkit-metal,6,0,34.1778965,49.4335,49.4335,6,session 1,6
+baseline,normal,0,9,49.4335,exact,appkit-metal,6,0,34.1778965,49.4335,49.4335,6,session 1,6
+baseline,normal,0,9,32.765667,echo,appkit-metal,6,0,17.5100845,32.765667,32.765667,6,session 1,6
+baseline,normal,0,9,49.45975,from_due,appkit-metal,6,0,34.589813,49.45975,49.45975,6,session 1,6
+baseline,normal,0,9,49.434875,from_received,appkit-metal,6,0,34.1790005,49.434875,49.434875,6,session 1,6
+baseline,normal,0,9,0.428,dispatch_late,appkit-metal,6,0,0.391854,0.428,0.428,6,session 1,6
+baseline,normal,0,9,49.4335,reuse_cover,appkit-metal,6,0,34.1778965,49.4335,49.4335,6,session 1,6

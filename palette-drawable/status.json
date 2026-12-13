@@ -1,0 +1,43 @@
+{
+  "version": 2,
+  "mode": "appkit-metal",
+  "native_measurement": true,
+  "status": "complete",
+  "scheduled": 30,
+  "launched": 30,
+  "tallies": {
+    "ok": 30
+  },
+  "binaries": {
+    "baseline": {
+      "build": "baseline",
+      "revision": "346dd2ea2b306c101e0730b96a4e5891292b52bb",
+      "locked": "103e204ef4479bc197c03302c5ed0a6834b9c069",
+      "toolkit": "103e204ef4479bc197c03302c5ed0a6834b9c069",
+      "instrumentation": "fbc5ec54d9bfbc785fde88051be70dac9f287cccdbd52a43437dd98980338b02",
+      "tree": "4c2702517596fc95b5b087c64e395c8c0c2bc076aeff1fb85ae3ec5556f46a16",
+      "sha256": "ef5ce8d9cc09417371a3615d3719c21c6c4e9a8e2e7d49d4fa46a06061e2bbf3"
+    }
+  },
+  "scheduled_keys": 294,
+  "validated_keys": 294,
+  "key_outcomes": {
+    "exact_after_next": 101,
+    "field_only": 48,
+    "exact": 127,
+    "no_frame": 18
+  },
+  "validated_frame_outcomes": {
+    "submitted": 574,
+    "displayed": 476,
+    "elided": 214,
+    "covered": 0,
+    "deferred": 0,
+    "unavailable": 0,
+    "dropped": 98,
+    "hidden_warmup": 92,
+    "stale_displays": 151
+  },
+  "all_slots_valid": true,
+  "all_pairs_valid": false
+}
