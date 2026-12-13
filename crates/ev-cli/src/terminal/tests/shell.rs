@@ -148,7 +148,10 @@ fn a_watcher_reads_recorded_direct_shell_output_beyond_the_preview() {
         record(&mut ui, kind, field, &body);
     }
     println!("REQUEST RECORDED OUTPUT");
+    ui.draft.set("/output ");
+    assert_eq!(ui.status(52), "Recent  sh1");
     ui.draft.set("/output sh1");
+    assert!(ui.status(52).starts_with("Enter show sh1"));
     press(&mut ui, KeyCode::Enter);
     quiet(&ui, &updates, &listener);
     assert_eq!(ui.controller, "other");
@@ -756,6 +759,7 @@ fn an_output_lookup_entered_during_replay_needs_a_fresh_enter_once_live() {
     let live = ui.paint_prompt();
     ui.key_read(KeyCode::Enter.into(), loading).unwrap();
     assert_eq!(&*ui.draft, "/output sh1");
+    assert_eq!(ui.status(52), "No recent output for sh1");
     ui.key_read(KeyCode::Enter.into(), live).unwrap();
     assert_eq!(&*ui.draft, "");
 }
@@ -781,6 +785,9 @@ fn output_never_retries_an_approval_or_claims_control_and_answers_stay_literal()
         ("/output invalid", "/output invalid"),
     ] {
         ui.draft.set(text);
+        if text == "/output sh1" {
+            assert!(!ui.status(80).contains("retry"));
+        }
         press(&mut ui, KeyCode::Enter);
         assert_eq!(&*ui.draft, kept);
         assert!(

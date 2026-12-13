@@ -772,6 +772,7 @@ def human_shell():
             lookup = len(raw)
             os.write(master, b'/output sh1')
             wait(lambda: '> /output sh1' in text(lookup), 'lookup draft under the live prompt')
+            assert 'Enter show sh1' in text(lookup), text(lookup)
             os.write(master, b'\r')
             wait(lambda: '│ omitted-fifth' in text(lookup), 'lookup after reconnect')
             os.write(master, b'\x04')

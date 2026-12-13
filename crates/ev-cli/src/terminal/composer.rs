@@ -224,6 +224,12 @@ impl Ui<'_> {
                 format!("[replaying · event {seq}] ")
             });
         }
+        // local output lookup works while observing or awaiting a decision.
+        if !self.transition
+            && let Some(hint) = self.recent_output.hint(&self.draft, columns)
+        {
+            return Some(hint);
+        }
         if !self.controls() {
             return None;
         }

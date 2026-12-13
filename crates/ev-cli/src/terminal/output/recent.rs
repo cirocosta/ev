@@ -53,6 +53,75 @@ struct Entry {
 pub(in crate::terminal) struct Recent(VecDeque<Entry>);
 
 impl Recent {
+    // offer only ids retained here. a new poll can change this list while
+    // someone is typing, so never fill in a process id on their behalf.
+    pub(in crate::terminal) fn hint(&self, draft: &str, columns: usize) -> Option<String> {
+        let budget = columns.saturating_sub(3);
+        let fit = |choices: &[&str]| {
+            Some(
+                choices
+                    .iter()
+                    .copied()
+                    .find(|line| super::feed::cells(line) <= budget)
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        };
+        if draft == "/output" {
+            return fit(&[
+                "Enter last direct output  ·  Space recent IDs",
+                "Enter direct  ·  Space IDs",
+                "Space recent IDs",
+                "Space IDs",
+            ]);
+        }
+        let mut args = draft
+            .strip_prefix("/output")?
+            .strip_prefix(char::is_whitespace)?
+            .split_whitespace();
+        let prefix = args.next().unwrap_or("");
+        if args.next().is_some() || !matches!(prefix, "" | "s" | "sh") && !process_id(prefix) {
+            return fit(&["/output [shID]", "/output"]);
+        }
+        if self.0.iter().any(|e| e.id == prefix) {
+            return fit(&[
+                &format!("Enter show {prefix}  ·  Ctrl-C clear"),
+                &format!("Enter show {prefix}"),
+                "Enter show",
+                "Enter",
+            ]);
+        }
+        let mut ids = self
+            .0
+            .iter()
+            .rev()
+            .filter(|e| e.id.starts_with(prefix))
+            .peekable();
+        let Some(first) = ids.peek() else {
+            return if process_id(prefix) {
+                fit(&[
+                    &format!("No recent output for {prefix}"),
+                    "No recent output",
+                    "No output",
+                ])
+            } else {
+                fit(&["No recent process IDs", "No IDs"])
+            };
+        };
+        if first.id.len() + "Recent  ".len() > budget {
+            return fit(&[&first.id, "/output shID", "/output"]);
+        }
+        let mut hint = String::from("Recent");
+        for entry in ids {
+            if hint.len() + 2 + entry.id.len() > budget {
+                break;
+            }
+            hint.push_str("  ");
+            hint.push_str(&entry.id);
+        }
+        Some(hint)
+    }
+
     pub(in crate::terminal) fn record<'a>(
         &mut self,
         tools: &Tools,

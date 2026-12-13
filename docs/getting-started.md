@@ -378,7 +378,8 @@ previews. Pass `--compact=false` to see expanded tool output.
 
 After `/shell make check`, enter `/output` to see the end of the recorded
 output and its last reported status. To inspect an earlier command or one
-the agent ran, use the ID from its tool row. For example, `/output sh3`
+the agent ran, type `/output` and a space to see recent IDs. Type part
+of an ID to narrow them down. For example, `/output sh3`
 shows the observations of `sh3`, including later polls. Both forms read
 local history without rerunning the command or taking control. The
 `Command (escaped)` label marks commands with line breaks or controls.
