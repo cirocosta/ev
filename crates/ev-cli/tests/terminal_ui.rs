@@ -71,6 +71,14 @@ fn an_approval_retry_keeps_its_choice_and_the_newer_draft() {
 }
 
 #[test]
+fn switching_sessions_keeps_a_server_upgraded_since_attachment() {
+    pty_script(
+        include_str!("approval_pty.py"),
+        &[&ev_protocol::API.to_string(), "navigation"],
+    );
+}
+
+#[test]
 fn passive_resume_observes_an_approval_without_claiming_or_answering() {
     pty_script(
         include_str!("approval_pty.py"),

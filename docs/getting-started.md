@@ -92,10 +92,13 @@ same directory fails with `another ev server owns this state directory`.
 After you install a new build, commands such as `ev resume ID` replace a
 local server of a different build only when no session has active work.
 Otherwise the old server keeps running until you run
-`ev restart`. Opening a viewer window with `ev view` never replaces the
-server, and neither does a build made from a checkout with uncommitted
-changes. A server that speaks another API version is not replaced either;
-the command fails and tells you to run `ev stop`.
+`ev restart`. Both `ev show` and viewer windows opened with `ev view`
+reuse a compatible server and start one if it is missing. Switching
+sessions with `/resume ID` inside an attached terminal keeps the running
+server in place.
+A build from a checkout with uncommitted changes leaves a running server
+in place. If the API version differs, the command fails and tells you
+to run `ev stop`.
 
 To watch during an upgrade, use `ev resume --observe ID`. It connects to
 the running server and leaves its build in place.

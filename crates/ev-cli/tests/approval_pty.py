@@ -53,6 +53,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/v1/voice/events":
             self.reply()
             stop.wait(15)
+        elif scenario == "navigation" and self.path.startswith((path + "/events?", other_path + "/events?")):
+            self.reply()
+            current = other if self.path.startswith(other_path) else sid
+            self.event("session", 1, session={"id": current, "cwd": root})
+            self.event("live", live={"controller": self.headers["X-Ev-Client"]})
+            stop.wait(15)
         elif self.path.startswith(other_path + "/events?"):
             if self.path.endswith("after=2"):
                 self.reply({"code": "cursor", "error": "server restarted"}, 409)
@@ -126,17 +132,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.event("live", live={})
             stop.wait(15)
         else:
-            self.reply({"/v1/info": {"api": int(api), "build": build}, path: session,
+            version = "new-build" if scenario == "navigation" and advance.is_set() else build
+            self.reply({"/v1/info": {"api": int(api), "build": version}, path: session,
                         "/v1/sessions": [session], other_path: dict(session, id=other)}[self.path])
 
     def unexpected_write(self):
         commands.append((self.command, self.path))
-        self.reply({"error": "passive client sent a mutation"}, 403)
+        self.reply({"error": "unexpected mutation"}, 403)
 
     do_PUT = do_PATCH = do_DELETE = unexpected_write
 
     def do_POST(self):
-        if scenario == "observe":
+        if scenario == "observe" or not self.path.endswith("/commands"):
             self.unexpected_write()
             return
         cmd = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -218,6 +225,16 @@ def exercise_replay():
 def exercise(proc):
     if scenario == "replay":
         exercise_replay()
+        return
+    if scenario == "navigation":
+        wait("\r\n> ")
+        advance.set()
+        os.write(master, ("/resume " + other + "\r").encode())
+        wait("session: " + other)
+        wait("\r\n> ")
+        assert commands == ["control.claim", "control.claim"], commands
+        os.write(master, b"/quit\r")
+        assert proc.wait(timeout=5) == 0
         return
     if scenario == "observe":
         assert b"recorded-only" not in wait("[observing")
@@ -320,6 +337,8 @@ def exercise(proc):
     assert decisions == [("a", True)] * (2 if scenario == "refused" else 1), decisions
 
 
+if scenario == "navigation":
+    session["status"] = "idle"
 if scenario == "observe":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     with open(root + "/state/remotes.json", "w") as profiles:

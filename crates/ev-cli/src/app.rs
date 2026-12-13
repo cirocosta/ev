@@ -142,6 +142,13 @@ pub struct App {
 /// and the remote it is on, as `--remote` takes it; empty for local.
 pub type Located = (Client, SessionInfo, String);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalServer {
+    UpgradeIdle,
+    StartIfMissing,
+    Observe,
+}
+
 struct ListedSession<'a> {
     machine: &'a str,
     session: SessionInfo,
@@ -223,12 +230,24 @@ impl App {
     }
 
     pub fn connect(&self, remote: &str) -> Result<Client> {
-        self.connect_to(remote, false)
+        self.connect_to(remote, LocalServer::UpgradeIdle)
     }
 
-    pub(super) fn local_for_attach(&self, passive: bool) -> Result<Client> {
-        if !passive {
-            return self.paths.local(&self.client_id, true);
+    // an attached client can outlive its executable and the original
+    // server. never replace a newer daemon from inside that client.
+    pub(super) fn local_while_attached(&self, passive: bool) -> Result<Client> {
+        self.local(if passive {
+            LocalServer::Observe
+        } else {
+            LocalServer::StartIfMissing
+        })
+    }
+
+    fn local(&self, mode: LocalServer) -> Result<Client> {
+        if mode != LocalServer::Observe {
+            return self
+                .paths
+                .local(&self.client_id, mode == LocalServer::UpgradeIdle);
         }
         // a watcher must never start a daemon or replace a quiet controller's.
         let client = self.paths.client(&self.client_id);
@@ -236,7 +255,7 @@ impl App {
         Ok(client)
     }
 
-    fn connect_to(&self, remote: &str, observe: bool) -> Result<Client> {
+    fn connect_to(&self, remote: &str, mode: LocalServer) -> Result<Client> {
         if let Some(directory) = remote.strip_prefix("vm:") {
             if directory.is_empty() {
                 return Err(Error::Usage("vm: requires a state directory".into()));
@@ -246,8 +265,8 @@ impl App {
             return Ok(client);
         }
         if remote.is_empty() || remote == "local" {
-            return match self.local_for_attach(observe) {
-                Err(Error::Client(error)) if observe && crate::paths::absent(&error) => {
+            return match self.local(mode) {
+                Err(Error::Client(error)) if mode == LocalServer::Observe && crate::paths::absent(&error) => {
                     Err(Error::Message(
                         "no local server is listening. Run ev serve in another terminal, or pass --remote NAME to watch a configured remote.".into(),
                     ))
@@ -269,7 +288,7 @@ impl App {
             check(&client).map_err(|error| Error::Message(format!("remote {name}: {error}")))?;
             return Ok(client);
         }
-        let local = self.local_for_attach(observe)?;
+        let local = self.local(mode)?;
         let machine = local
             .machines()?
             .into_iter()
@@ -286,6 +305,14 @@ impl App {
     }
 
     pub fn locate(&self, args: &Args, reference: &str) -> Result<Located> {
+        self.locate_with(args, reference, LocalServer::UpgradeIdle)
+    }
+
+    pub(super) fn locate_reusing_server(&self, args: &Args, reference: &str) -> Result<Located> {
+        self.locate_with(args, reference, LocalServer::StartIfMissing)
+    }
+
+    fn locate_with(&self, args: &Args, reference: &str, mode: LocalServer) -> Result<Located> {
         // an unset "$ID" in a script must not reach the newest session.
         if reference.is_empty() {
             return Err(Error::Usage(
@@ -293,7 +320,14 @@ impl App {
             ));
         }
         let remote = args.get("remote");
-        let client = self.connect_to(remote, args.flag("observe"))?;
+        let client = self.connect_to(
+            remote,
+            if args.flag("observe") {
+                LocalServer::Observe
+            } else {
+                mode
+            },
+        )?;
         let cwd = if reference == "last" {
             self.cwd(&client, args)?
         } else {
@@ -463,11 +497,11 @@ impl App {
         let app = Self::find()?;
         let output = match (verb.as_str(), args.words.as_slice()) {
             ("list", [session]) => {
-                let client = app.connect_to(args.get("remote"), true)?;
+                let client = app.connect_to(args.get("remote"), LocalServer::Observe)?;
                 serde_json::to_string_pretty(&client.questions(session)?)
             }
             ("show", [session, question]) => {
-                let client = app.connect_to(args.get("remote"), true)?;
+                let client = app.connect_to(args.get("remote"), LocalServer::Observe)?;
                 serde_json::to_string_pretty(&client.question(session, question)?)
             }
             ("reply" | "resume" | "close", []) => {
@@ -490,7 +524,7 @@ impl App {
                     },
                     take_control: args.flag("take-control"),
                 };
-                let client = app.connect_to(args.get("remote"), true)?;
+                let client = app.connect_to(args.get("remote"), LocalServer::Observe)?;
                 serde_json::to_string_pretty(&client.question_operation(&request)?)
             }
             _ => return Err(Error::Usage("questions list needs a session ID; show needs session and question IDs; mutations use --target".into())),

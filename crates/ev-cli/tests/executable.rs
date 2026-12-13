@@ -3793,6 +3793,9 @@ fn show_reads_a_closed_session() {
     assert_eq!(listed(&server.0, &id).status, "closed");
     let before = journal(root, &id);
 
+    // show can start a missing server to read history.
+    checked(run(root, &["stop"]));
+    assert!(server.0.info().is_err());
     let shown = checked(show(root, &[&id]));
     assert_eq!(shown.stdout, asked.stdout);
     assert_eq!(String::from_utf8_lossy(&shown.stderr), "");
@@ -4179,8 +4182,11 @@ fn replaying_server(
     session: &str,
     status: &'static str,
     events: String,
+    api: u32,
 ) -> Arc<Mutex<Vec<String>>> {
-    let (listener, info, sessions) = fixture_server(root, session);
+    let (listener, _, sessions) = fixture_server(root, session);
+    // Reading history must leave a different build serving its clients.
+    let info = json!({"api":api, "build":"other-build"}).to_string();
     let exact = format!("GET /v1/sessions/{session}");
     let row = serde_json::from_str::<Vec<Value>>(&sessions)
         .unwrap()
@@ -4198,6 +4204,7 @@ fn replaying_server(
             let request = request.trim_end().trim_end_matches(" HTTP/1.1");
             let (status, body) = match request {
                 "GET /v1/info" => ("200 OK", info.as_str()),
+                "GET /v1/machines" => ("200 OK", r#"[{"name":"here","self":true}]"#),
                 "GET /v1/sessions" => ("200 OK", sessions.as_str()),
                 request if request == exact => ("200 OK", row.as_str()),
                 request if request.starts_with(&route) => (status, events.as_str()),
@@ -4226,7 +4233,13 @@ fn show_only_reads_the_events() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
-    let asked = replaying_server(root, &id, "200 OK", format!("{journal}{LIVE}\n"));
+    let asked = replaying_server(
+        root,
+        &id,
+        "200 OK",
+        format!("{journal}{LIVE}\n"),
+        ev_protocol::API,
+    );
     let shown = checked(show(root, &[&id]));
     assert_eq!(String::from_utf8_lossy(&shown.stdout), "fixture answer\n");
     assert_eq!(
@@ -4237,6 +4250,35 @@ fn show_only_reads_the_events() {
             format!("GET /v1/sessions/{id}/events?after=0"),
         ]
     );
+    asked.lock().unwrap().clear();
+    let shown = checked(show(
+        root,
+        &["--remote", "here", "--transcript", "--last", "5", &id],
+    ));
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("fixture answer"));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "GET /v1/info".to_owned(),
+            "GET /v1/machines".to_owned(),
+            format!("GET /v1/sessions/{id}"),
+            format!("GET /v1/sessions/{id}/events?after=0"),
+        ]
+    );
+}
+
+#[test]
+fn show_refuses_an_incompatible_server_without_replacing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned(), ev_protocol::API + 1);
+    let shown = show(root, &["--transcript", "--last", "5", id]);
+    assert_eq!(shown.status.code(), Some(1));
+    assert_eq!(shown.stdout, b"");
+    assert!(String::from_utf8_lossy(&shown.stderr).contains("local server speaks API"));
+    assert_eq!(*asked.lock().unwrap(), ["GET /v1/info"]);
 }
 
 #[test]
@@ -4245,7 +4287,7 @@ fn show_rejects_invalid_views_and_turn_limits_before_contacting_the_server() {
     let root = dir.path();
     local_home(root);
     let id = "0123456789abcdef0123456789abcdef";
-    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned());
+    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned(), ev_protocol::API);
     for (args, expected) in [
         (&[id, "--last", "1"][..], "--last requires --transcript"),
         (&[id, "--plain"], "--plain requires --transcript"),
@@ -4325,7 +4367,7 @@ fn show_fails_when_the_events_do_not_come_whole() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         local_home(root);
-        let asked = replaying_server(root, &id, status, events);
+        let asked = replaying_server(root, &id, status, events, ev_protocol::API);
         for flags in [&[][..], &["--transcript", "--last", "1"]] {
             let shown = show(root, &[flags, &[&id]].concat());
             let stderr = String::from_utf8_lossy(&shown.stderr);
