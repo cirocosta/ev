@@ -93,7 +93,9 @@ After you install a new build, commands such as `ev resume ID` replace a
 local server of a different build only when no session has active work.
 Otherwise the old server keeps running until you run
 `ev restart`. Both `ev show` and viewer windows opened with `ev view`
-reuse a compatible server and start one if it is missing.
+reuse a compatible server and start one if it is missing. Switching
+sessions with `/resume ID` inside an attached terminal keeps the running
+server in place.
 A build from a checkout with uncommitted changes leaves a running server
 in place. If the API version differs, the command fails and tells you
 to run `ev stop`.

@@ -233,11 +233,13 @@ impl App {
         self.connect_to(remote, LocalServer::UpgradeIdle)
     }
 
-    pub(super) fn local_for_attach(&self, passive: bool) -> Result<Client> {
+    // an attached client can outlive its executable and the original
+    // server. never replace a newer daemon from inside that client.
+    pub(super) fn local_while_attached(&self, passive: bool) -> Result<Client> {
         self.local(if passive {
             LocalServer::Observe
         } else {
-            LocalServer::UpgradeIdle
+            LocalServer::StartIfMissing
         })
     }
 

@@ -784,7 +784,7 @@ impl Ui<'_> {
         let report = self.reporter();
         let passive = self.passive;
         self.action(Lane::Normal, move |_, _| {
-            let local = app.local_for_attach(passive)?;
+            let local = app.local_while_attached(passive)?;
             let state: ev_client::VoiceState = match action.as_str() {
                 "status" => {
                     serde_json::from_value(local.request_json("GET", "/v1/voice", None)?)?
@@ -968,7 +968,7 @@ impl Ui<'_> {
                 let prefix = (*prefix).to_owned();
                 let report = self.reporter();
                 self.navigate(move |_, _| {
-                    let (client, session, machine) = app.locate(&args, &prefix)?;
+                    let (client, session, machine) = app.locate_reusing_server(&args, &prefix)?;
                     if !args.flag("observe") {
                         client.claim(&session.id)?;
                     }
