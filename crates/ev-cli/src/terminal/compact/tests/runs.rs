@@ -173,6 +173,31 @@ fn a_successful_test_count_cannot_explain_a_failed_command_or_vice_versa() {
 }
 
 #[test]
+fn go_benchmarks_keep_the_preview_even_when_tests_pass() {
+    let log = "=== RUN   TestEmpty\n--- PASS: TestEmpty (0.00s)\n\
+        BenchmarkPrice\nBenchmarkPrice-16 10 18.00 ns/op 0 B/op 0 allocs/op\nPASS\n";
+    let (mut facts, mut body) = run();
+    facts["tests"] = json!({"runner":"go", "totals":{"tests":1,"passed":1}});
+    facts["shell"]["output_bytes"] = json!(log.len());
+    body["output"] = json!(log);
+    for flag in [
+        "-bench . -benchmem",
+        "-bench=.",
+        "-test.bench .",
+        "-test.bench=.",
+        "--bench=.",
+        "--test.bench .",
+    ] {
+        let command = format!("go test -v {flag}");
+        let text = direct(&command, &facts, &body, 92, Some("sh7"));
+        for expected in ["=== RUN", "ns/op", "allocs/op", "/output sh7"] {
+            assert!(text.contains(expected), "{command}: {text}");
+        }
+        assert!(!text.contains("1 passed"), "{command}: {text}");
+    }
+}
+
+#[test]
 fn requested_pytest_output_survives_combined_flags() {
     let (mut facts, body) = run();
     facts["tests"]["runner"] = json!("pytest");
