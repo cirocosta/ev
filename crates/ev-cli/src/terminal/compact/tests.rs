@@ -637,8 +637,8 @@ fn structured_shell_failure_survives_evicted_provenance() {
 }
 
 #[test]
-fn a_stops_own_signal_is_no_failure() {
-    for (exit, marker, status) in [(-15, '·', "stopped"), (7, '!', "exit 7")] {
+fn a_stop_row_preserves_the_observed_exit_without_assigning_cause() {
+    for (exit, marker, status) in [(-15, '·', "exit -15"), (7, '!', "exit 7")] {
         let mut tools = Tools::new(true);
         tools.start(
             "",
@@ -648,6 +648,7 @@ fn a_stops_own_signal_is_no_failure() {
         let text = json!({"id":"sh1","running":false,"exit_code":exit,"output":""}).to_string();
         let row = tools.finish("", &outcome(&text), 80);
         assert!(row.starts_with(marker) && row.contains(status), "{row}");
+        assert!(!row.contains("stopped"), "{row}");
     }
 }
 

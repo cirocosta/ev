@@ -25,12 +25,11 @@ enum Status {
     Pending,
     Running,
     Exited(i64),
-    Interrupted(Option<i64>),
+    StopRequested(Option<i64>),
     TurnInterrupted,
     Unknown,
     Incomplete,
     TrackingLost,
-    Stopped(i64),
 }
 
 #[derive(Default)]
@@ -210,7 +209,7 @@ impl Output {
         if running && exit.is_none() && !message.failed {
             self.status = Status::Running;
         } else if self.stopping && !running && (exit.is_some() || !message.failed) {
-            self.status = Status::Interrupted(exit);
+            self.status = Status::StopRequested(exit);
         } else if let Some(code) = exit
             && !running
         {
@@ -266,18 +265,13 @@ impl Tail {
             Status::Exited(code) => {
                 let _ = write!(text, " — exit {code}");
             }
-            Status::Interrupted(code) => {
-                text.push_str(" — interrupted");
-                if let Some(code) = code {
-                    let _ = write!(text, " (exit {code})");
-                }
+            Status::StopRequested(Some(code)) => {
+                let _ = write!(text, " — exit {code} · stop requested");
             }
+            Status::StopRequested(None) => text.push_str(" — stop requested, exit unknown"),
             Status::TurnInterrupted => text.push_str(" — turn interrupted; process exit unknown"),
             Status::Unknown => text.push_str(" — outcome unconfirmed"),
             Status::TrackingLost => text.push_str(" — tracking lost, exit unknown"),
-            Status::Stopped(code) => {
-                let _ = write!(text, " — stopped (exit {code})");
-            }
         }
         if !command.is_empty() {
             let _ = write!(text, "\nCommand: {command}");
@@ -512,7 +506,7 @@ mod tests {
             &json!({"id":"sh7","running":false,"exit_code":-9,"output":""}),
         );
         let text = output.display(false);
-        assert!(text.contains("not live") && text.contains("interrupted (exit -9)"));
+        assert!(text.contains("not live") && text.contains("exit -9 · stop requested"));
         assert!(text.contains(r"Command: echo\nX\u{202e}"));
         assert_eq!(
             text.lines()

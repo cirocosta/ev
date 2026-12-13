@@ -333,14 +333,14 @@ impl Summary {
             .unwrap_or_default();
         let truncated = shell.is_some_and(|shell| shell.truncated)
             || value.is_some_and(|value| value["truncated"] == true);
-        // a stop's own signal is the outcome it asked for.
-        let stopped = action == "stop" && !result.failed && exit.is_some_and(|exit| exit < 0);
+        // The request precedes signaling. A signal exit does not identify its sender.
+        let stop_signal = action == "stop" && !result.failed && exit.is_some_and(|exit| exit < 0);
         if !result.skipped && !result.interrupted {
-            if stopped {
-                self.status = "stopped".into();
-            } else if let Some(exit) = exit {
-                if exit != 0 || result.failed {
+            if let Some(exit) = exit {
+                if exit != 0 || result.failed || action == "stop" {
                     self.status = format!("exit {exit}");
+                }
+                if exit != 0 && !stop_signal || result.failed {
                     self.attention = true;
                     self.failed = true;
                 }
@@ -378,7 +378,7 @@ impl Summary {
         if output.is_none()
             && self.reason.is_empty()
             && (result.failed
-                || !stopped && exit.is_some_and(|e| e != 0)
+                || !stop_signal && exit.is_some_and(|e| e != 0)
                 || result.failed_tests().is_some())
         {
             let output = value.map_or(result.text, |value| {

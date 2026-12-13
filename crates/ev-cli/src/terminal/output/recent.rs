@@ -86,10 +86,8 @@ impl Recent {
         let exit = exit.or(facts.exit_code);
         let status = match (value["running"] == true, exit) {
             (true, None) if !result.failed => Status::Running,
-            (false, Some(code))
-                if code < 0 && matches!(source, Source::Stop(_)) && !result.failed =>
-            {
-                Status::Stopped(code)
+            (false, Some(code)) if matches!(source, Source::Stop(_)) && !result.failed => {
+                Status::StopRequested(Some(code))
             }
             (false, Some(code)) => Status::Exited(code),
             _ => return,
@@ -157,7 +155,7 @@ impl Recent {
         let status = process.and_then(final_status).unwrap_or(entry.status);
         let mut title = format!("Shell output {id}");
         if matches!(entry.status, Status::Running)
-            && matches!(status, Status::Exited(_) | Status::Stopped(_))
+            && matches!(status, Status::Exited(_) | Status::StopRequested(Some(_)))
         {
             title.push_str(" (last observation before exit)");
         }
@@ -172,8 +170,8 @@ fn final_status(process: &ShellLifetime) -> Option<Status> {
         ShellEnd::Exited {
             exit_code, time, ..
         } => {
-            if *exit_code < 0 && process.stop_requests.iter().any(|stop| stop.time <= *time) {
-                Some(Status::Stopped(*exit_code))
+            if process.stop_requests.iter().any(|stop| stop.time <= *time) {
+                Some(Status::StopRequested(Some(*exit_code)))
             } else {
                 Some(Status::Exited(*exit_code))
             }

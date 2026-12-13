@@ -279,7 +279,7 @@ fn stale_running_observations_never_replace_lifecycle_evidence() {
     assert!(
         recent
             .display("sh1", &state, true)
-            .contains("stopped (exit -9)")
+            .contains("exit -9 · stop requested")
     );
     process.end = Some(ShellEnd::TrackingLost {
         time,
@@ -291,4 +291,22 @@ fn stale_running_observations_never_replace_lifecycle_evidence() {
             .display("sh1", &state, true)
             .contains("tracking lost")
     );
+}
+
+#[test]
+fn a_stop_observation_reports_what_was_requested_without_assigning_cause() {
+    for code in [-9, 0, 7] {
+        let state = State::default();
+        let mut recent = Recent::default();
+        let mut tools = Tools::new(true);
+        start(&mut tools, "", json!({"action":"stop","id":"sh1"}));
+        let result = json!({"id":"sh1","output":"","running":false,"exit_code":code});
+        record(&mut recent, &mut tools, "", "sh1", &result, &state);
+        let view = recent.display("sh1", &state, true);
+        assert!(
+            view.contains(&format!("exit {code} · stop requested")),
+            "{view}"
+        );
+        assert!(!view.contains("stopped"), "{view}");
+    }
 }
