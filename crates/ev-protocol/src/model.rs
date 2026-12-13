@@ -58,6 +58,18 @@ pub struct Message {
     #[serde(skip)]
     pub reasoning_effort: Option<ReasoningEffort>,
 }
+
+impl Message {
+    /// A text-only user message, possibly carrying phase or effort metadata.
+    pub fn is_plain_user_text(&self) -> bool {
+        self.role == "user"
+            && self.replay.is_none()
+            && self.tool_calls.is_empty()
+            && self.tool_call_id.is_empty()
+            && self.attachments.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolCall {

@@ -739,6 +739,61 @@ fn strict_memory_and_voice_reject_viewer_tolerated_corruption() {
 }
 
 #[test]
+fn repeated_skills_share_only_exact_messages_within_the_selected_history() {
+    let line = |text: &str| {
+        let line = format!(r#"{{"message":{{"skill":"a","role":"user","text":"{text}"}}}}"#);
+        MessageRecord(Retained::Line(Bytes::from(line)), None)
+    };
+    let mut records = vec![
+        line("apple"),
+        line(r"\u0061pple"),
+        line("other"),
+        line("apple"),
+        line("apple"),
+    ];
+    let mut matches = SkillMatches::default();
+    let mut project = |records: &[MessageRecord], start: usize| {
+        let conversation = Conversation {
+            prefix: vec![model::Message::default()],
+            records: records[start..].to_vec(),
+        };
+        let groups = [(Arc::from("a"), (0..records.len() - start).collect())];
+        let direct = conversation.clone().decode();
+        let (mut shared, kept) = matches.decode(
+            conversation,
+            &mut DecodedMessages::default(),
+            start,
+            &groups,
+        );
+        assert_eq!(kept, 0);
+        assert_eq!(direct, shared);
+        shared.remove(0);
+        shared
+    };
+    let first = project(&records, 0);
+    let later = project(&records, 0);
+    assert!(!Arc::ptr_eq(&first[0], &later[0]));
+    assert!(Arc::ptr_eq(&later[0], &later[1]));
+    assert!(!Arc::ptr_eq(&later[1], &later[2]));
+    assert!(!Arc::ptr_eq(&later[1], &later[3]));
+    assert!(Arc::ptr_eq(&later[3], &later[4]));
+    let cut = project(&records, 1);
+    assert_eq!(cut[0].text, "apple");
+    assert!(Arc::ptr_eq(&cut[2], &cut[3]));
+    let old = records.clone();
+    records[0].make_mut()["text"] = json!("pear");
+    records[4].make_mut()["phase"] = json!("commentary");
+    let changed = project(&records, 0);
+    assert!(!Arc::ptr_eq(&changed[0], &changed[1]));
+    assert!(!Arc::ptr_eq(&changed[3], &changed[4]));
+    project(&old, 0);
+    let mut updated = old;
+    updated[1].1 = Some(model::ReasoningEffort::High);
+    updated[3].1 = Some(model::ReasoningEffort::Low);
+    project(&updated, 0);
+}
+
+#[test]
 fn reused_decodes_match_fresh_ones() {
     fn kept(s: &mut AuthoritativeState, kind: &str, key: &str, p: Value) {
         let raw = event(s, kind, key, p);

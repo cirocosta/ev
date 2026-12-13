@@ -307,6 +307,14 @@ impl Conversation {
         self,
         decoded: &mut DecodedMessages,
     ) -> (Vec<Arc<model::Message>>, usize) {
+        self.decode_with(decoded, decode_remaining)
+    }
+
+    fn decode_with(
+        self,
+        decoded: &mut DecodedMessages,
+        append: impl FnOnce(&[MessageRecord], &mut Vec<Arc<model::Message>>),
+    ) -> (Vec<Arc<model::Message>>, usize) {
         // the cache holds a copy of each record, so its address stays taken.
         let kept = self
             .records
@@ -316,9 +324,7 @@ impl Conversation {
             .count();
         decoded.records.truncate(kept);
         decoded.messages.truncate(kept);
-        for record in &self.records[kept..] {
-            decoded.messages.push(Arc::new(record.message()));
-        }
+        append(&self.records, &mut decoded.messages);
         decoded.records.extend(self.records.into_iter().skip(kept));
         let mut messages = Vec::with_capacity(self.prefix.len() + decoded.messages.len());
         messages.extend(self.prefix.into_iter().map(Arc::new));
@@ -326,6 +332,13 @@ impl Conversation {
         (messages, kept)
     }
 }
+
+fn decode_remaining(records: &[MessageRecord], messages: &mut Vec<Arc<model::Message>>) {
+    for record in &records[messages.len()..] {
+        messages.push(Arc::new(record.message()));
+    }
+}
+
 /// Model messages decoded from conversation records, by the record each
 /// decoded from; derived data that a caller keeps across requests.
 /// Requests share the messages rather than copy them.
@@ -333,6 +346,67 @@ impl Conversation {
 pub struct DecodedMessages {
     records: Vec<MessageRecord>,
     messages: Vec<Arc<model::Message>>,
+}
+
+/// Equality of retained skill deliveries across requests in one session.
+/// Keep only handles to the original records, never decoded skill bodies.
+#[derive(Default)]
+pub struct SkillMatches(BTreeMap<usize, (MessageRecord, MessageRecord)>);
+
+impl SkillMatches {
+    /// Decode as [`Conversation::decode_reusing_prefix`] does, sharing exact
+    /// repeats with their predecessor in this request. The groups come from
+    /// [`AuthoritativeState::repeated_skills`] for the same conversation.
+    pub fn decode(
+        &mut self,
+        conversation: Conversation,
+        decoded: &mut DecodedMessages,
+        start: usize,
+        groups: &[(Arc<str>, Vec<usize>)],
+    ) -> (Vec<Arc<model::Message>>, usize) {
+        conversation.decode_with(decoded, |records, messages| {
+            if messages.len() == records.len() {
+                return;
+            }
+            // Groups are in path order. Decode their new pairs in journal
+            // order so the earlier message is always available to borrow.
+            let mut pairs = Vec::new();
+            for (_, indices) in groups {
+                let next = indices.partition_point(|&i| i < messages.len());
+                let tail = &indices[next.saturating_sub(1)..];
+                pairs.extend(tail.windows(2).map(|pair| (pair[1], pair[0])));
+            }
+            pairs.sort_unstable();
+            for (index, previous) in pairs {
+                if previous >= index || index < messages.len() || index >= records.len() {
+                    continue;
+                }
+                decode_remaining(&records[..index], messages);
+                let old = &records[previous];
+                let current = &records[index];
+                // An index locates a candidate. Only identity of both records,
+                // including their selected effort, proves the comparison holds.
+                let key = start + index;
+                let prior = &messages[previous];
+                if self
+                    .0
+                    .get(&key)
+                    .is_some_and(|(a, b)| old.same(a) && current.same(b))
+                {
+                    messages.push(prior.clone());
+                    continue;
+                }
+                let message = current.message();
+                if message.is_plain_user_text() && message == **prior {
+                    self.0.insert(key, (old.clone(), current.clone()));
+                    messages.push(prior.clone());
+                } else {
+                    messages.push(Arc::new(message));
+                }
+            }
+            decode_remaining(records, messages);
+        })
+    }
 }
 
 /// One received peer mail and whether a message delivered it to the model.
