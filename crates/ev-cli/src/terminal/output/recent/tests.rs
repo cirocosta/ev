@@ -195,6 +195,57 @@ fn lifetime() -> ShellLifetime {
 }
 
 #[test]
+fn lookup_hints_list_retained_processes_without_changing_the_selection() {
+    let mut recent = Recent::default();
+    let mut tools = Tools::new(true);
+    for id in ["sh1", "sh20", "sh21"] {
+        start(&mut tools, "", json!({"command":"run"}));
+        record(
+            &mut recent,
+            &mut tools,
+            "",
+            id,
+            &running(id, "private output"),
+            &State::default(),
+        );
+    }
+    let hint = |draft, width| recent.hint(draft, width).unwrap();
+    assert_eq!(hint("/output ", 80), "Recent  sh21  sh20  sh1");
+    assert_eq!(hint("/output sh2", 80), "Recent  sh21  sh20");
+    assert_eq!(hint("/output sh", 17), "Recent  sh21");
+    assert_eq!(hint("/output sh20", 20), "Enter show sh20");
+    assert_eq!(hint("/output sh20", 80), "Enter show sh20  ·  Ctrl-C clear");
+    assert_eq!(hint("/output ", 8), "sh21");
+    assert!(hint("/output", 80).contains("Space recent IDs"));
+    assert_eq!(hint("/output", 34), "Enter direct  ·  Space IDs");
+    assert_eq!(
+        hint("/output sh8888888888888888888", 34),
+        "No recent output"
+    );
+    for cols in 1usize..=80 {
+        for draft in [
+            "/output",
+            "/output ",
+            "/output sh20",
+            "/output sh1 sh2",
+            "/output sh8",
+        ] {
+            assert!(crate::terminal::feed::cells(&hint(draft, cols)) <= cols.saturating_sub(3));
+        }
+    }
+    for draft in ["//output sh1", " /output sh1", "/outputs"] {
+        assert_eq!(recent.hint(draft, 80), None, "{draft}");
+    }
+    assert_eq!(hint("/output sh1 sh2", 80), "/output [shID]");
+    assert_eq!(hint("/output sh2\x1b", 80), "/output [shID]");
+    assert!(
+        recent
+            .display("sh20", &State::default(), true)
+            .contains("private output")
+    );
+}
+
+#[test]
 fn eviction_caps_all_buffers_and_a_late_poll_reports_the_missing_start() {
     let mut state = State::default();
     state.shell_processes.insert("sh1".into(), lifetime());

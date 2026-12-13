@@ -26,6 +26,7 @@ use ev_ui::{Id, TextFieldState};
 use rustc_hash::FxHashMap;
 
 use crate::keys::Action;
+pub(crate) use view::declare_with_directory;
 pub use view::{Out, declare};
 
 use rank::{Corpus, Job, Ranked, Ranker};
@@ -115,8 +116,7 @@ pub struct Item {
     pub detail: String,
     /// What the details panel and the second match field show.
     pub context: String,
-    name_key: String,
-    key: String,
+    fields: search::Fields,
     /// What Enter does.
     pub target: Target,
     /// Archived sessions stay searchable but are not suggestions (the
@@ -124,6 +124,8 @@ pub struct Item {
     pub hide_default: bool,
     /// A session that a parent started.
     pub worker: bool,
+    /// Tab recency at palette open, shared by every query.
+    recent: Option<usize>,
 }
 
 impl Item {
@@ -149,14 +151,14 @@ impl Item {
         built();
         Self {
             kind,
-            name_key: search::fold(&label),
-            key: search::fold(&detail),
+            fields: search::Fields::new(&label, &detail),
             context: detail.clone(),
             label,
             detail,
             target,
             hide_default: false,
             worker: false,
+            recent: None,
         }
     }
 
@@ -167,19 +169,19 @@ impl Item {
         built();
         Self {
             kind: "Session",
-            name_key: search::fold(&label),
-            key: search::fold(&context),
+            fields: search::Fields::new(&label, &context),
             label,
             detail,
             context,
             target: Target::Session(key),
             hide_default: false,
             worker: false,
+            recent: None,
         }
     }
 
     /// The item of a listed session.
-    pub(crate) fn of_summary(summary: &Summary) -> Self {
+    fn of_summary(summary: &Summary, recent: &FxHashMap<SessionKey, usize>) -> Self {
         let label = if summary.title.trim().is_empty() {
             short(&summary.key.id).to_owned()
         } else {
@@ -189,19 +191,24 @@ impl Item {
             .project
             .as_deref()
             .unwrap_or(crate::sidebar::PROJECT);
-        let detail = format!("{project} \u{b7} {}", summary.key.machine);
+        // size both strings once, including long worktree paths and IDs
+        let detail = [project, " \u{b7} ", &summary.key.machine].concat();
         let worker = summary.parent.is_some();
-        let mut context = format!("{detail} \u{b7} {}", status_word(summary.status));
-        if worker {
-            context.push_str(" \u{b7} worker");
-        }
-        for part in [&*summary.cwd, &*summary.key.id] {
-            context.push('\n');
-            context.push_str(part);
-        }
+        let context = [
+            detail.as_str(),
+            " \u{b7} ",
+            status_word(summary.status),
+            if worker { " \u{b7} worker" } else { "" },
+            "\n",
+            &summary.cwd,
+            "\n",
+            &summary.key.id,
+        ]
+        .concat();
         let mut item = Self::session(label, detail, context, summary.key.clone());
         item.hide_default = summary.status == SessionStatus::Closed;
         item.worker = worker;
+        item.recent = recent.get(&summary.key).copied();
         item
     }
 
@@ -215,11 +222,11 @@ impl Item {
             label: name.to_owned(),
             detail: dir.to_owned(),
             context: path.clone(),
-            name_key: search::fold(name),
-            key: search::fold(&path),
+            fields: search::Fields::new(name, &path),
             target: Target::File(path),
             hide_default: false,
             worker: false,
+            recent: None,
         }
     }
 
@@ -403,8 +410,6 @@ pub struct Palette {
     fresh: bool,
     /// Enter came while the list was not yet for the query.
     enter_queued: bool,
-    /// How recently each session was used.
-    recent: Arc<FxHashMap<SessionKey, usize>>,
     /// The count line, for the selection and the count it was made for.
     count: (Option<(Option<usize>, usize)>, String),
     /// The footer's line, for the list and the row it was made for.
@@ -435,6 +440,9 @@ struct Catalog {
     seen: Option<(u64, Tree<Arc<Summary>>)>,
     /// A build of the session items is the worker's.
     building: bool,
+    /// A fresh query may see newer rows while the worker builds an
+    /// older snapshot. Apply that delta before ranking the query.
+    after_build: Option<Arc<DirectorySnap>>,
     others: Arc<[Arc<Item>]>,
     machines: Option<Arc<[MachineSnap]>>,
     files: Arc<[Arc<Item>]>,
@@ -465,9 +473,12 @@ impl Catalog {
 /// The sessions, the others and the files, in that order.
 type Groups = (Tree<Arc<Item>>, Arc<[Arc<Item>]>, Arc<[Arc<Item>]>);
 
-fn group(items: Vec<Item>) -> Groups {
+fn group(items: Vec<Item>, recent: &FxHashMap<SessionKey, usize>) -> Groups {
     let (mut sessions, mut others, mut files) = (Vec::new(), Vec::new(), Vec::new());
-    for item in items {
+    for mut item in items {
+        if let Target::Session(key) = &item.target {
+            item.recent = recent.get(key).copied();
+        }
         let item = Arc::new(item);
         match item.scope() {
             Scope::Sessions => sessions.push(item),
@@ -489,12 +500,22 @@ impl Palette {
     /// A palette over `items` in `scope` whose worker wakes the window
     /// through `waker`.
     pub fn with_waker(waker: Waker, items: Vec<Item>, scope: Scope) -> Self {
-        let (sessions, others, files) = group(items);
+        Self::with_recent(waker, items, scope, FxHashMap::default())
+    }
+
+    pub(crate) fn with_recent(
+        waker: Waker,
+        items: Vec<Item>,
+        scope: Scope,
+        recent: FxHashMap<SessionKey, usize>,
+    ) -> Self {
+        let (sessions, others, files) = group(items, &recent);
         let mut palette = Self {
             catalog: Catalog {
                 sessions,
                 seen: None,
                 building: false,
+                after_build: None,
                 others,
                 machines: None,
                 files,
@@ -503,7 +524,7 @@ impl Palette {
                 changes: Vec::new(),
             },
             ranked: Arc::new(Ranked::empty()),
-            ranker: Ranker::new(waker),
+            ranker: Ranker::new(waker, recent),
             selected: None,
             disarmed: false,
             moved: false,
@@ -513,7 +534,6 @@ impl Palette {
             text: String::new(),
             fresh: false,
             enter_queued: false,
-            recent: Arc::default(),
             count: (None, String::new()),
             footer: (None, String::new()),
             query: TextFieldState::new(),
@@ -623,16 +643,20 @@ impl Palette {
             .map(|item| item.target.clone())
     }
 
+    // a new query starts at the first row. looking for the old
+    // selection could scan every result on the UI thread.
+    fn target_to_keep(&self) -> Option<Target> {
+        if self.fresh {
+            None
+        } else {
+            self.selected_target()
+        }
+    }
+
     /// Whether the scope searches the sessions: a scope that does not
     /// builds and refreshes none of their items.
     fn wants_sessions(&self) -> bool {
         matches!(self.effective_scope, Scope::All | Scope::Sessions)
-    }
-
-    /// How recently each session was used, for the order of
-    /// suggestions and of equal matches.
-    pub(crate) fn set_recent(&mut self, recent: FxHashMap<SessionKey, usize>) {
-        self.recent = Arc::new(recent);
     }
 
     /// Whether the session items fall behind `generation` of the
@@ -657,6 +681,9 @@ impl Palette {
         }
         let catalog = &mut self.catalog;
         let Some((seen, rows)) = &catalog.seen else {
+            // the initial suggestions do not yet include sessions.
+            // Enter must wait for the sessions that can outrank them.
+            self.fresh = true;
             catalog.building = true;
             self.ranker.build(snap.generation, snap.rows.clone());
             self.take();
@@ -678,7 +705,7 @@ impl Palette {
             let items = snap
                 .rows
                 .range(change.new.clone())
-                .map(|summary| Arc::new(Item::of_summary(summary)))
+                .map(|summary| self.ranker.session(summary))
                 .collect::<Vec<_>>();
             catalog.sessions.splice(change.old.clone(), items);
         }
@@ -686,33 +713,44 @@ impl Palette {
         catalog.changes = changes;
         catalog.seen = Some((snap.generation, snap.rows.clone()));
         catalog.corpus = None;
-        self.request(false);
+        self.request();
     }
 
-    /// Whether the machines the items name are not these.
-    pub(crate) fn machines_differ(&self, machines: &Arc<[MachineSnap]>) -> bool {
-        self.catalog
+    // Replace machines and sessions from one snapshot before ranking.
+    // An intermediate corpus can cross the inline limit and release Enter
+    // before a better session match from the same snapshot is considered.
+    fn sync_machines(&mut self, machines: &Arc<[MachineSnap]>) -> bool {
+        if self
+            .catalog
             .machines
             .as_ref()
-            .is_none_or(|known| !Arc::ptr_eq(known, machines))
-    }
-
-    /// The machines' items, which replace the ones there were.
-    pub(crate) fn set_machines(&mut self, machines: &Arc<[MachineSnap]>, items: Vec<Item>) {
-        let mut others: Vec<Arc<Item>> = self
+            .is_some_and(|known| Arc::ptr_eq(known, machines))
+        {
+            return false;
+        }
+        let mut others: Vec<_> = self
             .catalog
             .others
             .iter()
             .filter(|item| item.scope() != Scope::Machines)
             .cloned()
             .collect();
-        others.extend(items.into_iter().map(Arc::new));
+        others.extend(machines.iter().map(|machine| {
+            let state = match machine.status {
+                ev_live::MachineStatus::Connected => "machine page",
+                ev_live::MachineStatus::Lost(_) => "unavailable",
+            };
+            Arc::new(Item::new(
+                "Machine",
+                machine.name.to_string(),
+                state.to_owned(),
+                Target::Machine(machine.name.to_string()),
+            ))
+        }));
         self.catalog.others = others.into();
         self.catalog.machines = Some(Arc::clone(machines));
         self.catalog.corpus = None;
-        if self.effective_scope != Scope::Files {
-            self.request(false);
-        }
+        self.effective_scope != Scope::Files
     }
 
     /// The workspace's files came in as paths: the worker makes their
@@ -737,31 +775,78 @@ impl Palette {
     /// it is in: the rows on screen stay until then.
     pub fn filter(&mut self, query: &str) {
         query.clone_into(&mut self.text);
-        let (scope, query) = scoped_query(query);
-        self.effective_scope = scope.unwrap_or(self.scope);
-        self.wanted = Arc::new(Query::new(query));
-        self.request(true);
+        self.parse_edit();
+        self.request();
     }
 
-    /// Asks the worker for the list of the wanted query over the
-    /// catalog, and takes it when it is already done. `fresh`: a new
-    /// query, not a refresh of the same one.
-    fn request(&mut self, fresh: bool) {
-        self.fresh |= fresh;
+    // stage all input before ranking. the field, a scope change and
+    // Enter can arrive together with a new directory snapshot.
+    fn edit_field(&mut self) {
+        self.query.text().clone_into(&mut self.text);
+        self.parse_edit();
+    }
+
+    fn parse_edit(&mut self) {
+        self.fresh = true;
+        // Enter belongs to this edit and scope. Catalog refreshes of the
+        // same query go through request() and keep it queued.
+        self.enter_queued = false;
+        let (scope, query) = scoped_query(&self.text);
+        self.effective_scope = scope.unwrap_or(self.scope);
+        self.wanted = Arc::new(Query::new(query));
+    }
+
+    fn apply_input(&mut self, directory: Option<&Arc<DirectorySnap>>, edited: bool) {
+        let mut rerank = edited;
+        if let Some(snap) = directory {
+            rerank |= self.sync_machines(&snap.machines);
+            let behind = self.sessions_behind(snap.generation);
+            // A wake may have finished the query since the last frame.
+            // Until that frame runs, its queued Enter still belongs to
+            // the latest directory, not the intermediate selection.
+            if self.enter_queued && (behind || rerank) {
+                self.fresh = true;
+            }
+            if self.waiting_for_sessions() {
+                self.catalog.after_build = Some(Arc::clone(snap));
+                self.take();
+                return;
+            }
+            if behind {
+                // sync requests a rank immediately or on build completion.
+                self.sync_sessions(snap);
+                return;
+            }
+        }
+        if rerank {
+            self.request();
+        } else if directory.is_some() {
+            self.take();
+        }
+    }
+
+    fn waiting_for_sessions(&self) -> bool {
+        self.fresh && self.wants_sessions() && self.catalog.building
+    }
+
+    /// Asks for the wanted list and takes the answer if already done.
+    fn request(&mut self) {
+        if self.waiting_for_sessions() {
+            return;
+        }
         let corpus = self.catalog.corpus();
-        let keep = if self.fresh {
-            None
-        } else {
-            self.selected_target()
-        };
         self.ranker.rank(Job {
             corpus,
             scope: self.effective_scope,
             query: Arc::clone(&self.wanted),
-            context: self.context.clone(),
-            recent: Arc::clone(&self.recent),
+            // only empty-query suggestions hide the open session.
+            context: if self.wanted.text().is_empty() {
+                self.context.clone()
+            } else {
+                None
+            },
             prev: Some(Arc::clone(&self.ranked)),
-            keep,
+            keep: self.target_to_keep(),
         });
         self.take();
     }
@@ -783,12 +868,13 @@ impl Palette {
     /// what it was on entry. Both steps count: a small corpus is ranked
     /// where `sync_sessions` asks, which takes the answer there, so a
     /// poll alone would find nothing new for a change that did draw.
-    pub(crate) fn follow(&mut self, snap: Option<&DirectorySnap>) -> bool {
+    pub(crate) fn follow(&mut self, snap: Option<&Arc<DirectorySnap>>) -> bool {
         let before = Shown::of(self);
         if let Some(snap) = snap {
-            self.sync_sessions(snap);
+            self.apply_input(Some(snap), false);
+        } else {
+            self.take();
         }
-        self.take();
         !before.same(self)
     }
 
@@ -819,9 +905,15 @@ impl Palette {
             catalog.seen = Some((built.generation, built.rows));
             catalog.building = false;
             catalog.corpus = None;
-            // the list was for fewer items: ask again; the directory
-            // may have moved on, which the next frame finds
-            self.request(false);
+            // Catch up only the session rows. Replaying the entire snapshot
+            // can put back an obsolete machine list after a scope change.
+            if let Some(snap) = catalog.after_build.take()
+                && self.sessions_behind(snap.generation)
+            {
+                self.sync_sessions(&snap);
+            } else {
+                self.request();
+            }
             changed = true;
         }
         if let Some(files) = taken.files {
@@ -829,12 +921,14 @@ impl Palette {
             self.catalog.files = files;
             self.catalog.corpus = None;
             if self.effective_scope == Scope::Files || self.fresh {
-                self.request(false);
+                self.request();
             }
             changed = true;
         }
         if let Some((seq, ranked)) = taken.rank
             && seq == self.ranker.wanted()
+            // a rank from before the build may already be in flight.
+            && !self.waiting_for_sessions()
         {
             self.show(ranked);
             changed = true;
@@ -844,7 +938,7 @@ impl Palette {
 
     /// Puts a finished list on screen, and the selection with it.
     fn show(&mut self, ranked: Ranked) {
-        let before = self.selected_target();
+        let before = self.target_to_keep();
         let found = if ranked.kept == before {
             ranked.kept_at
         } else {
@@ -923,8 +1017,8 @@ impl Palette {
     /// list is for the query: Enter then waits for it (see
     /// [`Palette::take_queued_enter`]).
     pub fn enter(&mut self) -> Option<Target> {
+        self.enter_queued = self.fresh;
         if self.fresh {
-            self.enter_queued = true;
             return None;
         }
         if self.disarmed {
@@ -960,21 +1054,35 @@ impl Palette {
 
     /// Picks the scope of the bar, keeping the query without its prefix.
     pub fn choose_scope(&mut self, scope: Scope) {
-        let text = self.query.text().to_owned();
-        let (_, query) = scoped_query(&text);
-        let query = query.to_owned();
+        self.edit_scope(scope);
+        self.request();
+    }
+
+    fn edit_scope(&mut self, scope: Scope) {
+        let (_, query) = scoped_query(self.query.text());
+        query.clone_into(&mut self.text);
         self.scope = scope;
-        self.query.set_text(&query);
-        self.filter(&query);
+        self.query.set_text(&self.text);
+        self.parse_edit();
         self.focus = true;
     }
 
     /// Cmd-K or Cmd-P while the palette shows: another scope clears the
     /// query and changes to it.
     pub fn switch_to(&mut self, scope: Scope) {
+        self.switch_with_directory(scope, None);
+    }
+
+    pub(crate) fn switch_with_directory(
+        &mut self,
+        scope: Scope,
+        directory: Option<&Arc<DirectorySnap>>,
+    ) {
         self.scope = scope;
         self.query.set_text("");
-        self.filter("");
+        self.text.clear();
+        self.parse_edit();
+        self.apply_input(directory, true);
     }
 
     /// The count line over the list, made again when the selection or the
@@ -1035,10 +1143,11 @@ impl Palette {
 
     /// Why the selected row matched, for the footer.
     pub fn reason(&self, item: &Item) -> &'static str {
-        if self.ranked.query.text.is_empty() {
+        if self.ranked.query.text().is_empty() {
             "Suggested destination"
         } else {
-            search::rank(&item.name_key, &item.key, &self.ranked.query)
+            item.fields
+                .rank(&self.ranked.query.matcher(false))
                 .map_or("Match", Rank::reason)
         }
     }

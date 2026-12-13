@@ -126,7 +126,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         &[
             (
                 "/output [shID]",
-                "Shows the last direct shell output or a process by ID. Use /output sh3 for a process ID shown in a tool row. Keeps up to 64 KiB and shows up to 128 logical lines per process for the last 8 processes. Observers can read it.",
+                "Shows the last direct shell output or a process by ID. Type /output and a space to see recent IDs. Use /output sh3 to read sh3. Keeps up to 64 KiB and shows up to 128 logical lines per process for the last 8 processes. Observers can read it.",
             ),
             (
                 "/shell COMMAND",

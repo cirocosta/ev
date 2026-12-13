@@ -641,6 +641,24 @@ def file_approval():
     os.write(master, b'\x04')
     ended(process, 'detach after replay')
 
+def run_painted_shell():
+    # the reader may see Enter between flushing the command and publishing
+    # its token. a cursor move paints after publication without editing it.
+    mark = len(raw)
+    os.write(master, b'\x1b[D')
+    wait(lambda: b'\x1b[1D' in raw[mark:], 'shell draft accepts cursor movement')
+    os.write(master, b'\r')
+
+def lookup_output(command):
+    # a shell result may reach stdout before the old draft has cleared.
+    mark = len(raw)
+    os.write(master, command.encode())
+    wait(lambda: '> ' + command in text(mark), 'visible lookup draft')
+    if command.startswith('/output '):
+        assert 'Enter show ' + command.split()[1] in text(mark), text(mark)
+    os.write(master, b'\r')
+    return mark
+
 def shell_draft():
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 52, 0, 0))
     process = client()
@@ -650,7 +668,7 @@ def shell_draft():
     os.write(master, command)
     wait(lambda: re.search(r'\[shell\][^\n]*\s+« [^\n]*tail', text(mark)), 'visible shell mode')
     assert '│ shell-marker' not in text(mark)
-    os.write(master, b'\r')
+    run_painted_shell()
     wait(lambda: '│ shell-marker' in text(mark), 'command output')
     os.write(master, b'\x04')
     ended(process, 'shell detach')
@@ -665,11 +683,10 @@ def recorded_output():
         f.write(line + '\noutput-end\n')
     os.write(master, b'/shell cat shell-output # a long command that wraps')
     wait(lambda: '[shell]' in text() and 'wraps' in text(), 'shell draft')
-    os.write(master, b'\r')
+    run_painted_shell()
     wait(lambda: '… /output sh1' in text(), 'recorded command hint')
     assert '│ output-end' in text(), text()
-    mark = len(raw)
-    os.write(master, b'/output\r')
+    mark = lookup_output('/output')
     wait(lambda: '│ output-end' in text(mark), 'recorded output')
     shown = text(mark).split('Last direct shell output', 1)[1].split('│ output-end', 1)[0]
     rows = shown.splitlines()
@@ -679,14 +696,12 @@ def recorded_output():
     mark = len(raw)
     os.write(master, b'/shell printf \'newer\\n\'')
     wait(lambda: '[shell]' in text(mark) and 'newer' in text(mark), 'second shell draft')
-    os.write(master, b'\r')
+    run_painted_shell()
     wait(lambda: '│ newer' in text(mark), 'second command output')
-    mark = len(raw)
-    os.write(master, b'/output sh1\r')
+    mark = lookup_output('/output sh1')
     wait(lambda: '│ output-end' in text(mark), 'earlier command')
     assert '│ newer' not in text(mark) and 'exit 0' in text(mark), text(mark)
-    mark = len(raw)
-    os.write(master, b'/output\r')
+    mark = lookup_output('/output')
     wait(lambda: '│ newer' in text(mark), 'most recent direct command')
     assert 'Command: printf \'newer\\n\'' in text(mark), text(mark)
     with open(os.path.join(root, 'build.log'), 'w', encoding='utf-8') as f:
@@ -694,7 +709,7 @@ def recorded_output():
     mark = len(raw)
     os.write(master, b'/shell cat build.log | cat')
     wait(lambda: '[shell]' in text(mark) and 'build.log | cat' in text(mark), 'pipeline draft')
-    os.write(master, b'\r')
+    run_painted_shell()
     wait(lambda: 'diagnostic  error[E0308]' in text(mark), 'late diagnostic')
     shown = text(mark)
     assert 'exit 0 | check output' in shown and '… /output sh3' in shown, shown
@@ -713,7 +728,7 @@ def long_output():
         f.write(half)
     os.write(master, b'/shell cat long-line; while [ ! -f ready ]; do sleep .05; done; cat long-line')
     wait(lambda: '[shell]' in text() and 'done; cat long-line' in text(), 'shell draft')
-    os.write(master, b'\r')
+    run_painted_shell()
     try:
         wait(lambda: '│ xxxxx' in text(), 'first half')
     finally:
@@ -763,12 +778,13 @@ def human_shell():
             if fresh:
                 process = client('resume', sid)
                 wait(lambda: '… /output sh1' in text(start), 'fresh replay of final poll')
+                # the hint is printed before the live prompt accepts Enter.
+                wait(lambda: '[planning]\r\n\r\n> ' in text(start), 'live prompt after replay')
             shown = text(start)
             for marker in ('│ shell-first', '│ shell-last', '│ 界\\u{202e}abc\\u{202c}', '[exit 7 | sh1]', '… /output sh1'):
                 assert shown.count(marker) == 1, (marker, shown)
             assert 'omitted-fifth' not in shown and 'ev: discarded' not in shown, shown
-            lookup = len(raw)
-            os.write(master, b'/output sh1\r')
+            lookup = lookup_output('/output sh1')
             wait(lambda: '│ omitted-fifth' in text(lookup), 'lookup after reconnect')
             os.write(master, b'\x04')
             ended(process, 'detach')
