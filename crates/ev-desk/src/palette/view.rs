@@ -317,23 +317,19 @@ fn panel_body(
         );
         if field.changed {
             let text = palette.query.text().to_owned();
-            palette.filter(&text);
+            palette.edit(&text);
             out.changed = true;
         }
     });
     if let Some(index) = keys.scope {
-        palette.choose_scope(Scope::ALL[index]);
+        palette.edit_scope(Scope::ALL[index]);
         out.changed = true;
     }
     if let Some(scope) = scope_bar(ui, styles, palette) {
-        palette.choose_scope(scope);
+        palette.edit_scope(scope);
         out.changed = true;
     }
-    // a prefix edit or scope switch can enable sessions in the same
-    // frame as Enter. start their first build before accepting a row.
-    if let Some(snap) = directory {
-        palette.sync_sessions(snap);
-    }
+    palette.apply_input(directory, out.changed);
     if keys.moved != 0 {
         palette.move_by(keys.moved);
     }

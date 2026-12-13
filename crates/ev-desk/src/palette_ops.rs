@@ -139,7 +139,7 @@ impl Desk {
         if let Some(palette) = &mut self.palette
             && palette.scope() != wanted
         {
-            palette.switch_to(wanted);
+            palette.switch_with_directory(wanted, Some(self.sidebar.snapshot()));
             palette.focus = true;
             self.palette_sync_files(true);
             return;

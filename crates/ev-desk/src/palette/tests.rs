@@ -551,6 +551,65 @@ fn enter_waits_for_matching_sessions_when_the_first_catalog_is_building() {
     assert!(!palette.take_queued_enter());
 }
 
+fn queued_enter_during_growth(before: usize, added: usize, wait_for: &'static str) {
+    let mut palette = Palette::new(
+        vec![Item::new(
+            "Action",
+            "Quit".into(),
+            String::new(),
+            Target::Action(Action::Quit),
+        )],
+        Scope::All,
+    );
+    let mut rows: Tree<_> = (0..before).map(|i| summary(i, "other")).collect();
+    palette.sync_sessions(&directory(&rows, 1));
+    palette.settle();
+    if wait_for == "build" {
+        palette.switch_to(Scope::Files);
+        palette.query.set_text("quit");
+    }
+    rows.splice(
+        before..before,
+        (before..before + added).map(|i| summary(i, "Quit")),
+    );
+    let (parked, reached) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let released = Mutex::new(released);
+    let ui = std::thread::current().id();
+    palette.hook(Arc::new(move |kind, _| {
+        if kind == wait_for && std::thread::current().id() != ui {
+            parked.send(()).unwrap();
+            let _ = released.lock().unwrap().recv();
+        }
+    }));
+    let snap = directory(&rows, 2);
+    if wait_for == "build" {
+        palette.edit_scope(Scope::All);
+    } else {
+        palette.edit("quit");
+    }
+    palette.apply_input(Some(&snap), true);
+    reached
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("worker parked");
+    let provisional = palette.enter();
+    release.send(()).unwrap();
+    assert_eq!(provisional, None);
+    palette.settle();
+    assert!(palette.take_queued_enter());
+    assert_eq!(palette.enter(), Some(Target::Session(key(before))));
+}
+
+#[test]
+fn enter_waits_when_a_scope_switch_needs_a_new_catalog() {
+    queued_enter_during_growth(1, 999, "build");
+}
+
+#[test]
+fn enter_waits_when_a_directory_edit_crosses_the_inline_limit() {
+    queued_enter_during_growth(rank::INLINE_MAX - 1, 1, "rank");
+}
+
 #[test]
 fn a_result_for_a_superseded_query_is_never_shown() {
     use std::sync::mpsc;

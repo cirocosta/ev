@@ -709,7 +709,7 @@ impl Palette {
         catalog.changes = changes;
         catalog.seen = Some((snap.generation, snap.rows.clone()));
         catalog.corpus = None;
-        self.request(false);
+        self.request();
     }
 
     /// Whether the machines the items name are not these.
@@ -734,7 +734,7 @@ impl Palette {
         self.catalog.machines = Some(Arc::clone(machines));
         self.catalog.corpus = None;
         if self.effective_scope != Scope::Files {
-            self.request(false);
+            self.request();
         }
     }
 
@@ -759,21 +759,43 @@ impl Palette {
     /// Filters for `query` and selects the first row once the list for
     /// it is in: the rows on screen stay until then.
     pub fn filter(&mut self, query: &str) {
+        self.edit(query);
+        self.request();
+    }
+
+    // stage all input before ranking. the field, a scope change and
+    // Enter can arrive together with a new directory snapshot.
+    fn edit(&mut self, query: &str) {
+        self.fresh = true;
         // Enter belongs to this edit and scope. Catalog refreshes of the
-        // same query go through request(false) and keep it queued.
+        // same query go through request() and keep it queued.
         self.enter_queued = false;
         query.clone_into(&mut self.text);
         let (scope, query) = scoped_query(query);
         self.effective_scope = scope.unwrap_or(self.scope);
         self.wanted = Arc::new(Query::new(query));
-        self.request(true);
     }
 
-    /// Asks the worker for the list of the wanted query over the
-    /// catalog, and takes it when it is already done. `fresh`: a new
-    /// query, not a refresh of the same one.
-    fn request(&mut self, fresh: bool) {
-        self.fresh |= fresh;
+    fn apply_input(&mut self, directory: Option<&DirectorySnap>, edited: bool) {
+        if let Some(snap) = directory
+            && self.sessions_behind(snap.generation)
+        {
+            // syncing already requests a rank, immediately or on build completion.
+            self.sync_sessions(snap);
+        } else if edited {
+            self.request();
+        }
+    }
+
+    fn waiting_for_sessions(&self) -> bool {
+        self.fresh && self.wants_sessions() && self.catalog.building
+    }
+
+    /// Asks for the wanted list and takes the answer if already done.
+    fn request(&mut self) {
+        if self.waiting_for_sessions() {
+            return;
+        }
         let corpus = self.catalog.corpus();
         self.ranker.rank(Job {
             corpus,
@@ -841,7 +863,7 @@ impl Palette {
             catalog.corpus = None;
             // the list was for fewer items: ask again; the directory
             // may have moved on, which the next frame finds
-            self.request(false);
+            self.request();
             changed = true;
         }
         if let Some(files) = taken.files {
@@ -849,15 +871,14 @@ impl Palette {
             self.catalog.files = files;
             self.catalog.corpus = None;
             if self.effective_scope == Scope::Files || self.fresh {
-                self.request(false);
+                self.request();
             }
             changed = true;
         }
         if let Some((seq, ranked)) = taken.rank
             && seq == self.ranker.wanted()
-            // a query can finish inline while the first session build
-            // is pending. the completed build asks for that query again.
-            && !(self.wants_sessions() && self.catalog.building && self.catalog.seen.is_none())
+            // a rank from before the build may already be in flight.
+            && !self.waiting_for_sessions()
         {
             self.show(ranked);
             changed = true;
@@ -983,21 +1004,35 @@ impl Palette {
 
     /// Picks the scope of the bar, keeping the query without its prefix.
     pub fn choose_scope(&mut self, scope: Scope) {
+        self.edit_scope(scope);
+        self.request();
+    }
+
+    fn edit_scope(&mut self, scope: Scope) {
         let text = self.query.text().to_owned();
         let (_, query) = scoped_query(&text);
         let query = query.to_owned();
         self.scope = scope;
         self.query.set_text(&query);
-        self.filter(&query);
+        self.edit(&query);
         self.focus = true;
     }
 
     /// Cmd-K or Cmd-P while the palette shows: another scope clears the
     /// query and changes to it.
     pub fn switch_to(&mut self, scope: Scope) {
+        self.switch_with_directory(scope, None);
+    }
+
+    pub(crate) fn switch_with_directory(
+        &mut self,
+        scope: Scope,
+        directory: Option<&DirectorySnap>,
+    ) {
         self.scope = scope;
         self.query.set_text("");
-        self.filter("");
+        self.edit("");
+        self.apply_input(directory, true);
     }
 
     /// The count line over the list, made again when the selection or the
