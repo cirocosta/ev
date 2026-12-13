@@ -326,13 +326,13 @@ impl Ui<'_> {
                     },
                 );
             }
-            if let Some(goal) = &self.state.goal {
-                let status = if goal.status == "budget_limited" {
-                    "budget reached"
-                } else {
-                    &goal.status
-                };
-                parts.push(format!("goal {status}"));
+            if let Some(goal) = self.state.goal.as_ref()
+                && goal.status != ev_protocol::GOAL_CLEARED
+            {
+                parts.push(format!(
+                    "goal {}",
+                    super::commands::goal_status_label(&goal.status)
+                ));
             }
             // these can run past the width, which must clip nothing shorter.
             if !self.activity.is_empty() && !self.turn.is_empty() {

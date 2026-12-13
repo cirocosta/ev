@@ -2372,7 +2372,7 @@ fn a_line_that_runs_no_command_stays_in_the_draft() {
         "/tmp/foo.rs has a bug",
         "/nosuch",
         "/files   ",
-        "/goal",
+        "/plan typo",
         "/fork a thing",
         "/model is wrong here",
     ] {
@@ -2383,6 +2383,35 @@ fn a_line_that_runs_no_command_stays_in_the_draft() {
         assert_eq!(&*ui.draft, text);
         assert_eq!(ui.history, Vec::<String>::new());
     }
+}
+
+#[test]
+fn bare_goal_is_a_local_read_for_an_observer() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.passive = true;
+    assert!(ui.goal_status().starts_with("No goal set."));
+    ui.state.goal = Some(ev_protocol::Goal {
+        status: ev_protocol::GOAL_BUDGET_LIMITED.into(),
+        objective: "First line\nSecond line".into(),
+        tokens_used: 2501,
+        token_budget: Some(2500),
+        reason: "Token budget reached".into(),
+        milestones: 1,
+        milestone: "First phase done".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        ui.goal_status(),
+        "Goal  budget reached\nObjective\n  First line\n  Second line\nTokens  2,501 / 2,500\nReason\n  Token budget reached\nLatest milestone (1)\n  First phase done"
+    );
+    ui.draft.set("/goal");
+    ui.send_line("/goal".into(), "queue").unwrap();
+    assert!(ui.draft.is_empty());
+    assert_eq!(ui.history, ["/goal"]);
+    ui.state.goal.as_mut().unwrap().status = ev_protocol::GOAL_CLEARED.into();
+    assert!(ui.goal_status().starts_with("No goal set."));
 }
 
 #[test]

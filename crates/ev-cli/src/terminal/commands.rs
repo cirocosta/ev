@@ -91,8 +91,8 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
                 "Toggles plan mode. Use on or off to set it explicitly, or implement to start a presented plan.",
             ),
             (
-                "/goal OBJECTIVE|pause|resume|clear",
-                "Starts or manages a goal. Give an objective to start one, or pause, resume or clear the current goal.",
+                "/goal [OBJECTIVE|pause|resume|clear]",
+                "Shows or manages the current goal. Give an objective to start a goal, or pause, resume or clear it.",
             ),
             (
                 "/compact",
@@ -140,14 +140,27 @@ fn entries() -> impl Iterator<Item = HelpEntry> {
     COMMANDS.iter().flat_map(|(_, group)| group.iter().copied())
 }
 
-fn token_count(count: i64) -> String {
+fn token_count(count: impl ToString) -> String {
     let mut number = count.to_string();
     let mut at = number.len();
-    while at > 3 + usize::from(count < 0) {
+    while at > 3 + usize::from(number.starts_with('-')) {
         at -= 3;
         number.insert(at, ',');
     }
     number
+}
+
+pub(super) fn goal_status_label(status: &str) -> &str {
+    match status {
+        ev_protocol::GOAL_BUDGET_LIMITED => "budget reached",
+        other => other,
+    }
+}
+
+fn goal_field(report: &mut String, value: &str) {
+    for line in value.lines() {
+        let _ = write!(report, "\n  {line}");
+    }
 }
 
 fn name(syntax: &str) -> &str {
@@ -501,6 +514,9 @@ impl Ui<'_> {
         if !self.live {
             return self.loading_command(&text, &words);
         }
+        if words == ["/goal"] {
+            return self.command(&text);
+        }
         let local_command = matches!(
             words.as_slice(),
             ["/model" | "/provider" | "/effort" | "/quit" | "/exit" | "/queue"]
@@ -807,6 +823,45 @@ impl Ui<'_> {
         });
     }
 
+    pub(super) fn goal_status(&self) -> String {
+        let mut report = if self.reconnect == Reconnect::None {
+            String::new()
+        } else {
+            String::from("ev: last known goal\n")
+        };
+        let Some(goal) = self
+            .state
+            .goal
+            .as_ref()
+            .filter(|g| g.status != ev_protocol::GOAL_CLEARED)
+        else {
+            report.push_str("No goal set. Use /goal OBJECTIVE to start one.");
+            return report;
+        };
+        let _ = write!(
+            report,
+            "Goal  {}\nObjective",
+            goal_status_label(&goal.status)
+        );
+        goal_field(&mut report, &goal.objective);
+        report.push_str("\nTokens  ");
+        report.push_str(&token_count(goal.tokens_used));
+        if let Some(budget) = goal.token_budget {
+            let _ = write!(report, " / {}", token_count(budget));
+        } else {
+            report.push_str(" used");
+        }
+        if !goal.reason.is_empty() {
+            report.push_str("\nReason");
+            goal_field(&mut report, &goal.reason);
+        }
+        if !goal.milestone.is_empty() {
+            let _ = write!(report, "\nLatest milestone ({})", goal.milestones);
+            goal_field(&mut report, &goal.milestone);
+        }
+        report
+    }
+
     fn change_goal(&self, text: &str) {
         let objective = text.trim_start_matches("/goal").trim();
         let command = match objective {
@@ -917,7 +972,7 @@ impl Ui<'_> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
             ["/help"] if self.passive => self.report(
-                "Observing this session.\n/status   /queue   /files TEXT   /skills   /edits   /output   /voice status\n/model    /provider   /effort   /resume [ID]\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
+                "Observing this session.\n/status   /goal   /queue   /files TEXT   /skills   /edits   /output\n/model    /provider   /effort   /resume [ID]   /voice status\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
             )?,
             ["/help", topics @ ..] => match help(topics, self.columns()) {
                 Ok(text) => self.report(&text)?,
@@ -997,7 +1052,8 @@ impl Ui<'_> {
                     return Ok(());
                 }
             }
-            ["/goal", ..] if words.len() > 1 => self.change_goal(text),
+            ["/goal"] => self.report(&self.goal_status())?,
+            ["/goal", ..] => self.change_goal(text),
             ["/compact"] => self.compact(),
             ["/voice"] | ["/voice", "status" | "mute" | "unmute" | "off" | "stop"] => {
                 self.voice(words.get(1).copied().unwrap_or("start"));

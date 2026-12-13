@@ -86,6 +86,7 @@ does not start work or reset usage. A new goal starts fresh.
 
 | Command | Effect |
 | --- | --- |
+| `/goal` | Show the current goal's objective, status, token usage, and last milestone in the terminal. |
 | `/goal OBJECTIVE` | Set a goal and start its first turn. |
 | `/goal pause` | Pause continuation. |
 | `/goal resume` | Resume work; the model inspects what is already done. |

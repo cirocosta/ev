@@ -1243,6 +1243,25 @@ impl<'a> Ui<'a> {
             TYPE_SETTINGS => {
                 self.sent_provider = None;
             }
+            ev_protocol::TYPE_GOAL if self.live && event.persisted() => {
+                if let Some(change) = event.goal.as_deref() {
+                    let notice = match change.action.as_str() {
+                        ev_protocol::GOAL_SET => "goal started",
+                        ev_protocol::GOAL_EDIT => "goal updated",
+                        ev_protocol::GOAL_PAUSE => "goal paused",
+                        ev_protocol::GOAL_RESUME => "goal resumed",
+                        ev_protocol::GOAL_CLEAR => "goal cleared",
+                        ev_protocol::GOAL_COMPLETE => "goal complete",
+                        ev_protocol::GOAL_BLOCK => "goal blocked",
+                        ev_protocol::GOAL_LIMIT => "goal budget reached",
+                        ev_protocol::GOAL_MILESTONE => "goal milestone recorded",
+                        _ => "",
+                    };
+                    if !notice.is_empty() {
+                        self.print(&format!("ev: {notice}"))?;
+                    }
+                }
+            }
             TYPE_LIVE => self.go_live(event.live.as_deref())?,
             TYPE_TURN_START => {
                 if !self.live {
