@@ -2176,7 +2176,9 @@ mod tests {
             std::thread::scope(|scope| {
                 let shutdown = scope.spawn(move || drop(persist));
                 ready.recv().unwrap();
-                println!("RECORDER BUSY");
+                // single-threaded libtest prints the test name without a
+                // newline. the parent waits for the marker on its own line.
+                println!("\nRECORDER BUSY");
                 std::io::stdin().read_exact(&mut [0]).unwrap();
                 release.send(()).unwrap();
                 shutdown.join().unwrap();
@@ -2281,7 +2283,8 @@ mod tests {
             match std::env::var(STAGE).unwrap().as_str() {
                 "write" => {
                     lock(&persist.shared.drafts).before_publish = Some(Box::new(|| {
-                        println!("PAYLOAD VISIBLE");
+                        // single-threaded libtest may leave the test name on this line.
+                        println!("\nPAYLOAD VISIBLE");
                         std::io::stdout().flush().unwrap();
                         let mut request = [0];
                         std::io::stdin().read_exact(&mut request).unwrap();
