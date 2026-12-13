@@ -393,19 +393,20 @@ that adapter. Decisions credentials do not affect goals.
 
 | `type` | Fields | Preconditions |
 | --- | --- | --- |
-| `goal.set` | `id` (required, 32 lowercase hex), `objective` (required, 1 to 16384 bytes), `token_budget` (optional) | Plan mode is off. |
-| `goal.edit` | `objective`, `token_budget` (both optional) | The session has a goal. |
+| `goal.set` | `id` (required, 32 lowercase hex), `objective` (required, 1 to 16384 bytes), `token_budget` and `expect` (optional) | Plan mode is off. |
+| `goal.edit` | `objective`, `token_budget`, `expect` (all optional) | The session has a goal. |
 | `goal.pause` | None | The session has a goal. |
 | `goal.resume` | None | The session has a goal; Plan mode is off. |
 | `goal.clear` | None | None. |
 
-`goal.set` appends a `goal` record and queues the objective as an input.
-`goal.resume` queues a continuation when no work is queued or running.
-Omitting `token_budget` on set or giving `0` means no token limit.
-Omitting it on edit leaves the cap unchanged. Editing does not reset
-usage or start a continuation. Resume answers `409` at or above the
-cap; edit it above recorded usage or set it to `0`, then resume.
-`budget` is not an accepted field.
+`goal.set` records the goal and queues its objective. `goal.resume`
+queues a continuation when no work is queued or running. A token budget
+of `0` removes the cap. Omission starts without a cap on set and leaves
+it unchanged on edit. Editing preserves usage. Resume answers `409` at or above the cap.
+
+`expect` contains the `id` and exact `objective` the client saw. If the
+current goal differs, is missing, or is cleared, the server returns
+`409` before changing the goal or queue. This field stays out of goal records.
 
 Without a goal, `goal.edit`, `goal.pause`, and `goal.resume` answer `409`
 with `the session has no goal to change; set one first`. With Plan mode

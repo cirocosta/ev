@@ -25,6 +25,9 @@ session = dict(id=sid, cwd=root, status="running", updated=stamp,
 decisions = []
 commands = []
 previews = []
+goal_writes = []
+shown_goal = {"id": "b" * 32, "objective": "Check the build"}
+replacement_goal = {"id": "c" * 32, "objective": "Deliver the release"}
 history = threading.Event()
 received = threading.Event()
 receipt = threading.Event()
@@ -74,6 +77,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if scenario == "preview":
                 self.event("planning", 2, planning={"enabled": True})
             self.event("live", live={"controller": self.headers["X-Ev-Client"]})
+            stop.wait(15)
+        elif scenario == "goal-draft" and self.path.startswith(path + "/events?"):
+            self.reply()
+            self.event("session", 1, session={"id": sid, "cwd": root})
+            self.event("goal", 2, goal={"action": "set", **shown_goal})
+            self.event("live", live={"controller": self.headers["X-Ev-Client"]})
+            # Present an older fold to the terminal until the attempted writes settle.
+            if advance.wait(15):
+                self.event("goal", 3, goal={"action": "set", **replacement_goal})
             stop.wait(15)
         elif self.path.startswith(other_path + "/events?"):
             if self.path.endswith("after=2"):
@@ -170,6 +182,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if scenario == "preview" and cmd["type"] == "goal.pause":
             received.set()
             self.reply({})
+            return
+        if scenario == "goal-draft" and cmd["type"] in ("goal.edit", "goal.set"):
+            goal_writes.append(cmd)
+            current = replacement_goal if replay.is_set() else shown_goal
+            if len(goal_writes) == 1:
+                received.set()
+                assert receipt.wait(10)
+            if "expect" in cmd and cmd["expect"] != current:
+                self.reply({"code": "conflict", "error": "the goal changed"}, 409)
+            else:
+                self.reply({})
             return
         assert self.path == path + "/commands" and cmd["type"] == "approval.decide", cmd
         decisions.append((cmd["approval"], cmd["approved"]))
@@ -286,6 +309,40 @@ def exercise(proc):
         os.write(master, b"/quit\r")
         assert proc.wait(timeout=5) == 0
         return
+    if scenario == "goal-draft":
+        wait("\r\n> ")
+        os.write(master, b"/goal edit\r")
+        wait("> /goal edit Check the build")
+        replay.set()  # The server knows about B. Its journal event is still held.
+        os.write(master, b" quickly\r")
+        assert received.wait(5), goal_writes
+        os.write(master, b"newer draft")
+        wait("> newer draft")
+        receipt.set()
+        wait("the goal changed")
+        wait("> newer draft")
+        os.write(master, b"\x1b[A")
+        wait("> /goal edit Check the build quickly")
+        os.write(master, b"\r")
+        wait("the goal changed")
+        wait("> /goal edit Check the build quickly")
+        os.write(master, b"\x03/goal Ship something else\r")
+        wait("> /goal replace Ship something else")
+        os.write(master, b"\r")
+        wait("the goal changed")
+        wait("> /goal replace Ship something else")
+        assert [(cmd["type"], cmd["expect"], cmd["objective"]) for cmd in goal_writes] == [
+            ("goal.edit", shown_goal, "Check the build quickly"),
+            ("goal.edit", shown_goal, "Check the build quickly"),
+            ("goal.set", shown_goal, "Ship something else"),
+        ], goal_writes
+        advance.set()
+        wait("goal started")
+        os.write(master, b"\x03/goal\r")
+        wait("Deliver the release")
+        os.write(master, b"/quit\r")
+        assert proc.wait(timeout=5) == 0
+        return
     if scenario == "observe":
         assert b"recorded-only" not in wait("[observing")
         os.write(master, b"/output sh27\r")
@@ -387,7 +444,7 @@ def exercise(proc):
     assert decisions == [("a", True)] * (2 if scenario == "refused" else 1), decisions
 
 
-if scenario in ("navigation", "preview"):
+if scenario in ("navigation", "preview", "goal-draft"):
     session["status"] = "idle"
 if scenario == "observe":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)

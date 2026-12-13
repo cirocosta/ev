@@ -19,6 +19,10 @@ permissions. There is no goal-specific turn or time limit.
 A session has at most one goal. In the terminal, starting a new goal
 while another is unfinished puts a `/goal replace` command in the
 composer. Press Enter to confirm or Ctrl-C to keep the current goal.
+The server checks the goal's ID and original objective when you edit
+the objective or replace the goal. A prefilled draft keeps the original
+target. If the goal changed, the terminal keeps your draft. Older servers
+refuse these commands. Update the server before retrying.
 
 | Status | Meaning |
 | --- | --- |

@@ -976,7 +976,7 @@ impl<'a> Ui<'a> {
     fn goal_failed(
         &mut self,
         draft: &str,
-        target: Option<Box<editor::GoalTarget>>,
+        target: Option<Box<ev_protocol::command::ExpectGoal>>,
         error: &Error,
     ) -> Result<()> {
         self.failed(error, Failure::Report)?;

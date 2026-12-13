@@ -349,6 +349,14 @@ fn a_pending_plan_preview_allows_goal_commands_and_drops_results_from_the_old_se
 }
 
 #[test]
+fn refreshed_goal_state_is_not_required_to_protect_a_goal_draft() {
+    pty_script(
+        include_str!("approval_pty.py"),
+        &[&ev_protocol::API.to_string(), "goal-draft"],
+    );
+}
+
+#[test]
 fn a_clipped_shell_draft_names_the_action_before_enter() {
     client_notice_case("shell_draft");
 }

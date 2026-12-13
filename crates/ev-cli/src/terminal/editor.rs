@@ -10,21 +10,6 @@ pub(super) enum Recovery {
     Reply(std::sync::Weak<ev_protocol::Answer>),
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct GoalTarget {
-    pub(super) id: String,
-    pub(super) objective: String,
-}
-
-impl From<&ev_protocol::Goal> for GoalTarget {
-    fn from(goal: &ev_protocol::Goal) -> Self {
-        Self {
-            id: goal.id.clone(),
-            objective: goal.objective.clone(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub(super) struct Draft {
     text: String,
@@ -34,7 +19,7 @@ pub(super) struct Draft {
     // caret movement keeps the recovery. editing the text makes it the user's.
     pub(super) recovery: Option<Recovery>,
     pub(super) shell_painted: bool,
-    pub(super) goal_target: Option<Box<GoalTarget>>,
+    pub(super) goal_target: Option<Box<ev_protocol::command::ExpectGoal>>,
 }
 
 impl std::ops::Deref for Draft {

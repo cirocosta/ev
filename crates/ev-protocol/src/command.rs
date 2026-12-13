@@ -309,6 +309,8 @@ pub struct GoalSet {
     pub objective: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_budget: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<ExpectGoal>,
 }
 /// Changes the objective, the budget, or both.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,6 +320,32 @@ pub struct GoalEdit {
     pub objective: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_budget: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expect: Option<ExpectGoal>,
+}
+
+/// The goal a client edited or confirmed. A budget change leaves this
+/// expectation valid; replacing or changing the objective does not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectGoal {
+    pub id: String,
+    pub objective: String,
+}
+
+impl ExpectGoal {
+    pub fn matches(&self, goal: &crate::Goal) -> bool {
+        goal.status != crate::GOAL_CLEARED && goal.id == self.id && goal.objective == self.objective
+    }
+}
+
+impl From<&crate::Goal> for ExpectGoal {
+    fn from(goal: &crate::Goal) -> Self {
+        Self {
+            id: goal.id.clone(),
+            objective: goal.objective.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
