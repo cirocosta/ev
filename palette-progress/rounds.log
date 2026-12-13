@@ -1,0 +1,9 @@
+load is above 6: waiting up to 20s
+warning: load 24.52 is above 6: timing failures are warnings
+palette Typed 50000: directory=199 ranked=198 longest_rank_gap=1
+palette Typed 50000: directory=200 ranked=197 longest_rank_gap=1
+palette Typed 50000: directory=199 ranked=194 longest_rank_gap=1
+case                      p50    p95    p99    max  n_best  n_pool  >8ms  >16ms  base p95  chg      allocs  d  kinstr  chg  notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      result
+desk.palette_query_50k  103us  126us  165us  235us     200     600     0      0         -    -  9 (max 28)  -     265    -  allocs_per_frame=9.610 allocs_worst_frame=22 build_us=79.953 draw_calls=0 generations=199 gpu_frames=0 hash_us=0.038 input_us=0 instances=0 items_built_per_frame=1.520 items_built_worst_frame=14 layout_us=4.171 longest_rank_gap=1 paint_us=13.497 ranked_generations=194 ranked_sessions=50000 render_us=3.276 retire_caller_frees=0 retire_peak_backlog=2 retire_runtime_frees=727 sessions=50000 submitted_frames=0 wake_allocs_per_frame=24.560 wake_instructions_per_frame=40944.460 wake_us_per_frame=24.918 wakes_delivered=420  new
+p50 and p95 use the best round (n_best). p99, max and both threshold counts use all timed samples (n_pool). TAIL means p99 exceeds 4x the budget.
+1 cases, 0 failed, 10.5s, Apple M6, load 24.52

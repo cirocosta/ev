@@ -1,0 +1,27 @@
+{
+  "note": "",
+  "cases": {
+    "desk.palette_keystroke": {
+      "p50_ns": 1383083,
+      "p95_ns": 9323709,
+      "p99_ns": 12606625,
+      "max_ns": 15585708,
+      "samples": 200,
+      "pooled_samples": 1000,
+      "over_8ms": 104,
+      "over_16ms": 0,
+      "allocs": 545,
+      "allocs_max": 668,
+      "allocs_total": 561826,
+      "alloc_bytes": 55899,
+      "instructions": 10537565,
+      "notes": {
+        "frames_per_keystroke": 2.0,
+        "retire_caller_frees": 0.0,
+        "retire_peak_backlog": 2.0,
+        "retire_runtime_frees": 12.0,
+        "sessions": 50000.0
+      }
+    }
+  }
+}
