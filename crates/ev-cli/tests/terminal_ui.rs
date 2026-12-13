@@ -333,6 +333,11 @@ fn recorded_shell_output_keeps_its_gutter_in_a_split_pane() {
 }
 
 #[test]
+fn a_full_line_of_recorded_output_preserves_the_next_key() {
+    client_notice_case("long_output");
+}
+
+#[test]
 fn only_enter_on_a_draft_takes_control() {
     client_notice_case("control");
 }
@@ -642,6 +647,37 @@ def recorded_output():
     os.write(master, b'/output\r')
     wait(lambda: '│ newer' in text(mark), 'most recent direct command')
     os.write(master, b'\x04')
+    ended(process, 'detach')
+
+def long_output():
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 40, 0, 0))
+    process = client()
+    wait(lambda: 'session:' in text() and '\r\n> ' in text(), 'live prompt')
+    # The envelope counts against a single observation's byte limit.
+    # Force a yield so the terminal receives a whole 64 KiB logical line.
+    half = 'x' * (32 << 10)
+    with open(os.path.join(root, 'long-line'), 'w', encoding='ascii') as f:
+        f.write(half)
+    os.write(master, b'/shell cat long-line; while [ ! -f ready ]; do sleep .05; done; cat long-line')
+    wait(lambda: '[shell]' in text() and 'done; cat long-line' in text(), 'shell draft')
+    os.write(master, b'\r')
+    try:
+        wait(lambda: '│ xxxxx' in text(), 'first half')
+    finally:
+        open(os.path.join(root, 'ready'), 'a').close()
+    wait(lambda: text().count('│ xxxxx') == 2 and session(session_id())['status'] == 'idle', 'second half')
+    os.write(master, b'/output')
+    wait(lambda: '> /output' in text(), 'output draft')
+    mark = len(raw)
+    sent = time.perf_counter_ns()
+    os.write(master, b'\rk')
+    wait(lambda: raw.find(b'> k', mark) != -1, 'queued key')
+    echo = time.perf_counter_ns()
+    rows = [r for r in text(mark).splitlines() if r.startswith(('  │ ', '  ┊ '))]
+    assert ''.join(r[4:] for r in rows) == half * 2, (len(rows), rows[:2], rows[-2:])
+    assert all(len(r) < 40 for r in rows)
+    print(f'PTY output rows={len(rows)} enter_to_key_ms={(echo-sent)/1e6:.2f}')
+    os.write(master, b'\x03\x04')
     ended(process, 'detach')
 
 def human_shell():
