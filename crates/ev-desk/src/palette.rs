@@ -795,8 +795,15 @@ impl Palette {
         {
             // syncing already requests a rank, immediately or on build completion.
             self.sync_sessions(snap);
+            return;
         } else if edited {
             self.request();
+            return;
+        }
+        // sync and request take their own answers. otherwise poll here,
+        // once the frame's directory has invalidated any obsolete result.
+        if directory.is_some() {
+            self.take();
         }
     }
 
