@@ -306,8 +306,8 @@ is also sent as part of the text.
 | `/resume [ID \| [--all] [--search TEXT]]` | Lists up to eight recent open, top-level sessions. An ID or unique prefix switches to an open session. `--search TEXT` matches titles and directories on this server, including child and closed sessions. Use `--all` alone for the full list or before `--search` for every match. |
 | `/provider [NAME [MODEL]]`, `/model [ID]`, `/effort [LEVEL]` | Shows the setting, or changes it from the next turn; see [Providers](providers.md). |
 | `/fork [PROMPT]` | Creates a copy of the session up to its last recorded message and switches to it. |
-| `/plan [on\|off\|implement]` | Toggles plan mode, or starts the implementation of a presented plan. |
-| `/goal [OBJECTIVE\|pause\|resume\|clear]` | Shows the goal and its token usage, or starts, pauses, resumes, or clears it. Observers can read the summary. |
+| `/plan [on\|off\|show\|implement]` | Toggles Plan mode, shows the saved plan, or starts implementing a presented plan. Observers can read the plan. |
+| `/goal [OBJECTIVE\|pause\|resume\|clear]` | Shows the goal and its token usage, or starts, pauses, resumes, or clears it. Observers can read the summary. See [Goals](goals.md) for editing an objective or setting a token cap. |
 | `/compact` | Compacts earlier messages to free the model's context; see [Context](context.md#compact-on-demand). |
 | `/voice [status\|mute\|unmute\|off]` | Without an argument, starts voice input for the session. The arguments show its status, mute or unmute it, or stop it. |
 

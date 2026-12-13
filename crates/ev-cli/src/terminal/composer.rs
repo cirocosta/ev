@@ -320,7 +320,7 @@ impl Ui<'_> {
                             .is_some_and(|p| p.proposal.is_some())
                         && self.state.planning_switch_ready().is_ok()
                     {
-                        "plan ready: /plan implement".into()
+                        "plan presented: /plan show".into()
                     } else {
                         "planning".into()
                     },

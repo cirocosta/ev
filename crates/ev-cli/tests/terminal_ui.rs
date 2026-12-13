@@ -336,6 +336,11 @@ fn a_pending_file_approval_shows_the_proposal_live_and_on_resume() {
 }
 
 #[test]
+fn plan_preview_distinguishes_the_presented_revision_from_new_edits() {
+    client_notice_case("plan_preview");
+}
+
+#[test]
 fn a_clipped_shell_draft_names_the_action_before_enter() {
     client_notice_case("shell_draft");
 }
@@ -453,6 +458,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
             self.stream({'content':'fixture-answer'}, 'stop')
         elif 'READ-BACK' in text:
             self.stream({'content':'**Passed** all the tests without retries.'}, 'stop')
+        elif 'PLAN-PREVIEW' in text and not any(m.get('role') == 'tool' for m in body['messages']):
+            self.stream({'tool_calls':[{'index':0,'id':'present','type':'function','function':{'name':'present_plan','arguments':'{}'}}]}, 'tool_calls')
         elif 'HANG' in text:
             time.sleep(60)
         elif 'PARTIAL' in text:
@@ -1160,6 +1167,37 @@ def skills():
     assert 'private skill body' not in text(), text()
     os.write(master, b'\x04')
     ended(process, 'skill session')
+
+def plan_preview():
+    process = client()
+    wait(lambda: 'session:' in text() and session(session_id())['status'] == 'idle', 'new session')
+    sid = session_id()
+    enter(b'/plan on', 'ev: plan mode on')
+    directory = os.path.join(root, '.ev.local', 'plans')
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, sid+'.md')
+    with open(path, 'w', encoding='utf-8') as file:
+        file.write('# Fixture plan\n\n**Check** the file.\n')
+    enter(b'PLAN-PREVIEW', 'plan presented: /plan show')
+    mark = len(raw)
+    enter(b'/plan show', 'Presented plan · /plan implement')
+    wait(lambda: 'Check the file.' in text(mark), 'rendered plan')
+    assert '**Check**' not in text(mark), text(mark)
+    with open(path, 'a', encoding='utf-8') as file:
+        file.write('\nNew saved work.\n')
+    mark = len(raw)
+    enter(b'/plan show', 'Plan changed since presentation')
+    wait(lambda: 'New saved work.' in text(mark), 'new revision')
+    enter(b'/plan implement', 'plan changed; review and present it again')
+    assert not session(sid).get('goal'), session(sid)
+    os.write(master, b'\x04')
+    ended(process, 'plan session')
+    mark = len(raw)
+    observer = client('resume', '--observe', sid)
+    wait(lambda: '[observing; planning]' in text(mark) or 'observing;' in text(mark), 'observer')
+    enter(b'/plan show', 'Plan changed since presentation')
+    os.write(master, b'\x04')
+    ended(observer, 'plan observer')
 
 def zero_columns():
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 0, 0, 0, 0))

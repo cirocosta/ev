@@ -778,7 +778,7 @@ fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
             "/help lists commands  /status  /model  /resume  /edits  /shell  /plan",
         ),
         ("/p", "/provider [NAME [MODEL]]  /plan [on|off|implement]"),
-        ("/plan ", "/plan [on|off|implement]"),
+        ("/plan ", "/plan [on|off|show|implement]"),
         ("/plan on", ""),
         ("/quit", "/quit  ·  Detaches this terminal."),
         (" /plan", ""),

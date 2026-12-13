@@ -83,6 +83,7 @@ enum Update {
     Located(Box<Located>),
     Print(String),
     Patch(String),
+    PlanPreview(ev_protocol::FileContent),
     Sessions(sessions::Listing),
     FileMatches(std::sync::Weak<()>, Result<files::FileMatches>),
     SettingsAccepted {
@@ -870,6 +871,7 @@ impl<'a> Ui<'a> {
             Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
             Update::Patch(text) => self.print_block(&feed::Block::new(feed::Kind::Patch, text))?,
+            Update::PlanPreview(file) => self.print_plan(&file)?,
             Update::FileMatches(ticket, result) => self.file_matches(&ticket, result),
             Update::Sessions(listing) => self.print(&listing.render(self.columns()))?,
             Update::SettingsAccepted { history, notice } => {
@@ -1407,6 +1409,31 @@ impl<'a> Ui<'a> {
         } else {
             "ev: plan mode off"
         })
+    }
+
+    fn print_plan(&self, file: &ev_protocol::FileContent) -> Result<()> {
+        let planning = self.state.planning.as_ref();
+        let status = if !planning.is_some_and(|p| p.enabled) {
+            "Saved plan (Plan mode off)"
+        } else {
+            match planning.and_then(|p| p.proposal.as_ref()) {
+                Some(proposal) if proposal.version == file.version => {
+                    "Presented plan · /plan implement"
+                }
+                Some(_) => "Plan changed since presentation · ask the model to present it again",
+                None => "Draft plan · ask the model to present it when ready",
+            }
+        };
+        let path = crate::selection::single_line(&file.path);
+        self.print_block(&feed::Block::new(
+            feed::Kind::Report,
+            format!("{status}\n  {path}"),
+        ))?;
+        let (kind, body) = feed::assistant(&file.content, false);
+        if body.is_empty() {
+            return self.print("ev: the saved plan is empty");
+        }
+        self.print_block(&feed::Block::new(kind, body))
     }
 
     fn pending_question(&mut self, question: Option<Question>) -> Result<()> {

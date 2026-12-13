@@ -87,8 +87,8 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
                 "Lists edited files or shows a patch. Shows up to eight files with edit counts and available net line changes. Use --all for the full list. With --file, paste a listed path to read its recorded net patch. Use --all --file for up to 1,024 retained rows that wrap.",
             ),
             (
-                "/plan [on|off|implement]",
-                "Toggles plan mode. Use on or off to set it explicitly, or implement to start a presented plan.",
+                "/plan [on|off|show|implement]",
+                "Toggles plan mode. Use on or off to set it explicitly, show to review the saved plan, or implement to start a presented plan as a goal.",
             ),
             (
                 "/goal [OBJECTIVE|pause|resume|clear]",
@@ -524,6 +524,28 @@ impl Ui<'_> {
         Ok(())
     }
 
+    fn show_plan(&self) -> Result<()> {
+        if self.reconnect != Reconnect::None {
+            return self.print("ev: reconnecting; /plan show needs the saved file. Draft kept.");
+        }
+        let Some(planning) = &self.state.planning else {
+            return self.print("ev: no plan yet. Use /plan on to start planning.");
+        };
+        let path = planning.path.clone();
+        let report = self.reporter();
+        self.action(Lane::Normal, move |client, id| {
+            match client.file_working(&id, &path) {
+                Ok(working) => report(Update::PlanPreview(working.file)),
+                Err(error) if error.code() == Some("not_found") => report(Update::Print(
+                    "ev: no saved plan at this path yet. Ask the model to draft a plan.".into(),
+                )),
+                Err(error) => return Err(error.into()),
+            }
+            Ok(None)
+        });
+        Ok(())
+    }
+
     fn loading_command(&mut self, text: &str, words: &[&str]) -> Result<()> {
         let pending = match words {
             ["/help", ..] | ["/quit" | "/exit"] => return self.command(text),
@@ -559,7 +581,7 @@ impl Ui<'_> {
         if !self.live {
             return self.loading_command(&text, &words);
         }
-        if words == ["/goal"] {
+        if matches!(words.as_slice(), ["/goal"] | ["/plan", "show"]) {
             return self.command(&text);
         }
         let local_command = matches!(
@@ -1021,7 +1043,7 @@ impl Ui<'_> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
             ["/help"] if self.passive => self.report(
-                "Observing this session.\n/status   /goal   /queue   /files TEXT   /skills   /edits   /output\n/model    /provider   /effort   /resume [ID]   /voice status\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
+                "Observing this session.\n/status   /goal   /plan show   /queue   /skills   /edits   /output\n/files TEXT   /model   /provider   /effort   /resume [ID]   /voice status\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
             )?,
             ["/help", topics @ ..] => match help(topics, self.columns()) {
                 Ok(text) => self.report(&text)?,
@@ -1084,6 +1106,12 @@ impl Ui<'_> {
                 if !self.configure(&words)? {
                     return Ok(());
                 }
+            }
+            ["/plan", "show"] => {
+                if self.reconnect != Reconnect::None {
+                    return self.show_plan();
+                }
+                self.show_plan()?;
             }
             ["/plan", "implement"] | ["/plan", "implement", "goal"] => {
                 self.implement_plan()?;
