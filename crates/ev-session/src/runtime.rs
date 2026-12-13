@@ -604,7 +604,7 @@ impl Session {
             )
         };
         // the records decode outside the session's lock.
-        let messages = RequestMessages::project(decoded, conversation, records.len(), repeated);
+        let messages = RequestMessages::project(self, decoded, conversation, &records, repeated);
         // the prompt names only the tools this request offers.
         let lab = self.config.prompt_lab.as_deref();
         let (mut instructions, specs) = match offer {
