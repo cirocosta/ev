@@ -440,6 +440,9 @@ struct Catalog {
     seen: Option<(u64, Tree<Arc<Summary>>)>,
     /// A build of the session items is the worker's.
     building: bool,
+    /// A fresh query may see newer rows while the worker builds an
+    /// older snapshot. Apply that delta before ranking the query.
+    after_build: Option<Arc<DirectorySnap>>,
     others: Arc<[Arc<Item>]>,
     machines: Option<Arc<[MachineSnap]>>,
     files: Arc<[Arc<Item>]>,
@@ -512,6 +515,7 @@ impl Palette {
                 sessions,
                 seen: None,
                 building: false,
+                after_build: None,
                 others,
                 machines: None,
                 files,
@@ -776,8 +780,12 @@ impl Palette {
         self.wanted = Arc::new(Query::new(query));
     }
 
-    fn apply_input(&mut self, directory: Option<&DirectorySnap>, edited: bool) {
-        if let Some(snap) = directory
+    fn apply_input(&mut self, directory: Option<&Arc<DirectorySnap>>, edited: bool) {
+        if self.waiting_for_sessions() {
+            if let Some(snap) = directory {
+                self.catalog.after_build = Some(Arc::clone(snap));
+            }
+        } else if let Some(snap) = directory
             && self.sessions_behind(snap.generation)
         {
             // syncing already requests a rank, immediately or on build completion.
@@ -861,9 +869,8 @@ impl Palette {
             catalog.seen = Some((built.generation, built.rows));
             catalog.building = false;
             catalog.corpus = None;
-            // the list was for fewer items: ask again; the directory
-            // may have moved on, which the next frame finds
-            self.request();
+            let pending = catalog.after_build.take();
+            self.apply_input(pending.as_ref(), true);
             changed = true;
         }
         if let Some(files) = taken.files {
@@ -1027,7 +1034,7 @@ impl Palette {
     pub(crate) fn switch_with_directory(
         &mut self,
         scope: Scope,
-        directory: Option<&DirectorySnap>,
+        directory: Option<&Arc<DirectorySnap>>,
     ) {
         self.scope = scope;
         self.query.set_text("");
