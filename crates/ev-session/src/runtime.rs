@@ -235,11 +235,13 @@ impl Session {
                         Some("internal error: session runtime panicked".into()),
                     ),
                 };
-                let in_pod = session.finish_worker(&id, &cancel, usage, error.as_deref());
-                if in_pod {
-                    session.checkpoint_after_turn();
-                }
                 let mut owner = lock(&session.inner);
+                session.finish_worker_locked(&mut owner, &id, &cancel, usage, error.as_deref());
+                if owner.state.has_pod() {
+                    drop(owner);
+                    session.checkpoint_after_turn();
+                    owner = lock(&session.inner);
+                }
                 let _ = session.after_turn(&mut owner);
                 owner.cancel = None;
                 session.changed.notify_all();
@@ -256,29 +258,29 @@ impl Session {
             })
             .expect("failed to spawn thread");
     }
-    /// Reconcile usage and end turn `id`; whether the session runs in a pod.
-    fn finish_worker(
+    // a subscriber can submit /shell as soon as it receives turn.end.
+    // where shells are allowed, keep ownership through cancellation cleanup.
+    fn finish_worker_locked(
         &self,
+        owner: &mut Inner,
         id: &str,
         cancel: &AtomicBool,
         mut usage: Usage,
         error: Option<&str>,
-    ) -> bool {
-        let mut owner = lock(&self.inner);
+    ) {
         usage.add(std::mem::take(&mut owner.recovery_usage));
         if owner.broken.is_some() {
             owner.recovery_usage = usage;
         }
         if owner.state.turn.as_deref() == Some(id) && owner.broken.is_none() {
             let interrupted = cancel.load(Ordering::Acquire);
-            let _ = self.end_turn(&mut owner, usage, error, interrupted);
+            let _ = self.end_turn(owner, usage, error, interrupted);
             if owner.broken.is_some() {
                 owner.recovery_usage = usage;
             }
         }
         // a turn that another path ends must not inherit this worker's note.
         owner.missing_key = None;
-        owner.state.has_pod()
     }
     /// Copy a pod's files back after a turn.
     fn checkpoint_after_turn(self: &Arc<Self>) {
