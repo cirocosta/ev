@@ -1,0 +1,60 @@
+desk.palette_query_50k base
+  p50_ns 24104.5
+  p95_ns 43375.0
+  p99_ns 83000.0
+  allocs 8.5
+  instructions 141095.0
+  alloc_bytes 274.0
+  max_ns 2197958
+  over_8ms 0
+  over_16ms 0
+  high_load 4
+  strict_pass 8
+  gauge_failed 0
+desk.palette_query_50k late
+  p50_ns 20000.5
+  p95_ns 30270.5
+  p99_ns 184896.0
+  allocs 9.0
+  instructions 226691.0
+  alloc_bytes 274.0
+  max_ns 2765291
+  over_8ms 0
+  over_16ms 0
+  high_load 1
+  strict_pass 8
+  gauge_failed 0
+desk.palette_keystroke base
+  p50_ns 3484041.5
+  p95_ns 8425500.5
+  p99_ns 9293646.5
+  allocs 547.0
+  instructions 58530194.5
+  alloc_bytes 55943.0
+  max_ns 78561208
+  over_8ms 985
+  over_16ms 22
+  high_load 4
+  strict_pass 0
+  gauge_failed 8
+desk.palette_keystroke late
+  p50_ns 865124.5
+  p95_ns 1967167.0
+  p99_ns 2761771.0
+  allocs 545.0
+  instructions 14944558.5
+  alloc_bytes 55899.0
+  max_ns 17315625
+  over_8ms 169
+  over_16ms 2
+  high_load 1
+  strict_pass 6
+  gauge_failed 2
+desk.palette_query_50k p50_ns wins=3 median=1.2257
+desk.palette_query_50k p95_ns wins=4 median=0.9808
+desk.palette_query_50k p99_ns wins=2 median=2.1516
+desk.palette_keystroke p50_ns wins=8 median=0.2472
+desk.palette_keystroke p95_ns wins=8 median=0.2317
+desk.palette_keystroke p99_ns wins=7 median=0.2658
+base 9529edb0405384eca4651dd8db98252a884a5cddd648321fda00a3fd4f4d5622
+late ab69351e01c02ef612fd2e192e92020d2598e9baaee3dc2883c77580891f5bca
