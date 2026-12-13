@@ -486,7 +486,7 @@ impl Journal {
     pub(crate) fn fail_next_sync(&mut self) {
         self.fail_sync = Some(None);
     }
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fail_sync_for(&mut self, kind: &'static str) {
         self.fail_sync = Some(Some(kind));
     }

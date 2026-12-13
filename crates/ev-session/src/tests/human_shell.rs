@@ -114,6 +114,84 @@ fn explicit_shell_is_model_free_scoped_and_replay_safe() {
 }
 
 #[test]
+fn shell_can_start_as_soon_as_an_idle_model_or_shell_turn_ends() {
+    let (root, manager, session) = fixture(&Script::default());
+    let events = session.subscribe(0).unwrap();
+    session.submit("owner", input("go")).unwrap();
+    for previous_was_shell in [false, true] {
+        loop {
+            let event = events
+                .receiver
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            if event["type"] == "turn.end" {
+                assert_eq!(event["turn_end"]["human_shell"] == true, previous_was_shell);
+                break;
+            }
+        }
+        // submit directly from the published event, without waiting for idle again.
+        session
+            .submit_shell(
+                "owner",
+                ShellCommand {
+                    id: new_id(),
+                    command: "true".into(),
+                },
+            )
+            .unwrap();
+    }
+    wait(|| kinds(&session.events(), "turn.end") == 3);
+    drop(events);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_interrupted_shell_only_hands_off_queued_input_after_a_durable_end() {
+    for fail in [false, true] {
+        let script = Script::default();
+        script.release.store(false, Ordering::Release);
+        let (root, manager, session) = fixture(&script);
+        session
+            .submit_shell(
+                "owner",
+                ShellCommand {
+                    id: new_id(),
+                    command: "sleep 30".into(),
+                },
+            )
+            .unwrap();
+        let cancel = lock(&session.inner).cancel.clone().unwrap();
+        let queued = Input {
+            mode: "queue".into(),
+            ..input("next")
+        };
+        session.submit("owner", queued.clone()).unwrap();
+        if fail {
+            lock(&session.inner).journal.fail_sync_for("turn.end");
+        }
+        session.interrupt("owner", "").unwrap();
+        if fail {
+            wait(|| lock(&session.inner).cancel.is_none());
+            let owner = lock(&session.inner);
+            assert!(owner.broken.is_some());
+            assert_eq!(owner.state.queue()[0].id, queued.id);
+            assert!(script.requests().is_empty());
+        } else {
+            wait(|| !script.requests().is_empty());
+            let next = lock(&session.inner).cancel.clone().unwrap();
+            assert!(!Arc::ptr_eq(&cancel, &next));
+            assert!(!next.load(Ordering::Acquire));
+            script.release.store(true, Ordering::Release);
+            wait_for_input_turn(&session, &queued.id);
+            assert_eq!(script.requests().len(), 1);
+        }
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn interrupt_stops_only_the_owned_shell_and_busy_rejects_a_second_command() {
     let (root, manager, session) = fixture(&Script::default());
     let other = session.toolset().execute(
