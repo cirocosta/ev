@@ -366,16 +366,22 @@ For full tool output from a local session, use
 
 ### Tool output
 
-The compact display keeps a failed command next to its first diagnostic
-when available. For shell commands you start directly in the session,
-ev previews up to four lines of output from each run or poll. Pass
-`--compact=false` to see expanded tool output.
+The compact display previews up to four lines from each direct shell run
+or poll. If the shell flags possible errors despite exit zero, the row
+says `exit 0 | check output`. A separate diagnostic can come from later
+in the log. Expected failures in fixtures can also trigger this warning.
+
+For a simple command such as `/shell cargo test --lib`, ev can show the
+recorded counts and the first failed assertion in place of the runner
+banner. Commands with multiple steps and runs that span polls keep their
+previews. Pass `--compact=false` to see expanded tool output.
 
 After `/shell make check`, enter `/output` to see the end of the recorded
 output and its last reported status. To inspect an earlier command or one
 the agent ran, use the ID from its tool row. For example, `/output sh3`
 shows the observations of `sh3`, including later polls. Both forms read
-local history without rerunning the command or taking control.
+local history without rerunning the command or taking control. The
+`Command (escaped)` label marks commands with line breaks or controls.
 
 The terminal keeps the last direct command and the eight most recently
 observed processes. It keeps up to 64 KiB per process and shows the last
