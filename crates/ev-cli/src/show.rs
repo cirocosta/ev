@@ -331,24 +331,29 @@ impl History {
         {
             return Err(format!("cannot fold session history: {error}"));
         }
-        if matches!(self.view, View::Answer) {
-            self.release_tool_output(seq);
-        }
+        self.release_tool_output(seq);
         Ok(())
     }
 
     fn release_tool_output(&mut self, seq: u64) {
         let transcript = &mut self.transcript;
-        // the shell viewer also indexes output. An answer uses neither copy.
-        transcript.shells = ev_protocol::Shells::default();
-        // the original text determined whether the result has a visible source.
+        let answer = matches!(self.view, View::Answer);
+        if answer {
+            transcript.shells = ev_protocol::Shells::default();
+        }
+        // the original text determined visibility and shell identity. later
+        // delegation updates still compare the subagent's result text.
         if let Some((entry, item)) = transcript.source(seq)
             && let Some(Entry::Turn(turn)) = transcript.entries.get_mut(entry)
             && let Some(Item::Tool(tool)) = turn.items.get_mut(item)
+            && (answer || tool.call.name != ev_protocol::SUBAGENT_TOOL)
             && let Some(result) = &mut tool.result
             && result.seq == seq
         {
             result.text = String::new();
+            if !answer {
+                transcript.shells.release_output((entry, item), seq);
+            }
         }
     }
 
@@ -767,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn reading_an_answer_releases_tool_output() {
+    fn both_views_release_tool_output_after_indexing_the_result() {
         let output = "x".repeat(16 << 10);
         let shell = json!({"id":"proc","running":false,"exit_code":0,"output":output}).to_string();
         let events = [
@@ -788,7 +793,7 @@ mod tests {
             let history = history_in(view, &events);
             assert_eq!(history.last_answer().unwrap().printed(), Some("done"));
             let transcript = &history.transcript;
-            for (seq, text) in [(4, &shell), (7, &output)] {
+            for seq in [4, 7, 8] {
                 let (entry, item) = transcript.source(seq).unwrap();
                 let result = transcript
                     .tool(entry, item)
@@ -797,17 +802,57 @@ mod tests {
                     .as_ref()
                     .unwrap();
                 assert_eq!(result.seq, seq);
-                match history.view {
-                    View::Answer => assert_eq!(result.text.capacity(), 0, "retained event {seq}"),
-                    View::Transcript => assert_eq!(&result.text, text),
-                }
+                assert_eq!(result.text.capacity(), 0, "retained event {seq}");
             }
             let shell = transcript.source(4).unwrap();
-            assert_eq!(
-                transcript.shells.process(shell).is_some(),
-                matches!(history.view, View::Transcript)
-            );
+            let process = transcript.shells.process(shell);
+            match history.view {
+                View::Answer => assert!(process.is_none()),
+                View::Transcript => {
+                    let process = process.unwrap();
+                    assert_eq!(process.id, "proc");
+                    let [seen] = &process.observations[..] else {
+                        panic!("expected one observation");
+                    };
+                    assert_eq!((seen.seq, seen.exit_code), (4, Some(0)));
+                    assert!(!seen.truncated);
+                    assert!(seen.output.is_none());
+                }
+            }
         }
+    }
+
+    #[test]
+    fn a_nested_poll_releases_its_output_but_keeps_the_exit_and_source() {
+        let output = "x".repeat(16 << 10);
+        let observed = |running, exit_code| {
+            json!({"id":"sh1", "running":running, "exit_code":exit_code, "output":output})
+                .to_string()
+        };
+        let history = history(&[
+            start("t"),
+            calls("p", "codemode"),
+            json!({"type":"codemode.call","codemode_call":{
+                "parent":"p","call":{"id":"s","name":"shell","arguments":{"command":"cargo test"}}}}),
+            json!({"type":"codemode.result","codemode_result":{"parent":"p","call":"s","text":observed(true, None)}}),
+            json!({"type":"codemode.call","codemode_call":{
+                "parent":"p","call":{"id":"r","name":"shell","arguments":{"action":"poll","id":"sh1"}}}}),
+            json!({"type":"codemode.result","codemode_result":{"parent":"p","call":"r","text":observed(false, Some(7))}}),
+            result("p", ""),
+            end("t", "done", ""),
+        ]);
+        let transcript = &history.transcript;
+        for seq in [5, 7] {
+            let shell = Shell::at(transcript, seq).unwrap();
+            assert_eq!(shell.process.origin, transcript.source(5).unwrap());
+            assert_eq!(shell.observation.at, transcript.source(seq).unwrap());
+            assert!(shell.observation.output.is_none());
+            let (entry, item) = shell.observation.at;
+            let tool = transcript.tool(entry, item).unwrap();
+            assert_eq!(tool.result.as_ref().unwrap().text.capacity(), 0);
+        }
+        assert!(history.text().contains("tool shell: failed (exit 7)"));
+        assert_eq!(turns(&history)[0]["tools"][2]["exit_code"], 7);
     }
 
     #[test]
