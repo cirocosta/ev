@@ -74,6 +74,19 @@ impl Shells {
         self.processes.get(self.locations.get(&at)?)
     }
 
+    /// A reader that only needs process metadata can drop the output just
+    /// indexed. This is local to the reader and leaves revisions unchanged.
+    pub fn release_output(&mut self, at: ShellLocation, seq: u64) {
+        if let Some(origin) = self.locations.get(&at)
+            && let Some(process) = self.processes.get_mut(origin)
+            && let Some(last) = process.observations.last_mut()
+            && last.at == at
+            && last.seq == seq
+        {
+            last.output = None;
+        }
+    }
+
     /// Processes observed running at least once, including those later completed.
     pub fn observed_backgrounds(&self) -> impl Iterator<Item = &ShellProcess> {
         self.observed_backgrounds
@@ -278,8 +291,8 @@ mod tests {
 
     use serde::Deserialize;
 
-    use super::{ShellObservation, decode};
-    use crate::{Facts, ShellFacts, ToolResult};
+    use super::{ShellObservation, Shells, decode};
+    use crate::{Facts, ShellFacts, ToolCall, ToolResult};
 
     // the two-pass decoding that the single pass replaced, kept to show
     // both accept and refuse the same results with the same observation.
@@ -364,6 +377,39 @@ mod tests {
             }),
             run: None,
         }
+    }
+
+    #[test]
+    fn only_the_latest_matching_observation_loses_its_output() {
+        let mut shells = Shells::default();
+        let run = ToolCall {
+            name: "shell".into(),
+            arguments: serde_json::json!({"command":"cargo test"}),
+            ..Default::default()
+        };
+        let poll = ToolCall {
+            name: "shell".into(),
+            arguments: serde_json::json!({"action":"poll","id":"sh1"}),
+            ..Default::default()
+        };
+        let first = result(
+            r#"{"id":"sh1","running":true,"output":"start"}"#,
+            None,
+            false,
+        );
+        let last = result(r#"{"id":"sh1","exit_code":7,"output":"end"}"#, None, false);
+        shells.register((1, 0), &run);
+        shells.result((1, 0), 4, &run, &first);
+        shells.register((1, 1), &poll);
+        shells.result((1, 1), 6, &poll, &last);
+        let mut expected = shells.clone();
+        shells.release_output((1, 0), 4);
+        shells.release_output((1, 0), 6);
+        shells.release_output((1, 1), 4);
+        assert_eq!(shells, expected);
+        shells.release_output((1, 1), 6);
+        expected.processes.get_mut(&(1, 0)).unwrap().observations[1].output = None;
+        assert_eq!(shells, expected);
     }
 
     #[test]
