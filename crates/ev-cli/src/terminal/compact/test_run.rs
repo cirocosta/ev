@@ -62,7 +62,7 @@ pub(super) fn runner(call: &ToolCall) -> Option<&'static str> {
     Some(runner)
 }
 
-fn consistent(totals: TestTotals) -> bool {
+pub(super) fn consistent(totals: TestTotals) -> bool {
     totals.tests > 0
         && totals
             .passed

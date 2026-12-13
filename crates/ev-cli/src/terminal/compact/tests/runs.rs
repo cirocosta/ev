@@ -32,6 +32,32 @@ fn direct(
 }
 
 #[test]
+fn agent_calls_stay_compact_and_expanded_views_keep_the_runner_log() {
+    let (facts, body) = run();
+    let facts = serde_json::from_value(facts).unwrap();
+    let text = body.to_string();
+    for parent in ["", "p"] {
+        for compact in [true, false] {
+            let mut tools = Tools::new(compact);
+            tools.start(
+                parent,
+                &call("c", "shell", json!({"command":"cargo test --lib"})),
+                80,
+            );
+            let outcome = Outcome {
+                lookup: Some("sh7"),
+                facts: Some(&facts),
+                ..outcome(&text)
+            };
+            let shown = tools.finish_from(parent, &outcome, 80, !compact);
+            assert_eq!(shown.contains("3 passed, 1 skipped"), compact, "{shown}");
+            assert_eq!(shown.contains("Compiling"), !compact, "{shown}");
+            assert!(!shown.contains("/output"), "{shown}");
+        }
+    }
+}
+
+#[test]
 fn completed_test_runs_keep_outcomes_and_lookup_ahead_of_boilerplate() {
     let (mut facts, body) = run();
     for (command, runner) in [

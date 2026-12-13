@@ -195,6 +195,47 @@ fn a_recorded_shell_warning_survives_output_release_without_leaking_text() {
 }
 
 #[test]
+fn recorded_test_outcomes_keep_commands_and_omit_arguments_and_messages() {
+    for (command, runner) in [
+        ("cargo test", "cargo"),
+        ("uv run pytest", "pytest"),
+        ("go test", "go"),
+        ("python3 -m pytest", "pytest"),
+    ] {
+        let [call, mut observation] = process(
+            "run",
+            &json!({"command":format!("{command} hidden")}),
+            "sh9",
+            Some(0),
+        );
+        observation["message"]["facts"]["tests"] = json!({
+            "runner":runner,
+            "totals":{"tests":4,"passed":3,"skipped":1},
+            "files":[{"cases":[{"name":"fixture","status":"pass","message":"hidden output"}]}]
+        });
+        let text = history(&[
+            start("t"),
+            call.clone(),
+            observation.clone(),
+            end("t", "done", ""),
+        ])
+        .terminal(96, 1);
+        assert!(
+            text.contains("3 passed, 1 skipped")
+                && text.contains(command)
+                && !text.contains("hidden"),
+            "{text}"
+        );
+        observation["message"]["facts"]["shell"]["truncated"] = json!(true);
+        let text = history(&[start("t"), call, observation, end("t", "done", "")]).terminal(96, 1);
+        assert!(
+            text.contains("output truncated") && !text.contains("passed"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn shell_labels_omit_arguments_and_keep_the_recorded_process() {
     let mut events = vec![start("t")];
     for (i, command) in [

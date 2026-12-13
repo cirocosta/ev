@@ -95,6 +95,7 @@ pub(in crate::terminal) fn recorded_row<'a>(
         String::new()
     };
     let mut summary = Summary::new(&result, detail);
+    let mut runner = None;
     if call.status == "running" {
         summary.status = "running".into();
     } else if declined {
@@ -111,6 +112,12 @@ pub(in crate::terminal) fn recorded_row<'a>(
             .and_then(|r| Shell::at(transcript, r.seq));
         if let Some(shell) = shell {
             summary.recorded_shell(&shell, action, transcript, &result);
+            if matches!(action, "" | "run")
+                && first.call.id == tool.call.id
+                && result.facts.is_some_and(|f| f.tests.is_some())
+            {
+                runner = super::test_run::runner(&first.call);
+            }
         } else if !result.failed {
             summary.attention = true;
             summary.status = "outcome unknown".into();
@@ -119,7 +126,7 @@ pub(in crate::terminal) fn recorded_row<'a>(
         summary.status = format!("exit {exit}");
     }
     if let Some(facts) = result.facts {
-        summary.work_facts(facts, &result);
+        summary.work_facts(facts, &result, runner);
     }
     let mut text = row(verb(name, action), &summary, width);
     text.truncate(text.trim_end().len());
@@ -272,7 +279,9 @@ fn command_label(command: &str) -> Option<String> {
             "pr" | "issue",
             "create" | "edit" | "view" | "list" | "checks" | "merge" | "comment",
         ]
-        | ["gh", "search", "issues" | "prs" | "code"] => 3,
+        | ["gh", "search", "issues" | "prs" | "code"]
+        | ["uv", "run", "pytest"]
+        | ["python" | "python3", "-m", "pytest"] => 3,
         ["gh", "pr" | "issue" | "search" | "api", _]
         | [
             "git",
@@ -286,7 +295,7 @@ fn command_label(command: &str) -> Option<String> {
         ] => 2,
         [
             "git" | "cargo" | "go" | "gh" | "rg" | "rustfmt" | "make" | "ls" | "pwd" | "cat"
-            | "pytest",
+            | "pytest" | "py.test" | "vitest" | "jest",
             _,
             _,
         ] => 1,

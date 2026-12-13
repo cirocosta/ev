@@ -255,7 +255,16 @@ impl Tools {
             None
         };
         if let Some(facts) = result.facts {
-            summary.facts(facts, result);
+            let runner = call
+                .as_ref()
+                .filter(|call| {
+                    !human_shell
+                        && call.unique
+                        && result.lookup.is_some()
+                        && matches!(call.shell, Some(output::Source::Run))
+                })
+                .and_then(|call| call.test_runner);
+            summary.facts(facts, result, runner);
         }
         if summary.failed
             && let Some(program) = self.program(parent)
@@ -439,12 +448,26 @@ impl Summary {
         self.attention = true;
     }
 
-    fn work_facts(&mut self, facts: &Facts, result: &Outcome<'_>) {
+    fn work_facts(&mut self, facts: &Facts, result: &Outcome<'_>, runner: Option<&str>) {
         if let Some(tests) = &facts.tests {
             self.suppressed = false;
             let totals = &tests.totals;
             let noun = if totals.tests == 1 { "test" } else { "tests" };
-            let mut counts = format!("{} {noun}", totals.tests);
+            let mut counts = if !self.attention
+                && !result.skipped
+                && !result.interrupted
+                && runner == Some(tests.runner.as_str())
+                && facts
+                    .shell
+                    .as_ref()
+                    .is_some_and(|s| !s.background && !s.truncated && s.exit_code == Some(0))
+                && totals.failed == 0
+                && test_run::consistent(*totals)
+            {
+                format!("{} passed", totals.passed)
+            } else {
+                format!("{} {noun}", totals.tests)
+            };
             if totals.failed > 0 {
                 let _ = write!(counts, ", {} failed", totals.failed);
             }
@@ -509,8 +532,8 @@ impl Summary {
         }
     }
 
-    fn facts(&mut self, facts: &Facts, result: &Outcome<'_>) {
-        self.work_facts(facts, result);
+    fn facts(&mut self, facts: &Facts, result: &Outcome<'_>, runner: Option<&str>) {
+        self.work_facts(facts, result, runner);
         if let Some(child) = &facts.subagent {
             append(&mut self.detail, &one_line(&child.child));
             if !child.machine.is_empty() {

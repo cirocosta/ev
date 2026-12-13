@@ -1465,7 +1465,7 @@ impl<'a> Ui<'a> {
         let text = if let Some(nested) = event.codemode_call {
             self.tools.start(&nested.parent, &nested.call, width)
         } else if let Some(result) = event.codemode_result {
-            let outcome = compact::Outcome {
+            let mut outcome = compact::Outcome {
                 id: &result.call,
                 text: &result.text,
                 failed: result.failed,
@@ -1475,8 +1475,9 @@ impl<'a> Ui<'a> {
                 run: result.run.as_ref(),
                 ..Default::default()
             };
-            self.recent_output
-                .record(&self.tools, &result.parent, &outcome, &self.state);
+            outcome.lookup =
+                self.recent_output
+                    .record(&self.tools, &result.parent, &outcome, &self.state);
             let mut text = self.tools.finish(&result.parent, &outcome, width);
             feed::attachments(&mut text, "", result.attachments.len());
             text
