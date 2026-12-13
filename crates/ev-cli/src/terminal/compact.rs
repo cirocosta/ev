@@ -3,7 +3,7 @@ mod proposal;
 mod recorded;
 use super::{feed, output};
 use ev_protocol::{Facts, Run, ToolCall};
-pub(super) use recorded::recorded_row;
+pub(super) use recorded::{recorded_row, refusals};
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use unicode_segmentation::UnicodeSegmentation;

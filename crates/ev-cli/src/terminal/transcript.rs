@@ -61,6 +61,7 @@ impl TerminalTranscript {
         if turn.compact_requested() {
             self.write(out, Kind::Submission, feed::block(">", COMPACT_LABEL))?;
         }
+        let declined = compact::refusals(turn);
         let mut items = turn.items.iter();
         while let Some(item) = items.next() {
             match item {
@@ -103,6 +104,7 @@ impl TerminalTranscript {
                         &mut items,
                         transcript,
                         turn.end.is_some(),
+                        declined.contains(tool.call.id.as_str()),
                         width,
                     );
                     let row = if nested { feed::nested(&row) } else { row };
