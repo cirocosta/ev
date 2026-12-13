@@ -6,6 +6,54 @@ use ev_ui::{FrameStats, Presentation};
 use super::{FrameStart, Sums};
 
 #[test]
+fn changing_palette_opens_on_the_full_typed_listing() {
+    let spec = super::palette_spec(50_000, true);
+    let mut bench = super::make(spec);
+    super::palette_world(spec, super::Over::Typed, &mut *bench);
+    let palette = bench.desk().palette().expect("open palette");
+    assert_eq!(palette.ranked_sessions(), spec.sessions);
+    assert!(super::palette_result(
+        Some(palette),
+        super::QUERY,
+        spec.sessions
+    ));
+    assert!(palette.selected().is_some());
+
+    // a wake during the pause must reach the desk before another frame.
+    // warmup deliveries cannot stand in for it.
+    bench.take_palette_wakes();
+    let frames = bench.frames();
+    bench.desk().cx.waker.wake();
+    bench.palette_tick();
+    assert!(bench.take_palette_wakes().delivered > 0);
+    assert_eq!(bench.take_palette_wakes().delivered, 0);
+    assert_eq!(bench.frames(), frames);
+}
+
+#[test]
+fn a_complete_warmup_listing_does_not_prove_refresh_progress() {
+    use super::Over;
+
+    for over in [Over::Empty, Over::Typed, Over::Files] {
+        assert!(!over.made_progress(0, 1));
+        assert!(over.made_progress(1, 1));
+    }
+    assert!(!Over::Empty.made_progress(200, 0));
+    assert!(!Over::Typed.made_progress(200, 0));
+    assert!(Over::Files.made_progress(200, 0));
+}
+
+#[test]
+fn a_consumed_palette_signal_adds_no_wake_work() {
+    let mut wakes = super::PaletteWakes::default();
+    wakes.deliver(|| false);
+    assert_eq!(wakes.delivered, 0);
+    assert_eq!(wakes.nanos, 0);
+    assert_eq!(wakes.allocs, 0);
+    assert_eq!(wakes.instructions, 0);
+}
+
+#[test]
 fn palette_waits_for_ranked_rows_on_input_and_reset() {
     use std::sync::{Arc, Mutex, mpsc};
 
