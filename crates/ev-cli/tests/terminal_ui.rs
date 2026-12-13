@@ -1191,11 +1191,13 @@ def plan_preview():
     enter(b'/plan show', 'Presented plan · /plan implement')
     wait(lambda: 'Check the file.' in text(mark), 'rendered plan')
     assert '**Check**' not in text(mark), text(mark)
+    assert text(mark).index('Check the file.') < text(mark).index('Presented plan'), text(mark)
     with open(path, 'a', encoding='utf-8') as file:
         file.write('\nNew saved work.\n')
     mark = len(raw)
     enter(b'/plan show', 'Plan changed since presentation')
     wait(lambda: 'New saved work.' in text(mark), 'new revision')
+    assert text(mark).index('New saved work.') < text(mark).index('Plan changed'), text(mark)
     enter(b'/plan implement', 'plan changed; review and present it again')
     assert not session(sid).get('goal'), session(sid)
     os.write(master, b'\x04')

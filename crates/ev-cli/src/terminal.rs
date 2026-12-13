@@ -1433,13 +1433,15 @@ impl<'a> Ui<'a> {
         let path = crate::selection::single_line(&file.path);
         self.print_block(&feed::Block::new(
             feed::Kind::Report,
-            format!("{status}\n  {path}"),
+            format!("Plan file\n  {path}"),
         ))?;
         let (kind, body) = feed::assistant(&file.content, false);
         if body.is_empty() {
             return self.print("ev: the saved plan is empty");
         }
-        self.print_block(&feed::Block::new(kind, body))
+        self.print_block(&feed::Block::new(kind, body))?;
+        // leave the saved revision's state visible after longer previews.
+        self.print(status)
     }
 
     fn goal_changed(&self, change: Option<&ev_protocol::GoalChange>) -> Result<()> {
