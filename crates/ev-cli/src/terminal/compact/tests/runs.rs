@@ -61,10 +61,88 @@ fn completed_test_runs_keep_outcomes_and_lookup_ahead_of_boilerplate() {
                 "{text}"
             );
             assert!(text.lines().all(|line| line.width() < width), "{text}");
-            if width >= 86 {
+            if width >= 54 {
+                assert!(text.lines().next().unwrap().contains(command), "{text}");
+            }
+            if width > 86 {
                 assert_eq!(text.lines().count(), 1, "{text}");
             }
         }
+    }
+}
+
+#[test]
+fn failed_tests_show_the_first_recorded_case_and_assertion() {
+    let (mut facts, mut body) = run();
+    facts["shell"]["exit_code"] = json!(101);
+    body["exit_code"] = json!(101);
+    facts["tests"]["totals"] = json!({"tests":5,"passed":2,"failed":2,"skipped":1});
+    facts["tests"]["files"] = json!([{"cases":[
+        {"name":"total","status":"pass"},
+        {"name":"discount","status":"fail","location":"cart.rs:8:5",
+        "message":"assertion 1 == 2 failed\n  left: 1000\n right: 900"},
+        {"name":"other","status":"fail","message":"later failure"}
+    ]}]);
+    for width in [22, 32, 54, 86, 120] {
+        let text = direct("cargo test --lib", &facts, &body, width, Some("sh7"));
+        if width >= 32 {
+            assert!(
+                text.lines().next().unwrap().contains("cargo test --lib"),
+                "{text}"
+            );
+        }
+        for expected in [
+            "! run",
+            "cargo test",
+            "exit 101",
+            "2 failed",
+            "1 skipped",
+            "/output sh7",
+            "discount",
+            "cart.rs:8:5",
+            "left: 1000",
+            "right: 900",
+        ] {
+            assert!(
+                text.contains(expected),
+                "{width} missing {expected:?}: {text}"
+            );
+        }
+        assert!(
+            !text.contains("Compiling") && !text.contains("later failure"),
+            "{text}"
+        );
+        assert!(!text.ends_with('…'), "{text}");
+        assert!(
+            text.lines().all(|line| line.width() < width),
+            "{width}: {text}"
+        );
+    }
+    facts["tests"]["runner"] = json!("go");
+    facts["tests"]["files"][0]["cases"][1] = json!({
+        "name":"TestCart","status":"fail","location":"cart_test.go:9",
+        "message":"cart_test.go:9: wrong price\u{1b}[2J\nnext\nlast\nnot shown"
+    });
+    let row = direct("go test -v .", &facts, &body, 80, Some("sh7"));
+    assert_eq!(row.matches("cart_test.go:9").count(), 1, "{row}");
+    assert!(
+        row.contains("wrong price") && !row.contains('\x1b') && !row.contains("not shown"),
+        "{row}"
+    );
+}
+
+#[test]
+fn a_successful_test_count_cannot_explain_a_failed_command_or_vice_versa() {
+    let (mut facts, mut body) = run();
+    for (exit, failed) in [(1, 0), (-9, 0), (-9, 1), (0, 1), (1, 1)] {
+        facts["shell"]["exit_code"] = json!(exit);
+        body["exit_code"] = json!(exit);
+        facts["tests"]["totals"] = json!({"tests":4,"passed":4-failed,"failed":failed});
+        let text = direct("cargo test", &facts, &body, 60, Some("sh7"));
+        assert!(
+            text.contains("Compiling") && !text.contains("passed"),
+            "{text}"
+        );
     }
 }
 

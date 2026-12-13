@@ -84,14 +84,12 @@ impl Outcome<'_> {
             .filter(|tests| !self.skipped && !self.interrupted && tests.totals.failed > 0)
     }
 
-    fn failed_test(&self) -> Option<String> {
+    fn failed_case(&self) -> Option<&ev_protocol::TestCase> {
         self.failed_tests()?
             .files
             .iter()
             .flat_map(|file| &file.cases)
-            .filter(|case| case.failed())
-            .map(|case| one_line(&case.name))
-            .find(|name| !name.is_empty())
+            .find(|case| case.failed() && !case.name.trim().is_empty())
     }
 }
 
@@ -317,7 +315,10 @@ impl Summary {
                 ""
             }
             .into(),
-            reason: result.failed_test().unwrap_or_default(),
+            reason: result
+                .failed_case()
+                .map(|case| one_line(&case.name))
+                .unwrap_or_default(),
             duration: result.run.map(|run| run.duration_ms).filter(|ms| *ms >= 0),
             // a skip is what steering does, whatever failure it records.
             attention: !result.skipped && (result.failed || result.interrupted),
@@ -790,7 +791,9 @@ fn row_prefix(label: &str, summary: &Summary, room: usize, detail: usize) -> Str
     // In a split pane spend padding, then timing, before clipping the action.
     // Failure diagnostics can already continue on their own line.
     let timed = format!("{compact} {timing}");
-    if timed.width() + if summary.attention { 0 } else { needed } <= room {
+    if timed.width() + needed <= room
+        || summary.attention && compact.width() + needed > room && timed.width() <= room
+    {
         timed
     } else {
         compact

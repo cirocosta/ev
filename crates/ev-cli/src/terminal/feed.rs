@@ -375,7 +375,13 @@ fn preview(text: &str, width: usize, lines: usize) -> String {
     bounded_preview(text, width, lines, text.len(), "… preview truncated")
 }
 
-fn bounded_preview(text: &str, width: usize, lines: usize, bytes: usize, notice: &str) -> String {
+pub(super) fn bounded_preview(
+    text: &str,
+    width: usize,
+    lines: usize,
+    bytes: usize,
+    notice: &str,
+) -> String {
     if width == 0 {
         return String::new();
     }
