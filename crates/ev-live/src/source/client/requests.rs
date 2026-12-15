@@ -164,35 +164,7 @@ async fn send(
 ) -> Result<Option<command::TitleEdit>, RequestError> {
     let guarded_title = command.guarded_title();
     let (switch, unavailable) = (command.may_act_unseen(), command.unavailable_is_open());
-    let failed = |error: Error| {
-        if error.code() == Some("not_controller") {
-            // the refusal does not name the client; the hub does.
-            RequestError::NotController {
-                controller: "".into(),
-            }
-        } else {
-            failure(&error, switch, unavailable)
-        }
-    };
-    let submit = async |input: Input| {
-        transport
-            .submit_with_outcome(session, &input, expected)
-            .await
-            .map(|_| None)
-            .map_err(|attempt| {
-                if attempt.uncertain {
-                    RequestError::Uncertain(
-                        format!(
-                            "{}; it may have been accepted",
-                            client_error_text(&attempt.error)
-                        )
-                        .into(),
-                    )
-                } else {
-                    failed(attempt.error)
-                }
-            })
-    };
+    let failed = |error| command_failure(&error, switch, unavailable);
     match command {
         Command::Submit {
             text,
@@ -200,13 +172,19 @@ async fn send(
             mode,
             attachments,
         } => {
-            return submit(Input {
-                id,
-                text,
-                mode: mode.name().into(),
-                attachments,
-                ..Input::default()
-            })
+            return submit(
+                transport,
+                session,
+                Input {
+                    id,
+                    text,
+                    mode: mode.name().into(),
+                    attachments,
+                    ..Input::default()
+                },
+                expected,
+                failed,
+            )
             .await;
         }
         Command::Shell { id, command } => transport
@@ -241,34 +219,9 @@ async fn send(
             provider,
             model,
             effort,
-        } => transport
-            .command(
-                session,
-                &Wire::Configure(command::Configure {
-                    provider,
-                    model,
-                    effort,
-                    expected_incarnation: expected.map(str::to_owned),
-                }),
-            )
-            .await
-            .map(drop),
+        } => configure(transport, session, provider, model, effort, expected).await,
         Command::Interrupt { turn } => transport.interrupt(session, &turn).await,
-        Command::Claim => {
-            if let Some(expected) = expected {
-                transport
-                    .command(
-                        session,
-                        &Wire::Claim(command::Claim {
-                            expected_incarnation: Some(expected.into()),
-                        }),
-                    )
-                    .await
-                    .map(drop)
-            } else {
-                transport.claim(session).await
-            }
-        }
+        Command::Claim => claim(transport, session, expected).await,
         Command::SetMeta {
             title,
             description,
@@ -288,33 +241,122 @@ async fn send(
             .command(session, &goal_command(goal))
             .await
             .map(drop),
-        Command::Planning { enabled } => transport
-            .command(
-                session,
-                &Wire::Planning(command::Planning {
-                    enabled,
-                    expected_incarnation: expected.map(str::to_owned),
-                }),
-            )
-            .await
-            .map(drop),
+        Command::Planning { enabled } => planning(transport, session, enabled, expected).await,
         Command::ImplementPlan { id, plan } => {
-            let input = Input {
-                id,
-                text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
-                mode: ev_protocol::STEER.into(),
-                implementation: Some(ev_protocol::PlanImplementation {
-                    goal: true,
-                    version: plan.version.clone(),
-                    content: plan.content.clone(),
-                }),
-                ..Input::default()
-            };
-            return submit(input).await;
+            return submit(transport, session, plan_input(id, &plan), expected, failed).await;
         }
     }
     .map(|()| None)
     .map_err(failed)
+}
+
+/// Sends one input with its original identity, retaining uncertain outcomes.
+async fn submit(
+    transport: &Transport,
+    session: &str,
+    input: Input,
+    expected: Option<&str>,
+    failed: impl FnOnce(Error) -> RequestError,
+) -> Result<Option<command::TitleEdit>, RequestError> {
+    transport
+        .submit_with_outcome(session, &input, expected)
+        .await
+        .map(|_| None)
+        .map_err(|attempt| {
+            if attempt.uncertain {
+                RequestError::Uncertain(
+                    format!(
+                        "{}; it may have been accepted",
+                        client_error_text(&attempt.error)
+                    )
+                    .into(),
+                )
+            } else {
+                failed(attempt.error)
+            }
+        })
+}
+
+/// Sends a control claim guarded by the observed incarnation when available.
+async fn claim(transport: &Transport, session: &str, expected: Option<&str>) -> Result<(), Error> {
+    if let Some(expected) = expected {
+        transport
+            .command(
+                session,
+                &Wire::Claim(command::Claim {
+                    expected_incarnation: Some(expected.into()),
+                }),
+            )
+            .await
+            .map(drop)
+    } else {
+        transport.claim(session).await
+    }
+}
+
+fn plan_input(id: String, plan: &ev_protocol::FileContent) -> Input {
+    Input {
+        id,
+        text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+        mode: ev_protocol::STEER.into(),
+        implementation: Some(ev_protocol::PlanImplementation {
+            goal: true,
+            version: plan.version.clone(),
+            content: plan.content.clone(),
+        }),
+        ..Input::default()
+    }
+}
+
+fn command_failure(error: &Error, switch: bool, unavailable: bool) -> RequestError {
+    if error.code() == Some("not_controller") {
+        // the refusal does not name the client; the hub does.
+        RequestError::NotController {
+            controller: "".into(),
+        }
+    } else {
+        failure(error, switch, unavailable)
+    }
+}
+
+async fn configure(
+    transport: &Transport,
+    session: &str,
+    provider: String,
+    model: String,
+    effort: String,
+    expected: Option<&str>,
+) -> Result<(), Error> {
+    transport
+        .command(
+            session,
+            &Wire::Configure(command::Configure {
+                provider,
+                model,
+                effort,
+                expected_incarnation: expected.map(str::to_owned),
+            }),
+        )
+        .await
+        .map(drop)
+}
+
+async fn planning(
+    transport: &Transport,
+    session: &str,
+    enabled: bool,
+    expected: Option<&str>,
+) -> Result<(), Error> {
+    transport
+        .command(
+            session,
+            &Wire::Planning(command::Planning {
+                enabled,
+                expected_incarnation: expected.map(str::to_owned),
+            }),
+        )
+        .await
+        .map(drop)
 }
 
 /// The wire form of a goal change.

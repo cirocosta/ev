@@ -3097,41 +3097,10 @@ fn request_in(
     let cancel = entry.cancel.clone();
     let slot = entry.slot.clone();
     let locals = entry.locals.clone();
-    match &command {
-        Command::Submit {
-            id,
-            text,
-            mode,
-            attachments,
-        } => {
-            // an input of images only shows their count
-            let text = if attachments.is_empty() {
-                text.clone()
-            } else {
-                shown_text(text, attachments.len())
-            };
-            let _ = locals.send(Local::Sent {
-                id: id.clone(),
-                text,
-                mode: *mode,
-            });
-        }
-        Command::ImplementPlan { id, .. } => {
-            let _ = locals.send(Local::Sent {
-                id: id.clone(),
-                text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
-                mode: SubmitMode::Steer,
-            });
-        }
-        Command::Discard { input } => {
-            if let Err(why) = discardable(&slot.load(), input) {
-                drop(follows);
-                refuse(false, why);
-                return id;
-            }
-            let _ = locals.send(Local::Removing(input.clone()));
-        }
-        _ => {}
+    if let Err(why) = stage_command(&command, &slot, &locals) {
+        drop(follows);
+        refuse(false, why);
+        return id;
     }
     let route = entry.start_route.clone();
     let queue = entry.queue.get_or_insert_with(|| {
@@ -3178,6 +3147,47 @@ fn request_in(
         );
     }
     id
+}
+
+/// Reflect a command locally before it enters the request queue.
+fn stage_command(
+    command: &Command,
+    slot: &Slot<SessionSnap>,
+    locals: &UnboundedSender<Local>,
+) -> Result<(), &'static str> {
+    match command {
+        Command::Submit {
+            id,
+            text,
+            mode,
+            attachments,
+        } => {
+            // an input of images only shows their count
+            let text = if attachments.is_empty() {
+                text.clone()
+            } else {
+                shown_text(text, attachments.len())
+            };
+            let _ = locals.send(Local::Sent {
+                id: id.clone(),
+                text,
+                mode: *mode,
+            });
+        }
+        Command::ImplementPlan { id, .. } => {
+            let _ = locals.send(Local::Sent {
+                id: id.clone(),
+                text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+                mode: SubmitMode::Steer,
+            });
+        }
+        Command::Discard { input } => {
+            discardable(&slot.load(), input)?;
+            let _ = locals.send(Local::Removing(input.clone()));
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// What a pending row says of an input: its text, or its images' count
