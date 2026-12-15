@@ -124,6 +124,18 @@ impl Provider for FanoutTurn {
         };
         if let Some(rest) = self.model.strip_prefix("parent:") {
             if request.messages.iter().any(|m| !m.tool_calls.is_empty()) {
+                if rest == "gate:plan-child:1" {
+                    while !lock(&self.fanout.gates)
+                        .get("plan-parent")
+                        .copied()
+                        .unwrap_or(false)
+                    {
+                        if cancel.load(Ordering::Acquire) {
+                            return Ok(reply("cancelled", Vec::new()));
+                        }
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                }
                 return Ok(reply("parent done", Vec::new()));
             }
             let (model, count) = rest.rsplit_once(':').unwrap();
@@ -374,6 +386,78 @@ fn delays(manager: &Manager, parents: &[Arc<Session>]) -> Vec<Duration> {
     }
     delays.sort();
     delays
+}
+
+#[test]
+fn pending_plan_applies_to_the_next_child_or_queue_turn() {
+    for queued in [false, true] {
+        let f = Fixture::new();
+        let parent = f.parent("gate:plan-child", 1);
+        until(Duration::from_secs(10), "child started", || {
+            f.fanout.started.load(Ordering::Acquire) == 1
+        });
+        if queued {
+            let mut next = input("next queued prompt");
+            next.mode = "queue".into();
+            parent.submit("client", next).unwrap();
+        }
+        parent.planning("client", true).unwrap();
+        assert_eq!(lock(&parent.inner).state.view.planning_pending, Some(true));
+        assert!(!lock(&parent.inner).state.view.planning_enabled());
+        f.fanout.open("plan-parent");
+        if !queued {
+            until(Duration::from_secs(10), "parent turned idle", || {
+                lock(&parent.inner).state.turn.is_none()
+            });
+            assert_eq!(
+                parent
+                    .events()
+                    .iter()
+                    .filter(|event| event["type"] == "turn.start")
+                    .count(),
+                1
+            );
+            f.fanout.open("plan-child");
+        }
+        until(
+            Duration::from_secs(10),
+            "next turn received Plan guidance",
+            || {
+                parent
+                    .events()
+                    .iter()
+                    .any(|event| event["message"]["planning"] == true)
+            },
+        );
+        let events = parent.events();
+        let end = events
+            .iter()
+            .position(|event| event["type"] == "turn.end")
+            .unwrap();
+        assert!(
+            events[..end]
+                .iter()
+                .all(|event| event["message"]["planning"] != true)
+        );
+        let next = events[end + 1..]
+            .iter()
+            .position(|event| event["type"] == "turn.start")
+            .unwrap()
+            + end
+            + 1;
+        let selected = events[next..]
+            .iter()
+            .find(|event| event["message"]["planning"] == true)
+            .unwrap();
+        assert!(text(&selected["message"], "text").contains("Plan mode"));
+        assert!(events[next..].iter().any(|event| if queued {
+            event["message"]["text"] == "next queued prompt"
+        } else {
+            event["message"]["delegation"] == child(&parent, 0)
+        }));
+        f.fanout.open("plan-child");
+        f.close();
+    }
 }
 
 #[test]

@@ -141,7 +141,11 @@ impl Desk {
             let body = Style::row().grow();
             ui.container(Id::new("body"), &body, |ui| {
                 if self.sidebar_open {
-                    self.sidebar_column(ui);
+                    if self.local.is_some() {
+                        self.local_explorer(ui);
+                    } else {
+                        self.sidebar_column(ui);
+                    }
                 }
                 self.main_column(ui);
             });
@@ -371,7 +375,14 @@ impl Desk {
             self.sync_menus(ui);
             if self.covered() || self.command_resource().is_none() {
                 let pane = self.panes.command();
-                ui.absolute_scope(pane_scope(pane), |ui| self.pane_strip(ui, pane, true));
+                let sidebar = if self.sidebar_open {
+                    self.sidebar_width
+                } else {
+                    0.0
+                };
+                ui.absolute_scope(pane_scope(pane), |ui| {
+                    self.pane_strip(ui, pane, true, (window.w - sidebar).max(0.0));
+                });
                 if self.archives.is_some() {
                     self.declare_archives(ui);
                     return;
@@ -397,6 +408,9 @@ impl Desk {
                         self.set_dark(ui, dark);
                         ui.request_frame();
                     }
+                    return;
+                }
+                if self.local.is_some() {
                     return;
                 }
                 if self.tabs.active().is_none() && self.views.shown.is_none() {
@@ -428,7 +442,7 @@ impl Desk {
         });
     }
 
-    pub(crate) fn pane_strip(&mut self, ui: &mut Ui, id: PaneId, leading: bool) {
+    pub(crate) fn pane_strip(&mut self, ui: &mut Ui, id: PaneId, leading: bool, width: f32) {
         let selected = self.panes.pane(id).and_then(crate::panes::Pane::selected);
         let edge = if self.covered() {
             self.page_scrolled()
@@ -447,13 +461,14 @@ impl Desk {
                 _ => self.panes.command() == id && self.page_scrolled(),
             }
         };
-        let enabled = !self.covered()
+        let enabled = self.local.is_none()
+            && !self.covered()
             && selected
                 .and_then(|resource| self.resource_owner(resource))
                 .is_some();
         let facts = tabs::Facts {
-            sidebar_open: self.sidebar_open,
-            leading: if self.sidebar_open {
+            sidebar_open: self.sidebar_open || self.local.is_some(),
+            leading: if self.sidebar_open || self.local.is_some() {
                 0.0
             } else {
                 let rect = self.workbench.pane_rect(id).unwrap_or_default();
@@ -470,6 +485,8 @@ impl Desk {
                     0.0
                 }
             },
+            width,
+            drag_pointer: self.drag_scroll_pointer(),
             focused: self.panes.command() == id,
             covered: self.covered(),
             edge,
@@ -483,12 +500,10 @@ impl Desk {
                 }),
             },
         };
-        let shaper = std::sync::Arc::clone(&self.cx.shaper);
         let pane = self.panes.pane(id).expect("declared pane");
         let span = tabs::strip(
             ui,
             &self.styles,
-            (&*shaper, &mut self.strip_widths),
             &self.tabs,
             (&self.views, &self.pages),
             pane,
@@ -849,6 +864,14 @@ impl Desk {
         tab.data
             .composer
             .set_settings(&snap.facts.provider, &snap.model, &snap.effort);
+        tab.data.composer.reconcile_planning(&snap);
+        if tab
+            .data
+            .composer
+            .resume_planning_send(self.wiring.hub(), &tab.key, &snap)
+        {
+            tab.data.follow_latest();
+        }
         // what answering the approval on the feed's row asks of the reader
         let note = ui.state::<composer::decision::Note>(Id::new("approval-note"));
         let note = note.text(
@@ -865,7 +888,10 @@ impl Desk {
             revision: 0,
         };
         tab.data.set_waits(waits);
-        let planning = snap.facts.planning.as_ref().is_some_and(|p| p.enabled);
+        let planning = snap
+            .facts
+            .planning_pending
+            .unwrap_or_else(|| snap.facts.planning.as_ref().is_some_and(|p| p.enabled));
         let stand = snap
             .facts
             .goal
@@ -884,6 +910,11 @@ impl Desk {
             waiting: &snap.pending,
             keys: &self.keys,
             plan: crate::plan_ops::line(&snap, self.plans.get(&tab.key)),
+            planning_pending: snap.facts.planning_pending,
+            open_turn: snap
+                .open_turn
+                .as_ref()
+                .filter(|_| !snap.human_shell_running),
             voice: cfg!(target_os = "macos") && !crate::voice_ops::live_here(&state, &tab.key),
         };
         let mut voice_act = None;
@@ -965,7 +996,7 @@ impl Desk {
     }
 
     pub(crate) fn paint_surfaces(&mut self, cx: &mut PaintCx) {
-        if self.sidebar_open {
+        if self.sidebar_open && self.local.is_none() {
             self.sidebar.view().paint(cx);
             self.paint_selection(cx);
             self.paint_cursor(cx);

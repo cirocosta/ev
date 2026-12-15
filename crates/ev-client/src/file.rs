@@ -352,6 +352,7 @@ mod tests {
         let response = |status, body: Vec<u8>| crate::http::Response {
             status,
             etag: None,
+            lineage: None,
             body: Box::new(std::io::Cursor::new(body)),
         };
         assert_eq!(

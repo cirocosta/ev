@@ -12,6 +12,8 @@
 //! nearest span of the next row), Return zooms to it, Esc goes back one
 //! zoom, then to the conversation.
 
+mod flame;
+
 use ev_draw::color::Paint;
 use ev_host::{Event, Key, KeyState, Modifiers, PointerKind, ScrollUnit};
 use ev_live::RowId;
@@ -63,7 +65,7 @@ pub fn show(
         let snap = view.snapshot().clone();
         view.sync_breakdown(now);
         if view.mode == Mode::Graph {
-            breakdown(ui, styles, view, &mut out);
+            flame::show(ui, styles, view, width, &mut out);
         } else if snap.ready && snap.spans == 0 {
             calm(ui, styles, "No operations yet");
         } else {
@@ -174,22 +176,26 @@ fn header(
 
 fn controls(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, view: &mut TimelineView) {
     let zoomed = view.zoomed();
-    if button(
-        ui,
-        styles,
-        Some(&mut *marks),
-        Id::new("back"),
-        Button::new(Kind::Ghost, "Back").enabled(zoomed),
-    ) {
+    if (zoomed || view.mode == Mode::Chart)
+        && button(
+            ui,
+            styles,
+            Some(&mut *marks),
+            Id::new("back"),
+            Button::new(Kind::Ghost, "Back").enabled(zoomed),
+        )
+    {
         view.back();
     }
-    if button(
-        ui,
-        styles,
-        Some(&mut *marks),
-        Id::new("reset"),
-        Button::new(Kind::Ghost, "Reset").enabled(zoomed),
-    ) {
+    if (zoomed || view.mode == Mode::Chart)
+        && button(
+            ui,
+            styles,
+            Some(&mut *marks),
+            Id::new("reset"),
+            Button::new(Kind::Ghost, "Reset").enabled(zoomed),
+        )
+    {
         view.reset();
     }
     if view.mode == Mode::Graph {
@@ -395,241 +401,6 @@ fn pointer(
                 view.zoom_span(at);
             }
         }
-    }
-}
-
-const PAGE: usize = 8;
-
-fn breakdown(ui: &mut Ui, styles: &Styles, view: &mut TimelineView, out: &mut Out) {
-    use crate::timeline::write_duration;
-    let controls = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .gap(space::S8)
-        .align(Align::Start, Align::Center);
-    let body = Style::column()
-        .size(Sizing::GROW, Sizing::GROW)
-        .padding(Edges::xy(EDGE, space::S8))
-        .gap(space::S8);
-    let mut enter = None;
-    let mut page = None;
-    let scope = view.breakdown_scope();
-    let nav = &mut view.breakdown;
-    let mut up = false;
-    let mut refresh = false;
-    ui.container(Id::new("breakdown"), &body, |ui| {
-        ui.container(Id::new("breakdown-actions"), &controls, |ui| {
-            up = button(
-                ui,
-                styles,
-                None,
-                Id::new("up"),
-                Button::new(Kind::Ghost, "Up one level").enabled(!nav.at_root()),
-            );
-            refresh = button(
-                ui,
-                styles,
-                None,
-                Id::new("refresh"),
-                Button::new(Kind::Ghost, "Refresh time"),
-            );
-            if let Some(target) = nav
-                .answer()
-                .and_then(|root| nav.level(root))
-                .and_then(|row| row.turn.as_ref()?.target)
-                && button(
-                    ui,
-                    styles,
-                    None,
-                    Id::new("jump-turn"),
-                    Button::new(Kind::Ghost, "Show in transcript"),
-                )
-            {
-                out.jump = Some(target);
-            }
-        });
-        let Some(level) = nav.answer().and_then(|root| nav.level(root)) else {
-            calm(ui, styles, "Preparing timing breakdown…");
-            return;
-        };
-        let words = typed(styles, Type::UI, role::TEXT_2);
-        if let Some((start, end)) = scope {
-            let mut scope = String::from("Selected range · ");
-            crate::timeline::write_boundary(&mut scope, start);
-            scope.push_str(" → ");
-            crate::timeline::write_boundary(&mut scope, end);
-            ui.label(Id::new("breakdown-bounds"), &scope, &words, false);
-        }
-        ui.label_truncating(
-            Id::new("breakdown-title"),
-            if nav.at_root() {
-                "Turns ranked by activity time"
-            } else {
-                &level.key.label
-            },
-            &typed(styles, Type::UI.weight(600), role::TEXT),
-            Truncate::End,
-        );
-        let mut summary = String::with_capacity(100);
-        if let Some(turn) = &level.turn {
-            let window = turn.end.saturating_sub(turn.start);
-            write_duration(&mut summary, window);
-            summary.push_str(" turn window · ");
-            write_duration(&mut summary, turn.covered_ms);
-            summary.push_str(" covered · ");
-            write_duration(&mut summary, window.saturating_sub(turn.covered_ms));
-            summary.push_str(" unattributed");
-        } else if !nav.at_root() {
-            write_duration(&mut summary, level.inclusive_ms);
-            summary.push_str(" summed elapsed");
-        } else {
-            summary.push_str("Overlap adds to activity time. Coverage counts each moment once.");
-        }
-        ui.label(Id::new("breakdown-summary"), &summary, &words, true);
-        let count = level.children.len();
-        if count == 0 {
-            calm(
-                ui,
-                styles,
-                if nav.at_root() {
-                    "No turns in this range"
-                } else {
-                    "No finer timing recorded"
-                },
-            );
-            return;
-        }
-        let current = nav.page.min((count - 1) / PAGE);
-        let from = current * PAGE;
-        let end = (from + PAGE).min(count);
-        let duration = |frame: &ev_live::timeline::graph::GraphFrame| {
-            frame
-                .turn
-                .as_ref()
-                .map_or(frame.inclusive_ms, |turn| turn.activity_ms)
-        };
-        let max = duration(&level.children[0]).max(1);
-        let scroll = Style::column()
-            .size(Sizing::GROW, Sizing::GROW)
-            .gap(space::S4);
-        ui.scroll(nav.list_id().with(from as u64), &scroll, |ui| {
-            for (offset, row) in level.children[from..end].iter().enumerate() {
-                let index = from + offset;
-                let id = crate::timeline::breakdown::row_id(
-                    &row.key,
-                    row.turn.as_ref().map(|t| t.entry),
-                );
-                let fill = if ui.hovered() == Some(ui.scoped(id)) {
-                    role::FILL_2
-                } else {
-                    role::FILL_1
-                };
-                let style = Style::row()
-                    .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
-                    .align(Align::Start, Align::Center)
-                    .gap(space::S8)
-                    .padding(Edges::xy(space::S8, 0.0))
-                    .radius(radius::CONTROL)
-                    .fill(Paint::indexed(fill));
-                let mut time = String::new();
-                write_duration(&mut time, duration(row));
-                let label = row.key.label.as_ref();
-                let content = |ui: &mut Ui| {
-                    let left =
-                        Style::column().size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT);
-                    ui.container(Id::new("name"), &left, |ui| {
-                        ui.label_truncating(
-                            Id::new("text"),
-                            label,
-                            &typed(styles, Type::UI, role::TEXT),
-                            Truncate::End,
-                        );
-                    });
-                    #[allow(clippy::cast_precision_loss)] // ratio for a 72-point visual scale
-                    let width = 72.0 * (duration(row) as f64 / max as f64) as f32;
-                    ui.container(
-                        Id::new("meter"),
-                        &Style::row()
-                            .size(Sizing::Fixed(72.0), Sizing::Fixed(4.0))
-                            .fill(Paint::indexed(role::FILL_2)),
-                        |ui| {
-                            let ink = row
-                                .key
-                                .kind
-                                .map_or(Paint::indexed(role::TEXT_2), crate::timeline::paint::fill);
-                            ui.container(
-                                Id::new("amount"),
-                                &Style::row()
-                                    .size(Sizing::Fixed(width), Sizing::GROW)
-                                    .fill(ink),
-                                |_| {},
-                            );
-                        },
-                    );
-                    ui.label(Id::new("time"), &time, &words, false);
-                    ui.label(
-                        Id::new("more"),
-                        if row.turn.is_some() || !row.children.is_empty() {
-                            "›"
-                        } else {
-                            " "
-                        },
-                        &words,
-                        false,
-                    );
-                };
-                if row.turn.is_some() || !row.children.is_empty() {
-                    if ui
-                        .control(id, Role::Button, label, &style, |ui, _| content(ui))
-                        .clicked()
-                    {
-                        enter = Some(index);
-                    }
-                } else {
-                    ui.container(id, &style, content);
-                }
-            }
-        });
-        ui.container(Id::new("breakdown-pages"), &controls, |ui| {
-            if button(
-                ui,
-                styles,
-                None,
-                Id::new("previous"),
-                Button::new(Kind::Ghost, "Previous").enabled(current > 0),
-            ) {
-                page = Some(current.saturating_sub(1));
-            }
-            ui.label(
-                Id::new("page"),
-                &format!("{}–{} of {count}", from + 1, end),
-                &words,
-                false,
-            );
-            if button(
-                ui,
-                styles,
-                None,
-                Id::new("next"),
-                Button::new(Kind::Ghost, "Next").enabled(end < count),
-            ) {
-                page = Some(current + 1);
-            }
-        });
-    });
-    if up {
-        nav.up();
-    }
-    if refresh {
-        nav.refresh();
-    }
-    if let Some(page) = page {
-        nav.page = page;
-    }
-    if let Some(index) = enter {
-        nav.enter(index);
-    }
-    if up || refresh || page.is_some() || enter.is_some() {
-        ui.request_frame();
     }
 }
 

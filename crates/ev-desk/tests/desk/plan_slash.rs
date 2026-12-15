@@ -10,6 +10,9 @@ use common::plan::{calm, planning};
 use ev_desk::chrome::composer::{Aim, Composer};
 use ev_live::{Command, GoalCommand, RequestError};
 
+const UNKNOWN: &str =
+    "Delivery is unknown. Check the feed before choosing Retry with the original draft.";
+
 fn composer(rig: &mut Rig) -> &mut Composer {
     &mut rig.desk().feed().expect("feed").composer
 }
@@ -98,7 +101,7 @@ fn the_plan_chip_does_what_the_separator_does() {
 }
 
 #[test]
-fn a_running_turn_refuses_plan_mode_in_the_servers_words_and_sends_nothing() {
+fn a_running_turn_accepts_plan_selection_without_losing_the_draft() {
     let text = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../ev-protocol/tests/fixtures/idle.jsonl"
@@ -108,17 +111,110 @@ fn a_running_turn_refuses_plan_mode_in_the_servers_words_and_sends_nothing() {
     let (mut rig, bus) = Rig::with_bus(&running);
     rig.cmd('l', ev_host::code::L);
     rig.type_text("/plan draft it");
-    assert_eq!(
-        composer(&mut rig).notice(),
-        Some("Plan mode requires an idle, open session; stop or finish pending work first")
+    rig.settle("asked", |_| !bus.sent().is_empty());
+    assert_eq!(composer(&mut rig).field.text(), "draft it");
+    assert_eq!(bus.sent(), [Command::Planning { enabled: true }]);
+}
+
+#[test]
+fn a_pending_plan_queues_enter_but_explicit_steer_names_the_open_turn() {
+    let prefix = include_str!("../../../ev-protocol/tests/fixtures/idle.jsonl")
+        .lines()
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let journal = format!(
+        "{prefix}\n{}",
+        r#"{"seq":5,"time":"2026-10-18T10:00:01Z","type":"planning","planning":{"enabled":true}}"#
     );
-    assert_eq!(
-        composer(&mut rig).field.text(),
-        "draft it",
-        "the words stay"
-    );
-    assert_eq!(composer(&mut rig).aim(), None, "no mode color");
-    assert_eq!(bus.sent(), []);
+    for steer in [false, true] {
+        let (mut rig, bus) = Rig::with_bus(&journal);
+        rig.cmd('l', ev_host::code::L);
+        rig.type_text("my draft");
+        if steer {
+            rig.click_label("Steer current turn");
+        } else {
+            rig.enter(false);
+        }
+        rig.settle("message request", |_| !bus.sent().is_empty());
+        match &bus.sent()[0] {
+            Command::Steer { turn, text, .. } if steer => {
+                assert_eq!(turn, "t1");
+                assert_eq!(text, "my draft");
+            }
+            Command::Submit { mode, text, .. } if !steer => {
+                assert_eq!(*mode, ev_live::SubmitMode::Queue);
+                assert_eq!(text, "my draft");
+            }
+            command => panic!("unexpected command: {command:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_send_during_plan_confirmation_queues_only_for_a_matching_receipt() {
+    let prefix = include_str!("../../../ev-protocol/tests/fixtures/idle.jsonl")
+        .lines()
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let event =
+        r#"{"seq":5,"time":"2026-10-18T10:00:01Z","type":"planning","planning":{"enabled":true}}"#;
+    for (feed_first, next_turn, flipped, lineage, refused) in [
+        (false, false, false, "fixture", false),
+        (true, false, false, "fixture", false),
+        (true, true, false, "fixture", false),
+        (true, false, true, "fixture", false),
+        (false, false, false, "old", false),
+        (false, false, false, "fixture", true),
+    ] {
+        let (mut rig, bus) = Rig::with_bus(&prefix);
+        bus.plan_receipt(5, lineage);
+        bus.hold(true);
+        rig.cmd('l', ev_host::code::L);
+        rig.type_text("/plan my draft");
+        bus.await_entered(1);
+        rig.enter(false);
+        assert_eq!(composer(&mut rig).field.text(), "my draft");
+        assert!(bus.sent().is_empty());
+        if feed_first {
+            bus.append(event);
+            if next_turn {
+                bus.append(concat!(
+                    r#"{"seq":6,"time":"2026-10-18T10:00:02Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#, "\n",
+                    r#"{"seq":7,"time":"2026-10-18T10:00:03Z","type":"turn.start","turn_start":{"id":"t2"}}"#,
+                ));
+            }
+            if flipped {
+                bus.append(r#"{"seq":6,"time":"2026-10-18T10:00:02Z","type":"planning","planning":{"enabled":false}}"#);
+            }
+            rig.settle("planning feed caught up", |desk| {
+                desk.feed().unwrap().facts().seq
+                    >= if next_turn {
+                        7
+                    } else if flipped {
+                        6
+                    } else {
+                        5
+                    }
+            });
+        }
+        if refused {
+            bus.refuse("Plan refused");
+        }
+        bus.hold(false);
+        if refused || lineage == "old" || flipped {
+            rig.settle("Plan request reached the owner", |_| !bus.sent().is_empty());
+            rig.answers_consumed();
+            assert_eq!(composer(&mut rig).field.text(), "my draft");
+            assert_eq!(bus.sent().len(), 1);
+        } else {
+            rig.settle("staged queue request", |_| bus.sent().len() == 2);
+            assert!(
+                matches!(&bus.sent()[1], Command::PlanQueue { lineage, text, expected_planning: true, .. } if lineage == "fixture" && text == "my draft")
+            );
+        }
+    }
 }
 
 #[test]
@@ -193,4 +289,225 @@ fn goal_mode_sets_the_text_as_the_objective_and_backspace_leaves_it() {
         desk.feed()
             .is_some_and(|f| f.composer.field.is_empty() && f.composer.aim().is_none())
     });
+}
+
+#[test]
+fn uncertain_staged_queue_requires_explicit_retry_before_steer() {
+    let prefix = include_str!("../../../ev-protocol/tests/fixtures/idle.jsonl")
+        .lines()
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (accepted, forget) in [(false, false), (true, false), (false, true)] {
+        let (mut rig, bus) = Rig::with_bus(&prefix);
+        bus.plan_receipt(5, "fixture");
+        bus.fail_plan_queue(ev_live::RequestError::Uncertain("reply lost".into()));
+        bus.hold(true);
+        rig.cmd('l', ev_host::code::L);
+        rig.type_text("/plan my draft");
+        bus.await_entered(1);
+        rig.enter(false);
+        bus.hold(false);
+        bus.append(r#"{"seq":5,"time":"2026-10-18T10:00:01Z","type":"planning","planning":{"enabled":true}}"#);
+        rig.settle("queue uncertain", |_| bus.sent().len() == 2);
+        rig.answers_consumed();
+        assert_eq!(composer(&mut rig).error(), Some(UNKNOWN));
+        let first = bus.sent()[1].clone();
+        let id = match &first {
+            Command::PlanQueue { id, .. } => id.clone(),
+            command => panic!("{command:?}"),
+        };
+        if accepted {
+            bus.append(&format!(r#"{{"seq":6,"time":"2026-10-18T10:00:02Z","type":"input","input":{{"id":"{id}","mode":"queue","text":"my draft","plan_only":true}}}}"#));
+            rig.settle("queued event", |desk| desk.feed().unwrap().facts().seq >= 6);
+        }
+        rig.click_label("Steer current turn");
+        rig.pump();
+        assert_eq!(
+            bus.sent().len(),
+            2,
+            "steer must not retry or replace the queue"
+        );
+        assert_eq!(composer(&mut rig).field.text(), "my draft");
+        if forget {
+            composer(&mut rig).field.set_text("different draft");
+            rig.pump();
+            rig.click_label("Steer current turn");
+            rig.pump();
+            assert_eq!(bus.sent().len(), 2);
+            rig.click_label("Forget queue retry");
+            rig.pump();
+            assert_eq!(bus.sent().len(), 2);
+            rig.click_label("Confirm forget queue retry");
+            rig.pump();
+            assert_eq!(bus.sent().len(), 2);
+            rig.click_label("Steer current turn");
+            rig.settle("explicit new steer", |_| bus.sent().len() == 3);
+            assert!(
+                matches!(&bus.sent()[2], Command::Steer { text, turn, .. } if text == "different draft" && turn == "t1")
+            );
+            continue;
+        }
+        if !accepted {
+            composer(&mut rig).staged.effort = "high".into();
+            bus.fail_plan_queue(RequestError::new("retry refused"));
+        }
+        rig.click_label("Retry queue");
+        rig.pump();
+        rig.settle("queue retry", |_| bus.sent().len() >= 3);
+        assert_eq!(bus.sent()[2], first);
+        rig.answers_consumed();
+        if !accepted {
+            assert_eq!(composer(&mut rig).error(), Some(UNKNOWN));
+            assert_eq!(
+                composer(&mut rig).staged.effort,
+                "high",
+                "recovery must leave the next-message picker intact"
+            );
+            rig.click_label("Retry queue");
+            rig.settle("second queue retry", |_| bus.sent().len() >= 4);
+            assert_eq!(bus.sent()[3], first);
+        }
+    }
+}
+
+#[test]
+fn same_frame_plan_text_and_enter_stages_until_plan_is_confirmed() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
+    bus.plan_receipt(18, "fixture");
+    bus.hold(true);
+    rig.cmd('l', ev_host::code::L);
+    rig.queue_paste(Some("/plan my draft"), None);
+    rig.send(ev_host::Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::Enter)
+            .with_code(ev_host::code::RETURN),
+    ));
+    rig.pump();
+    bus.await_entered(1);
+    assert_eq!(composer(&mut rig).field.text(), "my draft");
+    assert!(bus.sent().is_empty());
+    bus.hold(false);
+    rig.settle("planning request and staged draft", |_| {
+        bus.sent().len() == 2
+    });
+    assert_eq!(bus.sent()[0], Command::Planning { enabled: true });
+    assert!(
+        matches!(&bus.sent()[1], Command::PlanQueue { text, expected_planning: true, .. } if text == "my draft")
+    );
+}
+
+#[test]
+fn enter_during_pending_leave_queues_after_its_own_receipt() {
+    let (mut rig, bus) = Rig::with_bus(&planning(None));
+    bus.plan_receipt(19, "fixture");
+    bus.hold(true);
+    rig.cmd('l', ev_host::code::L);
+    backspace(&mut rig);
+    bus.await_entered(1);
+    rig.type_text("draft");
+    rig.enter(false);
+    assert!(bus.sent().is_empty());
+    bus.hold(false);
+    rig.settle("leave and staged draft", |_| bus.sent().len() == 2);
+    assert_eq!(bus.sent()[0], Command::Planning { enabled: false });
+    assert!(
+        matches!(&bus.sent()[1], Command::PlanQueue { text, expected_planning: false, .. } if text == "draft")
+    );
+}
+
+#[test]
+fn same_frame_plan_draft_does_not_queue_after_a_pending_leave() {
+    let (mut rig, bus) = Rig::with_bus(&planning(None));
+    bus.plan_receipt(19, "fixture");
+    bus.hold(true);
+    rig.cmd('l', ev_host::code::L);
+    backspace(&mut rig);
+    bus.await_entered(1);
+    rig.queue_paste(Some("/plan draft"), None);
+    rig.send(ev_host::Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::Enter)
+            .with_code(ev_host::code::RETURN),
+    ));
+    rig.pump();
+    assert_eq!(composer(&mut rig).field.text(), "draft");
+    bus.hold(false);
+    rig.settle("leave reply", |_| !bus.sent().is_empty());
+    rig.answers_consumed();
+    bus.append(r#"{"seq":19,"time":"2026-10-18T10:07:01Z","type":"planning","planning":{"enabled":false}}"#);
+    rig.settle("leave event", |desk| desk.feed().unwrap().facts().seq >= 19);
+    rig.answers_consumed();
+    assert_eq!(bus.sent(), [Command::Planning { enabled: false }]);
+    assert_eq!(composer(&mut rig).field.text(), "draft");
+}
+
+#[test]
+fn pending_plan_selection_controls_backspace_and_superseded_aim() {
+    let prefix = include_str!("../../../ev-protocol/tests/fixtures/idle.jsonl")
+        .lines()
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let pending = format!(
+        "{prefix}\n{}",
+        r#"{"seq":5,"time":"2026-10-18T10:00:01Z","type":"planning","planning":{"enabled":true}}"#
+    );
+    let (mut rig, bus) = Rig::with_bus(&pending);
+    rig.cmd('l', ev_host::code::L);
+    backspace(&mut rig);
+    rig.settle("cancel pending Plan", |_| !bus.sent().is_empty());
+    assert_eq!(bus.sent(), [Command::Planning { enabled: false }]);
+
+    let (mut rig, bus) = Rig::with_bus(&prefix);
+    bus.plan_receipt(5, "fixture");
+    bus.hold(true);
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("/plan draft");
+    bus.await_entered(1);
+    bus.append(concat!(
+        r#"{"seq":5,"time":"2026-10-18T10:00:01Z","type":"planning","planning":{"enabled":true}}"#,
+        "\n",
+        r#"{"seq":6,"time":"2026-10-18T10:00:02Z","type":"planning","planning":{"enabled":false}}"#
+    ));
+    rig.settle("superseding selection", |desk| {
+        desk.feed().unwrap().facts().seq >= 6
+    });
+    bus.hold(false);
+    rig.settle("selection reply", |_| !bus.sent().is_empty());
+    rig.answers_consumed();
+    assert_eq!(composer(&mut rig).aim(), None);
+    assert_eq!(composer(&mut rig).field.text(), "draft");
+}
+
+#[test]
+fn uncertain_explicit_steer_cannot_be_replaced_by_queue() {
+    let prefix = include_str!("../../../ev-protocol/tests/fixtures/idle.jsonl")
+        .lines()
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let journal = format!(
+        "{prefix}\n{}",
+        r#"{"seq":5,"time":"2026-10-18T10:00:01Z","type":"planning","planning":{"enabled":true}}"#
+    );
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    bus.fail(RequestError::Uncertain("reply lost".into()));
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("draft");
+    rig.click_label("Steer current turn");
+    rig.settle("first steer", |_| !bus.sent().is_empty());
+    rig.answers_consumed();
+    assert_eq!(composer(&mut rig).error(), Some(UNKNOWN));
+    let first = bus.sent()[0].clone();
+    assert!(matches!(&first, Command::Steer { turn, .. } if turn == "t1"));
+    rig.key(
+        ev_host::Key::Enter,
+        ev_host::Modifiers::META,
+        ev_host::code::RETURN,
+    );
+    rig.pump();
+    assert_eq!(bus.sent().len(), 1);
+    rig.click_label("Retry steer");
+    rig.pump();
+    rig.settle("same steer retry", |_| bus.sent().len() >= 2);
+    assert_eq!(bus.sent()[1], first);
 }

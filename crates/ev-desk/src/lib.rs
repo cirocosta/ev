@@ -51,6 +51,7 @@ pub mod icons;
 pub mod inbox;
 pub mod instance;
 pub mod keys;
+mod local;
 pub mod log;
 mod machine_ops;
 pub mod md_preview;

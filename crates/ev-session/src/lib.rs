@@ -33,6 +33,7 @@ mod prompts;
 mod questions;
 mod read_budget;
 mod runtime;
+mod save_attachment;
 mod session_update;
 pub(crate) use read_budget::ReadBudget;
 mod summaries;
@@ -754,6 +755,20 @@ impl Manager {
         lock(&self.marks).note(id);
     }
     fn insert_loaded(&self, id: &str, session: &Arc<Session>) {
+        // pin plain local directories before the session can run a turn.
+        // managed roots may not exist yet; pin those after workspace verification.
+        let cwd = {
+            let owner = lock(&session.inner);
+            let description = &owner.state.session;
+            (!managed(description)
+                && !description["discovery"].is_object()
+                && !description["pod"].is_object()
+                && !owner.state.closed)
+                .then(|| PathBuf::from(text(description, "cwd")))
+        };
+        if let Some(cwd) = cwd {
+            let _ = save_attachment::WorkspaceRoot::pinned(&session.attachment_root, &cwd);
+        }
         lock(&self.stamped).loaded.insert(id.to_owned());
         lock(&self.sessions).insert(id.to_owned(), session.clone());
         // a listing between the two lines above stamps anew and lists the
@@ -1481,6 +1496,7 @@ pub struct Session {
     subscriber_walk: session_perf::SubscriberWalk,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
+    attachment_root: OnceLock<save_attachment::WorkspaceRoot>,
     /// Optional decoder help, used only after releasing the owner lock.
     skill_matches: Mutex<ev_protocol::authority::SkillMatches>,
     blob_lock: Mutex<()>,
@@ -1741,6 +1757,7 @@ impl Session {
             subscriber_walk: session_perf::SubscriberWalk::default(),
             config: manager.config.clone(),
             tools: OnceLock::new(),
+            attachment_root: OnceLock::new(),
             skill_matches: Mutex::default(),
             blob_lock: Mutex::new(()),
             checkpoint: Mutex::new(()),
@@ -2020,7 +2037,7 @@ impl Session {
         })
     }
     pub fn submit(self: &Arc<Self>, client: &str, input: Input) -> Result<()> {
-        self.submit_input(client, input, None)
+        self.submit_input(client, input, None, None)
     }
 
     pub fn submit_plan_input(
@@ -2028,7 +2045,11 @@ impl Session {
         client: &str,
         input: Input,
         lineage: &str,
+        expected_planning: Option<bool>,
     ) -> Result<()> {
+        if expected_planning.is_some() && input.mode != ev_protocol::QUEUE {
+            return Err(SessionError::invalid("a staged Plan draft must be queued"));
+        }
         if input.implementation.is_some()
             || input.plan_revision.is_some()
             || input.review.is_some()
@@ -2041,7 +2062,7 @@ impl Session {
                 "Plan input requires ordinary nonempty input",
             ));
         }
-        self.submit_input(client, input, Some(lineage))
+        self.submit_input(client, input, Some(lineage), expected_planning)
     }
 
     fn prepare_input(input: &mut Input) -> Result<()> {
@@ -2071,6 +2092,7 @@ impl Session {
         client: &str,
         mut input: Input,
         lineage: Option<&str>,
+        expected_planning: Option<bool>,
     ) -> Result<()> {
         validate_id(&input.id)?;
         input.check_plan_revision().map_err(SessionError::invalid)?;
@@ -2133,14 +2155,14 @@ impl Session {
         if let Some(seq) = owner.state.view.input_source(&input.id) {
             return resubmitted_input(&owner, seq, &input, lineage.is_some());
         }
-        if lineage.is_some()
-            && !owner
-                .state
-                .view
-                .planning
-                .as_ref()
-                .is_some_and(|mode| mode.enabled)
-        {
+        // recover a recorded input above before checking the current selection.
+        if let Some(expected) = expected_planning {
+            if owner.state.view.planning_selected() != expected {
+                return Err(SessionError::conflict(
+                    "Plan selection changed before the draft was queued",
+                ));
+            }
+        } else if lineage.is_some() && !owner.state.view.planning_enabled() {
             return Err(SessionError::conflict("Plan mode is no longer on"));
         }
         // any input clears a pause, so a resume may find its turn no longer
@@ -2570,23 +2592,27 @@ impl Session {
         self.verify_workspace()?;
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
-        owner
+        check_loaded(&owner)?;
+        if let Some(why) = owner.state.view.planning_selection_blocker() {
+            return Err(SessionError::conflict(why));
+        }
+        // An accepted implementation must open before a mode change can affect it.
+        if owner
             .state
-            .view
-            .planning_switch_ready()
-            .map_err(SessionError::conflict)?;
+            .queue()
+            .iter()
+            .any(|input| input.implementation.is_some())
+        {
+            return Err(SessionError::conflict(
+                "wait for the accepted implementation to start",
+            ));
+        }
         if owner.saving {
             return Err(SessionError::conflict(
                 "wait for the file save before changing Plan mode",
             ));
         }
-        if owner
-            .state
-            .view
-            .planning
-            .as_ref()
-            .is_some_and(|mode| mode.enabled == enabled)
-        {
+        if owner.state.view.planning_selected() == enabled {
             return Ok((owner.state.last_seq, owner.journal.lineage.clone()));
         }
         self.append(

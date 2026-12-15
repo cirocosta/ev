@@ -91,6 +91,7 @@ pub(super) async fn run(
         return;
     };
     let seq = AtomicU64::new(after);
+    let lineage = std::sync::Mutex::new(None);
     let mut jitter = Jitter::new();
     let mut connected_once = false;
     loop {
@@ -108,33 +109,32 @@ pub(super) async fn run(
         let origin = inner
             .registry
             .follow_origin(&session.machine, route.generation);
-        let stream = transport.follow_batches(
-            &session.id,
-            seq.load(Ordering::Acquire),
-            cancel.clone(),
-            |signals| {
+        let cursor = (seq.load(Ordering::Acquire), lineage.lock().unwrap().clone());
+        let stream =
+            transport.follow_batches_from(&session.id, cursor, cancel.clone(), |signals| {
                 let next = cursor_after(seq.load(Ordering::Acquire), &signals);
                 let mut batch = Batch::now(signals.into_iter().map(Signal::from).collect());
-                let connected = batch
-                    .signals
-                    .iter()
-                    .any(|signal| matches!(signal, Signal::Connected));
-                let reset = batch
-                    .signals
-                    .iter()
-                    .any(|signal| matches!(signal, Signal::Reset));
+                // The first connection for another session on this route
+                // shares the existing capability check. A reconnect may be
+                // talking to a replacement server at the same address.
+                let connected = matches!(batch.signals.first(), Some(Signal::Connected));
+                let reset = matches!(batch.signals.first(), Some(Signal::Reset));
                 if reset || (connected && connected_once) {
                     inner
                         .registry
                         .reset_capabilities(&session.machine, generation);
                 }
-                connected_once |= connected;
-                if matches!(batch.signals.as_slice(), [Signal::Connected])
-                    && let Some(origin) = &origin
-                {
+                if reset || connected {
+                    connected_once = connected;
+                }
+                if connected && let Some(origin) = &origin {
                     batch.signals.push(Signal::FollowOrigin(Arc::clone(origin)));
                 }
-                let (out, cancel, seq) = (&out, &cancel, &seq);
+                let journal = batch.signals.iter().find_map(|signal| match signal {
+                    Signal::Lineage(id) => Some(id.to_string()),
+                    _ => None,
+                });
+                let (out, cancel, seq, lineage) = (&out, &cancel, &seq, &lineage);
                 async move {
                     // awaiting a full channel is the back-pressure.
                     let sent = tokio::select! {
@@ -143,13 +143,15 @@ pub(super) async fn run(
                     };
                     if sent {
                         seq.store(next, Ordering::Release);
+                        if let Some(id) = journal {
+                            *lineage.lock().unwrap() = Some(id);
+                        }
                         ControlFlow::Continue(())
                     } else {
                         ControlFlow::Break(())
                     }
                 }
-            },
-        );
+            });
         tokio::pin!(stream);
         let result = loop {
             tokio::select! {

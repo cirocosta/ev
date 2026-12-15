@@ -336,6 +336,35 @@ fn a_pending_file_approval_shows_the_proposal_live_and_on_resume() {
 }
 
 #[test]
+fn plan_preview_distinguishes_the_presented_revision_from_new_edits() {
+    client_notice_case("plan_preview");
+}
+
+#[test]
+fn a_pending_plan_preview_allows_goal_commands_and_drops_results_from_the_old_session() {
+    pty_script(
+        include_str!("approval_pty.py"),
+        &[&ev_protocol::API.to_string(), "preview"],
+    );
+}
+
+#[test]
+fn refreshed_goal_state_is_not_required_to_protect_a_goal_draft() {
+    pty_script(
+        include_str!("approval_pty.py"),
+        &[&ev_protocol::API.to_string(), "goal-draft"],
+    );
+}
+
+#[test]
+fn an_unseen_goal_cannot_be_overwritten_by_a_stale_start() {
+    pty_script(
+        include_str!("approval_pty.py"),
+        &[&ev_protocol::API.to_string(), "goal-start"],
+    );
+}
+
+#[test]
 fn a_clipped_shell_draft_names_the_action_before_enter() {
     client_notice_case("shell_draft");
 }
@@ -453,6 +482,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
             self.stream({'content':'fixture-answer'}, 'stop')
         elif 'READ-BACK' in text:
             self.stream({'content':'**Passed** all the tests without retries.'}, 'stop')
+        elif 'PLAN-PREVIEW' in text and not any(m.get('role') == 'tool' for m in body['messages']):
+            self.stream({'tool_calls':[{'index':0,'id':'present','type':'function','function':{'name':'present_plan','arguments':'{}'}}]}, 'tool_calls')
         elif 'HANG' in text:
             time.sleep(60)
         elif 'PARTIAL' in text:
@@ -947,7 +978,7 @@ def question_outage():
     ended(process, 'local quit with disconnected question')
 
 def status_freshness():
-    import socketserver
+    import contextlib, socketserver
     process = client()
     wait(lambda: 'session:' in text() and session(session_id())['status'] == 'idle', 'new session')
     sid = session_id()
@@ -955,6 +986,11 @@ def status_freshness():
     request('POST', path+'/commands', {'type':'control.claim'})
     wait(lambda: '[observing]' in text(), 'observer owns the running client')
     assert session(sid)['controller'] == 'observer-qa'
+    # The standby must identify the same journal to resume at this cursor.
+    with contextlib.closing(UnixHTTP('localhost')) as stream:
+        stream.request('GET', path+'/events?after=0', headers={'X-Ev-Client':'observer-qa'})
+        lineage = stream.getresponse().getheader('X-Ev-Lineage')
+        assert lineage
     server.kill()
     server.wait()
     wait(lambda: '[disconnected]' in text(), 'lost the follow')
@@ -974,6 +1010,7 @@ def status_freshness():
                 return
             self.send_response(200)
             self.send_header('Content-Type', 'application/x-ndjson')
+            self.send_header('X-Ev-Lineage', lineage)
             self.end_headers()
             self.wfile.write(json.dumps({'type':'ping'}).encode()+b'\n')
             if live.wait(15):
@@ -1087,7 +1124,7 @@ def settings():
     # a malformed command stays editable and names its accepted arguments.
     mark = len(raw)
     os.write(master, b'/plan typo\r')
-    wait(lambda: 'usage: /plan [on|off|implement]; draft kept' in text(mark), 'specific usage')
+    wait(lambda: 'usage: /plan [on|off|show|implement]; draft kept' in text(mark), 'specific usage')
     os.write(master, b'\x17on\r')
     wait(lambda: 'ev: plan mode on' in text(mark), 'correct the same draft')
     enter(b'/plan off', 'ev: plan mode off')
@@ -1160,6 +1197,42 @@ def skills():
     assert 'private skill body' not in text(), text()
     os.write(master, b'\x04')
     ended(process, 'skill session')
+
+def plan_preview():
+    process = client()
+    wait(lambda: 'session:' in text() and session(session_id())['status'] == 'idle', 'new session')
+    sid = session_id()
+    enter(b'/plan on', 'ev: plan mode on')
+    directory = os.path.join(root, '.ev.local', 'plans')
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, sid+'.md')
+    with open(path, 'w', encoding='utf-8') as file:
+        file.write('# Fixture plan\n\n**Check** the file.\n')
+    enter(b'PLAN-PREVIEW', 'plan presented: /plan show')
+    mark = len(raw)
+    enter(b'/plan show', 'Presented plan · /plan implement')
+    wait(lambda: 'Check the file.' in text(mark), 'rendered plan')
+    assert '**Check**' not in text(mark), text(mark)
+    assert text(mark).index('Check the file.') < text(mark).index('Presented plan'), text(mark)
+    with open(path, 'a', encoding='utf-8') as file:
+        file.write('\nNew saved work.\n')
+    mark = len(raw)
+    enter(b'/plan show', 'Plan changed since presentation')
+    wait(lambda: 'New saved work.' in text(mark), 'new revision')
+    assert text(mark).index('New saved work.') < text(mark).index('Plan changed'), text(mark)
+    enter(b'/plan implement', 'plan changed; review and present it again')
+    assert not session(sid).get('goal'), session(sid)
+    os.write(master, b'\x04')
+    ended(process, 'plan session')
+    mark = len(raw)
+    observer = client('resume', '--observe', sid)
+    wait(lambda: '[observing; planning]' in text(mark), 'observer')
+    enter(b'/plan show', 'Plan changed since presentation')
+    with open(path, 'a', encoding='utf-8') as file:
+        file.write('Additional plan text.\n' * 1000)
+    enter(b'/plan show', 'Plan preview shortened')
+    os.write(master, b'\x04')
+    ended(observer, 'plan observer')
 
 def zero_columns():
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 0, 0, 0, 0))

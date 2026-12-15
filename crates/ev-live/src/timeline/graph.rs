@@ -11,11 +11,13 @@ use ev_protocol::ToolCall;
 use rustc_hash::FxHashMap;
 
 use super::{Kind, Node, SessionTimeline, Span};
+use crate::RowId;
 use crate::directory::SessionKey;
 use crate::row::tools::argument;
 
 mod walk;
 use walk::{Result, Walk};
+pub mod flame;
 mod job;
 pub(crate) use job::{Fact, Inputs, Numeric};
 pub use job::{GraphQuery, GraphSnapshot};
@@ -25,6 +27,19 @@ mod probe;
 pub use probe::DropProbe;
 #[cfg(feature = "probe")]
 pub use probe::{GraphGate, GraphPhase, GraphProbe, GraphWork};
+
+static UNATTRIBUTED: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("Unattributed within turns"));
+
+static PHASES: LazyLock<[Arc<str>; 5]> = LazyLock::new(|| {
+    [
+        "Before first output",
+        "After first output",
+        "Before process start",
+        "Process lifetime",
+        "After measured exit",
+    ]
+    .map(Arc::from)
+});
 
 static LABELS: LazyLock<[Arc<str>; 9]> = LazyLock::new(|| {
     [
@@ -53,7 +68,8 @@ mod tests;
 pub enum GraphMeta {
     #[default]
     Span,
-    Command(Arc<str>),
+    Command(Arc<str>, Arc<str>, Option<Arc<str>>),
+    FirstOutput(i64),
     Files(Arc<str>),
     Search(Arc<str>),
     Subagent(Arc<str>),
@@ -68,7 +84,12 @@ impl GraphMeta {
                 .map_or_else(|| Arc::clone(hint), |(at, _)| Arc::from(&hint[..at]))
         };
         match call.name.as_str() {
-            "shell" => Self::Command(shell_key(call, hint)),
+            "shell" => Self::Command(
+                shell_key(call, hint),
+                call.id.as_str().into(),
+                matches!(argument(call, "action"), "" | "run")
+                    .then(|| Arc::from(argument(call, "command"))),
+            ),
             "read_file" | "edit_file" | "write_file" => Self::Files(clipped_hint()),
             "glob_files" | "grep_files" => Self::Search(clipped_hint()),
             "subagent" => Self::Subagent(clipped_hint()),
@@ -78,12 +99,12 @@ impl GraphMeta {
 
     fn keys(&self, span: &Span) -> (GraphKey, Option<&Arc<str>>) {
         let (label, operation) = match self {
-            Self::Command(label) => (&LABELS[0], Some(label)),
+            Self::Command(label, _, _) => (&LABELS[0], Some(label)),
             Self::Files(label) => (&LABELS[1], Some(label)),
             Self::Search(label) => (&LABELS[2], Some(label)),
             Self::Subagent(label) => (&LABELS[3], Some(label)),
             Self::Tool(label) => (&LABELS[4], Some(label)),
-            Self::Span => (
+            Self::Span | Self::FirstOutput(_) => (
                 match span.kind {
                     Kind::Model | Kind::Turn => &span.label,
                     Kind::Compact => &LABELS[5],
@@ -98,6 +119,7 @@ impl GraphMeta {
             GraphKey {
                 kind: Some(span.kind),
                 label: Arc::clone(label),
+                identity: None,
             },
             operation.filter(|s| !s.is_empty()),
         )
@@ -107,8 +129,8 @@ impl GraphMeta {
     #[cfg(any(test, feature = "perf"))]
     pub(crate) fn operation(&self) -> Option<&Arc<str>> {
         match self {
-            Self::Span => None,
-            Self::Command(s)
+            Self::Span | Self::FirstOutput(_) => None,
+            Self::Command(s, _, _)
             | Self::Files(s)
             | Self::Search(s)
             | Self::Subagent(s)
@@ -154,6 +176,8 @@ fn shell_key(call: &ToolCall, hint: &Arc<str>) -> Arc<str> {
 pub struct GraphKey {
     pub kind: Option<Kind>,
     pub label: Arc<str>,
+    /// Exact shell script for grouping; labels remain bounded.
+    pub identity: Option<Arc<str>>,
 }
 
 /// Aggregate and inclusive milliseconds. Children are sorted stably by
@@ -163,6 +187,8 @@ pub struct GraphFrame {
     pub key: GraphKey,
     pub aggregate_ms: i64,
     pub inclusive_ms: i64,
+    /// Unique transcript destination, only in the owner journal.
+    pub target: Option<RowId>,
     /// Present only for an individual turn, not an operation group.
     pub turn: Option<TurnTiming>,
     pub children: Vec<GraphFrame>,
@@ -209,6 +235,35 @@ fn aggregate_walk(
     as_of: i64,
     walk: &mut Walk<'_>,
 ) -> Result<GraphFrame> {
+    profile_walk(
+        root_key,
+        root,
+        children,
+        range,
+        as_of,
+        Grouping::Turns,
+        walk,
+    )
+    .map(|(frame, _)| frame)
+}
+
+/// Which ownership path the profile groups. Chart is a separate projection.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Grouping {
+    #[default]
+    HotPaths,
+    Turns,
+}
+
+fn profile_walk(
+    root_key: &SessionKey,
+    root: &SessionTimeline,
+    children: &[GraphChild<'_>],
+    range: Option<(i64, i64)>,
+    as_of: i64,
+    group: Grouping,
+    walk: &mut Walk<'_>,
+) -> Result<(GraphFrame, i64)> {
     walk.check()?;
     let mut indexed = FxHashMap::default();
     for child in children {
@@ -227,8 +282,11 @@ fn aggregate_walk(
     let mut output = Builder::new(GraphKey {
         kind: None,
         label: "session".into(),
+        identity: None,
     });
     let range = range.unwrap_or((i64::MIN, i64::MAX));
+    let mut earliest = i64::MAX;
+    let mut latest = i64::MIN;
     for turn in &root.turns {
         walk.visit()?;
         let Some(head) = turn.nodes.first() else {
@@ -237,40 +295,66 @@ fn aggregate_walk(
         let Some(clip) = clipped(&head.span, range, as_of) else {
             continue;
         };
+        earliest = earliest.min(clip.0);
+        latest = latest.max(clip.1);
         let mut frame = Builder::new(GraphKey {
             kind: Some(Kind::Turn),
             label: Arc::clone(&head.span.label),
+            identity: None,
         });
         frame.inclusive_ms = duration(clip);
         let mut coverage = Vec::new();
         context.add(
             &mut frame,
             &turn.nodes[1..],
+            root,
             clip,
             true,
             &mut coverage,
             walk,
         )?;
-        let activity_ms = coverage
-            .iter()
-            .fold(0i64, |sum, &clip| sum.saturating_add(duration(clip)));
-        frame.turn = Some(TurnTiming {
-            entry: turn.entry,
-            start: clip.0,
-            end: clip.1,
-            covered_ms: union(&mut coverage, walk)?,
-            activity_ms,
-            target: head.span.target,
-        });
-        frame.aggregate_ms = frame.child_sum(walk)?;
-        output.children.push(frame);
+        let activity_ms = if group == Grouping::Turns {
+            coverage
+                .iter()
+                .fold(0i64, |sum, &clip| sum.saturating_add(duration(clip)))
+        } else {
+            0
+        };
+        let covered_ms = union(&mut coverage, walk)?;
+        if group == Grouping::HotPaths {
+            for child in frame.children {
+                output.merge(child, walk)?;
+            }
+            let unobserved = frame.inclusive_ms.saturating_sub(covered_ms);
+            if unobserved > 0 {
+                let mut unknown = Builder::new(GraphKey {
+                    kind: None,
+                    label: Arc::clone(&UNATTRIBUTED),
+                    identity: None,
+                });
+                unknown.inclusive_ms = unobserved;
+                unknown.aggregate_ms = unobserved;
+                output.merge(unknown, walk)?;
+            }
+        } else {
+            frame.turn = Some(TurnTiming {
+                entry: turn.entry,
+                start: clip.0,
+                end: clip.1,
+                covered_ms,
+                activity_ms,
+                target: head.span.target,
+            });
+            frame.aggregate_ms = frame.child_sum(walk)?;
+            output.children.push(frame);
+        }
     }
     output.aggregate_ms = output.child_sum(walk)?;
     for child in &output.children {
         walk.visit()?;
         output.inclusive_ms = output.inclusive_ms.saturating_add(child.inclusive_ms);
     }
-    output.finish(walk)
+    Ok((output.finish(walk)?, latest.saturating_sub(earliest).max(0)))
 }
 
 struct Context<'a> {
@@ -282,10 +366,12 @@ struct Context<'a> {
 impl Context<'_> {
     // nodes are the existing depth-1/2 pre-order, not an arbitrary source tree.
     // coverage returns immediate invocation intervals, flattening child turns.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn add(
         &self,
         parent: &mut Builder,
         nodes: &[Node],
+        owner: &SessionTimeline,
         range: (i64, i64),
         external: bool,
         coverage: &mut Vec<(i64, i64)>,
@@ -308,7 +394,7 @@ impl Context<'_> {
                 continue;
             };
             if node.span.kind == Kind::Turn {
-                self.add(parent, descendants, clip, external, coverage, walk)?;
+                self.add(parent, descendants, owner, clip, external, coverage, walk)?;
                 continue;
             }
             coverage.push(clip);
@@ -318,9 +404,14 @@ impl Context<'_> {
                 label: operation
                     .cloned()
                     .unwrap_or_else(|| Arc::clone(&group_key.label)),
+                identity: match &node.graph {
+                    GraphMeta::Command(_, _, identity) => identity.clone(),
+                    _ => None,
+                },
             });
             leaf.aggregate_ms = duration(clip);
             leaf.inclusive_ms = duration(clip);
+            leaf.target = external.then_some(node.span.target).flatten();
             let mut covered = Vec::new();
             let child =
                 external
@@ -336,7 +427,15 @@ impl Context<'_> {
                     });
             let has_children =
                 !descendants.is_empty() || child.is_some_and(|c| !c.turns.is_empty());
-            self.add(&mut leaf, descendants, clip, external, &mut covered, walk)?;
+            self.add(
+                &mut leaf,
+                descendants,
+                owner,
+                clip,
+                external,
+                &mut covered,
+                walk,
+            )?;
             if let Some(child) = child {
                 for turn in &child.turns {
                     walk.visit()?;
@@ -344,9 +443,20 @@ impl Context<'_> {
                         continue;
                     };
                     if let Some(clip) = clipped(&head.span, clip, self.as_of) {
-                        self.add(&mut leaf, &turn.nodes[1..], clip, false, &mut covered, walk)?;
+                        self.add(
+                            &mut leaf,
+                            &turn.nodes[1..],
+                            child,
+                            clip,
+                            false,
+                            &mut covered,
+                            walk,
+                        )?;
                     }
                 }
+            }
+            if !has_children {
+                phase_spans(node, owner, clip, &mut leaf, walk)?;
             }
             if has_children {
                 let own = duration(clip).saturating_sub(union(&mut covered, walk)?);
@@ -354,9 +464,11 @@ impl Context<'_> {
                     let mut waiting = Builder::new(GraphKey {
                         kind: group_key.kind,
                         label: Arc::clone(&LABELS[8]),
+                        identity: None,
                     });
                     waiting.aggregate_ms = own;
                     waiting.inclusive_ms = own;
+                    waiting.target = leaf.target;
                     leaf.merge(waiting, walk)?;
                 }
             }
@@ -365,6 +477,7 @@ impl Context<'_> {
                 let mut group = Builder::new(group_key);
                 group.aggregate_ms = leaf.aggregate_ms;
                 group.inclusive_ms = leaf.inclusive_ms;
+                group.target = leaf.target;
                 group.merge(leaf, walk)?;
                 group
             } else {
@@ -376,11 +489,60 @@ impl Context<'_> {
     }
 }
 
+/// Split a measured invocation only when its own evidence supplies a valid
+/// boundary. Clip the pieces separately; no inferred CPU or transport time.
+fn phase_spans(
+    node: &Node,
+    owner: &SessionTimeline,
+    clip: (i64, i64),
+    leaf: &mut Builder,
+    walk: &mut Walk<'_>,
+) -> Result<()> {
+    let start = node.span.start;
+    let end = node.span.end;
+    let target = leaf.target;
+    let mut add = |label: usize, kind: Kind, from: i64, to: i64| {
+        let ms = duration((from.max(clip.0), to.min(clip.1))).max(0);
+        if ms == 0 {
+            return Ok(());
+        }
+        let mut phase = Builder::new(GraphKey {
+            kind: Some(kind),
+            label: Arc::clone(&PHASES[label]),
+            identity: None,
+        });
+        phase.aggregate_ms = ms;
+        phase.inclusive_ms = ms;
+        phase.target = target;
+        leaf.merge(phase, walk)
+    };
+    match &node.graph {
+        GraphMeta::FirstOutput(at) if start < *at && *at < end && !node.span.open => {
+            add(0, Kind::Model, start, *at)?;
+            add(1, Kind::Model, *at, end)?;
+        }
+        GraphMeta::Command(_, call, _) if node.span.kind == Kind::Shell && !node.span.open => {
+            if let Some(Some((spawn, exit))) = owner.measured_shells.get(call)
+                && start <= *spawn
+                && spawn < exit
+                && *exit <= end
+            {
+                add(2, Kind::Shell, start, *spawn)?;
+                add(3, Kind::Process, *spawn, *exit)?;
+                add(4, Kind::Shell, *exit, end)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 struct Builder {
     key: GraphKey,
     aggregate_ms: i64,
     inclusive_ms: i64,
     turn: Option<TurnTiming>,
+    target: Option<RowId>,
     children: Vec<Builder>,
     index: FxHashMap<GraphKey, usize>,
 }
@@ -392,6 +554,7 @@ impl Builder {
             aggregate_ms: 0,
             inclusive_ms: 0,
             turn: None,
+            target: None,
             children: Vec::new(),
             index: FxHashMap::default(),
         }
@@ -403,6 +566,7 @@ impl Builder {
             let same = &mut self.children[at];
             same.aggregate_ms = same.aggregate_ms.saturating_add(other.aggregate_ms);
             same.inclusive_ms = same.inclusive_ms.saturating_add(other.inclusive_ms);
+            same.target = same.target.filter(|id| Some(*id) == other.target);
             for child in other.children {
                 same.merge(child, walk)?;
             }
@@ -445,6 +609,7 @@ impl Builder {
             aggregate_ms: self.aggregate_ms,
             inclusive_ms: self.inclusive_ms,
             turn: self.turn,
+            target: self.target,
             children,
         })
     }

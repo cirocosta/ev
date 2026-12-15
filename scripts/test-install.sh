@@ -5,13 +5,14 @@ set -eu
 PLATFORMS='linux-amd64 linux-arm64 darwin-amd64 darwin-arm64'
 
 write_fixtures() {
-    mkdir -p "$fixture/scripts" "$work/commands"
+    mkdir -p "$fixture/scripts" "$fixture/packaging/macos" "$work/commands"
+    cp "$root/packaging/macos/bundle.sh" "$fixture/packaging/macos/"
     cp "$root/Makefile" "$fixture/Makefile"
     cp "$root/scripts/install.sh" "$fixture/scripts/install.sh"
     cat >"$work/commands/cargo" <<'EOF'
 #!/bin/sh
 set -eu
-printf '%s | bundle=%s | debug=%s incremental=%s\n' "$*" "${EV_WORKER_BUNDLE_ID-}" "${CARGO_PROFILE_RELEASE_DEBUG-}" "${CARGO_INCREMENTAL-}" >> "$INSTALL_TEST_ROOT/cargo.log"
+printf '%s | bundle=%s | debug=%s incremental=%s release_incremental=%s dist_incremental=%s\n' "$*" "${EV_WORKER_BUNDLE_ID-}" "${CARGO_PROFILE_RELEASE_DEBUG-}" "${CARGO_INCREMENTAL-}" "${CARGO_PROFILE_RELEASE_INCREMENTAL-}" "${CARGO_PROFILE_DIST_INCREMENTAL-}" >> "$INSTALL_TEST_ROOT/cargo.log"
 case "$1" in
     run) printf '%s\n' fixture-bundle ;;
     build)
@@ -20,6 +21,7 @@ case "$1" in
         case "$profile" in dev|test) profile=debug ;; esac
         case " $* " in
             *' -p ev-cli '*) output="$CARGO_TARGET_DIR/$profile/ev" ;;
+            *' -p ev-desk '*) output="$CARGO_TARGET_DIR/$profile/ev-view" ;;
             *) echo 'unexpected fixture Cargo package' >&2; exit 91 ;;
         esac
         mkdir -p "$(dirname -- "$output")"
@@ -78,6 +80,7 @@ test_plain_install() {
     run_make install || fail 'plain make install'
     native_only
     [ ! -e "$work/docker.log" ] && [ ! -e "$work/producer.log" ] || fail 'native install accessed Docker or worker producer'
+    grep -Fx 'build --profile release -p ev-cli | bundle= | debug= incremental= release_incremental= dist_incremental=' "$work/cargo.log" >/dev/null || fail 'plain CLI profile or environment'
     echo 'PASS plain make install installs only ev without Docker'
 }
 
@@ -129,6 +132,30 @@ test_worker_production() {
     echo 'PASS explicit worker production remains available and cleans owned artifacts'
 }
 
+# the bundle invokes make install recursively; stop at the first binary check
+# after observing the effective Cargo profile and environment in both builds.
+test_package_profiles() {
+    cat >"$work/commands/uname" <<'EOF'
+#!/bin/sh
+case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; *) exit 1 ;; esac
+EOF
+    cat >"$work/commands/lipo" <<'EOF'
+#!/bin/sh
+exit 90
+EOF
+    cat >"$fixture/packaging/macos/signing.sh" <<'EOF'
+#!/bin/sh
+printf '%s\n' '-'
+EOF
+    chmod +x "$work/commands/uname" "$work/commands/lipo" "$fixture/packaging/macos/signing.sh"
+    if run_make macos-app; then fail 'fixture binary check unexpectedly succeeded'; fi
+    grep -Fx 'build --profile dist -p ev-desk | bundle= | debug= incremental= release_incremental= dist_incremental=' "$work/cargo.log" >/dev/null || fail 'package viewer profile or environment'
+    grep -Fx 'build --profile dist -p ev-cli | bundle= | debug= incremental= release_incremental= dist_incremental=' "$work/cargo.log" >/dev/null || fail 'package CLI profile or environment'
+    grep -F 'must contain only the native arm64 slice' "$work/stderr" >/dev/null || fail 'package did not reach the fixture binary check'
+    rm "$work/commands/uname" "$work/commands/lipo"
+    echo 'PASS package viewer and staged CLI use dist without incremental overrides'
+}
+
 test_cli_profiles() {
     local profile
     for profile in dev test dist; do
@@ -153,11 +180,12 @@ main() {
     export PATH="$work/commands:$PATH"
     export BINDIR="$work/installed binaries"
     export CARGO_TARGET_DIR="$work/build target"
-    unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_TEST_DOCKER_READY
+    unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_TEST_DOCKER_READY EV_WORKER_BUNDLE_ID
+    unset CARGO_INCREMENTAL CARGO_PROFILE_RELEASE_INCREMENTAL CARGO_PROFILE_DIST_INCREMENTAL CARGO_PROFILE_RELEASE_DEBUG CLI_PROFILE VIEW_PROFILE
     # test-local-app-install.sh covers the app that macOS adds by default.
     export INSTALL_VIEW=
     for test in test_dev_install test_plain_install test_direct_installer test_prebuilt_workers \
-        test_docker_preflight test_conflicting_workers test_worker_production test_cli_profiles; do
+        test_docker_preflight test_conflicting_workers test_worker_production test_cli_profiles test_package_profiles; do
         reset
         "$test"
     done

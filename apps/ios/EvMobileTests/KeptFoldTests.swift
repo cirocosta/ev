@@ -27,8 +27,10 @@ private func freshModel() throws -> SessionModel {
 func keptRecordsAreFoldedWithTheActorFreeBetweenSlices() async throws {
     let model = try freshModel()
     let mine = model.beginFollowing()
+    let reconnect = model.planningReconnect
     var seen: [UInt64] = []
-    let whole = try await model.fold(kept: keptLog(5000), as: mine) { seen.append(model.transcript.cursor) }
+    var budget = 0
+    let whole = try await model.fold(kept: keptLog(5000), as: mine, reconnect: reconnect, sincePause: &budget) { seen.append(model.transcript.cursor) }
     let slice = UInt64(SessionModel.slice)
     #expect(whole && model.transcript.cursor == 5000)
     #expect(seen == Array(stride(from: slice, to: 5000, by: Int(slice))))
@@ -41,7 +43,9 @@ func keptRecordsAreFoldedWithTheActorFreeBetweenSlices() async throws {
 func aFoldStopsWhenANewerFollowerTakesOver() async throws {
     let model = try freshModel()
     let mine = model.beginFollowing()
-    let whole = try await model.fold(kept: keptLog(1000), as: mine) { _ = model.beginFollowing() }
+    let reconnect = model.planningReconnect
+    var budget = 0
+    let whole = try await model.fold(kept: keptLog(1000), as: mine, reconnect: reconnect, sincePause: &budget) { _ = model.beginFollowing() }
     #expect(!whole)
     #expect(model.transcript.cursor == UInt64(SessionModel.slice))
 }
@@ -54,11 +58,39 @@ func aFoldStopsWhenANewerFollowerTakesOver() async throws {
 func aFoldStopsWhenItsTaskIsCancelled() async throws {
     let model = try freshModel()
     let mine = model.beginFollowing()
+    let reconnect = model.planningReconnect
     let kept = try keptLog(1000)
     let fold = Task { @MainActor in
-        await model.fold(kept: kept, as: mine) { withUnsafeCurrentTask { $0?.cancel() } }
+        var budget = 0
+        return await model.fold(kept: kept, as: mine, reconnect: reconnect, sincePause: &budget) { withUnsafeCurrentTask { $0?.cancel() } }
     }
     #expect(await !fold.value)
     #expect(model.transcript.cursor == UInt64(SessionModel.slice))
     #expect(model.follower == mine)
+}
+
+@MainActor
+@Test(arguments: ["continue", "takeover", "reconnect"])
+func keptChunksShareTheBudgetAndStopWhenTheFollowerChanges(interruption: String) async throws {
+    let model = try freshModel()
+    let mine = model.beginFollowing()
+    let reconnect = model.planningReconnect
+    let events = try keptLog(320)
+    var budget = 0
+    var paused: [UInt64] = []
+
+    // The middle chunk crosses a slice boundary, the fourth starts on one.
+    for range in [0 ..< 64, 64 ..< 192, 192 ..< 256, 256 ..< 320] {
+        let folded = await model.fold(
+            kept: Array(events[range]), as: mine, reconnect: reconnect, sincePause: &budget
+        ) {
+            paused.append(model.transcript.cursor)
+            if interruption == "takeover" { _ = model.beginFollowing() }
+            if interruption == "reconnect" { model.reconcilePlanning() }
+        }
+        if !folded { break }
+    }
+    let stopped = interruption != "continue"
+    #expect(paused == (stopped ? [128] : [128, 256]))
+    #expect(model.transcript.cursor == (stopped ? 128 : 320))
 }

@@ -260,8 +260,9 @@ pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
         }];
     }
     let query = typed.to_lowercase();
-    let mut ranked: Vec<(u8, Entry)> = Vec::new();
-    let rank = |kind: Kind, name: &str| -> Option<u8> {
+    // keep catalogue order within each rank without building discarded rows
+    let mut ranked: [Vec<Entry>; 3] = Default::default();
+    let rank = |kind: Kind, name: &str| -> Option<usize> {
         let name = name.to_lowercase();
         // the kind's own word counts only once a `:` is typed: `@c` must
         // not match every machine because "machine:" holds a c
@@ -283,26 +284,28 @@ pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
         })
     };
     for (id, name) in catalog.projects.iter().filter(|(id, _)| !id.is_empty()) {
-        if let Some(r) = rank(Kind::Project, name) {
+        if let Some(r) = rank(Kind::Project, name)
+            && ranked[r].len() < MAX_ROWS
+        {
             let mention = Mention::Project {
                 id: id.clone(),
                 name: name.clone(),
             };
-            ranked.push((r, catalog.entry(name, "Project", mention)));
+            ranked[r].push(catalog.entry(name, "Project", mention));
         }
     }
     // one machine is no choice
     if catalog.machines.len() > 1 {
         for (name, _) in catalog.machines {
-            if let Some(r) = rank(Kind::Machine, name) {
+            if let Some(r) = rank(Kind::Machine, name)
+                && ranked[r].len() < MAX_ROWS
+            {
                 let mention = Mention::Machine(name.clone());
-                ranked.push((r, catalog.entry(name, "Machine", mention)));
+                ranked[r].push(catalog.entry(name, "Machine", mention));
             }
         }
     }
-    // stable: the catalog's own order within a rank
-    ranked.sort_by_key(|(r, _)| *r);
-    let mut rows: Vec<Entry> = ranked.into_iter().map(|(_, e)| e).take(MAX_ROWS).collect();
+    let mut rows: Vec<Entry> = ranked.into_iter().flatten().take(MAX_ROWS).collect();
     let refusal = catalog.refusal(Kind::Directory);
     if let Some(path) = typed.strip_prefix(Kind::Directory.prefix()) {
         if crate::start::check_path(path).is_ok() {
@@ -419,6 +422,30 @@ fn offers_directory(query: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_exact_match_outranks_a_full_prefix_bucket() {
+        let projects: Vec<_> = (0..24)
+            .map(|i| (i.to_string(), format!("alpha {i:02}")))
+            .collect();
+        let machines = [
+            ("alpha".into(), "Alpha".into()),
+            ("away".into(), "Away".into()),
+        ];
+        let catalog = Catalog {
+            machines: &machines,
+            projects: &projects,
+            taken: &[],
+            replacing: None,
+            recents: &[],
+        };
+        let rows = entries("alpha", &catalog);
+        assert_eq!(rows.len(), MAX_ROWS);
+        assert_eq!(rows[0].pick, Pick::Take(Mention::Machine("alpha".into())));
+        for (row, (_, name)) in rows[1..].iter().zip(&projects) {
+            assert_eq!(&row.label, name);
+        }
+    }
 
     #[test]
     fn the_pickers_source_kinds_are_the_references_prefixes() {

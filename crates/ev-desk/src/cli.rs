@@ -1,11 +1,8 @@
 //! The viewer's command line, parsed into a [`Command`] without I/O.
 //!
-//! Contract: the parser accepts exactly what `ev view` forwards to the
-//! viewer binary, which is one of the forms below. `ev view DIR` never
-//! reaches the viewer as a directory: `ev` creates the session and
-//! forwards `open --local ID`, so the `--` escape belongs to `ev`'s own
-//! parser. Anything else is a [`Error::Usage`] and the caller exits with
-//! status 2.
+//! `ev open` forwards a validated local path; `ev view` resolves or
+//! creates its session and forwards `open --local ID`. The public CLI
+//! handles its own `--` escape before handing either request to Desk.
 
 use std::fmt;
 
@@ -21,6 +18,7 @@ pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view 
 pub enum Launch {
     /// Open the window or bring it to the front.
     Activate,
+    Editor(crate::local::Open),
     /// Open the session with this id or id prefix, on any machine.
     Cluster(String),
     /// Open the session with this full id on the local server.
@@ -146,7 +144,7 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
     let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     match args.as_slice() {
         // a monitoring window keeps no workbench, shared or isolated.
-        ["--isolated-workbench", "monitor", ..] => Err(Error::Usage),
+        ["--isolated-workbench", "monitor" | "__local", ..] => Err(Error::Usage),
         ["--isolated-workbench", rest @ ..] if !rest.contains(&"--isolated-workbench") => {
             match parse(rest)? {
                 Command::Window(launch) => Ok(Command::IsolatedWindow(launch)),
@@ -154,6 +152,20 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
             }
         }
         [] => Ok(Command::Window(Launch::Activate)),
+        ["__local", kind @ ("file" | "directory"), path] => {
+            let target = crate::local::Open {
+                path: (*path).to_owned(),
+                kind: if *kind == "file" {
+                    crate::local::Kind::File
+                } else {
+                    crate::local::Kind::Directory
+                },
+            };
+            if !target.valid_path() {
+                return Err(Error::Usage);
+            }
+            Ok(Command::Window(Launch::Editor(target)))
+        }
         ["open", session] if !session.starts_with('-') => {
             Ok(Command::Window(Launch::Cluster((*session).to_owned())))
         }
@@ -315,6 +327,16 @@ mod tests {
 
     fn ok(args: &[&str]) -> Command {
         parse(args).unwrap_or_else(|error| panic!("{args:?}: {error}"))
+    }
+
+    #[test]
+    fn local_open_requires_one_absolute_path() {
+        assert!(matches!(
+            ok(&["__local", "file", "/tmp/a"]),
+            Command::Window(Launch::Editor(_))
+        ));
+        assert!(parse(&["__local", "file", "new", "/tmp/a"]).is_err());
+        assert!(parse(&["__local", "file", "relative"]).is_err());
     }
 
     #[test]

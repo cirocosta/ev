@@ -33,6 +33,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 rustix = { version = "1", features = ["process", "fs", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "time", "sync", "macros"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

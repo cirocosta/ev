@@ -59,7 +59,9 @@ mod websocket;
 pub use ssh::{SSHAlias, SSHAliases, SSHOperation, SSHRequest};
 
 use std::fmt;
-use std::io::{BufRead, Read};
+#[cfg(test)]
+use std::io::BufRead;
+use std::io::Read;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
@@ -255,6 +257,11 @@ impl Client {
     pub fn claim(&self, session: &str) -> Result<(), Error> {
         let claim = Command::Claim(command::Empty {});
         self.post_again(&commands(session), &encode(&claim)?)
+    }
+
+    /// Sends input once, so a lost reply remains visible to the caller.
+    pub fn submit_once(&self, session: &str, input: &Input) -> Result<(), Error> {
+        self.post(&commands(session), &Command::Input(input.into()))
     }
 
     /// Sends input. The server accepts an input id once, so a request
@@ -744,11 +751,7 @@ impl Client {
 
     /// Opens a stream of NDJSON lines, which may stay quiet for up to
     /// `SILENCE` between lines, and which `stop` may end.
-    pub(crate) fn stream(
-        &self,
-        path: &str,
-        stop: Option<&Stop>,
-    ) -> Result<Box<dyn BufRead + Send>, Error> {
+    pub(crate) fn stream(&self, path: &str, stop: Option<&Stop>) -> Result<http::Response, Error> {
         let waits = (HEAD_TIMEOUT, SILENCE);
         let response = match stop {
             Some(stop) => http::get_until(&self.endpoint, path, &self.id, waits, stop)?,
@@ -759,7 +762,7 @@ impl Client {
             response.body.take(64 << 10).read_to_end(&mut body)?;
             return Err(refusal(response.status, &body));
         }
-        Ok(response.body)
+        Ok(response)
     }
 }
 

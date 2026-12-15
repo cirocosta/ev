@@ -263,7 +263,21 @@ pub(crate) fn compute(call: &Call) -> Reply {
     let pools = call.app.sessions.compute_pools(refresh(call))?;
     Ok(json_response(json!({ "pools": pools })))
 }
-pub(crate) fn activity(call: &Call) -> Reply {
+pub(crate) fn activity(call: Call) -> Pending {
+    Box::pin(async move {
+        // Wait before taking a shared worker. Keep the turn through catalogue
+        // capture and cache update, even if the caller disconnects.
+        let turn = call.app.activity_turn.clone().lock_owned().await;
+        let permit = call.app.handlers.clone().acquire_owned().await;
+        blocking(permit, move || {
+            let _turn = turn;
+            activity_snapshot(&call)
+        })
+        .await
+    })
+}
+
+fn activity_snapshot(call: &Call) -> Reply {
     let app = &call.app;
     let now = chrono::Utc::now().fixed_offset();
     let since = crate::activity::since(call.query("since"), now)?;

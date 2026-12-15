@@ -85,8 +85,14 @@ fn the_mode_switch_and_the_handoff_go_out_as_theservers_commands() {
         Command::Planning { enabled: false },
         implement("in-1"),
     ] {
+        let selecting = matches!(command, Command::Planning { .. });
         let id = hub.request(&key, command);
-        assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
+        let outcome = outcome(&hub, &key, id);
+        if selecting {
+            assert!(matches!(outcome, Outcome::PlanningSaved(receipt) if receipt.seq == 1));
+        } else {
+            assert_eq!(outcome, Outcome::Accepted);
+        }
     }
     let bodies = server.commands("s1");
     assert_eq!(bodies[0], json!({"type": "planning.set", "enabled": true}));
@@ -100,6 +106,69 @@ fn the_mode_switch_and_the_handoff_go_out_as_theservers_commands() {
         handoff["implementation"],
         json!({"version": "v7", "content": "# Plan\nDo it.", "goal": true})
     );
+    hub.shutdown();
+}
+
+#[test]
+fn an_unresolved_staged_queue_can_retry_the_exact_guarded_input() {
+    for (fault, expected_planning) in [
+        (Fault::Drop, true),
+        (Fault::Refuse(503, "unavailable"), false),
+    ] {
+        let (server, hub, key) = rig();
+        let command = Command::PlanQueue {
+            id: "staged".into(),
+            text: "draft".into(),
+            lineage: "journal".into(),
+            expected_planning,
+            attachments: Vec::new(),
+        };
+        let body = json!({
+            "type": "input.submit_plan",
+            "lineage": "journal",
+            "expected_planning": expected_planning,
+            "input": {"id": "staged", "text": "draft", "mode": "queue"},
+        });
+
+        server.fault([fault]);
+        let id = hub.request(&key, command.clone());
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("expected an uncertain outcome");
+        };
+        assert!(error.is_uncertain(), "expected uncertain: {error}");
+        assert_eq!(server.commands("s1"), [body.clone()]);
+
+        // an older server rejects the unknown field; never send an unguarded fallback.
+        server.fault([Fault::Refuse(400, "invalid")]);
+        let id = hub.request(&key, command);
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("expected a definite refusal");
+        };
+        assert!(
+            !error.is_uncertain(),
+            "expected a definite refusal: {error}"
+        );
+        assert_eq!(server.commands("s1"), [body.clone(), body]);
+        hub.shutdown();
+    }
+}
+
+#[test]
+fn explicit_steer_names_the_turn_on_the_wire() {
+    let (server, hub, key) = rig();
+    let id = hub.request(
+        &key,
+        Command::Steer {
+            id: "steer-1".into(),
+            text: "adjust the current turn".into(),
+            turn: "turn-a".into(),
+            attachments: Vec::new(),
+        },
+    );
+    assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
+    let bodies = server.commands("s1");
+    assert_eq!(bodies[0]["mode"], "steer");
+    assert_eq!(bodies[0]["turn"], "turn-a");
     hub.shutdown();
 }
 
@@ -281,8 +350,65 @@ fn the_snapshot_names_the_mode_the_path_and_what_would_refuse_a_switch() {
         event(4, "turn.start", &json!({"id": "t1"})),
     ]);
     let busy = snap(&mut folder);
+    assert_eq!(busy.facts.planning_selection_blocker, None);
     assert_eq!(
         busy.facts.planning_busy,
         Some("Plan mode requires an idle, open session; stop or finish pending work first")
     );
+    let select = |seq, enabled| event(seq, "planning", &json!({"enabled":enabled}));
+    folder.apply([select(5, false)]);
+    let pending = snap(&mut folder);
+    assert_eq!(pending.facts.planning_pending, Some(false));
+    assert!(pending.facts.planning.as_ref().unwrap().enabled);
+    folder.apply([select(6, true)]);
+    assert_eq!(snap(&mut folder).facts.planning_pending, None);
+    folder.apply([
+        select(7, false),
+        event(8, "turn.end", &json!({"id":"t1","status":"done"})),
+        event(9, "turn.start", &json!({"id":"t2"})),
+    ]);
+    let next = snap(&mut folder);
+    assert_eq!(next.facts.planning_pending, None);
+    assert!(!next.facts.planning.as_ref().unwrap().enabled);
+}
+
+#[test]
+fn a_cut_ordinary_input_stays_uncertain_without_an_automatic_resend() {
+    for command in [
+        Command::Submit {
+            id: "queue".into(),
+            text: "draft".into(),
+            mode: ev_live::SubmitMode::Queue,
+            attachments: Vec::new(),
+        },
+        Command::Steer {
+            id: "steer".into(),
+            text: "draft".into(),
+            turn: "t1".into(),
+            attachments: Vec::new(),
+        },
+    ] {
+        let (server, hub, key) = rig();
+        server.fault([Fault::Drop]);
+        let id = hub.request(&key, command.clone());
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("expected uncertain outcome");
+        };
+        assert!(error.is_uncertain(), "{error}");
+        assert_eq!(server.commands("s1").len(), 1);
+        hub.shutdown();
+
+        let (server, hub, key) = rig();
+        server.fault([Fault::Refuse(409, "not_controller")]);
+        let id = hub.request(&key, command);
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("expected refusal");
+        };
+        assert!(
+            error.is_not_controller() && !error.is_uncertain(),
+            "{error}"
+        );
+        assert_eq!(server.commands("s1").len(), 1);
+        hub.shutdown();
+    }
 }

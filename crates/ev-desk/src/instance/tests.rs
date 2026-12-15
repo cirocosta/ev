@@ -73,6 +73,17 @@ fn two_owners_cannot_coexist() {
 }
 
 #[test]
+fn local_editor_has_an_independent_owner() {
+    let dir = scratch();
+    let workbench = identity(dir.path(), "home");
+    let local = workbench.clone().local();
+    assert_ne!(workbench.key(), local.key());
+    let _workbench = owner(&workbench);
+    let _local = owner(&local);
+    assert!(matches!(Instance::acquire(&local).unwrap(), Role::Other(_)));
+}
+
+#[test]
 fn every_request_kind_is_delivered_in_order() {
     let dir = scratch();
     let id = identity(dir.path(), "home");

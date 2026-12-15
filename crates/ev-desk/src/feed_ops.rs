@@ -390,8 +390,9 @@ impl Desk {
         let composer = &mut tab.data.composer;
         // Enter steers a running turn; Cmd-Enter queues; with no turn
         // both start one
+        let planning_queues = composer.planning_queues(&snap);
         let mode = |queue: bool| {
-            if snap.running && !queue {
+            if snap.running && !queue && !planning_queues {
                 Send::Steer
             } else {
                 Send::Queue
@@ -419,15 +420,35 @@ impl Desk {
             };
             revision == composer.field.revision()
                 && composer.submit_shell(hub, &key, blocked, pasted)
+        } else if out.aim == Some(composer::Aim::Plan) && out.submitted.is_some() {
+            // stage only if the Plan request below is admitted.
+            false
         } else if composer.aim() == Some(composer::Aim::Goal) {
             // in Goal mode Enter sets the box's text as the objective
             if out.submitted.is_some() {
                 goal = Some(composer.field.text().trim().to_owned());
             }
             false
+        } else if out.retry_input {
+            composer.retry_input(hub, &key, snap.closed)
+        } else if out.forget_input {
+            composer.forget_input_retry();
+            false
+        } else if let Some(turn) = &out.steer {
+            composer.submit(hub, &key, (Send::SteerTurn(turn.clone()), snap.closed))
         } else {
             !composer.shell_draft()
                 && out.submitted.is_some_and(|queue| {
+                    if !queue && composer.planning_request_waiting() {
+                        composer.stage_planning_send();
+                        return false;
+                    }
+                    if !queue && composer.planning_send_blocked() {
+                        composer.say(
+                            "Plan mode is not confirmed; draft kept. You can explicitly queue it.",
+                        );
+                        return false;
+                    }
                     if snap.human_shell_running && !queue {
                         composer
                             .say("Wait for the shell command to finish, or queue this message.");
@@ -521,7 +542,11 @@ impl Desk {
             self.run_slash_at(tab_index, *command, value.as_deref());
         }
         if out.aim == Some(composer::Aim::Plan) {
-            self.run_slash_at(tab_index, crate::slash::Command::Plan, None);
+            if out.submitted.is_some() {
+                self.run_slash_staging_plan_at(tab_index);
+            } else {
+                self.run_slash_at(tab_index, crate::slash::Command::Plan, None);
+            }
         }
         if out.leave_plan {
             self.run_slash_at(tab_index, crate::slash::Command::Plan, Some("off"));

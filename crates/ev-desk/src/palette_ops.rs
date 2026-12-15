@@ -127,7 +127,8 @@ impl Desk {
         }
         if self.palette.is_some() {
             self.close_palette();
-        } else if wanted != Scope::Files || self.tabs.active_tab().is_some() {
+        } else if wanted != Scope::Files || self.tabs.active_tab().is_some() || self.local.is_some()
+        {
             self.open_palette(wanted);
         }
     }
@@ -143,7 +144,8 @@ impl Desk {
         palette.context = self
             .command_resource()
             .and_then(|resource| self.resource_owner(resource))
-            .cloned();
+            .cloned()
+            .or_else(|| self.local.as_ref().map(|local| local.key.clone()));
         palette.origin = Some((self.panes.command(), self.command_resource()));
         palette.back = self.focused.kind();
         // the sessions come from the directory: the palette builds

@@ -17,7 +17,7 @@ impl Before {
     pub(super) fn capture(state: &State, event: &Event) -> Option<Self> {
         matches!(
             event.kind.as_str(),
-            crate::TYPE_PLANNING | crate::TYPE_GOAL | crate::TYPE_INPUT
+            crate::TYPE_PLANNING | crate::TYPE_GOAL | crate::TYPE_INPUT | crate::TYPE_TURN_END
         )
         .then(|| Self {
             planning: state.planning.as_ref().is_some_and(|plan| plan.enabled),
@@ -31,7 +31,7 @@ impl Before {
 
     pub(super) fn transition(self, state: &State, event: &Event) -> Option<ModeTransition> {
         match event.kind.as_str() {
-            crate::TYPE_PLANNING => {
+            crate::TYPE_PLANNING | crate::TYPE_TURN_END => {
                 let enabled = state.planning.as_ref().is_some_and(|plan| plan.enabled);
                 (enabled != self.planning).then_some(if enabled {
                     ModeTransition::PlanEntered

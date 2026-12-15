@@ -1398,6 +1398,11 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
     let goal = Command::GoalEdit(command::GoalEdit {
         objective: "ship it".into(),
         token_budget: Some(3000),
+        expect: Some(command::ExpectGoal::Matching {
+            id: "goal".into(),
+            objective: "previous wording".into(),
+            finished: false,
+        }),
     });
     let s = "a/b c";
 
@@ -1436,7 +1441,8 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
     );
     assert_eq!(
         asynchronous[1].1,
-        serde_json::json!({"type":"goal.edit","objective":"ship it","token_budget":3000})
+        serde_json::json!({"type":"goal.edit","objective":"ship it","token_budget":3000,
+            "expect":{"kind":"matching","id":"goal","objective":"previous wording"}})
     );
     assert_eq!(asynchronous[2].1, serde_json::Value::Null, "no body");
     assert_eq!((accepted_async.seq, accepted.seq), (5, 5));
@@ -2042,4 +2048,22 @@ fn split_lines_bounds_a_line_whole_or_in_pieces() {
         |len| split_lines::<()>(&mut pending, &vec![b'x'; len], "test", |_| unreachable!());
     assert!(unfinished(MAX_STREAM_LINE).unwrap().is_continue());
     assert!(too_large(unfinished(1).err()));
+}
+
+#[test]
+fn blocking_submit_once_does_not_hide_a_lost_reply_with_a_retry() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(
+        Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "cli",
+    );
+    let server = answer_in_turn(listener, vec![None, Some("409 Conflict")]);
+    let input = Input {
+        id: "stable".into(),
+        text: "draft".into(),
+        ..Default::default()
+    };
+    assert!(matches!(client.submit_once("s", &input), Err(Error::Io(_))));
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 1);
 }

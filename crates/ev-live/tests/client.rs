@@ -1746,7 +1746,7 @@ fn a_claim_then_the_command_succeeds_and_only_the_claim_takes_control() {
 }
 
 #[test]
-fn a_cut_submit_is_sent_again_with_the_same_input_id() {
+fn a_lost_unguarded_submit_is_not_resent_to_a_possible_replacement() {
     let server = FakeServer::start("alpha");
     server.set_journal(&id(1), fixture("idle"));
     let rig = rig(config(&server));
@@ -1765,12 +1765,17 @@ fn a_cut_submit_is_sent_again_with_the_same_input_id() {
         },
     );
     let bodies = server.commands(&id(1));
-    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[0]["id"], input);
-    assert_eq!(bodies[1]["id"], input);
-    assert_eq!(bodies[0]["mode"], "queue");
-    assert_eq!(bodies[1]["mode"], "queue");
-    assert!(rig.hub.requests().load().last_error(&key).is_none());
+    assert!(
+        rig.hub
+            .requests()
+            .load()
+            .last_error(&key)
+            .unwrap()
+            .error
+            .is_uncertain()
+    );
     rig.hub.shutdown();
 }
 

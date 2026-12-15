@@ -6,6 +6,65 @@ use std::borrow::Cow;
 
 use ev_protocol::{Event, TURN_DONE, Usage};
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
+
+/// Verifies a complete observed prefix before suppressing its replay.
+#[derive(Default)]
+pub struct History {
+    incarnation: Option<String>,
+    digest: Sha256,
+    replay: Option<(u64, [u8; 32])>,
+}
+
+impl History {
+    pub fn submitted(&mut self, incarnation: Option<&str>) {
+        self.incarnation = incarnation.filter(|id| !id.is_empty()).map(str::to_owned);
+    }
+
+    pub fn restart(&mut self, through: u64) -> bool {
+        if self.incarnation.is_none() || self.replay.is_some() || through == 0 {
+            return false;
+        }
+        self.replay = Some((through, self.digest.finalize_reset().into()));
+        true
+    }
+
+    pub fn replaying(
+        &mut self,
+        event: &Event,
+        state: &ev_protocol::State,
+        input: &str,
+    ) -> Result<bool, &'static str> {
+        if event.kind == ev_protocol::TYPE_LIVE
+            && self.incarnation.is_some()
+            && (self.replay.is_some() || !state.seen(input))
+        {
+            return Err("the recovered journal is missing accepted input or earlier records");
+        }
+        if !event.persisted() {
+            return Ok(self.replay.is_some());
+        }
+        if self
+            .incarnation
+            .as_deref()
+            .is_some_and(|id| state.session.incarnation.as_deref() != Some(id))
+        {
+            return Err("the session incarnation changed");
+        }
+        serde_json::to_writer(&mut self.digest, event)
+            .map_err(|_| "cannot verify the turn history")?;
+        let Some((through, expected)) = self.replay else {
+            return Ok(false);
+        };
+        if event.seq == through {
+            if self.digest.clone().finalize().as_slice() != expected {
+                return Err("the recovered turn differs from the observed history");
+            }
+            self.replay = None;
+        }
+        Ok(true)
+    }
+}
 
 /// The text of a message that answers, as `ev ask` prints it: an
 /// assistant's that calls no tool, without its marks and outer space.
@@ -119,6 +178,61 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[test]
+    fn replay_requires_the_same_complete_prefix_and_incarnation() {
+        let records = [
+            r#"{"seq":1,"time":"2026-10-31T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/","incarnation":"original"}}"#,
+            r#"{"seq":2,"time":"2026-10-31T00:00:01Z","type":"input","input":{"id":"mine","mode":"queue","text":"Fix issue"}}"#,
+            r#"{"seq":3,"time":"2026-10-31T00:00:02Z","type":"turn.start","turn_start":{"id":"turn"}}"#,
+            r#"{"seq":4,"time":"2026-10-31T00:00:03Z","type":"message","message":{"role":"user","input":"mine","text":"Fix issue"}}"#,
+        ];
+        let live: Event =
+            serde_json::from_str(r#"{"type":"live","time":"2026-10-31T00:00:00Z"}"#).unwrap();
+        for variant in ["same", "changed", "header", "replacement", "short"] {
+            let mut history = History::default();
+            let mut state = ev_protocol::State::default();
+            for (index, raw) in records.iter().enumerate() {
+                let event: Event = serde_json::from_str(raw).unwrap();
+                state.apply(&event).unwrap();
+                assert!(!history.replaying(&event, &state, "mine").unwrap());
+                if index == 0 {
+                    history.submitted(Some("original"));
+                }
+            }
+            assert!(history.restart(state.last_seq));
+            state = ev_protocol::State::default();
+            let mut rejected = false;
+            for (index, raw) in records.iter().enumerate() {
+                if variant == "short" && index == 3 {
+                    break;
+                }
+                let raw = match (variant, index) {
+                    ("changed", 3) => raw.replace("Fix issue", "changed"),
+                    ("header", 0) => raw.replace("\"cwd\":\"/\"", "\"cwd\":\"/changed\""),
+                    ("replacement", 0) => raw.replace("original", "replacement"),
+                    _ => raw.to_string(),
+                };
+                let event: Event = serde_json::from_str(&raw).unwrap();
+                state.apply(&event).unwrap();
+                match history.replaying(&event, &state, "mine") {
+                    Ok(true) => {}
+                    Ok(false) => panic!("record was not suppressed: {variant}"),
+                    Err(_) => {
+                        rejected = true;
+                        break;
+                    }
+                }
+            }
+            if !rejected {
+                rejected = history.replaying(&live, &state, "mine").is_err();
+            }
+            assert_eq!(rejected, variant != "same", "{variant}");
+        }
+        let mut legacy = History::default();
+        legacy.submitted(None);
+        assert!(!legacy.restart(1));
+    }
 
     fn event(kind: &str, field: &str, body: &Value) -> Event {
         serde_json::from_value(json!({

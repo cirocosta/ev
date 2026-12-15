@@ -345,7 +345,7 @@ pub fn definitions() -> Vec<ToolSpec> {
         ),
         spec(
             CONTEXT,
-            "Inspect this session's recorded instructions and tools or its projected conversation. Choose overview, instructions (after is a byte offset), tools, or messages (after is an item offset). The projection reports its model and whether it uses current provider configuration or saved settings. Encrypted checkpoints appear as an origin with empty text.",
+            "Inspect this session's recorded instructions and tools or its projected conversation. Choose overview, instructions (after is a byte offset), tools, or messages (after is an item offset). The projection reports its model and whether it uses current provider configuration or saved settings. Encrypted checkpoints appear as an origin with empty text. Message pages list delivered human uploads in order as attachment_descriptors (ref, name, mime, size), even when the model does not receive the pixels.",
             json!({"section":{"type":"string","enum":["overview","instructions","tools","messages"]},"after":after,"limit":limit}),
             &[],
         ),

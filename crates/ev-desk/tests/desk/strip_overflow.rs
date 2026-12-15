@@ -79,6 +79,35 @@ fn assert_fades(rig: &Rig, clip: [f32; 4], (left, right): (bool, bool)) {
 }
 
 #[test]
+fn selection_keeps_geometry_and_idle_resize_uses_current_width() {
+    let mut rig = Rig::new(calm(), 0);
+    rig.ready();
+    let keys: Vec<_> = (0..4).map(|n| key_of(&rig, n)).collect();
+    for key in &keys {
+        rig.desk().open_session(key);
+    }
+    rig.nudge();
+    rig.pump();
+    let before = tabs(&rig);
+    let plus = rig.center_of("Open view").unwrap();
+    rig.click(before[0].0 + 24.0, 18.0);
+    assert_eq!(rig.desk().active_key(), Some(&keys[0]));
+    assert_eq!(rig.center_of("Open view"), Some(plus));
+    assert_eq!(tabs(&rig), before);
+
+    let column = rig.desk().sidebar_width();
+    rig.send(Event::Resized {
+        size: (column + 620.0, 720.0),
+        scale: 2.0,
+    });
+    rig.pump();
+    let after = tabs(&rig);
+    assert!(after[0].1 < before[0].1);
+    let (x, w) = after[3];
+    assert!((rig.center_of("Open view").unwrap().x - x - w - 14.0).abs() < 0.5);
+}
+
+#[test]
 fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
@@ -87,6 +116,12 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     rig.nudge();
     rig.pump();
     assert_fades(&rig, [0.0; 4], (false, false));
+    let first = tabs(&rig)[0];
+    let plus = rig.center_of("Open view").expect("view menu button");
+    assert!((plus.x - first.0 - first.1 - 14.0).abs() < 0.5);
+    let column = rig.desk().sidebar_width();
+    let panel = column + 840.0;
+    rig.resize(panel, 720.0);
     for n in 1..12 {
         let key = key_of(&rig, n);
         rig.desk().open_session(&key);
@@ -95,22 +130,12 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     rig.pump();
     let shown = tabs(&rig);
     assert!(!shown.is_empty(), "the strip has tabs");
-    // the ones that are not selected shrank to 112, the selected one is
-    // never narrower than 160: past that the strip scrolls
-    let (last, others) = shown.split_last().expect("tabs");
-    for (_, width) in others {
-        assert!(
-            (width - 112.0).abs() < 0.5,
-            "tabs shrank to 112, not {width}"
-        );
+    for (_, width) in &shown {
+        assert!((width - 96.0).abs() < 0.5, "tabs shrank to 96, not {width}");
     }
-    assert!(last.1 >= 159.5, "the selected tab keeps {} points", last.1);
     // the strip scrolls: the last tab is the selected one and in view,
     // clear of the free end, and the first is scrolled out to the left of
     // the column
-    let column = rig.desk().sidebar_width();
-    // the strip ends at the window's edge: there is no panel beside it
-    let panel = 1200.0;
     let (x, w) = *shown.last().expect("a tab");
     assert!(x + w <= panel - 40.0, "the tab at {x}+{w} reaches the end");
     assert!(shown[0].0 < column, "the first tab is scrolled out");
@@ -163,4 +188,61 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     let first = tabs(&rig)[0].0;
     assert!(first >= column, "the first tab is back in view at {first}");
     assert_fades(&rig, clip, (false, true));
+}
+
+#[test]
+fn holding_a_tab_at_the_strip_edge_scrolls_until_release() {
+    use ev_host::{Button, Pointer, PointerKind};
+    use std::time::Duration;
+
+    let mut rig = Rig::new_paused(calm(), 0);
+    rig.ready();
+    rig.resize(720.0, 720.0);
+    for n in 0..10 {
+        let key = key_of(&rig, n);
+        rig.desk().open_session(&key);
+    }
+    rig.nudge();
+    rig.pump();
+    let column = rig.desk().sidebar_width();
+    for _ in 0..4 {
+        rig.send(Event::Scroll(
+            Scroll::new((1000.0, 0.0), ScrollUnit::Pixels).with_position((column + 100.0, 18.0)),
+        ));
+        rig.pump();
+    }
+    let (first, clip) = {
+        let geometry = rig.script.handler().geometry();
+        let node = geometry
+            .iter()
+            .filter(|node| node.role() == Role::Tab && node.rect().x >= column)
+            .min_by(|a, b| a.rect().x.total_cmp(&b.rect().x))
+            .unwrap();
+        (node.rect(), node.clip())
+    };
+    let pane = rig.desk().panes().command();
+    let order = rig.desk().panes().pane(pane).unwrap().tabs().to_vec();
+    let send = |rig: &mut Rig, kind, x| {
+        let mut pointer = Pointer::new(kind, (x, first.y + first.h / 2.0));
+        pointer.button = Some(Button::Left);
+        rig.send(Event::Pointer(pointer));
+    };
+    send(&mut rig, PointerKind::Down, first.x + 24.0);
+    let edge = clip.max().x - 4.0;
+    send(&mut rig, PointerKind::Moved, edge);
+    rig.script.frame(rig.window);
+    let before = tabs(&rig)[0].0;
+    for _ in 0..6 {
+        rig.script.advance(Duration::from_millis(40));
+        rig.script.frame(rig.window);
+    }
+    assert!(tabs(&rig)[0].0 < before, "held drag scrolls the strip");
+    assert_eq!(rig.desk().panes().pane(pane).unwrap().tabs(), order);
+    send(&mut rig, PointerKind::Up, edge);
+    rig.pump();
+    assert_ne!(rig.desk().panes().pane(pane).unwrap().tabs(), order);
+    let stopped = tabs(&rig)[0].0;
+    rig.script.advance(Duration::from_millis(100));
+    rig.script.frame_now(rig.window);
+    assert_eq!(tabs(&rig)[0].0, stopped, "release stops autoscroll");
 }

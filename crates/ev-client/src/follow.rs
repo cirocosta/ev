@@ -54,6 +54,8 @@ impl Backoff {
 pub enum Signal {
     /// A connection came up; the replay of missed events follows.
     Connected,
+    /// Journal lineage of the new connection, before replay records.
+    Lineage(String),
     /// The connection dropped; the follow reconnects after a delay.
     Lost(String),
     /// The server no longer has the events after the last sequence; the
@@ -131,9 +133,15 @@ impl Client {
         if session.is_empty() || !session.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err(Error::Invalid(format!("invalid session id {session:?}")));
         }
+        let mut lineage = None;
         loop {
-            let lost = match self.follow_once(session, &mut after, &mut backoff, &mut handle, stop)
-            {
+            let lost = match self.follow_once(
+                session,
+                (&mut after, &mut lineage),
+                &mut backoff,
+                &mut handle,
+                stop,
+            ) {
                 // a stop ends the connection, whose end then says nothing.
                 _ if stop.is_some_and(Stop::is_stopped) => return Ok(()),
                 Ok(End::Stop) => return Ok(()),
@@ -156,21 +164,32 @@ impl Client {
     fn follow_once(
         &self,
         session: &str,
-        after: &mut u64,
+        (after, lineage): (&mut u64, &mut Option<String>),
         backoff: &mut Backoff,
         handle: &mut impl FnMut(Signal) -> ControlFlow<()>,
         stop: Option<&Stop>,
     ) -> Result<End, Error> {
         let path = format!("/v1/sessions/{session}/events?after={after}");
-        let body = match self.stream(&path, stop) {
+        let response = match self.stream(&path, stop) {
             Err(err) if err.code() == Some("cursor") => return Ok(End::Reset),
             result => result?,
         };
+        let changed = lineage
+            .as_ref()
+            .is_some_and(|old| response.lineage.as_ref() != Some(old));
+        *lineage = response.lineage;
+        if changed && *after != 0 {
+            return Ok(End::Reset);
+        }
         backoff.reset();
-        if handle(Signal::Connected).is_break() {
+        if handle(Signal::Connected).is_break()
+            || lineage
+                .as_ref()
+                .is_some_and(|id| handle(Signal::Lineage(id.clone())).is_break())
+        {
             return Ok(End::Stop);
         }
-        if read_events(body, after, handle)? {
+        if read_events(response.body, after, handle)? {
             Ok(End::Stop)
         } else {
             Err(ended("event stream"))
@@ -511,7 +530,7 @@ impl Client {
             let err = match self.stream(path, None) {
                 Ok(body) => {
                     backoff.reset();
-                    match lines_until(body, what, &mut decode, &mut handle, stop) {
+                    match lines_until(body.body, what, &mut decode, &mut handle, stop) {
                         Ok(()) => return Ok(()),
                         Err(err) => err,
                     }
