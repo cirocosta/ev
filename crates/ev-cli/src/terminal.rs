@@ -825,48 +825,7 @@ impl<'a> Ui<'a> {
                 }
             }
             Failure::Input(input) if !self.state.seen(&input.id) => {
-                let prior_uncertain = self.retry_input_uncertain
-                    && self
-                        .retry_input
-                        .as_ref()
-                        .is_some_and(|retry| retry.id == input.id);
-                let refused = definitive_refusal(error) && !prior_uncertain;
-                let uncertain = prior_uncertain
-                    || (!definitive_refusal(error)
-                        && self.unconfirmed.iter().any(|(id, _)| *id == input.id));
-                if prior_uncertain && definitive_refusal(error) {
-                    self.print("ev: the earlier input is still unconfirmed; retry the original or check the feed")?;
-                }
-                // a first definitive refusal says the line did not arrive.
-                if refused {
-                    self.unconfirmed.retain(|(id, _)| *id != input.id);
-                    self.queued_here.remove(&input.id);
-                }
-                let spelling = if input.turn.is_some() {
-                    std::borrow::Cow::Owned(format!("/steer {}", input.text))
-                } else {
-                    commands::message_spelling(&input.text)
-                };
-                if self.draft.is_empty() {
-                    self.recover_draft(&spelling);
-                    self.draft.recovery = Some(Recovery::Input(input.id.clone()));
-                } else if *self.draft != *spelling {
-                    // a full queue leaves the text in the draft and out of history.
-                    // no clip: its notice would say the session holds this text.
-                    let end = input.text.floor_char_boundary(240);
-                    let more = if end < input.text.len() { "..." } else { "" };
-                    let text = &input.text[..end];
-                    self.emit(feed::block(
-                        " ",
-                        &format!("ev: not confirmed, and Up recalls it: {text:?}{more}"),
-                    ))?;
-                }
-                self.retry_input_uncertain = uncertain;
-                self.retry_plan_input = plan
-                    .as_ref()
-                    .filter(|_| !refused)
-                    .map(|(lineage, expected)| (input.id.clone(), lineage.clone(), *expected));
-                self.retry_input = (plan.is_none() || !refused).then_some(*input);
+                self.input_failed(*input, plan.as_ref(), error)?;
             }
             Failure::Reply(answer) => {
                 if let Some(draft) = self.pending_reply.as_mut().and_then(|p| p.draft.take()) {
@@ -880,6 +839,59 @@ impl<'a> Ui<'a> {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn input_failed(
+        &mut self,
+        input: Input,
+        plan: Option<&(String, bool)>,
+        error: &Error,
+    ) -> Result<()> {
+        let prior_uncertain = self.retry_input_uncertain
+            && self
+                .retry_input
+                .as_ref()
+                .is_some_and(|retry| retry.id == input.id);
+        let refused = definitive_refusal(error) && !prior_uncertain;
+        let uncertain = prior_uncertain
+            || (!definitive_refusal(error)
+                && self.unconfirmed.iter().any(|(id, _)| *id == input.id));
+        if prior_uncertain && definitive_refusal(error) {
+            self.print(
+                "ev: the earlier input is still unconfirmed; retry the original or check the feed",
+            )?;
+        }
+        // a first definitive refusal says the line did not arrive.
+        if refused {
+            self.unconfirmed.retain(|(id, _)| *id != input.id);
+            self.queued_here.remove(&input.id);
+        }
+        let spelling = if input.turn.is_some() {
+            std::borrow::Cow::Owned(format!("/steer {}", input.text))
+        } else {
+            commands::message_spelling(&input.text)
+        };
+        if self.draft.is_empty() {
+            self.recover_draft(&spelling);
+            self.draft.recovery = Some(Recovery::Input(input.id.clone()));
+        } else if *self.draft != *spelling {
+            // a full queue leaves the text in the draft and out of history.
+            // no clip: its notice would say the session holds this text.
+            let end = input.text.floor_char_boundary(240);
+            let more = if end < input.text.len() { "..." } else { "" };
+            let text = &input.text[..end];
+            self.emit(feed::block(
+                " ",
+                &format!("ev: not confirmed, and Up recalls it: {text:?}{more}"),
+            ))?;
+        }
+        self.retry_input_uncertain = uncertain;
+        self.retry_plan_input = plan
+            .as_ref()
+            .filter(|_| !refused)
+            .map(|(lineage, expected)| (input.id.clone(), lineage.clone(), *expected));
+        self.retry_input = (plan.is_none() || !refused).then_some(input);
         Ok(())
     }
 
@@ -907,6 +919,27 @@ impl<'a> Ui<'a> {
         } else {
             Ok(Paint::Unchanged)
         }
+    }
+
+    fn voice_signal(&mut self, signal: ev_client::VoiceSignal) -> Result<()> {
+        match signal {
+            ev_client::VoiceSignal::Frame(frame) => {
+                self.voice_disconnected = false;
+                if let Some(line) = self.voice.apply(frame, &self.session.id, self.passive) {
+                    self.print(&format!("ev: {line}"))?;
+                }
+            }
+            // the same server's loss is said once already; voice has
+            // more to add only for someone using it here.
+            ev_client::VoiceSignal::Lost(error) => {
+                if self.voice.here(&self.session.id)
+                    && !std::mem::replace(&mut self.voice_disconnected, true)
+                {
+                    self.print(&format!("ev: voice reconnecting: {error}"))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn update(&mut self, update: Update) -> Result<Paint> {
@@ -946,23 +979,7 @@ impl<'a> Ui<'a> {
             }
             Update::WatchVoice(client) => self.watch_voice(client),
             Update::VoiceEnded => self.voice_following = false,
-            Update::Voice(signal) => match *signal {
-                ev_client::VoiceSignal::Frame(frame) => {
-                    self.voice_disconnected = false;
-                    if let Some(line) = self.voice.apply(frame, &self.session.id, self.passive) {
-                        self.print(&format!("ev: {line}"))?;
-                    }
-                }
-                // the same server's loss is said once already; voice has
-                // more to add only for someone using it here.
-                ev_client::VoiceSignal::Lost(error) => {
-                    if self.voice.here(&self.session.id)
-                        && !std::mem::replace(&mut self.voice_disconnected, true)
-                    {
-                        self.print(&format!("ev: voice reconnecting: {error}"))?;
-                    }
-                }
-            },
+            Update::Voice(signal) => self.voice_signal(*signal)?,
             Update::Finished(completion) => self.finish_request(completion)?,
             Update::PlanningAccepted(receipt, enabled) => {
                 self.planning_waiting = false;
@@ -1424,18 +1441,7 @@ impl<'a> Ui<'a> {
                 }
             }
             ev_protocol::TYPE_CHILD_ACTIVITY => {
-                if self.live
-                    && let Some(activity) = event.child_activity
-                {
-                    if activity.failed {
-                        self.print_block(&feed::Block::new(
-                            feed::Kind::Detail,
-                            feed::block("!", &replay::child_activity(&activity)),
-                        ))?;
-                    } else {
-                        self.activity = replay::child_activity(&activity);
-                    }
-                }
+                self.child_event(event.child_activity.map(|activity| *activity))?;
             }
             "status" => {
                 if let Some(status) = event.status {
@@ -1464,6 +1470,22 @@ impl<'a> Ui<'a> {
                 Some(false) => "ev: Plan mode ends after this turn",
                 None => "ev: pending Plan mode change cancelled",
             })?;
+        }
+        Ok(())
+    }
+
+    fn child_event(&mut self, activity: Option<ev_protocol::ChildActivity>) -> Result<()> {
+        if self.live
+            && let Some(activity) = activity
+        {
+            if activity.failed {
+                self.print_block(&feed::Block::new(
+                    feed::Kind::Detail,
+                    feed::block("!", &replay::child_activity(&activity)),
+                ))?;
+            } else {
+                self.activity = replay::child_activity(&activity);
+            }
         }
         Ok(())
     }

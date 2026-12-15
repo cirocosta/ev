@@ -525,10 +525,10 @@ impl Ui<'_> {
                 "ev: wait for the pending implementation request before forgetting its retry",
             );
         }
-        if !self
+        if self
             .retry_input
             .as_ref()
-            .is_some_and(|input| input.implementation.is_some())
+            .is_none_or(|input| input.implementation.is_none())
         {
             self.implementation_forget_confirm = false;
             return self.print("ev: no unconfirmed implementation retry");
@@ -1345,20 +1345,7 @@ impl Ui<'_> {
                     Err(reason) => return self.print(&reason),
                 }
             }
-            ["/resume", prefix] => {
-                let app = self.app.clone();
-                let args = self.args.clone();
-                let prefix = (*prefix).to_owned();
-                let report = self.reporter();
-                self.navigate(move |_, _| {
-                    let (client, session, machine) = app.locate_reusing_server(&args, &prefix)?;
-                    if !args.flag("observe") {
-                        client.claim(&session.id)?;
-                    }
-                    report(Update::Located(Box::new((client, session, machine))));
-                    Ok(None)
-                })?;
-            }
+            ["/resume", prefix] => self.resume(prefix)?,
             ["/model" | "/effort" | "/provider", ..] => {
                 if !self.configure(&words)? {
                     return Ok(());
@@ -1373,23 +1360,9 @@ impl Ui<'_> {
                 self.implement_plan()?;
             }
             ["/plan"] | ["/plan", "on" | "off"] => {
-                if self.planning_waiting || (words.len() == 1 && self.planning_receipt.is_some()) {
-                    return self.print("ev: wait for the selected Plan mode in the feed, or use /plan on or /plan off; draft kept");
-                }
-                let enabled = words.get(1).map_or(!self.state.planning_selected(), |word| *word == "on");
-                let report = self.reporter();
-                self.planning_waiting = true;
-                if let Err(failure) = self.schedule(Lane::Normal, Failure::Planning, move |client, id| {
-                    let receipt = client.command(&id, &command::Command::Planning(command::Planning { enabled }))?;
-                    report(Update::PlanningAccepted(receipt, enabled));
-                    Ok(None)
-                }) {
-                    self.planning_waiting = false;
-                    self.queue_full("request queue is full; draft kept", failure)?;
+                if !self.select_planning(&words)? {
                     return Ok(());
                 }
-                self.planning_receipt = None;
-                self.planning_send = None;
             }
             ["/fork", ..] => {
                 self.fork(text)?;
@@ -1409,6 +1382,48 @@ impl Ui<'_> {
         self.draft.clear();
         self.remember(text);
         Ok(())
+    }
+
+    fn resume(&mut self, prefix: &str) -> Result<()> {
+        let app = self.app.clone();
+        let args = self.args.clone();
+        let prefix = prefix.to_owned();
+        let report = self.reporter();
+        self.navigate(move |_, _| {
+            let (client, session, machine) = app.locate_reusing_server(&args, &prefix)?;
+            if !args.flag("observe") {
+                client.claim(&session.id)?;
+            }
+            report(Update::Located(Box::new((client, session, machine))));
+            Ok(None)
+        })
+    }
+
+    fn select_planning(&mut self, words: &[&str]) -> Result<bool> {
+        if self.planning_waiting || (words.len() == 1 && self.planning_receipt.is_some()) {
+            self.print("ev: wait for the selected Plan mode in the feed, or use /plan on or /plan off; draft kept")?;
+            return Ok(false);
+        }
+        let enabled = words
+            .get(1)
+            .map_or(!self.state.planning_selected(), |word| *word == "on");
+        let report = self.reporter();
+        self.planning_waiting = true;
+        if let Err(failure) = self.schedule(Lane::Normal, Failure::Planning, move |client, id| {
+            let receipt = client.command(
+                &id,
+                &command::Command::Planning(command::Planning { enabled }),
+            )?;
+            report(Update::PlanningAccepted(receipt, enabled));
+            Ok(None)
+        }) {
+            self.planning_waiting = false;
+            self.queue_full("request queue is full; draft kept", failure)?;
+            return Ok(false);
+        }
+        self.planning_receipt = None;
+        self.planning_send = None;
+        Ok(true)
     }
 
     /// Asks the session to compact its conversation once. The request

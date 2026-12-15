@@ -39,6 +39,9 @@ In the terminal, use `/plan on` and send a planning prompt. Read the
 saved Markdown with `/plan show`. When the saved revision is presented,
 `/plan implement` starts a goal to carry it out. If the file changed
 after presentation, ask the model to present it again before implementing.
+If the implementation reply is lost, `/plan implement` retries the same
+revision. To abandon an unconfirmed retry, run `/plan implement forget`
+twice. The first command warns that the earlier request may have succeeded.
 
 **Plan mode is guidance for the model. It is not a sandbox and grants no
 permissions: the session's permission mode and approvals apply as

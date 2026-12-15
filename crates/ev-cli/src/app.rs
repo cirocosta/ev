@@ -1728,38 +1728,11 @@ fn follow_turn(
             Signal::Event(event) => event,
             _ => return Ok(false),
         };
-        if event.persisted() {
-            state
-                .apply(&event)
-                .map_err(|error| Error::Message(format!("cannot fold session history: {error}")))?;
-        }
-        if history
-            .replaying(&event, &state, &input.id)
-            .map_err(|reason| {
-                Error::Turn(
-                    "reset".into(),
-                    format!(
-                        "{reason}; {resume} shows the session; check the outcome before retrying"
-                    ),
-                )
-            })?
-        {
+        if follow_history(&mut state, &mut history, &event, &input.id, resume)? {
             return Ok(false);
         }
         let owned = delivered;
-        match delivered_input(&event) {
-            "" => {}
-            id if id == input.id => {
-                delivered = true;
-                UNDELIVERED.store(false, Ordering::Release);
-            }
-            // its turn and answer are not for this script's stdout.
-            _ if delivered => {
-                let why = format!("another input reached the session; {resume} shows it");
-                return Err(Error::Turn("superseded".into(), why));
-            }
-            _ => {}
-        }
+        mark_delivered(&event, &input.id, &mut delivered, resume)?;
         match event.kind.as_str() {
             TYPE_LIVE if !submitted => {
                 submitted = true;
@@ -1817,6 +1790,52 @@ fn follow_turn(
         }
     })?;
     ended
+}
+
+fn mark_delivered(
+    event: &ev_protocol::Event,
+    input: &str,
+    delivered: &mut bool,
+    resume: &str,
+) -> Result<()> {
+    match delivered_input(event) {
+        "" => {}
+        id if id == input => {
+            *delivered = true;
+            UNDELIVERED.store(false, Ordering::Release);
+        }
+        // its turn and answer are not for this script's stdout.
+        _ if *delivered => {
+            let why = format!("another input reached the session; {resume} shows it");
+            return Err(Error::Turn("superseded".into(), why));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Folds and recognizes replay before attributing events to the submitted input.
+fn follow_history(
+    state: &mut ev_protocol::State,
+    history: &mut crate::turn::History,
+    event: &ev_protocol::Event,
+    input: &str,
+    resume: &str,
+) -> Result<bool> {
+    if event.persisted() {
+        state
+            .apply(event)
+            .map_err(|error| Error::Message(format!("cannot fold session history: {error}")))?;
+    }
+    if history.replaying(event, state, input).map_err(|reason| {
+        Error::Turn(
+            "reset".into(),
+            format!("{reason}; {resume} shows the session; check the outcome before retrying"),
+        )
+    })? {
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Enters Plan mode, with `plan`, and then submits `input`. Plan mode is

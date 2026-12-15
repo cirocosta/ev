@@ -4456,32 +4456,36 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
             Some(&attempted),
             "a later refusal cannot resolve an earlier lost reply"
         );
-        ui.send_line("/plan implement forget".into(), "steer")
-            .unwrap();
-        assert_eq!(
-            ui.retry_input.as_ref(),
-            Some(&attempted),
-            "first forget warns before abandoning"
-        );
-        ui.send_line("/status".into(), "steer").unwrap();
-        ui.send_line("/plan implement forget".into(), "steer")
-            .unwrap();
-        assert_eq!(
-            ui.retry_input.as_ref(),
-            Some(&attempted),
-            "another action cancels confirmation"
-        );
-        ui.send_line("/plan implement forget".into(), "steer")
-            .unwrap();
-        assert!(
-            ui.retry_input.is_none(),
-            "second forget deliberately abandons the retry"
-        );
+        assert_implementation_forget(&mut ui, &attempted);
         assert_eq!(
             worker.join().unwrap().implementation.unwrap().content,
             "# Accepted"
         );
     }
+}
+
+fn assert_implementation_forget(ui: &mut Ui<'_>, attempted: &Input) {
+    ui.send_line("/plan implement forget".into(), "steer")
+        .unwrap();
+    assert_eq!(
+        ui.retry_input.as_ref(),
+        Some(attempted),
+        "first forget warns before abandoning"
+    );
+    ui.send_line("/status".into(), "steer").unwrap();
+    ui.send_line("/plan implement forget".into(), "steer")
+        .unwrap();
+    assert_eq!(
+        ui.retry_input.as_ref(),
+        Some(attempted),
+        "another action cancels confirmation"
+    );
+    ui.send_line("/plan implement forget".into(), "steer")
+        .unwrap();
+    assert!(
+        ui.retry_input.is_none(),
+        "second forget deliberately abandons the retry"
+    );
 }
 
 /// A server that answers one command and optionally a catalog lookup.
@@ -4906,7 +4910,7 @@ fn newer_plan_selection_cannot_release_draft_on_older_receipt() {
                 Error::Message("reply lost".into())
             };
             ui.failed(&error, Failure::Planning).unwrap();
-            assert!(ui.unconfirmed.is_empty());
+            assert_eq!(ui.unconfirmed, []);
             assert_eq!(&*ui.draft, "draft");
         }
         drop(ui);
@@ -5042,7 +5046,7 @@ fn first_definitive_plan_queue_refusal_drops_guard() {
     .unwrap();
     assert!(ui.retry_input.is_none());
     assert!(ui.retry_plan_input.is_none());
-    assert!(ui.unconfirmed.is_empty());
+    assert_eq!(ui.unconfirmed, []);
     assert!(ui.queue_message("draft", "queue").unwrap());
     let Update::Finished(Completion {
         failure: Failure::Input(input),
