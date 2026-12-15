@@ -153,7 +153,7 @@ async fn send(
                 attachments,
                 ..Input::default()
             };
-            transport.submit(session, &input).await
+            transport.submit_once(session, &input).await
         }
         Command::PlanQueue {
             id,
@@ -195,7 +195,7 @@ async fn send(
                 mode: ev_protocol::STEER.into(),
                 ..Input::default()
             };
-            transport.submit(session, &input).await
+            transport.submit_once(session, &input).await
         }
         Command::Shell { id, command } => transport
             .command(session, &Wire::Shell(command::ShellCommand { id, command }))

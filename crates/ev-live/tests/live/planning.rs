@@ -371,3 +371,44 @@ fn the_snapshot_names_the_mode_the_path_and_what_would_refuse_a_switch() {
     assert_eq!(next.facts.planning_pending, None);
     assert!(!next.facts.planning.as_ref().unwrap().enabled);
 }
+
+#[test]
+fn a_cut_ordinary_input_stays_uncertain_without_an_automatic_resend() {
+    for command in [
+        Command::Submit {
+            id: "queue".into(),
+            text: "draft".into(),
+            mode: ev_live::SubmitMode::Queue,
+            attachments: Vec::new(),
+        },
+        Command::Steer {
+            id: "steer".into(),
+            text: "draft".into(),
+            turn: "t1".into(),
+            attachments: Vec::new(),
+        },
+    ] {
+        let (server, hub, key) = rig();
+        server.fault([Fault::Drop]);
+        let id = hub.request(&key, command.clone());
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("expected uncertain outcome");
+        };
+        assert!(error.is_uncertain(), "{error}");
+        assert_eq!(server.commands("s1").len(), 1);
+        hub.shutdown();
+
+        let (server, hub, key) = rig();
+        server.fault([Fault::Refuse(409, "not_controller")]);
+        let id = hub.request(&key, command);
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("expected refusal");
+        };
+        assert!(
+            error.is_not_controller() && !error.is_uncertain(),
+            "{error}"
+        );
+        assert_eq!(server.commands("s1").len(), 1);
+        hub.shutdown();
+    }
+}

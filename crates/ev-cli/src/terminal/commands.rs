@@ -373,6 +373,18 @@ impl Ui<'_> {
             self.print("ev: resolve the implementation request with /plan implement before sending another message; draft kept")?;
             return Ok(false);
         }
+        if mode == "bound-steer"
+            && self.retry_input.as_ref().is_some_and(|retry| {
+                retry.text == text
+                    && self
+                        .retry_plan_input
+                        .as_ref()
+                        .is_some_and(|(id, _, _)| id == &retry.id)
+            })
+        {
+            self.print("ev: this draft may already be queued; Enter retries the original queue, or edit the draft to send something else")?;
+            return Ok(false);
+        }
         let turn = (mode == "bound-steer").then(|| {
             self.retry_input
                 .as_ref()

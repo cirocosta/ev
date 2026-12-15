@@ -274,6 +274,7 @@ struct Sent {
     /// The request is the `Configure` that comes before the submit: the
     /// submit goes when it is accepted, and never when it fails.
     configuring: bool,
+    recovering: bool,
     /// The picks the send carried: an acceptance clears them unless the
     /// reader picked again meanwhile.
     staged: Staged,
@@ -322,7 +323,8 @@ pub struct Composer {
     /// The input id of the last failed send, with what it carried (see
     /// [`fingerprint`]).
     retry: Option<(String, String, Send)>,
-    forget_queue_confirm: bool,
+    forget_input_confirm: bool,
+    input_uncertain: bool,
     /// The draft handed off from Start, authorized to send once its images upload.
     initial_draft: Option<(u64, u64)>,
     /// The images above the box.
@@ -856,8 +858,8 @@ impl Composer {
         pasted_image: bool,
     ) -> bool {
         self.initial_draft = None;
-        if self.has_plan_queue_retry() {
-            self.say("This draft may already be queued. Restore it and choose Retry queue, or forget its retry before sending a new command.");
+        if self.has_uncertain_input_retry() {
+            self.say("This draft may already be sent. Restore it and choose Retry, or forget its retry before sending a new command.");
             return false;
         }
         if self.sent.is_some() || self.slash_sent.is_some() {
@@ -921,42 +923,39 @@ impl Composer {
         self.submit_message(hub, session, (mode, closed))
     }
 
-    fn has_plan_queue_retry(&self) -> bool {
-        self.retry
-            .as_ref()
-            .is_some_and(|(_, _, mode)| matches!(mode, Send::PlanQueue { .. }))
+    fn has_uncertain_input_retry(&self) -> bool {
+        self.input_uncertain && self.retry.is_some()
     }
 
-    fn plan_queue_retry(&self) -> Option<Send> {
-        let (_, saved, mode @ Send::PlanQueue { .. }) = self.retry.as_ref()? else {
-            return None;
-        };
-        if self.sent.is_some() {
+    fn uncertain_input_retry(&self) -> Option<Send> {
+        if !self.has_uncertain_input_retry() || self.sent.is_some() {
             return None;
         }
+        let (_, saved, mode) = self.retry.as_ref()?;
         let attachments = self.attach.ready().ok()?;
         (fingerprint(self.field.text().trim_end(), &attachments, false) == *saved)
             .then(|| mode.clone())
     }
 
-    pub fn retry_queue(&mut self, hub: &Hub, session: &SessionKey, closed: bool) -> bool {
-        let Some(mode) = self.plan_queue_retry() else {
+    pub fn retry_input(&mut self, hub: &Hub, session: &SessionKey, closed: bool) -> bool {
+        let Some(mode) = self.uncertain_input_retry() else {
             return false;
         };
-        self.submit(hub, session, (mode, closed))
+        self.submit_message_checked(hub, session, (mode, closed), true)
     }
 
-    pub fn forget_queue_retry(&mut self) {
-        if !self.has_plan_queue_retry() {
+    pub fn forget_input_retry(&mut self) {
+        if !self.has_uncertain_input_retry() {
             return;
         }
-        if self.forget_queue_confirm {
+        if self.forget_input_confirm {
             self.retry = None;
-            self.forget_queue_confirm = false;
-            self.say("Queue retry forgotten. The earlier attempt may still be queued.");
+            self.input_uncertain = false;
+            self.forget_input_confirm = false;
+            self.say("Retry forgotten. The earlier attempt may still have been accepted.");
         } else {
-            self.forget_queue_confirm = true;
-            self.say("The earlier attempt may still be queued. Confirm forgetting its retry before sending a new message.");
+            self.forget_input_confirm = true;
+            self.say("The earlier attempt may still have been accepted. Confirm forgetting its retry before sending a new message.");
         }
     }
 
@@ -966,8 +965,21 @@ impl Composer {
         session: &SessionKey,
         (mode, closed): (Send, bool),
     ) -> bool {
-        if self.has_plan_queue_retry() && self.plan_queue_retry().as_ref() != Some(&mode) {
-            self.say("This draft may already be queued. Restore it and choose Retry queue, or forget its retry before sending a new message.");
+        self.submit_message_checked(hub, session, (mode, closed), false)
+    }
+
+    fn submit_message_checked(
+        &mut self,
+        hub: &Hub,
+        session: &SessionKey,
+        (mode, closed): (Send, bool),
+        explicit_retry: bool,
+    ) -> bool {
+        if self.has_uncertain_input_retry()
+            && (self.uncertain_input_retry().as_ref() != Some(&mode)
+                || (matches!(mode, Send::PlanQueue { .. }) && !explicit_retry))
+        {
+            self.say("This draft may already be sent. Restore it and choose Retry, or forget its retry before sending a new message.");
             return false;
         }
         // an explicit attempt owns subsequent Send, including a control confirmation
@@ -1012,7 +1024,9 @@ impl Composer {
         // knows whether it ever arrived; other text or other images are a
         // new message
         let print = fingerprint(&text, &attachments, shell);
-        self.forget_queue_confirm = false;
+        self.forget_input_confirm = false;
+        let recovering = self.has_uncertain_input_retry()
+            && self.uncertain_input_retry().as_ref() == Some(&mode);
         let (input, mode) = match self.retry.take() {
             Some((id, was, prior_mode))
                 if was == print
@@ -1030,7 +1044,7 @@ impl Composer {
         }
         let text_sent = text.clone();
         // a pick goes first, and the message only when it is accepted
-        let configure = (!shell)
+        let configure = (!shell && !recovering)
             .then(|| {
                 picker::change(
                     &self.staged,
@@ -1066,6 +1080,7 @@ impl Composer {
             shell,
             draft_revision: self.field.revision(),
             configuring,
+            recovering,
             staged: self.staged.clone(),
         });
     }
@@ -1542,7 +1557,8 @@ impl Composer {
                             self.field.set_text(&merged);
                         }
                     }
-                    self.retry = (error.is_uncertain()
+                    self.input_uncertain |= !sent.shell && error.is_uncertain();
+                    self.retry = (self.input_uncertain
                         || !matches!(sent.mode, Send::PlanQueue { .. }))
                     .then(|| {
                         (
@@ -1574,7 +1590,8 @@ impl Composer {
                     self.attach.remove_sent(&sent.chips);
                     self.error = None;
                     self.retry = None;
-                    if !sent.shell && self.staged == sent.staged {
+                    self.input_uncertain = false;
+                    if !sent.shell && !sent.recovering && self.staged == sent.staged {
                         self.staged = Staged::default();
                     }
                     hub.acknowledge(session, sent.request);
@@ -1597,6 +1614,7 @@ impl Composer {
                         }
                         UNKNOWN.into()
                     });
+                    self.input_uncertain = !sent.shell;
                     self.retry = Some((
                         sent.input,
                         fingerprint(&sent.text, &sent.attachments, sent.shell),
@@ -1682,7 +1700,34 @@ impl Composer {
         self.planning_request_waiting() || self.planning_unconfirmed
     }
 
+    pub fn reconcile_planning(&mut self, snap: &ev_live::SessionSnap) {
+        let selected = snap.facts.planning_pending.unwrap_or_else(|| {
+            snap.facts
+                .planning
+                .as_ref()
+                .is_some_and(|plan| plan.enabled)
+        });
+        if self
+            .planning_receipt
+            .as_ref()
+            .is_some_and(|(receipt, expected)| {
+                snap.lineage.is_some()
+                    && snap.lineage.as_deref() == receipt.lineage.as_deref()
+                    && snap.seq >= receipt.seq
+                    && selected != *expected
+            })
+        {
+            self.planning_receipt = None;
+            self.planning_send = None;
+            if self.aim == Some(Aim::Plan) {
+                self.aim = None;
+            }
+            self.say("Plan selection changed; draft kept. Choose the mode again.");
+        }
+    }
+
     pub fn planning_queues(&mut self, snap: &ev_live::SessionSnap) -> bool {
+        self.reconcile_planning(snap);
         if self.planning_receipt.as_ref().is_some_and(|(receipt, _)| {
             snap.lineage.is_some() && receipt.lineage.as_deref() != snap.lineage.as_deref()
         }) {
@@ -1902,9 +1947,9 @@ pub struct Outcome {
     pub submitted: Option<bool>,
     pub steer: Option<std::sync::Arc<str>>,
     /// Retry a staged queue with its original identity and guard.
-    pub retry_queue: bool,
+    pub retry_input: bool,
     /// Forget an unresolved staged queue after a warning.
-    pub forget_queue: bool,
+    pub forget_input: bool,
     /// Fork text and its field revision at the activation event.
     pub fork: Option<(String, u64)>,
     /// Explicit shell activation, with the draft revision and whether the queue key was used.
@@ -2169,18 +2214,27 @@ pub(crate) fn show(
                         );
                     });
                 }
-                if composer.plan_queue_retry().is_some()
+                if composer.uncertain_input_retry().is_some()
                     && button(
                         ui,
                         styles,
                         Some(marks),
                         Id::new("retry-plan-queue"),
-                        Button::new(Kind::Ghost, "Retry queue"),
+                        Button::new(
+                            Kind::Ghost,
+                            if composer.uncertain_input_retry().is_some_and(|mode| {
+                                matches!(mode, Send::Steer | Send::SteerTurn(_))
+                            }) {
+                                "Retry steer"
+                            } else {
+                                "Retry queue"
+                            },
+                        ),
                     )
                 {
-                    out.retry_queue = true;
+                    out.retry_input = true;
                 }
-                if composer.has_plan_queue_retry()
+                if composer.has_uncertain_input_retry()
                     && button(
                         ui,
                         styles,
@@ -2188,15 +2242,21 @@ pub(crate) fn show(
                         Id::new("forget-plan-queue"),
                         Button::new(
                             Kind::Ghost,
-                            if composer.forget_queue_confirm {
-                                "Confirm forget queue retry"
-                            } else {
-                                "Forget queue retry"
+                            match (
+                                composer.forget_input_confirm,
+                                composer.retry.as_ref().is_some_and(|(_, _, mode)| {
+                                    matches!(mode, Send::Steer | Send::SteerTurn(_))
+                                }),
+                            ) {
+                                (true, true) => "Confirm forget steer retry",
+                                (false, true) => "Forget steer retry",
+                                (true, false) => "Confirm forget queue retry",
+                                (false, false) => "Forget queue retry",
                             },
                         ),
                     )
                 {
-                    out.forget_queue = true;
+                    out.forget_input = true;
                 }
                 if (view.planning_pending.is_some()
                     || composer.planning_request_waiting()

@@ -1710,6 +1710,13 @@ fn staged_plan_send_keeps_its_guard_only_until_a_definitive_refusal() {
     ui.failed(&Error::Message("response lost".into()), first)
         .unwrap();
     assert_eq!(&*ui.draft, "draft");
+    ui.turn = "turn-a".into();
+    ui.send_line("/steer draft".into(), "steer").unwrap();
+    assert!(
+        finished.try_recv().is_err(),
+        "explicit steer must not replace an uncertain staged queue"
+    );
+    assert_eq!(&*ui.draft, "draft");
     ui.send_line("draft".into(), "queue").unwrap();
     let retry = next();
     assert!(

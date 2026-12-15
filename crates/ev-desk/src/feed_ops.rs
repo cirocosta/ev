@@ -420,16 +420,19 @@ impl Desk {
             };
             revision == composer.field.revision()
                 && composer.submit_shell(hub, &key, blocked, pasted)
+        } else if out.aim == Some(composer::Aim::Plan) && out.submitted.is_some() {
+            composer.stage_planning_send();
+            false
         } else if composer.aim() == Some(composer::Aim::Goal) {
             // in Goal mode Enter sets the box's text as the objective
             if out.submitted.is_some() {
                 goal = Some(composer.field.text().trim().to_owned());
             }
             false
-        } else if out.retry_queue {
-            composer.retry_queue(hub, &key, snap.closed)
-        } else if out.forget_queue {
-            composer.forget_queue_retry();
+        } else if out.retry_input {
+            composer.retry_input(hub, &key, snap.closed)
+        } else if out.forget_input {
+            composer.forget_input_retry();
             false
         } else if let Some(turn) = &out.steer {
             composer.submit(hub, &key, (Send::SteerTurn(turn.clone()), snap.closed))

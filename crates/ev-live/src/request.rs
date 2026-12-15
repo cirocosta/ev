@@ -179,7 +179,9 @@ impl Command {
         self.guarded_title()
             || matches!(
                 self,
-                Self::Planning { .. }
+                Self::Submit { .. }
+                    | Self::Steer { .. }
+                    | Self::Planning { .. }
                     | Self::PlanQueue { .. }
                     | Self::ImplementPlan { .. }
                     | Self::Shell { .. }
@@ -195,7 +197,9 @@ impl Command {
         self.guarded_title()
             || matches!(
                 self,
-                Self::Planning { .. }
+                Self::Submit { .. }
+                    | Self::Steer { .. }
+                    | Self::Planning { .. }
                     | Self::PlanQueue { .. }
                     | Self::ImplementPlan { .. }
                     | Self::Shell { .. }
