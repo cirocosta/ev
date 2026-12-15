@@ -126,7 +126,8 @@ fn save_attachment_uses_retained_human_delivery_and_fork_local_bytes() {
 #[test]
 fn save_attachment_refuses_discovered_cwd_swap_between_verify_and_pin() {
     use ev_store::project::{Definition, recipe_key};
-    use std::os::unix::fs::symlink;
+    use std::io::Write as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
 
     let (scratch, manager, _) = fixture(&Script::default());
     let owner = new_id();
@@ -158,13 +159,23 @@ fn save_attachment_refuses_discovered_cwd_swap_between_verify_and_pin() {
     ] {
         fs::create_dir_all(dir).unwrap();
     }
-    fs::write(
-        root.join(".git/ev-owner.json"),
-        json!({"kind":"workspace","id":owner,"request":intent.request_hash,
-            "endpoint":intent.endpoint,"commit":commit,"recipe":recipe})
-        .to_string(),
-    )
-    .unwrap();
+    let mut owner_file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join(".git/ev-owner.json"))
+        .unwrap();
+    owner_file
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .unwrap();
+    owner_file
+        .write_all(
+            json!({"kind":"workspace","id":owner,"request":intent.request_hash,
+                "endpoint":intent.endpoint,"commit":commit,"recipe":recipe})
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
     let owning_session = manager
         .write_new(
             &owner,
@@ -197,6 +208,7 @@ fn save_attachment_refuses_discovered_cwd_swap_between_verify_and_pin() {
         .unwrap();
     manager.insert_loaded(&id, &discovered);
     assert!(discovered.attachment_root.get().is_none());
+    discovered.verify_workspace().unwrap();
     let (request, reference) = attached_input(&discovered, GIF);
     discovered.submit("client", request).unwrap();
     done(&discovered);
@@ -204,10 +216,17 @@ fn save_attachment_refuses_discovered_cwd_swap_between_verify_and_pin() {
     let tool = crate::save_attachment::SaveAttachment::new(&discovered);
     let call = call(&reference, "saved.png");
     let cancel = AtomicBool::new(false);
+    let mut swapped = false;
     let result = tool.save(&call, &cancel, || {
         fs::rename(&cwd, &detached).unwrap();
         symlink(&outside, &cwd).unwrap();
+        swapped = true;
     });
+    assert!(
+        swapped,
+        "save failed before the swap: {:?}",
+        result.as_ref().err()
+    );
     assert!(
         !outside.join("saved.gif").exists(),
         "saved outside the workspace"

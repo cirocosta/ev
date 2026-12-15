@@ -91,7 +91,7 @@ fn exercise_preview(
         },
     );
     let source = rig.desk().views().shown.unwrap();
-    rig.click_label("Open Preview");
+    rig.preview_shortcut();
     let preview = rig.desk().views().shown.unwrap();
     assert_ne!(source, preview);
     rig.settle("the original document is drawn", |desk| {
