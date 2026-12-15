@@ -80,7 +80,7 @@ test_plain_install() {
     run_make install || fail 'plain make install'
     native_only
     [ ! -e "$work/docker.log" ] && [ ! -e "$work/producer.log" ] || fail 'native install accessed Docker or worker producer'
-    grep -F 'build --profile release -p ev-cli | bundle= | debug= incremental= release_incremental= dist_incremental=' "$work/cargo.log" >/dev/null || fail 'plain CLI profile or environment'
+    grep -Fx 'build --profile release -p ev-cli | bundle= | debug= incremental= release_incremental= dist_incremental=' "$work/cargo.log" >/dev/null || fail 'plain CLI profile or environment'
     echo 'PASS plain make install installs only ev without Docker'
 }
 
@@ -149,8 +149,8 @@ printf '%s\n' '-'
 EOF
     chmod +x "$work/commands/uname" "$work/commands/lipo" "$fixture/packaging/macos/signing.sh"
     if run_make macos-app; then fail 'fixture binary check unexpectedly succeeded'; fi
-    grep -F 'build --profile dist -p ev-desk | bundle= | debug= incremental= release_incremental= dist_incremental=' "$work/cargo.log" >/dev/null || fail 'package viewer profile or environment'
-    grep -F 'build --profile dist -p ev-cli | bundle= | debug= incremental= release_incremental= dist_incremental=' "$work/cargo.log" >/dev/null || fail 'package CLI profile or environment'
+    grep -Fx 'build --profile dist -p ev-desk | bundle= | debug= incremental= release_incremental= dist_incremental=' "$work/cargo.log" >/dev/null || fail 'package viewer profile or environment'
+    grep -Fx 'build --profile dist -p ev-cli | bundle= | debug= incremental= release_incremental= dist_incremental=' "$work/cargo.log" >/dev/null || fail 'package CLI profile or environment'
     grep -F 'must contain only the native arm64 slice' "$work/stderr" >/dev/null || fail 'package did not reach the fixture binary check'
     rm "$work/commands/uname" "$work/commands/lipo"
     echo 'PASS package viewer and staged CLI use dist without incremental overrides'
@@ -180,7 +180,8 @@ main() {
     export PATH="$work/commands:$PATH"
     export BINDIR="$work/installed binaries"
     export CARGO_TARGET_DIR="$work/build target"
-    unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_TEST_DOCKER_READY CARGO_INCREMENTAL CARGO_PROFILE_RELEASE_INCREMENTAL CARGO_PROFILE_DIST_INCREMENTAL CARGO_PROFILE_RELEASE_DEBUG CLI_PROFILE VIEW_PROFILE
+    unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_TEST_DOCKER_READY EV_WORKER_BUNDLE_ID
+    unset CARGO_INCREMENTAL CARGO_PROFILE_RELEASE_INCREMENTAL CARGO_PROFILE_DIST_INCREMENTAL CARGO_PROFILE_RELEASE_DEBUG CLI_PROFILE VIEW_PROFILE
     # test-local-app-install.sh covers the app that macOS adds by default.
     export INSTALL_VIEW=
     for test in test_dev_install test_plain_install test_direct_installer test_prebuilt_workers \
