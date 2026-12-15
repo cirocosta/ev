@@ -404,9 +404,9 @@ queues a continuation when no work is queued or running. A token budget
 of `0` removes the cap. Omission starts without a cap on set and leaves
 it unchanged on edit. Editing preserves usage. Resume answers `409` at or above the cap.
 
-`expect` is `{"kind":"absent"}` or `{"kind":"matching","id":"...","objective":"..."}` for the observed goal. Add `"finished":true` to require it to remain finished.
-A mismatch returns `409` before changing the goal or queue; budget-only changes remain valid.
-The field stays out of records; omission is unconditional.
+`goal.set` accepts `"expect":{"kind":"absent"}`. Both commands accept `"expect":{"kind":"matching","id":"...","objective":"..."}`. Add `"finished":true` to require a finished goal.
+A mismatch returns `409` before changing the goal or queue. Budget changes alone preserve a match.
+The check is optional. The server does not journal `expect`.
 
 Without a goal, `goal.edit`, `goal.pause`, and `goal.resume` answer `409`
 with `the session has no goal to change; set one first`. With Plan mode on,
