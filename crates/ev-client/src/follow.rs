@@ -49,6 +49,33 @@ impl Backoff {
     }
 }
 
+/// A caller-supplied cursor has no provenance until the first response.
+/// A legacy server can continue another unnamed stream, never a named one.
+#[derive(Default, PartialEq)]
+pub(crate) enum Lineage {
+    #[default]
+    Unpinned,
+    Legacy,
+    Named(String),
+}
+
+impl Lineage {
+    pub(crate) fn accept(&mut self, after: u64, name: Option<String>) -> bool {
+        let next = name.map_or(Self::Legacy, Self::Named);
+        if after > 0 && *self != Self::Unpinned && *self != next {
+            return false;
+        }
+        *self = next;
+        true
+    }
+}
+
+pub(crate) fn response_lineage(
+    headers: &reqwest::header::HeaderMap,
+) -> Result<Option<String>, Error> {
+    crate::http::response_lineage(headers).map_err(|error| Error::Invalid(error.to_string()))
+}
+
 /// What a follow reports to its handler.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Signal {
@@ -56,8 +83,8 @@ pub enum Signal {
     Connected,
     /// The connection dropped; the follow reconnects after a delay.
     Lost(String),
-    /// The server no longer has the events after the last sequence; the
-    /// handler must drop what it has, since the replay starts from zero.
+    /// The cursor or lineage changed; the handler must drop what it has,
+    /// since the replay starts from zero.
     Reset,
     /// A persisted event or a live frame other than a keep-alive.
     Event(Box<Event>),
@@ -80,7 +107,9 @@ impl Client {
     /// Delivers the events of a session after `after`, reconnecting with
     /// the last delivered sequence when the connection drops, until the
     /// handler breaks, the session closes, or the server refuses the
-    /// stream. It never claims control.
+    /// stream. It never claims control. The first cursor is unpinned;
+    /// subsequent streams check their lineage when the cursor is nonzero.
+    /// Two streams without lineage retain legacy cursor behavior.
     pub fn follow(
         &self,
         session: &str,
@@ -131,20 +160,34 @@ impl Client {
         if session.is_empty() || !session.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err(Error::Invalid(format!("invalid session id {session:?}")));
         }
+        let mut lineage = Lineage::default();
         loop {
-            let lost = match self.follow_once(session, &mut after, &mut backoff, &mut handle, stop)
-            {
+            let lost = match self.follow_once(
+                session,
+                &mut after,
+                &mut lineage,
+                &mut backoff,
+                &mut handle,
+                stop,
+            ) {
                 // a stop ends the connection, whose end then says nothing.
                 _ if stop.is_some_and(Stop::is_stopped) => return Ok(()),
                 Ok(End::Stop) => return Ok(()),
                 Ok(End::Reset) => {
                     after = 0;
+                    lineage = Lineage::Unpinned;
                     if handle(Signal::Reset).is_break() {
                         return Ok(());
                     }
                     continue;
                 }
-                Err(err) if fatal(&err) => return Err(err),
+                Err(err)
+                    if fatal(&err)
+                        || matches!(err, Error::Invalid(_))
+                        || matches!(&err, Error::Io(e) if e.kind() == std::io::ErrorKind::InvalidData) =>
+                {
+                    return Err(err);
+                }
                 Err(err) => err.to_string(),
             };
             if handle(Signal::Lost(lost)).is_break() || sleep(backoff.wait()) {
@@ -157,20 +200,24 @@ impl Client {
         &self,
         session: &str,
         after: &mut u64,
+        lineage: &mut Lineage,
         backoff: &mut Backoff,
         handle: &mut impl FnMut(Signal) -> ControlFlow<()>,
         stop: Option<&Stop>,
     ) -> Result<End, Error> {
         let path = format!("/v1/sessions/{session}/events?after={after}");
-        let body = match self.stream(&path, stop) {
+        let response = match self.stream_response(&path, stop) {
             Err(err) if err.code() == Some("cursor") => return Ok(End::Reset),
             result => result?,
         };
+        if !lineage.accept(*after, response.lineage) {
+            return Ok(End::Reset);
+        }
         backoff.reset();
         if handle(Signal::Connected).is_break() {
             return Ok(End::Stop);
         }
-        if read_events(body, after, handle)? {
+        if read_events(response.body, after, handle)? {
             Ok(End::Stop)
         } else {
             Err(ended("event stream"))
@@ -433,7 +480,7 @@ pub(crate) fn deliver_decoded(
         Decoded::Event(e) => deliver(e, after, boundary, handle),
         Decoded::Unreadable(Some(seq), _) if *boundary && seq <= *after => Ok(false),
         Decoded::Unreadable(seq, error) => {
-            let Some(seq) = seq.filter(|seq| *seq == *after + 1) else {
+            let Some(seq) = seq.filter(|seq| Some(*seq) == after.checked_add(1)) else {
                 return Err(Error::Decode(error));
             };
             *after = seq;
@@ -474,7 +521,7 @@ fn deliver(
         if *boundary && e.seq <= *after {
             return Ok(false);
         }
-        if e.seq != *after + 1 {
+        if Some(e.seq) != after.checked_add(1) {
             return Err(Error::Decode(format!("event {} after {}", e.seq, after)));
         }
         *after = e.seq;
@@ -616,6 +663,34 @@ pub(crate) fn refused(error: &Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lineage_comparison_preserves_initial_and_legacy_cursors() {
+        use super::Lineage;
+        let mut seen = Lineage::default();
+        assert!(seen.accept(7, Some("a".into())));
+        assert!(seen.accept(8, Some("a".into())));
+        assert!(!seen.accept(8, None));
+        assert!(!seen.accept(8, Some("b".into())));
+        seen = Lineage::Unpinned;
+        assert!(seen.accept(9, None));
+        assert!(seen.accept(10, None));
+        assert!(!seen.accept(10, Some("a".into())));
+        assert!(seen.accept(0, Some("a".into())));
+    }
+
+    #[test]
+    fn malformed_lineage_headers_are_refused() {
+        use super::response_lineage;
+        use crate::http::lineage;
+        assert!(lineage(b"").is_err());
+        assert!(lineage(b"a,b").is_err());
+        assert!(lineage(b"a b").is_err());
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.append("x-ev-lineage", "a".parse().unwrap());
+        headers.append("x-ev-lineage", "b".parse().unwrap());
+        assert!(response_lineage(&headers).is_err());
+    }
+
     use std::io::BufReader;
     use std::ops::ControlFlow;
 

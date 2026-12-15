@@ -114,9 +114,11 @@ fn send_with(
         .get("ETag")
         .and_then(|tag| tag.to_str().ok())
         .map(str::to_owned);
+    let lineage = super::response_lineage(response.headers())?;
     Ok(Response {
         status,
         etag,
+        lineage,
         body: Box::new(BufReader::new(RemoteBody {
             runtime,
             response,

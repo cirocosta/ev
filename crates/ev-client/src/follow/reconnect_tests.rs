@@ -216,3 +216,68 @@ fn the_waits_stop_growing_at_half_the_longest() {
     backoff.reset();
     assert!((FIRST_DELAY..2 * FIRST_DELAY).contains(&backoff.wait()));
 }
+
+#[test]
+fn replaced_lineage_resets_before_replay() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
+    let server = std::thread::spawn(move || {
+        let first = r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#;
+        let close = r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"close"}"#;
+        for (lineage, body, after) in [
+            ("old", format!("{first}\n"), 0),
+            ("new", format!("{close}\n"), 1),
+            ("new", format!("{first}\n{close}\n"), 0),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains(&format!("after={after} ")));
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            write!(stream, "HTTP/1.1 200 OK\r\nX-Ev-Lineage: {lineage}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let mut signals = Vec::new();
+    Client::new(endpoint, "test")
+        .follow_paced(
+            "s",
+            0,
+            |signal| {
+                signals.push(match signal {
+                    Signal::Connected => "connected",
+                    Signal::Lost(_) => "lost",
+                    Signal::Reset => "reset",
+                    Signal::Event(_) => "event",
+                    _ => "other",
+                });
+                ControlFlow::Continue(())
+            },
+            (
+                Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(1)),
+                |_| false,
+            ),
+            None,
+            super::refused,
+        )
+        .unwrap();
+    assert_eq!(
+        signals,
+        [
+            "connected",
+            "event",
+            "lost",
+            "reset",
+            "connected",
+            "event",
+            "event"
+        ]
+    );
+    server.join().unwrap();
+}

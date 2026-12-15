@@ -763,6 +763,14 @@ impl Client {
         path: &str,
         stop: Option<&Stop>,
     ) -> Result<Box<dyn BufRead + Send>, Error> {
+        Ok(self.stream_response(path, stop)?.body)
+    }
+
+    pub(crate) fn stream_response(
+        &self,
+        path: &str,
+        stop: Option<&Stop>,
+    ) -> Result<http::Response, Error> {
         let waits = (HEAD_TIMEOUT, SILENCE);
         let response = match stop {
             Some(stop) => http::get_until(&self.endpoint, path, &self.id, waits, stop)?,
@@ -773,7 +781,7 @@ impl Client {
             response.body.take(64 << 10).read_to_end(&mut body)?;
             return Err(refusal(response.status, &body));
         }
-        Ok(response.body)
+        Ok(response)
     }
 }
 

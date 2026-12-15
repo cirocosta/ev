@@ -19,7 +19,8 @@ use futures_util::FutureExt as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::follow::{
-    Backoff, Decoded, FIRST_DELAY, MAX_DELAY, PARALLEL_BYTES, decode_lines, deliver_decoded,
+    Backoff, Decoded, FIRST_DELAY, Lineage, MAX_DELAY, PARALLEL_BYTES, decode_lines,
+    deliver_decoded, response_lineage,
 };
 use crate::raw_follow::{HEAD_WAIT, IDLE_WAIT, network_error, refusal, timeout_error};
 use crate::{Error, Signal, Transport};
@@ -35,6 +36,7 @@ enum Step {
     Done,
     /// The connection ended; connect again.
     Reconnect,
+    Reset,
 }
 
 impl Transport {
@@ -46,7 +48,9 @@ impl Transport {
     /// Connection changes arrive as [`Signal::Connected`],
     /// [`Signal::Lost`] and [`Signal::Reset`], each in a batch of its own.
     /// A session the server refuses ends the follow with the refusal (a
-    /// `404` is `code() == Some("not_found")`).
+    /// `404` is `code() == Some("not_found")`). The first cursor is
+    /// unpinned; subsequent streams check lineage when the cursor is nonzero.
+    /// Two streams without lineage retain legacy cursor behavior.
     pub async fn follow_batches<F, Fut>(
         &self,
         session: &str,
@@ -62,9 +66,11 @@ impl Transport {
             return Err(Error::Invalid(format!("invalid session id {session:?}")));
         }
         let mut after = after;
+        let mut lineage = Lineage::default();
         let mut backoff = Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::new());
         loop {
-            let attempt = self.stream_once(session, &mut after, &mut backoff, &mut handle);
+            let attempt =
+                self.stream_once(session, &mut after, &mut lineage, &mut backoff, &mut handle);
             let result = tokio::select! {
                 () = cancel.cancelled() => return Ok(()),
                 result = attempt => result,
@@ -72,8 +78,9 @@ impl Transport {
             let lost = match result {
                 Ok(Step::Done) => return Ok(()),
                 Ok(Step::Reconnect) => "event stream ended; reconnecting".to_owned(),
-                Err(error) if error.code() == Some("cursor") => {
+                Ok(Step::Reset) => {
                     after = 0;
+                    lineage = Lineage::Unpinned;
                     let flow = tokio::select! {
                         () = cancel.cancelled() => return Ok(()),
                         flow = handle(vec![Signal::Reset]) => flow,
@@ -108,6 +115,7 @@ impl Transport {
         &self,
         session: &str,
         after: &mut u64,
+        lineage: &mut Lineage,
         backoff: &mut Backoff,
         handle: &mut F,
     ) -> Result<Step, Error>
@@ -130,7 +138,15 @@ impl Transport {
                 .map_err(network_error)?
         };
         if response.status() != reqwest::StatusCode::OK {
-            return Err(refusal(response).await?);
+            let error = refusal(response).await?;
+            return if error.code() == Some("cursor") {
+                Ok(Step::Reset)
+            } else {
+                Err(error)
+            };
+        }
+        if !lineage.accept(*after, response_lineage(response.headers())?) {
+            return Ok(Step::Reset);
         }
         backoff.reset();
         if handle(vec![Signal::Connected]).await.is_break() {

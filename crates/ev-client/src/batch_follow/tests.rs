@@ -8,6 +8,53 @@ const LIVE: &str = r#"{"time":"2026-10-18T10:00:00Z","type":"live"}"#;
 const CLOSE: &str = r#"{"seq":4,"time":"2026-10-18T10:00:00Z","type":"close"}"#;
 const BAD: &str = r#"{"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":7}"#;
 
+fn named(body: &str, lineage: &str) -> String {
+    ok(body).replacen(
+        "Content-Type:",
+        &format!("X-Ev-Lineage: {lineage}\r\nContent-Type:"),
+        1,
+    )
+}
+
+#[tokio::test]
+async fn replaced_lineage_resets_before_connected_or_replay() {
+    let first = format!("{SESSION}\n{INPUT}\n");
+    let replacement = format!("{SESSION}\n{INPUT}\n{MESSAGE}\n{CLOSE}\n");
+    let (transport, mut seen, server) = serve(vec![
+        named(&first, "old"),
+        named(&replacement, "new"),
+        named(&replacement, "new"),
+    ])
+    .await;
+    let (batches, result) = run(&transport, 0).await;
+    result.unwrap();
+    assert_eq!(
+        shown(&batches),
+        [
+            "Connected",
+            "1:session",
+            "2:input",
+            "Lost",
+            "Reset",
+            "Connected",
+            "1:session",
+            "2:input",
+            "3:message",
+            "4:close"
+        ]
+    );
+    for after in [0, 2, 0] {
+        assert!(
+            seen.recv()
+                .await
+                .unwrap()
+                .head
+                .starts_with(&format!("GET /v1/sessions/s1/events?after={after} "))
+        );
+    }
+    server.await.unwrap();
+}
+
 async fn run(transport: &Transport, after: u64) -> (Vec<Vec<Signal>>, Result<(), Error>) {
     let mut batches = Vec::new();
     let result = transport

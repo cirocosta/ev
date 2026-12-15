@@ -116,6 +116,8 @@ pub struct Response {
     pub status: u16,
     /// The `ETag` header, from a server that tags its answer.
     pub etag: Option<String>,
+    /// The journal named before the first byte of replay.
+    pub lineage: Option<String>,
     pub body: Box<dyn BufRead + Send>,
 }
 
@@ -511,6 +513,7 @@ impl<'a> Exchange<'a> {
         Ok(Response {
             status,
             etag: headers.etag,
+            lineage: headers.lineage,
             body,
         })
     }
@@ -806,10 +809,29 @@ fn read_status(reader: &mut impl BufRead) -> io::Result<u16> {
 struct Headers {
     framing: Framing,
     etag: Option<String>,
+    lineage: Option<String>,
     /// Whether the server closes the connection after this response.
     close: bool,
     /// Whether the body is gzipped, which only a TCP request asks for.
     gzip: bool,
+}
+
+pub(crate) fn response_lineage(headers: &reqwest::header::HeaderMap) -> io::Result<Option<String>> {
+    let mut values = headers.get_all("x-ev-lineage").iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(invalid("duplicate X-Ev-Lineage header"));
+    }
+    lineage(value.as_bytes()).map(Some)
+}
+
+pub(crate) fn lineage(bytes: &[u8]) -> io::Result<String> {
+    if bytes.is_empty() || !bytes.iter().all(|b| b.is_ascii_graphic() && *b != b',') {
+        return Err(invalid("invalid X-Ev-Lineage header"));
+    }
+    Ok(String::from_utf8(bytes.to_vec()).expect("visible ASCII"))
 }
 
 /// Reads the headers up to the body.
@@ -817,6 +839,7 @@ fn read_headers(reader: &mut impl BufRead) -> io::Result<Headers> {
     let mut headers = Headers {
         framing: Framing::Close,
         etag: None,
+        lineage: None,
         close: false,
         gzip: false,
     };
@@ -830,7 +853,12 @@ fn read_headers(reader: &mut impl BufRead) -> io::Result<Headers> {
             return Err(invalid(&format!("bad header {line:?}")));
         };
         let value = value.trim();
-        if name.eq_ignore_ascii_case("etag") {
+        if name.eq_ignore_ascii_case("x-ev-lineage") {
+            if headers.lineage.is_some() {
+                return Err(invalid("duplicate X-Ev-Lineage header"));
+            }
+            headers.lineage = Some(lineage(value.as_bytes())?);
+        } else if name.eq_ignore_ascii_case("etag") {
             headers.etag = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("connection") {
             // a token list, which may also repeat across fields.
