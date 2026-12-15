@@ -665,6 +665,104 @@ fn an_off_layout_saved_draft_stops_handoff_after_relaunch() {
 }
 
 #[test]
+fn direct_handoff_keeps_an_open_or_closed_session_draft() {
+    for close in [false, true] {
+        let (mut rig, ledger) = rig();
+        ledger
+            .failures
+            .lock()
+            .unwrap()
+            .push_back(RequestError::Uncertain("lost create reply".into()));
+        rig.type_text("home draft");
+        rig.enter(false);
+        rig.settle("the create reply is unknown", |desk| {
+            desk.start_failure().is_some()
+        });
+        let id = created(&ledger)[0].1.id.clone();
+        let key = SessionKey::new("alpha", &id);
+        rig.desk().open_session(&key);
+        rig.pump();
+        rig.cmd('l', code::L);
+        rig.type_text("existing session draft");
+        if close {
+            rig.click_label("Close Tab");
+        }
+        rig.cmd('n', code::N);
+        let waker = rig.script.host().waker();
+        rig.desk().inbox().push(
+            Mail::Created(
+                id,
+                Ok(ev_live::CreatedSession {
+                    key: key.clone(),
+                    incarnation: Some("fixture-incarnation".into()),
+                }),
+            ),
+            &waker,
+        );
+        rig.pump();
+        assert!(
+            rig.desk()
+                .start_failure()
+                .is_some_and(|why| why.contains("already has a draft"))
+        );
+        assert_eq!(rig.desk().start_message(), Some("home draft"));
+        assert!(sent(&ledger).is_empty());
+        rig.desk().open_session(&key);
+        assert_eq!(
+            rig.desk().feed().unwrap().composer.field.text(),
+            "existing session draft"
+        );
+    }
+}
+
+#[test]
+fn direct_handoff_checks_off_layout_saved_drafts_before_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let key = SessionKey::new("alpha", "existing");
+    save_off_layout_draft(&records, &key);
+    let gate = Arc::new(ev_desk::record::DraftReadGate::default());
+    let (mut rig, ledger) = rig_with_records(Some(records.with_draft_read_gate(Arc::clone(&gate))));
+    ledger
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(RequestError::Uncertain("lost create reply".into()));
+    rig.type_text("home draft");
+    rig.enter(false);
+    rig.settle("the create reply is unknown", |desk| {
+        desk.start_failure().is_some()
+    });
+    let id = created(&ledger)[0].1.id.clone();
+    let waker = rig.script.host().waker();
+    rig.desk().inbox().push(
+        Mail::Created(
+            id,
+            Ok(ev_live::CreatedSession {
+                key: key.clone(),
+                incarnation: Some("fixture-incarnation".into()),
+            }),
+        ),
+        &waker,
+    );
+    rig.pump();
+    assert!(
+        rig.desk()
+            .start_failure()
+            .is_some_and(|why| why.contains("already has a draft"))
+    );
+    assert_eq!(rig.desk().start_message(), Some("home draft"));
+    assert_eq!(gate.started(), 0);
+    assert!(sent(&ledger).is_empty());
+    rig.desk().open_session(&key);
+    rig.settle("the saved draft read is waiting", |_| gate.started() == 1);
+    gate.release();
+    rig.settle("the saved draft survives", |desk| {
+        desk.feed().unwrap().composer.field.text() == "saved session draft"
+    });
+}
+
+#[test]
 fn a_replaced_route_rejects_a_held_saved_draft_read() {
     let dir = tempfile::tempdir().unwrap();
     let records = ev_desk::record::Records::new(dir.path());

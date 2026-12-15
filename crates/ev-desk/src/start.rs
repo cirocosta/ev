@@ -119,10 +119,7 @@ impl PendingStart {
     }
 
     pub(crate) fn has_local_work(&self) -> bool {
-        !self.images.is_empty()
-            || (!self.draft.message.text().trim().is_empty()
-                && !self.draft.refs.only_pills(&self.draft.message))
-            || self.draft.aim.is_some()
+        self.draft.has_local_work(!self.images.is_empty())
     }
 
     fn refresh_feed(&mut self) {
@@ -322,6 +319,12 @@ struct LineKey {
 }
 
 impl Start {
+    fn has_local_work(&self, images: bool) -> bool {
+        images
+            || (!self.message.text().trim().is_empty() && !self.refs.only_pills(&self.message))
+            || self.aim.is_some()
+    }
+
     /// Holds nothing a reader would miss: Home, not the directory page,
     /// with no words, sources, directory or repository, pinned pull
     /// request or request on its way. The machine and project come from
@@ -1838,6 +1841,32 @@ impl Desk {
         }
     }
 
+    fn handoff_error(
+        &self,
+        key: &SessionKey,
+        has_draft: bool,
+        route: Option<&ev_live::DirectoryRoute>,
+    ) -> Option<&'static str> {
+        if self
+            .restored
+            .start_route(key)
+            .is_some_and(|old| Some(old) != route)
+        {
+            return Some(
+                "This session key belongs to another machine connection. The draft was not sent.",
+            );
+        }
+        let existing = self
+            .tabs
+            .find(key)
+            .and_then(|at| self.tabs.get(at))
+            .map_or_else(
+                || self.restored.has_saved_work(key),
+                |tab| tab.data.composer.draft_unavailable || tab.data.composer.has_local_work(),
+            );
+        (has_draft && existing).then_some("The session already has a draft. Finish or clear that draft before retrying this handoff.")
+    }
+
     pub(crate) fn pending_created(
         &mut self,
         serial: u64,
@@ -1872,22 +1901,7 @@ impl Desk {
                 let incarnation =
                     confirmed_incarnation(created.incarnation, pending.draft.prep.as_ref());
                 let has_draft = pending.has_local_work();
-                let existing_draft = self
-                    .tabs
-                    .find(&key)
-                    .and_then(|at| self.tabs.get(at))
-                    .map_or_else(
-                        || self.restored.has_saved_work(&key),
-                        |tab| {
-                            tab.data.composer.draft_unavailable
-                                || tab.data.composer.has_local_work()
-                        },
-                    );
-                let conflicting_route = self
-                    .restored
-                    .start_route(&key)
-                    .is_some_and(|old| Some(old) != route.as_ref());
-                if conflicting_route || (has_draft && existing_draft) {
+                if let Some(error) = self.handoff_error(&key, has_draft, route.as_ref()) {
                     let prep = self
                         .pending_starts
                         .get_mut(&serial)
@@ -1897,11 +1911,7 @@ impl Desk {
                         .as_mut()
                         .unwrap();
                     prep.uncertain = true;
-                    prep.failed = Some(if conflicting_route {
-                        "Workspace is ready, but this session key belongs to another machine connection. The draft was not sent."
-                    } else {
-                        "Workspace is ready. The session already has a draft. Finish or clear that draft before retrying this handoff."
-                    }.into());
+                    prep.failed = Some(error.into());
                     self.pending_starts.get_mut(&serial).unwrap().refresh_feed();
                     self.again = true;
                     return;
@@ -2157,18 +2167,29 @@ impl Desk {
         id: &str,
         answer: Result<ev_live::CreatedSession, RequestError>,
     ) {
-        let Some(start) = &mut self.start else {
+        let Some(start) = &self.start else {
             return;
         };
-        let Some(prep) = start.prep.as_mut().filter(|p| p.id == id) else {
+        let Some(prep) = start.prep.as_ref().filter(|p| p.id == id) else {
             return;
         };
         match answer {
             Ok(created) => {
                 let key = created.key;
+                let home = start.kind == Kind::Home;
+                let has_draft = start.has_local_work(home && !self.home_images.is_empty());
+                let route = start.pull.as_ref().map(|(scope, _)| &scope.route);
+                if let Some(error) = self.handoff_error(&key, has_draft, route) {
+                    let start = self.start.as_mut().expect("matching start");
+                    let prep = start.prep.as_mut().expect("matching request");
+                    prep.uncertain = true;
+                    prep.failed = Some(error.into());
+                    start.retry = true;
+                    self.again = true;
+                    return;
+                }
                 let incarnation = confirmed_incarnation(created.incarnation, Some(prep));
                 let started = self.start.take().expect("matching start");
-                let home = started.kind == Kind::Home;
                 let page = self
                     .pages
                     .close(crate::pages::Page::Home)
@@ -2185,9 +2206,15 @@ impl Desk {
                 } else {
                     crate::chrome::attach::Attachments::default()
                 };
-                self.finish_first_draft(&key, &started, images, incarnation);
+                if has_draft {
+                    self.finish_first_draft(&key, &started, images, incarnation);
+                } else if home {
+                    self.remember_sources(&started);
+                }
             }
             Err(error) => {
+                let start = self.start.as_mut().expect("matching start");
+                let prep = start.prep.as_mut().expect("matching request");
                 // Even a refusal of a retry need not account for an earlier send.
                 prep.uncertain |= error.is_uncertain();
                 prep.failed = Some(if prep.uncertain {
