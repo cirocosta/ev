@@ -579,6 +579,115 @@ fn a_compaction_request_compacts_once_and_sends_no_message() {
 }
 
 #[test]
+fn fallback_compaction_omits_foreign_replay_but_keeps_conversation() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = chat_fixture(&script);
+    {
+        let mut owner = lock(&session.inner);
+        let oversized = "opaque-replay-marker".repeat(30_000);
+        for (kind, key, payload) in [
+            ("turn.start", "turn_start", json!({"id":"fixture"})),
+            (
+                "message",
+                "message",
+                json!({"role":"user","text":"original request"}),
+            ),
+            (
+                "message",
+                "message",
+                json!({
+                    "role":"assistant","text":"inspection",
+                    "tool_calls":[{"id":"c","name":"read_file","arguments":{"path":"important.rs"}}],
+                    "replay":{"provider":"codex-output","model":"old-model","items":[
+                        {"type":"reasoning","encrypted_content":oversized},
+                        {"type":"message","role":"assistant","content":[{"type":"output_text","text":"inspection"}]},
+                        {"type":"function_call","call_id":"c","name":"read_file","arguments":r#"{"path":"important.rs"}"#}
+                    ]}
+                }),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"tool","tool_call_id":"c","text":"important result"}),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"assistant","text":"done"}),
+            ),
+            (
+                "turn.end",
+                "turn_end",
+                json!({"id":"fixture","status":"done"}),
+            ),
+        ] {
+            session
+                .append(&mut owner, kind, key, payload, AppendClass::Normal)
+                .unwrap();
+        }
+    }
+    converse_from(&session, 2, 2);
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 3);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    let requests = script.requests();
+    let summary = &requests.last().unwrap().messages[0].text;
+    assert!(!summary.contains("opaque-replay-marker"));
+    for expected in [
+        "original request",
+        "inspection",
+        "important.rs",
+        "important result",
+    ] {
+        assert!(summary.contains(expected), "missing {expected}");
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn fallback_compaction_preserves_replay_only_checkpoint() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture_as(
+        Arc::new(script.clone()),
+        Settings {
+            provider: "codex".into(),
+            ..settings_for_test()
+        },
+    );
+    converse(&session, 2);
+    {
+        let mut owner = lock(&session.inner);
+        let checkpoint = json!({
+            "start":1,
+            "replay":{"provider":"codex","model":"test-model","items":[
+                {"type":"compaction","encrypted_content":"checkpoint-marker"}
+            ]}
+        });
+        session
+            .append(
+                &mut owner,
+                "compact",
+                "compact",
+                checkpoint,
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 3);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    let requests = script.requests();
+    assert!(
+        requests.last().unwrap().messages[0]
+            .text
+            .contains("checkpoint-marker")
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn fallback_compaction_keeps_only_its_summary_across_reopen() {
     let summary = "the work so far";
     let retained = "retained reply reasoning";

@@ -1381,9 +1381,8 @@ impl Session {
                 if cancel.load(Ordering::Acquire) || turn_cancel.load(Ordering::Acquire) {
                     return Err(SessionError::conflict("compaction cancelled"));
                 }
-                let quoted: Vec<&Message> = prefix.messages.iter().map(|m| &**m).collect();
-                let transcript = serde_json::to_string(&quoted)?;
-                let summary=Request {session:request.session.clone(),instructions:"Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. Answer with the summary only.".into(),messages:vec![Arc::new(Message {role:"user".into(),text:ev_tools::cap_at(&transcript,512<<10),..Default::default()})],..Request::default()};
+                let checkpoints = request.messages.len() - records.len();
+                let summary = summary_request(&prefix, checkpoints)?;
                 let mut response =
                     provider
                         .complete(&summary, cancel, &mut shown)
@@ -2254,6 +2253,54 @@ fn compaction_frees(provider: &dyn Provider, request: &Request, threshold: usize
     );
     let summarized = request.messages.get(first..boundary).unwrap_or_default();
     messages_estimate(provider, summarized) >= threshold / 10
+}
+
+fn summary_request(prefix: &Request, checkpoints: usize) -> Result<Request> {
+    // Quote only the conversation. Provider replay can duplicate tool calls
+    // and contain opaque reasoning larger than the entire summary budget.
+    // A synthetic native checkpoint has no other representation.
+    #[derive(serde::Serialize)]
+    struct Quoted<'a> {
+        role: &'a str,
+        #[serde(skip_serializing_if = "str::is_empty")]
+        phase: &'a str,
+        #[serde(skip_serializing_if = "str::is_empty")]
+        text: &'a str,
+        #[serde(skip_serializing_if = "<[ToolCall]>::is_empty")]
+        tool_calls: &'a [ToolCall],
+        #[serde(skip_serializing_if = "str::is_empty")]
+        tool_call_id: &'a str,
+        #[serde(skip_serializing_if = "<[ev_provider::Attachment]>::is_empty")]
+        attachments: &'a [ev_provider::Attachment],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        replay: Option<&'a ev_provider::Replay>,
+    }
+
+    let quoted: Vec<_> = prefix
+        .messages
+        .iter()
+        .enumerate()
+        .map(|(index, message)| Quoted {
+            role: &message.role,
+            phase: &message.phase,
+            text: &message.text,
+            tool_calls: &message.tool_calls,
+            tool_call_id: &message.tool_call_id,
+            attachments: &message.attachments,
+            replay: message.replay.as_ref().filter(|_| index < checkpoints),
+        })
+        .collect();
+    let transcript = serde_json::to_string(&quoted)?;
+    Ok(Request {
+        session: prefix.session.clone(),
+        instructions: "Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. Answer with the summary only.".into(),
+        messages: vec![Arc::new(Message {
+            role: "user".into(),
+            text: ev_tools::cap_at(&transcript, 512 << 10),
+            ..Message::default()
+        })],
+        ..Request::default()
+    })
 }
 
 struct WorkerCompletion {
