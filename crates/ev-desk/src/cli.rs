@@ -152,7 +152,7 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
             }
         }
         [] => Ok(Command::Window(Launch::Activate)),
-        ["__local", kind @ ("file" | "directory"), "reuse", path] => {
+        ["__local", kind @ ("file" | "directory"), path] => {
             let target = crate::local::Open {
                 path: (*path).to_owned(),
                 kind: if *kind == "file" {
@@ -160,7 +160,6 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
                 } else {
                     crate::local::Kind::Directory
                 },
-                new_window: false,
             };
             if !target.valid_path() {
                 return Err(Error::Usage);
@@ -331,13 +330,13 @@ mod tests {
     }
 
     #[test]
-    fn local_open_accepts_only_reuse_with_absolute_paths() {
+    fn local_open_requires_one_absolute_path() {
         assert!(matches!(
-            ok(&["__local", "file", "reuse", "/tmp/a"]),
+            ok(&["__local", "file", "/tmp/a"]),
             Command::Window(Launch::Editor(_))
         ));
         assert!(parse(&["__local", "file", "new", "/tmp/a"]).is_err());
-        assert!(parse(&["__local", "file", "reuse", "relative"]).is_err());
+        assert!(parse(&["__local", "file", "relative"]).is_err());
     }
 
     #[test]

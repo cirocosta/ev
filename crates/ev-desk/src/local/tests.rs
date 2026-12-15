@@ -165,7 +165,6 @@ fn target(path: &std::path::Path, kind: Kind) -> Open {
             .into_string()
             .unwrap(),
         kind,
-        new_window: false,
     }
 }
 

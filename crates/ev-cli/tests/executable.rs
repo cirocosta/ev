@@ -691,7 +691,6 @@ fn local_open_hands_off_without_starting_a_server() {
             "__handoff",
             "__local",
             "file",
-            "reuse",
             file.canonicalize().unwrap().to_str().unwrap()
         ]
     );
@@ -740,7 +739,6 @@ fn local_open_starts_the_viewer_when_no_owner_exists() {
         [
             "__local",
             "directory",
-            "reuse",
             dir.path().canonicalize().unwrap().to_str().unwrap()
         ]
     );

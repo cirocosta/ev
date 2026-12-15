@@ -1180,7 +1180,6 @@ fn local_open_target(path: &str) -> Result<Vec<String>> {
     Ok(vec![
         "__local".into(),
         kind.into(),
-        "reuse".into(),
         crate::utf8_path(&resolved)?,
     ])
 }
@@ -2284,8 +2283,8 @@ mod environment_tests {
         let alias = temp.path().join("alias");
         std::os::unix::fs::symlink(&file, &alias).unwrap();
         let forwarded = local_open_target(alias.to_str().unwrap()).unwrap();
-        assert_eq!(&forwarded[..3], ["__local", "file", "reuse"]);
-        assert_eq!(Path::new(&forwarded[3]), file.canonicalize().unwrap());
+        assert_eq!(&forwarded[..2], ["__local", "file"]);
+        assert_eq!(Path::new(&forwarded[2]), file.canonicalize().unwrap());
         assert!(local_open_target(temp.path().join("missing").to_str().unwrap()).is_err());
         assert_eq!(
             local_open_target(temp.path().to_str().unwrap()).unwrap()[1],

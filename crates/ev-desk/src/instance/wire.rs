@@ -6,7 +6,7 @@
 //! {"v":1,"kind":"open_local","session":"0123456789abcdef0123456789abcdef"}
 //! ```
 //!
-//! `kind` is `activate`, `editor` (a local path and window disposition),
+//! `kind` is `activate`, `editor` (a local file or directory),
 //! `open` (`session` is an id or prefix on any
 //! machine), `open_local` (`session` is a full id), `settings`, `review`
 //! (`root`), or `monitor` (the machine, checkout root, repository and number
@@ -210,10 +210,9 @@ mod tests {
                     target: crate::local::Open {
                         path: "/tmp/file with spaces.md".into(),
                         kind: crate::local::Kind::File,
-                        new_window: false,
                     },
                 },
-                r#"{"v":1,"kind":"editor","target":{"path":"/tmp/file with spaces.md","kind":"file","new_window":false}}"#,
+                r#"{"v":1,"kind":"editor","target":{"path":"/tmp/file with spaces.md","kind":"file"}}"#,
             ),
             (Request::Settings, r#"{"v":1,"kind":"settings"}"#),
             (

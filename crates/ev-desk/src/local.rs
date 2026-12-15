@@ -20,17 +20,16 @@ pub enum Kind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Open {
     pub path: String,
     pub kind: Kind,
-    pub new_window: bool,
 }
 
 impl Open {
     pub(crate) fn valid_path(&self) -> bool {
         let path = Path::new(&self.path);
-        !self.new_window
-            && path.is_absolute()
+        path.is_absolute()
             && !self.path.contains('\0')
             && path.components().all(|part| {
                 matches!(
