@@ -128,6 +128,10 @@ impl Ui<'_> {
                 "ev: /shell requires a nonempty command of at most 64 KiB without NUL; draft kept",
             );
         }
+        let guard = match self.input_guard(None) {
+            Ok(guard) => guard,
+            Err(error) => return self.print(&format!("ev: {error}; draft kept")),
+        };
         let request = if let Some(attempt) = &self.shell {
             if attempt.ticket.is_some() {
                 return self.print("ev: shell request pending; draft kept");
@@ -145,6 +149,7 @@ impl Ui<'_> {
             ShellCommand {
                 id: ev_client::new_input_id(),
                 command: text.to_owned(),
+                expected_incarnation: Some(guard),
             }
         };
         let ticket = Arc::new(());

@@ -850,7 +850,7 @@ fn route_replacement_after_handoff_cannot_redirect_a_shell_draft() {
     rig.settle("original write refused", |desk| {
         desk.feed()
             .and_then(|f| f.composer.error())
-            .is_some_and(|why| why.contains("Original write route retired"))
+            .is_some_and(|why| why.contains("original session connection changed"))
     });
     assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "!pwd");
     assert_eq!(sent(&ledger), []);

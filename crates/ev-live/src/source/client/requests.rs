@@ -119,6 +119,7 @@ pub(super) async fn run_submit(
             | Command::Steer { .. }
             | Command::PlanQueue { .. }
             | Command::ImplementPlan { .. }
+            | Command::Shell { .. }
             | Command::Claim
             | Command::Configure { .. }
             | Command::Planning { .. }
@@ -246,7 +247,14 @@ async fn send(
             return submit(transport, session, input, expected.into(), failed).await;
         }
         Command::Shell { id, command } => transport
-            .command(session, &Wire::Shell(command::ShellCommand { id, command }))
+            .command(
+                session,
+                &Wire::Shell(command::ShellCommand {
+                    id,
+                    command,
+                    expected_incarnation: expected.map(str::to_owned),
+                }),
+            )
             .await
             .map(drop),
         Command::Decide {

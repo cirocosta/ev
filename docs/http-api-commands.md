@@ -77,7 +77,7 @@ The request body may be at most 2 MiB.
 | `control.claim` | Take control of the session | Yes |
 | `input.submit` | Send a message to the model, or compact the conversation | Yes, with the same `id` and content |
 | `input.submit_plan` | Submit ordinary input guarded by owner lineage and Plan selection | Yes, with the same lineage, `input.id`, and payload; see the [worked example](http-api-plan.md) |
-| `shell.run` | Run a shell command as session input without a model turn | Retry with the same `id` and `command`; a recorded but unstarted command can return `409` |
+| `shell.run` | Run a shell command as session input without a model turn | Retry with the same `id`, `command`, and optional `expected_incarnation`. A recorded but unstarted command can return `409` |
 | `input.discard` | Withdraw a queued input | Yes |
 | `turn.interrupt` | Cancel the running turn | Yes; use `expect` to avoid cancelling a newer turn |
 | `approval.decide` | Approve or deny a waiting tool call | Yes, with the same decision |

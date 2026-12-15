@@ -237,6 +237,7 @@ impl Command {
                 | Self::Steer { .. }
                 | Self::PlanQueue { .. }
                 | Self::ImplementPlan { .. }
+                | Self::Shell { .. }
         )
     }
 
@@ -936,6 +937,13 @@ async fn deliver(
     submit: Option<SubmitBinding>,
     route: Option<crate::DirectoryRoute>,
 ) -> Result<Outcome, RequestError> {
+    // A pinned start route can retire while the command waits in the queue.
+    // Refuse before dispatch, including sources that handle bound writes separately.
+    if route.as_ref().is_some_and(|route| !route.is_current()) {
+        return Err(RequestError::new(
+            "The original session connection changed. Reopen the session before sending.",
+        ));
+    }
     if let Some(binding) = submit {
         source
             .request_submit(session.clone(), command, binding)

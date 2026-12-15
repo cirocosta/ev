@@ -314,12 +314,13 @@ impl Draft {
 
     fn submit(&self, hub: &Hub, session: &SessionKey) -> RequestId {
         if self.shell {
-            return hub.request(
+            return hub.request_submit(
                 session,
                 Command::Shell {
                     id: self.input.clone(),
                     command: shell_source(&self.text).expect("a shell draft").into(),
                 },
+                self.binding.clone(),
             );
         }
         let command = command_with(
@@ -1205,9 +1206,10 @@ impl Composer {
         };
         let chips = self.attach.ready_ids();
         if shell && self.other.is_none() && self.refused_by.is_some() {
-            self.loose.push(hub.request(session, Command::Claim));
+            self.loose
+                .push(hub.request_submit(session, Command::Claim, draft.binding.clone()));
         } else if shell {
-            self.claim_if_needed(hub, session);
+            self.claim_if_needed_bound(hub, session, &draft.binding);
         }
         // a pick goes first, and the message only when it is accepted
         let configure = (!shell && !recovering)
