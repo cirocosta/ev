@@ -88,7 +88,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/plan [on|off|implement]",
-                "Toggles plan mode. Use on or off to set it explicitly, or implement to start a presented plan.",
+                "Toggles plan mode. Use on or off to set it explicitly, or implement to start a presented plan. Use implement forget twice to abandon an unconfirmed implementation retry.",
             ),
             (
                 "/goal OBJECTIVE|pause|resume|clear",
@@ -373,18 +373,6 @@ impl Ui<'_> {
             self.print("ev: resolve the implementation request with /plan implement before sending another message; draft kept")?;
             return Ok(false);
         }
-        if mode == "bound-steer"
-            && self.retry_input.as_ref().is_some_and(|retry| {
-                retry.text == text
-                    && self
-                        .retry_plan_input
-                        .as_ref()
-                        .is_some_and(|(id, _, _)| id == &retry.id)
-            })
-        {
-            self.print("ev: this draft may already be queued; Enter retries the original queue, or edit the draft to send something else")?;
-            return Ok(false);
-        }
         let turn = (mode == "bound-steer").then(|| {
             self.retry_input
                 .as_ref()
@@ -400,21 +388,28 @@ impl Ui<'_> {
         } else {
             mode
         };
-        let input = match self.retry_input.as_ref().filter(|retry| {
-            retry.implementation.is_none() && retry.text == text && retry.turn.as_deref() == turn
-        }) {
-            Some(retry) if self.state.seen(&retry.id) => {
+        if let Some(retry) = self
+            .retry_input
+            .as_ref()
+            .filter(|retry| retry.implementation.is_none() && retry.text == text)
+        {
+            if self.state.seen(&retry.id) {
                 self.retry_input = None;
+                self.retry_input_uncertain = false;
                 self.print("ev: that input ID is already recorded; check the feed before sending this draft again")?;
                 return Ok(false);
             }
-            Some(retry)
-                if (plan_queue || (self.planning_unconfirmed && mode == "queue"))
-                    && retry.mode != "queue" =>
-            {
-                self.print("ev: this draft has an unconfirmed steer; check the feed before sending it again")?;
+            if self.retry_input_uncertain && (retry.mode != mode || retry.turn.as_deref() != turn) {
+                self.print("ev: this draft may already have been accepted; retry it in its original mode, or edit the draft to send something else")?;
                 return Ok(false);
             }
+        }
+        let input = match self.retry_input.as_ref().filter(|retry| {
+            retry.implementation.is_none()
+                && retry.text == text
+                && retry.mode == mode
+                && retry.turn.as_deref() == turn
+        }) {
             Some(retry) => retry.clone(),
             None => Input {
                 id: ev_client::new_input_id(),
@@ -449,7 +444,7 @@ impl Ui<'_> {
                     }),
                 ))
             } else {
-                no_session(client.submit(&id, &request))
+                no_session(client.submit_once(&id, &request))
             }
         }) {
             self.queue_full("request queue is full; draft kept", failure)?;
@@ -462,7 +457,34 @@ impl Ui<'_> {
         Ok(true)
     }
 
+    fn forget_implementation(&mut self) -> Result<()> {
+        if self.implementation_pending {
+            return self.print(
+                "ev: wait for the pending implementation request before forgetting its retry",
+            );
+        }
+        if !self
+            .retry_input
+            .as_ref()
+            .is_some_and(|input| input.implementation.is_some())
+        {
+            self.implementation_forget_confirm = false;
+            return self.print("ev: no unconfirmed implementation retry");
+        }
+        if !self.implementation_forget_confirm {
+            self.implementation_forget_confirm = true;
+            return self.print("ev: the earlier implementation may have been accepted. Run /plan implement forget again to abandon its retry");
+        }
+        self.retry_input = None;
+        self.retry_input_uncertain = false;
+        self.implementation_forget_confirm = false;
+        self.print(
+            "ev: implementation retry forgotten; the earlier request may still have been accepted",
+        )
+    }
+
     fn implement_plan(&mut self) -> Result<()> {
+        self.implementation_forget_confirm = false;
         if self.implementation_pending {
             return self.print(
                 "ev: implementation request is pending; wait for confirmation or reconnect",
@@ -475,6 +497,7 @@ impl Ui<'_> {
             .cloned();
         if retry.is_none() {
             if let Some(earlier) = self.retry_input.take() {
+                self.retry_input_uncertain = false;
                 // a full queue keeps the text in the draft, out of history.
                 let place = if !earlier.text.is_empty()
                     && *self.draft == *message_spelling(&earlier.text)
@@ -527,7 +550,7 @@ impl Ui<'_> {
                 };
                 input.check_implementation().map_err(Error::Message)?;
                 report(Update::ImplementationAttempt(Box::new(input.clone())));
-                no_session(client.submit(&id, &input))
+                no_session(client.submit_once(&id, &input))
             })
         {
             self.implementation_pending = false;
@@ -567,6 +590,9 @@ impl Ui<'_> {
         } else {
             Vec::new()
         };
+        if words.as_slice() != ["/plan", "implement", "forget"] {
+            self.implementation_forget_confirm = false;
+        }
         // A local read must not retry a pending decision or claim control.
         if words.first() == Some(&"/output") {
             return self.show_output(&text);
@@ -968,7 +994,7 @@ impl Ui<'_> {
                     })?;
                 if !attempt.input.text.is_empty() {
                     client.claim(&fork.id)?;
-                    client.submit(&fork.id, &attempt.input)?;
+                    client.submit_once(&fork.id, &attempt.input)?;
                 }
                 Ok(Some(fork))
             })
@@ -1080,6 +1106,9 @@ impl Ui<'_> {
                     return Ok(());
                 }
             }
+            ["/plan", "implement", "forget"] => {
+                self.forget_implementation()?;
+            }
             ["/plan", "implement"] | ["/plan", "implement", "goal"] => {
                 self.implement_plan()?;
             }
@@ -1099,6 +1128,8 @@ impl Ui<'_> {
                     self.queue_full("request queue is full; draft kept", failure)?;
                     return Ok(());
                 }
+                self.planning_receipt = None;
+                self.planning_send = None;
             }
             ["/fork", ..] => {
                 self.fork(text)?;
@@ -1129,7 +1160,7 @@ impl Ui<'_> {
             ..Input::default()
         };
         self.action(Lane::Normal, move |client, id| {
-            no_session(client.submit(&id, &input))
+            no_session(client.submit_once(&id, &input))
         });
     }
 

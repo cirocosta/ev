@@ -254,6 +254,7 @@ struct Ui<'a> {
     controller: String,
     state: ev_protocol::State,
     retry_input: Option<Input>,
+    retry_input_uncertain: bool,
     shell: Option<shell::Attempt>,
     recorded_output: output::Output,
     recent_output: output::Recent,
@@ -267,6 +268,7 @@ struct Ui<'a> {
     withdrawn_edit: Option<(String, String)>,
     recover_after_replay: Option<String>,
     implementation_pending: bool,
+    implementation_forget_confirm: bool,
     transition: bool,
     deciding: Option<String>,
     decision_attempt: u64,
@@ -466,6 +468,7 @@ impl<'a> Ui<'a> {
             controller,
             state: ev_protocol::State::default(),
             retry_input: None,
+            retry_input_uncertain: false,
             shell: None,
             recorded_output: output::Output::default(),
             recent_output: output::Recent::default(),
@@ -476,6 +479,7 @@ impl<'a> Ui<'a> {
             withdrawn_edit: None,
             recover_after_replay: None,
             implementation_pending: false,
+            implementation_forget_confirm: false,
             transition: false,
             deciding: None,
             decision_attempt: 0,
@@ -782,11 +786,12 @@ impl<'a> Ui<'a> {
                     .is_none_or(|input| input.implementation.is_none())
                 {
                     self.print("ev: implementation was not submitted; review the saved plan before /plan implement")?;
-                } else if definitive_refusal(error) {
+                } else if definitive_refusal(error) && !self.retry_input_uncertain {
                     self.retry_input = None;
                     self.print("ev: implementation refused; review the saved plan and present it again before retrying")?;
                 } else {
-                    self.print("ev: implementation was not confirmed; /plan implement retries the exact attempted snapshot")?;
+                    self.retry_input_uncertain = true;
+                    self.print("ev: implementation is unconfirmed; /plan implement retries the exact snapshot. /plan implement forget asks to abandon that retry")?;
                 }
             }
             Failure::Transition => self.transition = false,
@@ -799,8 +804,20 @@ impl<'a> Ui<'a> {
                 }
             }
             Failure::Input(input) if !self.state.seen(&input.id) => {
-                // a refusal is final and already said: the line did not arrive.
-                if definitive_refusal(error) {
+                let prior_uncertain = self.retry_input_uncertain
+                    && self
+                        .retry_input
+                        .as_ref()
+                        .is_some_and(|retry| retry.id == input.id);
+                let refused = definitive_refusal(error) && !prior_uncertain;
+                let uncertain = prior_uncertain
+                    || (!definitive_refusal(error)
+                        && self.unconfirmed.iter().any(|(id, _)| *id == input.id));
+                if prior_uncertain && definitive_refusal(error) {
+                    self.print("ev: the earlier input is still unconfirmed; retry the original or check the feed")?;
+                }
+                // a first definitive refusal says the line did not arrive.
+                if refused {
                     self.unconfirmed.retain(|(id, _)| *id != input.id);
                     self.queued_here.remove(&input.id);
                 }
@@ -823,7 +840,7 @@ impl<'a> Ui<'a> {
                         &format!("ev: not confirmed, and Up recalls it: {text:?}{more}"),
                     ))?;
                 }
-                let refused = definitive_refusal(error);
+                self.retry_input_uncertain = uncertain;
                 self.retry_plan_input = plan
                     .as_ref()
                     .filter(|_| !refused)
@@ -1076,7 +1093,9 @@ impl<'a> Ui<'a> {
         self.forget_history();
         self.shell_control(true);
         self.retry_input = None;
+        self.retry_input_uncertain = false;
         self.implementation_pending = false;
+        self.implementation_forget_confirm = false;
         self.controller = if self.passive {
             session.controller.clone()
         } else {
@@ -1095,6 +1114,7 @@ impl<'a> Ui<'a> {
         self.unconfirmed.retain(|(id, _)| id != &input.id);
         if input.implementation.is_some() {
             self.implementation_pending = false;
+            self.implementation_forget_confirm = false;
         } else if self.queued_here.contains(&input.id) {
             self.painted_prompt.queue_changed();
         } else {
@@ -1102,6 +1122,9 @@ impl<'a> Ui<'a> {
             return;
         }
         let retry = self.retry_input.take_if(|retry| retry.id == input.id);
+        if retry.is_some() {
+            self.retry_input_uncertain = false;
+        }
         if input.implementation.is_some() {
             if retry.is_some_and(|retry| retry.implementation.is_some())
                 && matches!(&*self.draft, "/plan implement" | "/plan implement goal")
@@ -1396,6 +1419,7 @@ impl<'a> Ui<'a> {
         self.settle_planning_receipt();
         if self.live
             && self.reconnect == Reconnect::None
+            && !self.planning_waiting
             && let Some((receipt, enabled)) = &self.planning_receipt
             && let Some(text) = self.planning_send.take()
             && let Some(lineage) = receipt

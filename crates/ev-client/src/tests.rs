@@ -2043,3 +2043,21 @@ fn split_lines_bounds_a_line_whole_or_in_pieces() {
     assert!(unfinished(MAX_STREAM_LINE).unwrap().is_continue());
     assert!(too_large(unfinished(1).err()));
 }
+
+#[test]
+fn blocking_submit_once_does_not_hide_a_lost_reply_with_a_retry() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(
+        Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "cli",
+    );
+    let server = answer_in_turn(listener, vec![None, Some("409 Conflict")]);
+    let input = Input {
+        id: "stable".into(),
+        text: "draft".into(),
+        ..Default::default()
+    };
+    assert!(matches!(client.submit_once("s", &input), Err(Error::Io(_))));
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 1);
+}
