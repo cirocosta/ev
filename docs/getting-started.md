@@ -101,8 +101,9 @@ A build from a checkout with uncommitted changes leaves a running server
 in place. If the API version differs, the command fails and tells you
 to run `ev stop`.
 
-To watch during an upgrade, use `ev resume --observe ID`. It connects to
-the running server and leaves its build in place.
+To watch during an upgrade, use `ev resume --observe ID`. It connects to the
+running server and leaves its build in place. Guarded sends require an updated
+server. See [input recovery](http-api-session-recovery.md#recover-input).
 
 A terminal client that is attached when the server stops prints
 `ev: disconnected: ...` and reconnects when a server answers again.

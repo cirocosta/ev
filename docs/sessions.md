@@ -140,7 +140,7 @@ line of the first input. `PERMISSIONS` is `-` if the server omits it.
 
 | Flag | Effect |
 | --- | --- |
-| `--last N` | Prints up to N matching sessions across the listed machines, newest first. Ties use machine name, then full session ID, in ascending order. N must be a positive integer. Without text search, counts up to 64 let each machine send just its newest candidates. |
+| `--last N` | Prints up to N matching sessions across the listed machines, newest first. Ties use machine name, then full session ID, in ascending order. N must be a positive integer. Without text search, counts up to 100 require a server with `session-page-v1`. See [session paging](http-api-session-recovery.md#page-sessions). |
 | `--search TEXT` | Keeps sessions whose displayed title or working directory contains the phrase, using Unicode case folding. For example, `STRASSE` also matches `Straße`. |
 | `--plain` | Prints the full tab-separated rows even on a terminal. |
 | `--status STATUSES` | Keeps sessions whose status is in the comma-separated list. |
@@ -180,7 +180,7 @@ stateDiagram-v2
 
 ## Resume a session
 
-`ev resume` replays history and pending questions or approvals, then follows live events.
+`ev resume` replays history and pending questions or approvals, then follows live events. Guarded sends need a capable server and session incarnation. See [input recovery](http-api-session-recovery.md#recover-input).
 It needs a terminal and takes control by default.
 
 ```sh

@@ -95,7 +95,7 @@ The request body may be at most 2 MiB.
 
 ### `control.claim`
 
-No fields. Makes the calling client the controller, replacing any other.
+Makes the calling client the controller, replacing any other. Optional `expected_incarnation` also guards `settings.change` and `planning.set`. See [input recovery](http-api-session-recovery.md#recover-input).
 Every follower of the event stream receives a `control` frame that names
 the new controller.
 
@@ -110,15 +110,16 @@ been copied back can be claimed so that a client can close it again.
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `id` | Yes | Client-chosen input id, 32 lowercase hex characters. |
+| `expected_incarnation` | No | Nonempty incarnation from the session entry. A mismatch returns `409` with reason `input_incarnation_mismatch`. See [input recovery](http-api-session-recovery.md#recover-input). |
 | `text` | Yes, unless there are attachments | The message. At most 1 MiB. |
 | `mode` | Yes | `steer` or `queue`. See below. |
 | `attachments` | No | Up to 8 PNG, JPEG, or GIF images. Each names an uploaded blob by `ref`; upload it first with `POST /v1/sessions/{id}/blobs`. The server fills in the other fields except `name`. |
 | `resume` | No | The id of a turn paused for compaction. Answers `409` unless that turn is still the paused one. |
 | `review` | No | Structured comments on parts of the session. The server writes the input's `text` from them. |
-| `implementation` | No | A saved plan to implement, from Plan mode. Requires `mode` `steer`, the text `Implement the saved plan.`, and no other optional field. The plan may be at most 256 KiB. |
-| `plan_revision` | No | The saved proposal a Plan comment addresses. Requires nonblank queued text and no other optional field. |
+| `implementation` | No | A saved plan to implement, from Plan mode. Requires `mode` `steer`, the text `Implement the saved plan.`, and no other optional input field except `expected_incarnation`. The plan may be at most 256 KiB. |
+| `plan_revision` | No | The saved proposal a Plan comment addresses. Requires nonblank queued text and no other optional input field except `expected_incarnation`. |
 | `voice` | No | Marks input that a voice conversation delegated. |
-| `compact` | No | `true` asks for one compaction of the conversation instead of a message. Requires `mode` `queue`, no `text`, and no other optional field. |
+| `compact` | No | `true` asks for one compaction of the conversation instead of a message. Requires `mode` `queue`, no `text`, and no other optional input field except `expected_incarnation`. |
 | `turn` | No | The id of the running turn this input steers. Requires `mode` `steer`, and no `compact`, `resume`, or `implementation`. Answers `409` unless that turn is running. See below. |
 
 For a new message with text or attachments, the server appends an
@@ -137,7 +138,7 @@ Repeat: the same `id` with identical content answers `200` and adds
 nothing. The same `id` with other content answers `409` with
 `this input id was already submitted with other content; use a new id`.
 
-See [how to recover a submitted input](http-api.md#recover-a-submitted-input).
+Responses can include an input receipt and journal lineage. See [input recovery](http-api-session-recovery.md#recover-input).
 
 A new input with `plan_revision` answers `409` if Plan mode is off, the
 session is busy or saving, or the presented revision or saved text has changed. An
@@ -286,7 +287,7 @@ journaled, and starts unclaimed after restart.
 
 Omit the field on older servers. Without the capability there is no atomic
 takeover; do not automatically claim control to retry a refused decision.
-Standalone `control.claim` is unchanged.
+Standalone `control.claim` can also guard the session incarnation.
 
 ## Settings and metadata
 

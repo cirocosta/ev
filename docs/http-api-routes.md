@@ -87,11 +87,13 @@ never echoes a credential.
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `GET /v1/sessions` | client | One session array with an `ETag`. Optional `status`, `top_level` and `last` (1–64) hints can reduce the response. Reapply filters and the limit on the client. |
+| `GET /v1/session-page` | client | A bounded [page of session entries](http-api-session-recovery.md#page-sessions), with an opaque continuation cursor. |
 | `POST /v1/sessions` | client | Creates a session, or returns the one that `id` already names. Answers the session entry. See below. |
 | `GET /v1/sessions/{id}` | client | One session's entry of the list, with an `ETag`. Does not load the session. [HTTP API](http-api.md) lists the entry's fields. |
 | `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |
 | `GET /v1/sessions/{id}/events` | client | NDJSON event stream. `after=N` is the cursor; `view=compact` opts into [smaller message records](http-api.md#event-streams). |
 | `POST /v1/sessions/{id}/commands` | client | Runs one [session command](http-api-commands.md). For question cards and typed actions, see the separate [async question routes](http-api-questions.md). |
+| `GET /v1/sessions/{id}/inputs/{input}` | client | [Admission and resolution status](http-api-session-recovery.md#recover-input) for one input, without its text. |
 | `GET /v1/sessions/{id}/questions` | client | List [async question cards](http-api-questions.md#read-the-card) in posting order. |
 | `GET /v1/sessions/{id}/questions/{question}` | client | Read one [async question card](http-api-questions.md#read-the-card). |
 | `POST /v1/sessions/{id}/questions/{question}/{action}` | client | [Reply, resume, or close](http-api-questions.md#mutate-once) a card; body at most 128 KiB. |

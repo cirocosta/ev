@@ -71,6 +71,7 @@ The viewer is ev's macOS app. Start with the
 | [HTTP API](http-api.md) | Reaching the server, identity, conventions, errors, and event streams. |
 | [HTTP API routes](http-api-routes.md) | Every route with its access rule and limits. |
 | [Session commands](http-api-commands.md) | Each command that changes a session: fields, preconditions, and repeat behavior. |
+| [Session pages and input recovery](http-api-session-recovery.md) | Bounded listing, input receipts, guarded submission, and recovery after an uncertain response. |
 
 ## Working on ev
 

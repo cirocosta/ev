@@ -6,7 +6,7 @@ session and client. Start with an idle session and enter
 [`planning.set`](http-api-commands.md#planningset):
 
 ```json
-{"type":"planning.set","enabled":true}
+{"type":"planning.set","enabled":true,"expected_incarnation":"incarnation-from-session-entry"}
 ```
 
 The server returns `200` with a receipt, for example:
@@ -26,8 +26,11 @@ input with nonblank text or at least one attachment. Omit `implementation`,
 For example:
 
 ```json
-{"type":"input.submit_plan","lineage":"9c3baf657eb3f3ca0b1b48b849ed5510","input":{"id":"0123456789abcdef0123456789abcdef","mode":"queue","text":"Draft the implementation plan"}}
+{"type":"input.submit_plan","lineage":"9c3baf657eb3f3ca0b1b48b849ed5510","input":{"id":"0123456789abcdef0123456789abcdef","mode":"queue","text":"Draft the implementation plan","expected_incarnation":"incarnation-from-session-entry"}}
 ```
+
+The incarnation guards require `session-inputs-v1` and an incarnation in the session
+entry. For older servers and journals, see [input recovery](http-api-session-recovery.md#recover-input).
 
 Lineage guards the owner journal, not a particular activation of Plan mode.
 The submit does not use the receipt's `seq` as a precondition. If Plan mode is
