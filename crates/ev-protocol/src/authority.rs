@@ -38,6 +38,7 @@ pub struct AuthoritativeState {
     /// The model messages are decoded from them when asked for, rather than
     /// kept a second time.
     pub message_records: Vec<MessageRecord>,
+    delivered_attachment_mimes: HashMap<String, String>,
     reasoning_updates: Vec<(usize, model::ReasoningEffort)>,
     compacted_reasoning_updates: usize,
     /// Successful MCP selections in completion order, including nested calls.
@@ -123,8 +124,13 @@ pub struct AuthoritativeState {
 /// [`AuthoritativeState::apply_line`], so the record is the `message` of that
 /// journal line rather than a decoded copy; a change copies it first.
 #[derive(Debug, Clone)]
-pub struct MessageRecord(Retained, Option<model::ReasoningEffort>);
+pub struct MessageRecord(Retained, Option<model::ReasoningEffort>, bool);
 impl MessageRecord {
+    /// Whether this record delivered attachments from a matching human input.
+    pub fn has_human_attachments(&self) -> bool {
+        self.2
+    }
+
     /// Fold facts shown to the model and explicit forget notices in journal order.
     pub fn observe_memory(
         &self,
@@ -261,7 +267,7 @@ fn line_value(line: &[u8]) -> Value {
 }
 impl From<Value> for MessageRecord {
     fn from(message: Value) -> Self {
-        Self(Retained::Message(Arc::new(message)), None)
+        Self(Retained::Message(Arc::new(message)), None, false)
     }
 }
 impl PartialEq for MessageRecord {
@@ -502,6 +508,10 @@ impl AuthoritativeState {
                 "prepared event is stale; admit it again against the current sequence".into(),
             ));
         }
+        let human_attachments = message
+            .as_ref()
+            .and_then(|fields| self.delivers_human_attachments(fields, raw, line));
+        let message_index = self.message_records.len();
         self.view
             .apply(&event)
             .map_err(|error| fail(error.message))?;
@@ -509,6 +519,14 @@ impl AuthoritativeState {
             self.retain_mail(raw, &event.kind);
         } else {
             self.retain(raw, line, &event, message);
+            if let Some(attachments) = human_attachments {
+                self.message_records[message_index].2 = true;
+                // newer deliveries replace older ones; the first descriptor wins within a message.
+                for attachment in attachments.into_iter().rev() {
+                    self.delivered_attachment_mimes
+                        .insert(attachment.reference, attachment.mime);
+                }
+            }
         }
         self.last_seq = seq;
         self.turn.clone_from(&self.view.turn);
@@ -531,6 +549,41 @@ impl AuthoritativeState {
             self.updated = Some(event.time);
         }
         Ok(())
+    }
+
+    fn delivers_human_attachments(
+        &self,
+        fields: &MessageFields<'_>,
+        raw: &Value,
+        line: Option<&Bytes>,
+    ) -> Option<Vec<crate::Attachment>> {
+        if fields.role != "user" || fields.input.is_empty() || fields.human_shell {
+            return None;
+        }
+        let input = self.queue().iter().find(|input| input.id == fields.input)?;
+        if !input.from.is_empty()
+            || input.voice.is_some()
+            || input.implementation.is_some()
+            || input.attachments.is_empty()
+        {
+            return None;
+        }
+        // fast replay skips view fields not needed to consume the queue entry.
+        // decode only candidate deliveries with attachments to corroborate them.
+        let decoded;
+        let message = if let Some(message) = raw.get("message") {
+            message
+        } else if let Some(line) = line {
+            decoded = line_value(line);
+            &decoded["message"]
+        } else {
+            return None;
+        };
+        if !text(message, "from").is_empty() {
+            return None;
+        }
+        let attachments = Vec::<crate::Attachment>::deserialize(&message["attachments"]).ok()?;
+        (attachments == input.attachments).then_some(attachments)
     }
 
     /// Checks admission before writing. The caller must serialize this check,
@@ -588,6 +641,13 @@ impl AuthoritativeState {
     /// Accepted inputs a turn has not delivered yet, oldest first.
     pub fn queue(&self) -> &[Input] {
         self.view.queue()
+    }
+
+    /// The MIME from the newest corroborated human delivery, including compacted history.
+    pub fn delivered_attachment_mime(&self, reference: &str) -> Option<&str> {
+        self.delivered_attachment_mimes
+            .get(reference)
+            .map(String::as_str)
     }
 
     /// Session metadata as JSON, derived when read rather than per event.
@@ -664,6 +724,11 @@ impl AuthoritativeState {
                 (self.message_records.len() > self.turn_messages)
                     .then(|| self.message_records.len() - 1)
             })
+    }
+
+    /// The retained messages before any provider-specific projection.
+    pub fn message_records(&self) -> &[MessageRecord] {
+        &self.message_records
     }
 
     /// Every retained model message, decoded from its record.
@@ -1649,7 +1714,7 @@ impl AuthoritativeState {
     ) {
         let record = line.map_or_else(
             || MessageRecord::from(raw.clone()),
-            |line| MessageRecord(Retained::Line(line.clone()), None),
+            |line| MessageRecord(Retained::Line(line.clone()), None, false),
         );
         if fields
             .tool_calls
