@@ -282,8 +282,6 @@ pub struct Desk {
     /// Views of a kind this version does not know, read from the records
     /// and written back as they were.
     pub(crate) unknown_views: Vec<crate::record::workbench::OpenView>,
-    /// How wide the strip's labels are, measured once.
-    pub(crate) strip_widths: crate::chrome::titlebar::Widths,
     /// The icons of the chrome, and what this frame draws of them.
     pub(crate) icons: Icons,
     pub(crate) marks: Vec<Mark>,
@@ -803,7 +801,6 @@ impl Desk {
             home_image_notice: None,
             start_context_kept: (Vec::new(), None),
             unknown_views: Vec::new(),
-            strip_widths: crate::chrome::titlebar::Widths::default(),
             icons: Icons::new(cx.atlas.clone()),
             marks: Vec::with_capacity(32),
             float_marks: crate::icons::FloatMarks::with_capacity(8),

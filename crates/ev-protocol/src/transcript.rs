@@ -328,6 +328,8 @@ pub enum Item {
         text: String,
         /// The input this message delivers, empty for one from the server.
         input: String,
+        /// The recorded origin of Goal or Plan mode instructions.
+        from: crate::WorkInput,
         /// The images it carries.
         attachments: Vec<Attachment>,
     },
@@ -1633,6 +1635,7 @@ impl Transcript {
                     time,
                     text: spoken(voice, &m).map_or(m.text, str::to_string),
                     input: m.input,
+                    from: m.from,
                     attachments: m.attachments,
                 });
                 self.changes.mark(entry, Some(turn.items.len() - 1));

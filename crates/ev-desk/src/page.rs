@@ -375,7 +375,14 @@ impl Desk {
             self.sync_menus(ui);
             if self.covered() || self.command_resource().is_none() {
                 let pane = self.panes.command();
-                ui.absolute_scope(pane_scope(pane), |ui| self.pane_strip(ui, pane, true));
+                let sidebar = if self.sidebar_open {
+                    self.sidebar_width
+                } else {
+                    0.0
+                };
+                ui.absolute_scope(pane_scope(pane), |ui| {
+                    self.pane_strip(ui, pane, true, (window.w - sidebar).max(0.0));
+                });
                 if self.archives.is_some() {
                     self.declare_archives(ui);
                     return;
@@ -435,7 +442,7 @@ impl Desk {
         });
     }
 
-    pub(crate) fn pane_strip(&mut self, ui: &mut Ui, id: PaneId, leading: bool) {
+    pub(crate) fn pane_strip(&mut self, ui: &mut Ui, id: PaneId, leading: bool, width: f32) {
         let selected = self.panes.pane(id).and_then(crate::panes::Pane::selected);
         let edge = if self.covered() {
             self.page_scrolled()
@@ -478,6 +485,8 @@ impl Desk {
                     0.0
                 }
             },
+            width,
+            drag_pointer: self.drag_scroll_pointer(),
             focused: self.panes.command() == id,
             covered: self.covered(),
             edge,
@@ -491,12 +500,10 @@ impl Desk {
                 }),
             },
         };
-        let shaper = std::sync::Arc::clone(&self.cx.shaper);
         let pane = self.panes.pane(id).expect("declared pane");
         let span = tabs::strip(
             ui,
             &self.styles,
-            (&*shaper, &mut self.strip_widths),
             &self.tabs,
             (&self.views, &self.pages),
             pane,

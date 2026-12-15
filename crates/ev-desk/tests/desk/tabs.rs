@@ -246,8 +246,57 @@ fn pane_repairs_tab_crossing_changes_the_command_owner_before_search() {
 }
 
 #[test]
+fn dragging_within_a_strip_reorders_only_on_release() {
+    use ev_host::{Button, Event, Pointer, PointerKind, Time};
+    use ev_ui::Role;
+
+    let mut rig = Rig::new_paused(calm(), 0);
+    rig.ready();
+    let keys: Vec<_> = (0..3).map(|at| key_of(&rig, at)).collect();
+    for key in &keys {
+        rig.desk().open_session(key);
+    }
+    rig.nudge();
+    rig.ready();
+    let pane = rig.desk().panes().command();
+    let order = rig.desk().panes().pane(pane).unwrap().tabs().to_vec();
+    let rects: Vec<_> = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .filter(|node| node.role() == Role::Tab)
+        .map(|node| node.rect())
+        .collect();
+    let pointer = |kind, x| {
+        Event::Pointer(Pointer {
+            kind,
+            position: (x, rects[0].y + rects[0].h / 2.0),
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: Time::default(),
+        })
+    };
+    let first = rects[0].x + 24.0;
+    let after = rects[2].max().x - 24.0;
+    rig.send(pointer(PointerKind::Down, first));
+    rig.send(pointer(PointerKind::Moved, after));
+    rig.pump();
+    assert_eq!(rig.desk().panes().pane(pane).unwrap().tabs(), order);
+    rig.send(pointer(PointerKind::Up, after));
+    rig.send(pointer(PointerKind::Moved, first));
+    rig.pump();
+    assert_eq!(
+        rig.desk().panes().pane(pane).unwrap().tabs(),
+        [order[1], order[2], order[0]]
+    );
+    assert_eq!(rig.desk().active_key(), Some(&keys[0]));
+}
+
+#[test]
 #[allow(clippy::too_many_lines)] // one gesture scenario across paint, release and input
-fn dragging_an_inactive_tab_previews_the_constrained_split_and_appends_without_reopening() {
+fn dragging_an_inactive_tab_splits_and_rejoins_without_reopening() {
     use ev_desk::panes::Resource;
     use ev_desk::theme::role;
     use ev_draw::{color::Paint, geom::Rect};
@@ -349,25 +398,49 @@ fn dragging_an_inactive_tab_previews_the_constrained_split_and_appends_without_r
     rig.type_text("!");
     assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "alpha!");
     assert_eq!(rig.desk().feed().unwrap().composer.field_id, Some(field));
-    // release-only motion also crosses Core's threshold and appends to a strip.
+    // release-only motion crosses Core's threshold and inserts before a tab.
     rig.resize(sidebar + 1000.0, 720.0);
+    let mut expected = rig.desk().panes().pane(pane).unwrap().tabs().to_vec();
+    expected.insert(1, Resource::Session(serial));
     let source = tab_rect(&rig);
+    let mut surviving: Vec<_> = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .filter(|node| node.role() == Role::Tab && node.rect().x < source.x)
+        .map(|node| node.rect())
+        .collect();
+    surviving.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert_eq!(surviving.len(), 2);
+    let second = surviving[1];
     rig.send(pointer(
         PointerKind::Down,
         (source.x + 24.0, source.y + source.h / 2.0),
     ));
-    rig.send(pointer(PointerKind::Up, (body.x + 100.0, 18.0)));
+    rig.send(pointer(
+        PointerKind::Up,
+        (second.x + 4.0, second.y + second.h / 2.0),
+    ));
     assert!(rig.script.frame(rig.window));
     assert_eq!(
         rig.desk().panes().panes().len(),
         1,
-        "append removes the empty source pane"
+        "insertion removes the empty source pane"
     );
+    assert_eq!(rig.desk().panes().pane(pane).unwrap().tabs(), expected);
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "alpha!");
     assert_eq!(
         rig.desk().panes().placement(Resource::Session(serial)),
         Some(pane)
     );
     rig.pump();
+    rig.type_text(" rejoined");
+    assert_eq!(rig.desk().feed().unwrap().composer.field_id, Some(field));
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "alpha! rejoined"
+    );
     let source = tab_rect(&rig);
     rig.send(pointer(
         PointerKind::Down,

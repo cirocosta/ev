@@ -1,8 +1,33 @@
 //! Search the same client-local inputs that Up and Down recall.
+use std::sync::Arc;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{Draft, Reconnect, Recovery, Ui};
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Entry {
+    pub text: String,
+    pub goal_target: Option<Arc<GoalTarget>>,
+}
+
+impl Entry {
+    pub(super) fn plain(text: String) -> Self {
+        Self {
+            text,
+            goal_target: None,
+        }
+    }
+}
+
+// history survives session switches. even identical goals in another
+// attachment must not inherit a previous edit or confirmation.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct GoalTarget {
+    pub generation: u64,
+    pub expect: ev_protocol::command::ExpectGoal,
+}
 
 #[derive(Default)]
 pub(super) struct Search {
@@ -21,7 +46,7 @@ impl Search {
             } else {
                 ui.edits
                     .get(&index)
-                    .map_or(ui.history[index].as_str(), |edit| edit)
+                    .map_or(ui.history[index].text.as_str(), |edit| edit)
             };
             if let Some(at) = text.find(&*self.query) {
                 self.hit = Some((index, Draft::excerpt(text, at)));

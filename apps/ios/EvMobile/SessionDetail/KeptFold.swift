@@ -1,27 +1,29 @@
 import EvKit
 
 extension SessionModel {
-    /// How many kept records are folded in one turn of the main actor.
+    /// Maximum kept records folded between explicit scheduling opportunities.
     nonisolated static let slice = 128
 
-    /// Folds the records the kept log gave, a slice per turn of the main
-    /// actor: a long session keeps thousands, and the stream hands them
-    /// over at once, so the turns are taken here. Only this wait frees
-    /// the actor between slices; a stream's next element that is already
-    /// there does not suspend. False when a newer follower took over
-    /// meanwhile, as the rest is that one's, or when the task was
-    /// cancelled: the yield does not throw, and the session left the
-    /// screen, so nobody would see the rest. Tests pass their own `pause`
-    /// to act at an exact slice boundary.
-    func fold(kept: [Event], as mine: Int, pause: () async -> Void = { await Task.yield() }) async -> Bool {
-        for start in stride(from: 0, to: kept.count, by: Self.slice) {
-            if start > 0 {
+    /// The budget belongs to the follower, not a disk chunk: a buffered
+    /// next element need not suspend, and chunks can be smaller than slice.
+    func fold(
+        kept: [Event], as mine: Int, reconnect: Int, sincePause: inout Int,
+        pause: () async -> Void = { await Task.yield() }
+    ) async -> Bool {
+        var start = 0
+        while start < kept.count {
+            if sincePause == Self.slice {
                 await pause()
-                guard mine == follower, !Task.isCancelled else { return false }
+                sincePause = 0
             }
-            for e in kept[start ..< min(start + Self.slice, kept.count)] {
-                receive(.event(e))
+            guard mine == follower, reconnect == planningReconnect, !Task.isCancelled else { return false }
+
+            let end = min(start + Self.slice - sincePause, kept.count)
+            for event in kept[start ..< end] {
+                receive(.event(event))
             }
+            sincePause += end - start
+            start = end
         }
         return true
     }

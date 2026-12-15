@@ -1002,22 +1002,24 @@ impl Manager {
         &self,
         description: &Value,
         workspace: Option<&Value>,
-    ) -> Result<()> {
+    ) -> Result<Option<PathBuf>> {
         if description["volume"].is_object() {
             if workspace.is_none_or(|workspace| workspace["ready"].as_bool() != Some(true)) {
                 return Err(SessionError::unavailable("the session volume is not ready"));
             }
-            return self.verify_volume(description);
+            self.verify_volume(description)?;
+            // verify_volume compares cwd with the volume store's canonical location.
+            return Ok(Some(PathBuf::from(text(description, "cwd"))));
         }
         if description["workspace"].is_object() {
             let intent: WorkspaceIntent = serde_json::from_value(description["workspace"].clone())?;
             let workspace = workspace
                 .filter(|workspace| workspace["ready"].as_bool() == Some(true))
                 .ok_or_else(|| SessionError::unavailable("managed workspace is not ready"))?;
-            return self
-                .verifier()?
+            self.verifier()?
                 .verify(&intent, text(workspace, "recipe_key"))
-                .map_err(dirty_as_conflict);
+                .map_err(dirty_as_conflict)?;
+            return Ok(Some(PathBuf::from(intent.path)));
         }
         if description["discovery"].is_object() {
             let discovery = &description["discovery"];
@@ -1037,14 +1039,16 @@ impl Manager {
                 .verify(&intent, owner.recipe_key())
                 .map_err(dirty_as_conflict)?;
             let cwd = fs::canonicalize(text(description, "cwd"))?;
-            let root = fs::canonicalize(root)?;
+            // the verifier checked the recorded root against its own canonical
+            // store path; resolving it again could bless a substituted symlink.
             if !cwd.starts_with(root) {
                 return Err(SessionError::invalid(
                     "session directory escapes its managed workspace",
                 ));
             }
+            return Ok(Some(cwd));
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(crate) fn provisioner(&self) -> Result<Provisioner> {
@@ -1716,6 +1720,11 @@ impl Session {
     }
 
     pub fn verify_workspace(&self) -> Result<()> {
+        self.verify_workspace_path().map(|_| ())
+    }
+
+    /// Return the canonical path admitted by lifecycle verification, if managed.
+    pub(crate) fn verify_workspace_path(&self) -> Result<Option<PathBuf>> {
         let (description, workspace) = {
             let owner = lock(&self.inner);
             (
@@ -1727,7 +1736,7 @@ impl Session {
             && !description["volume"].is_object()
             && !description["discovery"].is_object()
         {
-            return Ok(());
+            return Ok(None);
         }
         self.manager()?
             .verify_lifecycle_binding(&description, workspace.as_ref())
