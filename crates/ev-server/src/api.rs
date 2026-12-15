@@ -172,13 +172,13 @@ pub(crate) fn info(call: &Call) -> Reply {
     }
     let app = &call.app;
     let providers = app.providers.info()?;
-    let goals: &[&str] = if providers.goals { &["goals-v2"] } else { &[] };
-    let jira = app
-        .sessions
-        .jira()
-        .configured()
-        .then_some(ev_session::jira::CAPABILITY);
-    let capabilities = [goals, jira.as_slice()].concat();
+    let mut capabilities = vec![ev_protocol::SESSION_INPUTS_CAPABILITY];
+    if providers.goals {
+        capabilities.push("goals-v2");
+    }
+    if app.sessions.jira().configured() {
+        capabilities.push(ev_session::jira::CAPABILITY);
+    }
     Ok(json_response(Info {
         api: ev_protocol::API,
         build: &app.config.build,

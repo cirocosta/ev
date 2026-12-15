@@ -135,13 +135,25 @@ async fn input_receipt_recovery_uses_durable_input_ids() {
     let commands = format!("/v1/sessions/{id}/commands");
     let send = async |body: &str| request(app.clone(), "POST", &commands, body).await;
 
+    let status = async |input: &str| {
+        request(
+            app.clone(),
+            "GET",
+            &format!("/v1/sessions/{id}/inputs/{input}"),
+            "",
+        )
+        .await
+    };
     let blank_id = "b".repeat(32);
-    let blank = json!({"type":"input.submit","id":blank_id,"mode":"queue","text":" \t\n"});
+    let incarnation = session.info()["incarnation"].clone();
+    let blank = json!({"type":"input.submit","id":blank_id,"mode":"queue","text":" \t\n","expected_incarnation":incarnation});
     let before = session.last_seq();
     let response = send(&blank.to_string()).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(value(response).await["seq"], before);
+    assert_eq!(value(response).await, json!({"seq":before}));
     assert_eq!(session.last_seq(), before);
+    assert_eq!(status(&blank_id).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(status("bad").await.status(), StatusCode::BAD_REQUEST);
 
     let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
     let upload = Request::post(format!("/v1/sessions/{id}/blobs"))
@@ -154,8 +166,11 @@ async fn input_receipt_recovery_uses_durable_input_ids() {
     assert!(blob_ref.is_string());
     let input_id = "c".repeat(32);
     let mut input = json!({"type":"input.submit","id":input_id,"mode":"queue","text":"inspect","attachments":[{"ref":blob_ref,"name":"pixel.gif"}]});
+    input["expected_incarnation"] = incarnation.clone();
     let frozen = input.to_string();
-    assert_eq!(send(&frozen).await.status(), StatusCode::OK);
+    let first = value(send(&frozen).await).await;
+    assert_eq!(first["input"], json!({"id":input_id,"seq":before+1}));
+    assert!(first["lineage"].as_str().is_some_and(|v| !v.is_empty()));
     tokio::time::timeout(Duration::from_secs(5), model.0.notified())
         .await
         .unwrap();
@@ -164,20 +179,33 @@ async fn input_receipt_recovery_uses_durable_input_ids() {
     let later = value(meta).await["seq"].clone();
     let retry = send(&frozen).await;
     assert_eq!(retry.status(), StatusCode::OK);
-    let retry_seq = value(retry).await["seq"].as_u64().unwrap();
+    let retry = value(retry).await;
+    assert_eq!(retry["input"], first["input"]);
+    assert_eq!(retry["lineage"], first["lineage"]);
+    let retry_seq = retry["seq"].as_u64().unwrap();
     assert!(retry_seq >= later.as_u64().unwrap());
-    input["text"] = json!("changed");
-    assert_eq!(
-        send(&input.to_string()).await.status(),
-        StatusCode::CONFLICT
-    );
+    for text in ["changed", ""] {
+        input["text"] = json!(text);
+        input["attachments"] = json!([]);
+        assert_eq!(
+            send(&input.to_string()).await.status(),
+            StatusCode::CONFLICT
+        );
+    }
 
     // The provider is in flight and will fail before it can read this steer.
     let turn = session.info()["turn"].clone();
     assert_ne!(turn, "");
     let steer_id = "d".repeat(32);
     let steer = json!({"type":"input.submit","id":steer_id,"mode":"steer","turn":turn,"text":"unread steer"}).to_string();
-    assert_eq!(send(&steer).await.status(), StatusCode::OK);
+    let admission = value(send(&steer).await).await;
+    assert_eq!(
+        value(status(&steer_id).await).await,
+        json!({
+            "id":steer_id, "seq":admission["input"]["seq"], "status":"queued",
+            "lineage":first["lineage"], "incarnation":incarnation
+        })
+    );
     let events = session.subscribe(session.last_seq()).unwrap();
     release.send(()).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -190,7 +218,12 @@ async fn input_receipt_recovery_uses_durable_input_ids() {
             break;
         }
     }
-    assert_eq!(send(&steer).await.status(), StatusCode::OK);
+    assert_eq!(value(send(&steer).await).await["input"], admission["input"]);
+    drop(events);
+    drop(session);
+    crate::stream::tests::unload(&app);
+    let delivered = value(status(&input_id).await).await;
+    let discarded = value(status(&steer_id).await).await;
     app.sessions.shutdown().unwrap();
     let journal = journal_events(&app, &id);
     let inputs = |id: &str| {
@@ -202,7 +235,20 @@ async fn input_receipt_recovery_uses_durable_input_ids() {
     assert_eq!(inputs(&blank_id), [] as [&Value; 0]);
     let original = inputs(&input_id);
     assert_eq!(original.len(), 1);
+    assert!(original[0]["input"].get("expected_incarnation").is_none());
     assert_eq!(original[0]["input"]["attachments"][0]["ref"], blob_ref);
+    let delivery = journal
+        .iter()
+        .find(|e| e["message"]["input"] == input_id)
+        .unwrap();
+    assert_eq!(
+        delivered,
+        json!({
+            "id":input_id, "seq":original[0]["seq"], "status":"delivered",
+            "lineage":first["lineage"], "incarnation":incarnation,
+            "resolved_seq":delivery["seq"], "turn":turn
+        })
+    );
     assert!(retry_seq > original[0]["seq"].as_u64().unwrap());
     let admitted = inputs(&steer_id);
     assert_eq!(admitted.len(), 1);
@@ -215,6 +261,13 @@ async fn input_receipt_recovery_uses_durable_input_ids() {
         .find(|e| e["type"] == "turn.end" && e["turn_end"]["id"] == turn)
         .unwrap();
     let seq = |event: &Value| event["seq"].as_u64().unwrap();
+    assert_eq!(
+        discarded,
+        json!({
+            "id":steer_id, "seq":admitted[0]["seq"], "status":"discarded",
+            "lineage":first["lineage"], "incarnation":incarnation, "resolved_seq":discard["seq"]
+        })
+    );
     assert!(seq(admitted[0]) < seq(discard) && seq(discard) < seq(end));
     assert_eq!(end["turn_end"]["status"], "error");
     assert!(
@@ -1337,7 +1390,7 @@ async fn archive_retries_a_failed_close_on_the_same_loaded_session() {
 }
 
 #[tokio::test]
-async fn a_delayed_ios_archive_leaves_the_replacement_open() {
+async fn delayed_archive_and_input_leave_a_replacement_session_untouched() {
     let (root, app) = fixture(true);
     let id = "a".repeat(32);
     let create = json!({"id":id,"cwd":root.path()}).to_string();
@@ -1373,6 +1426,23 @@ async fn a_delayed_ios_archive_leaves_the_replacement_open() {
     assert_eq!(b["turn"], a["turn"]);
     assert_ne!(b["incarnation"], a["incarnation"]);
 
+    let mut input =
+        json!({"type":"input.submit","id":"b".repeat(32),"mode":"queue","text":"old owner"});
+    let commands = format!("{path}/commands");
+    for invalid in [json!(null), json!("")] {
+        input["expected_incarnation"] = invalid;
+        assert_eq!(
+            request(app.clone(), "POST", &commands, &input.to_string())
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    input["expected_incarnation"] = a["incarnation"].clone();
+    let refused = request(app.clone(), "POST", &commands, &input.to_string()).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(value(refused).await["reason"], "input_incarnation_mismatch");
+    assert_eq!(app.sessions.get(&id).unwrap().last_seq(), b["last_seq"]);
     let delayed = request(app.clone(), "PUT", &archive, &held.to_string()).await;
     let after = value(request(app.clone(), "GET", &path, "").await).await;
     assert_eq!(
@@ -3318,11 +3388,10 @@ async fn network_callers_may_name_or_choose_only_listed_pools() {
 
 #[tokio::test]
 async fn info_advertises_route_capabilities() {
-    // every server serves every route: only goals vary.
     let (_root, local) = fixture(true);
     let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
     let capabilities = info["capabilities"].as_array().unwrap();
-    assert!(capabilities.iter().all(|c| c == "goals-v2"), "{info}");
+    assert!(capabilities.contains(&json!("session-inputs-v1")), "{info}");
     local.sessions.shutdown().unwrap();
 }
 
@@ -5385,7 +5454,12 @@ async fn info_keeps_the_provider_row_schema() {
         info["defaults"],
         json!({"provider":"codex","model":"gpt-6.1-terra","effort":"low","permissions":"full-access"})
     );
-    assert_eq!(info["capabilities"], json!(["goals-v2"]));
+    assert!(
+        info["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("goals-v2"))
+    );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     let common = [
         "adapter",
@@ -5433,7 +5507,12 @@ async fn info_reads_credentials_on_every_request() {
         &json!({"tokens":{"access_token":INFO_TOKEN}}),
     );
     let signed_in = info_now(&app).await;
-    assert_eq!(signed_in["capabilities"], json!(["goals-v2"]));
+    assert!(
+        signed_in["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("goals-v2"))
+    );
     let audit = provider_row(&signed_in, "audit");
     assert_eq!(
         (
@@ -5481,7 +5560,12 @@ async fn info_applies_overrides_to_defaults_and_goals() {
         .set_auth(&revision, "audit", "key", INFO_KEY)
         .unwrap();
     let info = info_now(&app).await;
-    assert_eq!(info["capabilities"], json!(["goals-v2"]));
+    assert!(
+        info["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("goals-v2"))
+    );
     assert_eq!(info["defaults"]["effort"], "high");
     assert_eq!(info["service_defaults"]["work"]["effort"], "high");
     assert_eq!(info["service_defaults"]["decisions"]["enabled"], false);
@@ -6980,7 +7064,8 @@ async fn planning_guarded_post_checks_journal_mode_and_input_identity() {
     let on = r#"{"type":"planning.set","enabled":true}"#;
     let off = r#"{"type":"planning.set","enabled":false}"#;
     let receipt = value(request(app.clone(), "POST", &path, on).await).await;
-    let input = json!({"id":"dddddddddddddddddddddddddddddddd","text":"draft","mode":"queue"});
+    let incarnation = app.sessions.get(id).unwrap().info()["incarnation"].clone();
+    let input = json!({"id":"dddddddddddddddddddddddddddddddd","text":"draft","mode":"queue","expected_incarnation":incarnation});
     let guarded =
         json!({"type":"input.submit_plan","lineage":receipt["lineage"],"input":input}).to_string();
     // Stage the POST while Plan is on, but release it only after the owner turns Plan off.
@@ -7002,10 +7087,14 @@ async fn planning_guarded_post_checks_journal_mode_and_input_identity() {
         request(app.clone(), "POST", &path, &wrong).await.status(),
         StatusCode::CONFLICT
     );
-    assert_eq!(
-        request(app.clone(), "POST", &path, &guarded).await.status(),
-        StatusCode::OK
-    );
+    let first = value(request(app.clone(), "POST", &path, &guarded).await).await;
+    assert_eq!(first["lineage"], receipt["lineage"]);
+    assert_eq!(first["input"]["id"], input["id"]);
+    let mut stale = serde_json::from_str::<Value>(&guarded).unwrap();
+    stale["input"]["expected_incarnation"] = json!("other");
+    let refused = request(app.clone(), "POST", &path, &stale.to_string()).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(value(refused).await["reason"], "input_incarnation_mismatch");
     // The fixture has no model, so withdraw the queued input before switching.
     let _ = request(
         app.clone(),
@@ -7025,10 +7114,12 @@ async fn planning_guarded_post_checks_journal_mode_and_input_identity() {
         request(app.clone(), "POST", &path, off).await.status(),
         StatusCode::OK
     );
-    assert_eq!(
-        request(app.clone(), "POST", &path, &guarded).await.status(),
-        StatusCode::OK
-    );
+    let replay = value(request(app.clone(), "POST", &path, &guarded).await).await;
+    assert_eq!(replay["input"], first["input"]);
+    let mut unguarded = input.clone();
+    unguarded["type"] = json!("input.submit");
+    let replay = value(request(app.clone(), "POST", &path, &unguarded.to_string()).await).await;
+    assert_eq!(replay["input"], first["input"]);
     assert_eq!(
         request(app.clone(), "POST", &path, &wrong).await.status(),
         StatusCode::CONFLICT

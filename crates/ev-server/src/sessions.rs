@@ -2,7 +2,7 @@
 //! workspace and skill files.
 use std::sync::Arc;
 
-use ev_protocol::command::{Accepted, Command, Configure};
+use ev_protocol::command::{Accepted, Command, Configure, InputCommand, InputReceipt};
 use ev_protocol::{ArchiveRequest, Change, CreateSession, MetaChange, Settings};
 use ev_session::{Session, SessionError, SkillRoot};
 use serde::Deserialize;
@@ -139,6 +139,10 @@ pub(crate) fn show(call: Call) -> Pending {
     })
 }
 
+pub(crate) fn input_status(call: &Call) -> Reply {
+    Ok(json_response(session(call)?.input_status(call.param(1))?))
+}
+
 pub(crate) fn questions(call: &Call) -> Reply {
     Ok(json_response(
         session(call)?.questions(&call.app.owner_domain, None)?,
@@ -180,9 +184,9 @@ pub(crate) fn command(call: &Call) -> Reply {
     let client = call.client.as_str();
     match command {
         Command::Claim(_) => session.claim(client)?,
-        Command::Input(input) => session.submit(client, input.into())?,
+        Command::Input(input) => return submit(&session, client, input, None),
         Command::PlanInput(plan) => {
-            session.submit_plan_input(client, plan.input.into(), &plan.lineage)?;
+            return submit(&session, client, plan.input, Some(&plan.lineage));
         }
         Command::Shell(shell) => session.submit_shell(client, shell)?,
         Command::Discard(discard) => session.discard(client, &discard.input)?,
@@ -265,6 +269,35 @@ pub(crate) fn command(call: &Call) -> Reply {
         ..Accepted::default()
     }))
 }
+
+fn submit(
+    session: &Arc<Session>,
+    client: &str,
+    mut input: InputCommand,
+    plan_lineage: Option<&str>,
+) -> Reply {
+    let expected = input.expected_incarnation.take();
+    let id = input.id.clone();
+    let admission = match plan_lineage {
+        Some(lineage) => {
+            session.submit_plan_receipt(client, input.into(), lineage, expected.as_deref())?
+        }
+        None => session.submit_receipt(client, input.into(), expected.as_deref())?,
+    };
+    let mut answer = Accepted {
+        seq: session.last_seq(),
+        ..Accepted::default()
+    };
+    if let Some(receipt) = admission {
+        answer.input = Some(InputReceipt {
+            id,
+            seq: receipt.seq,
+        });
+        answer.lineage = Some(receipt.lineage);
+    }
+    Ok(json_response(answer))
+}
+
 fn goal_change(action: &str, fields: &impl serde::Serialize) -> Result<Value, ServerError> {
     let mut change = encode(fields)?;
     change["action"] = json!(action);
