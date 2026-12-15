@@ -628,7 +628,7 @@ impl App {
         // object. only past the check above: the watcher interrupts the
         // session, and a busy one runs work that is not this input's.
         if args.flag("json") {
-            watch_signals(client, args, &session.id);
+            watch_signals(client, args, session);
         }
         run_ask(self, client, args, session, prompt)
     }
@@ -1365,7 +1365,7 @@ fn run_turn(
         configure(client, &session.id, change, expected)?;
     }
     say!("ev: session {}", session.id);
-    watch_signals(client, args, &session.id);
+    watch_signals(client, args, session);
     let bound = app.local_client(client).then_some(LOST_SERVER_BOUND);
     let submission = TurnSubmission {
         input: &input,
@@ -1624,13 +1624,20 @@ static UNDELIVERED: AtomicBool = AtomicBool::new(false);
 /// Starts the watcher of the signals that stop this process's one
 /// unattended input. Once: `--json` owes its object from the session on,
 /// and so starts it before the turn does.
-fn watch_signals(client: &Client, args: &Args, session: &str) {
+fn watch_signals(client: &Client, args: &Args, session: &SessionInfo) {
+    let id = &session.id;
     static WATCHED: Once = Once::new();
     WATCHED.call_once(|| {
-        let resume = resume_command(args, session);
-        let close = session_command("close", args, session);
+        let resume = resume_command(args, id);
+        let close = session_command("close", args, id);
         // with no handler the signal's default action still ends ev.
-        let _ = stop_on_signal(client.clone(), session.to_owned(), resume, close);
+        let _ = stop_on_signal(
+            client.clone(),
+            id.to_owned(),
+            session.incarnation.clone(),
+            resume,
+            close,
+        );
     });
 }
 
@@ -1641,6 +1648,7 @@ fn watch_signals(client: &Client, args: &Args, session: &str) {
 fn stop_on_signal(
     client: Client,
     session: String,
+    incarnation: Option<String>,
     resume: String,
     close: String,
 ) -> std::io::Result<()> {
@@ -1671,7 +1679,7 @@ fn stop_on_signal(
             let fallback =
                 format!("ev: the input may still be queued or running; {resume} shows it");
             std::thread::spawn(move || {
-                let line = stop_turn(&client, &session, &resume, &close).unwrap_or_else(|error| {
+                let line = stop_turn(&client, &session, incarnation.as_deref(), &resume, &close).unwrap_or_else(|error| {
                     format!("ev: cannot interrupt the turn: {error}; it may still run; {resume} shows it")
                 });
                 // the object first: a full stderr must not cost a script it.
@@ -1729,15 +1737,33 @@ fn die_of(signal: libc::c_int) -> ! {
 
 /// Waits out the input's submit and delivery, interrupts until no turn runs,
 /// and says what is left. The watcher bounds how long this takes.
-fn stop_turn(client: &Client, session: &str, resume: &str, close: &str) -> Result<String> {
-    SUBMIT.call_once(|| {});
+fn stop_turn(
+    client: &Client,
+    session: &str,
+    incarnation: Option<&str>,
+    resume: &str,
+    close: &str,
+) -> Result<String> {
+    let mut prevented = false;
+    SUBMIT.call_once(|| prevented = true);
+    if prevented {
+        return Ok(format!(
+            "ev: input was not submitted; {resume} continues the session"
+        ));
+    }
     while UNDELIVERED.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(50));
     }
     loop {
         let sessions = client.list()?;
         let listed = sessions.iter().find(|listed| listed.id == session);
-        if listed.is_none_or(|listed| listed.turn.is_empty()) {
+        if let Some(listed) = listed
+            && (incarnation.is_none_or(str::is_empty)
+                || listed.incarnation.as_deref() != incarnation)
+        {
+            return Err(Error::Message("the session incarnation changed".into()));
+        }
+        let Some(running) = listed.filter(|listed| !listed.turn.is_empty()) else {
             let mut report = format!("ev: no turn is running; {resume} continues the session");
             let shells = listed.map_or(0, |listed| listed.shells);
             if let Some(shells) = shells_left(shells, close) {
@@ -1754,8 +1780,8 @@ fn stop_turn(client: &Client, session: &str, resume: &str, close: &str) -> Resul
                 );
             }
             return Ok(report);
-        }
-        client.interrupt(session, "")?;
+        };
+        client.interrupt(session, &running.turn)?;
         std::thread::sleep(Duration::from_millis(50));
     }
 }

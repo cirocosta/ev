@@ -3233,6 +3233,10 @@ fn holding_server(root: &Path, session: &str) -> mpsc::Receiver<()> {
         .unwrap()
         .remove(0)
         .to_string();
+    let mut busy: Vec<Value> = serde_json::from_str(&sessions).unwrap();
+    busy[0]["status"] = json!("running");
+    busy[0]["turn"] = json!("other-turn");
+    let busy = serde_json::to_string(&busy).unwrap();
     let (held, commands) = mpsc::channel();
     std::thread::spawn(move || {
         let mut kept = Vec::new();
@@ -3246,7 +3250,7 @@ fn holding_server(root: &Path, session: &str) -> mpsc::Receiver<()> {
             } else if request.starts_with(&exact) {
                 &row
             } else if request.starts_with("GET /v1/sessions ") {
-                &sessions
+                if kept.is_empty() { &sessions } else { &busy }
             } else {
                 kept.push(socket);
                 let _ = held.send(());
@@ -3295,13 +3299,45 @@ fn a_signal_before_the_turn_leaves_ask_json_its_object() {
             assert_eq!(stderr, "");
             continue;
         }
-        let error = format!("no turn is running; ev resume {id} continues the session");
+        let error = format!("input was not submitted; ev resume {id} continues the session");
         assert_eq!(
             json_result(&output.stdout),
             json!({"session": id, "status": "signal", "error": error})
         );
         assert_eq!(stderr, format!("ev: {error}\n"));
     }
+}
+
+/// A signal during replay cannot interrupt work that started after selection.
+#[test]
+fn a_signal_during_replay_does_not_interrupt_other_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    let commands = holding_server(root, id);
+    let mut ask = command(root)
+        .args(["ask", "--json", "--id", id, "hi"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    commands.recv_timeout(Duration::from_secs(15)).unwrap();
+    rustix::process::kill_process(Pid::from_child(&ask), Signal::INT).unwrap();
+    let status = exit_of_signalled(&mut ask);
+    let output = ask.wait_with_output().unwrap();
+    assert_eq!(status.signal(), Some(Signal::INT.as_raw()));
+    assert!(
+        json_result(&output.stdout)["error"]
+            .as_str()
+            .unwrap()
+            .contains("input was not submitted")
+    );
+    assert!(
+        commands.try_recv().is_err(),
+        "the watcher sent another command"
+    );
 }
 
 /// The object goes out first, so a stderr that takes nothing more does
