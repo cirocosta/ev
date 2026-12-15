@@ -14,7 +14,7 @@ use crossterm::{
 };
 
 use super::requests::{Lane, no_session};
-use super::{Ui, display_text, editor, feed};
+use super::{Ui, display_text, editor, feed, history};
 use crate::Result;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -761,14 +761,19 @@ impl Ui<'_> {
             self.draft = draft;
             self.draft.shell_painted = false;
         } else if let Some(line) = self.history.get(target) {
-            self.draft.set(line);
+            self.draft.set(&line.text);
+            self.draft.goal_target.clone_from(&line.goal_target);
         }
     }
 
     pub(super) fn remember(&mut self, text: &str) {
+        self.remember_entry(history::Entry::plain(text.to_owned()));
+    }
+
+    pub(super) fn remember_entry(&mut self, entry: history::Entry) {
         self.search = None;
-        if !text.is_empty() && self.history.last().is_none_or(|last| last != text) {
-            self.history.push(text.to_owned());
+        if !entry.text.is_empty() && self.history.last() != Some(&entry) {
+            self.history.push(entry);
             if self.history.len() > 100 {
                 self.history.remove(0);
             }

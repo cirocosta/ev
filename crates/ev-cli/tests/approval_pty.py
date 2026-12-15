@@ -86,6 +86,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # Present an older fold to the terminal until the attempted writes settle.
             if advance.wait(15):
                 self.event("goal", 3, goal={"action": "set", **replacement_goal})
+                self.event("input", 4, input={"id": "d" * 32, "mode": "queue", "from": "goal", "text": "Continue"})
             stop.wait(15)
         elif self.path.startswith(other_path + "/events?"):
             if self.path.endswith("after=2"):
@@ -186,7 +187,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if scenario == "goal-draft" and cmd["type"] in ("goal.edit", "goal.set"):
             goal_writes.append(cmd)
             current = replacement_goal if replay.is_set() else shown_goal
-            if len(goal_writes) == 1:
+            if cmd["type"] == "goal.edit":
                 received.set()
                 assert receipt.wait(10)
             if "expect" in cmd and cmd["expect"] != current:
@@ -220,7 +221,7 @@ def wait(text):
     marker = text.encode()
     end = time.monotonic() + 10
     while marker not in raw:
-        assert time.monotonic() < end, (text, bytes(raw[-1200:]), decisions)
+        assert time.monotonic() < end, (text, bytes(raw[-1200:]), decisions, goal_writes)
         if select.select([master], [], [], .05)[0]:
             raw.extend(os.read(master, 65536))
     end = raw.index(marker) + len(marker)
@@ -311,9 +312,14 @@ def exercise(proc):
         return
     if scenario == "goal-draft":
         wait("\r\n> ")
-        os.write(master, b"/goal edit\r")
-        wait("> /goal edit Check the build")
+        os.write(master, b"/goal Ship something else\r")
+        wait("> /goal replace Ship something else")
         replay.set()  # The server knows about B. Its journal event is still held.
+        os.write(master, b"\r")
+        wait("the goal changed")
+        wait("> /goal replace Ship something else")
+        os.write(master, b"\x03/goal edit\r")
+        wait("> /goal edit Check the build")
         os.write(master, b" quickly\r")
         assert received.wait(5), goal_writes
         os.write(master, b"newer draft")
@@ -321,25 +327,35 @@ def exercise(proc):
         receipt.set()
         wait("the goal changed")
         wait("> newer draft")
+        # Once B is visible, neither Up nor search can retarget a command for A.
+        advance.set()
+        wait("goal started")
+        wait("1 queued")
         os.write(master, b"\x1b[A")
         wait("> /goal edit Check the build quickly")
         os.write(master, b"\r")
-        wait("the goal changed")
+        wait("the goal changed while you were editing")
         wait("> /goal edit Check the build quickly")
-        os.write(master, b"\x03/goal Ship something else\r")
+        os.write(master, b"\x1b[B")
+        wait("> newer draft")
+        os.write(master, b"\x12replace\r")
         wait("> /goal replace Ship something else")
         os.write(master, b"\r")
-        wait("the goal changed")
+        wait("the goal changed while you were editing")
         wait("> /goal replace Ship something else")
-        assert [(cmd["type"], cmd["expect"], cmd["objective"]) for cmd in goal_writes] == [
-            ("goal.edit", shown_goal, "Check the build quickly"),
-            ("goal.edit", shown_goal, "Check the build quickly"),
-            ("goal.set", shown_goal, "Ship something else"),
-        ], goal_writes
-        advance.set()
-        wait("goal started")
         os.write(master, b"\x03/goal\r")
         wait("Deliver the release")
+        os.write(master, b"/queue\r")
+        wait("Goal continuation")
+        # A newly typed edit can still target B. Its arrival drains the write lane.
+        received.clear()
+        os.write(master, b"/goal edit Deliver the next release\r")
+        assert received.wait(5), goal_writes
+        assert [(cmd["type"], cmd["expect"], cmd["objective"]) for cmd in goal_writes] == [
+            ("goal.set", shown_goal, "Ship something else"),
+            ("goal.edit", shown_goal, "Check the build quickly"),
+            ("goal.edit", replacement_goal, "Deliver the next release"),
+        ], goal_writes
         os.write(master, b"/quit\r")
         assert proc.wait(timeout=5) == 0
         return

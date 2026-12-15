@@ -19,7 +19,7 @@ pub(super) struct Draft {
     // caret movement keeps the recovery. editing the text makes it the user's.
     pub(super) recovery: Option<Recovery>,
     pub(super) shell_painted: bool,
-    pub(super) goal_target: Option<Box<ev_protocol::command::ExpectGoal>>,
+    pub(super) goal_target: Option<std::sync::Arc<super::history::GoalTarget>>,
 }
 
 impl std::ops::Deref for Draft {

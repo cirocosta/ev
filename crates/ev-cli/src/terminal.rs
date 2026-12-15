@@ -213,7 +213,7 @@ struct Ui<'a> {
     args: Args,
     draft: Draft,
     last_cut: String,
-    history: Vec<String>,
+    history: Vec<history::Entry>,
     search: Option<history::Search>,
     file_picker: Option<file_picker::Picker>,
     recalled: usize,
@@ -425,7 +425,7 @@ impl<'a> Ui<'a> {
         let initial = (!prompt.trim().is_empty()).then_some(prompt);
         let history: Vec<_> = initial
             .iter()
-            .map(|text| commands::message_spelling(text).into_owned())
+            .map(|text| history::Entry::plain(commands::message_spelling(text).into_owned()))
             .collect();
         Self {
             app,
@@ -585,7 +585,7 @@ impl<'a> Ui<'a> {
                 } else {
                     self.edits.get(&line)?
                 };
-                let sent = self.history.get(line).is_some_and(|sent| sent == text);
+                let sent = self.history.get(line).is_some_and(|sent| sent.text == text);
                 (!sent && !text.trim().is_empty()).then_some(text)
             }))
             .collect()
@@ -711,7 +711,7 @@ impl<'a> Ui<'a> {
             Ok(None) => Ok(()),
             Err(error) => match completion.failure {
                 Failure::QueueEdit(ticket) => self.queue_edit_failed(&ticket, &error),
-                Failure::Goal(text, target) => self.goal_failed(&text, target, &error),
+                Failure::Goal(entry) => self.goal_failed(entry, &error),
                 other => self.failed(&error, other),
             },
         }
@@ -973,17 +973,12 @@ impl<'a> Ui<'a> {
         }
     }
 
-    fn goal_failed(
-        &mut self,
-        draft: &str,
-        target: Option<Box<ev_protocol::command::ExpectGoal>>,
-        error: &Error,
-    ) -> Result<()> {
+    fn goal_failed(&mut self, entry: history::Entry, error: &Error) -> Result<()> {
         self.failed(error, Failure::Report)?;
         if definitive_refusal(error) {
             if self.draft.is_empty() {
-                self.recover_draft(draft);
-                self.draft.goal_target = target;
+                self.recover_draft(&entry.text);
+                self.draft.goal_target = entry.goal_target;
             }
             Ok(())
         } else {

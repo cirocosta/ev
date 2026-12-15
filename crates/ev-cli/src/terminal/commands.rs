@@ -1,11 +1,13 @@
 //! Submitted lines: approvals, answers, input, and slash commands.
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use ev_client::{Client, Create, SessionInfo};
 use ev_protocol::command::{self, Command, ExpectGoal};
 use ev_protocol::{Answer, Decision, Input, Question};
 
+use super::history::{Entry, GoalTarget};
 use super::requests::{Failure, Lane, PendingReply, no_session};
 use super::{Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replies};
 use crate::selection::single_line;
@@ -964,14 +966,20 @@ impl Ui<'_> {
         report
     }
 
-    fn prefill_goal(&mut self, text: &str, target: ExpectGoal, hint: &str) -> Result<bool> {
-        self.recover_draft(text);
-        self.draft.goal_target = Some(Box::new(target));
-        self.print(hint)?;
-        Ok(false)
+    fn goal_target(&self, expect: ExpectGoal) -> Arc<GoalTarget> {
+        Arc::new(GoalTarget {
+            generation: self.generation,
+            expect,
+        })
     }
 
-    fn change_goal(&mut self, text: &str) -> Result<bool> {
+    fn prefill_goal(&mut self, text: &str, target: ExpectGoal, hint: &str) -> Result<()> {
+        self.recover_draft(text);
+        self.draft.goal_target = Some(self.goal_target(target));
+        self.print(hint)
+    }
+
+    fn change_goal(&mut self, text: &str) -> Result<()> {
         let arguments = text["/goal".len()..].trim();
         let goal = self.current_goal();
         if arguments == "edit" {
@@ -982,15 +990,13 @@ impl Ui<'_> {
                     "ev: edit the objective and press Enter to save",
                 );
             }
-            self.print("ev: no goal to edit. Use /goal OBJECTIVE to start one.")?;
-            return Ok(false);
+            return self.print("ev: no goal to edit. Use /goal OBJECTIVE to start one.");
         }
         let mut parts = arguments.splitn(2, char::is_whitespace);
         let replace = parts.next() == Some("replace");
         let body = if replace {
             let Some(body) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
-                self.print("ev: usage: /goal replace OBJECTIVE; draft kept")?;
-                return Ok(false);
+                return self.print("ev: usage: /goal replace OBJECTIVE; draft kept");
             };
             body
         } else {
@@ -998,25 +1004,14 @@ impl Ui<'_> {
         };
         let mut command = match goal_command(body) {
             Ok(command) => command,
-            Err(usage) => {
-                self.print(&format!("ev: {usage}. Draft kept."))?;
-                return Ok(false);
-            }
+            Err(usage) => return self.print(&format!("ev: {usage}. Draft kept.")),
         };
         let sets_goal = matches!(command, Command::GoalSet(_));
         if replace && !sets_goal {
-            self.print("ev: /goal replace needs a new objective; use /goal replace -- OBJECTIVE for literal text")?;
-            return Ok(false);
+            return self.print("ev: /goal replace needs a new objective; use /goal replace -- OBJECTIVE for literal text");
         }
         let edits_objective =
             matches!(&command, Command::GoalEdit(edit) if !edit.objective.is_empty());
-        if (replace || edits_objective)
-            && let Some(target) = &self.draft.goal_target
-            && goal.is_none_or(|g| !target.matches(g))
-        {
-            self.print("ev: the goal changed while you were editing; draft kept. Check /goal before retrying.")?;
-            return Ok(false);
-        }
         if sets_goal
             && !replace
             && let Some(goal) = goal
@@ -1031,45 +1026,57 @@ impl Ui<'_> {
                 "ev: replace the unfinished goal? Enter confirms · Ctrl-C cancels",
             );
         }
+        let goal_target = if replace || edits_objective {
+            if let Some(target) = &self.draft.goal_target {
+                if target.generation != self.generation
+                    || goal.is_none_or(|g| !target.expect.matches(g))
+                {
+                    return self.print("ev: the goal changed while you were editing; draft kept. Check /goal before retrying.");
+                }
+                Some(Arc::clone(target))
+            } else if let Some(goal) = goal {
+                Some(self.goal_target(goal.into()))
+            } else {
+                return self
+                    .print("ev: no goal to change; draft kept. Use /goal OBJECTIVE to start one.");
+            }
+        } else {
+            None
+        };
+        let entry = Entry {
+            text: text.to_owned(),
+            goal_target,
+        };
         if let Command::GoalEdit(edit) = &command
             && edits_objective
             && goal.is_some_and(|g| g.objective == edit.objective)
         {
             self.print("ev: goal unchanged")?;
-            return Ok(true);
-        }
-        let target = if replace || edits_objective {
-            let Some(goal) = goal else {
-                self.print("ev: no goal to change; draft kept. Use /goal OBJECTIVE to start one.")?;
-                return Ok(false);
-            };
-            // history recalls the command text, so bind an explicit
-            // command to what the terminal sees on this submission.
-            Some(
-                self.draft
-                    .goal_target
-                    .clone()
-                    .unwrap_or_else(|| Box::new(goal.into())),
-            )
         } else {
-            None
-        };
-        match &mut command {
-            Command::GoalSet(set) if replace => set.expect = target.as_deref().cloned(),
-            Command::GoalEdit(edit) if edits_objective => edit.expect = target.as_deref().cloned(),
-            _ => {}
+            let expect = entry
+                .goal_target
+                .as_ref()
+                .map(|target| target.expect.clone());
+            match &mut command {
+                Command::GoalSet(set) => set.expect = expect,
+                Command::GoalEdit(edit) => edit.expect = expect,
+                _ => {}
+            }
+            if self
+                .schedule(
+                    Lane::Normal,
+                    Failure::Goal(entry.clone()),
+                    move |client, id| no_session(client.command(&id, &command).map(drop)),
+                )
+                .is_err()
+            {
+                self.draft.goal_target = entry.goal_target;
+                return self.print("ev: request queue is full; draft kept");
+            }
         }
-        let failure = Failure::Goal(text.to_owned(), target);
-        if self
-            .schedule(Lane::Normal, failure, move |client, id| {
-                no_session(client.command(&id, &command).map(drop))
-            })
-            .is_err()
-        {
-            self.print("ev: request queue is full; draft kept")?;
-            return Ok(false);
-        }
-        Ok(true)
+        self.draft.clear();
+        self.remember_entry(entry);
+        Ok(())
     }
 
     fn navigate(
@@ -1248,11 +1255,7 @@ impl Ui<'_> {
                 }
             }
             ["/goal"] => self.report(&self.goal_status())?,
-            ["/goal", ..] => {
-                if !self.change_goal(text)? {
-                    return Ok(());
-                }
-            }
+            ["/goal", ..] => return self.change_goal(text),
             ["/compact"] => self.compact(),
             ["/voice"] | ["/voice", "status" | "mute" | "unmute" | "off" | "stop"] => {
                 self.voice(words.get(1).copied().unwrap_or("start"));

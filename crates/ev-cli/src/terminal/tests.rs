@@ -6,6 +6,16 @@ mod shell;
 use super::composer::stream_preview;
 use super::*;
 use ev_protocol::TYPE_SESSION;
+
+impl Ui<'_> {
+    fn history_lines(&self) -> Vec<&str> {
+        self.history
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect()
+    }
+}
+
 fn test_ui(app: &App) -> Ui<'_> {
     test_ui_with_prompt(app, "")
 }
@@ -332,7 +342,7 @@ fn literal_slash_drafts_round_trip_through_recall_and_the_wire_limit() {
     let mut ui = test_ui_with_prompt(&app, "/quit");
     let (reports, _finished) = mpsc::sync_channel(8);
     ui.requests = Requests::new(reports, ui.current_generation.clone());
-    assert_eq!(ui.history, ["//quit"]);
+    assert_eq!(ui.history_lines(), ["//quit"]);
     ui.go_live(None).unwrap();
     assert_eq!(ui.unconfirmed[0].1, "/quit");
     for (spelling, raw) in [
@@ -342,7 +352,7 @@ fn literal_slash_drafts_round_trip_through_recall_and_the_wire_limit() {
     ] {
         ui.draft.set(spelling);
         ui.send_line(spelling.into(), "queue").unwrap();
-        assert_eq!(ui.history.last().unwrap(), spelling);
+        assert_eq!(ui.history.last().unwrap().text, spelling);
         assert_eq!(ui.unconfirmed.last().unwrap().1, raw);
     }
     let limit = ev_protocol::MAX_INPUT_TEXT;
@@ -423,7 +433,7 @@ fn an_observer_reads_locally_whatever_is_pending() {
             ui.draft.set(text);
             ui.send_line(text.into(), "queue").unwrap();
             assert_eq!(&*ui.draft, "", "{text} at {pending}");
-            assert_eq!(ui.history, vec![text], "{text} at {pending}");
+            assert_eq!(ui.history_lines(), vec![text], "{text} at {pending}");
             assert_eq!(ui.controller, "other");
         }
     }
@@ -438,7 +448,7 @@ fn an_observer_can_look_up_close_without_claiming_or_closing() {
     ui.draft.set("/help close");
     ui.send_line("/help close".into(), "steer").unwrap();
     assert!(ui.draft.is_empty(), "the help request was handled locally");
-    assert_eq!(ui.history, vec!["/help close"]);
+    assert_eq!(ui.history_lines(), vec!["/help close"]);
     assert_eq!(ui.controller, "other");
     assert!(!ui.done);
     assert!(!ui.transition);
@@ -454,7 +464,7 @@ fn malformed_help_stays_in_the_draft_and_a_leading_space_sends_it_literally() {
         ui.draft.set(text);
         ui.send_line(text.into(), "queue").unwrap();
         assert_eq!(&*ui.draft, text);
-        assert_eq!(ui.history, Vec::<String>::new());
+        assert!(ui.history.is_empty());
         assert!(!ui.done);
     }
     let mut ui = test_ui(&app);
@@ -555,7 +565,7 @@ fn a_message_over_the_input_limit_stays_in_the_draft_unsent() {
         ui.draft.set(held);
         ui.submit(&over, "queue").unwrap();
         assert!(*ui.draft == *over, "the text must stay in the draft");
-        assert_eq!(ui.history, Vec::<String>::new());
+        assert!(ui.history.is_empty());
     }
     let mut ui = test_ui(&app);
     ui.draft.set(&at_limit);
@@ -654,7 +664,7 @@ fn completion_keeps_word_motion_attention_and_history_edits_local() {
     ui.planning = false;
     ui.key(KeyCode::Right.into()).unwrap();
     assert_eq!(&*ui.draft, "/resume");
-    assert_eq!(ui.history, ["/resu"]);
+    assert_eq!(ui.history_lines(), ["/resu"]);
     ui.key(KeyCode::Down.into()).unwrap();
     assert_eq!(ui.draft.display(40), unsent);
     ui.key(KeyCode::Up.into()).unwrap();
@@ -995,7 +1005,7 @@ fn history_search_traverses_edited_inputs_and_keeps_a_recovered_draft() {
     ui.key(plain(KeyCode::Up)).unwrap();
     ui.key(plain(KeyCode::Enter)).unwrap();
     assert_eq!(&*ui.draft, "first\ncheck π edited");
-    assert_eq!(ui.history[0], "first original");
+    assert_eq!(ui.history[0].text, "first original");
     assert_eq!(ui.unconfirmed, Vec::<(String, String)>::new());
 
     ui.key(ctrl_r).unwrap();
@@ -1383,7 +1393,7 @@ fn a_pending_approval_explains_how_to_keep_an_unrelated_multiline_draft() {
     ui.draft.clear();
     ui.key(ctrl('y')).unwrap();
     assert_eq!(&*ui.draft, draft);
-    assert_eq!(ui.history, Vec::<String>::new());
+    assert!(ui.history.is_empty());
 }
 
 #[test]
@@ -1763,7 +1773,7 @@ fn the_last_cut_can_be_inserted_in_a_recalled_draft_at_its_caret() {
     ui.key(KeyCode::Down.into()).unwrap();
     ui.key(ctrl('y')).unwrap();
     assert_eq!(&*ui.draft, "cut 橋e\u{301}");
-    assert_eq!(ui.history, ["left right"]);
+    assert_eq!(ui.history_lines(), ["left right"]);
     assert_eq!(ui.unconfirmed, Vec::<(String, String)>::new());
 }
 
@@ -1880,7 +1890,7 @@ fn observer_exit_commands_detach_locally() {
         ui.send_line(text.into(), "queue").unwrap();
         assert!(ui.done, "{text} must detach locally");
         assert_eq!(&*ui.draft, "");
-        assert_eq!(ui.history, vec![text]);
+        assert_eq!(ui.history_lines(), vec![text]);
         assert_eq!(ui.controller, "other");
         assert!(!ui.transition);
     }
@@ -1919,7 +1929,7 @@ fn local_commands_preserve_replay_transition_and_attention_precedence() {
                 if guard == "replay" && matches!(text, "/help" | "/help close" | "/quit" | "/exit")
                 {
                     assert_eq!(&*ui.draft, "");
-                    assert_eq!(ui.history, vec![text]);
+                    assert_eq!(ui.history_lines(), vec![text]);
                     assert_eq!(ui.done, matches!(text, "/quit" | "/exit"));
                     continue;
                 }
@@ -1999,7 +2009,7 @@ fn observing_keeps_prompts_and_mutating_commands_on_the_control_path() {
         ui.draft.set(text);
         ui.send_line(text.into(), "queue").unwrap();
         assert_eq!(&*ui.draft, text);
-        assert_eq!(ui.history, Vec::<String>::new());
+        assert!(ui.history.is_empty());
         assert_eq!(ui.controller, "other");
         assert!(!ui.done);
     }
@@ -2015,7 +2025,10 @@ fn an_observer_can_read_the_recorded_input_queue() {
         ui.draft.set(command);
         ui.send_line(command.into(), "queue").unwrap();
         assert_eq!(&*ui.draft, "");
-        assert_eq!(ui.history.last().map(String::as_str), Some(command));
+        assert_eq!(
+            ui.history.last().map(|entry| entry.text.as_str()),
+            Some(command)
+        );
         assert_eq!(ui.controller, "other");
     }
 }
@@ -2046,7 +2059,7 @@ fn workspace_reads_refused_by_the_normal_lane_keep_the_draft_and_caret() {
             ui.key(KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
         }
         assert_eq!(&*ui.draft, command);
-        assert_eq!(ui.history, Vec::<String>::new());
+        assert!(ui.history.is_empty());
         ui.draft.insert("!");
         assert_eq!(&*ui.draft, format!("{}! ", command.trim_end()));
     }
@@ -2191,7 +2204,10 @@ fn workspace_read_response(
         &format!("GET /v1/sessions/remote-session/{route}"),
     );
     assert!(ui.draft.is_empty());
-    assert_eq!(ui.history.last().map(String::as_str), Some(command));
+    assert_eq!(
+        ui.history.last().map(|entry| entry.text.as_str()),
+        Some(command)
+    );
     let generation = ui.generation;
     if switch {
         let mut next = ui.session.clone();
@@ -2279,7 +2295,10 @@ fn an_observer_lists_all_sessions_without_switching() {
             "listing sessions must keep the current session"
         );
         assert_eq!(ui.controller, "other");
-        assert_eq!(ui.history.last().map(String::as_str), Some(command));
+        assert_eq!(
+            ui.history.last().map(|entry| entry.text.as_str()),
+            Some(command)
+        );
     }
 }
 
@@ -2363,7 +2382,7 @@ fn exit_commands_with_extra_arguments_keep_controller_validation() {
         ui.send_line(text.into(), "queue").unwrap();
         assert!(!ui.done);
         assert_eq!(&*ui.draft, text);
-        assert_eq!(ui.history, Vec::<String>::new());
+        assert!(ui.history.is_empty());
     }
 }
 
@@ -2384,7 +2403,7 @@ fn a_line_that_runs_no_command_stays_in_the_draft() {
         ui.draft.set(text);
         ui.send_line(text.into(), "queue").unwrap();
         assert_eq!(&*ui.draft, text);
-        assert_eq!(ui.history, Vec::<String>::new());
+        assert!(ui.history.is_empty());
     }
 }
 
@@ -2412,7 +2431,7 @@ fn bare_goal_is_a_local_read_for_an_observer() {
     ui.draft.set("/goal");
     ui.send_line("/goal".into(), "queue").unwrap();
     assert!(ui.draft.is_empty());
-    assert_eq!(ui.history, ["/goal"]);
+    assert_eq!(ui.history_lines(), ["/goal"]);
     ui.state.goal.as_mut().unwrap().status = ev_protocol::GOAL_CLEARED.into();
     assert!(ui.goal_status().starts_with("No goal set."));
 }
@@ -2431,7 +2450,7 @@ fn goal_edit_prefills_multiline_text_and_preserves_it_if_the_goal_changes() {
     ui.draft.set("/goal edit");
     ui.send_line("/goal edit".into(), "queue").unwrap();
     assert_eq!(&*ui.draft, "/goal edit Check the build\nReport the result");
-    assert_eq!(ui.history, Vec::<String>::new());
+    assert!(ui.history.is_empty());
     assert!(ui.goal_status().contains("Next  /goal resume"));
 
     let goal = ui.state.goal.as_mut().unwrap();
@@ -2444,7 +2463,7 @@ fn goal_edit_prefills_multiline_text_and_preserves_it_if_the_goal_changes() {
     let proposed = ui.draft.to_string();
     ui.send_line(proposed.clone(), "queue").unwrap();
     assert_eq!(&*ui.draft, proposed);
-    assert_eq!(ui.history, Vec::<String>::new());
+    assert!(ui.history.is_empty());
 }
 
 #[test]
@@ -2466,10 +2485,21 @@ fn replacing_an_unfinished_goal_requires_a_second_submission() {
     let confirmation = "/goal replace --budget 5000 Finish a different job";
     assert_eq!(&*ui.draft, confirmation);
     ui.key_read(KeyCode::Enter.into(), visible).unwrap();
-    assert_eq!(ui.history, Vec::<String>::new());
+    assert!(ui.history.is_empty());
     let visible = ui.paint_prompt();
     ui.key_read(KeyCode::Enter.into(), visible).unwrap();
-    assert_eq!(ui.history, [confirmation]);
+    assert_eq!(ui.history_lines(), [confirmation]);
+
+    // identical goal data in another session does not transfer consent.
+    let same_goal = ui.state.goal.take();
+    let mut next = ui.session.clone();
+    next.id = "next".into();
+    ui.switch(next).unwrap();
+    ui.state.goal = same_goal;
+    ui.live = true;
+    ui.key(KeyCode::Up.into()).unwrap();
+    ui.key(KeyCode::Enter.into()).unwrap();
+    assert_eq!(&*ui.draft, confirmation);
 }
 
 #[test]
@@ -2866,7 +2896,7 @@ fn a_discarded_draft_accepts_only_keys_read_after_its_repaint() {
         assert_eq!(ui.unconfirmed.len(), 1);
         assert_ne!(ui.unconfirmed[0].0, id);
         assert_eq!(ui.unconfirmed[0].1, text);
-        assert_eq!(ui.history.last().unwrap(), spelling);
+        assert_eq!(ui.history.last().unwrap().text, spelling);
     }
 }
 
@@ -2916,7 +2946,7 @@ fn pending_navigation_keeps_the_next_draft_out_of_the_old_session_queue() {
     ui.draft.set("next session input");
     ui.send_line("next session input".into(), "queue").unwrap();
     assert_eq!(&*ui.draft, "next session input");
-    assert_eq!(ui.history, Vec::<String>::new());
+    assert!(ui.history.is_empty());
     ui.failed(
         &Error::Message("create refused".into()),
         Failure::Transition,
@@ -3184,7 +3214,7 @@ fn a_withdrawn_question_keeps_free_text_and_retires_its_option_spelling() {
             serde_json::json!({"reason":"the turn ended before an answer"}),
         );
         assert_eq!(&*ui.draft, expected);
-        assert_eq!(ui.history, ["1", typed]);
+        assert_eq!(ui.history_lines(), ["1", typed]);
     }
 }
 
