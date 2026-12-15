@@ -1,6 +1,4 @@
 //! UTF-8 composer editing. Network completions never own the draft.
-use std::fmt::Write as _;
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
 use unicode_width::UnicodeWidthStr as _;
@@ -256,6 +254,9 @@ impl Draft {
                 self.erase(self.cursor, self.next());
             }
             KeyCode::Char('d') if alt => return self.cut(self.cursor, self.word_right()),
+            KeyCode::Char('x') if key.modifiers == KeyModifiers::CONTROL => {
+                return self.cut(0, self.text.len());
+            }
             KeyCode::Char('w') if ctrl => return self.cut(self.word_left(), self.cursor),
             KeyCode::Char('u') if ctrl => {
                 let start = self.line_start();
@@ -289,6 +290,30 @@ impl Draft {
     pub fn display(&self, width: usize) -> (String, usize) {
         let view = self.view(width);
         (view.text, view.after)
+    }
+
+    pub(super) fn position_hint(&self, width: usize) -> String {
+        // Don't rescan a large paste on every edit or cursor move.
+        let (mut hint, keys) = if self.len() > 16 << 10 {
+            (format!("{} bytes", self.len()), "  ·  Ctrl-Home/End jump")
+        } else {
+            let line = self[..self.cursor].matches('\n').count() + 1;
+            let total = line + self[self.cursor..].matches('\n').count();
+            if total == 1 {
+                return String::new();
+            }
+            (
+                format!("line {line}/{total}"),
+                "  ·  Ctrl-P/N move  ·  Ctrl-J newline",
+            )
+        };
+        if hint.len() > width {
+            return String::new();
+        }
+        if hint.len() + keys.width() <= width {
+            hint.push_str(keys);
+        }
+        hint
     }
 
     fn view(&self, width: usize) -> DraftView {
@@ -398,8 +423,8 @@ fn escape(text: &str) -> String {
         match character {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("    "),
-            character if character.is_control() => {
-                let _ = write!(out, "\\u{{{:x}}}", u32::from(character));
+            character if character.is_control() || super::layout_control(character) => {
+                out.extend(character.escape_unicode());
             }
             character => out.push(character),
         }
@@ -410,14 +435,7 @@ fn escape(text: &str) -> String {
 fn logical_width(grapheme: &str) -> usize {
     match grapheme.chars().next().expect("nonempty grapheme") {
         '\t' => 4,
-        // escape writes C0 and C1 controls as \u{h} or \u{hh}.
-        ch if ch.is_control() => {
-            if u32::from(ch) < 16 {
-                5
-            } else {
-                6
-            }
-        }
+        ch if ch.is_control() || super::layout_control(ch) => ch.escape_unicode().len(),
         _ => grapheme.width(),
     }
 }
@@ -541,7 +559,7 @@ pub(super) fn fit(text: &str, budget: usize) -> String {
     text[..end].to_owned()
 }
 
-/// Fits the newest visible text in a bounded stream preview.
+/// Fits a complete suffix in a bounded preview.
 pub(super) fn fit_status_tail(text: &str, columns: usize, reserved: usize) -> &str {
     let budget = columns.saturating_sub(reserved);
     // keep the closing bracket inside the layout's bounded prefix after escaping controls.
@@ -550,6 +568,7 @@ pub(super) fn fit_status_tail(text: &str, columns: usize, reserved: usize) -> &s
         text.grapheme_indices(true)
             .rev()
             .take(sequences)
+            .take_while(|(at, _)| text.len() - at <= WINDOW_SIDE_BYTES * 2)
             .last()
             .map_or(text.len(), |(at, _)| at)
     } else {
@@ -576,7 +595,7 @@ impl Layout {
         use unicode_width::UnicodeWidthStr as _;
         // leave the last column untouched, including for the margin and prompt.
         let budget = columns.saturating_sub(1);
-        let idle_message = prompt == "> " && status.is_empty() && rows > 1;
+        let idle_message = prompt == "> " && rows > 1 && status.is_empty();
         let short = if prompt.starts_with("approve") {
             "y/N> "
         } else if prompt.starts_with("retry yes") {
@@ -599,7 +618,15 @@ impl Layout {
             },
             budget,
         );
-        Self::with_label(draft, prompt, status, columns, rows, idle_message)
+        let position = idle_message.then(|| draft.position_hint(columns.saturating_sub(3)));
+        Self::with_label(
+            draft,
+            prompt,
+            position.as_deref().unwrap_or(status),
+            columns,
+            rows,
+            true,
+        )
     }
 
     pub(super) fn with_label(
@@ -608,18 +635,18 @@ impl Layout {
         status: &str,
         columns: usize,
         rows: u16,
-        idle_message: bool,
+        mark_hidden: bool,
     ) -> Self {
         use unicode_width::UnicodeWidthStr as _;
         let budget = columns.saturating_sub(1);
         let view = draft.view(columns.saturating_sub(prompt.width()));
-        let status = super::display_text(bounded_prefix(status)).replace(['\n', '\t'], " ");
         let status = if rows > 1 {
+            let status = super::display_text(bounded_prefix(status)).replace(['\n', '\t'], " ");
             fit(&format!("  {status}"), budget).trim_end().to_owned()
         } else {
             String::new()
         };
-        if idle_message && prompt == "> " {
+        if mark_hidden && prompt.ends_with("> ") {
             // Keep the hint on the cursor row when a short pane shrinks into scrollback.
             let marker = match (view.before_hidden, view.after_hidden) {
                 (true, true) => "↔ ",
@@ -627,7 +654,7 @@ impl Layout {
                 (false, true) => "» ",
                 (false, false) => "> ",
             };
-            marker.clone_into(&mut prompt);
+            prompt.replace_range(prompt.len() - 2.., marker);
         }
         Self {
             leading_gap: rows > 1 + u16::from(!status.is_empty()),
@@ -701,6 +728,7 @@ mod tests {
             ("\0", "\\u{0}"),
             ("\x7f", "\\u{7f}"),
             ("\x1b", "\\u{1b}"),
+            ("\u{202e}abc\u{2069}", r"\u{202e}abc\u{2069}"),
             ("界", "界"),
             ("👩‍💻", "👩‍💻"),
             ("a\n\t\0\x7f\x1b界👩‍💻", "a\\n    \\u{0}\\u{7f}\\u{1b}界👩‍💻"),
@@ -850,13 +878,16 @@ mod tests {
         let mut draft = Draft::default();
         draft.set(&"x".repeat(100));
         for (prompt, short) in [
-            ("answer [blank skips]> ", "?> "),
-            ("approve [y/N]> ", "y/N> "),
+            ("answer [blank skips]> ", "?« "),
+            ("approve [y/N]> ", "y/N« "),
         ] {
             let narrow = Layout::new(&draft, prompt, "", 24, 24);
             assert_eq!(narrow.prompt, short);
             assert!(narrow.draft.width() >= 15, "{:?}", narrow.draft);
-            assert_eq!(Layout::new(&draft, prompt, "", 80, 24).prompt, prompt);
+            assert_eq!(
+                Layout::new(&draft, prompt, "", 80, 24).prompt,
+                prompt.replace('>', "«")
+            );
         }
     }
 
@@ -883,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_clipped_draft_shows_its_hidden_sides_in_the_prompt() {
+    fn clipped_drafts_show_their_hidden_sides_even_with_a_hint_or_a_single_row() {
         let mut draft = Draft::default();
         draft.set(&"0123456789".repeat(12));
         for (cursor, label) in [(0, "» "), (60, "↔ "), (120, "« ")] {
@@ -894,16 +925,52 @@ mod tests {
             assert_eq!(layout.status, "");
             assert_eq!(layout.footprint(40).rows_around_cursor(40), (1, 0));
             assert_eq!((layout.draft, layout.after), draft.display(38));
-            assert_eq!(Layout::new(&draft, "> ", "[thinking]", 40, 2).prompt, "> ");
-            for prompt in ["answer [blank skips]> ", "find> ", "loading> "] {
-                assert!(!matches!(
-                    Layout::new(&draft, prompt, "", 40, 2).prompt.as_str(),
-                    "↔ " | "« " | "» "
-                ));
+            for hint in ["[thinking]", "Right completes $fixture-note"] {
+                let active = Layout::new(&draft, "> ", hint, 40, 2);
+                assert_eq!(active.prompt, label);
+                assert_eq!(active.status.trim(), hint);
             }
-            assert_eq!(Layout::new(&draft, "> ", "", 40, 1).prompt, "> ");
+            for prompt in [
+                "answer [blank skips]> ",
+                "find> ",
+                "loading> ",
+                "retry yes [Enter]> ",
+            ] {
+                let row = Layout::new(&draft, prompt, "", 64, 2);
+                assert_eq!(row.prompt, prompt.replace("> ", label));
+            }
+            assert_eq!(Layout::new(&draft, "> ", "", 40, 1).prompt, label);
             assert_eq!(Layout::new(&draft, "> ", "", 160, 2).prompt, "> ");
         }
+    }
+
+    #[test]
+    fn idle_multiline_drafts_show_the_current_line_without_losing_the_clip_marker() {
+        let mut draft = Draft::default();
+        draft.insert("first\r\nthis is a longer middle line\r\n");
+        let layout = |draft: &Draft, width| Layout::new(draft, "> ", "", width, 8);
+        assert_eq!(
+            layout(&draft, 80).status,
+            "  line 3/3  ·  Ctrl-P/N move  ·  Ctrl-J newline"
+        );
+        draft.edit(key(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        let narrow = layout(&draft, 20);
+        assert_eq!(narrow.status, "  line 2/3");
+        assert_eq!(narrow.prompt, "» ");
+        assert_eq!(layout(&draft, 10).status, "");
+        assert_eq!(
+            Layout::new(&draft, "> ", "[working]", 80, 8).status,
+            "  [working]"
+        );
+        assert_eq!(
+            Layout::new(&draft, "answer [blank skips]> ", "", 80, 8).status,
+            ""
+        );
+        assert_eq!(Layout::new(&draft, "> ", "", 80, 1).status, "");
+        draft.set(r"literal\ntext");
+        assert_eq!(layout(&draft, 80).status, "");
+        draft.set(&"界".repeat(30_000));
+        assert!(layout(&draft, 80).status.contains("90000 bytes"));
     }
 
     #[test]
@@ -1262,6 +1329,8 @@ mod tests {
             ("a", "e\u{301}z", "e\u{301}"),
             ("a", "a\u{200b}z", "a\u{200b}"),
             ("12345", "\x07Z", "\x07"),
+            ("1234567", "\u{202e}z", ""),
+            ("\u{061c}", "12345678", "1234567"),
             ("\rZ", "1234567", "123456"),
             ("a", "👩‍🔧z", ""),
             ("ab", "👩‍🔧z", "👩‍🔧"),

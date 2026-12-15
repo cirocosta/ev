@@ -401,13 +401,27 @@ fn dragging_an_inactive_tab_splits_and_rejoins_without_reopening() {
     // release-only motion crosses Core's threshold and inserts before a tab.
     rig.resize(sidebar + 1000.0, 720.0);
     let mut expected = rig.desk().panes().pane(pane).unwrap().tabs().to_vec();
-    expected.insert(0, Resource::Session(serial));
+    expected.insert(1, Resource::Session(serial));
     let source = tab_rect(&rig);
+    let mut surviving: Vec<_> = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .filter(|node| node.role() == Role::Tab && node.rect().x < source.x)
+        .map(|node| node.rect())
+        .collect();
+    surviving.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert_eq!(surviving.len(), 2);
+    let second = surviving[1];
     rig.send(pointer(
         PointerKind::Down,
         (source.x + 24.0, source.y + source.h / 2.0),
     ));
-    rig.send(pointer(PointerKind::Up, (body.x + 100.0, 18.0)));
+    rig.send(pointer(
+        PointerKind::Up,
+        (second.x + 4.0, second.y + second.h / 2.0),
+    ));
     assert!(rig.script.frame(rig.window));
     assert_eq!(
         rig.desk().panes().panes().len(),
@@ -421,6 +435,12 @@ fn dragging_an_inactive_tab_splits_and_rejoins_without_reopening() {
         Some(pane)
     );
     rig.pump();
+    rig.type_text(" rejoined");
+    assert_eq!(rig.desk().feed().unwrap().composer.field_id, Some(field));
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "alpha! rejoined"
+    );
     let source = tab_rect(&rig);
     rig.send(pointer(
         PointerKind::Down,

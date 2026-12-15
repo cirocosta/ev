@@ -110,7 +110,7 @@ impl Desk {
             _ => None,
         };
         let settings_open = page == Some(crate::pages::Page::Settings);
-        if self.settings_open && !settings_open && !self.in_satellite() {
+        if self.settings_open && !settings_open {
             self.settings.providers.cancel_recovery();
         }
         self.settings_open = settings_open;

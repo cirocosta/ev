@@ -1,0 +1,15 @@
+{"seq":1,"time":"2026-11-01T12:00:00Z","type":"session","session":{"id":"work-group-parity","cwd":"/work"}}
+{"seq":2,"time":"2026-11-01T12:00:01Z","type":"input","input":{"id":"go","text":"Check the build.","mode":"queue"}}
+{"seq":3,"time":"2026-11-01T12:00:02Z","type":"turn.start","turn_start":{"id":"t1"}}
+{"seq":4,"time":"2026-11-01T12:00:03Z","type":"message","message":{"role":"user","input":"go","text":"Check the build."}}
+{"seq":5,"time":"2026-11-01T12:00:04Z","type":"message","message":{"role":"assistant","phase":"commentary","text":"I’ll start the build.","tool_calls":[{"id":"start","name":"shell","arguments":{"action":"run","command":"make build"}}]}}
+{"seq":6,"time":"2026-11-01T12:00:05Z","type":"message","message":{"role":"tool","tool_call_id":"start","text":"{\"id\":\"job\",\"running\":true,\"output\":\"building\"}","facts":{"shell":{"id":"job","background":true}}}}
+{"seq":7,"time":"2026-11-01T12:00:06Z","type":"message","message":{"role":"assistant","phase":"commentary","text":"I’ll check the result."}}
+{"seq":8,"time":"2026-11-01T12:00:07Z","type":"message","message":{"role":"assistant","tool_calls":[{"id":"poll","name":"shell","arguments":{"action":"poll","id":"job"}}]}}
+{"seq":9,"time":"2026-11-01T12:00:08Z","type":"message","message":{"role":"tool","tool_call_id":"poll","text":"{\"id\":\"job\",\"running\":false,\"exit_code\":0,\"output\":\"done\"}","facts":{"shell":{"id":"job","background":false,"exit_code":0}}}}
+{"seq":10,"time":"2026-11-01T12:00:09Z","type":"message","message":{"role":"assistant","phase":"commentary","text":"I’ll mark the check complete.","tool_calls":[{"id":"plan","name":"plan","arguments":{"title":"Check","goal":"Validate the build","steps":[{"text":"Run build","status":"done"}]}}]}}
+{"seq":11,"time":"2026-11-01T12:00:10Z","type":"message","message":{"role":"tool","tool_call_id":"plan","text":"ok","facts":{"plan":{"title":"Check","goal":"Validate the build","steps":[{"text":"Run build","status":"done"}]}}}}
+{"seq":12,"time":"2026-11-01T12:00:11Z","type":"message","message":{"role":"assistant","phase":"commentary","text":"I’ll inspect the build log.","tool_calls":[{"id":"read","name":"read_file","arguments":{"path":"build.log"}}]}}
+{"seq":13,"time":"2026-11-01T12:00:12Z","type":"message","message":{"role":"tool","tool_call_id":"read","text":"Build passed."}}
+{"seq":14,"time":"2026-11-01T12:00:13Z","type":"message","message":{"role":"assistant","phase":"final_answer","text":"The build passed."}}
+{"seq":15,"time":"2026-11-01T12:00:14Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}

@@ -431,7 +431,7 @@ pub(crate) fn prepare_prose(detail: &PullConversation) -> Vec<PreparedBody> {
                 None
             } else {
                 remaining -= body.len();
-                document::derive_with_limits(body, document::Limits::default()).ok()
+                document::derive_review_body(body).ok()
             };
             PreparedBody { doc, time }
         })

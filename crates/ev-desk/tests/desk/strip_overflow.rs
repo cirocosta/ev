@@ -189,3 +189,60 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     assert!(first >= column, "the first tab is back in view at {first}");
     assert_fades(&rig, clip, (false, true));
 }
+
+#[test]
+fn holding_a_tab_at_the_strip_edge_scrolls_until_release() {
+    use ev_host::{Button, Pointer, PointerKind};
+    use std::time::Duration;
+
+    let mut rig = Rig::new_paused(calm(), 0);
+    rig.ready();
+    rig.resize(720.0, 720.0);
+    for n in 0..10 {
+        let key = key_of(&rig, n);
+        rig.desk().open_session(&key);
+    }
+    rig.nudge();
+    rig.pump();
+    let column = rig.desk().sidebar_width();
+    for _ in 0..4 {
+        rig.send(Event::Scroll(
+            Scroll::new((1000.0, 0.0), ScrollUnit::Pixels).with_position((column + 100.0, 18.0)),
+        ));
+        rig.pump();
+    }
+    let (first, clip) = {
+        let geometry = rig.script.handler().geometry();
+        let node = geometry
+            .iter()
+            .filter(|node| node.role() == Role::Tab && node.rect().x >= column)
+            .min_by(|a, b| a.rect().x.total_cmp(&b.rect().x))
+            .unwrap();
+        (node.rect(), node.clip())
+    };
+    let pane = rig.desk().panes().command();
+    let order = rig.desk().panes().pane(pane).unwrap().tabs().to_vec();
+    let send = |rig: &mut Rig, kind, x| {
+        let mut pointer = Pointer::new(kind, (x, first.y + first.h / 2.0));
+        pointer.button = Some(Button::Left);
+        rig.send(Event::Pointer(pointer));
+    };
+    send(&mut rig, PointerKind::Down, first.x + 24.0);
+    let edge = clip.max().x - 4.0;
+    send(&mut rig, PointerKind::Moved, edge);
+    rig.script.frame(rig.window);
+    let before = tabs(&rig)[0].0;
+    for _ in 0..6 {
+        rig.script.advance(Duration::from_millis(40));
+        rig.script.frame(rig.window);
+    }
+    assert!(tabs(&rig)[0].0 < before, "held drag scrolls the strip");
+    assert_eq!(rig.desk().panes().pane(pane).unwrap().tabs(), order);
+    send(&mut rig, PointerKind::Up, edge);
+    rig.pump();
+    assert_ne!(rig.desk().panes().pane(pane).unwrap().tabs(), order);
+    let stopped = tabs(&rig)[0].0;
+    rig.script.advance(Duration::from_millis(100));
+    rig.script.frame_now(rig.window);
+    assert_eq!(tabs(&rig)[0].0, stopped, "release stops autoscroll");
+}

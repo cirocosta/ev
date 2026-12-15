@@ -124,8 +124,8 @@ fn take_in(rig: &mut Rig, bus: &common::Bus, done: usize) -> u64 {
     let mut total = 0;
     let mut seen = false;
     loop {
-        rig.script.wake_pending();
         rig.pool.run_pending(usize::MAX);
+        rig.script.wake_pending();
         let mut drew = false;
         total += allocations(|| drew = rig.script.frame(window));
         seen |= rig.desk().feed().expect("feed").facts().events > events;
@@ -215,8 +215,8 @@ fn take_chunk(rig: &mut Rig, bus: &common::Bus, offset: usize, n: usize) -> (u64
     let mut total = 0;
     let mut seen = false;
     loop {
-        rig.script.wake_pending();
         rig.pool.run_pending(usize::MAX);
+        rig.script.wake_pending();
         let mut drew = false;
         total += allocations(|| drew = rig.script.frame(window));
         seen |= streamed(rig) + 2 >= want;

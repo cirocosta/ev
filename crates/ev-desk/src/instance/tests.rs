@@ -178,7 +178,8 @@ fn child_owner() {
         return;
     };
     let _owner = owner(&identity(Path::new(&dir), "home"));
-    println!("ready");
+    // separate the marker from the single-threaded test runner's prefix.
+    println!("\nready");
     std::io::stdout().flush().expect("flush");
     std::thread::sleep(Duration::from_secs(60));
 }

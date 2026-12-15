@@ -802,7 +802,7 @@ impl Desk {
                     } else if matches!(tab.host.phase(), Phase::Unsupported(_)) {
                         ui.label(
                             Id::new("hint"),
-                            "The viewer opens UTF-8 text of at most 1 MB.",
+                            "The viewer opens UTF-8 text within the server's file size limit.",
                             &caption,
                             false,
                         );

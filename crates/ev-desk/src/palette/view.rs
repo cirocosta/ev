@@ -11,10 +11,13 @@
 //! taken here before the field sees them, and Escape comes from the
 //! modal as `dismissed`.
 
+use std::sync::Arc;
+
 use ev_draw::color::Paint;
 use ev_draw::geom::Point;
 use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState, ScrollPhase};
+use ev_live::DirectorySnap;
 use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 
 use super::search::{self, Query};
@@ -220,9 +223,18 @@ fn scope_bar(ui: &mut Ui, styles: &Styles, palette: &Palette) -> Option<Scope> {
 }
 
 /// Declares the palette for one frame and says what the reader did.
+pub fn declare(ui: &mut Ui, styles: &Styles, palette: &mut Palette) -> Out {
+    declare_with_directory(ui, styles, palette, None)
+}
+
 // the panels of one frame, in order
 #[allow(clippy::too_many_lines)]
-pub fn declare(ui: &mut Ui, styles: &Styles, palette: &mut Palette) -> Out {
+pub(crate) fn declare_with_directory(
+    ui: &mut Ui,
+    styles: &Styles,
+    palette: &mut Palette,
+    directory: Option<&Arc<DirectorySnap>>,
+) -> Out {
     let mut out = Out::default();
     let window = (ui.input().size.w, ui.input().size.h);
     let width = (window.0 - 2.0 * space::S16).clamp(0.0, WIDTH);
@@ -252,7 +264,7 @@ pub fn declare(ui: &mut Ui, styles: &Styles, palette: &mut Palette) -> Out {
                 .panel()
                 .size(Sizing::Fixed(width), Sizing::FIT);
             let shown = popup::backdrop(ui, "Close palette", &covering, "Palette", &panel, |ui| {
-                panel_body(ui, styles, palette, (window, width), &mut out);
+                panel_body(ui, styles, palette, directory, (window, width), &mut out);
             });
             out.close |= shown.scrim.clicked();
         },
@@ -271,6 +283,7 @@ fn panel_body(
     ui: &mut Ui,
     styles: &Styles,
     palette: &mut Palette,
+    directory: Option<&Arc<DirectorySnap>>,
     (window, width): ((f32, f32), f32),
     out: &mut Out,
 ) {
@@ -305,15 +318,19 @@ fn panel_body(
             &field_style,
         );
         if field.changed {
-            let text = palette.query.text().to_owned();
-            palette.filter(&text);
+            palette.edit_field();
             out.changed = true;
         }
     });
     if let Some(index) = keys.scope {
-        palette.choose_scope(Scope::ALL[index]);
+        palette.edit_scope(Scope::ALL[index]);
         out.changed = true;
     }
+    if let Some(scope) = scope_bar(ui, styles, palette) {
+        palette.edit_scope(scope);
+        out.changed = true;
+    }
+    palette.apply_input(directory, out.changed);
     if keys.moved != 0 {
         palette.move_by(keys.moved);
     }
@@ -322,10 +339,6 @@ fn panel_body(
     }
     if keys.enter || palette.take_queued_enter() {
         out.run = palette.enter();
-    }
-    if let Some(scope) = scope_bar(ui, styles, palette) {
-        palette.choose_scope(scope);
-        out.changed = true;
     }
     // the count line
     palette.footer_line();

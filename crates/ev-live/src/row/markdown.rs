@@ -318,11 +318,14 @@ impl Builder {
             Event::Html(text) | Event::InlineHtml(text) => {
                 if let Some(code) = &mut self.code {
                     code.text.push_str(&text);
+                } else if self.image.is_some() {
+                    self.image_text(&text);
                 } else {
                     self.inline(&text, 0);
                 }
             }
             Event::FootnoteReference(name) => self.inline(&format!("[^{name}]"), 0),
+            Event::SoftBreak | Event::HardBreak if self.image.is_some() => self.image_text(" "),
             Event::SoftBreak => self.inline(" ", 0),
             Event::HardBreak => self.inline("\n", 0),
             Event::Rule => {
@@ -339,6 +342,12 @@ impl Builder {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn image_text(&mut self, text: &str) {
+        if let Some((_, alt)) = &mut self.image {
+            alt.push_str(text);
         }
     }
 
@@ -484,6 +493,12 @@ impl Builder {
             }
             TagEnd::Image => {
                 if let Some((url, alt)) = self.image.take() {
+                    if self.table.is_some() || matches!(self.cur, Some((BlockKind::Heading(_), _)))
+                    {
+                        // a separate row would invalidate cell offsets or split the heading
+                        self.inline(&alt, 0);
+                        return;
+                    }
                     self.flush();
                     self.emit_pending_item();
                     let indent = self.indent();

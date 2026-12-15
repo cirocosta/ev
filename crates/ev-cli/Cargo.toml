@@ -25,6 +25,7 @@ ev-store = { path = "../ev-store" }
 ev-computer = { path = "../ev-computer" }
 ev-tools = { path = "../ev-tools" }
 ev-remote = { path = "../ev-remote" }
+pulldown-cmark.workspace = true
 unicase = "2.10"
 unicode-width = "0.2"
 unicode-segmentation.workspace = true
@@ -40,6 +41,9 @@ nix = { version = "0.31", features = ["socket"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { version = "0.31", features = ["term"] }
 
 [lints]
 workspace = true

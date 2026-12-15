@@ -51,12 +51,15 @@ A milestone records progress without resetting token usage or changing
 the cap. The same words twice in a row are refused.
 
 If a turn finishes normally without changing the goal, ev queues a
-continuation only when no input or delegation result is pending. That
-prompt repeats the full objective as data, not extra authorization, and
-asks the model to inspect the current state, try a different approach if
-stalled, and verify all requirements. Three consecutive empty
-continuations, or three consecutive goal turns with a failed shell command
-and no successful tool, block the goal automatically.
+continuation only when no input or delegation result is pending. It
+includes a short verification reminder, the current budget, and the
+full objective as task data. The instructions for a working turn tell
+the model to inspect the current state, try a different approach if
+stalled, and verify all requirements.
+
+Three consecutive empty continuations, or three consecutive goal turns
+with a failed shell command and no successful tool, block the goal
+automatically.
 
 Stopping a turn pauses a working goal even when input is queued. A failed
 turn also pauses it; it does not count as a stall. A server restart pauses
