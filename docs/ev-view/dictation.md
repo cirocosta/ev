@@ -229,5 +229,5 @@ ev dictate --stdio --input note.wav
   [settings_ops.rs](../../crates/ev-desk/src/settings_ops.rs): how the viewer
   owns the service and applies successful persisted settings.
 
-Run `ev desk dictation-preview` to see the capsule with synthetic data: it
+Run `ev-view dictation-preview` to see the capsule with synthetic data: it
 uses no microphone, credentials, hotkey, or keystrokes.

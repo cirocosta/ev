@@ -47,14 +47,17 @@ impl Scratch {
         command.output().expect("run ev-view")
     }
 
-    /// The viewer as Launch Services starts it for `ev open` and `ev desk`:
-    /// the scratch paths, the caller's PATH and its login-path choice.
+    /// The viewer as `ev view` and the bundle launcher start it: the
+    /// scratch environment plus the variables `ev` adds (`EV_BIN`, the
+    /// `EV_VIEW_EXEC` of an exec launch, `EV_LOGIN_PATH`, a `PATH`).
     fn run_as_launched(&self, args: &[&str]) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ev-view"));
         command
             .args(args)
             .env_clear()
             .envs(self.vars())
+            .env("EV_BIN", "/nonexistent/ev")
+            .env("EV_VIEW_EXEC", "1")
             .env("EV_LOGIN_PATH", "0")
             .env("PATH", "/usr/bin:/bin")
             .stdin(Stdio::null());
@@ -201,8 +204,9 @@ fn perf_registers_the_live_slot_case() {
     );
 }
 
-/// A newly launched app hands off to the owner if another launch already
-/// won the lock, using the same environment the CLI passes to it.
+/// The forms `ev view` forwards, each as the viewer is started by `ev
+/// view` (with `EV_VIEW_EXEC`, `EV_BIN`, `EV_LOGIN_PATH` and a `PATH`
+/// set): a window form hands its request to the owner and exits 0.
 #[test]
 fn every_window_form_is_accepted_with_the_environment_ev_adds() {
     let scratch = Scratch::new();
@@ -229,42 +233,6 @@ fn every_window_form_is_accepted_with_the_environment_ev_adds() {
             .recv_timeout(Duration::from_secs(5))
             .unwrap_or_else(|_| panic!("{args:?}: no request reached the owner"));
     }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn cli_handoff_probes_without_starting_a_server_or_creating_state() {
-    let scratch = Scratch::new();
-    let target = scratch.path("nested/file with spaces.md");
-    let args = [
-        "__handoff",
-        "__local",
-        "file",
-        "new",
-        target.to_str().unwrap(),
-    ];
-    assert_eq!(scratch.run(&args).status.code(), Some(3));
-    assert!(!scratch.path("state").exists());
-
-    let Role::Owner(mut owner) = Instance::acquire(&scratch.identity()).expect("acquire") else {
-        panic!("expected to own the instance");
-    };
-    let requests = owner.requests().expect("requests");
-    assert_eq!(scratch.run(&args).status.code(), Some(0));
-    let Request::Editor { target: opened } = requests
-        .recv_timeout(Duration::from_secs(5))
-        .expect("editor handoff")
-    else {
-        panic!("expected an editor handoff");
-    };
-    assert_eq!(opened.path, target.to_str().unwrap());
-    assert!(opened.new_window);
-    assert!(!scratch.path("state/ev.sock").exists());
-    assert!(!scratch.path("state/sessions").exists());
-
-    let bad = scratch.run(&["__handoff", "__local", "file", "reuse", "/"]);
-    assert_eq!(bad.status.code(), Some(2));
-    assert!(requests.try_recv().is_err());
 }
 
 #[test]
@@ -319,7 +287,7 @@ fn forms_the_cli_never_forwards_are_usage_errors_before_any_window() {
         vec!["sessions", "extra"],
         vec!["showcase", "--sessions", "x"],
         vec!["showcase", "--screenshot", "/tmp/x"],
-        // the private executable has no legacy --exec mode
+        // `ev view --exec` strips --exec itself; the viewer never sees it
         vec!["--exec"],
         vec!["/some/dir"],
         vec!["open", "--local", id, "extra"],

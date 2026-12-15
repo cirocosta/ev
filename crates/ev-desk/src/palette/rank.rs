@@ -21,7 +21,7 @@ use ev_host::Waker;
 use ev_live::{SessionKey, Summary, Tree};
 use rustc_hash::FxHashMap;
 
-use super::search::{self, Query, Rank};
+use super::search::{Query, Rank};
 use super::{Item, Scope, Target};
 
 /// The most candidates ranked, or summaries turned into items, on the
@@ -117,8 +117,6 @@ pub(crate) struct Job {
     pub query: Arc<Query>,
     /// The session the palette is over: not suggested.
     pub context: Option<SessionKey>,
-    /// How recently each session was used: the lower, the sooner.
-    pub recent: Arc<FxHashMap<SessionKey, usize>>,
     /// The list on screen: a query that extends its query searches only
     /// what it found.
     pub prev: Option<Arc<Ranked>>,
@@ -190,6 +188,8 @@ pub(crate) struct Taken {
 type Hook = Arc<dyn Fn(&'static str, u64) + Send + Sync>;
 
 struct Shared {
+    /// Tab order stays fixed until this palette closes.
+    recent: FxHashMap<SessionKey, usize>,
     state: Mutex<State>,
     /// The worker waits here for a job.
     work: Condvar,
@@ -215,9 +215,10 @@ pub(crate) struct Ranker {
 }
 
 impl Ranker {
-    pub fn new(waker: Waker) -> Self {
+    pub fn new(waker: Waker, recent: FxHashMap<SessionKey, usize>) -> Self {
         Self {
             shared: Arc::new(Shared {
+                recent,
                 state: Mutex::new(State::default()),
                 work: Condvar::new(),
                 idle: Condvar::new(),
@@ -242,6 +243,10 @@ impl Ranker {
     /// Items the worker built.
     pub fn built(&self) -> u64 {
         self.shared.built.load(Ordering::Relaxed)
+    }
+
+    pub fn session(&self, summary: &Summary) -> Arc<Item> {
+        Arc::new(Item::of_summary(summary, &self.shared.recent))
     }
 
     /// Candidates the searches went over, wherever they ran.
@@ -432,7 +437,7 @@ fn step(shared: &Arc<Shared>, only: Option<Kind>) -> bool {
         Work::Build(seq, (generation, rows)) => {
             let items: Tree<Arc<Item>> = rows
                 .iter()
-                .map(|summary| Arc::new(Item::of_summary(summary)))
+                .map(|summary| Arc::new(Item::of_summary(summary, &shared.recent)))
                 .collect();
             shared
                 .built
@@ -532,48 +537,152 @@ fn walk(corpus: &Corpus, scope: Scope) -> impl Iterator<Item = (usize, &Arc<Item
 /// How often a search checks whether a newer one was asked for.
 const CHECK_EVERY: usize = 2048;
 
+/// Sessions precede other kinds on a tie. Recent tabs precede ordinary
+/// sessions, then workers. The final tie breaker is the corpus index.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Score {
+    rank: Rank,
+    other: bool,
+    recent: usize,
+    worker: bool,
+}
+
+/// Short queries tend to tie many rows at the same offset. Keep one
+/// score per slot, and handle collisions with the full score map.
+struct Scores {
+    slots: [[u16; OFFSETS]; 2],
+    direct: Vec<(Score, usize)>,
+    more: FxHashMap<Score, usize>,
+    counts: Vec<usize>,
+    rows: Vec<(u32, u32)>,
+}
+
+const OFFSETS: usize = 128;
+
+impl Default for Scores {
+    fn default() -> Self {
+        Self {
+            slots: [[0; OFFSETS]; 2],
+            direct: Vec::new(),
+            more: FxHashMap::default(),
+            counts: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+}
+
+impl Scores {
+    fn push(&mut self, score: Score, at: u32) {
+        let slot = &mut self.slots[usize::from(score.worker)][score.rank.start() % OFFSETS];
+        // zero is vacant. a slot's first score stays there for the whole search.
+        let group = if *slot == 0 {
+            let group = self.counts.len();
+            self.counts.push(0);
+            self.direct.push((score, group));
+            *slot = u16::try_from(self.direct.len()).expect("one score per slot");
+            group
+        } else {
+            let (first, group) = self.direct[usize::from(*slot - 1)];
+            if score == first {
+                group
+            } else {
+                *self.more.entry(score).or_insert_with(|| {
+                    let group = self.counts.len();
+                    self.counts.push(0);
+                    group
+                })
+            }
+        };
+        self.counts[group] += 1;
+        self.rows.push((
+            u32::try_from(group).expect("one score per addressable row"),
+            at,
+        ));
+    }
+
+    fn finish(mut self, narrow: bool) -> Vec<u32> {
+        let mut groups = self.direct;
+        groups.extend(self.more);
+        groups.sort_unstable();
+        // convert counts to write offsets in score order. scattering in
+        // visit order preserves the corpus order of a full walk.
+        let mut start = 0;
+        for &(_, group) in &groups {
+            let len = self.counts[group];
+            self.counts[group] = start;
+            start += len;
+        }
+        let mut order = vec![0; self.rows.len()];
+        for (group, at) in self.rows {
+            let group = group as usize;
+            order[self.counts[group]] = at;
+            self.counts[group] += 1;
+        }
+        if narrow {
+            // a narrowed search visited rows in the previous score order
+            let mut start = 0;
+            for (_, group) in groups {
+                let end = self.counts[group];
+                order[start..end].sort_unstable();
+                start = end;
+            }
+        }
+        order
+    }
+}
+
 /// Matches and orders the corpus for the job's query; `None` when a
 /// newer search was asked for meanwhile.
 fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
     let corpus = &job.corpus;
-    let sessions = corpus.sessions.len();
     let included = |item: &Item| match job.scope {
         Scope::All => item.scope() != Scope::Files,
         scope => item.scope() == scope,
     };
-    let empty = job.query.text.is_empty();
-    let mut order: Vec<u32> = Vec::new();
     let mut seen = 0usize;
-    if empty {
-        order = suggestions(job, &included, &mut seen);
+    let query = job.query.text();
+    let order = if query.is_empty() {
+        suggestions(job, &included, &mut seen)
     } else {
         let stale = || shared.lock().rank.wanted != seq;
-        let tie = |at: usize| -> (u8, usize, bool, u32) {
-            let at32 = u32::try_from(at).unwrap_or(u32::MAX);
-            if at < sessions {
-                let item = corpus.item(at32);
-                let recent = item
-                    .and_then(|item| match &item.target {
-                        Target::Session(key) => job.recent.get(key).copied(),
-                        _ => None,
-                    })
-                    .unwrap_or(usize::MAX);
-                (0, recent, item.is_some_and(|item| item.worker), at32)
-            } else {
-                (1, 0, false, at32)
-            }
-        };
-        let mut scored: Vec<(Rank, (u8, usize, bool, u32))> = Vec::new();
         let narrow = job.prev.as_ref().filter(|prev| {
             prev.corpus.id == corpus.id
                 && prev.scope == job.scope
-                && !prev.query.text.is_empty()
-                && job.query.text.len() > prev.query.text.len()
-                && job.query.text.starts_with(&prev.query.text)
+                && prev.order.len() < corpus.candidates(job.scope)
+                && !prev.query.text().is_empty()
+                && query.len() > prev.query.text().len()
+                && query.starts_with(prev.query.text())
         });
+        let limit = narrow.map_or_else(|| corpus.candidates(job.scope), |prev| prev.order.len());
+        // only prepare searches that survived the hand-off to the worker.
+        if limit > INLINE_MAX && stale() {
+            return None;
+        }
+        let matcher = job.query.matcher(limit > INLINE_MAX);
+        // sorting a small candidate set directly costs less than grouping
+        let mut grouped = Scores::default();
+        let mut flat = Vec::new();
         let mut score = |at: usize, item: &Item| {
-            if let Some(rank) = search::rank(&item.name_key, &item.key, &job.query) {
-                scored.push((rank, tie(at)));
+            let Some(rank) = item.fields.rank(&matcher) else {
+                return;
+            };
+            let score = Score {
+                rank,
+                other: at >= corpus.sessions.len(),
+                recent: item.recent.unwrap_or(usize::MAX),
+                worker: item.worker,
+            };
+            let at = u32::try_from(at).unwrap_or(u32::MAX);
+            if limit <= INLINE_MAX {
+                // a single match need not reserve space for every candidate.
+                if flat.is_empty() {
+                    flat.reserve(limit.min(8));
+                } else if flat.len() == 8 {
+                    flat.reserve_exact(limit - flat.len());
+                }
+                flat.push((score, at));
+            } else {
+                grouped.push(score, at);
             }
         };
         if let Some(prev) = narrow {
@@ -598,9 +707,13 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
                 }
             }
         }
-        scored.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-        order.extend(scored.iter().map(|(_, (_, _, _, at))| *at));
-    }
+        if limit <= INLINE_MAX {
+            flat.sort_unstable();
+            flat.into_iter().map(|(_, at)| at).collect()
+        } else {
+            grouped.finish(narrow.is_some())
+        }
+    };
     #[cfg(feature = "probe")]
     shared.visited.fetch_add(seen as u64, Ordering::Relaxed);
     let kept_at = job.keep.as_ref().and_then(|target| {
@@ -646,11 +759,7 @@ fn suggestions(job: &Job, included: &dyn Fn(&Item) -> bool, seen: &mut usize) ->
             continue;
         }
         let at = u32::try_from(at).unwrap_or(u32::MAX);
-        let recent = match &item.target {
-            Target::Session(key) => job.recent.get(key).copied(),
-            _ => None,
-        };
-        match recent {
+        match item.recent {
             Some(recent) => used.push((recent, item.worker, at)),
             None if item.worker => workers.push(at),
             None => plain.push(at),
@@ -707,4 +816,57 @@ fn suggestions(job: &Job, included: &dyn Fn(&Item) -> bool, seen: &mut usize) ->
         offset += 1;
     }
     shown
+}
+
+#[test]
+fn offset_collisions_preserve_the_full_order_including_narrowed_ties() {
+    let query = Query::new("λ");
+    let matcher = query.matcher(true);
+    let at = |n| {
+        super::search::Fields::new(&format!("{}λ", ".".repeat(n)), "")
+            .rank(&matcher)
+            .unwrap()
+    };
+    let first = at(1);
+    let collision = at(1 + OFFSETS);
+    let late = at(2 + 65_536);
+    let mut scores = Scores::default();
+    let mut push = |rank, recent, row| {
+        scores.push(
+            Score {
+                rank,
+                recent,
+                worker: false,
+                other: false,
+            },
+            row,
+        );
+    };
+    // only the direct slot index is small. group numbers must not truncate.
+    let n = u32::from(u16::MAX) + 2;
+    for i in (0..n).rev() {
+        push(first, i as usize, i);
+    }
+    push(late, 0, n + 3);
+    push(collision, 0, n + 1);
+    push(collision, 0, n);
+    push(late, 0, n + 2);
+    assert!(scores.finish(true).into_iter().eq(0..n + 4));
+}
+
+#[test]
+fn sparse_matches_do_not_reserve_a_batch_of_candidates() {
+    let score = Score {
+        rank: Rank::default(),
+        other: false,
+        recent: usize::MAX,
+        worker: false,
+    };
+    let mut scores = Scores::default();
+    for at in 0..16 {
+        scores.push(score, at);
+        // allow room for growth, but keep sparse results under one KiB
+        let bytes = scores.rows.capacity() * size_of::<(u32, u32)>();
+        assert!(bytes < 1024, "reserved {bytes} bytes after hit {}", at + 1);
+    }
 }

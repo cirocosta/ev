@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+mod runs;
 
 fn call(id: &str, name: &str, arguments: serde_json::Value) -> ToolCall {
     ToolCall {
@@ -12,12 +13,7 @@ fn outcome(text: &str) -> Outcome<'_> {
     Outcome {
         id: "c",
         text,
-        failed: false,
-        interrupted: false,
-        skipped: false,
-        facts: None,
-        run: None,
-        parsed: std::cell::OnceCell::new(),
+        ..Default::default()
     }
 }
 
@@ -38,7 +34,7 @@ fn a_long_name_with_nothing_to_report_is_one_row() {
     summary.status = "failed".into();
     assert_eq!(
         row("present_plan", &summary, 80),
-        "! present_plan\n! tool             presented [failed]"
+        "! present_plan\n! tool  presented [failed]"
     );
 }
 
@@ -225,6 +221,187 @@ fn shell_exit_and_error_are_visible_even_without_failed_flag() {
 }
 
 #[test]
+fn shell_warning_keeps_the_reported_exit_and_surfaces_a_late_diagnostic() {
+    for (action, body, expected) in [
+        (
+            "run",
+            "one\ntwo\nthree\nfour\nerror[E0308]: mismatched types\n",
+            "error[E0308]",
+        ),
+        (
+            "poll",
+            "one\ntwo\nthree\nfour\nthread 'fixture' panicked at line 1\n",
+            "panicked",
+        ),
+        ("run", "error[E0308]: fixture\n", "error[E0308]"),
+    ] {
+        for width in [32, 56, 86] {
+            let mut tools = Tools::new(true);
+            tools.start(
+                "",
+                &call(
+                    "c",
+                    "shell",
+                    json!({"command":"check | cat", "action":action}),
+                ),
+                width,
+            );
+            let text = json!({"id":"sh4","running":false,"exit_code":0,
+                "warning":"hidden model guidance","output":body})
+            .to_string();
+            let shown = tools.finish_from("", &outcome(&text), width, true);
+            assert!(
+                shown.starts_with("! ")
+                    && shown.contains("exit 0")
+                    && shown.contains("check output"),
+                "{shown}"
+            );
+            assert!(
+                shown.contains("sh4") && !shown.contains("hidden") && !shown.contains("failed"),
+                "{shown}"
+            );
+            assert_eq!(shown.matches(expected).count(), 1, "{shown}");
+            if body.starts_with("one") {
+                let (_, tail) = shown.split_once("│ four").unwrap();
+                assert!(
+                    tail.contains("diagnostic") && tail.contains(expected),
+                    "{shown}"
+                );
+            }
+            assert!(shown.lines().all(|s| s.width() < width), "{shown}");
+        }
+    }
+}
+
+#[test]
+fn a_clipped_diagnostic_prefix_cannot_hide_a_different_error() {
+    let mut tools = Tools::new(true);
+    tools.start("", &call("c", "shell", json!({"command":"build"})), 24);
+    let text = json!({"id":"sh1", "running":false, "exit_code":2,
+        "output":"error[E0499]: cannot borrow more than once\n"})
+    .to_string();
+    let row = tools.finish_from("", &outcome(&text), 24, true);
+    assert!(row.contains("diagnostic") && row.contains("once"), "{row}");
+    assert!(row.lines().all(|line| line.width() < 24), "{row}");
+}
+
+#[test]
+fn a_shell_warning_does_not_turn_a_program_call_into_a_failure() {
+    let mut tools = Tools::new(true);
+    tools.start("", &program_call(), 80);
+    tools.start("p", &call("c", "shell", json!({"command":"check"})), 80);
+    let text = json!({"id":"sh2","running":false,"exit_code":0,
+        "warning":"possible mismatch","output":"error[E0308]: private fixture"})
+    .to_string();
+    let shown = tools.finish("p", &outcome(&text), 80);
+    assert!(
+        shown.contains("exit 0 | check output") && !shown.contains("private"),
+        "{shown}"
+    );
+    let program = tools.finish(
+        "",
+        &Outcome {
+            id: "p",
+            ..outcome("")
+        },
+        80,
+    );
+    assert!(
+        program.contains("1 call") && !program.contains("failed"),
+        "{program}"
+    );
+    for (action, result) in [
+        ("stop", outcome(&text)),
+        (
+            "run",
+            Outcome {
+                skipped: true,
+                ..outcome(&text)
+            },
+        ),
+        (
+            "poll",
+            Outcome {
+                interrupted: true,
+                ..outcome(&text)
+            },
+        ),
+        (
+            "run",
+            outcome(r#"{"id":"sh2","running":false,"exit_code":0,"warning":""}"#),
+        ),
+        (
+            "run",
+            outcome(r#"{"id":"sh2","running":false,"exit_code":2,"warning":"hint"}"#),
+        ),
+        (
+            "poll",
+            outcome(r#"{"id":"sh2","running":true,"warning":"hint"}"#),
+        ),
+    ] {
+        tools.start("", &call("c", "shell", json!({"action":action})), 80);
+        let row = tools.finish("", &result, 80);
+        assert!(!row.contains("check output"), "{row}");
+    }
+}
+
+#[test]
+fn failed_poll_prefers_a_diagnostic_to_the_build_banner() {
+    for (body, diagnostic) in [
+        (
+            "running 7 tests\ntest terminal::sessions::tests::shows_title ... FAILED\n",
+            "terminal::sessions::tests::shows_title",
+        ),
+        (
+            "   error[E0308]: mismatched types\n",
+            "error[E0308]: mismatched types",
+        ),
+        ("fatal: not on a branch\n", "fatal: not on a branch"),
+        (
+            "--- FAIL: TestCreate (0.01s)\n",
+            "--- FAIL: TestCreate (0.01s)",
+        ),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start(
+            "",
+            &call("c", "shell", json!({"action":"poll","id":"sh12"})),
+            64,
+        );
+        let text = json!({
+            "id":"sh12","exit_code":101,
+            "output": format!("    Finished test profile\n{}\n{body}private details", "file 界\n".repeat(10_000))
+        }).to_string();
+        let row = tools.finish("", &outcome(&text), 64);
+        assert!(row.contains(diagnostic), "{row}");
+        assert!(row.contains("exit 101") && row.contains("sh12"), "{row}");
+        assert!(
+            !row.contains("Finished") && !row.contains("private"),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn successful_shell_keeps_its_lookup_id_when_the_command_clips() {
+    for width in [24, 40, 72] {
+        let mut tools = Tools::new(true);
+        tools.start("", &call("c", "shell", json!({"command":"cargo test --locked --workspace --no-fail-fast -- --test-threads=2"})), width);
+        let row = tools.finish(
+            "",
+            &outcome(r#"{"id":"sh27","exit_code":0,"output":"hidden"}"#),
+            width,
+        );
+        assert!(
+            row.contains("sh27") && row.contains("cargo"),
+            "{width}: {row}"
+        );
+        assert!(!row.contains("hidden"), "{row}");
+        assert!(row.lines().all(|line| line.width() < width), "{row}");
+    }
+}
+
+#[test]
 fn compact_test_failures_name_the_case_before_runner_output() {
     let facts: Facts = serde_json::from_value(json!({
         "tests": {
@@ -259,6 +436,63 @@ fn compact_test_failures_name_the_case_before_runner_output() {
         assert!(!row.contains("Compiling shop"), "{row}");
         assert!(row.contains("3 tests, 1 failed"), "{row}");
     }
+}
+
+#[test]
+fn long_failures_keep_the_command_and_a_bounded_diagnostic() {
+    let error = "error: this session is read-only: its permission mode refuses every call that would change files, run or stop commands, change memory, or message other sessions, and every call that needs a person's approval; no one is asked. Do not retry it; read, search, and report instead";
+    for width in [30, 60, 94] {
+        for (parent, name, args, hint) in [
+            ("", "shell", json!({"command":"pwd"}), "pwd"),
+            (
+                "program",
+                "read_file",
+                json!({"path":"src/lib.rs"}),
+                "src/lib.rs",
+            ),
+        ] {
+            let mut tools = Tools::new(true);
+            tools.start(parent, &call("c", name, args), width);
+            let row = tools.finish(
+                parent,
+                &Outcome {
+                    failed: true,
+                    ..outcome(error)
+                },
+                width,
+            );
+            assert!(row.contains(hint) && row.contains("[failed]"), "{row}");
+            assert!(row.contains("  │ error: this session"), "{row}");
+            assert!(
+                row.lines().count() <= 4 && row.lines().all(|line| line.width() < width),
+                "{row}"
+            );
+            assert!(row.ends_with('…') || row.ends_with("instead"), "{row}");
+        }
+    }
+}
+
+#[test]
+fn diagnostics_move_below_a_command_without_shifting_its_column() {
+    let mut summary = Summary::new(&outcome(""), "cargo test …".into());
+    summary.duration = Some(199);
+    summary.status = "sh6".into();
+    let normal = row("run", &summary, 72);
+    summary.attention = true;
+    summary.reason =
+        "pods::tests::pool_capacity_refusal_survives_replay_and_clears_on_retry".into();
+    summary.status = "exit 101 | sh7 | 1 test, 1 failed".into();
+    let failed = row("run", &summary, 72);
+    assert_eq!(
+        failed.split_once("cargo test").unwrap().0.width(),
+        normal.split_once("cargo test").unwrap().0.width(),
+        "{failed}"
+    );
+    assert!(
+        failed.contains(&format!("\n {}", summary.reason)),
+        "{failed}"
+    );
+    assert!(failed.lines().all(|line| line.width() < 72));
 }
 
 #[test]
@@ -309,7 +543,14 @@ fn narrow_test_failures_keep_the_exit_counts_and_diagnostic() {
                 },
                 width,
             );
-            for label in ["exit 101", "24 tests", "2 failed", "1 skipped", diagnostic] {
+            for label in [
+                "cargo test",
+                "exit 101",
+                "24 tests",
+                "2 failed",
+                "1 skipped",
+                diagnostic,
+            ] {
                 assert!(
                     row.contains(label),
                     "width {width}, missing {label:?}: {row}"
@@ -394,6 +635,16 @@ fn facts_show_changes_tests_search_limits_and_child_status() {
             "grep_files",
             json!({"search":{"matches":3,"files":2,"limited":true}}),
             "3 matches in 2 files, limited",
+        ),
+        (
+            "grep_files",
+            json!({"search":{"matches":1,"files":1}}),
+            "· grep  1 match in 1 file",
+        ),
+        (
+            "grep_files",
+            json!({"search":{"matches":2,"files":1}}),
+            "· grep  2 matches in 1 file",
         ),
         (
             "shell",
@@ -540,8 +791,8 @@ fn structured_shell_failure_survives_evicted_provenance() {
 }
 
 #[test]
-fn a_stops_own_signal_is_no_failure() {
-    for (exit, marker, status) in [(-15, '·', "stopped"), (7, '!', "exit 7")] {
+fn a_stop_row_preserves_the_observed_exit_without_assigning_cause() {
+    for (exit, marker, status) in [(-15, '·', "exit -15"), (7, '!', "exit 7")] {
         let mut tools = Tools::new(true);
         tools.start(
             "",
@@ -551,6 +802,7 @@ fn a_stops_own_signal_is_no_failure() {
         let text = json!({"id":"sh1","running":false,"exit_code":exit,"output":""}).to_string();
         let row = tools.finish("", &outcome(&text), 80);
         assert!(row.starts_with(marker) && row.contains(status), "{row}");
+        assert!(!row.contains("stopped"), "{row}");
     }
 }
 
@@ -1067,6 +1319,192 @@ fn program_call() -> ToolCall {
     call("p", ev_protocol::CODEMODE_TOOL, json!({"source":source}))
 }
 
+fn proposal(tools: &Tools, name: &str, columns: usize) -> String {
+    let mut text = String::new();
+    tools.append_proposal(
+        &mut text,
+        &ev_protocol::Approval {
+            id: "decision".into(),
+            call_id: "c".into(),
+            tool: name.into(),
+            ..Default::default()
+        },
+        columns,
+    );
+    text
+}
+
+#[test]
+fn proposals_follow_the_pending_call_in_both_layouts() {
+    let edit = call(
+        "c",
+        "edit_file",
+        json!({"path":"a", "old_string":"x\ty\r\n  b"}),
+    );
+    for compact in [true, false] {
+        for parent in ["", "p"] {
+            let mut tools = Tools::new(compact);
+            if !parent.is_empty() {
+                tools.start("", &program_call(), 80);
+            }
+            assert!(!tools.start(parent, &edit, 80).contains("x\ty"));
+            assert_eq!(
+                proposal(&tools, "edit_file", 36),
+                "\n  Proposed edit\n  - x\\u{9}y\\u{d}\n  -   b\n    (empty)"
+            );
+            assert_eq!(proposal(&tools, "write_file", 80), "");
+            assert_eq!(proposal(&tools, "edit_file", 18), "");
+            tools.finish(parent, &outcome("done"), 80);
+            assert_eq!(proposal(&tools, "edit_file", 80), "");
+        }
+    }
+}
+
+#[test]
+fn ambiguous_or_relayed_approvals_never_show_a_guess() {
+    let write = call("c", "write_file", json!({"path":"a","content":"private"}));
+    for parent in ["", "p"] {
+        let mut tools = Tools::new(true);
+        tools.start("", &program_call(), 80);
+        tools.start("", &write, 80);
+        let mut text = String::new();
+        let mut approval = ev_protocol::Approval {
+            id: "c".into(),
+            tool: "write_file".into(),
+            ..Default::default()
+        };
+        tools.append_proposal(&mut text, &approval, 80);
+        approval.call_id = "c".into();
+        approval.delegation = "child".into();
+        tools.append_proposal(&mut text, &approval, 80);
+        assert_eq!(text, "");
+        tools.start(parent, &write, 80);
+        assert_eq!(proposal(&tools, "write_file", 80), "");
+        tools.finish(parent, &outcome(""), 80);
+        assert_eq!(proposal(&tools, "write_file", 80), "");
+    }
+    let mut tools = Tools::new(true);
+    tools.start("missing", &write, 80);
+    assert_eq!(proposal(&tools, "write_file", 80), "");
+    tools.clear();
+    tools.start("", &write, 80);
+    tools.clear();
+    assert_eq!(proposal(&tools, "write_file", 80), "");
+}
+
+#[test]
+fn only_a_recorded_refusal_replaces_the_failure_diagnostic() {
+    let approval = ev_protocol::Approval {
+        id: "a".into(),
+        call_id: "c".into(),
+        tool: "shell".into(),
+        ..Default::default()
+    };
+    let command = call("c", "shell", json!({"command":"make check"}));
+    for (id, approved, reason, declined) in [
+        ("a", false, "", true),
+        ("other", false, "", false),
+        ("a", true, "", false),
+        ("a", false, "the turn ended before a decision", false),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start("", &program_call(), 80);
+        tools.start("p", &command, 80);
+        tools.decision(
+            &approval,
+            &ev_protocol::Decision {
+                approval: id.into(),
+                approved,
+                reason: reason.into(),
+            },
+        );
+        let body = "error: the user declined this action";
+        let result = Outcome {
+            failed: true,
+            ..outcome(body)
+        };
+        let row = tools.finish("p", &result, 80);
+        assert_eq!(row.contains("make check [declined]"), declined, "{row}");
+        assert_eq!(row.contains(body), !declined, "{row}");
+        tools.start("p", &command, 80);
+        assert!(tools.finish("p", &result, 80).contains("[failed]"));
+    }
+}
+
+#[test]
+fn edit_previews_distinguish_a_final_newline_when_the_end_is_visible() {
+    let preview = |old: &str, new: &str| {
+        let mut tools = Tools::new(true);
+        let args = json!({"path":"never-opened", "old_string":old, "new_string":new});
+        tools.start("", &call("c", "edit_file", args), 80);
+        proposal(&tools, "edit_file", 20)
+    };
+    assert_eq!(
+        preview("a\n", "a"),
+        "\n  Proposed edit\n  - a\n    [ends in \\n]\n  + a"
+    );
+    assert_eq!(
+        preview("a", "a\n"),
+        "\n  Proposed edit\n  - a\n  + a\n    [ends in \\n]"
+    );
+    assert_eq!(preview("a\n", "b\n"), "\n  Proposed edit\n  - a\n  + b");
+    assert!(!preview("a", "a\nb\nc\nd\ne\n").contains("ends in"));
+    assert!(!preview(&"x".repeat(FIELD + 1), "a\n").contains("ends in"));
+    assert!(preview("a\r\n", "a").contains("a\\u{d}\n    [ends in \\n]"));
+}
+
+#[test]
+fn a_proposal_marks_every_omission_and_respects_the_row_budget() {
+    let mut tools = Tools::new(true);
+    let pair = json!({"old_string":"ab界".repeat(3000),"new_string":"a\n".repeat(9000)});
+    let change = call(
+        "c",
+        "edit_file",
+        json!({"path":"b","edits":[pair, pair, pair]}),
+    );
+    tools.start("", &change, 100);
+    let text = proposal(&tools, "edit_file", 23);
+    assert!(
+        text.starts_with("\n  Proposed edit 1/3\n  - ab界ab界ab界ab界\n  ┊ ab界"),
+        "{text}"
+    );
+    assert!(text.contains("\n  Proposed edit 2/3"));
+    assert_eq!(text.matches("truncated").count(), 4);
+    assert!(text.ends_with("\n  … 1 more"));
+    assert!(text.lines().count() <= 16);
+    assert!(text.lines().all(|line| line.width() <= 20));
+    let mut tools = Tools::new(true);
+    let huge_cluster = format!("x{}", "\u{301}".repeat(FIELD));
+    tools.start(
+        "",
+        &call(
+            "c",
+            "write_file",
+            json!({"path":"a","content":huge_cluster}),
+        ),
+        80,
+    );
+    assert_eq!(
+        proposal(&tools, "write_file", 80),
+        "\n  Proposed file contents\n    … truncated"
+    );
+}
+
+#[test]
+fn incomplete_edits_do_not_describe_a_deletion() {
+    for args in [
+        json!({"path":"x","edits":[]}),
+        json!({"path":"x","old_string":"a","edits":[{"old_string":"a","new_string":"b"}]}),
+        json!({"path":"x","edits":[{"old_string":"a"}]}),
+        json!({"path":"x","old_string":"a","new_string":null}),
+        json!({"path":"x","new_string":"a"}),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start("", &call("c", "edit_file", args), 80);
+        assert_eq!(proposal(&tools, "edit_file", 80), "");
+    }
+}
+
 #[test]
 fn an_open_direct_call_shows_in_the_status_until_its_row_prints() {
     let mut tools = Tools::new(true);
@@ -1184,7 +1622,7 @@ fn failed_program_row_gives_the_reason_and_counts_without_the_source() {
     );
     assert_eq!(
         row,
-        "! program          error: line 1, column 9: read_file failed | 1 call, 1 failed [failed]"
+        "! program  error: line 1, column 9: read_file failed | 1 call, 1 failed [failed]"
     );
 }
 
@@ -1219,6 +1657,14 @@ fn a_narrow_shell_preview_keeps_the_filename_grapheme() {
         "id":"sh1", "running":false, "exit_code":0, "output":"snapshots/workers/👩🏽‍💻.snap"
     });
     let row = tools.finish_from("", &outcome(&envelope.to_string()), 25, true);
+    assert_eq!(row.lines().nth(1), Some("  │ snapshots/workers/…"));
+    assert!(row.lines().all(|line| feed::cells(line) < 25), "{row}");
+    tools.start(
+        "",
+        &call("c", "shell", json!({"command":"git ls-files"})),
+        26,
+    );
+    let row = tools.finish_from("", &outcome(&envelope.to_string()), 26, true);
     let expected = if feed::classic_xterm() {
         "  │ snapshots/workers/…"
     } else {

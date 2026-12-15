@@ -1,5 +1,6 @@
 //! Keep a bounded recent transcript while replay reconstructs the shared fold.
 use super::feed::{Block, Kind};
+use crate::args::Args;
 use std::collections::VecDeque;
 
 const MAX_BYTES: usize = 256 << 10;
@@ -48,13 +49,16 @@ impl Replay {
         }
     }
     /// The kept lines, after a hint naming `session` when some were dropped.
-    pub fn take(&mut self, session: &str) -> Vec<Block> {
+    pub fn take(&mut self, session: &str, args: &Args) -> Vec<Block> {
         let mut lines = Vec::new();
         if self.omitted > 0 {
-            lines.push(Block::new(Kind::Context, format!(
-                "  [{} earlier transcript items not shown; ev desk dump --full --live {session} shows the full visible history]",
-                self.omitted
-            )));
+            let count = self.omitted;
+            let noun = if count == 1 { "item" } else { "items" };
+            let command = crate::app::session_command("show --transcript", args, session);
+            lines.push(Block::new(
+                Kind::Context,
+                format!("  [{count} earlier {noun} omitted]\n  {command}"),
+            ));
         }
         for turn in self.turns.drain(..) {
             lines.extend(turn);
@@ -65,26 +69,95 @@ impl Replay {
     }
     #[cfg(test)]
     pub fn take_text(&mut self, session: &str) -> Vec<String> {
-        self.take(session)
+        self.take(session, &Args::default())
             .into_iter()
             .map(|block| block.text)
             .collect()
     }
 }
 
+pub(super) const TRUNCATED: &str =
+    "[terminal preview truncated; full content remains in the session]";
+
 pub(super) fn clip(text: &str, bytes: usize) -> String {
     if text.len() <= bytes {
         return text.to_owned();
     }
-    format!(
-        "{}\n[terminal preview truncated; full content remains in the session]",
-        &text[..text.floor_char_boundary(bytes)]
-    )
+    format!("{}\n{TRUNCATED}", &text[..text.floor_char_boundary(bytes)])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Split the work in `print_block` for the narrow replay PTY fixture.
+    /// Report timings in release builds without imposing host-specific limits.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "release timing, run with --ignored --nocapture"]
+    fn profile_markdown_replay() {
+        use crate::terminal::feed;
+        use nix::sys::termios::{SetArg, cfmakeraw, tcgetattr, tcsetattr};
+        use std::fs::File;
+        use std::io::{self, Write as _};
+        use std::time::{Duration, Instant};
+
+        let sample = include_str!("../../tests/fixtures/replay.md");
+        let body = sample.repeat(16384 / sample.len() + 1);
+        let mut replay = Replay::default();
+        for turn in ["first", "second"] {
+            replay.turn();
+            for index in 0..3 {
+                let (kind, text) =
+                    feed::assistant(&format!("## Reply {turn}-{index}\n\n{body}"), false);
+                replay.push_block(Block::new(kind, text));
+            }
+        }
+        let blocks = replay.take("fixture", &Args::default());
+        assert_eq!(blocks.len(), 6);
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let mut mode = tcgetattr(&pty.slave).unwrap();
+        cfmakeraw(&mut mode);
+        tcsetattr(&pty.slave, SetArg::TCSANOW, &mode).unwrap();
+        let drain = std::thread::spawn(move || {
+            let mut master = File::from(pty.master);
+            if let Err(e) = io::copy(&mut master, &mut io::sink()) {
+                // Linux returns EIO after the last slave closes.
+                assert_eq!(e.raw_os_error(), Some(libc::EIO));
+            }
+        });
+        let mut out = io::LineWriter::new(File::from(pty.slave));
+        let mut layout = Vec::new();
+        let mut writes = Vec::new();
+        for pass in 0..=40 {
+            let mut grouping = feed::Grouping::default();
+            let mut render = Duration::ZERO;
+            let mut write = Duration::ZERO;
+            for block in &blocks {
+                let start = Instant::now();
+                let text = grouping.append_at(block, false, Some(36));
+                render += start.elapsed();
+                let start = Instant::now();
+                write!(out, "{}\r\n", text.replace('\n', "\r\n")).unwrap();
+                out.flush().unwrap();
+                write += start.elapsed();
+            }
+            if pass != 0 {
+                layout.push(render);
+                writes.push(write);
+            }
+        }
+        drop(out);
+        drain.join().unwrap();
+        for (label, mut samples) in [("Markdown layout", layout), ("PTY write and flush", writes)] {
+            samples.sort_unstable();
+            eprintln!(
+                "{label} for six replies: p50 {:?}, p95 {:?}",
+                samples[19], samples[37]
+            );
+        }
+    }
+
     #[test]
     fn replay_preserves_kinds_and_reconstructs_grouping_after_eviction() {
         let mut replay = Replay::default();
@@ -94,13 +167,19 @@ mod tests {
                 (Kind::Submission, "> human"),
                 (Kind::Context, "· memory receipt"),
                 (Kind::Detail, "· tool"),
-                (Kind::Assistant, "  answer"),
+                (
+                    Kind::Assistant {
+                        source_bytes: 6,
+                        commentary: false,
+                    },
+                    "answer",
+                ),
             ] {
                 let block = Block::new(kind, text.into());
                 replay.push_block(block);
             }
         }
-        let blocks = replay.take("session");
+        let blocks = replay.take("session", &Args::default());
         assert_eq!(blocks.len(), 9);
         assert_eq!(blocks[0].kind, Kind::Context);
         assert_eq!(blocks[1].kind, Kind::Submission);
@@ -114,19 +193,19 @@ mod tests {
         assert_eq!(
             replay_rows,
             [
-                "\x1b[90m  [4 earlier transcript items not shown; ev desk dump --full --live session shows the full visible history]\x1b[0m",
-                "\n\x1b[38;2;38;38;38;48;2;248;248;248m> human\x1b[0m",
+                "\x1b[90m  [4 earlier items omitted]\x1b[0m\n\x1b[90m  ev show --transcript session\x1b[0m",
+                "\n\x1b[1;36m>\x1b[0m human",
                 "\n\x1b[90m· memory receipt\x1b[0m",
                 "\x1b[90m·\x1b[0m tool",
                 "\n  answer",
-                "\n\x1b[38;2;38;38;38;48;2;248;248;248m> human\x1b[0m",
+                "\n\x1b[1;36m>\x1b[0m human",
                 "\n\x1b[90m· memory receipt\x1b[0m",
                 "\x1b[90m·\x1b[0m tool",
                 "\n  answer",
             ]
         );
         // draining replay does not erase the live grouping state.
-        assert!(replay.take("session").is_empty());
+        assert!(replay.take("session", &Args::default()).is_empty());
         assert_eq!(
             resumed.append(&Block::new(Kind::Detail, "  notice".into()), false),
             "\n  notice"
@@ -136,7 +215,7 @@ mod tests {
                 &Block::new(Kind::Submission, "> next live input".into()),
                 true
             ),
-            "\n\x1b[38;2;38;38;38;48;2;248;248;248m> next live input\x1b[0m"
+            "\n\x1b[1;36m>\x1b[0m next live input"
         );
         let mut reset = super::super::feed::Grouping::default();
         assert_eq!(
@@ -152,19 +231,33 @@ mod tests {
             replay.turn();
             replay.push(format!("turn {turn}"));
         }
-        replay.push("see ev desk dump --live SESSION".into());
+        replay.push("see ev view dump --live SESSION".into());
         let lines = replay.take_text("abc");
         assert_eq!(lines.len(), 4);
         assert!(
-            lines[0].contains("dump --full --live abc shows"),
+            lines[0].ends_with("\n  ev show --transcript abc"),
             "{lines:?}"
         );
         // transcript text keeps what it says.
         assert_eq!(
             &lines[1..],
-            ["turn 98", "turn 99", "see ev desk dump --live SESSION"]
+            ["turn 98", "turn 99", "see ev view dump --live SESSION"]
         );
         assert_eq!(replay.take_text("abc"), Vec::<String>::new());
+    }
+    #[test]
+    fn history_hint_follows_the_remote_without_taking_control() {
+        let mut replay = Replay::default();
+        for _ in 0..3 {
+            replay.turn();
+            replay.push("item".into());
+        }
+        let mut args = Args::promptless(&["--observe".into()], &[], &["observe"]).unwrap();
+        args.set_remote("vm:/some path".into());
+        assert_eq!(
+            replay.take("abc", &args)[0].text,
+            "  [1 earlier item omitted]\n  ev show --transcript --remote 'vm:/some path' abc"
+        );
     }
     #[test]
     fn replay_bounds_one_long_turn_to_its_latest_items() {
@@ -203,16 +296,17 @@ pub(crate) fn turn_outcome(end: &ev_protocol::TurnEnd) -> String {
     }
 }
 
+pub(super) fn short_child(id: &str) -> &str {
+    &id[..id.floor_char_boundary(12)]
+}
+
 pub(crate) fn child_activity(activity: &ev_protocol::ChildActivity) -> String {
     let machine = if activity.machine.is_empty() {
         "this machine"
     } else {
         &activity.machine
     };
-    let short = activity
-        .child
-        .get(..activity.child.len().min(12))
-        .unwrap_or(&activity.child);
+    let short = short_child(&activity.child);
     format!(
         "subagent {short} on {machine}: {} ({}){}",
         activity.tool,

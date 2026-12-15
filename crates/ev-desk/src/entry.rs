@@ -87,6 +87,7 @@ fn handoff(args: &[String]) -> u8 {
     };
     let identity = match &launch {
         Launch::Monitor(target) => identity.monitor(target),
+        Launch::Editor(_) => identity.local(),
         _ => identity,
     };
     match Instance::running(&identity) {
@@ -153,6 +154,7 @@ fn window(env: &Env, paths: &Paths, launch: Launch, isolated: bool) -> u8 {
     };
     let identity = match &launch {
         Launch::Monitor(target) => identity.monitor(target),
+        Launch::Editor(_) => identity.local(),
         _ if isolated => identity.isolated(),
         _ => identity,
     };
@@ -172,8 +174,10 @@ fn window(env: &Env, paths: &Paths, launch: Launch, isolated: bool) -> u8 {
 /// releases its lock.
 #[cfg(target_os = "macos")]
 fn run_window(owner: Owner, env: &Env, launch: Launch, isolated: bool) -> u8 {
-    if !isolated && !matches!(launch, Launch::Monitor(_)) {
-        return crate::window_app::run(owner, env.clone(), launch);
+    if let Launch::Editor(target) = &launch {
+        let mut setup = crate::local::setup(target);
+        setup.owner = Some(owner);
+        crate::window::run(setup, None, None);
     }
     // the installed app's own launch starts the server it reads; only
     // the instance owner does, as a second launch hands off and exits

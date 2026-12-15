@@ -2,6 +2,7 @@
 use std::sync::{Arc, Weak};
 
 use ev_protocol::command::{Command, MAX_SHELL_COMMAND_BYTES, ShellCommand};
+use unicode_width::UnicodeWidthStr as _;
 
 use super::{Failure, Lane, Reconnect, Recovery, Ui, requests::no_session};
 use crate::{Error, Result};
@@ -25,6 +26,61 @@ pub(super) struct Attempt {
 }
 
 impl Ui<'_> {
+    fn shell_restriction(&self) -> Option<(&'static str, &'static str)> {
+        if self.state.session.settings.permissions == ev_protocol::PERMISSIONS_READ_ONLY
+            || self.state.session.settings.permissions.is_empty()
+                && self.session.permissions == ev_protocol::PERMISSIONS_READ_ONLY
+        {
+            Some((
+                "read-only",
+                "ev: this session is read-only; shell command kept in the draft",
+            ))
+        } else if self.planning {
+            Some((
+                "Plan mode",
+                "ev: turn off Plan mode before running a shell command; draft kept",
+            ))
+        } else if self.state.session.pod.is_some() || self.session.pod.is_some() {
+            Some((
+                "pod",
+                "ev: direct shell commands are unavailable in pod sessions; draft kept",
+            ))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn shell_hint(&self, columns: usize) -> Option<String> {
+        if self.transition
+            || !self.turn.is_empty()
+            || self.approval.is_some()
+            || self.question.is_some()
+            || command(&self.draft)?.is_empty()
+        {
+            return None;
+        }
+        let budget = columns.saturating_sub(3);
+        let mut hint = self
+            .shell_restriction()
+            .map(|(reason, _)| format!("[shell · {reason}]"))
+            .filter(|hint| hint.width() <= budget)
+            .unwrap_or_else(|| "[shell]".into());
+        let position = self
+            .draft
+            .position_hint(budget.saturating_sub(hint.width() + 2));
+        if position.is_empty() {
+            for key in ["  Ctrl-C clear", "  ·  //shell sends text"] {
+                if hint.width() + key.width() <= budget {
+                    hint.push_str(key);
+                }
+            }
+        } else {
+            hint.push_str("  ");
+            hint.push_str(&position);
+        }
+        Some(hint)
+    }
+
     pub(super) fn shell_control(&mut self, confirmed: bool) {
         let confirmed = confirmed && !self.passive;
         if self.shell_control != confirmed {
@@ -64,18 +120,8 @@ impl Ui<'_> {
                 "ev: wait for the session to be idle before running a shell command; draft kept",
             );
         }
-        if self.state.session.settings.permissions == ev_protocol::PERMISSIONS_READ_ONLY
-            || self.state.session.settings.permissions.is_empty()
-                && self.session.permissions == ev_protocol::PERMISSIONS_READ_ONLY
-        {
-            return self.print("ev: this session is read-only; shell command kept in the draft");
-        }
-        if self.planning {
-            return self.print("ev: turn off Plan mode before running a shell command; draft kept");
-        }
-        if self.state.session.pod.is_some() || self.session.pod.is_some() {
-            return self
-                .print("ev: direct shell commands are unavailable in pod sessions; draft kept");
+        if let Some((_, error)) = self.shell_restriction() {
+            return self.print(error);
         }
         if text.trim().is_empty() || text.len() > MAX_SHELL_COMMAND_BYTES || text.contains('\0') {
             return self.print(

@@ -314,6 +314,24 @@ fn invalid_saved_first_input_never_dispatches_and_preserves_a_confirmed_target()
 }
 
 #[test]
+fn same_frame_pastes_hold_the_fork_before_it_freezes_the_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    bus.hold_uploads(true);
+    rig.type_text("/fork look here");
+    rig.queue_paste(None, Some(png(64, 32)));
+    rig.queue_paste(None, Some(png(32, 16)));
+    rig.enter(false);
+    let composer = &rig.desk().feed().unwrap().composer;
+    assert_eq!(composer.attach.chips().len(), 2);
+    assert_eq!(composer.field.text(), "/fork look here");
+    assert_eq!(composer.notice(), Some("Screenshot 1 is still uploading"));
+    assert!(bus.forks.lock().unwrap().is_empty());
+    bus.hold_uploads(false);
+    crate::common::barrier::nothing_was_sent(&mut rig, &bus);
+}
+
+#[test]
 fn an_enter_followed_by_a_replacement_fork_paste_cannot_send_to_the_source() {
     use ev_host::{Event, Key, KeyEvent, KeyState, TextEvent, Time};
     let dir = tempfile::tempdir().unwrap();

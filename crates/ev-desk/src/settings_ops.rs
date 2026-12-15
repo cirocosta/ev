@@ -885,9 +885,7 @@ impl Desk {
     /// or with none while a key is being recorded, so that the menu does
     /// not claim the key the reader presses to bind.
     fn push_menus(&mut self, ui: &mut Ui) {
-        if !self.managed_window || self.window_active {
-            ui.set_menus(self.menu_items());
-        }
+        ui.set_menus(self.menu_items());
     }
 
     pub(crate) fn menu_items(&self) -> Vec<ev_host::Menu> {

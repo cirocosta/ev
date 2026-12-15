@@ -13,7 +13,7 @@ use ev_draw::image::{ImageKey, ImageStore};
 use ev_draw::render::NullRenderer;
 use ev_draw::text::{FixedShaper, ShapeCache, Shaper};
 use ev_host::{Appearance, Event, Script, Waker, WindowOptions};
-use ev_ui::{Context, Driver, NullPresenter, surface::Pool};
+use ev_ui::{Context, Driver, NullPresenter, Presentation, surface::Pool};
 
 use super::super::{Bench, CALM, HEIGHT, Present, Spec, WIDTH, World};
 use super::{Desk, inline_point};
@@ -150,7 +150,20 @@ impl<P: Present> ImageWorld<P> {
 
     pub fn pump(&mut self) -> u32 {
         let mut count = 0;
-        while self.world.frame() {
+        let world = &mut self.world;
+        loop {
+            world.deliver();
+            if !world
+                .script
+                .window(world.window)
+                .is_some_and(ev_host::ScriptWindow::frame_requested)
+            {
+                break;
+            }
+            // an identical scene can reuse its pixels without reporting any
+            // image counts. require fresh evidence on this requested frame.
+            world.script.handler_mut().force_present();
+            assert!(world.script.frame(world.window), "preview window closed");
             count += 1;
             assert!(
                 count <= 400,
@@ -170,6 +183,11 @@ impl<P: Present> ImageWorld<P> {
                 !modal || (stats.images >= self.expected().tiles && stats.images_missing == 0);
             if ready && visible {
                 assert!(!stats.skipped, "{phase}: renderer skipped its frame");
+                assert_eq!(
+                    self.world.script.handler().last_presentation(),
+                    Some(Presentation::Submitted),
+                    "{phase}: renderer did not submit its frame"
+                );
                 return;
             }
             // App may decline a raw known-size image wake after its own
@@ -337,6 +355,7 @@ fn build<P: Present>(
             window,
             pool,
             _firehose: firehose,
+            clock: None,
         },
         images,
         received,

@@ -149,7 +149,9 @@ impl Desk {
                 }
                 self.main_column(ui);
             });
-            let trace = self.meter.line(ui, self.woke);
+            // a ready surface can wake the driver without an app request.
+            let woke = std::mem::replace(&mut self.woke, "driver");
+            let trace = self.meter.line(ui, woke);
             let notice = self
                 .notice
                 .as_ref()
@@ -1144,35 +1146,6 @@ impl Desk {
             .filter_map(|at| self.sidebar.row(at))
             .find(|row| ev_ui::surface::Row::id(row) == id)
             .map_or(0, |row| row.depth)
-    }
-
-    /// Which surface on screen has rows waiting for the pool, if one has.
-    pub(crate) fn surfaces_need_frame(&mut self) -> Option<&'static str> {
-        let side = self.sidebar_open && self.sidebar.view().layout().is_some_and(|l| l.needs_frame);
-        let panes = &self.panes;
-        let feed = !self.covered()
-            && self.tabs.iter_mut().any(|tab| {
-                panes
-                    .selected()
-                    .any(|resource| resource == Resource::Session(tab.serial))
-                    && tab
-                        .data
-                        .view()
-                        .layout()
-                        .is_some_and(|layout| layout.needs_frame)
-            });
-        let archives = self
-            .archives
-            .as_mut()
-            .is_some_and(|a| a.view.layout().is_some_and(|l| l.needs_frame));
-        match (side, feed) {
-            (true, _) => Some("sidebar-rows"),
-            (false, true) => Some("feed-rows"),
-            (false, false) if archives => Some("archives-rows"),
-            (false, false) if self.expansion_waiting() => Some("expanded-rows"),
-            (false, false) if self.preview_rows_wait() => Some("preview-rows"),
-            (false, false) => None,
-        }
     }
 }
 

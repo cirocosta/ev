@@ -8,7 +8,7 @@ expected GitHub repository, and the pull request number.
 ## Launch
 
 ```sh
-ev desk monitor --root DIR --repo OWNER/NAME --number N [--machine NAME]
+ev view monitor --root DIR --repo OWNER/NAME --number N [--machine NAME]
 ```
 
 - `--root` is the absolute checkout root as that machine sees it. The viewer
@@ -22,10 +22,21 @@ ev desk monitor --root DIR --repo OWNER/NAME --number N [--machine NAME]
 - `--machine` is a machine name from `ev machines`. Without it the window
   reads this machine, under the name discovery gives the local server.
 
-The monitoring window has its own app instance. The CLI uses Launch
-Services to open the app registered by the local install or the app that
-contains the bundled CLI. It passes the caller's state, settings, and
-environment so the monitor can reach the same server as the workbench.
+The window is another app instance, not another tab. Two packaging layouts
+reach it through Launch Services:
+
+- The local install (`packaging/macos/install.sh`) puts an `ev-view` wrapper
+  beside `ev`. The wrapper hands every window launch to
+  `/usr/bin/open -n -a ~/Applications/ev.app` with the caller's `EV_STATE`,
+  `EV_HOME`, `CODEX_HOME`, `HOME` and `PATH`, and Launch Services starts
+  the app's executable, the signed viewer, directly.
+- The bundle (`packaging/macos/bundle.sh`) has its own `ev` inside the app.
+  That CLI hands a monitor launch to `open -n -a` the same way, instead of
+  execing the bundled viewer as it does for the other window commands.
+
+An unbundled development build has no app to open: it starts a second process
+of the viewer directly. That process reads the same server, but it is not an
+app instance.
 
 ## Identity and handoff
 

@@ -115,7 +115,8 @@ impl Paths {
         self.state.join("logs")
     }
 
-    /// The app log, `$EV_STATE/logs/view.log`, for panics and server startup.
+    /// The panic log, `$EV_STATE/logs/view.log`; `ev view` appends the
+    /// viewer's stderr to the same file.
     pub fn panic_log(&self) -> PathBuf {
         self.logs().join("view.log")
     }

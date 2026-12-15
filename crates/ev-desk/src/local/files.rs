@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata, Permissions};
+use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 #[cfg(target_os = "macos")]
 use std::os::macos::fs::MetadataExt as _;
@@ -24,9 +25,17 @@ use tokio_util::sync::CancellationToken;
 
 const IMAGE_BYTES: usize = 8 << 20;
 const DIR_ENTRIES: usize = 4096;
-static SAVE: Mutex<()> = Mutex::new(());
+static SAVE: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
 
-pub(super) struct Files(pub(super) PathBuf);
+pub(super) struct Files;
+
+fn root_for(key: &SessionKey) -> PathBuf {
+    if key.machine.as_ref() == "local-files" && Path::new(key.id.as_ref()).is_absolute() {
+        PathBuf::from(key.id.as_ref())
+    } else {
+        PathBuf::new()
+    }
+}
 
 impl Source for Files {
     fn follow(
@@ -49,10 +58,10 @@ impl Source for Files {
 
     fn list_dir(
         &self,
-        _: SessionKey,
+        key: SessionKey,
         path: String,
     ) -> BoxFuture<'static, Result<DirectoryListing, RequestError>> {
-        let root = self.0.clone();
+        let root = root_for(&key);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || listing(&root, path))
                 .await
@@ -63,10 +72,10 @@ impl Source for Files {
 
     fn read_file(
         &self,
-        _: SessionKey,
+        key: SessionKey,
         path: String,
     ) -> BoxFuture<'static, Result<FileContent, FileReadError>> {
-        let root = self.0.clone();
+        let root = root_for(&key);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let (parent, name) = parent_at(&root, &path).map_err(read_error)?;
@@ -79,10 +88,10 @@ impl Source for Files {
 
     fn save_file(
         &self,
-        _: SessionKey,
+        key: SessionKey,
         file: FileContent,
     ) -> BoxFuture<'static, Result<FileContent, SaveError>> {
-        let root = self.0.clone();
+        let root = root_for(&key);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || save(&root, file))
                 .await
@@ -94,7 +103,7 @@ impl Source for Files {
         &self,
         request: DocumentImageRequest,
     ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
-        let root = self.0.clone();
+        let root = root_for(&request.session);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let (parent, name) = parent_at(&root, &request.path)?;
@@ -248,7 +257,7 @@ fn read_text(
     if bytes.len() > MAX_FILE_BYTES {
         return Err(unsupported(
             Unsupported::Oversized,
-            "file must be at most 1 MB",
+            "file must be at most 2.5 MiB",
         ));
     }
     let content = String::from_utf8(bytes)
@@ -323,9 +332,9 @@ fn copy_metadata(source: &File, staged: &File, metadata: &Metadata) -> io::Resul
     staged.set_permissions(Permissions::from_mode(metadata.mode() & 0o7777))?;
     #[cfg(target_os = "macos")]
     {
-        ev_host::mac::copy_file_attributes(source, staged)?;
+        super::mac_file::copy_file_attributes(source, staged)?;
         if metadata.st_flags() != target.st_flags() {
-            ev_host::mac::set_file_flags(staged, metadata.st_flags())?;
+            super::mac_file::set_file_flags(staged, metadata.st_flags())?;
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -333,20 +342,33 @@ fn copy_metadata(source: &File, staged: &File, metadata: &Metadata) -> io::Resul
     Ok(())
 }
 
-fn save(root: &Path, mut file: FileContent) -> Result<FileContent, SaveError> {
-    let _guard = SAVE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+fn save(root: &Path, file: FileContent) -> Result<FileContent, SaveError> {
+    save_with(root, file, || {})
+}
+
+fn save_with(
+    root: &Path,
+    mut file: FileContent,
+    before_sync: impl FnOnce(),
+) -> Result<FileContent, SaveError> {
     let refused = |error: io::Error| SaveError::Refused {
         code: "save failed".into(),
         message: error.to_string().into(),
     };
     if file.content.len() > MAX_FILE_BYTES || file.content.contains('\0') {
         return Err(refused(io::Error::other(
-            "file must contain UTF-8 text of at most 1 MB",
+            "file must contain UTF-8 text of at most 2.5 MiB",
         )));
     }
     let (parent, name) = parent_at(root, &file.path).map_err(refused)?;
+    let metadata = parent.metadata().map_err(refused)?;
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    (metadata.dev(), metadata.ino(), name).hash(&mut hash);
+    let stripe =
+        usize::try_from(hash.finish() % SAVE.len() as u64).expect("save stripe fits usize");
+    let _guard = SAVE[stripe]
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (source, metadata) = check(&parent, name, &file)?;
     can_replace(&metadata).map_err(refused)?;
     // Respect the file's write permissions even if its directory allows renaming it.
@@ -361,6 +383,7 @@ fn save(root: &Path, mut file: FileContent) -> Result<FileContent, SaveError> {
     let result = (|| -> Result<(), SaveError> {
         staged.write_all(file.content.as_bytes()).map_err(refused)?;
         copy_metadata(&source, &staged, &metadata).map_err(refused)?;
+        before_sync();
         staged.sync_all().map_err(refused)?;
         // Reopen from the workspace root to notice a moved/replaced parent.
         let (live, _) = parent_at(root, &file.path).map_err(refused)?;
@@ -380,7 +403,7 @@ fn save(root: &Path, mut file: FileContent) -> Result<FileContent, SaveError> {
             #[cfg(target_os = "macos")]
             {
                 // The staged file may now deny unlink through its copied ACL.
-                let _ = ev_host::mac::clear_file_acl(&staged);
+                let _ = super::mac_file::clear_file_acl(&staged);
                 let _ = unlinkat(&parent, temporary.as_str(), AtFlags::empty());
             }
         }
@@ -403,6 +426,102 @@ mod tests {
     fn working(root: &Path, path: &str) -> FileContent {
         let (parent, name) = parent_at(root, path).unwrap();
         read_text(&parent, name, path).unwrap().0
+    }
+
+    #[test]
+    fn size_limit_reports_the_actual_boundary_on_read_and_save() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::write(root.join("file"), "start").unwrap();
+        let mut draft = working(&root, "file");
+        draft.content = "x".repeat(MAX_FILE_BYTES);
+        let saved = save(&root, draft).unwrap();
+        assert_eq!(working(&root, "file").content.len(), MAX_FILE_BYTES);
+        let mut oversized = saved;
+        oversized.content.push('x');
+        assert!(
+            matches!(save(&root, oversized), Err(SaveError::Refused { message, .. }) if message.contains("2.5 MiB"))
+        );
+        fs::write(root.join("file"), "x".repeat(MAX_FILE_BYTES + 1)).unwrap();
+        let (parent, name) = parent_at(&root, "file").unwrap();
+        assert!(
+            matches!(read_text(&parent, name, "file"), Err(FileReadError::Unsupported { kind: Unsupported::Oversized, message }) if message.contains("2.5 MiB"))
+        );
+    }
+
+    #[test]
+    fn local_source_rejects_server_session_keys() {
+        assert!(
+            root_for(&SessionKey::new("server", "/tmp"))
+                .as_os_str()
+                .is_empty()
+        );
+        assert!(
+            root_for(&SessionKey::new("local-files", "relative"))
+                .as_os_str()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn held_save_does_not_block_an_unrelated_file_and_fences_aliases() {
+        use std::hash::{Hash, Hasher};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::create_dir(root.join("nested")).unwrap();
+        let parent = fs::metadata(root.join("nested")).unwrap();
+        let index = |name: &str| {
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            (parent.dev(), parent.ino(), OsStr::new(name)).hash(&mut hash);
+            hash.finish() % 64
+        };
+        let other = (0..1000)
+            .map(|n| format!("other-{n}"))
+            .find(|name| index(name) != index("first"))
+            .unwrap();
+        fs::write(root.join("nested/first"), "old").unwrap();
+        fs::write(root.join("nested").join(&other), "old").unwrap();
+        let mut first = working(&root, "nested/first");
+        let mut stale = working(&root.join("nested"), "first");
+        let mut second = working(&root.join("nested"), &other);
+        first.content = "first".into();
+        stale.content = "stale".into();
+        second.content = "second".into();
+        let (entered, wait) = mpsc::channel();
+        let (release, hold) = mpsc::channel();
+        let (done, results) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let first_root = root.clone();
+            scope.spawn(move || {
+                save_with(&first_root, first, || {
+                    entered.send(()).unwrap();
+                    hold.recv().unwrap();
+                })
+                .unwrap();
+            });
+            wait.recv().unwrap();
+            let nested = root.join("nested");
+            let alias = nested.clone();
+            scope.spawn(move || {
+                done.send(save(&nested, second)).unwrap();
+            });
+            scope.spawn(move || {
+                assert!(matches!(
+                    save(&alias, stale),
+                    Err(SaveError::Conflict { .. })
+                ));
+            });
+            let independent = results.recv_timeout(Duration::from_secs(2));
+            release.send(()).unwrap();
+            assert!(
+                independent
+                    .expect("unrelated save waited for first")
+                    .is_ok()
+            );
+        });
     }
 
     #[test]
@@ -516,7 +635,7 @@ mod tests {
         let before = acl();
         assert!(!before.is_empty());
         let original = File::open(&path).unwrap();
-        ev_host::mac::set_file_flags(&original, libc::UF_HIDDEN).unwrap();
+        super::super::mac_file::set_file_flags(&original, libc::UF_HIDDEN).unwrap();
         rustix::fs::fsetxattr(
             &original,
             "com.ev.local-test",

@@ -535,10 +535,6 @@ impl Desk {
     /// Handles editor-specific commands and consumes session-only ones.
     fn run_local_action(&mut self, action: Action) -> bool {
         match action {
-            Action::NewSession => {
-                self.local.as_mut().expect("local workspace").start_agent = true;
-                self.cx.waker.wake();
-            }
             Action::Palette | Action::Files => self.toggle_palette(crate::palette::Scope::Files),
             Action::ToggleSidebar
                 if self.local.as_ref().is_some_and(|workspace| {
@@ -776,11 +772,6 @@ impl Desk {
     }
 
     pub(crate) fn quit(&mut self) {
-        if self.managed_window {
-            self.request_app_quit = true;
-            self.cx.waker.wake();
-            return;
-        }
         // as the old viewer: unsaved file edits refuse the quit, and the
         // reader saves or discards them first (nothing keeps a copy)
         if self.quit_requested || self.quit_blocked() {
@@ -838,11 +829,10 @@ impl Desk {
         } else if self.quit_blocked() {
             cx.handled();
             cx.request_frame();
-        } else if self.managed_window
-            || self
-                .dictation
-                .as_ref()
-                .is_some_and(crate::dictation::Host::resident)
+        } else if self
+            .dictation
+            .as_ref()
+            .is_some_and(crate::dictation::Host::resident)
             || self.voice.state().key.is_some()
         {
             cx.handled();
@@ -957,6 +947,7 @@ impl Desk {
 
     fn apply_instance_request(&mut self, request: Request) {
         match request {
+            Request::Editor { target } if self.local.is_some() => self.handoff_local(target),
             Request::Editor { .. } => return,
             Request::Activate => {}
             Request::Settings => self.set_settings_open(true),
@@ -974,10 +965,7 @@ impl Desk {
                 return;
             }
         }
-        // The managed application has already focused its destination.
-        if !self.managed_window {
-            self.bring_forward();
-        }
+        self.bring_forward();
     }
 
     #[allow(clippy::too_many_lines)] // one dispatch arm per mailbox message
@@ -995,6 +983,14 @@ impl Desk {
                 break;
             }
             let Some(mail) = self.inbox.pop() else { break };
+            if self.local.is_some()
+                && matches!(&mail, Mail::Request(Request::Editor { .. }))
+                && ui.events().next().is_some()
+            {
+                self.inbox.requeue_front(mail);
+                ui.request_frame();
+                break;
+            }
             let start = *started.get_or_insert_with(Instant::now);
             match mail {
                 Mail::Request(request) => self.apply_instance_request(request),

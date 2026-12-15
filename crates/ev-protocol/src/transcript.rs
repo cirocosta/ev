@@ -1457,15 +1457,10 @@ impl Transcript {
             attachments: r.attachments.clone(),
             ..Message::default()
         };
-        let Some(item) = attach_result(turn, seq, time, message) else {
+        let Some(item) = attach_result(turn, entry, &mut self.shells, seq, time, message) else {
             return;
         };
         self.changes.mark(entry, Some(item));
-        if let Item::Tool(tool) = &turn.items[item]
-            && let Some(result) = &tool.result
-        {
-            self.shells.result((entry, item), seq, &tool.call, result);
-        }
         self.set_source(seq, (entry, item));
     }
 
@@ -1643,14 +1638,9 @@ impl Transcript {
                 self.changes.mark(entry, Some(turn.items.len() - 1));
             }
             ROLE_TOOL => {
-                source_item = attach_result(turn, seq, time, m);
+                source_item = attach_result(turn, entry, &mut self.shells, seq, time, m);
                 if let Some(item) = source_item {
                     self.changes.mark(entry, Some(item));
-                    if let Item::Tool(tool) = &turn.items[item]
-                        && let Some(result) = &tool.result
-                    {
-                        self.shells.result((entry, item), seq, &tool.call, result);
-                    }
                 }
             }
             ROLE_ASSISTANT => {
@@ -2061,7 +2051,14 @@ fn has_own_prompt(turn: &Turn, prompts: &[(u64, Time, std::sync::Arc<crate::Prom
         .is_some_and(|(_, _, prompt)| prompt.turn == turn.id)
 }
 
-fn attach_result(turn: &mut Turn, seq: u64, time: Time, m: Message) -> Option<usize> {
+fn attach_result(
+    turn: &mut Turn,
+    entry: usize,
+    shells: &mut crate::Shells,
+    seq: u64,
+    time: Time,
+    m: Message,
+) -> Option<usize> {
     let result = ToolResult {
         seq,
         time,
@@ -2078,6 +2075,7 @@ fn attach_result(turn: &mut Turn, seq: u64, time: Time, m: Message) -> Option<us
             && tool.call.id == m.tool_call_id
             && tool.result.is_none()
         {
+            shells.result((entry, index), seq, &tool.call, &result);
             tool.result = Some(result);
             return Some(index);
         }

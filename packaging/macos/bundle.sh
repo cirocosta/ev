@@ -35,15 +35,14 @@ assemble_app() {
     local macos="$app/Contents/MacOS" plist="$app/Contents/Info.plist"
     [ -f packaging/macos/ev.icns ] || fail 'missing packaging/macos/ev.icns; run make macos-icon'
     mkdir -p "$macos" "$app/Contents/Resources"
-    cp "$cli" "$macos/ev"
-    cp "$viewer" "$macos/ev-view"
+    cp "$cli" "$viewer" packaging/macos/ev-launch "$macos/"
     # macOS treats directories in MacOS as nested code, including Linux workers.
     # seal the immutable bundle as resources and expose it beside the CLI.
     if [ -d "$work/bin/ev-workers" ]; then
         cp -R "$work/bin/ev-workers" "$app/Contents/Resources/"
         ln -s ../Resources/ev-workers "$macos/ev-workers"
     fi
-    chmod 755 "$macos/ev" "$macos/ev-view"
+    chmod 755 "$macos/ev" "$macos/ev-view" "$macos/ev-launch"
     # worker bytes are bound by the manifest; do not re-sign or mutate them.
     cp packaging/macos/Info.plist "$plist"
     cp packaging/macos/ev.icns "$app/Contents/Resources/"

@@ -1,6 +1,6 @@
 # Experimental Linux Desk preview
 
-`ev desk linux-preview` opens the real Desk UI in an SDL2/X11 window.
+`ev-view --linux-preview` opens the real Desk UI in an SDL2/X11 window.
 The foreground thread owns input and the window. A graphics worker owns
 the detached OpenGL context, uploads, drawing, and swap. Two reusable
 frame packets bound the queue; while both are occupied, the UI services

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Exercise the installed Desk app and CLI on a scratch server: open the main
-# window, hand it an existing session, create and resume a directory session,
-# list sessions, then quit and relaunch to find the tabs again.
+# The tester's core loop, scripted, on a scratch server and state: launch the
+# viewer the way a user does (`ev view`), see its window, hand it a session
+# (`ev view open ID`), create a directory session (`ev view DIR`), list
+# sessions (`ev view sessions`), quit, and relaunch to find the tabs again.
 #
 #   scripts/desk-smoke.sh [--skip-build] [--out DIR] [--keep]
 #
@@ -10,10 +11,11 @@
 # that cover them against the fake server.
 #
 # Everything is in /tmp/ev-smoke-PID: a server from this checkout with its
-# own app install, EV_STATE, EV_HOME, CODEX_HOME and HOME, removed at exit.
-# macOS only. System Events sends Cmd-Q and screencapture captures the window.
-# The terminal needs Accessibility and Screen Recording. The captures go to
-# --out (default target/desk-smoke).
+# own EV_STATE, EV_HOME, CODEX_HOME and HOME, removed at exit. Nothing of
+# yours is touched. macOS only; Cmd-Q reaches the viewer through System
+# Events, so the terminal needs Accessibility, and the window is captured by
+# window id (screencapture -l), so it needs Screen Recording. The captures go
+# to --out (default target/desk-smoke).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -46,7 +48,8 @@ done
     exit 2
 }
 
-EV=$W/bin/ev
+EV=$TARGET/release/ev
+VIEW=$TARGET/release/ev-view
 STATE=$W/state
 SERVER_PID=
 VPID=
@@ -79,15 +82,12 @@ trap 'exit 130' INT TERM
 if [ "$SKIP_BUILD" = 0 ]; then
     (cd "$ROOT" && cargo build --release -p ev-cli -p ev-desk >&2)
 fi
-for b in "$TARGET/release/ev" "$TARGET/release/ev-view"; do
+for b in "$EV" "$VIEW"; do
     [ -x "$b" ] || fail "missing $b; build without --skip-build"
 done
 
-mkdir -p "$STATE/sessions" "$W/bin" "$W/ev" "$W/codex" "$W/home" "$W/work/atlas" "$W/work/created" "$OUT"
+mkdir -p "$STATE/sessions" "$W/ev" "$W/codex" "$W/home" "$W/work/atlas" "$W/work/created" "$OUT"
 chmod 700 "$W" "$STATE" "$STATE/sessions" "$W/ev" "$W/codex"
-install -m 755 "$TARGET/release/ev" "$EV"
-BINDIR="$W/bin" APPDIR="$W/apps" SIGN_IDENTITY=- VIEW_BIN="$TARGET/release/ev-view" \
-    "$ROOT/packaging/macos/install.sh" >&2
 printf '%s\n' '{"tailscale": false, "notification_sounds": false, "dictation": false}' >"$W/ev/settings.json"
 chmod 600 "$W/ev/settings.json"
 swiftc -O "$ROOT/scripts/parity-capture.swift" -o "$W/tools" 2>&1 | grep -v '^$' >&2 || true
@@ -113,7 +113,7 @@ log "1 ok: the scratch server answers on $STATE/ev.sock"
 
 # ---- helpers -----------------------------------------------------------
 
-# the viewer `ev open` started: the holder of this state's instance lock
+# the viewer `ev view` started: the holder of this state's instance lock
 viewer_pid() {
     local lock pid n=0
     while [ $n -lt 100 ]; do
@@ -186,60 +186,53 @@ wait_tab() { # ID SECONDS
 
 # ---- 2. launch as a user does ------------------------------------------
 
-"$EV" open
-VPID=$(viewer_pid) || fail "ev open started no viewer; see $STATE/logs/view.log"
+"$EV" view
+VPID=$(viewer_pid) || fail "ev view started no viewer; see $STATE/logs/view.log"
 find_window "$VPID" || fail "the viewer has no window"
 sleep 3
 screencapture -l "$WID" -o -x "$OUT/1-launch.png"
-log "2 ok: ev open started pid $VPID; window $WID captured to $OUT/1-launch.png"
+log "2 ok: ev view started pid $VPID; window $WID captured to $OUT/1-launch.png"
 
-# ---- 3. ev desk session ID: a second launch ---------------------------
+# ---- 3. ev view open ID: a second launch -------------------------------
 
-"$EV" desk session "$A"
-wait_tab "$A" 15 || fail "ev desk session $A did not open a tab"
+"$EV" view open "$A"
+wait_tab "$A" 15 || fail "ev view open $A did not open a tab"
 sleep 2
 screencapture -l "$WID" -o -x "$OUT/2-open.png"
-log "3 ok: ev desk session handed $A to the running viewer; its tab is recorded ($OUT/2-open.png)"
+log "3 ok: ev view open handed $A to the running viewer; its tab is recorded ($OUT/2-open.png)"
 [ "$(viewer_pid)" = "$VPID" ] || fail "a second viewer started instead of the handoff"
 
-# ---- 4. ev desk start DIR: create and open ----------------------------
+# ---- 4. ev view DIR: create and open -----------------------------------
 
-created=$("$EV" desk start "$W/work/created")
+created=$("$EV" view "$W/work/created")
 echo "$created" >&2
 CREATED=$(printf '%s\n' "$created" | awk '/^ev session /{print $3}')
-[ -n "$CREATED" ] || fail "ev desk start DIR printed no session id"
+[ -n "$CREATED" ] || fail "ev view DIR printed no session id"
 if wait_tab "$CREATED" 30; then
     sleep 2
     screencapture -l "$WID" -o -x "$OUT/3-directory.png"
-    log "4 ok: ev desk start DIR created $CREATED and its tab is recorded ($OUT/3-directory.png)"
+    log "4 ok: ev view DIR created $CREATED and its tab is recorded ($OUT/3-directory.png)"
 else
     screencapture -l "$WID" -o -x "$OUT/3-directory.png"
-    log "4 NOT OK: ev desk start DIR created $CREATED but no tab for it appeared within 30 s ($OUT/3-directory.png)"
+    log "4 NOT OK: ev view DIR created $CREATED but no tab for it appeared within 30 s ($OUT/3-directory.png)"
     SESSION_TAB_MISSING=1
 fi
 
-# ---- 5. resume the created session and list sessions ------------------
+# ---- 5. ev view sessions ----------------------------------------------
 
-listing_before=$("$EV" desk sessions)
-resumed=$("$EV" desk start "$W/work/created" --resume "${CREATED:0:12}")
-RESUMED=$(printf '%s\n' "$resumed" | awk '/^ev session /{print $3}')
-[ "$RESUMED" = "$CREATED" ] || fail "ev desk start --resume returned $RESUMED rather than $CREATED"
-listing=$("$EV" desk sessions)
+listing=$("$EV" view sessions)
 echo "$listing" >&2
-for id in "$A" "$B" "$CREATED"; do
-    printf '%s\n' "$listing" | awk '{print $2}' | grep -qx "${id:0:12}" || fail "ev desk sessions does not list $id"
+for id in "$A" "$CREATED"; do
+    printf '%s\n' "$listing" | grep -q "${id:0:12}" || fail "ev view sessions does not list $id"
 done
-session_keys() { awk '{print $1, $2}' | sort; }
-[ "$(session_keys <<<"$listing_before")" = "$(session_keys <<<"$listing")" ] ||
-    fail "ev desk start --resume changed the session list"
-log "5 ok: --resume returned $CREATED, and ev desk sessions lists the same three sessions"
+log "5 ok: ev view sessions lists the opened and the created session"
 
 # ---- 6. quit and relaunch ----------------------------------------------
 
 before=$(tabs)
 quit_viewer
 log "6a ok: the viewer quit on Cmd-Q"
-"$EV" open
+"$EV" view
 VPID=$(viewer_pid) || fail "the relaunch started no viewer"
 find_window "$VPID" || fail "the relaunched viewer has no window"
 sleep 3

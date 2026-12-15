@@ -2,7 +2,7 @@
 
 From a host session, open **+** → **Changes**, press Cmd-Shift-C, or
 type `/changes`. Changes reviews Git on the session's machine. You can
-also run `ev desk review [DIRECTORY]` to open a local directory.
+also run `ev view review [DIRECTORY]` to open a local directory.
 
 Click the repository name to switch checkouts on the same machine.
 The picker suggests repositories in the starting directory and directly
@@ -59,5 +59,5 @@ the conversation does not create a checkout or volume. Checks and logs are
 not part of this view.
 
 Open the [component gallery](component-gallery.md) with
-`ev desk showcase --gallery changes` to try the same controls against a
+`ev-view showcase --gallery changes` to try the same controls against a
 synthetic repository.

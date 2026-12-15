@@ -4,10 +4,9 @@ ev-desk is ev's desktop viewer and the UI stack under it. It replaced
 the old viewer (`ev-view` and its four libraries) and the old framework
 (`ev-gui` and its two crates), which were deleted from the tree; it
 shares no code with them. The crate `ev-desk` builds the binary
-`ev-view` inside `ev.app`. Use `ev open` for local editing or the main window
-and `ev desk` with a subcommand for session and diagnostic operations.
-[Transition](transition.md) says what was removed, what does not work yet,
-and how to go back.
+`ev-view`, which `ev view`, the app bundle and the `ev-view` wrapper
+start. [Transition](transition.md) says what was removed, what does not
+work yet, and how to go back.
 
 This page states the design rules, the crates, the threads, and how a
 change is measured. Read it before you add code to any `ev-desk` crate.
@@ -45,6 +44,11 @@ data.
 
 ## Crates
 
+The [ev-ui workspace](https://github.com/cirocosta/ev-ui) owns `ev-ui`,
+`ev-draw`, `ev-host`, `ev-gauge` and `ev-fonts`. Paths to those crates
+refer to that repository. Image integration tests and the `images_demo`
+and `perf_decode` examples live in `ev-desk`.
+
 ```mermaid
 flowchart TD
     D["ev-desk (application)"] --> U["ev-ui (toolkit)"]
@@ -65,10 +69,10 @@ flowchart TD
 | --- | --- | --- |
 | `ev-gauge` | Perf cases, samples, counting allocator, instruction counters, baseline comparison | none |
 | `ev-fonts` | The bundled IBM Plex Sans and Mono files as bytes, with their license; the old viewer and the diagram code include the same files | none |
-| `ev-draw` | Geometry, color, fonts, shaping, line breaking, glyph atlas, display chunks, frames, the Metal and headless renderers | `ev-gauge`; `ev-raster` and `ev-fonts` in its tests |
-| `ev-raster` | Image decoding, static SVG and Mermaid rasterizing, as plain CPU work for a worker thread; keeps the codecs out of `ev-draw` | `ev-mermaid`, `ev-visuals` |
+| `ev-draw` | Geometry, color, fonts, shaping, line breaking, glyph atlas, display chunks, frames, the Metal and headless renderers | `ev-gauge`; `ev-fonts` for Linux and tests |
+| `ev-raster` | Image decoding, static SVG and Mermaid rasterizing, as plain CPU work for a worker thread; keeps the codecs out of `ev-draw` | `ev-mermaid`, `ev-visuals`, `ev-fonts` |
 | `ev-host` | The OS: application run loop, windows, display link, pointer, keys, text input (IME), clipboard, menus, cursors, wakes from other threads, a scripted host for tests | `ev-gauge` |
-| `ev-ui` | Frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input, the prepare pool | `ev-draw`, `ev-host`, `ev-gauge`; `ev-raster` in its demo |
+| `ev-ui` | Frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input, the prepare pool | `ev-draw`, `ev-host`, `ev-gauge` |
 | `ev-edit` | The text buffer (a rope), tree-sitter highlighting, the file editor and the file preview; `ev-desk` hosts the editor in file tabs (`document.rs`, `file_tabs.rs`) | `ev-ui`, `ev-draw`, `ev-host`, `ev-gauge` |
 | `ev-live` | Connections, follows, decoding, folding, the row model, Markdown blocks, the session directory, snapshots, requests | `ev-protocol`, `ev-client`, `ev-gauge` |
 | `ev-desk` | The application: window, sidebar, tabs, feed cards, composer, panels, policy | any crate (it has no rule; its tests start the real `ev-server`) |
@@ -338,7 +342,7 @@ has checked that with a camera, so it is an option, not the default.
 
 ## Measuring (`ev-gauge`)
 
-Each crate exports its cases behind a `perf` feature. `make desk-perf`
+Each crate exports its cases behind a `perf` feature. `ev-view perf`
 runs them all and compares time, allocations, and instructions per
 sample with [desk-baseline.json](../../perf/desk-baseline.json).
 
@@ -444,7 +448,7 @@ For native timing and layout dumps, see [Measuring ev-desk](measure.md).
 
 ## Related
 
-- [Viewer overview](../ev-view/README.md): installation, local editing, and session commands.
+- [Viewer overview](../ev-view/README.md): the viewer ev-desk replaces.
 - [Monitoring windows](monitoring.md): one pull request in its own app instance.
 - [Parity](parity.md): what must match the old viewer before it goes.
 - [Architecture](../architecture.md): the server side of the events.

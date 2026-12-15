@@ -210,10 +210,10 @@ mod tests {
                     target: crate::local::Open {
                         path: "/tmp/file with spaces.md".into(),
                         kind: crate::local::Kind::File,
-                        new_window: true,
+                        new_window: false,
                     },
                 },
-                r#"{"v":1,"kind":"editor","target":{"path":"/tmp/file with spaces.md","kind":"file","new_window":true}}"#,
+                r#"{"v":1,"kind":"editor","target":{"path":"/tmp/file with spaces.md","kind":"file","new_window":false}}"#,
             ),
             (Request::Settings, r#"{"v":1,"kind":"settings"}"#),
             (

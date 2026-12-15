@@ -189,8 +189,6 @@ pub struct Desk {
     /// treats the request as this window's.
     pub(crate) monitor: Option<crate::monitor::Monitor>,
     pub(crate) local: Option<crate::local::Workspace>,
-    pub(crate) managed_window: bool,
-    pub(crate) request_app_quit: bool,
     pub(crate) shell_copy_reply: Option<(ev_ui::ClipboardRequest, crate::wiring::ShellCopy)>,
     /// The notification inbox: the bell's count and its panel.
     pub(crate) notices: crate::inbox::Notices,
@@ -416,8 +414,7 @@ pub struct Desk {
     pub(crate) labels_mail_remaining: u8,
     #[cfg(feature = "probe")]
     pub(crate) labels_mail_pumps: crate::timeline::labels::probe::Pumps,
-    /// The check of `App::wake` that last asked for a frame, for the
-    /// trace line.
+    /// The app check that asked for this frame, or the driver itself.
     pub(crate) woke: &'static str,
     /// What opens a link: the system's opener, or a test's recorder.
     pub(crate) opener: Box<dyn FnMut(&str) + Send>,
@@ -756,8 +753,6 @@ impl Desk {
             inbox,
             monitor,
             local: None,
-            managed_window: false,
-            request_app_quit: false,
             shell_copy_reply: None,
             notices,
             tabs: Tabs::default(),
@@ -890,7 +885,7 @@ impl Desk {
             labels_mail_remaining: 32,
             #[cfg(feature = "probe")]
             labels_mail_pumps: crate::timeline::labels::probe::Pumps::default(),
-            woke: "",
+            woke: "driver",
             opener: Box::new(open_url),
             focus_feed: false,
             restore_focus: false,
@@ -1959,11 +1954,6 @@ fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
 }
 
 impl Desk {
-    #[cfg(target_os = "macos")]
-    pub(crate) fn workbench_quitting(&self) -> bool {
-        self.system_quit.is_some() || self.quit_requested
-    }
-
     pub(crate) fn begin_quit(&mut self, host: &mut dyn ev_host::Host, native: Option<u64>) {
         if native.is_some() {
             self.native_quit = native;
@@ -2104,7 +2094,7 @@ const VOICE_QUIT_TIMER: u64 = 0x6576_7175_6974;
 
 impl App for Desk {
     fn drain_input_before_wake(&self) -> bool {
-        self.system_quit.is_some()
+        self.system_quit.is_some() || (self.local.is_some() && self.inbox.waiting())
     }
 
     fn host_wake(&mut self, host: &mut dyn ev_host::Host) -> bool {
@@ -2305,11 +2295,6 @@ impl App for Desk {
                 note(true, why);
             }
         }
-        // results from the pool for rows in view: the layout the view
-        // asked for says whether this window shows them
-        if why.is_none() {
-            why = self.surfaces_need_frame();
-        }
         if let Some(why) = why {
             self.woke = why;
         }
@@ -2317,9 +2302,7 @@ impl App for Desk {
     }
 
     fn start(&mut self, cx: &mut EventCx) {
-        if !self.managed_window {
-            cx.host().set_menus(&self.menu_items());
-        }
+        cx.host().set_menus(&self.menu_items());
         #[cfg(target_os = "macos")]
         self.install_voice_menu();
         if let Some(dictation) = &mut self.dictation {
@@ -2419,9 +2402,7 @@ impl App for Desk {
             Event::Focus(active) => {
                 // a window the reader left holds nothing still: its
                 // sidebar takes the directory as it is
-                if !self.managed_window {
-                    self.window_active = *active;
-                }
+                self.window_active = *active;
                 // a revealed key is hidden again when the reader looks away
                 self.settings.providers.reveal &= *active;
                 cx.request_frame();

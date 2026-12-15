@@ -122,8 +122,12 @@ struct Bench {
 
 impl Bench {
     fn new() -> Self {
+        Self::with_block_capacity(1 << 16)
+    }
+
+    fn with_block_capacity(capacity: u32) -> Self {
         let heap = Arc::new(HeapBlocks::new());
-        let arena = Arena::new(heap.clone(), 1 << 16);
+        let arena = Arena::new(heap.clone(), capacity);
         let shaper = FixedShaper;
         Self {
             heap,
@@ -147,8 +151,16 @@ impl Bench {
             width,
         };
         let prepared = self.prepare.prepare(row, &mut cx);
-        let back = self.heap.read(prepared.chunk.back());
-        let fore = self.heap.read(prepared.chunk.fore());
+        let back = prepared
+            .chunk
+            .back_ranges()
+            .flat_map(|range| self.heap.read(range))
+            .collect();
+        let fore = prepared
+            .chunk
+            .fore_ranges()
+            .flat_map(|range| self.heap.read(range))
+            .collect();
         Painted {
             height: prepared.height,
             chunk: prepared.chunk,
@@ -825,6 +837,19 @@ fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
             .map(Instance::rect)
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn split_chunks_keep_inline_code_backgrounds_and_glyphs_in_order() {
+    let row = markdown("use `one` before `two`", Role::Answer)
+        .get(0)
+        .unwrap();
+    let contiguous = Bench::new().paint(&row, 780.0, 1.0);
+    let split = Bench::with_block_capacity(1).paint(&row, 780.0, 1.0);
+    assert!(split.chunk.back_ranges().len() > 1);
+    assert!(split.chunk.fore_ranges().len() > 1);
+    assert_eq!(split.back, contiguous.back);
+    assert_eq!(split.fore, contiguous.fore);
 }
 
 #[test]
@@ -2158,24 +2183,45 @@ fn ready_feed_mermaid_chrome_is_quiet_and_keeps_controls_separate() {
 
 #[test]
 fn a_ready_preview_diagram_is_as_quiet_as_the_feeds() {
+    const BODY: u64 = ev_ui::LINK | (14 << 32);
     const EXPAND: u64 = ev_ui::LINK | (16 << 32);
+    const WIDTH: f32 = 500.0;
+    const DIAGRAM: &str =
+        "```mermaid\nflowchart LR\nA[Start] --> B[Parse] --> C[Check] --> D[Publish]\n```";
 
     let mut bench = Bench::new();
-    let row = only(&markdown(WIDE, Role::Answer));
-    let feed = settled(&bench, &row, 420.0);
+    let row = only(&markdown(DIAGRAM, Role::Answer));
+    let feed = settled(&bench, &row, WIDTH);
     bench.prepare.document = true;
-    let preview = settled(&bench, &row, 420.0);
+    let preview = settled(&bench, &row, WIDTH);
     for words in ["mermaid", "Source", "\u{2039}", "\u{203A}"] {
         assert!(!preview.has_text(words), "{words}");
     }
     assert!(!preview.back.iter().any(|i| i.border_width() > 0.0));
     assert_eq!(preview.back.len(), feed.back.len(), "no filled panel");
+    let feed_body = feed.chunk.hit_rect(BODY).expect("feed body");
+    assert_eq!((feed_body.x, feed_body.w), (48.0, 392.0));
+    let body = preview.chunk.hit_rect(BODY).expect("preview body");
+    assert_eq!((body.x, body.w), (20.0, 460.0));
+    let content = preview.chunk.image_content().unwrap();
+    let (native_w, native_h) = content
+        .layout::<ev_raster::diagram::Diagram>()
+        .unwrap()
+        .size();
+    assert!(native_w > feed_body.w && native_w <= body.w, "{native_w}");
+    assert_eq!((content.size.w, content.size.h), (native_w, native_h));
+    assert!(
+        feed.height < preview.height,
+        "more room means less downscaling"
+    );
     for id in [Hit::Fit.id(), Hit::Source.id(), EXPAND] {
-        assert_eq!(preview.chunk.hit_rect(id), feed.chunk.hit_rect(id));
+        let control = preview.chunk.hit_rect(id).expect("preview control");
+        assert!(control.x >= body.x && control.x + control.w <= body.x + body.w);
+        assert!(control.y + control.h <= body.y);
     }
-    assert_eq!(preview.height, feed.height);
+    assert!((preview.height - bench.estimate(&row, WIDTH)).abs() <= 0.5);
     // whole tiles: presentation moves them under the body's clip
-    assert_eq!(preview.chunk.images().len(), feed.chunk.images().len());
+    assert_ne!(preview.chunk.images(), []);
     assert!(
         preview
             .chunk
@@ -2316,6 +2362,7 @@ fn svg_rasters_share_source_and_reload_until_the_last_pane_releases_them() {
     for _ in 0..3 {
         store.advance_frame();
     }
+    wait();
     assert_eq!(store.stats().live_bytes, 0);
     assert_eq!(
         source.strong_count(),

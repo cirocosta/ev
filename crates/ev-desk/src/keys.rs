@@ -437,7 +437,6 @@ impl Keys {
                 title: "File".into(),
                 items: vec![
                     item("Open File", Action::Files),
-                    item("Start Agent Here", Action::NewSession),
                     MenuItem::Separator,
                     item("Close Tab", Action::CloseTab),
                     item("Quit", Action::Quit),

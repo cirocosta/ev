@@ -90,6 +90,7 @@ pub struct Identity {
     codex: PathBuf,
     home: PathBuf,
     isolated: bool,
+    local: bool,
     monitor: Option<String>,
 }
 
@@ -103,6 +104,7 @@ impl Identity {
             codex: resolve(codex)?,
             home: resolve(home)?,
             isolated: false,
+            local: false,
             monitor: None,
         })
     }
@@ -115,6 +117,11 @@ impl Identity {
 
     pub(crate) fn isolated(mut self) -> Self {
         self.isolated = true;
+        self
+    }
+
+    pub(crate) fn local(mut self) -> Self {
+        self.local = true;
         self
     }
 
@@ -146,10 +153,11 @@ impl Identity {
                 hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
             }
         }
-        match (self.monitor.is_some(), self.isolated) {
-            (true, _) => format!("m-{hash:016x}"),
-            (false, true) => format!("v2-{hash:016x}"),
-            (false, false) => format!("{hash:016x}"),
+        match (self.monitor.is_some(), self.isolated, self.local) {
+            (true, _, _) => format!("m-{hash:016x}"),
+            (false, _, true) => format!("l-{hash:016x}"),
+            (false, true, false) => format!("v2-{hash:016x}"),
+            (false, false, false) => format!("{hash:016x}"),
         }
     }
 

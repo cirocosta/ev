@@ -164,6 +164,20 @@ runs. One turn can name at most 16 skills, and their bodies together can
 hold 1 MiB; past that the turn fails with `skill context exceeds 1 MiB;
 invoke fewer skills`. A name that two skills share fails with `skill
 "NAME" is ambiguous; use the skill tool with an exact location`.
+
+The prompt keeps every skill name and location. Catalog descriptions
+share 16 KiB after JSON escaping. If they exceed that budget, ev keeps
+short descriptions intact, divides the remaining space among the longer
+ones and tells the model it shortened them. The session retains the
+original descriptions for `/skills` searches. This limit does not
+affect the instructions in a selected skill.
+
+Each new turn that names a skill reads its current file. The session
+records that copy even when it has not changed. If the model can still
+see the previous identical copy at the same path, ev sends a short
+reminder in its place. After compaction, the first copy the model can
+see is always complete.
+
 [Session tools](tools.md) lists the directories that ev searches and the
 format of a skill.
 
@@ -407,7 +421,7 @@ usage: the number of calls, their usage, and the same for each model.
 - Only a call that led to a published label counts. A call that failed,
   or a label from a server that did not record `call`, adds nothing.
 
-The inspector and `ev desk dump` show **Companion usage** after the
+The inspector and `ev-view dump` show **Companion usage** after the
 session's totals, with a line for each model when there are several.
 The HTTP API's session entry holds it as
 [`companion_usage`](http-api.md#the-session-entry).

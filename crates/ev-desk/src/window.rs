@@ -18,7 +18,7 @@ use crate::theme::make_theme;
 pub const SIZE: (f32, f32) = (1400.0, 900.0);
 
 /// The window's options.
-pub(crate) fn options() -> WindowOptions {
+fn options() -> WindowOptions {
     WindowOptions {
         title: "ev".into(),
         size: crate::entry::window_size(std::env::var("EV_DESK_WINDOW").ok().as_deref())

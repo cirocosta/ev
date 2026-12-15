@@ -1,5 +1,5 @@
 #!/bin/sh
-# private fixtures exercise local installs without Launch Services or a GUI.
+# private fixtures exercise generated launchers without Launch Services or a GUI.
 set -eu
 
 write_fixtures() {
@@ -8,37 +8,25 @@ write_fixtures() {
     cp "$root/scripts/install.sh" "$work/source/scripts/"
     fixture=$work/source/packaging/macos
     cp "$root/packaging/macos/Info.plist" "$root/packaging/macos/ev.icns" "$root/packaging/macos/signing.sh" "$fixture/"
-    sed "s|/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister|lsregister|" "$root/packaging/macos/install.sh" >"$fixture/install.sh"
+    sed "s|/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister|lsregister|; s|/usr/bin/open|$work/commands/open|" "$root/packaging/macos/install.sh" >"$fixture/install.sh"
     chmod +x "$fixture/install.sh"
     cat >"$work/commands/cargo" <<'EOF'
 #!/bin/sh
 set -eu
 case " $* " in
-    *' -p ev-desk --features linux-preview '*) output=ev-view; printf '%s\n' "$@" >"$TEST_ROOT/linux-build" ;;
     *' -p ev-desk '*) output=ev-view ;;
     *' -p ev-cli '*) output=ev ;;
     *) exit 91 ;;
 esac
 mkdir -p "$CARGO_TARGET_DIR/release"
-case "$output" in
-    ev) cp "$TEST_ROOT/cli" "$CARGO_TARGET_DIR/release/$output" ;;
-    ev-view) cp "$TEST_ROOT/viewer" "$CARGO_TARGET_DIR/release/$output" ;;
-esac
+cp "$TEST_ROOT/viewer" "$CARGO_TARGET_DIR/release/$output"
 EOF
     cat >"$work/commands/mktemp" <<'EOF'
 #!/bin/sh
-if [ "${FAIL_LOCATOR_TEMP-}" = 1 ]; then
-    case "$*" in *.ev-app-install.*) exit 98 ;; esac
+if [ "${FAIL_WRAPPER_TEMP-}" = 1 ]; then
+    case "$*" in *.ev-view-install.*) exit 98 ;; esac
 fi
 exec "$TEST_REAL_MKTEMP" "$@"
-EOF
-    cat >"$work/commands/mv" <<'EOF'
-#!/bin/sh
-if [ "${FAIL_LOCATOR_PUBLISH-}" = 1 ]; then
-    for dst do :; done
-    case "$dst" in */.ev-app) exit 97 ;; esac
-fi
-exec /bin/mv "$@"
 EOF
     set_platform Darwin
     cat >"$work/commands/security" <<'EOF'
@@ -54,51 +42,35 @@ EOF
 #!/bin/sh
 printf '%s\n' "$@" > "$TEST_ROOT/registration"
 EOF
+    cat >"$work/commands/open" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" > "$TEST_ROOT/open-args"
+EOF
     cat >"$work/viewer" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$@"
 exit 37
 EOF
-    cp "$work/viewer" "$work/cli"
-    # optional built binaries verify an explicit foreground route through the bundle.
+    # EV_TEST_VIEWER names a built viewer to install instead of the stub, as
+    # the proof that the real binary survives the bundle and runs from it.
     if [ -n "${EV_TEST_VIEWER-}" ]; then cp "$EV_TEST_VIEWER" "$work/viewer"; fi
-    if [ -n "${EV_TEST_CLI-}" ]; then cp "$EV_TEST_CLI" "$work/cli"; fi
-    chmod +x "$work/commands/"* "$work/viewer" "$work/cli"
-    write_legacy_shim
-}
-
-# fixed sample from the previous installer with a quoted app path.
-write_legacy_shim() {
-    cat >"$work/legacy-shim" <<'WRAPPER'
-#!/bin/sh
-set -eu
-app='/opt/ev apps/with '\''quote/ev.app'
-case "${EV_VIEW_EXEC-}: ${1-}" in
-    '1: '*|': sessions'|': dump'|': perf') exec "$app/Contents/MacOS/ev-view" "$@" ;;
-esac
-# Launch Services changes cwd; resolve relative inputs in the caller first.
-case "${1-}:$#" in
-    review:1) set -- review "$PWD" ;;
-    review:2) case "$2" in /*) ;; "") ;; *) set -- review "$PWD/$2" ;; esac ;;
-esac
-: "${HOME:?HOME is required}"
-case "$HOME" in /*) ;; *) HOME=$PWD/$HOME ;; esac
-EV_STATE=${EV_STATE:-$HOME/.local/state/ev}
-EV_HOME=${EV_HOME:-$HOME/.ev}
-CODEX_HOME=${CODEX_HOME:-$HOME/.codex}
-case "$EV_STATE" in /*) ;; *) EV_STATE=$PWD/$EV_STATE ;; esac
-case "$EV_HOME" in /*) ;; *) EV_HOME=$PWD/$EV_HOME ;; esac
-case "$CODEX_HOME" in /*) ;; *) CODEX_HOME=$PWD/$CODEX_HOME ;; esac
-# the caller's PATH is the one to use, so the app's server start must not ask
-# the login shell for another.
-exec /usr/bin/open -n -a "$app" --env "HOME=$HOME" --env "EV_STATE=$EV_STATE" --env "EV_HOME=$EV_HOME" --env "CODEX_HOME=$CODEX_HOME" --env "PATH=${PATH-}" --env EV_LOGIN_PATH=0 --args "$@"
-WRAPPER
-    chmod +x "$work/legacy-shim"
+    chmod +x "$work/commands/"* "$work/viewer"
 }
 
 set_platform() {
     printf '#!/bin/sh\nprintf "%s\\n"\n' "$1" >"$work/commands/uname"
     chmod +x "$work/commands/uname"
+}
+
+# stands in for the installed ev to record how the app launches it.
+write_recording_cli() {
+    cat >"$BINDIR/ev" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" > "$TEST_ROOT/cli-args"
+printf '%s\n' "$PATH" > "$TEST_ROOT/path"
+printf '%s\n' "${EV_LOGIN_PATH-unset}" > "$TEST_ROOT/login-path"
+EOF
+    chmod +x "$BINDIR/ev"
 }
 
 test_default_darwin_install() {
@@ -107,13 +79,16 @@ test_default_darwin_install() {
     grep -Fq 'warning: signing ad hoc' "$work/install-stderr"
     grep -Fq 'make signing-setup once on this Mac' "$work/install-stderr"
     [ -x "$APPDIR/ev.app/Contents/MacOS/ev-view" ]
+    # the bundled viewer is the binary make built (the crate ev-desk's ev-view),
+    # and the bundle declares the macOS the new renderer needs.
     cmp "$work/viewer" "$APPDIR/ev.app/Contents/MacOS/ev-view"
-    cmp "$root/packaging/macos/Info.plist" "$APPDIR/ev.app/Contents/Info.plist"
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APPDIR/ev.app/Contents/Info.plist")" = 14.0 ]
     grep -Fx "$APPDIR/ev.app" "$work/registration"
     # an unconfigured identity signs ad hoc, and the viewer keeps the bundle id.
     grep -Fq -- '--force --sign - --identifier dev.ev.view ' "$work/codesign-args"
     [ "$(grep -Fc -- '--force --sign - ' "$work/codesign-args")" = 2 ]
     grep -Fq -- '--verify --deep --strict ' "$work/codesign-args"
+    write_recording_cli
     echo 'PASS default Darwin make install publishes signed artifacts and registers exact quoted path'
 }
 
@@ -199,112 +174,102 @@ printf '     0 valid identities found\n'
 EOF
 }
 
-test_bundle_executable() {
-    local app="$APPDIR/ev.app"
-    set -- "$app/Contents/MacOS"/*
-    [ "$#" = 1 ]
-    [ "$1" = "$app/Contents/MacOS/ev-view" ]
-    [ ! -e "$BINDIR/ev-view" ]
-    cmp "$work/cli" "$BINDIR/ev"
-    printf '%s\n' "$app" >"$work/expected"
-    cmp "$work/expected" "$BINDIR/.ev-app"
-    printf '%s\n' "$BINDIR/ev" >"$work/expected"
-    cmp "$work/expected" "$app/Contents/Resources/ev-cli"
-    echo 'PASS the installed CLI and private app executable locate each other through metadata'
+test_gui_wrapper() {
+    HOME="$work/home" EV_STATE=relative-state EV_HOME=relative-home CODEX_HOME=relative-codex "$BINDIR/ev-view" open 'a b'
+    grep -Fx "EV_STATE=$PWD/relative-state" "$work/open-args"
+    grep -Fx "$APPDIR/ev.app" "$work/open-args"
+    grep -Fx 'a b' "$work/open-args"
+    grep -Fx 'EV_LOGIN_PATH=0' "$work/open-args"
+    echo 'PASS GUI wrapper forwards arguments and absolute environment through exact app'
 }
 
-# a file dump follows the private app locator without opening a window or server.
-test_real_commands() {
-    local scratch="$work/real-viewer" journal="$root/crates/ev-protocol/tests/fixtures/shell.jsonl"
-    mkdir -p "$scratch/home"
-    if [ -n "${EV_TEST_CLI-}" ]; then
-        set -- "$BINDIR/ev" desk dump
-    else
-        set -- "$APPDIR/ev.app/Contents/MacOS/ev-view" dump
-    fi
-    env -i HOME="$scratch/home" EV_STATE="$scratch/state" EV_HOME="$scratch/ev" CODEX_HOME="$scratch/codex" PATH=/usr/bin:/bin \
-        "$@" "$journal" >"$scratch/dump"
+test_foreground_commands() {
+    local command status
+    for command in sessions dump perf; do
+        status=0
+        "$BINDIR/ev-view" "$command" 'a b' >"$work/raw-args" || status=$?
+        [ "$status" = 37 ]
+        printf '%s\na b\n' "$command" >"$work/expected"
+        cmp "$work/expected" "$work/raw-args"
+        echo "PASS $command keeps foreground output and status"
+    done
+    status=0
+    EV_VIEW_EXEC=1 "$BINDIR/ev-view" open 'a b' >"$work/raw-args" || status=$?
+    [ "$status" = 37 ]
+    echo 'PASS --exec marker bypasses Launch Services recursion'
+}
+
+test_bundle_executable() {
+    local app="$APPDIR/ev.app"
+    # Launch Services starts the signed viewer itself: no launcher, and the
+    # standalone CLI is not in the app's exec chain.
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")" = ev-view ]
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = dev.ev.view ]
+    [ ! -e "$app/Contents/MacOS/ev-launch" ]
+    set -- "$app/Contents/MacOS"/*
+    [ "$#" = 1 ] && [ "$1" = "$app/Contents/MacOS/ev-view" ]
+    # the shared plist keeps the archive's launcher.
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$root/packaging/macos/Info.plist")" = ev-launch ]
+    echo 'PASS the signed viewer is the bundle executable'
+    # the viewer starts the server through the CLI this install put in BINDIR,
+    # quoted path and all, not whichever ev comes first on PATH.
+    printf '%s\n' "$BINDIR/ev" >"$work/expected"
+    cmp "$work/expected" "$app/Contents/Resources/ev-cli"
+    echo 'PASS the bundle names the installed CLI for its server start'
+    # the bundle runs the viewer directly: arguments and status are its own.
+    status=0
+    PATH=/usr/bin:/bin "$app/Contents/MacOS/ev-view" open 'a b' >"$work/raw-args" || status=$?
+    [ "$status" = 37 ]
+    printf 'open\na b\n' >"$work/expected"
+    cmp "$work/expected" "$work/raw-args"
+    [ ! -e "$work/cli-args" ]
+    echo 'PASS Launch Services arguments reach the viewer without the CLI'
+}
+
+# only with EV_TEST_VIEWER: the installed binary starts and runs a command
+# that needs neither a window nor a server (a file dump) from the bundle.
+test_real_viewer() {
+    [ -n "${EV_TEST_VIEWER-}" ] || return 0
+    local scratch="$work/real-viewer"
+    mkdir -p "$scratch"
+    env -i HOME="$scratch/home" EV_STATE="$scratch/state" EV_HOME="$scratch/ev" CODEX_HOME="$scratch/codex" \
+        "$APPDIR/ev.app/Contents/MacOS/ev-view" dump "$root/crates/ev-protocol/tests/fixtures/shell.jsonl" >"$scratch/dump"
     [ -s "$scratch/dump" ]
-    [ ! -e "$scratch/state/ev.sock" ]
-    echo 'PASS the built Desk binary dumps a journal from the installed bundle'
+    echo 'PASS the bundled viewer binary runs a command from inside the bundle'
 }
 
 previous_install_intact() {
     [ "$(cat "$APPDIR/ev.app/Contents/Resources/previous")" = previous ]
-    cmp "$BINDIR/.ev-app" "$work/previous-locator"
-    cmp "$BINDIR/ev-view" "$work/legacy-shim"
-    set -- "$APPDIR"/.ev-install.* "$BINDIR"/.ev-app-install.*
-    [ ! -e "$1" ] && [ ! -e "$2" ]
+    cmp "$BINDIR/ev-view" "$work/previous-wrapper"
 }
 
 test_failed_install_preserves_previous() {
     printf previous >"$APPDIR/ev.app/Contents/Resources/previous"
-    cp "$BINDIR/.ev-app" "$work/previous-locator"
-    cp "$work/legacy-shim" "$BINDIR/ev-view"
-    if FAIL_LOCATOR_TEMP=1 sh "$fixture/install.sh"; then
-        echo 'FAIL locator staging failure accepted' >&2
+    cp "$BINDIR/ev-view" "$work/previous-wrapper"
+    if FAIL_WRAPPER_TEMP=1 sh "$fixture/install.sh"; then
+        echo 'FAIL wrapper staging failure accepted' >&2
         exit 1
     fi
+    set -- "$APPDIR"/.ev-install.*
+    [ ! -e "$1" ]
     previous_install_intact
-    echo 'PASS locator staging failure removes temporary staging and preserves installation'
+    echo 'PASS wrapper staging failure removes temporary app staging and preserves installation'
     if FAIL_SIGN=1 sh "$fixture/install.sh"; then
         echo 'FAIL signing failure accepted' >&2
         exit 1
     fi
     previous_install_intact
-    echo 'PASS signing failure preserves the previous app, locator, and shim'
-    if FAIL_LOCATOR_PUBLISH=1 sh "$fixture/install.sh"; then
-        echo 'FAIL locator publish failure accepted' >&2
-        exit 1
-    fi
-    previous_install_intact
-    echo 'PASS locator publish failure rolls back the previous app'
-}
-
-test_shim_upgrade() {
-    sh "$fixture/install.sh"
-    [ ! -e "$BINDIR/ev-view" ]
-    [ ! -e "$APPDIR/ev.app/Contents/Resources/previous" ]
-    echo 'PASS upgrade publishes the new app and removes the managed shim'
-    cp "$work/legacy-shim" "$work/custom-shim"
-    printf '# locally maintained\n' >>"$work/custom-shim"
-    cp "$work/custom-shim" "$BINDIR/ev-view"
-    sh "$fixture/install.sh"
-    cmp "$work/custom-shim" "$BINDIR/ev-view"
-    rm "$BINDIR/ev-view"
-    ln -s "$work/legacy-shim" "$BINDIR/ev-view"
-    sh "$fixture/install.sh"
-    [ -L "$BINDIR/ev-view" ]
-    [ "$(readlink "$BINDIR/ev-view")" = "$work/legacy-shim" ]
-    echo 'PASS upgrade preserves user-owned launchers and symlinks'
+    echo 'PASS signing failure preserves previous app and wrapper'
 }
 
 test_cli_only() {
     (cd "$work/source" && make -s install INSTALL_VIEW= BINDIR="$work/cli-only" APPDIR="$work/no-app")
-    [ -x "$work/cli-only/ev" ]
-    [ ! -e "$work/no-app" ]
-    [ ! -e "$work/cli-only/ev-view" ]
-    [ ! -e "$work/cli-only/.ev-app" ]
+    [ -x "$work/cli-only/ev" ] && [ ! -e "$work/no-app" ] && [ ! -e "$work/cli-only/ev-view" ]
     echo 'PASS CLI-only opt-out has no app effects'
     set_platform Linux
     (cd "$work/source" && make -s install BINDIR="$work/linux" APPDIR="$work/no-linux-app")
-    [ -x "$work/linux/ev" ]
-    [ ! -e "$work/no-linux-app" ]
-    [ ! -e "$work/linux/ev-view" ]
-    [ ! -e "$work/linux/.ev-app" ]
+    [ -x "$work/linux/ev" ] && [ ! -e "$work/no-linux-app" ] && [ ! -e "$work/linux/ev-view" ]
     echo 'PASS default Linux install remains CLI-only'
-    set_platform Darwin
-}
-
-test_linux_preview() {
-    local prefix="$work/"'linux $literal "quoted"'
-    set_platform Linux
-    (cd "$work/source" && BINDIR="$prefix/bin" make -s linux-desk-install)
-    grep -Fqx linux-preview "$work/linux-build"
-    [ -x "$prefix/libexec/ev/ev-view" ]
-    cmp "$work/viewer" "$prefix/libexec/ev/ev-view"
-    [ ! -e "$prefix/bin/ev-view" ]
-    echo 'PASS the Linux preview installs privately beside the CLI directory'
     set_platform Darwin
 }
 
@@ -313,7 +278,6 @@ test_literal_appdir() {
     APPDIR="$work/"'apps $literal "quoted"' export APPDIR
     (cd "$work/source" && make -s local-app-install)
     [ -x "$APPDIR/ev.app/Contents/MacOS/ev-view" ]
-    [ "$(cat "$BINDIR/.ev-app")" = "$APPDIR/ev.app" ]
     echo 'PASS Make passes literal dollars and double quotes in APPDIR unchanged'
 }
 
@@ -328,16 +292,18 @@ main() {
     export TEST_ROOT=$work PATH="$work/commands:$PATH" BINDIR="$work/bin with 'quote" APPDIR="$work/apps with 'quote" VIEW_BIN="$work/viewer"
     export CARGO_TARGET_DIR="$work/build cache" SECURITY="$work/commands/security" SIGN_IDENTITY=
     test_default_darwin_install
-    test_bundle_executable
     if [ -n "${EV_TEST_VIEWER-}" ]; then
-        test_real_commands
+        # the stub's argument recording does not apply to a real viewer.
+        test_real_viewer
+        return
     fi
+    test_gui_wrapper
+    test_foreground_commands
+    test_bundle_executable
     test_failed_install_preserves_previous
-    test_shim_upgrade
     test_signing_identity
     test_automatic_signing_identity
     test_cli_only
-    test_linux_preview
     test_literal_appdir
 }
 

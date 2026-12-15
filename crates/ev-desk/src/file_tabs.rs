@@ -49,6 +49,22 @@ pub struct Identity {
 }
 
 impl Identity {
+    pub(crate) fn matches_absolute_path(&self, target: &str) -> bool {
+        if self.path.starts_with('/') {
+            return self.path == target;
+        }
+        if !self.root.starts_with('/') {
+            return false;
+        }
+        target.strip_prefix(self.root.as_ref()).and_then(|rest| {
+            if self.root.ends_with('/') {
+                Some(rest)
+            } else {
+                rest.strip_prefix('/')
+            }
+        }) == Some(self.path.as_str())
+    }
+
     pub(crate) fn matches_route(
         &self,
         other: &Self,
@@ -807,7 +823,7 @@ impl Desk {
                     } else if matches!(tab.host.phase(), Phase::Unsupported(_)) {
                         ui.label(
                             Id::new("hint"),
-                            "The viewer opens UTF-8 text of at most 1 MB.",
+                            "The viewer opens UTF-8 text within the server's file size limit.",
                             &caption,
                             false,
                         );
@@ -1070,8 +1086,28 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::{identity_of, normalized};
+    use super::{Identity, identity_of, normalized};
     use std::sync::Arc;
+
+    #[test]
+    fn borrowed_absolute_comparison_matches_the_existing_spelling() {
+        for root in ["", "/", "/a", "/a/", "/a//", "relative", "/é"] {
+            for path in ["", "x", "/x", "a/b", "/", "é"] {
+                let identity = Identity {
+                    machine: Arc::from("local"),
+                    root: Arc::from(root),
+                    path: path.into(),
+                };
+                for target in ["", "/", "/x", "/a/x", "/a//x", "/é/é", "relative/x"] {
+                    assert_eq!(
+                        identity.matches_absolute_path(target),
+                        identity.absolute_path().as_deref() == Some(target),
+                        "{root:?} {path:?} {target:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn an_absolute_path_is_one_file_from_every_workspace() {

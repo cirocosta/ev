@@ -6,8 +6,8 @@ Usage:
   ev ask --id ID|PREFIX|last [flags] [PROMPT]  Continues that idle session, taking control of it
   ev decide [flags] QUESTION  Jev's answer as JSON; exits 0 yes, 1 no or uncertain, 3 failed
   ev resume [--observe] [flags] [ID|PREFIX|last]  Follow a session. --observe leaves its controller in place.
-  ev show [--remote NAME] [--answer|--transcript [--last N]] [--json] ID|PREFIX|last  Shows the last ended turn's answer or a transcript without taking control. --last N shows the most recent N turns in order.
-  ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT] [--last N]  With --last, lists the newest matches across machines
+  ev show [--remote NAME] [--answer|--transcript [--last N] [--plain]] [--json] ID|PREFIX|last  Shows the last ended turn's answer or a transcript without taking control. --last N shows the most recent N turns in order. --plain uses the piped transcript format.
+  ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT] [--last N] [--plain]  With --last, lists the newest matches across machines. Pipes and --plain use tab-separated rows.
   ev questions list [--remote NAME] SESSION  Lists outstanding async questions as JSON
   ev questions show [--remote NAME] SESSION QUESTION  Reads a card and its saved target as JSON
   ev questions reply [--remote NAME] --target FILE --operation-id ID --answers FILE [--take-control]  Admits a typed reply once
@@ -23,14 +23,10 @@ Usage:
   ev vm up --state DIR [--cache DIR]
   ev vm run --state DIR --config FILE
   ev vm status|shutdown|stop|recover --state DIR
-  ev open [--new-window] [--] [PATH]  Open Desk or edit an existing local file or directory
-  ev desk session ID  Open an existing session by ID or prefix
-  ev desk start DIR [--resume ID]  Start or reopen a local session in DIR
-  ev desk settings | review [DIR]  Open a Desk page
-  ev desk monitor --root DIR --repo OWNER/NAME --number N [--machine NAME]  Open one pull request
-  ev desk sessions | dump [--full] [--live] FILE_OR_ID  Print session information
-  ev desk showcase | perf | dictation-preview  Run Desk diagnostics
-  ev desk linux-preview [--demo | --socket ABSOLUTE_PATH]  Run the experimental Linux X11 viewer
+  ev view [open ID | review [DIRECTORY] | DIR [--resume ID]]
+  ev open [--] [PATH]  Open a local file or directory in Desk
+  ev view monitor --root DIR --repo OWNER/NAME --number N [--machine NAME]  One pull request in its own window
+  ev view --linux-preview [--demo | --socket ABSOLUTE_PATH]  Experimental Linux X11 viewer
   ev close [--remote NAME] [--keep-workspace|--discard-workspace] ID|last
   ev pod [--remote NAME] ID
   ev serve [--listen ADDR] [--tailscale=false] [--tailscale-announce=false] [--mdns=false]

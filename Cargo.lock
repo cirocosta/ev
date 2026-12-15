@@ -1195,6 +1195,7 @@ dependencies = [
  "libc",
  "mimalloc",
  "nix 0.31.3",
+ "pulldown-cmark",
  "rustix",
  "serde",
  "serde_json",
@@ -1266,7 +1267,9 @@ dependencies = [
  "ev-ui",
  "ev-voice",
  "futures-util",
+ "image",
  "libc",
+ "memchr",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -1308,11 +1311,11 @@ dependencies = [
 [[package]]
 name = "ev-draw"
 version = "0.1.0"
+source = "git+https://github.com/cirocosta/ev-ui.git?rev=103e204ef4479bc197c03302c5ed0a6834b9c069#103e204ef4479bc197c03302c5ed0a6834b9c069"
 dependencies = [
  "block2",
  "ev-fonts",
  "ev-gauge",
- "ev-raster",
  "glow",
  "objc2",
  "objc2-core-foundation",
@@ -1322,7 +1325,6 @@ dependencies = [
  "objc2-metal",
  "objc2-quartz-core",
  "parking_lot",
- "png 0.18.1",
  "rustc-hash",
  "rustybuzz",
  "tiny-skia",
@@ -1356,10 +1358,12 @@ dependencies = [
 [[package]]
 name = "ev-fonts"
 version = "0.1.0"
+source = "git+https://github.com/cirocosta/ev-ui.git?rev=103e204ef4479bc197c03302c5ed0a6834b9c069#103e204ef4479bc197c03302c5ed0a6834b9c069"
 
 [[package]]
 name = "ev-gauge"
 version = "0.1.0"
+source = "git+https://github.com/cirocosta/ev-ui.git?rev=103e204ef4479bc197c03302c5ed0a6834b9c069#103e204ef4479bc197c03302c5ed0a6834b9c069"
 dependencies = [
  "libc",
  "serde",
@@ -1369,6 +1373,7 @@ dependencies = [
 [[package]]
 name = "ev-host"
 version = "0.1.0"
+source = "git+https://github.com/cirocosta/ev-ui.git?rev=103e204ef4479bc197c03302c5ed0a6834b9c069#103e204ef4479bc197c03302c5ed0a6834b9c069"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1475,6 +1480,7 @@ dependencies = [
 name = "ev-raster"
 version = "0.1.0"
 dependencies = [
+ "ev-fonts",
  "ev-mermaid",
  "ev-visuals",
  "image",
@@ -1635,17 +1641,13 @@ dependencies = [
 [[package]]
 name = "ev-ui"
 version = "0.1.0"
+source = "git+https://github.com/cirocosta/ev-ui.git?rev=103e204ef4479bc197c03302c5ed0a6834b9c069#103e204ef4479bc197c03302c5ed0a6834b9c069"
 dependencies = [
  "ev-draw",
  "ev-gauge",
  "ev-host",
- "ev-raster",
- "ev-ui",
- "image",
  "objc2",
  "objc2-metal",
- "parking_lot",
- "png 0.18.1",
  "rustc-hash",
  "unicode-segmentation",
 ]
@@ -1665,6 +1667,7 @@ dependencies = [
 name = "ev-visuals"
 version = "0.1.0"
 dependencies = [
+ "ev-fonts",
  "resvg",
  "roxmltree",
 ]

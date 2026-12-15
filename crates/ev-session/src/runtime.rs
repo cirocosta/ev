@@ -4,11 +4,11 @@ mod codemode;
 mod hosted;
 mod human_shell;
 
+use crate::context::RequestMessages;
 use crate::{
     Arc, AtomicBool, Duration, Inner, Input, OpenThinking, Ordering, PathBuf, Result, Session,
     SessionError, Settings, Value, frame, json, lock, new_id, text,
 };
-use ev_protocol::authority::DecodedMessages;
 use ev_protocol::model::{Message, ToolCall, ToolSpec, Usage};
 use ev_provider::{Progress, Provider, ReasoningEffort, Request};
 use std::{
@@ -235,11 +235,13 @@ impl Session {
                         Some("internal error: session runtime panicked".into()),
                     ),
                 };
-                let in_pod = session.finish_worker(&id, &cancel, usage, error.as_deref());
-                if in_pod {
-                    session.checkpoint_after_turn();
-                }
                 let mut owner = lock(&session.inner);
+                session.finish_worker_locked(&mut owner, &id, &cancel, usage, error.as_deref());
+                if owner.state.has_pod() {
+                    drop(owner);
+                    session.checkpoint_after_turn();
+                    owner = lock(&session.inner);
+                }
                 let _ = session.after_turn(&mut owner);
                 owner.cancel = None;
                 session.changed.notify_all();
@@ -256,29 +258,29 @@ impl Session {
             })
             .expect("failed to spawn thread");
     }
-    /// Reconcile usage and end turn `id`; whether the session runs in a pod.
-    fn finish_worker(
+    // a subscriber can submit /shell as soon as it receives turn.end.
+    // where shells are allowed, keep ownership through cancellation cleanup.
+    fn finish_worker_locked(
         &self,
+        owner: &mut Inner,
         id: &str,
         cancel: &AtomicBool,
         mut usage: Usage,
         error: Option<&str>,
-    ) -> bool {
-        let mut owner = lock(&self.inner);
+    ) {
         usage.add(std::mem::take(&mut owner.recovery_usage));
         if owner.broken.is_some() {
             owner.recovery_usage = usage;
         }
         if owner.state.turn.as_deref() == Some(id) && owner.broken.is_none() {
             let interrupted = cancel.load(Ordering::Acquire);
-            let _ = self.end_turn(&mut owner, usage, error, interrupted);
+            let _ = self.end_turn(owner, usage, error, interrupted);
             if owner.broken.is_some() {
                 owner.recovery_usage = usage;
             }
         }
         // a turn that another path ends must not inherit this worker's note.
         owner.missing_key = None;
-        owner.state.has_pod()
     }
     /// Copy a pod's files back after a turn.
     fn checkpoint_after_turn(self: &Arc<Self>) {
@@ -529,12 +531,12 @@ impl Session {
     }
     /// The request a turn's next provider call sends; `decoded` keeps the
     /// messages decoded for earlier calls of the turn.
-    #[cfg(all(test, feature = "perf"))]
+    #[cfg(test)]
     pub(crate) fn turn_request(
         self: &Arc<Self>,
         settings: &Settings,
         tools: &ev_tools::ToolSet,
-        decoded: &mut DecodedMessages,
+        decoded: &mut RequestMessages,
     ) -> Request {
         self.request_for(settings, Offer::Tools(tools), Some(decoded))
     }
@@ -542,7 +544,7 @@ impl Session {
         self: &Arc<Self>,
         settings: &Settings,
         offer: Offer<'_>,
-        decoded: Option<&mut DecodedMessages>,
+        decoded: Option<&mut RequestMessages>,
     ) -> Request {
         self.request_snapshot(&settings.provider, &settings.model, offer, decoded)
             .0
@@ -577,14 +579,16 @@ impl Session {
         provider: &str,
         model: &str,
         offer: Offer<'_>,
-        decoded: Option<&mut DecodedMessages>,
+        decoded: Option<&mut RequestMessages>,
     ) -> (Request, Range<usize>, u64) {
-        let (session, conversation, records, notice, has_goal, working_goal, through) = {
+        let (session, conversation, records, repeated, notice, has_goal, working_goal, through) = {
             let owner = lock(&self.inner);
+            let start = owner.state.conversation_start(provider, model);
             (
                 owner.state.session.clone(),
                 owner.state.conversation_records(provider, model),
-                owner.state.conversation_start(provider, model)..owner.state.message_records.len(),
+                start..owner.state.message_records.len(),
+                owner.state.repeated_skills(start),
                 owner
                     .state
                     .compacted_turn_notice(provider, model)
@@ -602,10 +606,7 @@ impl Session {
             )
         };
         // the records decode outside the session's lock.
-        let messages = match decoded {
-            Some(decoded) => conversation.decode_reusing(decoded),
-            None => conversation.decode(),
-        };
+        let messages = RequestMessages::project(self, decoded, conversation, &records, repeated);
         // the prompt names only the tools this request offers.
         let lab = self.config.prompt_lab.as_deref();
         let (mut instructions, specs) = match offer {
@@ -798,7 +799,7 @@ impl Session {
         let goal_continuation = self.is_goal_continuation();
         let mut wrap_up = false;
         // each call sends the whole conversation; decode a record once.
-        let mut decoded = DecodedMessages::default();
+        let mut decoded = RequestMessages::default();
         let effective_model = provider.model();
         let tool_preambles = provider.supports_commentary_phase();
         loop {

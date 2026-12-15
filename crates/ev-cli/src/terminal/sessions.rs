@@ -1,10 +1,11 @@
-//! Session listings appended by /resume.
-use std::cmp::Reverse;
+//! Session listings for /resume and terminal output from ev sessions.
+use std::{cmp::Reverse, ops::Range};
 
 use ev_client::SessionInfo;
+use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{Ui, Update, editor, requests::Lane};
+use super::{Ui, Update, editor, feed, requests::Lane};
 use crate::selection::single_line;
 
 const RECENT: usize = 8;
@@ -32,11 +33,17 @@ struct Row {
     id: String,
     here: bool,
     details: String,
+    focus: Option<(usize, Range<usize>)>,
 }
 
 impl Listing {
     fn new(sessions: &[SessionInfo], current: &str, all: bool, phrase: Option<&str>) -> Self {
         let matches = phrase.map(crate::selection::search_phrase);
+        let folded_query = if all {
+            None
+        } else {
+            phrase.map(|phrase| unicase::UniCase::new(phrase.trim()).to_folded_case())
+        };
         let mut selected = sessions
             .iter()
             .filter_map(|session| {
@@ -77,10 +84,15 @@ impl Listing {
                         title
                     }
                 });
+                let status = single_line(&session.status);
+                let focus = folded_query.as_deref().and_then(|query| {
+                    match_range(&title, query).map(|range| (status.len() + 2, range))
+                });
                 Row {
                     id: single_line(id),
                     here: session.id == current,
-                    details: format!("{}  {title}", single_line(&session.status)),
+                    details: format!("{status}  {title}"),
+                    focus,
                 }
             })
             .collect();
@@ -136,6 +148,14 @@ impl Listing {
                 let visible = editor::fit(&row.details, budget);
                 if visible.len() == row.details.len() {
                     line.push_str(&visible);
+                } else if let Some((offset, range)) = &row.focus {
+                    let (status, field) = row.details.split_at(*offset);
+                    let mut space = budget;
+                    if status.width() + field[range.clone()].width() <= budget {
+                        line.push_str(status);
+                        space -= status.width();
+                    }
+                    line.push_str(&match_excerpt(field, range.clone(), space));
                 } else {
                     line.push_str(&editor::fit(&row.details, budget - 1));
                     line.push('…');
@@ -165,6 +185,244 @@ impl Listing {
     }
 }
 
+// keep full IDs for copying across machines. /resume can resolve
+// shorter prefixes against a single server.
+pub(crate) struct SessionRows {
+    width: usize,
+    color: bool,
+    query: String,
+}
+
+impl SessionRows {
+    pub(crate) fn for_stdout(stdout: &std::io::StdoutLock<'_>, search: &str) -> Self {
+        let (columns, color) = super::stdout_style(stdout);
+        Self::new(columns, color, search)
+    }
+
+    fn new(columns: usize, color: bool, search: &str) -> Self {
+        Self {
+            width: columns.saturating_sub(1),
+            color,
+            query: unicase::UniCase::new(search.trim()).to_folded_case(),
+        }
+    }
+
+    pub(crate) fn render(&self, session: &SessionInfo, machine: &str) -> String {
+        let safe = |value: &str| super::display_text(&single_line(value));
+        let updated = crate::time::session(&session.updated);
+        let status = safe(&session.status);
+        let title = safe(session.display_title());
+        let directory = safe(&session.cwd);
+        let query = (!self.query.is_empty()).then_some(self.query.as_str());
+        let title_hit = query.and_then(|q| match_range(&title, q));
+        let path_first = title.trim().is_empty() || (query.is_some() && title_hit.is_none());
+        let (primary, secondary, hit) = if path_first {
+            let matched = query.and_then(|q| match_range(&directory, q));
+            (&directory, &title, matched)
+        } else {
+            (&title, &directory, title_hit)
+        };
+        let style = match status.as_str() {
+            "approval" | "question" => "1;33",
+            "running" | "provisioning" => "36",
+            _ => "2",
+        };
+        // move the time to the details if it would crowd out the match.
+        let wide = self.width >= 44
+            && hit.as_ref().is_none_or(|range| {
+                primary[range.clone()].width() + updated.width() + status.width().max(8) + 4
+                    <= self.width
+            });
+        let heading = if wide {
+            format!("{updated}  {status:<8}")
+        } else {
+            status
+        };
+        let space = self.width.saturating_sub(heading.width() + 2);
+        let mut lines = Vec::new();
+        let first = if space < 6 {
+            lines.push(feed::paint(&heading, style, self.color));
+            Self::excerpt(primary, hit, self.width, path_first)
+        } else {
+            let preview = Self::excerpt(primary, hit, space, path_first);
+            format!(
+                "{}  {}",
+                feed::paint(&heading, style, self.color),
+                feed::paint(&preview, "1", self.color)
+            )
+        };
+        lines.push(first);
+        let id = safe(&session.id);
+        let machine = self.machine(safe(machine));
+        let access = safe(&session.permissions);
+        let mut info = String::new();
+        let gap = if self.width >= 54 { "  " } else { " " };
+        for field in [
+            id.as_str(),
+            if wide { "" } else { &updated },
+            &machine,
+            &access,
+        ] {
+            if field.is_empty() {
+                continue;
+            }
+            if !info.is_empty() {
+                if info.width() + gap.len() + field.width() > self.width {
+                    lines.push(std::mem::take(&mut info));
+                } else {
+                    info.push_str(gap);
+                }
+            }
+            info.push_str(field);
+        }
+        let space = self.width.saturating_sub(info.width() + 2);
+        if !secondary.is_empty() && secondary != primary {
+            // identical titles are common across checkouts. give the
+            // directory its own line if no useful suffix fits beside the ID.
+            let budget = if space < 8 {
+                lines.push(std::mem::take(&mut info));
+                self.width.saturating_sub(2)
+            } else {
+                space
+            };
+            let preview = Self::excerpt(secondary, None, budget, !path_first);
+            info.push_str("  ");
+            info.push_str(&feed::paint(&preview, "2", self.color));
+        }
+        lines.push(info);
+        if let Some(parent) = &session.parent {
+            let machine = safe(&parent.machine);
+            let label = if machine.is_empty() {
+                "parent".into()
+            } else {
+                self.machine(format!("parent on {machine}"))
+            };
+            let id = safe(&parent.session);
+            let sep = if label.width() + 2 + id.width() <= self.width {
+                "  "
+            } else {
+                "\n"
+            };
+            lines.push(feed::paint(&format!("{label}{sep}{id}"), "2", self.color));
+        }
+        lines.join("\n")
+    }
+
+    fn machine(&self, name: String) -> String {
+        if name.width() <= self.width {
+            return name;
+        }
+        let head = editor::fit(&name, self.width / 2);
+        let tail = editor::fit_status_tail(&name, self.width, head.width() + 1);
+        format!("{head}…{tail}")
+    }
+
+    fn excerpt(field: &str, hit: Option<Range<usize>>, space: usize, path: bool) -> String {
+        if space == 0 {
+            return String::new();
+        }
+        if path && field.width() > space {
+            let tail = editor::fit_status_tail(field, space, 1);
+            let needed = hit.as_ref().map_or(0, |range| field.len() - range.start);
+            if tail.len() >= needed {
+                let tail = tail
+                    .find('/')
+                    .map(|i| &tail[i..])
+                    .filter(|s| s.len() >= needed && s.width() * 2 >= tail.width())
+                    .unwrap_or(tail);
+                return format!("…{tail}");
+            }
+            // many projects can match the same parent. keep the leaf visible too.
+            if let Some(hit) = &hit
+                && let Some((_, leaf)) = field[hit.end..].rsplit_once('/')
+                && !leaf.is_empty()
+                && field[hit.clone()].width() + leaf.width() + 3 <= space
+            {
+                let before = &field[..hit.end];
+                let shown = editor::fit_status_tail(before, space, leaf.width() + 3);
+                if shown.len() >= hit.len() {
+                    let leading = if shown.len() < before.len() {
+                        "…"
+                    } else {
+                        ""
+                    };
+                    return format!("{leading}{shown}…/{leaf}");
+                }
+            }
+        }
+        if let Some(hit) = hit {
+            return match_excerpt(field, hit, space);
+        }
+        feed::clipped_row(field, space).map_or_else(
+            || field.to_owned(),
+            |short| {
+                let words = short
+                    .rsplit_once(' ')
+                    .map(|(s, _)| s)
+                    .filter(|s| s.width() * 4 >= short.width() * 3)
+                    .unwrap_or(short);
+                format!("{words}…")
+            },
+        )
+    }
+}
+
+// map folded bytes back to whole graphemes, including case-fold expansions.
+fn match_range(text: &str, query: &str) -> Option<Range<usize>> {
+    let folded = unicase::UniCase::new(text).to_folded_case();
+    let start = folded.find(query)?;
+    let end = start + query.len();
+    if text.is_ascii() {
+        return Some(start..end);
+    }
+    let mut offset = 0;
+    let mut first = None;
+    for (at, grapheme) in text.grapheme_indices(true) {
+        let next = offset + unicase::UniCase::new(grapheme).to_folded_case().len();
+        if first.is_none() && next > start {
+            first = Some(at);
+        }
+        if next >= end {
+            return Some(first?..at + grapheme.len());
+        }
+        offset = next;
+    }
+    None
+}
+
+fn match_excerpt(text: &str, matched: Range<usize>, budget: usize) -> String {
+    if budget == 0 {
+        return String::new();
+    }
+    let hit = &text[matched.clone()];
+    let width = hit.width();
+    if width > budget {
+        return format!("{}…", editor::fit(hit, budget - 1));
+    }
+    // share context between both sides so different suffixes stay visible.
+    let spare = budget - width;
+    let edges = usize::from(matched.start > 0) + usize::from(matched.end < text.len());
+    let context = spare.saturating_sub(edges);
+    let after = editor::fit(&text[matched.end..], context.div_ceil(2));
+    let before = editor::fit_status_tail(&text[..matched.start], context, after.width());
+    let start = matched.start - before.len();
+    let leading = start > 0 && spare > 0;
+    let available = budget - usize::from(leading);
+    let mut excerpt = if leading { "…".into() } else { String::new() };
+    if available == 0 {
+        return excerpt;
+    }
+    let rest = &text[start..];
+    let shown = editor::fit(rest, available);
+    if shown.len() < rest.len() && (available > width || shown.len() < hit.len()) {
+        excerpt.push_str(&editor::fit(rest, available - 1));
+        excerpt.push('…');
+    } else {
+        excerpt.push_str(&shown);
+    }
+    excerpt
+}
+
 // every row can match during /resume ID, including those outside the recent list.
 fn prefix<'a>(session: &'a SessionInfo, sessions: &[SessionInfo]) -> &'a str {
     let id = &session.id;
@@ -190,6 +448,137 @@ fn prefix<'a>(session: &'a SessionInfo, sessions: &[SessionInfo]) -> &'a str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn terminal_listing(columns: usize, search: &str, session: &SessionInfo) -> String {
+        super::SessionRows::new(columns, false, search).render(session, "local")
+    }
+
+    #[test]
+    fn session_rows_keep_full_ids_and_distinguish_titles_from_directory_matches() {
+        let id = "abcde012300000000000000000000001";
+        let mut session = row(id, 1, &format!("Plan {}", "more ".repeat(60)));
+        session.cwd = format!("/work/{}Straße/{}", "one/".repeat(40), "two/".repeat(20));
+        session.permissions = "full-access".into();
+        for columns in [32, 40, 52, 80, 120] {
+            let shown = terminal_listing(columns, "", &session);
+            assert!(
+                shown.contains(id)
+                    && shown.contains("Plan")
+                    && shown.contains("local")
+                    && shown.contains("full-access"),
+                "{shown}"
+            );
+            assert!(
+                shown
+                    .lines()
+                    .all(|line| line.width() < columns || line == id),
+                "{shown}"
+            );
+            if columns >= 80 {
+                assert_eq!(shown.lines().count(), 2, "{shown}");
+            }
+            let filtered = terminal_listing(columns, "STRASSE", &session);
+            assert!(
+                filtered.lines().next().unwrap().contains("Straße"),
+                "{filtered}"
+            );
+        }
+        session.title.clear();
+        session.cwd = "/work/projects/samples/terminal".into();
+        assert!(
+            terminal_listing(32, "", &session)
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with("terminal")
+        );
+    }
+
+    #[test]
+    fn narrow_terminal_rows_distinguish_equal_titles_and_preserve_the_id() {
+        let id = "abcde012300000000000000000000001";
+        let mut session = row(id, 1, "Run the tests");
+        session.permissions = "full-access".into();
+        for columns in [32, 52] {
+            for project in ["guide", "pricing"] {
+                session.cwd = format!("/work/{}projects/{project}", "sub/".repeat(20));
+                let shown = terminal_listing(columns, "", &session);
+                assert!(
+                    shown.contains(id)
+                        && shown.contains("Run the tests")
+                        && shown.contains(project),
+                    "{shown}"
+                );
+                assert!(
+                    shown
+                        .lines()
+                        .all(|line| line.width() < columns || line == id),
+                    "{shown}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_machines_and_pod_contexts_do_not_wrap_into_the_next_row() {
+        let session = row("abcde012300000000000000000000001", 1, "Run the tests");
+        let machine = format!("builder/{}east", "us-".repeat(40));
+        let shown = SessionRows::new(40, false, "").render(&session, &machine);
+        assert!(shown.lines().all(|line| line.width() < 40), "{shown}");
+        assert!(
+            shown.contains("builder/") && shown.contains('…') && shown.contains("east"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn directory_search_keeps_the_distinct_project_after_a_shared_match() {
+        let mut session = row("abcde012300000000000000000000001", 1, "");
+        for name in ["sample", "pricing"] {
+            session.cwd = format!(
+                "/work/shared-directory/{}projects/{name}",
+                "nested/".repeat(30)
+            );
+            let shown = terminal_listing(35, "shared-directory", &session);
+            let first = shown.lines().next().unwrap();
+            assert!(
+                first.contains("shared-directory") && first.ends_with(name),
+                "{shown}"
+            );
+            assert!(first.width() < 35, "{shown}");
+        }
+    }
+
+    #[test]
+    fn session_rows_keep_parent_context_and_sanitize_before_fitting() {
+        let id = "abcde012300000000000000000000001";
+        let parent = "abcde012300000000000000000000002";
+        let mut session = row(
+            id,
+            1,
+            &format!("{}\u{202e}界e\u{301}abc\na\tb\x1b", "news ".repeat(30)),
+        );
+        session.parent = Some(ev_protocol::Parent {
+            session: parent.into(),
+            machine: "builder".into(),
+            call: "call".into(),
+        });
+        for width in [32, 52, 80, 120] {
+            let shown = super::SessionRows::new(width, false, "界E\u{301}")
+                .render(&session, "remote/cluster");
+            assert!(
+                shown.contains(id)
+                    && shown.contains(parent)
+                    && shown.contains("builder")
+                    && shown.contains("remote/cluster"),
+                "{shown}"
+            );
+            assert!(
+                shown.contains("界e\u{301}") && !shown.contains(['\x1b', '\t', '\u{202e}']),
+                "{shown}"
+            );
+        }
+    }
 
     fn listing(sessions: &[SessionInfo], current: &str, all: bool, columns: u16) -> String {
         Listing::new(sessions, current, all, None).render(columns)
@@ -326,6 +715,105 @@ mod tests {
             Listing::new(&rows, here, false, Some("strasse review")).render(80),
             "No matching sessions."
         );
+    }
+
+    #[test]
+    fn compact_search_shows_title_and_directory_matches() {
+        let id = "12345678000000000000000000000000";
+        let title = row(
+            id,
+            1,
+            "Read crates/ev-cli/src/terminal/file_picker.rs carefully",
+        );
+        let all = Listing::new(std::slice::from_ref(&title), id, true, Some("file_picker"));
+        assert_eq!(
+            all.render(52),
+            format!("{id} (here)  idle  Read crates/ev-cli/src/terminal/file_picker.rs carefully")
+        );
+        let result = Listing::new(&[title], id, false, Some("file_picker")).render(52);
+        let line = result.lines().nth(1).unwrap();
+        assert!(line.starts_with("12345678 (here)  idle  "), "{line}");
+        assert!(line.contains("file_picker"), "{line}");
+        assert!(line.contains('…'), "{line}");
+
+        let mut directory = row(id, 1, "unrelated");
+        directory.cwd = "/a/very/long/directory/component/sample/project".into();
+        let result = Listing::new(&[directory], "", false, Some("sample")).render(40);
+        let line = result.lines().nth(1).unwrap();
+        assert!(line.starts_with("12345678  idle  "), "{line}");
+        assert!(line.contains("sample"), "{line}");
+        assert!(line.contains('…'), "{line}");
+    }
+
+    #[test]
+    fn a_narrow_current_session_spends_status_cells_on_the_match() {
+        let id = "12345678000000000000000000000000";
+        let rows = [row(id, 1, "Inspect a long path/to/sample/project")];
+        let list = Listing::new(&rows, id, false, Some("sample"));
+        assert_eq!(
+            list.render(27).lines().nth(1),
+            Some("12345678 (here)  …sample…")
+        );
+        for columns in 25..=54 {
+            let text = list.render(columns);
+            let row = text.lines().nth(1).unwrap();
+            assert!(row.starts_with("12345678 (here)  "), "{row}");
+            assert!(row.contains("sample"), "{columns}: {row}");
+            assert!(row.width() + 2 <= usize::from(columns), "{columns}: {row}");
+            assert_eq!(row.contains("idle  "), columns >= 31, "{columns}: {row}");
+        }
+    }
+
+    #[test]
+    fn nearby_suffixes_distinguish_matches_with_a_common_prefix() {
+        for suffix in ["one", "two"] {
+            let text = format!("read the same long path/to/needle-{suffix}");
+            let range = match_range(&text, "needle").unwrap();
+            let excerpt = match_excerpt(&text, range, 16);
+            assert!(excerpt.ends_with(&format!("needle-{suffix}")), "{excerpt}");
+        }
+        for text in ["needle followed by text", "前👩‍🔧 and then needle"] {
+            let range = match_range(text, "needle").unwrap();
+            for cells in 6..30 {
+                let excerpt = match_excerpt(text, range.clone(), cells);
+                assert!(excerpt.contains("needle"), "{cells}: {excerpt}");
+                assert!(excerpt.width() <= cells, "{cells}: {excerpt}");
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_graphemes_do_not_hide_the_following_match() {
+        let text = format!("long prefix a{}needle", "\u{301}".repeat(10_000));
+        let hit = match_range(&text, "needle").unwrap();
+        assert_eq!(match_excerpt(&text, hit, 9), "…needle");
+        let zero_width = "x\u{200b}end";
+        assert_eq!(match_excerpt(zero_width, 1..4, 1), "…");
+    }
+
+    #[test]
+    fn compact_search_handles_fold_expansions_graphemes_and_tiny_widths() {
+        let id = "12345678000000000000000000000000";
+        let title = row(id, 1, "a long prefix with 👩‍🔧 Straße and suffix");
+        let result = Listing::new(&[title], "", false, Some("STRASSE"));
+        let line = result.render(32).lines().nth(1).unwrap().to_owned();
+        assert!(line.contains("Straße"), "{line}");
+        assert!(line.starts_with("12345678  idle  "), "{line}");
+        assert!(line.width() <= 30, "{line}");
+        for columns in 1..32 {
+            let rendered = result.render(columns);
+            let line = rendered.lines().nth(1).unwrap();
+            assert!(line.contains("12345678"), "{columns}: {line}");
+            assert!(!line.contains('\u{fffd}'), "{columns}: {line}");
+        }
+        let text = "前👩‍🔧Straße界後";
+        let range = match_range(text, "strasse界").unwrap();
+        assert_eq!(&text[range.clone()], "Straße界");
+        assert_eq!(match_excerpt(text, range.clone(), 8), "Straße界");
+        let cjk = match_range(text, "界").unwrap();
+        assert_eq!(match_excerpt(text, cjk, 1), "…");
+        let partial_expansion = match_range(text, "ss").unwrap();
+        assert_eq!(&text[partial_expansion], "ß");
     }
 
     #[test]

@@ -180,7 +180,7 @@ cargo test --release -p ev-session --features perf --lib -- \
 A new integration test of `ev-desk` is a new module of the combined binary:
 `crates/ev-desk/tests/desk/<name>.rs` plus one `mod <name>;` line in
 `crates/ev-desk/tests/desk/main.rs`, in alphabetical order. The same holds for
-`ev-ui` (`tests/ui/`) and `ev-live` (`tests/live/`). Only a test that needs
+`ev-live` (`tests/live/`). Only a test that needs
 its own process (a global allocator, an allocation trap, a re-run of the test
 binary) is a separate target, and it says why in its first lines.
 
@@ -192,29 +192,29 @@ make view-check view-test
 
 `make check` runs formatting, crate-boundary checks, and strict clippy
 across all targets and features. `make test` covers the entire workspace.
-`test-short` skips the nine viewer crates (`ev-desk`, `ev-ui`, `ev-live`,
-`ev-host`, `ev-draw`, `ev-gauge`, `ev-raster`, `ev-fonts`, and `ev-edit`); it
-does not replace the full gate. `view-check` and `view-test` select the same
-nine crates. Focused iteration uses Cargo:
+`test-short` skips the five crates selected by `view-check` and `view-test`
+(`ev-desk`, `ev-live`, `ev-raster`, `ev-visuals`, and `ev-edit`).
+Run the toolkit tests in the [ev-ui repository](https://github.com/cirocosta/ev-ui).
+Keep all five toolkit dependencies on one revision when upgrading.
+Focused iteration uses Cargo.
 
 ```sh
 cargo test -p ev-session
 cargo test -p ev-client
 cargo test -p ev-voice
 cargo test -p ev-live --lib -- --nocapture
-cargo test -p ev-ui --lib -- --nocapture
 cargo test -p ev-desk -- --nocapture
 cargo test -p ev-desk --all-features --test desk composer::   # one module
 cargo test -p ev-desk --all-features --test desk composer::NAME -- --exact   # one test
 ```
 
-The integration tests of `ev-desk`, `ev-ui` and `ev-live` are one binary per
-crate (`crates/ev-desk/tests/desk/main.rs`, `crates/ev-ui/tests/ui/main.rs`,
+The integration tests of `ev-desk` and `ev-live` are one binary per
+crate (`crates/ev-desk/tests/desk/main.rs` and
 `crates/ev-live/tests/live/main.rs`), with one module per former file. A test
 binary links the whole crate stack, so one per file cost gigabytes of disk.
 Add a test as a module and one `mod` line, in alphabetical order. The test
-name is `module::name`: `cargo test -p ev-ui --all-features --test ui
-layout::`. A test that installs a global allocator, or that needs a process
+name is `module::name`: `cargo test -p ev-desk --all-features --test desk
+composer::`. A test that installs a global allocator, or that needs a process
 to itself, stays a target of its own and says why in its first lines.
 
 For the native computer helper and the Swift test fixtures, use [SwiftFormat
@@ -237,8 +237,8 @@ them. Keep session and card policy in the application, not reusable
 components.
 
 When changing feed rows, cards, or styling, use the synthetic showcase on
-macOS with `ev desk showcase` from an install or `cargo run -p ev-desk -- showcase`
-from the checkout. It helps compare
+macOS with `cargo run -p ev-desk -- showcase` (`make view` builds the same
+binary as `ev-view`, so `ev-view showcase` also works). It helps compare
 states, widths, and appearances without running tools or models, and
 `showcase --auto` takes numbered poses; see
 [ev-desk architecture](docs/ev-desk/README.md#status). Use it alongside
@@ -298,7 +298,7 @@ keep the clock running.
 Include the performance table in the PR. The harness is `ev-gauge`; the
 cases are in [perf.rs](crates/ev-desk/src/perf.rs) and in the `perf.rs` of
 each viewer crate (for example [ev-live](crates/ev-live/src/perf.rs) and
-[ev-ui](crates/ev-ui/src/perf.rs)). Do not raise budgets to hide a
+[ev-ui](https://github.com/cirocosta/ev-ui/blob/main/crates/ev-ui/src/perf.rs)). Do not raise budgets to hide a
 regression. `make view-perf-baseline` changes the expected baseline only
 for an intentional, explained change. The baseline is
 [desk-baseline.json](perf/desk-baseline.json); [perf/README.md](perf/README.md)

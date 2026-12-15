@@ -5,7 +5,7 @@ and a middle area of columns and tabs that shows them. Read this page to
 find a session, open several side by side, start a new one, and learn what
 the viewer remembers between launches.
 
-The smallest example: run `ev open`, click a session in the sidebar to
+The smallest example: run `ev view`, click a session in the sidebar to
 open it in a tab, and press Cmd-N to start a new one. A session is one
 unit of agent work that lives on an ev server. Tabs only show sessions:
 closing a tab, or quitting the viewer, does not stop or archive one.
@@ -162,7 +162,7 @@ To open an existing session, use any of these:
 
 - Click its row in the sidebar.
 - Press Cmd-K and pick it in the palette; see [Commands](commands.md).
-- Run `ev desk session ID` in a terminal; see [Viewer overview](README.md).
+- Run `ev view open ID` in a terminal; see [Viewer overview](README.md).
 - Press Cmd-J to jump to the next session that needs you. When none does,
   the viewer reports `Nothing needs you`.
 
@@ -173,7 +173,7 @@ To create a session:
 | Cmd-N, **New**, or **Go > Home** | The new session page: a message box that asks "What would you like to do?". Type `@` to add a project, a directory, or working copies. Use [Sources](session-sources.md) for named Git, GitHub PR, or Jira inputs. `/plan` or `/goal` and a space turn the box into that mode, as in a session. Opening the page creates nothing on a server; choose **Start** or send a message to create a session. |
 | Cmd-Shift-N, or **More > New in directory...** | The new directory session page. Choose the machine, then **Start without a project** (the session gets its own persistent folder on that machine) or enter an absolute path, or one under `~`, and choose **Start in directory**. |
 | `/new` in a session's message box | A session in the same directory as the current one. |
-| `ev desk start DIR` in a terminal | A session on the local server in `DIR`. |
+| `ev view DIR` in a terminal | A session on the local server in `DIR`. |
 
 **New** carries the current project and machine filters into the new
 session page. While a server prepares a new session, the page lets you

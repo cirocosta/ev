@@ -2,7 +2,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::ops::ControlFlow;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
@@ -23,7 +23,6 @@ const COMMANDS: &[&str] = &[
     "close",
     "compute",
     "decide",
-    "desk",
     "dictate",
     "help",
     "machines",
@@ -41,6 +40,7 @@ const COMMANDS: &[&str] = &[
     "stop",
     "top",
     "version",
+    "view",
     "vm",
     "volumes",
 ];
@@ -104,10 +104,7 @@ pub fn run(input: &[String]) -> Result<()> {
         "remote" => App::remote(rest),
         "pair" => crate::pair::run(rest),
         "open" => App::open(rest),
-        "desk" => App::desk(rest),
-        "view" => Err(Error::Usage(
-            "use ev open for files and ev desk for desktop session commands".into(),
-        )),
+        "view" => App::view(rest),
         crate::view::APP_SERVER => App::app_server(rest),
         crate::login_path::REFRESH => Ok(crate::login_path::refresh(
             &Paths::find()?.state,
@@ -147,9 +144,38 @@ pub struct App {
 /// and the remote it is on, as `--remote` takes it; empty for local.
 pub type Located = (Client, SessionInfo, String);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalServer {
+    UpgradeIdle,
+    StartIfMissing,
+    Observe,
+}
+
 struct ListedSession<'a> {
     machine: &'a str,
     session: SessionInfo,
+}
+
+fn session_statuses(args: &Args) -> Result<Vec<&str>> {
+    if !args.has("status") {
+        return Ok(Vec::new());
+    }
+    let allowed = [
+        "idle",
+        "running",
+        "approval",
+        "question",
+        "closed",
+        "provisioning",
+    ];
+    let statuses = args.get("status").split(',').collect::<Vec<_>>();
+    if statuses.iter().any(|status| !allowed.contains(status)) {
+        return Err(Error::Usage(format!(
+            "--status must be a comma-separated list of {}",
+            allowed.join(",")
+        )));
+    }
+    Ok(statuses)
 }
 
 impl ListedSession<'_> {
@@ -162,13 +188,20 @@ impl ListedSession<'_> {
             .then_with(|| self.session.id.cmp(&other.session.id))
     }
 
-    fn write(&self, out: &mut impl Write) -> std::io::Result<()> {
+    fn write(
+        &self,
+        out: &mut impl Write,
+        layout: Option<&terminal::SessionRows>,
+    ) -> std::io::Result<()> {
         let session = &self.session;
         // a pod session runs on its machine's cluster context.
         let machine = session.pod.as_ref().map_or_else(
             || single_line(self.machine),
             |pod| single_line(&format!("{}/{}", self.machine, pod.context)),
         );
+        if let Some(layout) = layout {
+            return writeln!(out, "{}", layout.render(session, &machine));
+        }
         writeln!(
             out,
             "{}\t{machine}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -228,12 +261,29 @@ impl App {
     }
 
     pub fn connect(&self, remote: &str) -> Result<Client> {
-        self.connect_to(remote, false)
+        self.connect_to(remote, LocalServer::UpgradeIdle)
     }
 
-    pub(super) fn local_for_attach(&self, passive: bool) -> Result<Client> {
-        if !passive {
-            return self.paths.local(&self.client_id, true);
+    // replacing a compatible daemon disconnects readers and resets its counters.
+    pub(super) fn connect_for_read(&self, remote: &str) -> Result<Client> {
+        self.connect_to(remote, LocalServer::StartIfMissing)
+    }
+
+    // an attached client can outlive its executable and the original
+    // server. never replace a newer daemon from inside that client.
+    pub(super) fn local_while_attached(&self, passive: bool) -> Result<Client> {
+        self.local(if passive {
+            LocalServer::Observe
+        } else {
+            LocalServer::StartIfMissing
+        })
+    }
+
+    fn local(&self, mode: LocalServer) -> Result<Client> {
+        if mode != LocalServer::Observe {
+            return self
+                .paths
+                .local(&self.client_id, mode == LocalServer::UpgradeIdle);
         }
         // a watcher must never start a daemon or replace a quiet controller's.
         let client = self.paths.client(&self.client_id);
@@ -241,7 +291,7 @@ impl App {
         Ok(client)
     }
 
-    fn connect_to(&self, remote: &str, observe: bool) -> Result<Client> {
+    fn connect_to(&self, remote: &str, mode: LocalServer) -> Result<Client> {
         if let Some(directory) = remote.strip_prefix("vm:") {
             if directory.is_empty() {
                 return Err(Error::Usage("vm: requires a state directory".into()));
@@ -251,8 +301,8 @@ impl App {
             return Ok(client);
         }
         if remote.is_empty() || remote == "local" {
-            return match self.local_for_attach(observe) {
-                Err(Error::Client(error)) if observe && crate::paths::absent(&error) => {
+            return match self.local(mode) {
+                Err(Error::Client(error)) if mode == LocalServer::Observe && crate::paths::absent(&error) => {
                     Err(Error::Message(
                         "no local server is listening. Run ev serve in another terminal, or pass --remote NAME to watch a configured remote.".into(),
                     ))
@@ -274,7 +324,7 @@ impl App {
             check(&client).map_err(|error| Error::Message(format!("remote {name}: {error}")))?;
             return Ok(client);
         }
-        let local = self.local_for_attach(observe)?;
+        let local = self.local(mode)?;
         let machine = local
             .machines()?
             .into_iter()
@@ -291,6 +341,14 @@ impl App {
     }
 
     pub fn locate(&self, args: &Args, reference: &str) -> Result<Located> {
+        self.locate_with(args, reference, LocalServer::UpgradeIdle)
+    }
+
+    pub(super) fn locate_reusing_server(&self, args: &Args, reference: &str) -> Result<Located> {
+        self.locate_with(args, reference, LocalServer::StartIfMissing)
+    }
+
+    fn locate_with(&self, args: &Args, reference: &str, mode: LocalServer) -> Result<Located> {
         // an unset "$ID" in a script must not reach the newest session.
         if reference.is_empty() {
             return Err(Error::Usage(
@@ -298,7 +356,14 @@ impl App {
             ));
         }
         let remote = args.get("remote");
-        let client = self.connect_to(remote, args.flag("observe"))?;
+        let client = self.connect_to(
+            remote,
+            if args.flag("observe") {
+                LocalServer::Observe
+            } else {
+                mode
+            },
+        )?;
         let cwd = if reference == "last" {
             self.cwd(&client, args)?
         } else {
@@ -468,11 +533,11 @@ impl App {
         let app = Self::find()?;
         let output = match (verb.as_str(), args.words.as_slice()) {
             ("list", [session]) => {
-                let client = app.connect_to(args.get("remote"), true)?;
+                let client = app.connect_to(args.get("remote"), LocalServer::Observe)?;
                 serde_json::to_string_pretty(&client.questions(session)?)
             }
             ("show", [session, question]) => {
-                let client = app.connect_to(args.get("remote"), true)?;
+                let client = app.connect_to(args.get("remote"), LocalServer::Observe)?;
                 serde_json::to_string_pretty(&client.question(session, question)?)
             }
             ("reply" | "resume" | "close", []) => {
@@ -495,7 +560,7 @@ impl App {
                     },
                     take_control: args.flag("take-control"),
                 };
-                let client = app.connect_to(args.get("remote"), true)?;
+                let client = app.connect_to(args.get("remote"), LocalServer::Observe)?;
                 serde_json::to_string_pretty(&client.question_operation(&request)?)
             }
             _ => return Err(Error::Usage("questions list needs a session ID; show needs session and question IDs; mutations use --target".into())),
@@ -616,30 +681,15 @@ impl App {
         let args = Args::plain(
             input,
             &["remote", "status", "search", "last"],
-            &["top-level"],
+            &["top-level", "plain"],
         )?;
         let last_count = args.last_count()?;
         let app = Self::find()?;
         no_words(&args)?;
         let search = args.get("search").trim();
         let matches = crate::selection::search_phrase(search);
-        let statuses = args.get("status").split(',').collect::<Vec<_>>();
-        if args.has("status")
-            && statuses.iter().any(|status| {
-                ![
-                    "idle",
-                    "running",
-                    "approval",
-                    "question",
-                    "closed",
-                    "provisioning",
-                ]
-                .contains(status)
-            })
-        {
-            return Err(Error::Usage("--status must be a comma-separated list of idle,running,approval,question,closed,provisioning".into()));
-        }
-        let client = app.connect(args.get("remote"))?;
+        let statuses = session_statuses(&args)?;
+        let client = app.connect_for_read(args.get("remote"))?;
         let servers = if args.get("remote").is_empty() {
             ev_client::discover(&client)?
         } else {
@@ -651,12 +701,17 @@ impl App {
                 build: String::new(),
             }]
         };
-        let mut out = std::io::stdout();
-        writeln!(
-            out,
-            "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS"
-        )?;
+        let mut out = std::io::stdout().lock();
+        let layout = (out.is_terminal() && !args.flag("plain"))
+            .then(|| terminal::SessionRows::for_stdout(&out, search));
+        if layout.is_none() {
+            writeln!(
+                out,
+                "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS"
+            )?;
+        }
         let mut recent = Vec::new();
+        let mut empty = true;
         let status_hint = args.get("status").to_owned();
         let top_level = args.flag("top-level");
         let owner_limit = last_count.filter(|_| search.is_empty());
@@ -676,7 +731,7 @@ impl App {
                 sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
             }
             for session in sessions {
-                if args.has("status") && !statuses.contains(&session.status.as_str())
+                if !statuses.is_empty() && !statuses.contains(&session.status.as_str())
                     || top_level && session.parent.is_some()
                     || !search.is_empty()
                         && !matches(&single_line(session.display_title()))
@@ -684,6 +739,7 @@ impl App {
                 {
                     continue;
                 }
+                empty = false;
                 let row = ListedSession {
                     machine: &server.machine,
                     session,
@@ -696,7 +752,7 @@ impl App {
                         recent.truncate(limit);
                     }
                 } else {
-                    row.write(&mut out)?;
+                    row.write(&mut out, layout.as_ref())?;
                 }
             }
             Ok::<_, Error>(())
@@ -704,7 +760,14 @@ impl App {
         if let Some(limit) = last_count {
             recent.sort_unstable_by(ListedSession::newest_first);
             for row in recent.into_iter().take(limit) {
-                row.write(&mut out)?;
+                row.write(&mut out, layout.as_ref())?;
+            }
+        }
+        if layout.is_some() && empty {
+            if !search.is_empty() || top_level || !statuses.is_empty() {
+                writeln!(out, "No matching sessions.")?;
+            } else {
+                writeln!(out, "No sessions listed.")?;
             }
         }
         Ok(())
@@ -946,83 +1009,86 @@ impl App {
     }
 
     fn open(input: &[String]) -> Result<()> {
-        let args = Args::plain(input, &[], &["new-window"])?;
-        let new = args.flag("new-window");
-        let forwarded = match args.words.as_slice() {
-            [] if !new => Vec::new(),
-            [path] if !path.is_empty() => {
-                let path = std::fs::canonicalize(path).map_err(|error| Error::at(path, error))?;
-                let metadata = path
-                    .metadata()
-                    .map_err(|error| Error::at(path.display(), error))?;
-                let kind = if metadata.is_file() {
-                    "file"
-                } else if metadata.is_dir() {
-                    "directory"
-                } else {
-                    return Err(Error::Message(format!(
-                        "{}: expected a file or directory",
-                        path.display()
-                    )));
-                };
-                vec![
-                    "__local".into(),
-                    kind.into(),
-                    if new { "new" } else { "reuse" }.into(),
-                    crate::utf8_path(&path)?,
-                ]
-            }
-            _ => return Err(Error::Usage("use ev open [--new-window] [PATH]".into())),
+        let args = Args::plain(input, &[], &[])?;
+        let [path] = args.words.as_slice() else {
+            return if args.words.is_empty() {
+                Self::view(&[])
+            } else {
+                Err(Error::Usage("use ev open [PATH]".into()))
+            };
         };
-        Self::find()?.start_desk(&forwarded, true)
+        let forwarded = local_open_target(path)?;
+        let app = Self::find()?;
+        #[cfg(target_os = "macos")]
+        {
+            let executable = std::env::current_exe()?;
+            let beside = executable
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("ev-view");
+            let viewer = if beside.is_file() {
+                beside
+            } else {
+                PathBuf::from("ev-view")
+            };
+            let mut command = Command::new(viewer);
+            app.paths.export(&mut command);
+            let status = command
+                .env("EV_VIEW_EXEC", "1")
+                .arg("__handoff")
+                .args(&forwarded)
+                .status()?;
+            if status.code() != Some(3) {
+                return crate::pod::exited(status);
+            }
+        }
+        app.start_viewer(&forwarded, false)
     }
 
-    fn desk(input: &[String]) -> Result<()> {
-        let Some((subcommand, rest)) = input.split_first() else {
-            return Err(Error::Usage("use ev desk session, start, settings, review, monitor, sessions, dump, showcase, perf, dictation-preview or linux-preview".into()));
-        };
-        if let [flag] = rest
-            && crate::args::help_flag(flag)
-        {
-            return Err(Error::Help);
-        }
-        let app = Self::find()?;
-        match (subcommand.as_str(), rest) {
-            ("session", [id]) if !id.starts_with('-') && !id.is_empty() => {
-                Self::desk_executable()?;
-                app.paths.local(&app.client_id, false)?;
-                app.start_desk(&["open".into(), id.clone()], true)
+    fn view(input: &[String]) -> Result<()> {
+        let replace = input.first().is_some_and(|word| word == "--exec");
+        let input = if replace { &input[1..] } else { input };
+        if input.first().is_some_and(|word| word == "__local") {
+            let mut app = Self::find()?;
+            if replace {
+                app.paths.path = crate::login_path::launch(&app.paths.state);
             }
-            ("start", rest) => {
-                let dir = crate::view::directory(&Args::plain(rest, &["resume"], &[])?)?;
-                Self::desk_executable()?;
-                let client = app.paths.local(&app.client_id, false)?;
-                let session = crate::view::session(&client, &dir, app.environment(&client))?;
+            return app.start_viewer(input, replace);
+        }
+        let preview = crate::view::linux_preview(input);
+        let launch = if preview {
+            None
+        } else {
+            crate::view::directory_args(input)?
+        };
+        let mut app = Self::find()?;
+        let launch = launch.as_ref().map(crate::view::directory).transpose()?;
+        if replace {
+            // before the server and the viewer start: both get it.
+            app.paths.path = crate::login_path::launch(&app.paths.state);
+        }
+        if preview {
+            // The preview owns its socket selection. Keep launch errors on
+            // the caller's terminal, including a missing X11 display.
+            return app.start_viewer(input, true);
+        }
+        let mut forwarded = input.to_vec();
+        if crate::view::needs_server(input) {
+            let client = app
+                .paths
+                .local(&app.client_id, !replace && !crate::view::window(input))?;
+            if let Some(directory) = launch {
+                let session = crate::view::session(&client, &directory, app.environment(&client))?;
                 writeln!(
                     std::io::stdout(),
                     "ev session {} on local | {}",
                     session.id,
                     session.cwd
                 )?;
-                app.start_desk(&["open".into(), "--local".into(), session.id], true)
+                forwarded = vec!["open".into(), "--local".into(), session.id];
             }
-            ("review", [] | [_]) => {
-                let path = std::path::absolute(rest.first().map_or(".", String::as_str))?;
-                app.start_desk(&["review".into(), crate::utf8_path(&path)?], true)
-            }
-            ("settings" | "dictation-preview", []) | ("monitor", _) => app.start_desk(input, true),
-            ("sessions" | "dump" | "showcase" | "perf", _) => {
-                if crate::view::needs_server(input) {
-                    Self::desk_executable()?;
-                    app.paths.local(&app.client_id, false)?;
-                }
-                app.start_desk(input, subcommand == "showcase")
-            }
-            ("linux-preview", _) => app.linux_preview(rest),
-            _ => Err(Error::Usage(
-                "invalid ev desk command; see ev help desk".into(),
-            )),
         }
+        app.start_viewer(&forwarded, replace)
     }
 
     /// The installed app's launch, run by its viewer off the main thread:
@@ -1042,93 +1108,81 @@ impl App {
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
-    fn desk_executable() -> Result<PathBuf> {
-        let exe = std::env::current_exe()?;
-        let bin = exe
-            .parent()
-            .ok_or_else(|| Error::Message("cannot locate the ev install".into()))?;
-        let pinned = std::fs::read_to_string(bin.join(".ev-app"))
-            .ok()
-            .map(|path| PathBuf::from(path.trim_end_matches('\n')))
-            .filter(|path| path.is_absolute());
-        let default =
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Applications/ev.app"));
-        let app = app_bundle(&exe)
-            .or(pinned)
-            .or(default)
-            .ok_or_else(|| Error::Message("cannot locate ev.app; run make install".into()))?;
-        let gui = app.join("Contents/MacOS/ev-view");
-        if !gui.is_file() {
-            return Err(Error::Message(format!(
-                "cannot find {}; run make install",
-                gui.display()
-            )));
-        }
-        Ok(gui)
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    fn desk_executable() -> Result<PathBuf> {
-        Err(Error::Message(
-            "Desk requires macOS; on Linux use ev desk linux-preview".into(),
-        ))
-    }
-
-    fn start_desk(&self, args: &[String], window: bool) -> Result<()> {
-        let gui = Self::desk_executable()?;
-        let mut command = Command::new(&gui);
-        self.paths.export(&mut command);
+    fn start_viewer(&self, args: &[String], replace: bool) -> Result<()> {
+        const VIEWER: &str = "ev-view";
+        let executable = std::env::current_exe()?;
+        // the CLI inside an installed app hands a monitoring window to Launch
+        // Services, which starts the app the way a double click does: another
+        // app instance, not a child of this process.
         #[cfg(target_os = "macos")]
-        if window {
-            let status = command.arg("__handoff").args(args).status()?;
-            if status.code() != Some(3) {
-                return crate::pod::exited(status);
-            }
-            let app = app_bundle(&gui)
-                .ok_or_else(|| Error::Message(format!("invalid app path {}", gui.display())))?;
-            return opened(launch_command(&app, &self.paths, args)?.status(), &app);
+        if !replace
+            && crate::view::monitor(args)
+            && let Some(app) = app_bundle(&executable)
+        {
+            return opened(launch_command(&app, &self.paths, args).status(), &app);
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = window;
-        crate::pod::exited(command.args(args).status()?)
-    }
-
-    fn linux_preview(&self, args: &[String]) -> Result<()> {
-        if !cfg!(target_os = "linux") {
-            return Err(Error::Usage("Linux preview requires Linux".into()));
+        let beside = executable
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(VIEWER);
+        let path = if beside.is_file() {
+            beside
+        } else {
+            PathBuf::from(VIEWER)
+        };
+        let mut command = Command::new(&path);
+        self.paths.export(&mut command);
+        if crate::view::linux_preview(args) && std::env::var_os("SDL_VIDEODRIVER").is_none() {
+            command.env("SDL_VIDEODRIVER", "x11");
         }
-        let cli = std::env::current_exe()?;
-        let mut command = linux_preview_command(
-            &cli,
-            &self.paths,
-            args,
-            std::env::var_os("SDL_VIDEODRIVER").is_none(),
-        )?;
-        Err(Error::Message(format!(
-            "cannot start the Linux preview: {}; run make linux-desk-install",
-            command.exec()
-        )))
+        command
+            .args(args)
+            .env("EV_BIN", &executable)
+            .env_remove("EV_VIEW_EXEC");
+        let unstarted = |error: std::io::Error| {
+            Error::Message(format!(
+                "cannot start {VIEWER}: {error}; install it beside ev or on PATH"
+            ))
+        };
+        if replace {
+            command.env("EV_VIEW_EXEC", "1");
+            return Err(unstarted(command.exec()));
+        }
+        if crate::view::window(args) {
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(crate::view::stderr(&self.paths.state))
+                .process_group(0)
+                .spawn()
+                .map_err(unstarted)?;
+            return Ok(());
+        }
+        crate::pod::exited(command.status().map_err(unstarted)?)
     }
 }
 
-/// The Linux preview lives in libexec beside the CLI's bin directory.
-fn linux_preview_command(
-    cli: &Path,
-    paths: &Paths,
-    args: &[String],
-    default_driver: bool,
-) -> Result<Command> {
-    let bin = cli
-        .parent()
-        .ok_or_else(|| Error::Message("cannot locate the ev install".into()))?;
-    let mut command = Command::new(bin.join("../libexec/ev/ev-view"));
-    paths.export(&mut command);
-    command.arg("--linux-preview").args(args);
-    if default_driver {
-        command.env("SDL_VIDEODRIVER", "x11");
-    }
-    Ok(command)
+fn local_open_target(path: &str) -> Result<Vec<String>> {
+    let resolved = std::fs::canonicalize(path).map_err(|error| Error::at(path, error))?;
+    let metadata = resolved
+        .metadata()
+        .map_err(|error| Error::at(resolved.display(), error))?;
+    let kind = if metadata.is_file() {
+        "file"
+    } else if metadata.is_dir() {
+        "directory"
+    } else {
+        return Err(Error::Message(format!(
+            "{}: expected a file or directory",
+            resolved.display()
+        )));
+    };
+    Ok(vec![
+        "__local".into(),
+        kind.into(),
+        "reuse".into(),
+        crate::utf8_path(&resolved)?,
+    ])
 }
 
 /// The `.app` bundle that contains `executable`, when it is the bundle's own
@@ -1151,15 +1205,14 @@ fn app_bundle(executable: &Path) -> Option<PathBuf> {
 /// arguments. Launch Services gives an app a bare environment, so the
 /// directory the viewer's files come from, `HOME`, and the caller's `PATH`
 /// travel as `--env`. `EV_LOGIN_PATH=0` keeps the launch from asking a login
-/// shell for a `PATH` again: it is the caller's, as the CLI passes it.
+/// shell for a `PATH` again: it is the caller's, as `ev view` passes it.
 #[cfg(target_os = "macos")]
-fn launch_command(app: &Path, paths: &Paths, args: &[String]) -> Result<Command> {
+fn launch_command(app: &Path, paths: &Paths, args: &[String]) -> Command {
     let mut command = Command::new("/usr/bin/open");
     command.arg("-n").arg("-a").arg(app);
     let mut env = Vec::with_capacity(6);
     if let Some(home) = std::env::var_os("HOME") {
-        let home = std::path::absolute(Path::new(&home))?;
-        env.push(("HOME".to_owned(), home.into_os_string()));
+        env.push(("HOME".to_owned(), home));
     }
     env.push(("EV_STATE".to_owned(), paths.state.clone().into_os_string()));
     env.push(("EV_HOME".to_owned(), paths.config.clone().into_os_string()));
@@ -1183,7 +1236,7 @@ fn launch_command(app: &Path, paths: &Paths, args: &[String]) -> Result<Command>
         command.arg("--env").arg(pair);
     }
     command.arg("--args").args(args);
-    Ok(command)
+    command
 }
 
 /// How a launch through Launch Services ended: `open` reports before the app
@@ -1453,7 +1506,7 @@ pub(crate) fn resume_command(args: &Args, session: &str) -> String {
 }
 
 /// `ev VERB` on `session`, naming the remote that holds it.
-fn session_command(verb: &str, args: &Args, session: &str) -> String {
+pub(crate) fn session_command(verb: &str, args: &Args, session: &str) -> String {
     let observe = if verb == "resume" && args.flag("observe") {
         " --observe"
     } else {
@@ -2224,6 +2277,23 @@ mod environment_tests {
     use super::*;
 
     #[test]
+    fn local_open_resolves_aliases_and_rejects_missing_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("file with spaces.txt");
+        std::fs::write(&file, "test").unwrap();
+        let alias = temp.path().join("alias");
+        std::os::unix::fs::symlink(&file, &alias).unwrap();
+        let forwarded = local_open_target(alias.to_str().unwrap()).unwrap();
+        assert_eq!(&forwarded[..3], ["__local", "file", "reuse"]);
+        assert_eq!(Path::new(&forwarded[3]), file.canonicalize().unwrap());
+        assert!(local_open_target(temp.path().join("missing").to_str().unwrap()).is_err());
+        assert_eq!(
+            local_open_target(temp.path().to_str().unwrap()).unwrap()[1],
+            "directory"
+        );
+    }
+
+    #[test]
     fn return_commands_preserve_the_remote_as_one_shell_argument() {
         let remote = "vm:/tmp/O'Brien test";
         for observe in [false, true] {
@@ -2521,26 +2591,6 @@ mod tests {
     }
 
     #[test]
-    fn linux_preview_uses_the_private_binary_and_the_requested_socket() {
-        let args = ["--socket".into(), "/tmp/a b.sock".into()];
-        let command = linux_preview_command(
-            Path::new("/scratch/bin/ev"),
-            &paths(Path::new("/scratch")),
-            &args,
-            true,
-        )
-        .unwrap();
-        assert_eq!(command.get_program(), "/scratch/bin/../libexec/ev/ev-view");
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            ["--linux-preview", "--socket", "/tmp/a b.sock"]
-        );
-        assert!(command.get_envs().any(|(key, value)| {
-            key == "SDL_VIDEODRIVER" && value.is_some_and(|value| value == "x11")
-        }));
-    }
-
-    #[test]
     fn an_app_bundle_is_the_cli_inside_contents_macos() {
         assert_eq!(
             app_bundle(Path::new("/Applications/ev.app/Contents/MacOS/ev")),
@@ -2570,8 +2620,7 @@ mod tests {
             Path::new("/Applications/ev.app"),
             &paths(Path::new("/scratch")),
             &args,
-        )
-        .unwrap();
+        );
         assert_eq!(command.get_program(), "/usr/bin/open");
         let got: Vec<String> = command
             .get_args()
@@ -2584,10 +2633,7 @@ mod tests {
         ];
         if let Some(home) = std::env::var_os("HOME") {
             want.push("--env".to_owned());
-            want.push(format!(
-                "HOME={}",
-                std::path::absolute(Path::new(&home)).unwrap().display()
-            ));
+            want.push(format!("HOME={}", home.to_string_lossy()));
         }
         want.extend(
             [

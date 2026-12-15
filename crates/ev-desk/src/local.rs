@@ -8,6 +8,9 @@ use ev_live::SessionKey;
 
 #[cfg(any(target_os = "macos", test))]
 mod files;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod mac_file;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,7 +29,8 @@ pub struct Open {
 impl Open {
     pub(crate) fn valid_path(&self) -> bool {
         let path = Path::new(&self.path);
-        path.is_absolute()
+        !self.new_window
+            && path.is_absolute()
             && !self.path.contains('\0')
             && path.components().all(|part| {
                 matches!(
@@ -62,26 +66,25 @@ pub(crate) struct Workspace {
     pub(crate) explorer: crate::chrome::files::Presentation,
     pub(crate) close: Option<u64>,
     pub(crate) close_ready: bool,
-    pub(crate) start_agent: bool,
 }
 
 impl Workspace {
     fn new(target: Open) -> Self {
+        let key = SessionKey::new("local-files", target.root());
         Self {
             root: Arc::from(target.root()),
             target,
-            key: SessionKey::new("local-files", "workspace"),
+            key,
             explorer: crate::chrome::files::Presentation::default(),
             close: None,
             close_ready: false,
-            start_agent: false,
         }
     }
 }
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn setup(target: &Open) -> crate::app::Setup {
-    let mut setup = crate::app::Setup::new(Arc::new(files::Files(target.root().into())));
+    let mut setup = crate::app::Setup::new(Arc::new(files::Files));
     setup.launch = crate::cli::Launch::Editor(target.clone());
     setup
 }
@@ -113,10 +116,33 @@ impl crate::app::Desk {
         }
     }
 
-    pub(crate) fn has_local_file(&self, file: &str) -> bool {
-        self.views
-            .file_iter()
-            .any(|tab| tab.identity.absolute_path().as_deref() == Some(file))
+    pub(crate) fn handoff_local(&mut self, target: Open) {
+        if target.kind == Kind::File {
+            let found = self
+                .views
+                .file_iter()
+                .find(|tab| tab.identity.matches_absolute_path(&target.path))
+                .map(|tab| {
+                    (
+                        tab.session().clone(),
+                        Arc::clone(&tab.identity.root),
+                        tab.identity.path.clone(),
+                    )
+                });
+            if let Some((key, root, path)) = found {
+                self.open_workspace_file_in(&key, &root, &path, 0);
+                return;
+            }
+            if self
+                .local
+                .as_ref()
+                .is_some_and(|local| Path::new(&target.path).starts_with(local.root.as_ref()))
+            {
+                self.open_local_file(&target.path);
+                return;
+            }
+        }
+        self.open_local_workspace(target);
     }
 
     pub(crate) fn begin_local_close(&mut self) {
@@ -136,6 +162,8 @@ impl crate::app::Desk {
         local.close_ready = blocker.is_none();
         if let Some(serial) = blocker {
             self.close_file(serial);
+        } else {
+            self.local_quit = true;
         }
         self.again = true;
     }
@@ -167,19 +195,6 @@ impl crate::app::Desk {
             .fill(ui.theme().surface);
         let mut result = None;
         ui.container(Id::new("local-explorer"), &column, |ui| {
-            let controls = Style::column().gap(6.0).pad(10.0);
-            ui.container(Id::new("controls"), &controls, |ui| {
-                if crate::chrome::start::button(
-                    ui,
-                    &self.styles,
-                    Id::new("start-agent"),
-                    "Start Agent Here",
-                    true,
-                ) {
-                    local.start_agent = true;
-                    self.cx.waker.wake();
-                }
-            });
             result = Some(crate::chrome::files::view(
                 ui,
                 &self.styles,

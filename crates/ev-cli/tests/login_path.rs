@@ -1,6 +1,6 @@
-//! An app launch gives the server the login shell's `PATH`. A fake shell
-//! answers the lookup and records what the resulting server passes to a
-//! terminal, without running a profile from this machine.
+//! An app launch, `ev view --exec` with `EV_LOGIN_PATH=1`, gives the viewer
+//! the `PATH` of the login shell. A fake shell and a fake viewer stand in
+//! for the real ones, so no profile of this machine runs.
 
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
@@ -9,10 +9,7 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use ev_client::{Client, Create, Endpoint};
-use ev_protocol::terminal;
-
-/// What Launch Services leaves in `PATH` before Desk starts the server.
+/// What the launcher leaves in `PATH` before it runs `ev view --exec`.
 const BARE: &str = "/usr/bin:/bin";
 
 /// Makes `path` an executable script. `cp` writes it: a file this process
@@ -31,36 +28,26 @@ fn script(path: &Path, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// A scratch server and a login shell that reports the path in `zsh.path`.
+/// A private `ev` with a viewer beside it that prints the `PATH` it got,
+/// and a login shell that reports the one in `shell.path`.
 struct Fixture {
     root: tempfile::TempDir,
 }
 
 impl Fixture {
     fn new(login: &str) -> Self {
-        // keep the server socket within macOS's Unix socket path limit.
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        fs::create_dir(root.path().join("home")).unwrap();
-        fs::write(
-            root.path().join("home/settings.json"),
-            r#"{"tailscale":false,"mdns":false}"#,
-        )
-        .unwrap();
+        // beside the built ev, so that a hard link can stand in for a copy.
+        let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        // a viewer built beside the real ev would be started instead.
+        fs::hard_link(env!("CARGO_BIN_EXE_ev"), bin.join("ev")).unwrap();
+        script(&bin.join("ev-view"), "#!/bin/sh\nprintf '%s' \"$PATH\"\n");
         let fixture = Self { root };
+        // a banner before the answer, as a profile prints one.
         script(
             &fixture.shell(),
-            r#"#!/bin/sh
-if [ "${EV_TERM-}" = 1 ]; then
-    printf '%s' "$PATH" >"$0.received-tmp"
-    /bin/mv "$0.received-tmp" "$0.received"
-    exit
-fi
-echo ran >>"$0.runs"
-echo 'welcome, PATH=/not/this'
-[ ! -p "$0.gate" ] || /bin/cat "$0.gate" >/dev/null
-PATH=$(/bin/cat "$0.path")
-eval "$4"
-"#,
+            "#!/bin/sh\necho ran >>\"$0.runs\"\necho 'welcome, PATH=/not/this'\n[ ! -p \"$0.gate\" ] || cat \"$0.gate\" >/dev/null\nPATH=$(cat \"$0.path\")\neval \"$4\"\n",
         );
         fixture.report(login);
         fixture
@@ -97,107 +84,39 @@ eval "$4"
         }
     }
 
-    fn client(&self) -> Client {
-        Client::new(
-            Endpoint::Socket(self.root.path().join("state/ev.sock")),
-            "test-login-path",
-        )
-    }
-
-    fn command(&self) -> Command {
+    /// The `PATH` the viewer of one launch got.
+    fn launch(&self, login_path: Option<&str>) -> String {
         let root = self.root.path();
-        let mut ev = Command::new(env!("CARGO_BIN_EXE_ev"));
-        ev.env_clear()
+        let mut ev = Command::new(root.join("bin/ev"));
+        ev.args(["view", "--exec", "showcase"])
+            .env_clear()
             .env("HOME", root)
             .env("EV_STATE", root.join("state"))
             .env("EV_HOME", root.join("home"))
             .env("CODEX_HOME", root.join("codex"))
             .env("SHELL", self.shell())
             .env("PATH", BARE);
-        ev
-    }
-
-    /// The `PATH` a terminal inherited from a newly started server.
-    fn launch(&self, login_path: Option<&str>) -> String {
-        let received = self.shell().with_extension("received");
-        match fs::remove_file(&received) {
-            Ok(()) => (),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => panic!("remove terminal result: {error}"),
-        }
-        let mut ev = self.command();
-        ev.arg("__app-server");
         if let Some(value) = login_path {
             ev.env("EV_LOGIN_PATH", value);
         }
-        check(&mut ev);
-        let client = self.client();
-        let session = client
-            .create(&Create {
-                id: ev_client::new_input_id(),
-                cwd: self.root.path().to_str().unwrap().to_owned(),
-                ..Create::default()
-            })
-            .unwrap();
-        client
-            .create_terminal(
-                &terminal::Create {
-                    id: ev_client::new_input_id(),
-                    session: session.id,
-                    size: terminal::Size {
-                        cols: 80,
-                        rows: 24,
-                        cell_width: 0,
-                        cell_height: 0,
-                    },
-                },
-                terminal::Appearance::Dark,
-            )
-            .unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
-        let path = loop {
-            match fs::read_to_string(&received) {
-                Ok(path) => break path,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                Err(error) => panic!("read terminal result: {error}"),
-            }
-            assert!(Instant::now() < until, "terminal never recorded PATH");
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        check(self.command().arg("stop"));
-        path
+        let output = ev.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
     }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        if self.root.path().join("state/ev.sock").exists() {
-            let _ = self.client().shutdown();
-        }
-    }
-}
-
-fn check(command: &mut Command) {
-    let output = command.output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_preview_forwards_the_socket_and_preserves_viewer_exit_status() {
-    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let root = scratch.path();
+    let fixture = Fixture::new(BARE);
+    let root = fixture.root.path();
     let bin = root.join("bin");
-    let private = root.join("libexec/ev");
-    fs::create_dir(&bin).unwrap();
-    fs::create_dir_all(&private).unwrap();
-    fs::hard_link(env!("CARGO_BIN_EXE_ev"), bin.join("ev")).unwrap();
     script(
-        &private.join("ev-view"),
+        &bin.join("ev-view"),
         "#!/bin/sh\nprintf '%s' \"$SDL_VIDEODRIVER\" >&2\nprintf '%s\\n' \"$@\"\nexit 42\n",
     );
     // A server launch against this path would fail before reaching the viewer.
@@ -211,8 +130,8 @@ fn linux_preview_forwards_the_socket_and_preserves_viewer_exit_status() {
         ),
     ] {
         let mut cli = Command::new(bin.join("ev"));
-        cli.args(["desk", "linux-preview"])
-            .args(&args[1..])
+        cli.arg("view")
+            .args(args)
             .env_clear()
             .env("HOME", root)
             .env("PATH", BARE)
@@ -234,7 +153,7 @@ fn linux_preview_forwards_the_socket_and_preserves_viewer_exit_status() {
 }
 
 #[test]
-fn an_app_launch_gives_the_server_the_login_path() {
+fn an_app_launch_gives_the_viewer_the_login_path() {
     let fixture = Fixture::new("/login/bin:/usr/bin:/login/tools");
     let merged = "/login/bin:/usr/bin:/login/tools:/bin";
     // a first launch waits only so long for its refresh. on a busy machine
@@ -304,5 +223,5 @@ fn a_launch_that_does_not_ask_runs_no_shell() {
         assert_eq!(fixture.launch(login_path), BARE);
     }
     assert_eq!(fixture.runs(), 0);
-    assert!(!fixture.cache().exists());
+    assert!(!fixture.root.path().join("state").exists());
 }

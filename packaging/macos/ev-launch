@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+dir=${0%/*}
+# Launch Services gives a bare PATH; ev view --exec asks the login shell.
+EV_LOGIN_PATH=${EV_LOGIN_PATH-1}
+export EV_LOGIN_PATH
+exec "$dir/ev" view --exec "$@"

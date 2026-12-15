@@ -212,7 +212,7 @@ fn option_help_uses_the_command_parser_without_a_home_directory() {
         ("sessions", &["sessions", "--top-level", "-help"]),
         ("ask", &["ask", "--json", "-h"]),
         ("sessions", &["sessions", "delete", "--yes", "-h"]),
-        ("open", &["open", "./missing", "-h"]),
+        ("view", &["view", "./missing", "-h"]),
     ] {
         let expected = checked(run(&["help", topic]));
         let actual = checked(run(args));
@@ -222,12 +222,6 @@ fn option_help_uses_the_command_parser_without_a_home_directory() {
         assert_eq!(configured.stdout, expected.stdout, "{args:?}");
         assert_eq!(configured.stderr, b"");
     }
-    let desk = checked(run(&["desk", "start", "--help"]));
-    let desk_help = String::from_utf8(desk.stdout).unwrap();
-    assert!(desk_help.contains("ev desk start DIR [--resume ID]"));
-    assert!(!desk_help.contains("ev desk session ID"));
-    assert_eq!(desk.stderr, b"");
-
     let mut ask = command(dir.path());
     ask.env_clear()
         .args(["ask", "--stdin", "--help"])
@@ -247,7 +241,7 @@ fn option_help_uses_the_command_parser_without_a_home_directory() {
     for args in [
         &["show", "--remote", "--help"][..],
         &["show", "--", "--help"],
-        &["desk", "start", "./missing"],
+        &["view", "./missing"],
     ] {
         let actual = run(args);
         assert_eq!(actual.status.code(), Some(1), "{args:?}");
@@ -631,7 +625,7 @@ fn mcp_remote_naming_this_machine_works_in_the_callers_directory() {
 }
 
 #[test]
-fn a_missing_desk_app_is_named_before_starting_a_server() {
+fn a_missing_viewer_is_named_however_it_would_start() {
     let dir = tempfile::tempdir().unwrap();
     local_home(dir.path());
     // a link in the target directory: a viewer built beside ev must not count.
@@ -639,11 +633,7 @@ fn a_missing_desk_app_is_named_before_starting_a_server() {
     let ev = alone.path().join("ev");
     fs::hard_link(env!("CARGO_BIN_EXE_ev"), &ev).unwrap();
     let _guard = guard(dir.path());
-    for args in [
-        &["open"][..],
-        &["desk", "session", "abc"],
-        &["desk", "sessions"],
-    ] {
+    for args in [&["view"][..], &["view", "--exec"], &["view", "sessions"]] {
         let output = Command::new(&ev)
             .args(args)
             .current_dir(dir.path())
@@ -656,181 +646,105 @@ fn a_missing_desk_app_is_named_before_starting_a_server() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
-        let expected = if cfg!(target_os = "macos") {
-            "Applications/ev.app/Contents/MacOS/ev-view"
-        } else {
-            "Desk requires macOS"
-        };
-        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("cannot start ev-view"),
+            "{args:?}: {stderr}"
+        );
     }
-    assert!(!dir.path().join("state").exists());
 }
 
 #[cfg(target_os = "macos")]
-fn desk_install() -> (tempfile::TempDir, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let install = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let ev = install.path().join("ev");
+#[test]
+fn local_open_hands_off_without_starting_a_server() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    local_home(dir.path());
+    fs::create_dir(dir.path().join("state")).unwrap();
+    let listener =
+        std::os::unix::net::UnixListener::bind(dir.path().join("state/ev.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let bin = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let ev = bin.path().join("ev");
     fs::hard_link(env!("CARGO_BIN_EXE_ev"), &ev).unwrap();
-    let app = install.path().join("Apps with spaces/ev.app");
-    let macos = app.join("Contents/MacOS");
-    fs::create_dir_all(&macos).unwrap();
+    let viewer = bin.path().join("ev-view");
+    fs::write(&viewer, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n").unwrap();
+    fs::set_permissions(&viewer, fs::Permissions::from_mode(0o755)).unwrap();
+    let file = dir.path().join("file with spaces.txt");
+    fs::write(&file, "fixture").unwrap();
+    symlink(&file, dir.path().join("alias")).unwrap();
+    let capture = dir.path().join("capture");
+    let output = Command::new(&ev)
+        .args(["open", "alias"])
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("EV_STATE", dir.path().join("state"))
+        .env("EV_HOME", dir.path().join("home"))
+        .env("CODEX_HOME", dir.path().join("codex"))
+        .env("CAPTURE", &capture)
+        .output()
+        .unwrap();
+    checked(output);
+    let got = fs::read_to_string(capture).unwrap();
+    assert_eq!(
+        got.lines().collect::<Vec<_>>(),
+        [
+            "__handoff",
+            "__local",
+            "file",
+            "reuse",
+            file.canonicalize().unwrap().to_str().unwrap()
+        ]
+    );
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    assert!(!dir.path().join("state/sessions").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn local_open_starts_the_viewer_when_no_owner_exists() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    local_home(dir.path());
+    let bin = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let ev = bin.path().join("ev");
+    fs::hard_link(env!("CARGO_BIN_EXE_ev"), &ev).unwrap();
+    let viewer = bin.path().join("ev-view");
     fs::write(
-        install.path().join(".ev-app"),
-        format!("{}\n", app.display()),
+        &viewer,
+        "#!/bin/sh\n[ \"$1\" != __handoff ] || exit 3\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n",
     )
     .unwrap();
-    let gui = macos.join("ev-view");
-    let script = install.path().join("desk-stub.sh");
-    fs::write(&script, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
-    // A concurrent fork cannot inherit the write handle to the executable.
-    assert!(
-        Command::new("cp")
-            .args([&script, &gui])
-            .status()
-            .unwrap()
-            .success()
-    );
-    fs::set_permissions(&gui, fs::Permissions::from_mode(0o755)).unwrap();
-    (install, ev)
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn open_prepares_paths_before_handing_off_to_the_installed_app() {
-    use std::os::unix::fs::symlink;
-
-    let (_install, ev) = desk_install();
-    let fixture = tempfile::tempdir().unwrap();
-    let root = fixture.path().join("workspace");
-    fs::create_dir(&root).unwrap();
-    let file = root.join("file with spaces.md");
-    fs::write(&file, "# Local\n").unwrap();
-    symlink(&file, root.join("-file alias")).unwrap();
-    assert!(
-        Command::new("mkfifo")
-            .arg(root.join("pipe"))
-            .status()
-            .unwrap()
-            .success()
-    );
-    let run = |args: &[&str]| {
+    fs::set_permissions(&viewer, fs::Permissions::from_mode(0o755)).unwrap();
+    let capture = dir.path().join("capture");
+    checked(
         Command::new(&ev)
-            .current_dir(&root)
-            .env_clear()
-            .env("HOME", fixture.path())
-            .env("EV_STATE", fixture.path().join("state"))
-            .args(args)
+            .args(["open", "."])
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("EV_STATE", dir.path().join("state"))
+            .env("EV_HOME", dir.path().join("home"))
+            .env("CODEX_HOME", dir.path().join("codex"))
+            .env("CAPTURE", &capture)
             .output()
-            .unwrap()
-    };
-    let file = file.canonicalize().unwrap();
-    let root = root.canonicalize().unwrap();
-    for (args, expected) in [
-        (&["open"][..], vec!["__handoff"]),
-        (
-            &["open", "."],
-            vec![
-                "__handoff",
-                "__local",
-                "directory",
-                "reuse",
-                root.to_str().unwrap(),
-            ],
-        ),
-        (
-            &["open", "--new-window", "--", "-file alias"],
-            vec![
-                "__handoff",
-                "__local",
-                "file",
-                "new",
-                file.to_str().unwrap(),
-            ],
-        ),
-        (
-            &["open", "./file with spaces.md"],
-            vec![
-                "__handoff",
-                "__local",
-                "file",
-                "reuse",
-                file.to_str().unwrap(),
-            ],
-        ),
-        (
-            &["desk", "dump", "journal.jsonl"],
-            vec!["dump", "journal.jsonl"],
-        ),
-        (&["desk", "showcase"], vec!["__handoff", "showcase"]),
-    ] {
-        let stdout = String::from_utf8(checked(run(args)).stdout).unwrap();
-        assert_eq!(stdout.lines().collect::<Vec<_>>(), expected);
-    }
-    for (args, status) in [
-        (&["open", "./missing file.md"][..], 1),
-        (&["open", "./pipe"], 1),
-        (&["open", "--new-window"], 2),
-        (&["view"], 2),
-    ] {
-        let output = run(args);
-        assert_eq!(output.status.code(), Some(status), "{output:?}");
-        assert!(output.stdout.is_empty(), "{args:?}");
-    }
-    assert!(!fixture.path().join("state").exists());
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn desk_start_resumes_the_same_session_on_its_owning_server() {
-    let (_install, ev) = desk_install();
-    let fixture = tempfile::tempdir_in("/tmp").unwrap();
-    let scratch = fixture.path();
-    local_home(scratch);
-    let server = guard(scratch);
-    let root = scratch.join("project with spaces");
-    fs::create_dir(&root).unwrap();
-    let run = |args: &[&str]| {
-        Command::new(&ev)
-            .current_dir(scratch)
-            .env_clear()
-            .env("HOME", scratch)
-            .env("EV_STATE", scratch.join("state"))
-            .env("EV_HOME", scratch.join("home"))
-            .env("CODEX_HOME", scratch.join("codex"))
-            .args(args)
-            .output()
-            .unwrap()
-    };
-    let first =
-        String::from_utf8(checked(run(&["desk", "start", "project with spaces"])).stdout).unwrap();
-    let sessions = server.0.list().unwrap();
-    assert_eq!(sessions.len(), 1);
-    let session = &sessions[0];
-    let expected = format!(
-        "ev session {} on local | {}\n__handoff\nopen\n--local\n{}\n",
-        session.id, session.cwd, session.id
+            .unwrap(),
     );
-    assert_eq!(first, expected);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !capture.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let got = fs::read_to_string(capture).unwrap();
     assert_eq!(
-        std::path::Path::new(&session.cwd),
-        root.canonicalize().unwrap()
+        got.lines().collect::<Vec<_>>(),
+        [
+            "__local",
+            "directory",
+            "reuse",
+            dir.path().canonicalize().unwrap().to_str().unwrap()
+        ]
     );
-    let resumed = checked(run(&[
-        "desk",
-        "start",
-        "project with spaces",
-        "--resume",
-        &session.id[..12],
-    ]));
-    assert_eq!(resumed.stdout, first.as_bytes());
-    let wrong_root = run(&["desk", "start", ".", "--resume", &session.id]);
-    assert_eq!(wrong_root.status.code(), Some(1), "{wrong_root:?}");
-    assert_eq!(wrong_root.stdout, b"");
-    let sessions = server.0.list().unwrap();
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].id, session.id);
+    assert!(!dir.path().join("state/ev.sock").exists());
 }
 
 /// The installed app's viewer runs `ev __app-server` at launch: it starts
@@ -981,7 +895,7 @@ fn failures_name_the_path_and_no_http_status() {
             format!("--cwd {missing}: "),
         ),
         (&["ask", "--cwd", file, "hi"], format!("--cwd {file}: ")),
-        (&["open", missing], format!("{missing}: ")),
+        (&["view", missing], format!("{missing}: ")),
         (
             &["ask", "--provider", "bogus", "hi"],
             "unknown provider \"bogus\"\n".to_owned(),
@@ -3973,6 +3887,9 @@ fn show_reads_a_closed_session() {
     assert_eq!(listed(&server.0, &id).status, "closed");
     let before = journal(root, &id);
 
+    // show can start a missing server to read history.
+    checked(run(root, &["stop"]));
+    assert!(server.0.info().is_err());
     let shown = checked(show(root, &[&id]));
     assert_eq!(shown.stdout, asked.stdout);
     assert_eq!(String::from_utf8_lossy(&shown.stderr), "");
@@ -4359,8 +4276,11 @@ fn replaying_server(
     session: &str,
     status: &'static str,
     events: String,
+    api: u32,
 ) -> Arc<Mutex<Vec<String>>> {
-    let (listener, info, sessions) = fixture_server(root, session);
+    let (listener, _, sessions) = fixture_server(root, session);
+    // Reading history must leave a different build serving its clients.
+    let info = json!({"api":api, "build":"other-build"}).to_string();
     let exact = format!("GET /v1/sessions/{session}");
     let row = serde_json::from_str::<Vec<Value>>(&sessions)
         .unwrap()
@@ -4378,6 +4298,7 @@ fn replaying_server(
             let request = request.trim_end().trim_end_matches(" HTTP/1.1");
             let (status, body) = match request {
                 "GET /v1/info" => ("200 OK", info.as_str()),
+                "GET /v1/machines" => ("200 OK", r#"[{"name":"here","self":true}]"#),
                 "GET /v1/sessions" => ("200 OK", sessions.as_str()),
                 request if request == exact => ("200 OK", row.as_str()),
                 request if request.starts_with(&route) => (status, events.as_str()),
@@ -4398,6 +4319,29 @@ fn replaying_server(
     asked
 }
 
+#[test]
+fn session_listing_reuses_a_compatible_server_without_testing_for_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned(), ev_protocol::API);
+    let output = checked(run(root, &["sessions"]));
+    assert!(String::from_utf8_lossy(&output.stdout).contains(id));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "GET /v1/info",
+            "GET /v1/info",
+            "GET /v1/machines",
+            "GET /v1/sessions"
+        ]
+    );
+    asked.lock().unwrap().clear();
+    checked(run(root, &["sessions", "--remote", "local"]));
+    assert_eq!(*asked.lock().unwrap(), ["GET /v1/info", "GET /v1/sessions"]);
+}
+
 /// Showing a session asks the server for its events and nothing more: no
 /// command claims the session or sends it input.
 #[test]
@@ -4406,7 +4350,13 @@ fn show_only_reads_the_events() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
-    let asked = replaying_server(root, &id, "200 OK", format!("{journal}{LIVE}\n"));
+    let asked = replaying_server(
+        root,
+        &id,
+        "200 OK",
+        format!("{journal}{LIVE}\n"),
+        ev_protocol::API,
+    );
     let shown = checked(show(root, &[&id]));
     assert_eq!(String::from_utf8_lossy(&shown.stdout), "fixture answer\n");
     assert_eq!(
@@ -4417,17 +4367,51 @@ fn show_only_reads_the_events() {
             format!("GET /v1/sessions/{id}/events?after=0"),
         ]
     );
+    asked.lock().unwrap().clear();
+    let shown = checked(show(
+        root,
+        &["--remote", "here", "--transcript", "--last", "5", &id],
+    ));
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("fixture answer"));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "GET /v1/info".to_owned(),
+            "GET /v1/machines".to_owned(),
+            format!("GET /v1/sessions/{id}"),
+            format!("GET /v1/sessions/{id}/events?after=0"),
+        ]
+    );
 }
 
 #[test]
-fn show_rejects_invalid_turn_limits_before_contacting_the_server() {
+fn show_refuses_an_incompatible_server_without_replacing_it() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
     let id = "0123456789abcdef0123456789abcdef";
-    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned());
+    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned(), ev_protocol::API + 1);
+    let shown = show(root, &["--transcript", "--last", "5", id]);
+    assert_eq!(shown.status.code(), Some(1));
+    assert_eq!(shown.stdout, b"");
+    assert!(String::from_utf8_lossy(&shown.stderr).contains("local server speaks API"));
+    assert_eq!(*asked.lock().unwrap(), ["GET /v1/info"]);
+}
+
+#[test]
+fn show_rejects_invalid_views_and_turn_limits_before_contacting_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned(), ev_protocol::API);
     for (args, expected) in [
         (&[id, "--last", "1"][..], "--last requires --transcript"),
+        (&[id, "--plain"], "--plain requires --transcript"),
+        (
+            &[id, "--transcript", "--plain", "--json"],
+            "--plain and --json",
+        ),
         (
             &[id, "--answer", "--last=2"],
             "--last requires --transcript",
@@ -4500,7 +4484,7 @@ fn show_fails_when_the_events_do_not_come_whole() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         local_home(root);
-        let asked = replaying_server(root, &id, status, events);
+        let asked = replaying_server(root, &id, status, events, ev_protocol::API);
         for flags in [&[][..], &["--transcript", "--last", "1"]] {
             let shown = show(root, &[flags, &[&id]].concat());
             let stderr = String::from_utf8_lossy(&shown.stderr);
@@ -4773,7 +4757,9 @@ fn show_fails_as_the_ask_of_a_failed_turn_did() {
 /// A server on the socket of the state under `root` whose timing route
 /// answers with `readings` in turn, starting again after the last.
 fn timing_server(root: &Path, readings: Vec<String>) {
-    let (listener, info, _) = fixture_server(root, "unused");
+    let (listener, _, _) = fixture_server(root, "unused");
+    // a monitor must leave the compatible server whose counters it reads in place.
+    let info = json!({"api":ev_protocol::API,"build":"other-build"}).to_string();
     std::thread::spawn(move || {
         let mut next = 0;
         for socket in listener.incoming() {

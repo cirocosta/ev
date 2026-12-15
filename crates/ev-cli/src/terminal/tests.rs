@@ -119,7 +119,7 @@ fn exceptional_turn_notice_has_one_gutter_in_replay_and_live_rendering() {
     let app = test_app();
     let mut ui = test_ui(&app);
     recorded_turn_endings(&mut ui, &[("error", "first\n  indented \x1b[31m")]);
-    let blocks = ui.replay.take("abc");
+    let blocks = ui.replay.take("abc", &ui.args);
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0].kind, feed::Kind::Detail);
     assert_eq!(
@@ -201,7 +201,7 @@ fn replayed_turn_outcome_eviction_keeps_the_normal_omission_hint() {
     assert_eq!(
         ui.replay.take_text("abc"),
         vec![
-            "  [1 earlier transcript items not shown; ev desk dump --full --live abc shows the full visible history]",
+            "  [1 earlier item omitted]\n  ev show --transcript abc",
             "  ev: turn interrupted",
         ]
     );
@@ -227,6 +227,13 @@ fn live_turn_endings_do_not_enter_replay() {
 fn session_status_reports_the_selected_place_settings_and_ended_usage() {
     let app = test_app();
     let mut ui = test_ui(&app);
+    ui.window = None;
+    ui.fallback_size = (42, 20).into();
+    assert!(
+        ui.session_status()
+            .starts_with("Session  local\n  abc\nPlace\n  /tmp")
+    );
+    ui.fallback_size = (80, 20).into();
     let initial = ui.session_status();
     assert_eq!(
         initial,
@@ -251,8 +258,49 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
     ui.state.usage.output_tokens = 140;
     assert_eq!(
         ui.session_status(),
-        "Session  abc  ·  dev\nPlace    container build on engine  ·  /work/shop\nModel    fixture / small Access  ·  effort high\nAccess   read-only\nReported tokens (ended turns)  4200 input  ·  140 output"
+        "Session  abc  ·  dev\nPlace    container build on engine  ·  /work/shop\nModel    fixture / small Access  ·  effort high\nAccess   read-only\nReported tokens (ended turns)  4,200 input  ·  140 output"
     );
+}
+
+#[test]
+fn status_distinguishes_reported_cache_counts_from_total_input() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.window = None;
+    ui.state.usage.input_tokens = 3_940_902;
+    ui.state.usage.output_tokens = 13_728;
+    assert!(!ui.session_status().contains("cached"));
+    ui.state.usage.cached_input_tokens = 3_877_632;
+    for columns in [36, 52, 80] {
+        ui.fallback_size = (columns, 20).into();
+        let status = ui.session_status();
+        assert!(
+            status.ends_with("3,940,902 input  ·  13,728 output\n  3,877,632 cached input"),
+            "{status}"
+        );
+    }
+    ui.state.usage.cache_write_tokens = 1_234;
+    assert!(
+        ui.session_status()
+            .ends_with("3,877,632 cached input  ·  1,234 written to cache")
+    );
+    ui.state.usage.cached_input_tokens = 0;
+    assert!(ui.session_status().ends_with("\n  1,234 written to cache"));
+    assert!(!ui.session_status().contains("cached input"));
+}
+
+#[test]
+fn a_session_id_fits_status_in_the_same_split_as_the_banner() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.window = None;
+    ui.session.id = "0123456789abcdef0123456789abcdef".into();
+    for columns in 35..60 {
+        ui.fallback_size = (columns, 20).into();
+        let status = feed::Block::new(feed::Kind::Report, ui.session_status());
+        let shown = feed::Grouping::default().append_at(&status, false, Some(columns.into()));
+        assert!(shown.contains(&ui.session.id), "{columns} columns\n{shown}");
+    }
 }
 
 #[test]
@@ -350,6 +398,8 @@ fn an_observer_reads_locally_whatever_is_pending() {
         "/model",
         "/provider",
         "/status",
+        "/skills",
+        "/skills local note",
         "/effort",
         "/help",
         "/resume",
@@ -470,14 +520,27 @@ fn detaching_reports_running_work_only_from_a_live_snapshot() {
     let app = test_app();
     let mut ui = test_ui(&app);
     ui.turn = "turn".into();
-    assert_eq!(ui.departure(), "ev: detached; ev resume abc returns");
+    assert_eq!(ui.departure(), "ev: detached\nev resume abc");
     ui.live = true;
     assert!(ui.departure().contains("keeps running"));
+    assert!(ui.departure().ends_with("\nev resume abc"));
+    ui.question = Some(Question::default());
+    assert_eq!(
+        ui.departure(),
+        "ev: detached. Waiting for an answer.\nev resume abc"
+    );
+    ui.question = None;
+    ui.approval = Some(Approval::default());
+    assert_eq!(
+        ui.departure(),
+        "ev: detached. Waiting for approval.\nev resume abc"
+    );
     ui.reconnect = Reconnect::Replaying;
-    assert_eq!(ui.departure(), "ev: detached; ev resume abc returns");
+    assert_eq!(ui.departure(), "ev: detached\nev resume abc");
     ui.reconnect = Reconnect::Disconnected;
     let departure = ui.departure();
     assert!(departure.contains("unreachable"), "{departure}");
+    assert!(departure.ends_with("\nev resume abc"));
     assert!(!departure.contains("keeps running"), "{departure}");
 }
 
@@ -631,22 +694,109 @@ fn right_in_an_observers_private_search_or_a_new_approval_does_not_complete() {
 }
 
 #[test]
+fn skill_hints_complete_only_a_visible_unique_name_at_an_idle_prompt() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    let note = ev_protocol::Skill {
+        name: "fixture-note".into(),
+        path: "/skills/different/SKILL.md".into(),
+        description: "Format the note".into(),
+    };
+    ui.state.session.skills.push(note.clone());
+    ui.draft.set("Use $fix");
+    assert_eq!(ui.status(80), "Right: $fixture-note  ·  Format the note");
+    assert!(!ui.status(18).contains("Right"));
+    ui.key(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(&*ui.draft, "Use $fix");
+    ui.key(KeyCode::Right.into()).unwrap();
+    assert_eq!(&*ui.draft, "Use $fixture-note");
+    assert_eq!(ui.status(80), "$fixture-note  ·  Format the note");
+    for text in ["$Fix", "word$fix", "$$fix", "/shell echo $fix", "$fix "] {
+        ui.draft.set(text);
+        ui.key(KeyCode::Right.into()).unwrap();
+        assert_eq!(&*ui.draft, text);
+        assert!(!ui.status(80).contains("fixture"));
+    }
+    ui.draft.set("$fix");
+    ui.key(KeyCode::Left.into()).unwrap();
+    assert!(!ui.status(80).contains("Right"));
+    ui.key(KeyCode::Right.into()).unwrap();
+    assert_eq!(&*ui.draft, "$fix");
+    ui.state.session.skills.push(ev_protocol::Skill {
+        path: "/b/SKILL.md".into(),
+        ..note
+    });
+    ui.key(KeyCode::Right.into()).unwrap();
+    assert_eq!(&*ui.draft, "$fix");
+    ui.draft.set("$fixture-note");
+    assert!(ui.status(80).contains("ambiguous"));
+}
+
+#[test]
+fn ready_workspace_skill_hints_follow_replay_and_escape_the_description() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.event(
+        serde_json::from_value(serde_json::json!({
+            "seq": 1, "time": "2026-11-13T00:00:00Z", "type": "session", "session": {"id":"abc"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    ui.event(
+        serde_json::from_value(serde_json::json!({
+            "seq": 2, "time": "2026-11-13T00:00:00Z", "type": "workspace_ready",
+            "workspace_ready": {"skills":[
+                {"name":"note", "description":"write a note\n\u{1b}[2J\u{202e}"},
+                {"name":"note.write", "description":"unsupported"}
+            ]}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    ui.draft.set("$no");
+    assert!(!ui.status(80).contains("note"));
+    ui.go_live(None).unwrap();
+    let hint = ui.status(80);
+    assert!(hint.starts_with("Right: $note  ·  write a note"), "{hint}");
+    assert!(!hint.contains(['\n', '\u{1b}', '\u{202e}']));
+    ui.forget_history();
+    assert_eq!(ui.state.session.skills, []);
+}
+
+#[test]
 fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
     let app = test_app();
     let mut ui = test_ui(&app);
     ui.live = true;
     for (draft, expected) in [
-        ("/", "/help lists commands"),
+        (
+            "/",
+            "/help lists commands  /status  /model  /resume  /edits  /shell  /plan",
+        ),
         ("/p", "/provider [NAME [MODEL]]  /plan [on|off|implement]"),
         ("/plan ", "/plan [on|off|implement]"),
         ("/plan on", ""),
-        ("/quit", ""),
+        ("/quit", "/quit  ·  Detaches this terminal."),
         (" /plan", ""),
         ("/tmp/notes", ""),
     ] {
         ui.draft.set(draft);
         assert_eq!(ui.status(80), expected, "{draft}");
     }
+    ui.draft.set("/p");
+    assert_eq!(ui.status(30), "/provider  /plan");
+    ui.draft.set("/close");
+    assert_eq!(
+        ui.status(80),
+        "/close  ·  Closes this session and exits the terminal client."
+    );
+    ui.draft.set("/clo");
+    assert_eq!(ui.status(12), "/close");
+    assert_eq!(commands::hint("/clo", true, 12).1, None);
     ui.draft.set("/mo");
     assert_eq!(ui.status(80), "Right: /model [ID]");
     ui.transition = true;
@@ -654,13 +804,13 @@ fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
     ui.transition = false;
     ui.turn = "running".into();
     ui.activity = "waiting".into();
-    assert_eq!(ui.status(80), "[waiting] ");
+    assert_eq!(ui.status(80), "[waiting]  Esc interrupt");
     ui.turn.clear();
     ui.question = Some(Question::default());
     assert_eq!(ui.status(80), "");
     ui.question = None;
     ui.approval = Some(Approval::default());
-    assert_eq!(ui.status(80), "");
+    assert!(ui.status(80).contains("Ctrl-X cut draft"));
     ui.approval = None;
     ui.controller = "another client".into();
     assert_eq!(ui.status(80), "[observing] ");
@@ -700,13 +850,39 @@ fn replay_progress_never_presents_a_historical_queue_as_current() {
 }
 
 #[test]
+fn working_hints_follow_input_ownership_and_leave_room_for_streamed_text() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.turn = "t".into();
+    assert_eq!(ui.status(80), "[working]  Esc interrupt");
+    ui.draft.set("note");
+    assert_eq!(
+        ui.status(80),
+        "[working]  Enter steer  ·  Tab queue  ·  Esc interrupt"
+    );
+    assert_eq!(ui.status(20), "[working] ");
+    ui.approval = Some(Approval::default());
+    assert!(!ui.status(80).contains("interrupt"));
+    ui.approval = None;
+    accepted_input(&mut ui, "pending");
+    ui.streamed.text = format!("{}done", "界".repeat(50));
+    assert!(ui.status(40).starts_with("[1 queued; "));
+    ui.controller = "other".into();
+    assert!(ui.status(40).starts_with("[observing; 1 queued; "));
+    assert!(ui.status(40).ends_with("done] "));
+    ui.streamed.text.clear();
+    assert!(!ui.status(80).contains("interrupt"));
+}
+
+#[test]
 fn a_lost_server_leaves_no_claim_of_live_work_in_the_status() {
     let app = test_app();
     let mut ui = test_ui(&app);
     ui.live = true;
     ui.turn = "turn".into();
     ui.activity = "waiting for model".into();
-    assert_eq!(ui.status(80), "[waiting for model] ");
+    assert_eq!(ui.status(80), "[waiting for model]  Esc interrupt");
     ui.reconnect = Reconnect::Disconnected;
     assert_eq!(ui.status(80), "[disconnected] ");
 }
@@ -799,8 +975,16 @@ fn history_search_traverses_edited_inputs_and_keeps_a_recovered_draft() {
     let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
     let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
     ui.key(ctrl_r).unwrap();
+    assert_eq!(
+        ui.status(80),
+        "type to search  ·  ↑/↓ browse  ·  Esc cancel"
+    );
     ui.paste("check π");
-    assert!(ui.status(80).contains("second check π"));
+    assert_eq!(
+        ui.status(80),
+        "match: second check π  ·  Enter to edit  ·  ↑/↓ browse  ·  Esc cancel"
+    );
+    assert_eq!(ui.status(25), "match: second check π");
     ui.key(ctrl_r).unwrap();
     assert!(ui.status(80).contains(r"first\ncheck π edited"));
     ui.key(plain(KeyCode::Down)).unwrap();
@@ -1151,6 +1335,52 @@ fn an_approval_failure_before_repaint_needs_a_fresh_retry_key() {
     assert!(ui.deciding.is_none());
     ui.key_read(KeyCode::Enter.into(), retry).unwrap();
     assert_eq!(ui.deciding.as_deref(), Some("first"));
+}
+
+#[test]
+fn a_pending_approval_explains_how_to_keep_an_unrelated_multiline_draft() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.turn = "turn".into();
+    ui.activity = "run a long shell command".into();
+    let draft = "two lines\nwith 字";
+    ui.paste(draft);
+    ui.key(ctrl('a')).unwrap();
+    ui.approval = Some(Approval {
+        id: "a".into(),
+        ..Approval::default()
+    });
+    let hint = ui.status(80);
+    assert!(
+        hint.contains("Ctrl-X cut draft") && hint.contains("Ctrl-Y"),
+        "{hint}"
+    );
+    assert!(!hint.contains("interrupt") && !hint.contains("run a long"));
+    ui.key(ctrl('x')).unwrap();
+    assert!(ui.draft.is_empty());
+    assert!(ui.status(80).contains("y + Enter"));
+    assert!(ui.status(36).contains("Esc deny"));
+    assert!(ui.deciding.is_none());
+    ui.key(ctrl('x')).unwrap();
+    ui.paste("y");
+    assert!(ui.status(80).contains("Enter allow"));
+    ui.retry_decision = Some(ev_protocol::Decision {
+        approval: "a".into(),
+        approved: false,
+        ..Default::default()
+    });
+    assert!(!ui.status(80).contains("allow"));
+    assert!(ui.status(80).contains("retry"));
+    ui.deciding = Some("a".into());
+    assert!(!ui.status(80).contains("Esc"));
+    ui.approval = None;
+    ui.draft.clear();
+    ui.key(ctrl('y')).unwrap();
+    assert_eq!(&*ui.draft, draft);
+    assert_eq!(ui.history, Vec::<String>::new());
 }
 
 #[test]
@@ -1827,6 +2057,9 @@ fn workspace_reads_refused_by_the_normal_lane_keep_the_draft_and_caret() {
         &*ui.file_picker.as_ref().unwrap().line,
         "request queue is full"
     );
+    ui.key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(&*ui.file_picker.as_ref().unwrap().line, "file");
     ui.key(KeyCode::Esc.into()).unwrap();
     ui.paste("!");
     assert_eq!(&*ui.draft, "draft tex!t");
@@ -2001,7 +2234,7 @@ fn workspace_read_response(
     if switch {
         loop {
             let reply = results.recv_timeout(Duration::from_secs(5)).unwrap();
-            if matches!(reply.update, Update::Print(_)) {
+            if matches!(reply.update, Update::Print(_) | Update::Patch(_)) {
                 assert_eq!(reply.generation, generation);
                 assert_eq!(ui.receive(reply).unwrap(), Paint::Unchanged);
                 assert_eq!(&*ui.draft, "a newer draft");
@@ -2010,10 +2243,11 @@ fn workspace_read_response(
         }
     }
     let reply = drained(&ui, &listener, &results);
-    let Update::Print(ref text) = reply.update else {
-        panic!("expected listing")
+    let text = match &reply.update {
+        Update::Patch(text) if route.starts_with("changes/file?") => text.clone(),
+        Update::Print(text) if !route.starts_with("changes/file?") => text.clone(),
+        _ => panic!("expected listing or patch"),
     };
-    let text = text.clone();
     ui.receive(reply).unwrap();
     assert_eq!(&*ui.draft, "a newer draft");
     assert_eq!(ui.controller, "other");
@@ -2316,7 +2550,7 @@ fn an_enter_read_for_a_cleared_search_hit_cannot_accept_its_replacement() {
     ui.paste("needle");
     ui.key(KeyCode::Up.into()).unwrap();
     let before = ui.paint_prompt();
-    assert_eq!(ui.status(80), "match: needle recovery");
+    assert_eq!(ui.status(36), "match: needle recovery");
 
     accepted_input_with_id(&mut ui, &id, "needle recovery");
     ui.key_read(KeyCode::Enter.into(), before).unwrap();
@@ -3078,7 +3312,7 @@ fn typed_memory_is_a_receipt_before_body_processing_including_empty_text() {
             }),
         )
         .unwrap();
-        let blocks = ui.replay.take("s");
+        let blocks = ui.replay.take("s", &ui.args);
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].kind, feed::Kind::Context);
         assert_eq!(
@@ -3105,7 +3339,7 @@ fn typed_memory_is_a_receipt_before_body_processing_including_empty_text() {
             }),
         )
         .unwrap();
-        assert_eq!(ui.replay.take("s")[0].text, expected);
+        assert_eq!(ui.replay.take("s", &ui.args)[0].text, expected);
     }
     let mut ui = test_ui(&app);
     ui.compact = false;
@@ -3119,7 +3353,10 @@ fn typed_memory_is_a_receipt_before_body_processing_including_empty_text() {
         }),
     )
     .unwrap();
-    assert_eq!(ui.replay.take("s")[0].text, "· full memory inspection");
+    assert_eq!(
+        ui.replay.take("s", &ui.args)[0].text,
+        "· full memory inspection"
+    );
 }
 
 #[test]
@@ -3154,7 +3391,7 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
             let mut ui = test_ui(&app);
             ui.compact = compact;
             ui.message(1, Some(message.clone())).unwrap();
-            let blocks = ui.replay.take("s");
+            let blocks = ui.replay.take("s", &ui.args);
             assert_eq!(blocks[0].kind, kind, "{field}");
             match field {
                 "skill" if compact => assert_eq!(blocks[0].text, "· skill: draft"),
@@ -3203,7 +3440,7 @@ fn ignored_roles_and_whitespace_bodies_do_not_create_blocks_or_change_grouping()
         )
         .unwrap();
     }
-    assert!(ui.replay.take("s").is_empty());
+    assert!(ui.replay.take("s", &ui.args).is_empty());
     assert_eq!(
         ui.grouping.borrow_mut().append(
             &feed::Block::new(feed::Kind::Detail, "detail".into()),
@@ -3227,10 +3464,57 @@ fn ignored_roles_and_whitespace_bodies_do_not_create_blocks_or_change_grouping()
         }),
     )
     .unwrap();
-    let blocks = ui.replay.take("s");
+    let blocks = ui.replay.take("s", &ui.args);
     assert_eq!(blocks.len(), 2);
-    assert_eq!(blocks[0].text, "  [1 recorded attachments]");
+    assert_eq!(blocks[0].text, "  [1 attachment]");
     assert!(blocks.iter().all(|block| !block.text.contains("hidden")));
+}
+
+#[test]
+fn public_progress_stays_with_tool_rows_and_the_answer_stands_apart() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    for (phase, text) in [
+        ("commentary", "**Checking** the logs."),
+        ("final_answer", "All clear."),
+    ] {
+        ui.message(
+            1,
+            Some(ev_protocol::Message {
+                role: "assistant".into(),
+                phase: phase.into(),
+                text: text.into(),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        if phase == "commentary" {
+            ui.emit("· read  sample.txt".into()).unwrap();
+        }
+    }
+    let mut group = feed::Grouping::default();
+    let blocks = ui.replay.take("s", &ui.args);
+    let rows = blocks
+        .iter()
+        .map(|b| group.append_at(b, false, Some(40)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            "• Checking the logs.",
+            "· read  sample.txt",
+            "\n  All clear."
+        ]
+    );
+    let mut styled = feed::Grouping::default();
+    assert!(
+        styled
+            .append_at(&blocks[0], true, Some(40))
+            .starts_with("\x1b[90m•\x1b[0m ")
+    );
+    let mut raw = feed::Grouping::default();
+    assert_eq!(raw.append(&blocks[0], false), "  **Checking** the logs.");
+    assert_eq!(raw.append(&blocks[1], false), "\n· read  sample.txt");
 }
 
 #[test]
@@ -3254,7 +3538,13 @@ fn direct_notices_update_grouping_without_composer_redraw_reset() {
     ui.composer.replace(None);
     assert_eq!(
         ui.grouping.borrow_mut().append(
-            &feed::Block::new(feed::Kind::Assistant, "  answer".into()),
+            &feed::Block::new(
+                feed::Kind::Assistant {
+                    source_bytes: 6,
+                    commentary: false
+                },
+                "answer".into()
+            ),
             false
         ),
         "\n  answer"
@@ -3288,6 +3578,31 @@ fn peer_mail_is_not_shown_as_the_persons_input() {
 }
 
 #[test]
+fn assistant_replay_formats_at_print_width_and_keeps_notices_outside_code() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.message(
+        1,
+        Some(ev_protocol::Message {
+            role: "assistant".into(),
+            text: format!("**ready** to test\n\n```rs\n{}", "a\n".repeat(9000)),
+            attachments: vec![ev_protocol::Attachment::default()],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let blocks = ui.replay.take("s", &ui.args);
+    assert_eq!(blocks.len(), 1);
+    let block = &blocks[0];
+    let mut group = feed::Grouping::default();
+    let printed = group.append_at(block, false, Some(14));
+    assert!(printed.starts_with("  ready to\n  test\n\n  ┌ rs\n  │ a"));
+    assert!(printed.ends_with("\n  [truncated]\n  [1\n  attachment]"));
+    let raw = feed::Grouping::default().append(block, false);
+    assert!(raw.starts_with("  **ready** to test\n  \n  ```rs\n  a"));
+}
+
+#[test]
 fn expanded_replay_preserves_tool_payloads() {
     let app = test_app();
     let mut ui = test_ui(&app);
@@ -3318,7 +3633,7 @@ fn expanded_replay_preserves_tool_payloads() {
     assert_eq!(
         ui.replay.take_text("s"),
         vec![
-            "  A short explanation.\n  Next line.",
+            "A short explanation.\nNext line.",
             "$ cargo test",
             "  │ test passed"
         ]
@@ -3364,12 +3679,12 @@ fn compact_replay_keeps_nested_results_attachments_and_attention() {
     }
     let replay = ui.replay.take_text("s");
     assert_eq!(replay.len(), 3, "{replay:?}");
-    assert_eq!(replay[0], "  Checking the file.");
+    assert_eq!(replay[0], "Checking the file.");
     assert!(replay[1].contains("read") && replay[1].contains("sample.txt"));
-    assert!(replay[1].ends_with("\n  [1 recorded attachments]"));
+    assert!(replay[1].ends_with("\n  [1 attachment]"));
     assert!(replay[2].starts_with("  ! read"), "{replay:?}");
     assert!(replay[2].contains("interrupted; outcome unknown"));
-    assert!(replay[2].ends_with("  [1 recorded attachments]"));
+    assert!(replay[2].ends_with("  [1 attachment]"));
     assert!(!replay.join("\n").contains("private"));
     assert!(ui.approval.is_none() && ui.question.is_none());
 }
@@ -3433,8 +3748,8 @@ fn action_arguments_are_sanitized_after_layout() {
 #[test]
 fn untrusted_output_cannot_insert_terminal_control_sequences() {
     assert_eq!(
-        display_text("answer\x1b[2J\rnext\nline"),
-        "answer\\u{1b}[2J\\u{d}next\nline"
+        display_text("answer\x1b[2J\rnext\nline\u{202e}x\u{2028}y"),
+        "answer\\u{1b}[2J\\u{d}next\nline\\u{202e}x\\u{2028}y"
     );
 }
 
@@ -3572,12 +3887,35 @@ fn a_long_command_leaves_what_is_pending_in_the_status() {
 }
 
 #[test]
+fn streamed_prose_starts_on_a_word_when_the_preview_scrolls() {
+    let line = "explaining the next step";
+    for columns in 18..=24 {
+        assert_eq!(stream_preview(line, columns, false, 0), "[the next step] ");
+    }
+    assert_eq!(
+        stream_preview(line, 39, false, 1),
+        "[1 queued; explaining the next step] "
+    );
+    let tail = "last few words ".repeat(4);
+    let long = format!("{} {tail}", "introductory".repeat(2));
+    assert_eq!(
+        stream_preview(&long, 90, false, 0),
+        format!("[{}] ", tail.trim_end())
+    );
+    // keep useful context when the only boundary is near the right edge.
+    assert_eq!(
+        stream_preview("some/long/unbroken/path.rs ok", 20, false, 0),
+        "[oken/path.rs ok] "
+    );
+}
+
+#[test]
 fn streamed_preview_is_bounded_by_characters_and_last_line() {
-    let preview = |text: &str| stream_preview(text, 80, false);
+    let preview = |text: &str| stream_preview(text, 80, false, 0);
     assert_eq!(preview(&format!("e{}", "\u{301}".repeat(72))), "");
     assert_eq!(preview(&format!("e{}old", "\u{301}".repeat(72))), "[old] ");
     let controls = format!("{}tail", "\0".repeat(72));
-    let status = stream_preview(&controls, 400, false);
+    let status = stream_preview(&controls, 400, false, 0);
     let layout = editor::Layout::new(&editor::Draft::default(), "> ", &status, 400, 24);
     assert!(layout.status.ends_with("tail]"), "{}", layout.status);
     assert_eq!(preview("first\nsecond"), "[second] ");
@@ -3586,8 +3924,11 @@ fn streamed_preview_is_bounded_by_characters_and_last_line() {
     assert_eq!(preview(&" ".repeat(500)), "");
     assert_eq!(preview(""), "");
     assert_eq!(preview(&"é".repeat(100)), format!("[{}] ", "é".repeat(72)));
-    assert_eq!(stream_preview("old 界new", 10, false), "[界new] ");
-    assert_eq!(stream_preview("old 界new", 21, true), "[observing; 界new] ");
+    assert_eq!(stream_preview("old 界new", 10, false, 0), "[界new] ");
+    assert_eq!(
+        stream_preview("old 界new", 21, true, 0),
+        "[observing; 界new] "
+    );
 }
 
 fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {

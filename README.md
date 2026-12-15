@@ -53,8 +53,7 @@ there.
 - [Sessions](docs/sessions.md) that outlive their clients: start in the
   terminal, detach, and resume later from the terminal or the viewer.
 - A native macOS [viewer](docs/ev-view/README.md) with tabs and columns
-  for sessions, plus [local file editing](docs/ev-view/README.md#edit-local-files)
-  with `ev open`.
+  for several sessions side by side, drawn with ev's own UI framework.
 - [Tools](docs/tools.md) for the model: files, shell, a browser,
   [desktop control](docs/computer.md), and external tools through the
   Model Context Protocol ([MCP](docs/mcp.md)).
@@ -82,6 +81,10 @@ You need [Git](https://git-scm.com/downloads),
 first build. On macOS, also install the
 [Xcode command-line tools](https://developer.apple.com/xcode/resources/).
 
+Git must also have read access to the private
+[ev-ui toolkit](https://github.com/cirocosta/ev-ui). Cargo fetches the
+pinned revision using your Git credentials. No sibling checkout is needed.
+
 ```sh
 git clone https://github.com/cirocosta/ev.git
 cd ev
@@ -99,11 +102,11 @@ On a Linux X11 desktop with OpenGL 4.3 and the EGL, SDL2 and X11
 libraries, run these commands to install the optional viewer and try the demo.
 
 ```sh
-make linux-desk-install
-ev desk linux-preview --demo
+cargo install --locked --path crates/ev-desk --features linux-preview --bin ev-view
+ev view --linux-preview --demo
 ```
 
-Use the same `BINDIR` as the CLI install. The demo uses synthetic
+Keep `ev-view` beside `ev` or on your `PATH`. The demo uses synthetic
 data and needs no server. To open an existing local server, replace
 `--demo` with `--socket /absolute/path/to/ev.sock`. The preview runs
 in the foreground. See the [Linux preview notes](perf/linux-desk/README.md)
@@ -126,7 +129,7 @@ ev --permissions ask "explain this repository"  # start an interactive session
 ev sessions                                     # list sessions
 ev resume                                       # reattach to the latest one here
 ev resume --observe                             # watch it without taking control
-ev open                                         # open Desk (macOS)
+ev view                                         # open the viewer (macOS)
 ```
 
 Inside the terminal session, type `/edits` to see which files have recorded

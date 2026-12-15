@@ -18,8 +18,9 @@
 //!
 //! Rotation: [`rotate`] runs once at start. A log above 1 MiB is copied to
 //! `view.log.1`, replacing the one before, and emptied in place. It is not
-//! renamed, so a server startup command that holds the file open in append
-//! mode keeps writing to the log.
+//! renamed, because a viewer that `ev view` started holds the file open as
+//! stderr in append mode and a rename would take its next writes out of
+//! the log.
 //!
 //! The file is created with mode 0600 and its directory with 0700.
 

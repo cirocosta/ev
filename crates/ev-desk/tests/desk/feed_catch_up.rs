@@ -213,8 +213,8 @@ fn an_older_row_build_keeps_newer_title_and_owner_facts() {
     // sample the adoption frame, before a second frame can take new rows
     let start = Instant::now();
     loop {
-        rig.script.wake_pending();
         rig.pool.run_pending(usize::MAX);
+        rig.script.wake_pending();
         rig.script.frame(rig.window);
         let feed = rig.desk().feed().expect("a tab");
         if feed.snapshot().seq == older {

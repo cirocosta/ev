@@ -9,20 +9,19 @@ The smallest working example, on macOS 14 or later:
 
 ```sh
 make install
-ev open
+ev view
 ```
 
-`make install` installs `ev` and `ev.app`. Use `ev open` for the main window
-or local files. Session operations and diagnostics use explicit `ev desk`
-commands. The signed executable stays inside `ev.app`.
+`make install` now installs the new viewer. The command, the app bundle
+and the binary keep their names (`ev view`, `ev.app`, `ev-view`).
 
 ## What was removed
 
 | Removed | Replaced by |
 | --- | --- |
 | `ev-view` (the old application) | [`ev-desk`](../../crates/ev-desk/src), whose binary is named `ev-view` |
-| `ev-view-document`, `ev-view-editor`, `ev-view-terminal`, `ev-view-ui` | [`ev-live`](../../crates/ev-live/src) (data), [`ev-raster`](../../crates/ev-raster/src) (images, diagrams), [`ev-edit`](../../crates/ev-edit/src) (editor), [`ev-fonts`](../../crates/ev-fonts/src) |
-| `ev-gui`, `ev-gui-layout`, `ev-gui-macros` | [`ev-ui`](../../crates/ev-ui/src), [`ev-draw`](../../crates/ev-draw/src), [`ev-host`](../../crates/ev-host/src) |
+| `ev-view-document`, `ev-view-editor`, `ev-view-terminal`, `ev-view-ui` | [`ev-live`](../../crates/ev-live/src) (data), [`ev-raster`](../../crates/ev-raster/src) (images, diagrams), [`ev-edit`](../../crates/ev-edit/src) (editor), [`ev-fonts`](https://github.com/cirocosta/ev-ui/tree/main/crates/ev-fonts/src) |
+| `ev-gui`, `ev-gui-layout`, `ev-gui-macros` | [`ev-ui`](https://github.com/cirocosta/ev-ui/tree/main/crates/ev-ui/src), [`ev-draw`](https://github.com/cirocosta/ev-ui/tree/main/crates/ev-draw/src), [`ev-host`](https://github.com/cirocosta/ev-ui/tree/main/crates/ev-host/src) |
 | `docs/ev-gui/`, and the old viewer's architecture, development and showcase pages | [ev-desk architecture](README.md) |
 | The old perf harness and `perf-baseline.json` | `make view-perf` and [`perf/desk-baseline.json`](../../perf/desk-baseline.json) |
 | `make dictation-e2e` | Manual live check: the native host is connected; needs desktop grants, microphone and Codex login |
@@ -32,10 +31,8 @@ commit of `main`, recorded in [reference](reference). The
 [parity matrix](parity.md) compares against that commit, and
 `scripts/parity-capture.sh` builds the old viewer from it to take
 side-by-side captures. Pages under [docs/ev-view](../ev-view/README.md)
-cover product workflows. Some pages describe the reference viewer in
-more detail than the current implementation. The
-[viewer overview](../ev-view/README.md) covers the current launch and
-installation commands.
+still describe the product as the old viewer had it; they are the
+specification the new viewer is built toward.
 
 ## What does not work yet
 
@@ -57,7 +54,7 @@ the old viewer). These workflows are missing as a whole:
 | Plan mode, goals in the feed, forks | Plan mode, the Plan line, `/plan`, implementing a plan, mode separators and the box's mode footer are built; verdict rows below judged turns and forks are not built |
 | Feed shell previews, groups, approvals and questions | Built: structural shell previews with preserved counts, group boundaries, labels, live previews, tallies, failures, changes and timing, nested folds and thinking labels. The group keeps disclosure in its gutter and shows its state after the label; secondary summaries give way at narrow widths. Approval requests retain busy state until the exact journal target settles, with target-aware read-only history; answered/withdrawn questions have wrapped disclosures. Missing in shell observations: Copy original result and Return to terminal. Local MCP approval labels resolve from a matching originating call; relayed, missing or mismatched origins retain raw protocol labels without fetching child sessions |
 | Connection recovery | Cursor resume, refused-cursor replay, typed-event decode continuation and interrupted closed-replay recovery are verified from the real client socket through window readback. Completed closed follows normally end. Missing grace still needs its transport-to-window proof. Malformed JSON framing is not covered by the typed-event proof; chrome loss labels are checked with nonempty glyph ink, not decoded glyph strings. |
-| Canvas, dictation, voice | The synthetic dictation capsule preview works through `ev desk dictation-preview`; the ordinary viewer hosts dictation with saved settings and close/reopen residency. Live audio, permissions and external-app typing still need a desktop check. macOS Live Voice uses the devices on the viewer’s Mac and the selected session’s server. Canvas is not built |
+| Canvas, dictation, voice | The synthetic dictation capsule preview works through `ev-view dictation-preview`; the ordinary viewer hosts dictation with saved settings and close/reopen residency. Live audio, permissions and external-app typing still need a desktop check. macOS Live Voice uses the devices on the viewer’s Mac and the selected session’s server. Canvas is not built |
 | Archives page, archiving, deleting archived sessions | Built: the library with search and a virtual list, archive from a row menu and `/archive` (at once, no confirmation), delete with its confirmation and refusals. Not built: the archive review page (summary, labels, discarding a kept workspace), the sidebar's hover icon and drag to Archive, the trash icon and the menu's Delete |
 | Machine page, memory page, timeline | Memory is built in a session's Details view (list, remember, edit, forget with Undo, move, suggestions, restore, undo of a merge) and on machine and project pages. The machine page shows host rows, charts, server build and Refresh: route discovery and memory binding precede its poll, an older answer cannot finish it, and a failure keeps the last report with the error. A changed memory endpoint restarts listing and streaming, retains visible drafts and warns about pending old writes; retained panels compare finalized dispatch origins on reopen, and old callbacks cannot settle a new binding or newer send. Failed verification keeps drafts and uncertainty through recovery; completed Undo waits for endpoint verification. Not built: configured providers, activity, projects, running commands and sessions on the machine page. The timeline has Chart in a session-owned tab: slice and span zoom, Back and Reset, transcript jumps, and optional subagent details. Its default overview uses worker-prepared indexes with bounded screen traversal, and zoom/drag stay on real timestamps as new work arrives. Hidden timeline views release their own runtime demand, keep the displayed snapshot and resume from a fresh current-fold publication. Chart glyph jobs cancel and join on hide, and queued stale hints request no frame; running time advances only after the current glyph set painted ready. Missing timeline parts: Graph, model first-output and streaming phases, process evidence markers and legacy observed-process coverage. |
 | Sound and system notifications | Not built. The bell and its panel work |

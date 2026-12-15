@@ -1,6 +1,6 @@
 //! The viewer's command line, parsed into a [`Command`] without I/O.
 //!
-//! `ev open` forwards a validated local path; `ev desk start` resolves or
+//! `ev open` forwards a validated local path; `ev view` resolves or
 //! creates its session and forwards `open --local ID`. The public CLI
 //! handles its own `--` escape before handing either request to Desk.
 
@@ -152,12 +152,7 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
             }
         }
         [] => Ok(Command::Window(Launch::Activate)),
-        [
-            "__local",
-            kind @ ("file" | "directory"),
-            disposition @ ("new" | "reuse"),
-            path,
-        ] => {
+        ["__local", kind @ ("file" | "directory"), "reuse", path] => {
             let target = crate::local::Open {
                 path: (*path).to_owned(),
                 kind: if *kind == "file" {
@@ -165,7 +160,7 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
                 } else {
                     crate::local::Kind::Directory
                 },
-                new_window: *disposition == "new",
+                new_window: false,
             };
             if !target.valid_path() {
                 return Err(Error::Usage);
@@ -333,6 +328,16 @@ mod tests {
 
     fn ok(args: &[&str]) -> Command {
         parse(args).unwrap_or_else(|error| panic!("{args:?}: {error}"))
+    }
+
+    #[test]
+    fn local_open_accepts_only_reuse_with_absolute_paths() {
+        assert!(matches!(
+            ok(&["__local", "file", "reuse", "/tmp/a"]),
+            Command::Window(Launch::Editor(_))
+        ));
+        assert!(parse(&["__local", "file", "new", "/tmp/a"]).is_err());
+        assert!(parse(&["__local", "file", "reuse", "relative"]).is_err());
     }
 
     #[test]

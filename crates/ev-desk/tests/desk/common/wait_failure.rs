@@ -110,7 +110,8 @@ pub fn report(rig: &mut Rig, drawn: u32) {
             surface.hit_is_current(&hit),
             surface.row_content_top(row.id),
             row.rect,
-            row.chunk.map(ev_draw::chunk::Chunk::fore),
+            row.chunk
+                .map(|chunk| chunk.fore_ranges().collect::<Vec<_>>()),
         );
     }
 }

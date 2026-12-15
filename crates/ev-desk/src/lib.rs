@@ -130,8 +130,6 @@ pub mod timeline;
 mod timeline_ops;
 #[cfg(target_os = "macos")]
 pub mod window;
-#[cfg(target_os = "macos")]
-mod window_app;
 pub mod wiring;
 pub mod zone;
 
