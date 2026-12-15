@@ -312,6 +312,8 @@ pub struct GoalSet {
     pub objective: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_budget: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<ExpectGoal>,
 }
 /// Changes the objective, the budget, or both.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +323,60 @@ pub struct GoalEdit {
     pub objective: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_budget: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expect: Option<ExpectGoal>,
+}
+
+/// The goal a client saw. A budget change leaves this expectation valid.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExpectGoal {
+    Absent {},
+    Matching {
+        id: String,
+        objective: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        finished: bool,
+    },
+}
+
+impl ExpectGoal {
+    pub fn matches(&self, goal: Option<&crate::Goal>) -> bool {
+        let goal = goal.filter(|goal| goal.status != crate::GOAL_CLEARED);
+        match (self, goal) {
+            (Self::Absent {}, None) => true,
+            (
+                Self::Matching {
+                    id,
+                    objective,
+                    finished,
+                },
+                Some(goal),
+            ) => {
+                goal.id == *id
+                    && goal.objective == *objective
+                    && (!finished
+                        || matches!(
+                            goal.status.as_str(),
+                            crate::GOAL_COMPLETED | crate::GOAL_VERIFIED
+                        ))
+            }
+            _ => false,
+        }
+    }
+}
+
+impl From<&crate::Goal> for ExpectGoal {
+    fn from(goal: &crate::Goal) -> Self {
+        Self::Matching {
+            id: goal.id.clone(),
+            objective: goal.objective.clone(),
+            finished: matches!(
+                goal.status.as_str(),
+                crate::GOAL_COMPLETED | crate::GOAL_VERIFIED
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,6 +452,20 @@ pub struct Accepted {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn goal_expectations_are_explicit_and_reject_unknown_fields() {
+        let absent: ExpectGoal = serde_json::from_str(r#"{"kind":"absent"}"#).unwrap();
+        assert!(absent.matches(None));
+        assert!(serde_json::from_str::<ExpectGoal>(r#"{"kind":"absent","id":"x"}"#).is_err());
+        assert!(serde_json::from_str::<ExpectGoal>(r#"{"id":"x","objective":"y"}"#).is_err());
+        assert!(
+            serde_json::from_str::<ExpectGoal>(
+                r#"{"kind":"matching","id":"x","objective":"y","extra":true}"#
+            )
+            .is_err()
+        );
+    }
 
     fn decode(text: &str) -> Result<Command, serde_json::Error> {
         serde_json::from_str(text)

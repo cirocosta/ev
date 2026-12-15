@@ -24,6 +24,10 @@ session = dict(id=sid, cwd=root, status="running", updated=stamp,
                model="fixture-model", effort="medium")
 decisions = []
 commands = []
+previews = []
+goal_writes = []
+shown_goal = {"id": "b" * 32, "objective": "Check the build"}
+replacement_goal = {"id": "c" * 32, "objective": "Deliver the release"}
 history = threading.Event()
 received = threading.Event()
 receipt = threading.Event()
@@ -53,11 +57,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/v1/voice/events":
             self.reply()
             stop.wait(15)
-        elif scenario == "navigation" and self.path.startswith((path + "/events?", other_path + "/events?")):
+        elif scenario == "preview" and self.path.startswith((path + "/file?", other_path + "/file?")):
+            previews.append(self.path)
+            if self.path.startswith(other_path):
+                body = "Current session preview"
+            elif len(previews) == 1:
+                history.set()
+                assert receipt.wait(15)
+                body = "First preview"
+            else:
+                replay.set()
+                assert advance.wait(15)
+                body = "Stale session preview"
+            self.reply({"path": "plan.md", "version": "v1", "content": body})
+        elif scenario in ("navigation", "preview") and self.path.startswith((path + "/events?", other_path + "/events?")):
             self.reply()
             current = other if self.path.startswith(other_path) else sid
             self.event("session", 1, session={"id": current, "cwd": root})
+            if scenario == "preview":
+                self.event("planning", 2, planning={"enabled": True})
             self.event("live", live={"controller": self.headers["X-Ev-Client"]})
+            stop.wait(15)
+        elif scenario in ("goal-draft", "goal-start") and self.path.startswith(path + "/events?"):
+            self.reply()
+            self.event("session", 1, session={"id": sid, "cwd": root})
+            if scenario == "goal-draft":
+                self.event("goal", 2, goal={"action": "set", **shown_goal})
+            self.event("live", live={"controller": self.headers["X-Ev-Client"]})
+            # Present an older fold to the terminal until the attempted writes settle.
+            if advance.wait(15):
+                seq = 3 if scenario == "goal-draft" else 2
+                self.event("goal", seq, goal={"action": "set", **replacement_goal})
+                self.event("input", seq + 1, input={"id": "d" * 32, "mode": "queue", "from": "goal", "text": "Continue"})
             stop.wait(15)
         elif self.path.startswith(other_path + "/events?"):
             if self.path.endswith("after=2"):
@@ -151,6 +182,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if cmd["type"] == "control.claim":
             self.reply({})
             return
+        if scenario == "preview" and cmd["type"] == "goal.pause":
+            received.set()
+            self.reply({})
+            return
+        if scenario in ("goal-draft", "goal-start") and cmd["type"] in ("goal.edit", "goal.set"):
+            goal_writes.append(cmd)
+            current = replacement_goal if replay.is_set() else shown_goal
+            if cmd["type"] == "goal.edit":
+                received.set()
+                assert receipt.wait(10)
+            if "expect" in cmd and cmd["expect"] != {"kind": "matching", **current}:
+                self.reply({"code": "conflict", "error": "the goal changed"}, 409)
+            else:
+                self.reply({})
+            return
         assert self.path == path + "/commands" and cmd["type"] == "approval.decide", cmd
         decisions.append((cmd["approval"], cmd["approved"]))
         received.set()
@@ -177,7 +223,7 @@ def wait(text):
     marker = text.encode()
     end = time.monotonic() + 10
     while marker not in raw:
-        assert time.monotonic() < end, (text, bytes(raw[-1200:]), decisions)
+        assert time.monotonic() < end, (text, bytes(raw[-1200:]), decisions, goal_writes)
         if select.select([master], [], [], .05)[0]:
             raw.extend(os.read(master, 65536))
     end = raw.index(marker) + len(marker)
@@ -233,6 +279,115 @@ def exercise(proc):
         wait("session: " + other)
         wait("\r\n> ")
         assert commands == ["control.claim", "control.claim"], commands
+        os.write(master, b"/quit\r")
+        assert proc.wait(timeout=5) == 0
+        return
+    if scenario == "preview":
+        wait("\r\n> ")
+        os.write(master, b"/plan show\r")
+        assert history.wait(5), previews
+        os.write(master, b"/goal pause\r")
+        assert received.wait(3), ("goal.pause waited behind the plan preview", commands)
+        os.write(master, b"/plan show\r")
+        wait("plan preview is already loading")
+        assert len(previews) == 1, previews
+        receipt.set()
+        wait("First preview")
+        wait("\r\n> ")
+        os.write(master, b"/plan show\r")
+        assert replay.wait(5), previews
+        os.write(master, ("/resume " + other + "\r").encode())
+        seen = wait("session: " + other) + wait("\r\n> ")
+        advance.set()
+        for _ in range(5):
+            os.write(master, b"/plan show\r")
+            end = time.monotonic() + .3
+            while time.monotonic() < end and b"Current session preview" not in raw:
+                if select.select([master], [], [], .05)[0]:
+                    raw.extend(os.read(master, 65536))
+            if b"Current session preview" in raw:
+                break
+        assert b"Stale session preview" not in seen + wait("Current session preview")
+        assert len(previews) == 3, previews
+        os.write(master, b"/quit\r")
+        assert proc.wait(timeout=5) == 0
+        return
+    if scenario == "goal-start":
+        wait("\r\n> ")
+        replay.set()  # B exists on the server but its event is still held.
+        os.write(master, b"/goal First objective\r")
+        wait("the goal changed")
+        wait("> /goal First objective")
+        assert len(goal_writes) == 1 and goal_writes[0]["expect"] == {"kind": "absent"}, goal_writes
+        advance.set()
+        wait("goal started")
+        wait("1 queued")
+        os.write(master, b"\r")
+        wait("the goal changed while you were editing")
+        assert len(goal_writes) == 1, goal_writes
+        os.write(master, b"\x03/quit\r")
+        assert proc.wait(timeout=5) == 0
+        return
+    if scenario == "goal-draft":
+        wait("\r\n> ")
+        os.write(master, b"/goal Ship something else\r")
+        wait("> /goal replace Ship something else")
+        replay.set()  # The server knows about B. Its journal event is still held.
+        os.write(master, b"\r")
+        wait("the goal changed")
+        wait("> /goal replace Ship something else")
+        os.write(master, b"\x03/goal edit\r")
+        wait("> /goal edit Check the build")
+        os.write(master, b" quickly\r")
+        assert received.wait(5), goal_writes
+        os.write(master, b"newer draft")
+        wait("> newer draft")
+        receipt.set()
+        wait("the goal changed")
+        wait("> newer draft")
+        # B is still hidden from the stream. A budget edit must target A.
+        os.write(master, b"\x03/goal budget off\r")
+        wait("the goal changed")
+        wait("> /goal budget off")
+        os.write(master, b"\x03newer draft")
+        wait("> newer draft")
+        # Once B is visible, neither Up nor search can retarget a command for A.
+        advance.set()
+        wait("goal started")
+        wait("1 queued")
+        os.write(master, b"\x1b[A")
+        wait("> /goal budget off")
+        os.write(master, b"\r")
+        wait("the goal changed while you were editing")
+        wait("> /goal budget off")
+        os.write(master, b"\x1b[A")
+        wait("> /goal edit Check the build quickly")
+        os.write(master, b"\r")
+        wait("the goal changed while you were editing")
+        wait("> /goal edit Check the build quickly")
+        os.write(master, b"\x1b[B")
+        wait("> /goal budget off")
+        os.write(master, b"\x1b[B")
+        wait("> newer draft")
+        os.write(master, b"\x12replace\r")
+        wait("> /goal replace Ship something else")
+        os.write(master, b"\r")
+        wait("the goal changed while you were editing")
+        wait("> /goal replace Ship something else")
+        os.write(master, b"\x03/goal\r")
+        wait("Deliver the release")
+        os.write(master, b"/queue\r")
+        wait("Goal continuation")
+        # A newly typed edit can still target B. Its arrival drains the write lane.
+        received.clear()
+        os.write(master, b"/goal edit Deliver the next release\r")
+        assert received.wait(5), goal_writes
+        assert [(cmd["type"], cmd["expect"], cmd.get("objective", "")) for cmd in goal_writes] == [
+            ("goal.set", {"kind": "matching", **shown_goal}, "Ship something else"),
+            ("goal.edit", {"kind": "matching", **shown_goal}, "Check the build quickly"),
+            ("goal.edit", {"kind": "matching", **shown_goal}, ""),
+            ("goal.edit", {"kind": "matching", **replacement_goal}, "Deliver the next release"),
+        ], goal_writes
         os.write(master, b"/quit\r")
         assert proc.wait(timeout=5) == 0
         return
@@ -337,7 +492,7 @@ def exercise(proc):
     assert decisions == [("a", True)] * (2 if scenario == "refused" else 1), decisions
 
 
-if scenario == "navigation":
+if scenario in ("navigation", "preview", "goal-draft", "goal-start"):
     session["status"] = "idle"
 if scenario == "observe":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)

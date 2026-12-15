@@ -35,6 +35,11 @@ Claude connections get the planning guidance without `present_plan`.
 The model drafts the plan and presents it. When the line above the
 message field reads **Plan ready**, click **Implement until complete**.
 
+In the terminal, use `/plan on` and send a planning prompt. Read the
+saved Markdown with `/plan show`. When the saved revision is presented,
+`/plan implement` starts a goal to carry it out. If the file changed
+after presentation, ask the model to present it again before implementing.
+
 **Plan mode is guidance for the model. It is not a sandbox and grants no
 permissions: the session's permission mode and approvals apply as
 before.** A `read-only` session cannot save a plan draft, because the
