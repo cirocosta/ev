@@ -1999,3 +1999,184 @@ fn a_submit_binding_cannot_be_reused_for_another_session() {
     assert!(server.commands(&id(2)).is_empty());
     rig.hub.shutdown();
 }
+
+#[test]
+fn bound_setup_fences_the_observed_session_without_marking_input_accepted() {
+    let server = FakeServer::start("alpha");
+    let mut history = fixture("idle");
+    let mut first: serde_json::Value = serde_json::from_str(&history[0]).unwrap();
+    first["session"]["incarnation"] = "original".into();
+    history[0] = first.to_string();
+    server.set_journal(&id(1), history);
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    let rig = rig(config(&server));
+    let key = key("alpha", &id(1));
+    live(&rig.hub.open(key.clone()));
+    let binding = rig.hub.submit_binding(&key);
+    let settle = |command, binding| {
+        let request = rig.hub.request_submit(&key, command, binding);
+        wait_for("setup settled", WAIT, || {
+            rig.hub
+                .requests()
+                .load()
+                .outcome(&key, request)
+                .is_some_and(|o| !matches!(o, ev_live::Outcome::Pending))
+        });
+        rig.hub
+            .requests()
+            .load()
+            .outcome(&key, request)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(
+        settle(Command::Claim, binding.clone()),
+        ev_live::Outcome::Accepted
+    );
+    // An accepted claim does not mean the input was accepted.
+    server.fault([Fault::Refuse(409, "conflict")]);
+    let ev_live::Outcome::Failed(error) = settle(
+        submit("input", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        binding.clone(),
+    ) else {
+        panic!("input refused")
+    };
+    assert!(!error.is_uncertain(), "{error}");
+    first["session"]["incarnation"] = "replacement".into();
+    let mut replacement = fixture("idle");
+    replacement[0] = first.to_string();
+    server.set_journal(&id(1), replacement);
+    for command in [
+        Command::Claim,
+        Command::Configure {
+            provider: "p".into(),
+            model: "m".into(),
+            effort: "e".into(),
+        },
+        Command::Planning { enabled: true },
+    ] {
+        assert!(matches!(
+            settle(command, binding.clone()),
+            ev_live::Outcome::Failed(_)
+        ));
+    }
+    let bodies = server.commands(&id(1));
+    assert_eq!(bodies.len(), 5);
+    assert!(
+        bodies
+            .iter()
+            .all(|body| body["expected_incarnation"] == "original")
+    );
+    assert_eq!(server.controller(&id(1)), "test-client");
+    rig.hub.shutdown();
+}
+
+#[test]
+fn bound_setup_keeps_legacy_wire_shapes() {
+    let server = FakeServer::start("alpha");
+    let mut history = fixture("idle");
+    let mut first: serde_json::Value = serde_json::from_str(&history[0]).unwrap();
+    first["session"]["incarnation"] = "original".into();
+    history[0] = first.to_string();
+    server.set_journal(&id(1), history);
+    let rig = rig(config(&server));
+    let key = key("alpha", &id(1));
+    live(&rig.hub.open(key.clone()));
+    let binding = rig.hub.submit_binding(&key);
+    for command in [
+        Command::Claim,
+        Command::Configure {
+            provider: "p".into(),
+            model: "m".into(),
+            effort: "e".into(),
+        },
+        Command::Planning { enabled: true },
+    ] {
+        let request = rig.hub.request_submit(&key, command, binding.clone());
+        wait_for("legacy setup settled", WAIT, || {
+            rig.hub
+                .requests()
+                .load()
+                .outcome(&key, request)
+                .is_some_and(|o| !matches!(o, ev_live::Outcome::Pending))
+        });
+        assert_eq!(
+            rig.hub.requests().load().outcome(&key, request),
+            Some(&ev_live::Outcome::Accepted)
+        );
+    }
+    let bodies = server.commands(&id(1));
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        bodies
+            .iter()
+            .all(|body| body.get("expected_incarnation").is_none())
+    );
+    rig.hub.shutdown();
+}
+
+#[test]
+fn failed_setup_does_not_change_prior_input_uncertainty() {
+    let server = FakeServer::start("alpha");
+    let mut history = fixture("idle");
+    let mut first: serde_json::Value = serde_json::from_str(&history[0]).unwrap();
+    first["session"]["incarnation"] = "original".into();
+    history[0] = first.to_string();
+    server.set_journal(&id(1), history);
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    let rig = rig(config(&server));
+    let key = key("alpha", &id(1));
+    live(&rig.hub.open(key.clone()));
+    let binding = rig.hub.submit_binding(&key);
+    let settle = |command, binding| {
+        let request = rig.hub.request_submit(&key, command, binding);
+        wait_for("request settled", WAIT, || {
+            rig.hub
+                .requests()
+                .load()
+                .outcome(&key, request)
+                .is_some_and(|o| !matches!(o, ev_live::Outcome::Pending))
+        });
+        rig.hub
+            .requests()
+            .load()
+            .outcome(&key, request)
+            .cloned()
+            .unwrap()
+    };
+    let input = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    server.fault([Fault::Drop, Fault::Drop, Fault::Drop]);
+    let ev_live::Outcome::Failed(error) = settle(submit("input", input), binding.clone()) else {
+        panic!("input result")
+    };
+    assert!(error.is_uncertain());
+    server.fault([Fault::Refuse(409, "conflict")]);
+    let ev_live::Outcome::Failed(error) = settle(
+        Command::Configure {
+            provider: "".into(),
+            model: "".into(),
+            effort: "high".into(),
+        },
+        binding.clone(),
+    ) else {
+        panic!("setup result")
+    };
+    assert!(
+        !error.is_uncertain(),
+        "the configure failure says nothing about the input"
+    );
+    assert_eq!(
+        server.commands(&id(1)).len(),
+        4,
+        "setup must not resend the input"
+    );
+    server.fault([Fault::Refuse(409, "conflict")]);
+    let ev_live::Outcome::Failed(error) = settle(submit("input", input), binding) else {
+        panic!("retry result")
+    };
+    assert!(
+        error.is_uncertain(),
+        "the original input may still have been accepted"
+    );
+    rig.hub.shutdown();
+}

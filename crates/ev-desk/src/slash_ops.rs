@@ -44,8 +44,9 @@ fn change_planning(
     } else if composer.sending() || saving {
         composer.say("Wait for pending saves and messages before changing Plan mode");
     } else {
-        composer.claim_if_needed(hub, key);
-        let id = hub.request(key, Cmd::Planning { enabled });
+        let binding = hub.submit_binding(key);
+        composer.claim_if_needed_bound(hub, key, &binding);
+        let id = hub.request_submit(key, Cmd::Planning { enabled }, binding);
         composer.aim_request(id, "change Plan mode", Aim::Plan);
         return true;
     }

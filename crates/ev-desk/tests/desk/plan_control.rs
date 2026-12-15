@@ -96,3 +96,15 @@ fn the_keyboard_stays_in_the_box_after_a_click_on_the_plan_line() {
     rig.type_text("steer");
     assert_eq!(composer(&mut rig).field.text(), "steer");
 }
+
+#[test]
+fn a_failed_claim_does_not_start_the_plan_handoff() {
+    let (mut rig, bus) = Rig::with_control(&planning(Some("v1")), "terminal-1");
+    rig.plan_is_ready(&bus, "# Plan", "v1");
+    controlled_elsewhere(&mut rig);
+    bus.refuse("claim unavailable");
+    rig.click_label("Implement until complete");
+    rig.click_label("Implement until complete");
+    rig.until_shown("Retry implementation");
+    assert_eq!(bus.sent(), [Command::Claim]);
+}

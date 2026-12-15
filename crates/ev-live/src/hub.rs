@@ -1133,7 +1133,7 @@ impl Hub {
         }))
     }
 
-    /// Submits using the binding frozen with this input ID.
+    /// Sends an input or its setup using the same observed session binding.
     pub fn request_submit(
         &self,
         session: &SessionKey,
@@ -3067,7 +3067,7 @@ fn request_in(
     submit: Option<crate::SubmitBinding>,
 ) -> RequestId {
     let id = RequestId(inner.next_request.fetch_add(1, Ordering::Relaxed) + 1);
-    let previous = submit.clone();
+    let previous = command.is_input().then(|| submit.clone()).flatten();
     let refuse = |counted: bool, why: &str| {
         let _ = inner.notes.send(Note::Failed {
             session: session.clone(),

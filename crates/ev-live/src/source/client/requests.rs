@@ -60,7 +60,7 @@ pub(super) async fn run(
     result
 }
 
-/// Sends an input to the owner that supplied its snapshot.
+/// Sends an input or its setup to the owner that supplied its snapshot.
 pub(super) async fn run_submit(
     inner: Arc<Inner>,
     session: SessionKey,
@@ -112,9 +112,15 @@ pub(super) async fn run_submit(
     }
     if !matches!(
         command,
-        Command::Submit { .. } | Command::ImplementPlan { .. }
+        Command::Submit { .. }
+            | Command::ImplementPlan { .. }
+            | Command::Claim
+            | Command::Configure { .. }
+            | Command::Planning { .. }
     ) {
-        return Err(RequestError::new("This binding is only for an input."));
+        return Err(RequestError::new(
+            "This binding is only for an input or its setup.",
+        ));
     }
     let result = send(&transport, &session.id, command, expected)
         .await
@@ -250,16 +256,34 @@ async fn send(
             provider,
             model,
             effort,
-        } => {
-            let change = ev_protocol::Change {
-                provider,
-                model,
-                effort,
-            };
-            transport.configure(session, &change).await
-        }
+        } => transport
+            .command(
+                session,
+                &Wire::Configure(command::Configure {
+                    provider,
+                    model,
+                    effort,
+                    expected_incarnation: expected.map(str::to_owned),
+                }),
+            )
+            .await
+            .map(drop),
         Command::Interrupt { turn } => transport.interrupt(session, &turn).await,
-        Command::Claim => transport.claim(session).await,
+        Command::Claim => {
+            if let Some(expected) = expected {
+                transport
+                    .command(
+                        session,
+                        &Wire::Claim(command::Claim {
+                            expected_incarnation: Some(expected.into()),
+                        }),
+                    )
+                    .await
+                    .map(drop)
+            } else {
+                transport.claim(session).await
+            }
+        }
         Command::SetMeta {
             title,
             description,
@@ -284,7 +308,7 @@ async fn send(
                 session,
                 &Wire::Planning(command::Planning {
                     enabled,
-                    expected_incarnation: None,
+                    expected_incarnation: expected.map(str::to_owned),
                 }),
             )
             .await

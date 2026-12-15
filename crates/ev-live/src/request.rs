@@ -176,6 +176,10 @@ pub enum Command {
 }
 
 impl Command {
+    pub(crate) fn is_input(&self) -> bool {
+        matches!(self, Self::Submit { .. } | Self::ImplementPlan { .. })
+    }
+
     pub(crate) fn guarded_title(&self) -> bool {
         matches!(
             self,
@@ -869,7 +873,7 @@ pub(crate) async fn worker(
         // the cancelled follow ends a request that may have left: for a
         // command that acts without being seen, that is not a refusal
         let open = command.may_act_unseen();
-        let binding = submit.clone();
+        let binding = command.is_input().then(|| submit.clone()).flatten();
         let send = async {
             if let Some(binding) = submit {
                 source
@@ -940,10 +944,11 @@ pub(crate) async fn worker(
         if let Some(local) = undo(&command) {
             let _ = locals.send(local);
         }
+        let prior_input = command.is_input().then_some(submit).flatten();
         let _ = notes.send(Note::Failed {
             session: session.clone(),
             id,
-            error: submit.map_or_else(closed, |binding| binding.failed(closed())),
+            error: prior_input.map_or_else(closed, |binding| binding.failed(closed())),
             counted: true,
         });
     }

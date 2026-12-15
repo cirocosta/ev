@@ -1787,3 +1787,68 @@ fn an_uncertain_retry_keeps_the_original_input_mode() {
     assert_eq!(*first_mode, SubmitMode::Steer);
     assert_eq!(first_mode, second_mode);
 }
+
+#[test]
+fn failed_setup_after_an_uncertain_input_keeps_the_frozen_retry() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.fail(ev_live::RequestError::Uncertain(
+        "input response lost".into(),
+    ));
+    type_and_send(&mut rig, "important");
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("input uncertain", |desk| {
+        desk.feed().is_some_and(|f| f.composer.retry_id().is_some())
+    });
+    let first = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .composer
+        .retry_id()
+        .unwrap()
+        .to_owned();
+    rig.desk().feed().unwrap().composer.staged.effort = "high".into();
+    bus.refuse("settings refused");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    rig.settle("setup failed", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.composer
+                .error()
+                .is_some_and(|e| e.contains("settings refused"))
+        })
+    });
+    let feed = rig.desk().feed().unwrap();
+    assert_eq!(feed.composer.retry_id(), Some(first.as_str()));
+    assert_eq!(feed.composer.field.text(), "important");
+    assert_eq!(bus.sent().len(), 2, "setup failure does not resend input");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 4);
+    let sent = bus.sent();
+    assert!(matches!(&sent[3], Command::Submit { id, .. } if id == &first));
+}
+
+#[test]
+fn a_failed_claim_does_not_start_the_guarded_input() {
+    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+    rig.settle("control observed", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    bus.refuse("claim unavailable");
+    type_and_send(&mut rig, "keep this message");
+    assert!(rig.desk().feed().unwrap().composer.confirming());
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("claim failure", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.composer
+                .error()
+                .is_some_and(|e| e.contains("claim unavailable"))
+        })
+    });
+    assert_eq!(bus.sent(), [Command::Claim]);
+    let feed = rig.desk().feed().unwrap();
+    assert_eq!(feed.composer.field.text(), "keep this message");
+    assert!(feed.composer.retry_id().is_some());
+}

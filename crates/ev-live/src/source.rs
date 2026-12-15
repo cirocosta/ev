@@ -309,7 +309,7 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source sends no commands")) })
     }
 
-    /// Sends a submit under its original session binding.
+    /// Sends an input or its setup under the original session binding.
     fn request_submit(
         &self,
         session: SessionKey,
