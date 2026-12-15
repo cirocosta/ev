@@ -36,6 +36,19 @@ fn wait_for(what: &str, limit: Duration, mut check: impl FnMut() -> bool) {
 
 const WAIT: Duration = Duration::from_secs(10);
 
+#[track_caller]
+fn assert_no_commands(server: &FakeServer, session: &str) {
+    assert_eq!(server.commands(session), Vec::<serde_json::Value>::new());
+}
+
+fn idle_journal(incarnation: &str) -> Vec<String> {
+    let mut history = fixture("idle");
+    let mut first: serde_json::Value = serde_json::from_str(&history[0]).unwrap();
+    first["session"]["incarnation"] = incarnation.into();
+    history[0] = first.to_string();
+    history
+}
+
 /// The sidebar follows the registered endpoint, not an old HTTP poll.
 #[test]
 fn a_retargeted_catalogue_wakes_and_disarms_the_old_listing() {
@@ -1621,11 +1634,7 @@ fn a_lost_unguarded_submit_is_not_resent_to_a_possible_replacement() {
 #[test]
 fn uncertain_submit_keeps_its_row_and_refusal_removes_only_the_refused_row() {
     let server = FakeServer::start("alpha");
-    let mut history = fixture("idle");
-    let mut first: serde_json::Value = serde_json::from_str(&history[0]).unwrap();
-    first["session"]["incarnation"] = "original".into();
-    history[0] = first.to_string();
-    server.set_journal(&id(1), history);
+    server.set_journal(&id(1), idle_journal("original"));
     server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
@@ -1773,11 +1782,7 @@ async fn a_follow_of_an_unknown_machine_says_so_after_ten_seconds_and_keeps_wait
 #[test]
 fn guarded_submit_keeps_its_original_incarnation_when_retried() {
     let server = FakeServer::start("alpha");
-    let mut history = fixture("idle");
-    let mut first: serde_json::Value = serde_json::from_str(&history[0]).unwrap();
-    first["session"]["incarnation"] = "original".into();
-    history[0] = first.to_string();
-    server.set_journal(&id(1), history);
+    server.set_journal(&id(1), idle_journal("original"));
     server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
@@ -1812,9 +1817,7 @@ fn guarded_submit_keeps_its_original_incarnation_when_retried() {
             .all(|body| body["expected_incarnation"] == "original")
     );
     // A replacement and capability disappearance cannot downgrade this retry.
-    first["session"]["incarnation"] = "replacement".into();
-    let mut replacement = fixture("idle");
-    replacement[0] = first.to_string();
+    let replacement = idle_journal("replacement");
     server.set_journal(&id(1), replacement);
     server.set_capabilities(&[]);
     let request = rig
@@ -1854,13 +1857,172 @@ fn guarded_submit_keeps_its_original_incarnation_when_retried() {
 }
 
 #[test]
-fn legacy_submit_omits_the_guard_after_positive_capability_discovery() {
+fn fresh_drafts_share_route_verification_and_refuse_unsupported_peers() {
+    let local = FakeServer::start("alpha");
+    let remote = FakeServer::start("ssh:beta");
+    let replacement = FakeServer::start("ssh:beta");
+    let peer = machine("ssh:beta", false, Some(remote.path()));
+    local.set_machines(vec![machine("alpha", true, None), peer]);
+    let session = id(1);
+    let history = idle_journal("original");
+    remote.set_journal(&session, history.clone());
+    replacement.set_journal(&session, history);
+    remote.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    replacement.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    replacement.set_api(ev_protocol::API + 1);
+    let rig = rig(config(&local));
+    let key = key("ssh:beta", &session);
+    live(&rig.hub.open(key.clone()));
+    let before = remote.seen_where("GET", "/v1/info").len();
+    for input in [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    ] {
+        let binding = rig.hub.submit_binding(&key);
+        let request = rig
+            .hub
+            .request_submit(&key, submit("draft", input), binding);
+        wait_for("draft settled", WAIT, || {
+            rig.hub
+                .requests()
+                .load()
+                .outcome(&key, request)
+                .is_some_and(|o| !matches!(o, ev_live::Outcome::Pending))
+        });
+        assert_eq!(
+            rig.hub.requests().load().outcome(&key, request),
+            Some(&ev_live::Outcome::Accepted)
+        );
+    }
+    assert_eq!(remote.seen_where("GET", "/v1/info").len() - before, 1);
+    assert_eq!(remote.commands(&session).len(), 2);
+    assert!(
+        remote
+            .commands(&session)
+            .iter()
+            .all(|body| body["expected_incarnation"] == "original")
+    );
+    let replacement_peer = machine("ssh:beta", false, Some(replacement.path()));
+    local.set_machines(vec![machine("alpha", true, None), replacement_peer]);
+    local
+        .block_on(rig.source.refresh_machine("ssh:beta".into()))
+        .unwrap();
+    wait_for("replacement follow", WAIT, || {
+        !replacement
+            .seen_where("GET", &format!("/v1/sessions/{session}/events"))
+            .is_empty()
+    });
+    let slot = rig.hub.open(key.clone());
+    live(&slot);
+    let binding = rig.hub.submit_binding(&key);
+    let request = rig.hub.request_submit(&key, Command::Claim, binding);
+    wait_for("replacement refused", WAIT, || {
+        matches!(
+            rig.hub.requests().load().outcome(&key, request),
+            Some(ev_live::Outcome::Failed(_))
+        )
+    });
+    assert_eq!(replacement.seen_where("GET", "/v1/info").len(), 1);
+    assert_no_commands(&replacement, &session);
+    assert!(
+        rig.hub
+            .requests()
+            .load()
+            .last_error(&key)
+            .unwrap()
+            .error
+            .to_string()
+            .contains("upgrade the client")
+    );
+    rig.hub.shutdown();
+}
+
+#[test]
+fn same_endpoint_journal_reset_rechecks_support_before_setup() {
+    let local = FakeServer::start("alpha");
+    let server = FakeServer::start("ssh:beta");
+    local.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(server.path())),
+    ]);
+    server.set_journal(&id(1), idle_journal("original"));
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    let rig = rig(config(&local));
+    let key = key("ssh:beta", &id(1));
+    let slot = rig.hub.open(key.clone());
+    live(&slot);
+    let request = rig
+        .hub
+        .request_submit(&key, Command::Claim, rig.hub.submit_binding(&key));
+    wait_for("first setup", WAIT, || {
+        matches!(
+            rig.hub.requests().load().outcome(&key, request),
+            Some(ev_live::Outcome::Accepted)
+        )
+    });
+    let before = server.seen_where("GET", "/v1/info").len();
+    server.set_capabilities(&[]);
+    server.set_journal(&id(1), idle_journal("replacement")[..9].to_vec());
+    server.drop_streams();
+    wait_for("replacement journal", WAIT, || {
+        slot.load().reset_epoch > 0 && slot.load().status == Status::Live
+    });
+    let request = rig
+        .hub
+        .request_submit(&key, Command::Claim, rig.hub.submit_binding(&key));
+    wait_for("replacement setup refused", WAIT, || {
+        matches!(
+            rig.hub.requests().load().outcome(&key, request),
+            Some(ev_live::Outcome::Failed(_))
+        )
+    });
+    assert_eq!(server.seen_where("GET", "/v1/info").len(), before + 1);
+    assert_eq!(server.commands(&id(1)).len(), 1);
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_held_verification_cannot_authorize_after_journal_reset() {
+    let local = FakeServer::start("alpha");
+    let server = FakeServer::start("ssh:beta");
+    local.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(server.path())),
+    ]);
+    server.set_journal(&id(1), idle_journal("original"));
+    server.set_route("GET", "/v1/info", 200, serde_json::json!({"api":ev_protocol::API,"capabilities":[ev_protocol::SESSION_INPUTS_CAPABILITY]}));
+    let rig = rig(config(&local));
+    let key = key("ssh:beta", &id(1));
+    let slot = rig.hub.open(key.clone());
+    live(&slot);
+    let held = server.hold_next_route("/v1/info");
+    let request = rig
+        .hub
+        .request_submit(&key, Command::Claim, rig.hub.submit_binding(&key));
+    server.block_on(async {
+        tokio::time::timeout(WAIT, held.entered)
+            .await
+            .unwrap()
+            .unwrap();
+    });
+    server.set_journal(&id(1), idle_journal("replacement")[..9].to_vec());
+    server.drop_streams();
+    wait_for("journal reset", WAIT, || slot.load().reset_epoch > 0);
+    let _ = held.release.send(());
+    wait_for("held setup refused", WAIT, || {
+        matches!(
+            rig.hub.requests().load().outcome(&key, request),
+            Some(ev_live::Outcome::Failed(_))
+        )
+    });
+    assert_no_commands(&server, &id(1));
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_refused_submit_can_retry_after_an_in_place_upgrade() {
     let server = FakeServer::start("alpha");
-    let mut history = fixture("idle");
-    let mut first: serde_json::Value = serde_json::from_str(&history[0]).unwrap();
-    first["session"]["incarnation"] = "legacy".into();
-    history[0] = first.to_string();
-    server.set_journal(&id(1), history);
+    server.set_journal(&id(1), idle_journal("legacy"));
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
     live(&rig.hub.open(key.clone()));
@@ -1870,22 +2032,71 @@ fn legacy_submit_omits_the_guard_after_positive_capability_discovery() {
         submit("legacy", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
         binding,
     );
-    wait_for("legacy accepted", WAIT, || {
+    wait_for("legacy refused", WAIT, || {
         matches!(
             rig.hub.requests().load().outcome(&key, request),
-            Some(ev_live::Outcome::Accepted)
+            Some(ev_live::Outcome::Failed(_))
         )
     });
-    let bodies = server.commands(&id(1));
-    assert_eq!(bodies.len(), 1);
-    assert!(bodies[0].get("expected_incarnation").is_none());
+    assert_no_commands(&server, &id(1));
+    assert!(
+        rig.hub
+            .requests()
+            .load()
+            .last_error(&key)
+            .unwrap()
+            .error
+            .to_string()
+            .contains("update the ev server")
+    );
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    let request = rig.hub.request_submit(
+        &key,
+        submit("legacy", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        rig.hub.submit_binding(&key),
+    );
+    wait_for("retry settled", WAIT, || {
+        rig.hub
+            .requests()
+            .load()
+            .outcome(&key, request)
+            .is_some_and(|o| !matches!(o, ev_live::Outcome::Pending))
+    });
+    assert_eq!(
+        rig.hub.requests().load().outcome(&key, request),
+        Some(&ev_live::Outcome::Accepted)
+    );
+    assert_eq!(server.commands(&id(1)).len(), 1);
+    rig.hub.shutdown();
+}
+
+#[test]
+fn missing_incarnation_refuses_setup_before_network_work() {
+    let server = FakeServer::start("alpha");
+    server.set_journal(&id(1), fixture("idle"));
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    let rig = rig(config(&server));
+    let key = key("alpha", &id(1));
+    live(&rig.hub.open(key.clone()));
+    let before = server.seen_where("GET", "/v1/info").len();
+    let request = rig
+        .hub
+        .request_submit(&key, Command::Claim, rig.hub.submit_binding(&key));
+    wait_for("missing incarnation refused", WAIT, || {
+        matches!(
+            rig.hub.requests().load().outcome(&key, request),
+            Some(ev_live::Outcome::Failed(_))
+        )
+    });
+    assert_no_commands(&server, &id(1));
+    assert_eq!(server.seen_where("GET", "/v1/info").len(), before);
     rig.hub.shutdown();
 }
 
 #[test]
 fn failed_capability_discovery_does_not_send_the_input() {
     let server = FakeServer::start("alpha");
-    server.set_journal(&id(1), fixture("idle"));
+    server.set_journal(&id(1), idle_journal("original"));
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
     live(&rig.hub.open(key.clone()));
@@ -1907,18 +2118,14 @@ fn failed_capability_discovery_does_not_send_the_input() {
             Some(ev_live::Outcome::Failed(_))
         )
     });
-    assert!(server.commands(&id(1)).is_empty());
+    assert_no_commands(&server, &id(1));
     rig.hub.shutdown();
 }
 
 #[test]
 fn guarded_plan_handoff_uses_the_frozen_incarnation() {
     let server = FakeServer::start("alpha");
-    let mut history = fixture("idle");
-    let mut first: serde_json::Value = serde_json::from_str(&history[0]).unwrap();
-    first["session"]["incarnation"] = "original".into();
-    history[0] = first.to_string();
-    server.set_journal(&id(1), history);
+    server.set_journal(&id(1), idle_journal("original"));
     server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
@@ -1991,8 +2198,8 @@ fn a_bound_submit_never_follows_a_machine_to_another_endpoint() {
             Some(ev_live::Outcome::Failed(_))
         )
     });
-    assert!(old.commands(&session).is_empty());
-    assert!(new.commands(&session).is_empty());
+    assert_no_commands(&old, &session);
+    assert_no_commands(&new, &session);
     rig.hub.shutdown();
 }
 
@@ -2018,18 +2225,14 @@ fn a_submit_binding_cannot_be_reused_for_another_session() {
             Some(ev_live::Outcome::Failed(_))
         )
     });
-    assert!(server.commands(&id(2)).is_empty());
+    assert_no_commands(&server, &id(2));
     rig.hub.shutdown();
 }
 
 #[test]
 fn bound_setup_fences_the_observed_session_without_marking_input_accepted() {
     let server = FakeServer::start("alpha");
-    let mut history = fixture("idle");
-    let mut first: serde_json::Value = serde_json::from_str(&history[0]).unwrap();
-    first["session"]["incarnation"] = "original".into();
-    history[0] = first.to_string();
-    server.set_journal(&id(1), history);
+    server.set_journal(&id(1), idle_journal("original"));
     server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
@@ -2064,9 +2267,7 @@ fn bound_setup_fences_the_observed_session_without_marking_input_accepted() {
         panic!("input refused")
     };
     assert!(!error.is_uncertain(), "{error}");
-    first["session"]["incarnation"] = "replacement".into();
-    let mut replacement = fixture("idle");
-    replacement[0] = first.to_string();
+    let replacement = idle_journal("replacement");
     server.set_journal(&id(1), replacement);
     for command in [
         Command::Claim,
@@ -2094,13 +2295,9 @@ fn bound_setup_fences_the_observed_session_without_marking_input_accepted() {
 }
 
 #[test]
-fn bound_setup_keeps_legacy_wire_shapes() {
+fn unsupported_server_refuses_bound_setup() {
     let server = FakeServer::start("alpha");
-    let mut history = fixture("idle");
-    let mut first: serde_json::Value = serde_json::from_str(&history[0]).unwrap();
-    first["session"]["incarnation"] = "original".into();
-    history[0] = first.to_string();
-    server.set_journal(&id(1), history);
+    server.set_journal(&id(1), idle_journal("original"));
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
     live(&rig.hub.open(key.clone()));
@@ -2122,29 +2319,19 @@ fn bound_setup_keeps_legacy_wire_shapes() {
                 .outcome(&key, request)
                 .is_some_and(|o| !matches!(o, ev_live::Outcome::Pending))
         });
-        assert_eq!(
+        assert!(matches!(
             rig.hub.requests().load().outcome(&key, request),
-            Some(&ev_live::Outcome::Accepted)
-        );
+            Some(ev_live::Outcome::Failed(_))
+        ));
     }
-    let bodies = server.commands(&id(1));
-    assert_eq!(bodies.len(), 3);
-    assert!(
-        bodies
-            .iter()
-            .all(|body| body.get("expected_incarnation").is_none())
-    );
+    assert_no_commands(&server, &id(1));
     rig.hub.shutdown();
 }
 
 #[test]
 fn failed_setup_does_not_change_prior_input_uncertainty() {
     let server = FakeServer::start("alpha");
-    let mut history = fixture("idle");
-    let mut first: serde_json::Value = serde_json::from_str(&history[0]).unwrap();
-    first["session"]["incarnation"] = "original".into();
-    history[0] = first.to_string();
-    server.set_journal(&id(1), history);
+    server.set_journal(&id(1), idle_journal("original"));
     server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
@@ -2175,8 +2362,8 @@ fn failed_setup_does_not_change_prior_input_uncertainty() {
     server.fault([Fault::Refuse(409, "conflict")]);
     let ev_live::Outcome::Failed(error) = settle(
         Command::Configure {
-            provider: "".into(),
-            model: "".into(),
+            provider: String::new(),
+            model: String::new(),
             effort: "high".into(),
         },
         binding.clone(),

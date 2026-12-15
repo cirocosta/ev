@@ -13,7 +13,7 @@ use std::time::Duration;
 use ev_client::{Client, Endpoint, Server, Transport};
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, OnceCell, watch};
 use tokio::time::Instant;
 
 use super::ClientConfig;
@@ -33,6 +33,7 @@ pub(super) struct Known {
     pub(super) missing_since: Option<Instant>,
     registration: u64,
     current: Arc<AtomicBool>,
+    submit_support: Arc<OnceCell<()>>,
     client: Client,
 }
 
@@ -161,6 +162,36 @@ impl Registry {
         let state = self.state.lock();
         let known = state.machines.get(machine)?;
         Arc::ptr_eq(&known.current, &route.current).then(|| known.transport.clone())
+    }
+
+    /// Pin the follow origin, optional creation route and verification together.
+    pub(super) fn submit_route(
+        &self,
+        machine: &str,
+        origin: &crate::DirectoryRoute,
+        start: Option<&crate::DirectoryRoute>,
+    ) -> Option<(Transport, Arc<OnceCell<()>>)> {
+        let state = self.state.lock();
+        let known = state.machines.get(machine)?;
+        if !Arc::ptr_eq(&state.beacons.get(machine)?.origin, &origin.current)
+            || start.is_some_and(|route| !Arc::ptr_eq(&known.current, &route.current))
+        {
+            return None;
+        }
+        Some((known.transport.clone(), Arc::clone(&known.submit_support)))
+    }
+
+    /// A reset can reveal a replacement at the same endpoint.
+    pub(super) fn reset_submit_support(&self, machine: &str, generation: u64) {
+        let mut state = self.state.lock();
+        if state
+            .beacons
+            .get(machine)
+            .is_some_and(|b| b.generation == generation)
+            && let Some(known) = state.machines.get_mut(machine)
+        {
+            known.submit_support = Arc::default();
+        }
     }
 
     /// The route to `machine`, with a wake for its endpoint changing. The
@@ -361,6 +392,7 @@ impl Registry {
                     if let Ok(transport) = server.client.transport() {
                         known.current.store(false, Ordering::Release);
                         known.current = Arc::new(AtomicBool::new(true));
+                        known.submit_support = Arc::default();
                         known.transport = transport;
                         known.client = server.client;
                         known.generation += 1;
@@ -386,6 +418,7 @@ impl Registry {
                                 missing_since: None,
                                 registration,
                                 current: Arc::new(AtomicBool::new(true)),
+                                submit_support: Arc::default(),
                                 client: server.client,
                             },
                         );
@@ -508,7 +541,7 @@ mod tests {
         let first = registry.registered_route("alpha").unwrap();
         registry.found(vec![server("alpha", "http://127.0.0.1:1236")], now);
         assert!(!first.is_current());
-        assert!(Some(first) != registry.registered_route("alpha"));
+        assert_ne!(Some(first), registry.registered_route("alpha"));
     }
 
     #[test]

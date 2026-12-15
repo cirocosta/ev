@@ -61,7 +61,6 @@ pub(crate) struct SubmitContext {
     pub(crate) incarnation: Option<Arc<str>>,
     pub(crate) origin: Option<Arc<crate::DirectoryRoute>>,
     pub(crate) start_route: Option<crate::DirectoryRoute>,
-    pub(crate) guarded: tokio::sync::OnceCell<bool>,
     pub(crate) may_be_accepted: AtomicBool,
 }
 

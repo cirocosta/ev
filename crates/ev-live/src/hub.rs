@@ -1128,7 +1128,6 @@ impl Hub {
             incarnation: snap.as_ref().and_then(|snap| snap.incarnation.clone()),
             origin: snap.as_ref().and_then(|snap| snap.follow_origin.clone()),
             start_route: entry.and_then(|entry| entry.start_route.clone()),
-            guarded: tokio::sync::OnceCell::new(),
             may_be_accepted: std::sync::atomic::AtomicBool::new(false),
         }))
     }

@@ -3,6 +3,36 @@ use crate::Error;
 use ev_protocol::command::{self, Command, InputState};
 use std::time::Duration;
 
+impl crate::Info {
+    /// Check the selected owner's API before sending guarded setup or input.
+    /// Readers can still use older API-9 servers that lack this capability.
+    pub fn require_session_inputs(&self) -> Result<(), Error> {
+        if self.api != ev_protocol::API {
+            let update = if self.api < ev_protocol::API {
+                "server"
+            } else {
+                "client"
+            };
+            return Err(Error::Invalid(format!(
+                "server API {} is incompatible with API {}, upgrade the {update} before sending",
+                self.api,
+                ev_protocol::API
+            )));
+        }
+        if !self
+            .capabilities
+            .iter()
+            .any(|cap| cap == ev_protocol::SESSION_INPUTS_CAPABILITY)
+        {
+            return Err(Error::Invalid(format!(
+                "update the ev server to send input (requires {})",
+                ev_protocol::SESSION_INPUTS_CAPABILITY
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Fences for an input submission.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SubmitOptions<'a> {
@@ -167,14 +197,14 @@ pub(crate) fn accepted(
 pub(crate) struct Retry {
     tries: u32,
     uncertain: bool,
-    retry_uncertain: bool,
+    allow_replay: bool,
 }
 impl Retry {
-    pub(crate) fn new(retry_uncertain: bool) -> Self {
+    pub(crate) fn new(allow_replay: bool) -> Self {
         Self {
             tries: 0,
             uncertain: false,
-            retry_uncertain,
+            allow_replay,
         }
     }
 
@@ -189,7 +219,7 @@ impl Retry {
             }
             Error::Invalid(_) => false,
         };
-        if self.tries < 2 && error.transient() && (self.retry_uncertain || !self.uncertain) {
+        if self.tries < 2 && error.transient() && (self.allow_replay || !self.uncertain) {
             self.tries += 1;
             Ok(matches!(error, Error::Refused { .. })
                 .then_some(Duration::from_millis(200) * self.tries))

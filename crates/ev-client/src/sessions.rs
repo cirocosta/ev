@@ -350,20 +350,10 @@ mod tests {
     fn full_and_out_of_page_listings_keep_the_full_route() {
         let (client, server) =
             crate::tests::raw_server(vec![(200, "[]".into()), (200, "[]".into())]);
-        assert!(
-            client
-                .session_listing("idle,running", true, None)
-                .unwrap()
-                .sessions
-                .is_empty()
-        );
-        assert!(
-            client
-                .session_listing("", false, Some(MAX_SESSION_PAGE_SIZE + 1))
-                .unwrap()
-                .sessions
-                .is_empty()
-        );
+        client.session_listing("idle,running", true, None).unwrap();
+        client
+            .session_listing("", false, Some(MAX_SESSION_PAGE_SIZE + 1))
+            .unwrap();
         let paths = server.join().unwrap();
         assert_eq!(
             paths[0].0,

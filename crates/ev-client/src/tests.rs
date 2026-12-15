@@ -2158,15 +2158,15 @@ fn input_receipts_require_consistent_identity_and_guarded_acceptance() {
         expected_incarnation: Some("inc".into()),
         ..Default::default()
     });
-    assert!(crate::inputs::accepted(br#"{}"#, &blank, false).is_ok());
+    assert!(crate::inputs::accepted(b"{}", &blank, false).is_ok());
     let structured = Command::Input(command::InputCommand {
         compact: true,
         expected_incarnation: Some("inc".into()),
         ..Default::default()
     });
-    assert!(crate::inputs::accepted(br#"{}"#, &structured, false).is_err());
+    assert!(crate::inputs::accepted(b"{}", &structured, false).is_err());
     for bad in [
-        &br#"{}"#[..],
+        &b"{}"[..],
         br#"{"seq":8,"input":{"id":"other","seq":3},"lineage":"journal"}"#,
         br#"{"seq":8,"input":{"id":"input","seq":0},"lineage":"journal"}"#,
         br#"{"seq":8,"input":{"id":"input","seq":3},"lineage":""}"#,

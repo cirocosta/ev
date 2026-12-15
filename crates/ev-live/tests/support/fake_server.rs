@@ -1372,11 +1372,18 @@ async fn command(
     };
     match outcome {
         Ok(seq) => {
+            let answer = if body["type"] == "input.submit"
+                && body.get("expected_incarnation").is_some()
+            {
+                json!({"seq": seq, "input": {"id": body["id"], "seq": seq}, "lineage": "fake-lineage"})
+            } else {
+                json!({"seq": seq})
+            };
             respond(
                 stream,
                 200,
                 &[("Content-Type", "application/json".into())],
-                json!({"seq": seq}).to_string().as_bytes(),
+                answer.to_string().as_bytes(),
             )
             .await
         }
