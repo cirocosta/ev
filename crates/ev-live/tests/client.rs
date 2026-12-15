@@ -2455,7 +2455,7 @@ fn a_held_verification_cannot_authorize_after_journal_reset() {
 fn a_refused_submit_can_retry_after_an_in_place_upgrade() {
     let server = FakeServer::start("alpha");
     // the draft capability predates guarded uploads and Plan selection.
-    server.set_capabilities(&["session-inputs-v1"]);
+    server.set_capabilities(&["session-inputs-v2"]);
     server.set_journal(&id(1), idle_journal("legacy"));
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));

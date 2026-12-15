@@ -11,7 +11,7 @@ import Testing
     let client = LostFrameStub.makeClient()
     let info = try JSONDecoder().decode(
         ServerInfo.self,
-        from: Data(#"{"api":9,"name":"Owner","capabilities":["session-inputs-v2"]}"#.utf8)
+        from: Data(#"{"api":9,"name":"Owner","capabilities":["session-inputs-v3"]}"#.utf8)
     )
     let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: info) }
     await model.refresh()
@@ -214,7 +214,7 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
     )
     let server = try JSONDecoder().decode(
         ServerInfo.self,
-        from: Data(#"{"api":9,"capabilities":["session-inputs-v2"]}"#.utf8)
+        from: Data(#"{"api":9,"capabilities":["session-inputs-v3"]}"#.utf8)
     )
     let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: server) }
     await model.refresh()

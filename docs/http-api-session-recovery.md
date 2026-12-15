@@ -2,8 +2,10 @@
 
 These routes extend the [HTTP API](http-api.md). Discover support in
 `GET /v1/info`. `session-page-v1` advertises bounded session pages and
-`session-inputs-v2` advertises input lookup and guarded commands. Older
-servers may reject new fields or routes.
+`session-inputs-v3` covers input lookup, guarded setup, Plan selection,
+uploads, forks, targeted stops and takeover on fresh input admission.
+Earlier draft capabilities omit some guards. Check the current capability
+before writing and keep the draft if it is absent.
 
 ## Page sessions
 
@@ -49,7 +51,7 @@ route is unavailable. Conditional polling, text search, and full listings use
 Before sending, keep the exact request, including attachment refs, and pin the
 owner, route, session ID, input ID, and session incarnation. Record the
 [journal lineage](http-api.md#event-streams) when known. Check API 9 and
-`session-inputs-v2` on the selected owner before guarded setup or submission.
+`session-inputs-v3` on the selected owner before guarded setup or submission.
 If the server reports an older API or lacks the capability, upgrade the server
 before sending. If it reports a newer API, upgrade the client. An older API 9
 server can remain readable while guarded sends require an upgrade.

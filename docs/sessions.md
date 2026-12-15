@@ -181,7 +181,7 @@ stateDiagram-v2
 ## Resume a session
 
 `ev resume` replays history, follows live events, and takes control by default. It needs a terminal.
-Guarded sends require API 9, `session-inputs-v1`, and a nonempty session incarnation.
+Guarded sends require API 9, the [guarded input capability](http-api-session-recovery.md), and a nonempty session incarnation.
 Upgrade an older server or one without the capability; upgrade the client for a newer API. For a journal
 without an incarnation, use `ev resume --observe` or start a new session to send; see [input recovery](http-api-session-recovery.md#recover-input).
 

@@ -3,9 +3,9 @@ import Foundation
 import Testing
 
 @Test(arguments: [
-    (9, "session-inputs-v2", true),
-    (9, "session-inputs-v1", false),
-    (8, "session-inputs-v2", false),
+    (9, "session-inputs-v3", true),
+    (9, "session-inputs-v2", false),
+    (8, "session-inputs-v3", false),
     (9, "", false),
 ])
 func guardedCapabilityRequiresBothVersionAndExactName(api: Int, capability: String, supported: Bool) throws {

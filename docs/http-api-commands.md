@@ -188,7 +188,7 @@ Without `expect`, the server interrupts whichever turn runs or answers `200`
 if idle. An empty `expect.turn` is valid only with `stop_children`.
 Missing required fields and incompatible guards return `400`.
 
-With `session-inputs-v2`, send the incarnation and turn ID. The server
+With `session-inputs-v3`, send the incarnation and turn ID. The server
 checks both under the session lock. A replaced session returns `409` with
 reason `session_incarnation_mismatch`. A missing or different turn returns
 `409`. Neither failure changes control or cancels the replacement.

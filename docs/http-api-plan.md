@@ -29,7 +29,7 @@ For example:
 {"type":"input.submit_plan","lineage":"9c3baf657eb3f3ca0b1b48b849ed5510","expected_planning":true,"input":{"id":"0123456789abcdef0123456789abcdef","mode":"queue","text":"Draft the implementation plan","expected_incarnation":"incarnation-from-session-entry"}}
 ```
 
-The incarnation checks require `session-inputs-v2` and an incarnation in the
+The incarnation checks require `session-inputs-v3` and an incarnation in the
 session entry. For older peers, see [input recovery](http-api-session-recovery.md#recover-input).
 
 The owner checks `lineage` against its journal. The receipt sequence is a
@@ -52,7 +52,7 @@ To request takeover with a fresh guarded draft, put `take_control: true`
 inside `input` with `expected_incarnation`. The server transfers control only
 if it admits that draft; a stale Plan selection or lineage does not take
 control. See [input recovery](http-api-session-recovery.md#recover-input).
-If the server lacks `session-inputs-v2`, keep the draft and upgrade the server.
+If the server lacks `session-inputs-v3`, keep the draft and upgrade the server.
 
 After an uncertain reply, preserve the same lineage, input ID, payload,
 and guard for any retry. Check the original owner before retrying; a fresh

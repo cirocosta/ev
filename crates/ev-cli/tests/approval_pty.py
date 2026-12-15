@@ -22,7 +22,7 @@ other_path = "/v1/sessions/" + other
 stamp = "2026-11-13T00:00:00Z"
 session = dict(id=sid, cwd=root, status="running", updated=stamp,
                model="fixture-model", effort="medium")
-capabilities = [] if scenario in ("unsupported", "observe") else ["session-inputs-v2"]
+capabilities = [] if scenario in ("unsupported", "observe") else ["session-inputs-v3"]
 if capabilities:
     session["incarnation"] = "selected"
 decisions = []
@@ -515,7 +515,7 @@ with server:
             result = subprocess.run([binary, *args], cwd=root, env=env, stdin=slave,
                                     stdout=slave, stderr=subprocess.PIPE, timeout=5)
             assert not commands, (args, commands)
-            assert result.returncode == 1 and b"session-inputs-v2" in result.stderr, result
+            assert result.returncode == 1 and b"session-inputs-v3" in result.stderr, result
             assert b"update" in result.stderr.lower(), result
         sys.exit(0)
     launched = time.perf_counter_ns()

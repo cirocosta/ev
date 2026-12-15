@@ -107,7 +107,7 @@ routes or guards.
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
 | `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v2"` advertise [session paging and guarded input](http-api-session-recovery.md). `"conditional-file-read-v1"` advertises [conditional file reads](http-api-routes.md#session-files). `"jira-browse-v1"` requires configured [Jira](jira.md). `"goals-v2"` requires [goal tools](http-api-commands.md#goal-tools). |
+| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v3"` advertise [session paging and guarded input](http-api-session-recovery.md). `"conditional-file-read-v1"` advertises [conditional file reads](http-api-routes.md#session-files). `"jira-browse-v1"` requires configured [Jira](jira.md). `"goals-v2"` requires [goal tools](http-api-commands.md#goal-tools). |
 | `sessions_directory` | The directory that holds the session logs. |
 | `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
 | `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [Providers](providers.md). |

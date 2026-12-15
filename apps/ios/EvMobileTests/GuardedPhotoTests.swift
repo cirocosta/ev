@@ -37,8 +37,8 @@ final class CapabilityAndPhotoStub: URLProtocol, @unchecked Sendable {
         }
         let body = photo ? #"{"ref":"abc","mime":"image/png"}"#
             :
-            (supported ? #"{"api":9,"capabilities":["session-inputs-v2"]}"# :
-                #"{"api":9,"capabilities":["session-inputs-v1"]}"#)
+            (supported ? #"{"api":9,"capabilities":["session-inputs-v3"]}"# :
+                #"{"api":9,"capabilities":["session-inputs-v2"]}"#)
         DispatchQueue.global().asyncAfter(deadline: .now() + (number == 1 && !photo ? 0.2 : 0.01)) { [self] in
             let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

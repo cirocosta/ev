@@ -361,7 +361,7 @@ public final class EvClient: Sendable {
         try await postBlob("/v1/sessions/\(session)/blobs", data: data, mime: mime, name: name)
     }
 
-    /// Uploads only to the selected session on a server advertising `session-inputs-v2`.
+    /// Uploads only to the selected session on a server advertising `session-inputs-v3`.
     public func uploadBlob(
         _ session: String, expectedIncarnation: String, data: Data, mime: String, name: String
     ) async throws -> Attachment {

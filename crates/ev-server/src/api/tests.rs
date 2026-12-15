@@ -3663,7 +3663,7 @@ async fn info_advertises_route_capabilities() {
     let (_root, local) = fixture(true);
     let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
     let capabilities = info["capabilities"].as_array().unwrap();
-    assert!(capabilities.contains(&json!("session-inputs-v2")), "{info}");
+    assert!(capabilities.contains(&json!("session-inputs-v3")), "{info}");
     assert!(capabilities.contains(&json!("session-page-v1")), "{info}");
     assert!(
         capabilities.contains(&json!("conditional-file-read-v1")),

@@ -5,13 +5,13 @@ See [HTTP API](http-api.md) for setup and conventions.
 ## A complete exchange
 
 This creates a session, takes control, sends a prompt, and follows it.
-It needs `jq` and a server advertising `session-inputs-v2`. The session
+It needs `jq` and a server advertising `session-inputs-v3`. The session
 runs in the `ask` permission mode, so it may stop for approval.
 
 ```sh
 sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
 call() { curl -fsS --unix-socket "$sock" -H 'X-Ev-Client: my-script' "$@"; }
-call http://localhost/v1/info | jq -e '.api == 9 and (.capabilities | index("session-inputs-v2") != null)' >/dev/null || exit 1
+call http://localhost/v1/info | jq -e '.api == 9 and (.capabilities | index("session-inputs-v3") != null)' >/dev/null || exit 1
 id="$(openssl rand -hex 16)"
 input="$(openssl rand -hex 16)"
 create="$(jq -nc --arg id "$id" --arg cwd "$PWD" '{id:$id,cwd:$cwd,permissions:"ask"}')"

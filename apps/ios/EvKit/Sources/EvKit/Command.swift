@@ -17,7 +17,7 @@ public enum Command: Encodable, Sendable {
         turn: String?,
         lineage: String
     )
-    /// Use only with a server advertising `session-inputs-v2`.
+    /// Use only with a server advertising `session-inputs-v3`.
     case submitGuarded(
         id: String,
         text: String,
