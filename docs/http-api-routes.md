@@ -207,10 +207,8 @@ with `parent`, `a child inherits its project association`.
 
 ## Session files
 
-These routes read and write the session's working directory. `path` is a
-query parameter, relative to that directory. The skill variants take a
-second query parameter, `skill`, the location of an installed skill, and
-operate on that skill's directory instead.
+The `path` query parameter is relative to the session's working directory.
+Skill routes resolve it inside the installed skill named by `skill`.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
@@ -230,19 +228,17 @@ operate on that skill's directory instead.
 | `GET /v1/sessions/{id}/skill/files/status` | client | As `files/status`, inside a skill. |
 | `GET /v1/sessions/{id}/skill/image` | client | As `image`, inside a skill. |
 
-To defer reading the Git baseline, request
-`GET /v1/sessions/{id}/file?path=note.txt&git_head=defer`, then
-`GET /v1/sessions/{id}/file/head?path=note.txt&version={head_version}`.
-Use the returned `head_version`, not the save `version`. It binds the working
-version and resolved path, not the commit; the follow-up reads current HEAD.
-`git_head: ""` means known empty, `null` means unavailable or stale, and `404`
-means deleted. A mismatch or deletion runs no Git. Keep the working draft on
-failure and apply a baseline only to the load generation that requested it.
+To defer Git, send `GET /v1/sessions/{id}/file?path=note.txt&git_head=defer`,
+then `GET /v1/sessions/{id}/file/head?path=note.txt&version={head_version}`.
+The `head_version` binds the working version and resolved path. The second
+read uses the current commit. An empty `git_head` means known empty, `null`
+means stale or unavailable, and `404` means deleted. A mismatch or deletion
+skips Git. Keep the draft and apply a reply only to its original load.
 
-A deferred read can send the save `version` as `known_version`: a match returns
-JSON `null`. A file response includes `conditional: true` when the query is
-present, even when `known_version` is empty. Read errors still apply. Older
-servers may ignore the parameter and omit the marker.
+With `conditional-file-read-v1`, add `known_version` to the deferred file read.
+A matching save version returns JSON `null`. Otherwise the file includes
+`conditional: true`, even for an empty `known_version`. Stop watching if the
+marker is missing. Older servers may ignore the parameter.
 
 ## Session visual previews
 
