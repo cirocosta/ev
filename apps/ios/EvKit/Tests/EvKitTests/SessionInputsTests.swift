@@ -2,7 +2,7 @@
 import Foundation
 import Testing
 
-@Test func guardedInputReceiptAndPlanEncoding() async throws {
+@Test func guardedInputReceipt() async throws {
     let id = String(repeating: "a", count: 32)
     let client = ServerStub.client { _, request in
         let body = try! JSONDecoder().decode(JSONValue.self, from: request.httpBody ?? bodyData(request))
@@ -14,10 +14,27 @@ import Testing
     #expect(receipt.seq == 9)
     #expect(receipt.input?.id == id)
     #expect(receipt.input?.seq == 7)
-    let plan = try json(.submitPlanGuarded(id: id, text: "hi", mode: .queue, attachments: [], turn: nil, lineage: "l", expectedIncarnation: "life"))
-    #expect(plan["expected_incarnation"] == nil)
-    guard case let .object(input) = plan["input"] else { Issue.record("missing input"); return }
-    #expect(input["expected_incarnation"] == .string("life"))
+}
+
+@Test func planSelectionGuardsTheQueueAlongsideLineage() throws {
+    let id = String(repeating: "a", count: 32)
+    var input: [String: JSONValue] = ["id": .string(id), "text": .string("hi"), "mode": .string("queue")]
+    var expected: [String: JSONValue] = [
+        "type": .string("input.submit_plan"), "lineage": .string("l"), "input": .object(input),
+    ]
+    #expect(try json(.submitPlan(id: id, text: "hi", mode: .queue, attachments: [], turn: nil, lineage: "l")) == expected)
+    input["expected_incarnation"] = .string("life")
+    expected["input"] = .object(input)
+    #expect(try json(.submitPlanGuarded(
+        id: id, text: "hi", mode: .queue, attachments: [], turn: nil, lineage: "l", expectedIncarnation: "life"
+    )) == expected)
+    for selected in [true, false] {
+        expected["expected_planning"] = .bool(selected)
+        #expect(try json(.submitPlanGuarded(
+            id: id, text: "hi", mode: .queue, attachments: [], turn: nil, lineage: "l",
+            expectedIncarnation: "life", expectedPlanning: selected
+        )) == expected)
+    }
 }
 
 @Test func inputReceiptsMayBeAbsentButMustMatch() async throws {

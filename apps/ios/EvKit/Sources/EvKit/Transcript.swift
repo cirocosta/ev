@@ -139,6 +139,13 @@ public struct Transcript: Sendable {
         plan.enabled
     }
 
+    /// A switch that takes effect when the running turn ends.
+    public private(set) var planningPending: Bool?
+    /// The mode selected for the next turn.
+    public var planningSelected: Bool {
+        planningPending ?? planning
+    }
+
     /// The session's id, from its first record.
     public private(set) var session = ""
     /// Which life of that id the feed shows, from the same record; empty
@@ -281,9 +288,11 @@ public struct Transcript: Sendable {
                 append(e, id: "milestone-\(e.seq)", .milestone(change.reason))
             }
         case let .planning(p):
-            // a change of the mode takes back whatever was presented.
-            plan = PlanState()
-            plan.enabled = p.enabled
+            if isRunning {
+                planningPending = p.enabled == planning ? nil : p.enabled
+            } else if p.enabled != planning {
+                setPlanning(p.enabled)
+            }
         case let .fileEdit(edit):
             // the draft was saved by hand: what was presented is not it.
             if edit.path.hasSuffix(PlanState.draft(of: session)) {
@@ -291,6 +300,11 @@ public struct Transcript: Sendable {
             }
         case .settings, .text, .ping, .other, .asyncQuestion: break
         }
+    }
+
+    private mutating func setPlanning(_ enabled: Bool) {
+        plan = PlanState()
+        plan.enabled = enabled
     }
 
     /// A new goal starts without the steps and milestones of what came
@@ -388,7 +402,12 @@ public struct Transcript: Sendable {
         if t.status != "done" {
             plan.proposal = nil
         }
+        plan.calls.removeAll()
         (runningTurn, preamble) = (nil, nil)
+        if let enabled = planningPending {
+            setPlanning(enabled)
+            planningPending = nil
+        }
         endedTurns += 1
         pendingApproval = nil
         pendingQuestion = nil

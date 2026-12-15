@@ -28,7 +28,7 @@ final class Receipts {
             texts.append(text)
             images.append(attached)
         case let .submitGuarded(sent, text, _, attached, turn, life),
-             let .submitPlanGuarded(sent, text, _, attached, turn, _, life):
+             let .submitPlanGuarded(sent, text, _, attached, turn, _, life, _):
             id = sent
             turns.append(turn)
             planRevisions.append(nil)

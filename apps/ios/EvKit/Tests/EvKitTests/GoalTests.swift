@@ -50,11 +50,6 @@ private func audit(_ verdict: String, _ reason: String) -> String {
     #expect(t.goal?.status == .working)
 }
 
-@Test func planModeIsFolded() throws {
-    let t = try folded([#""type":"planning","planning":{"enabled":true}"#])
-    #expect(t.planning)
-}
-
 @Test func goalCommandsAreWhatTheServerTakes() throws {
     func json(_ command: Command) throws -> String {
         let data = try JSONEncoder().encode(command)
@@ -72,7 +67,10 @@ private func audit(_ verdict: String, _ reason: String) -> String {
 // MARK: plan mode
 
 private let planOn = #""type":"planning","planning":{"enabled":true}"#
+private let planOff = #""type":"planning","planning":{"enabled":false}"#
 private let begun = #""type":"session","session":{"id":"s1","cwd":"/w"}"#
+private let turnStarted = #""type":"turn.start","turn_start":{"id":"t"}"#
+private let turnDone = #""type":"turn.end","turn_end":{"id":"t","status":"done"}"#
 
 private func presents(_ call: String) -> String {
     let calls = #"[{"id":"\#(call)","name":"present_plan","arguments":{}}]"#
@@ -83,6 +81,31 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
     let facts = failed ? "" : #","facts":{"proposal":{"version":"\#(version)"}}"#
     let result = #""role":"tool","tool_call_id":"\#(call)","text":"x","failed":\#(failed)\#(facts)"#
     return #""type":"message","message":{\#(result)}"#
+}
+
+@Test(arguments: [true, false])
+func planSelectionWaitsForTheRunningTurnToEnd(enabled: Bool) throws {
+    let events = [begun] + (enabled ? [] : [planOn]) + [turnStarted, enabled ? planOn : planOff]
+    let running = try folded(events)
+    #expect(running.planning != enabled)
+    #expect(running.planningPending == enabled)
+    #expect(running.planningSelected == enabled)
+    let ended = try folded(events + [turnDone])
+    #expect(ended.planning == enabled)
+    #expect(ended.planningPending == nil)
+    #expect(ended.planningSelected == enabled)
+}
+
+@Test func cancellingAPendingPlanExitKeepsThePresentedRevision() throws {
+    let ready = [begun, planOn, turnStarted, presents("c1"), presented("c1", "v1")]
+    let leaving = try folded(ready + [planOff])
+    #expect(leaving.planning && leaving.plan.proposal == "v1")
+    let cancelled = try folded(ready + [planOff, planOn])
+    #expect(cancelled.planningPending == nil && cancelled.planningSelected)
+    #expect(cancelled.planning && cancelled.plan.proposal == "v1")
+    #expect(try folded(ready + [planOff, planOn, turnDone, planOn]).plan.proposal == "v1")
+    let left = try folded(ready + [planOff, turnDone])
+    #expect(!left.planning && left.plan.proposal == nil)
 }
 
 @Test func aPlanIsPresentedByItsToolInPlanMode() throws {
@@ -101,7 +124,7 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
     let message = #""type":"input","input":{"id":"i1","text":"one more thing","mode":"queue"}"#
     let cases: [(String, String)] = [
         ("a new message", message),
-        ("the mode switched", #""type":"planning","planning":{"enabled":false}"#),
+        ("the mode switched", planOff),
         (
             "the draft saved by hand",
             #""type":"file.edit","file_edit":{"client":"c","edit":{"path":".ev.local/plans/s1.md"}}"#
@@ -113,7 +136,7 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
     }
     // a turn that ends well, another file saved, and a compaction leave it.
     let kept = [
-        #""type":"turn.end","turn_end":{"id":"t","status":"done"}"#,
+        turnDone,
         #""type":"file.edit","file_edit":{"client":"c","edit":{"path":"src/main.rs"}}"#,
         #""type":"input","input":{"id":"i2","text":"","mode":"queue","compact":true}"#,
     ]

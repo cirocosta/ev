@@ -13,7 +13,12 @@ public enum Command: Encodable, Sendable {
     case submitPlan(id: String, text: String, mode: InputMode, attachments: [Attachment], turn: String?, lineage: String)
     /// Use only with a server advertising `session-inputs-v1`.
     case submitGuarded(id: String, text: String, mode: InputMode, attachments: [Attachment] = [], turn: String? = nil, expectedIncarnation: String)
-    case submitPlanGuarded(id: String, text: String, mode: InputMode, attachments: [Attachment], turn: String?, lineage: String, expectedIncarnation: String)
+    /// For a staged queue, pass the selected mode, including a pending switch.
+    /// Omitting it requires Plan mode to be active at admission.
+    case submitPlanGuarded(
+        id: String, text: String, mode: InputMode, attachments: [Attachment], turn: String?,
+        lineage: String, expectedIncarnation: String, expectedPlanning: Bool? = nil
+    )
     case discard(input: String)
     /// `takeControl` takes control only if `turn` still runs, with the
     /// interrupt, under one lock.
@@ -58,6 +63,7 @@ public enum Command: Encodable, Sendable {
         case planRevision = "plan_revision"
         case takeControl = "take_control"
         case expectedIncarnation = "expected_incarnation"
+        case expectedPlanning = "expected_planning"
     }
 
     private struct SentAttachment: Encodable {
@@ -84,9 +90,10 @@ public enum Command: Encodable, Sendable {
         case let .submitGuarded(id, text, mode, attachments, turn, incarnation):
             try c.encode("input.submit", forKey: .type)
             try Self.encodeInput(&c, id, text, mode, attachments, turn, incarnation)
-        case let .submitPlanGuarded(id, text, mode, attachments, turn, lineage, incarnation):
+        case let .submitPlanGuarded(id, text, mode, attachments, turn, lineage, incarnation, planning):
             try c.encode("input.submit_plan", forKey: .type)
             try c.encode(lineage, forKey: .lineage)
+            try c.encodeIfPresent(planning, forKey: .expectedPlanning)
             var input = c.nestedContainer(keyedBy: Keys.self, forKey: .input)
             try Self.encodeInput(&input, id, text, mode, attachments, turn, incarnation)
         case let .discard(input):
@@ -281,7 +288,7 @@ extension Command {
             InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: true)
         case let .submitPlan(id, text, _, attachments, _, lineage):
             InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: false, lineage: lineage)
-        case let .submitPlanGuarded(id, text, _, attachments, _, lineage, _):
+        case let .submitPlanGuarded(id, text, _, attachments, _, lineage, _, _):
             InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: true, lineage: lineage)
         case let .revisePlan(id, _, text):
             InputDetails(id: id, nonblank: nonblank(text), guarded: false)
