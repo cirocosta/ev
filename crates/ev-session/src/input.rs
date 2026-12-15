@@ -6,6 +6,12 @@ use crate::{
 };
 use ev_protocol::command::InputStatus;
 
+#[derive(Clone, Copy)]
+struct PlanFence<'a> {
+    lineage: &'a str,
+    expected_planning: Option<bool>,
+}
+
 impl Session {
     /// Admit input once. A blank no-op has no journal receipt.
     pub fn submit_receipt(
@@ -14,7 +20,7 @@ impl Session {
         input: Input,
         expected_incarnation: Option<&str>,
     ) -> Result<Option<Admission>> {
-        self.submit_input(client, input, None, expected_incarnation, None)
+        self.submit_input(client, input, None, expected_incarnation)
     }
 
     /// Admit ordinary input only in the Plan mode journal the caller observed.
@@ -44,25 +50,16 @@ impl Session {
         self.submit_input(
             client,
             input,
-            Some(lineage),
+            Some(PlanFence {
+                lineage,
+                expected_planning,
+            }),
             expected_incarnation,
-            expected_planning,
         )
     }
 
     pub fn submit(self: &Arc<Self>, client: &str, input: Input) -> Result<()> {
         self.submit_receipt(client, input, None).map(drop)
-    }
-
-    pub fn submit_plan_input(
-        self: &Arc<Self>,
-        client: &str,
-        input: Input,
-        lineage: &str,
-        expected_planning: Option<bool>,
-    ) -> Result<()> {
-        self.submit_plan_receipt(client, input, lineage, None, expected_planning)
-            .map(drop)
     }
 
     fn prepare_input(input: &mut Input) -> Result<()> {
@@ -99,10 +96,10 @@ impl Session {
         self: &Arc<Self>,
         client: &str,
         mut input: Input,
-        lineage: Option<&str>,
+        plan: Option<PlanFence<'_>>,
         expected_incarnation: Option<&str>,
-        expected_planning: Option<bool>,
     ) -> Result<Option<Admission>> {
+        let lineage = plan.map(|fence| fence.lineage);
         validate_id(&input.id)?;
         input.check_plan_revision().map_err(SessionError::invalid)?;
         input
@@ -166,14 +163,16 @@ impl Session {
             }
         }
         // recover a recorded input above before checking the current selection.
-        if let Some(expected) = expected_planning {
-            if owner.state.view.planning_selected() != expected {
-                return Err(SessionError::conflict(
-                    "Plan selection changed before the draft was queued",
-                ));
+        if let Some(plan) = plan {
+            if let Some(expected) = plan.expected_planning {
+                if owner.state.view.planning_selected() != expected {
+                    return Err(SessionError::conflict(
+                        "Plan selection changed before the draft was queued",
+                    ));
+                }
+            } else if !owner.state.view.planning_enabled() {
+                return Err(SessionError::conflict("Plan mode is no longer on"));
             }
-        } else if lineage.is_some() && !owner.state.view.planning_enabled() {
-            return Err(SessionError::conflict("Plan mode is no longer on"));
         }
         // any input clears a pause, so a resume may find its turn no longer
         // paused; a retry of the one that cleared it returned above.

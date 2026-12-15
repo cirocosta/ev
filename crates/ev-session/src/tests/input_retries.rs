@@ -370,6 +370,38 @@ fn input_id_binds_command_kind_across_restart() {
 }
 
 #[test]
+fn staged_plan_input_checks_the_selection_only_on_first_admission() {
+    for selected in [false, true] {
+        let (root, manager, session) = fixture(&Script::new(vec![]));
+        if selected {
+            session.planning("client", true).unwrap();
+        }
+        let lineage = lock(&session.inner).journal.lineage.clone();
+        let mut sent = input("staged draft");
+        sent.mode = "queue".into();
+        let before = session.last_seq();
+        let error = session
+            .submit_plan_receipt("client", sent.clone(), &lineage, None, Some(!selected))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(session.last_seq(), before);
+        let receipt = session
+            .submit_plan_receipt("client", sent.clone(), &lineage, None, Some(selected))
+            .unwrap();
+        done(&session);
+        session.planning("client", !selected).unwrap();
+        assert_eq!(
+            session
+                .submit_plan_receipt("client", sent, &lineage, None, Some(selected))
+                .unwrap(),
+            receipt
+        );
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn pending_input_id_binds_command_kind() {
     for plan_only in [false, true] {
         let (root, manager, session) = fixture(&Script::new(vec![]));

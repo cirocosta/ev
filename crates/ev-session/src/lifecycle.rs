@@ -22,7 +22,7 @@ pub(crate) enum CreateIdentity<'a> {
     },
     Directory {
         cwd: &'a str,
-        parent: Option<&'a ev_protocol::Parent>,
+        parent: Option<ev_protocol::Parent>,
         project_id: Option<&'a str>,
     },
 }
@@ -118,7 +118,7 @@ impl Manager {
         } else {
             CreateIdentity::Directory {
                 cwd,
-                parent: request.parent.as_ref(),
+                parent: request.parent.clone(),
                 project_id,
             }
         };
@@ -960,6 +960,19 @@ impl Manager {
         session.shutdown()?;
         session.remove_bug_receipts()?;
         let retired = self.retire_session_volume(&description)?;
+        self.remove_deleted_session(&session, id)?;
+        // removing a large volume's data must not hold up other sessions.
+        drop(operation);
+        drop(lifecycle);
+        self.delete_pod(&description);
+        if let Some(retired) = retired {
+            retired.remove().map_err(dirty_as_conflict)?;
+        }
+        Ok(())
+    }
+
+    /// Retire the local files and registry entry under the lifecycle fence.
+    fn remove_deleted_session(&self, session: &Session, id: &str) -> Result<()> {
         // Uploads check the tombstone under this lock before touching disk.
         let _blobs = lock(&session.blob_lock);
         let blobs = self.config.directory.join(format!("{id}.blobs"));
@@ -987,14 +1000,6 @@ impl Manager {
         // viewers waiting for a change attach again, and find it gone.
         self.release_parked(id);
         lock(&session.inner).broken = Some(SessionError::closed());
-        // removing a large volume's data must not hold up other sessions.
-        drop(_blobs);
-        drop(operation);
-        drop(lifecycle);
-        self.delete_pod(&description);
-        if let Some(retired) = retired {
-            retired.remove().map_err(dirty_as_conflict)?;
-        }
         Ok(())
     }
 
@@ -1590,7 +1595,7 @@ impl Session {
                 // ending the workerless turn. Admission now permits that end.
                 let usage = owner.recovery_usage;
                 self.end_turn(&mut owner, usage, Some("the session closed"), true)?;
-                owner.recovery_usage = Default::default();
+                owner.recovery_usage = ev_protocol::model::Usage::default();
                 owner.opening_refusal = None;
             }
         } else if owner.broken.is_some() {

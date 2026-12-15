@@ -446,7 +446,7 @@ fn artifact_viewer_does_not_keep_its_session_alive() {
 }
 
 #[test]
-fn deleting_waits_for_blob_uploads_before_releasing_the_id() {
+fn deleting_records_the_tombstone_before_retiring_blob_storage() {
     let (root, manager, session) = fixture(&Script::new(Vec::new()));
     let id = text(&session.info(), "id").to_owned();
     session.close("owner").unwrap();
@@ -461,8 +461,12 @@ fn deleting_waits_for_blob_uploads_before_releasing_the_id() {
         });
         wait(|| lock(&session.inner).state.delete.is_some());
         assert!(
-            receive.try_recv().is_err(),
-            "delete must wait for an upload"
+            fs::read_to_string(manager.path(id))
+                .unwrap()
+                .lines()
+                .any(|line| serde_json::from_str::<Value>(line)
+                    .is_ok_and(|event| text(&event, "type") == "delete")),
+            "the tombstone must be in the journal before blob retirement"
         );
         drop(upload);
         receive
@@ -471,6 +475,11 @@ fn deleting_waits_for_blob_uploads_before_releasing_the_id() {
             .unwrap();
     });
     assert!(!manager.path(&id).exists());
+    assert_eq!(
+        session.put_blob(b"unused").unwrap_err().code,
+        ErrorCode::Closed
+    );
+    assert!(!session.blob_directory().exists());
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

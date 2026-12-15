@@ -305,15 +305,14 @@ impl Manager {
         settings: Settings,
         parent: Option<Parent>,
     ) -> Result<Arc<Session>> {
-        let session = self.create_raw(
-            json!({"id":id,"cwd":cwd,"settings":settings,"parent":parent}),
-            environment,
-        )?;
+        let mut description = json!({"id": id, "cwd": cwd, "parent": parent});
+        description["settings"] = serde_json::to_value(settings)?;
+        let session = self.create_raw(description, environment)?;
         self.check_create_identity(
             &session,
             &CreateIdentity::Directory {
                 cwd,
-                parent: parent.as_ref(),
+                parent,
                 project_id: None,
             },
         )?;
@@ -2826,7 +2825,7 @@ impl Session {
         owner.broken = None;
         if archive_only {
             if owner.state.turn.is_none() {
-                owner.recovery_usage = Default::default();
+                owner.recovery_usage = ev_protocol::model::Usage::default();
             }
             return Ok(());
         }
