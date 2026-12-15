@@ -1419,8 +1419,6 @@ struct OpenThinking {
 struct Inner {
     state: AuthoritativeState,
     journal: Journal,
-    /// A live pin is invalid after loading the journal or changing model.
-    reasoning_pin: Option<ReasoningPin>,
     controller: String,
     next_subscriber: u64,
     cancel: Option<Arc<AtomicBool>>,
@@ -1458,19 +1456,7 @@ struct Inner {
     /// again; it appends, publishes, and subscribes nothing.
     unloaded: bool,
 }
-struct ReasoningPin {
-    connection: String,
-    model: String,
-    base: ev_provider::ReasoningEffort,
-    last: ev_provider::ReasoningEffort,
-}
 impl Inner {
-    fn reasoning_pin_for(&self, connection: &str, model: &str) -> Option<&ReasoningPin> {
-        self.reasoning_pin
-            .as_ref()
-            .filter(|pin| pin.connection == connection && pin.model == model)
-    }
-
     /// Whether the session is closing, stopping or closed, and so refuses new work.
     fn ending(&self) -> bool {
         self.closing || self.stopping || self.state.closed
@@ -1711,7 +1697,6 @@ impl Session {
             inner: Mutex::new(Inner {
                 state: AuthoritativeState::default(),
                 journal,
-                reasoning_pin: None,
                 controller: String::new(),
                 next_subscriber: 0,
                 cancel: None,

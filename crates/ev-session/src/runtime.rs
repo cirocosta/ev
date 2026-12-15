@@ -671,30 +671,26 @@ impl Session {
             return Ok(None);
         }
         let Some(effort) = selected else {
-            owner.reasoning_pin = None;
             return Ok(None);
         };
         if owner.state.reasoning_boundary().is_none() {
             return Ok(None);
         }
-        let previous = owner.reasoning_pin_for(connection, model);
-        let base = previous.map_or(effort, |pin| pin.base);
-        if previous.is_some_and(|pin| pin.last == effort) {
+        let previous = owner.state.reasoning_pin_for(connection, model);
+        let base = previous.map_or(effort, |(base, _)| base);
+        if previous.is_some_and(|(_, last)| last == effort) {
             return Ok(Some(base));
         }
         self.append(
             &mut owner,
             "reasoning.effort",
             "reasoning_effort",
-            json!({"effort":effort}),
+            json!({
+                "effort":effort,
+                "pin":{"connection":connection,"model":model,"base":base}
+            }),
             AppendClass::Normal,
         )?;
-        owner.reasoning_pin = Some(crate::ReasoningPin {
-            connection: connection.into(),
-            model: model.into(),
-            base,
-            last: effort,
-        });
         Ok(Some(base))
     }
     #[expect(
@@ -1159,8 +1155,9 @@ impl Session {
         // or adding a reasoning update to the truncated prefix.
         request.reasoning_base = provider.history_effort().map(|selected| {
             lock(&self.inner)
+                .state
                 .reasoning_pin_for(connection, model)
-                .map_or(selected, |pin| pin.base)
+                .map_or(selected, |(base, _)| base)
         });
         let result = self.compact(provider, &request, records, &mut usage, cancel);
         // the reader asked for this one; a failure is the turn's error, not
@@ -1421,7 +1418,6 @@ impl Session {
             json!({"start":start,"summary":response.message.text,"replay":response.message.replay}),
             AppendClass::Normal,
         )?;
-        owner.reasoning_pin = None;
         Ok(response.stats)
     }
     fn calls(

@@ -672,15 +672,8 @@ printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"o
             None,
         )
         .unwrap();
-    lock(&session.inner).reasoning_pin = Some(crate::ReasoningPin {
-        connection: "codex".into(),
-        model: "gpt-6.2-sol".into(),
-        base: ev_provider::ReasoningEffort::Medium,
-        last: ev_provider::ReasoningEffort::High,
-    });
     session.submit("client", input("review")).unwrap();
     done(&session);
-    assert!(lock(&session.inner).reasoning_pin.is_none());
     let events = session.events();
     assert!(
         !events

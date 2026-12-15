@@ -40,6 +40,9 @@ pub struct AuthoritativeState {
     pub message_records: Vec<MessageRecord>,
     reasoning_updates: Vec<(usize, model::ReasoningEffort)>,
     compacted_reasoning_updates: usize,
+    // Effective wire identity and the settings of its originating turn.
+    // A failed compaction can change turn_settings without changing this.
+    reasoning_pin: Option<(ReasoningPin, crate::Settings)>,
     /// Successful MCP selections in completion order, including nested calls.
     /// These are restoration evidence, never additional model messages.
     pub mcp_selections: Vec<McpSelection>,
@@ -117,6 +120,20 @@ pub struct AuthoritativeState {
     diagram_attempts: u64,
     diagram_index: usize,
     diagram_request_seq: u64,
+}
+
+#[derive(Deserialize)]
+struct ReasoningUpdate {
+    effort: model::ReasoningEffort,
+    // Older journals record only the milestone, without a wire baseline.
+    pin: Option<ReasoningPin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct ReasoningPin {
+    connection: String,
+    model: String,
+    base: model::ReasoningEffort,
 }
 
 /// A retained message payload. A journal owner applies events it keeps with
@@ -654,6 +671,18 @@ impl AuthoritativeState {
         Conversation { prefix, records }
     }
 
+    /// The request's original effort and the last in-history selection.
+    /// Resume only when the effective provider and model still match.
+    pub fn reasoning_pin_for(
+        &self,
+        connection: &str,
+        model: &str,
+    ) -> Option<(model::ReasoningEffort, model::ReasoningEffort)> {
+        let (pin, _) = self.reasoning_pin.as_ref()?;
+        let (_, last) = self.reasoning_updates.last()?;
+        (pin.connection == connection && pin.model == model).then_some((pin.base, *last))
+    }
+
     /// The delivered input in the open turn. A turn woken only by a child
     /// uses its last opening record, which carries the delegated result.
     pub fn reasoning_boundary(&self) -> Option<usize> {
@@ -966,7 +995,7 @@ impl AuthoritativeState {
                 {
                     return Err("reasoning effort already recorded for this input".into());
                 }
-                reasoning_effort(raw).map(drop)
+                reasoning_update(raw).map(drop)
             }
             "compact" => self.check_compact(payload(raw, "compact")?),
             "compact.attempt" => self.check_compact_attempt(payload(raw, "compact_attempt")?),
@@ -1521,6 +1550,14 @@ impl AuthoritativeState {
             }
             "fork.origin" => self.pending_fork = e.fork_origin.as_deref().cloned(),
             "turn.start" => {
+                let settings = &self.view.session.settings;
+                if !self.view.queue().first().is_some_and(|input| input.compact)
+                    && self.reasoning_pin.as_ref().is_some_and(|(_, original)| {
+                        original.provider != settings.provider || original.model != settings.model
+                    })
+                {
+                    self.reasoning_pin = None;
+                }
                 self.start_turn();
                 self.human_shell_turn =
                     e.turn_start.as_ref().is_some_and(|start| start.human_shell);
@@ -1531,12 +1568,17 @@ impl AuthoritativeState {
             }
             "file.edit" => self.retain_file_edit(raw),
             "codemode.call" | "codemode.result" => self.retain_codemode(raw, line, e),
-            "reasoning.effort" => self.reasoning_updates.push((
-                self.reasoning_boundary()
-                    .expect("validated reasoning boundary"),
-                reasoning_effort(raw).expect("validated reasoning effort"),
-            )),
+            "reasoning.effort" => {
+                let update = reasoning_update(raw).expect("validated reasoning effort");
+                self.reasoning_updates.push((
+                    self.reasoning_boundary()
+                        .expect("validated reasoning boundary"),
+                    update.effort,
+                ));
+                self.reasoning_pin = update.pin.map(|pin| (pin, self.turn_settings.clone()));
+            }
             "compact" => {
+                self.reasoning_pin = None;
                 self.retain_checkpoint_memory(&raw["compact"]);
                 self.compact = raw["compact"].clone();
                 self.compacted_reasoning_updates = self.reasoning_updates.len();
@@ -2042,8 +2084,8 @@ const EVENT_ONLY: &[&str] = &[
     "meta",
 ];
 
-fn reasoning_effort(raw: &Value) -> Result<model::ReasoningEffort> {
-    model::ReasoningEffort::deserialize(&raw["reasoning_effort"]["effort"])
+fn reasoning_update(raw: &Value) -> Result<ReasoningUpdate> {
+    ReasoningUpdate::deserialize(&raw["reasoning_effort"])
         .map_err(|error| format!("invalid reasoning effort: {error}"))
 }
 
