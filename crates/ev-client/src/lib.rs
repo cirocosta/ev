@@ -23,6 +23,7 @@ mod notify;
 mod peers;
 mod prepared;
 mod volumes;
+pub use ev_protocol::CreateSession as Create;
 pub use ev_protocol::machine::Disk;
 pub use ev_protocol::{ComputePool, VolumeInfo, VolumeInput};
 pub use volumes::{PodRequest, VolumeSessionCreate};
@@ -39,7 +40,7 @@ mod scripted;
 mod shared;
 pub use batch_follow::decode_chunk;
 pub use bodies::{
-    Activity, Archive, ArchiveReview, Checkout, Close, Counts, Create, Ended, Git, Host, Info,
+    Activity, Archive, ArchiveReview, Checkout, Close, Counts, Ended, Git, Host, Info,
     LABEL_BLOCKED, Label, Machine, MachineReport, Models, PendingApproval, PlanProgress, Project,
     Provider, SESSION_APPROVAL, SESSION_CLOSED, SESSION_IDLE, SESSION_QUESTION, SESSION_RUNNING,
     SessionActivity, SessionInfo, SessionShells, Shell, Span,
@@ -443,10 +444,12 @@ impl Client {
             id: &'a str,
             seq: u64,
         }
-        self.send(
+        let info = self.send(
             &format!("/v1/sessions/{}/forks", escape(source)),
             &Body { id, seq },
-        )
+        )?;
+        check_session_id(id, &info)?;
+        Ok(info)
     }
 
     /// Permanently removes archived history.
@@ -606,7 +609,9 @@ impl Client {
 
     /// One session as the listing shows it, without listing the others.
     pub fn session(&self, id: &str) -> Result<SessionInfo, Error> {
-        self.get_json(&format!("{SESSIONS}/{}", escape(id)))
+        let info = self.get_json(&format!("{SESSIONS}/{}", escape(id)))?;
+        check_session_id(id, &info)?;
+        Ok(info)
     }
 
     /// Lists the sessions like `list`, keeping the answer in `last`, and
@@ -796,12 +801,11 @@ fn interrupt(turn: &str) -> Command {
     })
 }
 
-/// The body of a response of status 200, else the refusal it carries.
-/// Refuses a creation request the server would refuse.
+/// Check creation intent before dispatch.
 fn check_create(request: &Create) -> Result<(), Error> {
-    if request.general && !request.cwd.is_empty() {
+    if request.general && (!request.cwd.is_empty() || request.parent.is_some()) {
         return Err(Error::Invalid(
-            "a General session cannot specify a directory".into(),
+            "a General session cannot specify a directory or parent".into(),
         ));
     }
     Ok(())
@@ -809,15 +813,21 @@ fn check_create(request: &Create) -> Result<(), Error> {
 
 /// Checks a creation answer against its request.
 fn check_created(request: &Create, info: &SessionInfo) -> Result<(), Error> {
+    check_session_id(&request.id, info)?;
     // the server validates immutable creation intent; the summary may report
     // a later organizational move when retrying that exact creation request.
-    if request.general
-        && (!info.general
-            || info.id != request.id
-            || !std::path::Path::new(&info.cwd).is_absolute())
-    {
+    if request.general && (!info.general || !std::path::Path::new(&info.cwd).is_absolute()) {
         return Err(Error::Decode(
             "General session result does not match the request; retry with the same ID".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_session_id(id: &str, info: &SessionInfo) -> Result<(), Error> {
+    if info.id != id {
+        return Err(Error::Decode(
+            "session result ID does not match the request".into(),
         ));
     }
     Ok(())

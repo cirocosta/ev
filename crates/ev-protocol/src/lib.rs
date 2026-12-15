@@ -11,6 +11,32 @@ pub const API: u32 = 9;
 /// Largest small recent-session count clients request as an owner-side listing hint.
 pub const MAX_SESSION_LIST_LAST: usize = 64;
 
+/// `POST /v1/sessions`: empty settings take the server's defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CreateSession {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub id: String,
+    pub cwd: String,
+    /// Execution environment supplied only to a trusted local server.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
+    /// Allocate a persistent directory instead of using an explicit cwd.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub general: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub provider: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub permissions: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Parent>,
+}
+
 /// A directly owned delegation that prevents a lifecycle operation.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChildBlocker {

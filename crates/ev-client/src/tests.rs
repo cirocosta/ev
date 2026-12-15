@@ -583,6 +583,50 @@ fn create_leaves_out_empty_settings() {
 }
 
 #[test]
+fn create_contract_accepts_legacy_and_parent_and_rejects_unknown_fields() {
+    let legacy: Create = serde_json::from_str(r#"{"id":"a"}"#).unwrap();
+    assert_eq!(legacy.cwd, "");
+    assert!(legacy.parent.is_none());
+    let with_parent: Create = serde_json::from_str(
+        r#"{"id":"a","env":["A=B"],"permissions":"read-only","parent":{"session":"s","call":"c"}}"#,
+    )
+    .unwrap();
+    assert_eq!(with_parent.parent.as_ref().unwrap().session, "s");
+    let encoded = serde_json::to_value(&with_parent).unwrap();
+    assert_eq!(encoded["parent"]["call"], "c");
+    assert_eq!(encoded["env"][0], "A=B");
+    assert_eq!(encoded["permissions"], "read-only");
+    assert!(serde_json::from_str::<Create>(r#"{"unknown":true}"#).is_err());
+}
+
+#[test]
+fn session_counters_default_for_old_servers_and_decode_current_values() {
+    let legacy: SessionInfo = serde_json::from_str(
+        r#"{"id":"a","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            legacy.incarnation,
+            legacy.queued,
+            legacy.last_seq,
+            legacy.watchers
+        ),
+        (None, 0, 0, 0)
+    );
+    let current: SessionInfo = serde_json::from_str(r#"{"id":"a","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z","incarnation":"i","queued":2,"last_seq":3,"watchers":4}"#).unwrap();
+    assert_eq!(
+        (
+            current.incarnation.as_deref(),
+            current.queued,
+            current.last_seq,
+            current.watchers
+        ),
+        (Some("i"), 2, 3, 4)
+    );
+}
+
+#[test]
 fn a_person_s_title_wins_over_the_label() {
     let listed = |meta: &str| -> SessionInfo {
         serde_json::from_str(&format!(
@@ -902,6 +946,33 @@ fn request() -> Create {
         general: true,
         ..Create::default()
     }
+}
+
+#[test]
+fn mismatched_session_ids_are_rejected() {
+    let reply = r#"{"id":"wrong","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#;
+    let (client, task) = server(vec![reply.into(); 5]);
+    let request = Create {
+        id: "target".into(),
+        cwd: "/w".into(),
+        ..Create::default()
+    };
+    assert!(matches!(client.create(&request), Err(Error::Decode(_))));
+    assert!(matches!(client.session("target"), Err(Error::Decode(_))));
+    assert!(matches!(
+        client.fork("source", "target", 1),
+        Err(Error::Decode(_))
+    ));
+    let transport = client.transport().unwrap();
+    assert!(matches!(
+        block_on(transport.create(&request)),
+        Err(Error::Decode(_))
+    ));
+    assert!(matches!(
+        block_on(transport.session("target")),
+        Err(Error::Decode(_))
+    ));
+    assert_eq!(task.join().unwrap().len(), 5);
 }
 
 #[test]

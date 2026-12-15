@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use ev_protocol::command::{Accepted, Command, Configure};
-use ev_protocol::{ArchiveRequest, Change, MetaChange, Parent, Settings};
+use ev_protocol::{ArchiveRequest, Change, CreateSession, MetaChange, Settings};
 use ev_session::{Session, SessionError, SkillRoot};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -60,7 +60,7 @@ pub(crate) async fn list(call: Call) -> Reply {
 
 pub(crate) fn create(call: &Call) -> Reply {
     let app = &call.app;
-    let request: Create = call.json()?;
+    let request: CreateSession = call.json()?;
     let mut settings = app.providers.defaults()?;
     let catalog = app.providers.catalog()?;
     select_model(&mut settings, &catalog, &request.provider, &request.model)?;
@@ -530,20 +530,6 @@ pub(crate) fn skill_image(call: &Call) -> Reply {
     Ok(bytes_response(data, mime, "no-store"))
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Create {
-    id: String,
-    cwd: String,
-    general: bool,
-    project_id: Option<String>,
-    env: Vec<String>,
-    provider: String,
-    model: String,
-    effort: String,
-    permissions: String,
-    parent: Option<Parent>,
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fork {

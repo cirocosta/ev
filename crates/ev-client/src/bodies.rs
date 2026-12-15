@@ -157,6 +157,14 @@ impl ArchiveReview {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SessionInfo {
     #[serde(default)]
+    pub incarnation: Option<String>,
+    #[serde(default)]
+    pub queued: u64,
+    #[serde(default)]
+    pub last_seq: u64,
+    #[serde(default)]
+    pub watchers: u64,
+    #[serde(default)]
     pub fork: Option<ev_protocol::Fork>,
     /// The effective organizational association, including durable moves.
     #[serde(default)]
@@ -315,31 +323,6 @@ pub struct PendingApproval {
 pub struct PlanProgress {
     pub title: String,
     pub steps: Vec<ev_protocol::Step>,
-}
-
-/// `POST /v1/sessions`: a new session. Empty settings take the server's
-/// defaults.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct Create {
-    /// Optional organizational project, independent of execution resources.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project_id: Option<String>,
-    pub id: String,
-    pub cwd: String,
-    /// Execution environment supplied only to a trusted local server.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub env: Vec<String>,
-    /// Allocate a persistent directory instead of using an explicit cwd.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub general: bool,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub provider: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub model: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub effort: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub permissions: String,
 }
 
 /// `GET /v1/models`: what a session may switch to.

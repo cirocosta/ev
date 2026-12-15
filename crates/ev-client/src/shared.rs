@@ -407,8 +407,11 @@ impl Transport {
 
     /// One session's listing entry, as [`Client::session`] reads it.
     pub async fn session(&self, id: &str) -> Result<SessionInfo, Error> {
-        self.get_json(&format!("{SESSIONS}/{}", crate::escape(id)))
-            .await
+        let info = self
+            .get_json(&format!("{SESSIONS}/{}", crate::escape(id)))
+            .await?;
+        crate::check_session_id(id, &info)?;
+        Ok(info)
     }
 
     /// Ends and archives a session, once, as [`Client::close`] does: a
@@ -805,7 +808,7 @@ impl Transport {
 
     /// Starts a session, or answers the one with the same id, as
     /// [`Client::create`] does: the same checks of the request and of a
-    /// General session's answer, without blocking a thread.
+    /// session's answer, without blocking a thread.
     pub async fn create(&self, request: &crate::Create) -> Result<SessionInfo, Error> {
         crate::check_create(request)?;
         let info: SessionInfo = self
