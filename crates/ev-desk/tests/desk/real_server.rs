@@ -750,7 +750,7 @@ async fn large_native_files_round_trip_with_json_escaping_and_git_head() {
 fn working_text_is_editable_before_git_head_returns() {
     use crate::common::{Rig, calm, views};
     use ev_desk::app::Setup;
-    use ev_host::{Event, Key, KeyEvent, KeyState};
+    use ev_host::{Event, Key, KeyEvent, KeyState, code};
     use ev_live::Firehose;
 
     let scratch = Scratch::new();
@@ -780,15 +780,15 @@ fn working_text_is_editable_before_git_head_returns() {
         "-m",
         "baseline",
     ]);
-    std::fs::write(work.join("notes.txt"), "working text\n").unwrap();
+    let path = work.join("notes.txt");
+    std::fs::write(&path, "working text\n").unwrap();
     let client = server.client("viewer");
     let id = create(&client, &work, 1);
+    client.claim(&id).expect("the viewer controls the session");
     let key = SessionKey::new(&runtime.block_on(machine(&server)), &id);
     let proxy =
         runtime.block_on(async { Proxy::start(scratch.path("files.sock"), server.socket.clone()) });
-    let (entered, at_head) = std::sync::mpsc::channel();
-    let (release, gate) = tokio::sync::oneshot::channel();
-    *proxy.file_head.lock().unwrap() = Some((entered, gate));
+    let (at_head, release) = proxy.hold_file_request(format!("GET /v1/sessions/{id}/file/head?"));
 
     let mut setup = Setup::new(Arc::new(ClientSource::new(config_for(
         Endpoint::Socket(proxy.path.clone()),
@@ -857,14 +857,35 @@ fn working_text_is_editable_before_git_head_returns() {
     if let Some(timer) = timer {
         timer.join().unwrap();
     }
+
+    let (at_save, release) = proxy.hold_file_request(format!("PUT /v1/sessions/{id}/file "));
+    rig.cmd('s', code::S);
+    rig.settle("the viewer's PUT reached the owning server route", |_| {
+        at_save.try_recv().is_ok()
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), b"working text\n");
+    release.send(()).unwrap();
+    rig.settle("the server confirmed the save", |desk| {
+        desk.file_tabs().shown_tab().is_some_and(|tab| !tab.dirty())
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), b"Xworking text\n");
+    let saved = client.file_working(&id, "notes.txt").unwrap().file;
+    assert_eq!(saved.content.as_bytes(), b"Xworking text\n");
+    let editor = rig.desk().file_tabs().shown_tab().unwrap().host.editor();
+    assert_eq!(
+        editor.files.version.as_deref(),
+        Some(saved.version.as_str())
+    );
+    assert_ne!(saved.version, version);
     drop(rig);
     runtime.block_on(server.stop());
 }
 
-type FileGate = (
-    std::sync::mpsc::Sender<()>,
-    tokio::sync::oneshot::Receiver<()>,
-);
+struct FileGate {
+    request_prefix: String,
+    entered: std::sync::mpsc::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
 
 /// A relay between the viewer and the server's socket that can cut one
 /// event stream after a given number of bytes, and keeps the bytes of
@@ -875,7 +896,7 @@ struct Proxy {
     streams: Arc<Mutex<Vec<Vec<u8>>>>,
     cuts: Arc<AtomicUsize>,
     drop_volume_result: Arc<std::sync::atomic::AtomicBool>,
-    file_head: Arc<Mutex<Option<FileGate>>>,
+    file_gate: Arc<Mutex<Option<FileGate>>>,
 }
 
 impl Proxy {
@@ -886,8 +907,8 @@ impl Proxy {
         let cuts = Arc::new(AtomicUsize::new(0));
         let drop_volume_result = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let lost_result = Arc::clone(&drop_volume_result);
-        let file_head = Arc::new(Mutex::new(None));
-        let gated = Arc::clone(&file_head);
+        let file_gate = Arc::new(Mutex::new(None));
+        let gated = Arc::clone(&file_gate);
         let shared = (Arc::clone(&cut), Arc::clone(&streams), Arc::clone(&cuts));
         tokio::spawn(async move {
             loop {
@@ -909,8 +930,30 @@ impl Proxy {
             streams,
             cuts,
             drop_volume_result,
-            file_head,
+            file_gate,
         }
+    }
+
+    fn hold_file_request(
+        &self,
+        request_prefix: String,
+    ) -> (
+        std::sync::mpsc::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (entered, arrived) = std::sync::mpsc::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let mut gate = self.file_gate.lock().unwrap();
+        assert!(
+            gate.is_none(),
+            "the previous request has not reached the relay"
+        );
+        *gate = Some(FileGate {
+            request_prefix,
+            entered,
+            release: wait,
+        });
+        (arrived, release)
     }
 }
 
@@ -921,7 +964,7 @@ async fn relay(
     streams: Arc<Mutex<Vec<Vec<u8>>>>,
     cuts: Arc<AtomicUsize>,
     drop_volume_result: &std::sync::atomic::AtomicBool,
-    file_head: &Mutex<Option<FileGate>>,
+    file_gate: &Mutex<Option<FileGate>>,
 ) -> std::io::Result<()> {
     let mut server = UnixStream::connect(upstream).await?;
     // the first request tells whether this connection is an event stream.
@@ -936,18 +979,21 @@ async fn relay(
     let events = head.starts_with(b"GET ") && head.windows(8).any(|w| w == b"/events?");
     let discard = head.starts_with(b"POST /v1/volume-sessions ")
         && drop_volume_result.swap(false, Ordering::SeqCst);
-    if let Some(target) = head.split(|&byte| byte == b' ').nth(1)
-        && (target
-            .windows(b"/file/head?".len())
-            .any(|w| w == b"/file/head?")
-            || (target.windows(6).any(|w| w == b"/file?") && !target.ends_with(b"&git_head=defer")))
-    {
-        let gate = file_head.lock().unwrap().take();
-        if let Some((entered, release)) = gate {
-            let _ = entered.send(());
-            if release.await.is_err() {
-                return Ok(());
-            }
+    let gate = {
+        let mut waiting = file_gate.lock().unwrap();
+        if waiting
+            .as_ref()
+            .is_some_and(|gate| head.starts_with(gate.request_prefix.as_bytes()))
+        {
+            waiting.take()
+        } else {
+            None
+        }
+    };
+    if let Some(gate) = gate {
+        let _ = gate.entered.send(());
+        if gate.release.await.is_err() {
+            return Ok(());
         }
     }
     server.write_all(&head).await?;

@@ -514,6 +514,12 @@ impl Editor {
         self.footer.key = None;
     }
 
+    /// Enters INSERT mode so ordinary typing changes the document.
+    pub fn start_insert(&mut self) {
+        self.doc.enter_insert();
+        self.footer.key = None;
+    }
+
     /// Makes the editor use the draft editor's words and rules.
     pub fn use_draft_words(&mut self) {
         self.files.draft_words = true;

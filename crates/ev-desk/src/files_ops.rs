@@ -21,7 +21,9 @@ impl Desk {
         if self.covered() || self.expansion.blocked() {
             return;
         }
-        if let Some(crate::panes::Resource::View(serial)) = self.command_resource()
+        if let Some(local) = &mut self.local {
+            local.explorer.input(cx, target, event);
+        } else if let Some(crate::panes::Resource::View(serial)) = self.command_resource()
             && let Some(view) = self.views.files_view_mut(serial)
         {
             view.presentation.input(cx, target, event);
@@ -101,15 +103,16 @@ impl Desk {
 
     fn retry_folder(&mut self, key: &SessionKey, path: &str) -> bool {
         // The workbench's visibility snapshot can predate a tab switch.
-        let shown = self.panes.selected().any(|resource| {
-            let crate::panes::Resource::View(serial) = resource else {
-                return false;
-            };
-            self.views
-                .files_view(serial)
-                .is_some_and(|view| &view.session == key)
-                && self.resource_visible(resource)
-        });
+        let shown = self.local.is_some()
+            || self.panes.selected().any(|resource| {
+                let crate::panes::Resource::View(serial) = resource else {
+                    return false;
+                };
+                self.views
+                    .files_view(serial)
+                    .is_some_and(|view| &view.session == key)
+                    && self.resource_visible(resource)
+            });
         let Some(tree) = self.files.get_mut(key) else {
             return false;
         };
