@@ -39,7 +39,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/fork [PROMPT]",
-                "Switches to a copy of this conversation. An optional prompt starts its next turn.",
+                "Switches to a copy of this conversation. An optional prompt starts its next turn after replay. Use /fork --forget to abandon an unresolved retry.",
             ),
             (
                 "/close",
@@ -413,7 +413,7 @@ impl Ui<'_> {
         self.queue_message_in(text, mode, None)
     }
 
-    fn queue_message_in(
+    pub(super) fn queue_message_in(
         &mut self,
         text: &str,
         mode: &str,
@@ -1274,11 +1274,12 @@ impl Ui<'_> {
         }
         let seq = self.last_message;
         let text = text.trim_start_matches("/fork").trim().to_owned();
-        if let Err(error) = self.input_guard(None) {
-            return self.print(&format!("ev: {error}. Fork not started"));
-        }
+        let source_incarnation = match self.input_guard(None) {
+            Ok(guard) => guard,
+            Err(error) => return self.print(&format!("ev: {error}. Fork not started")),
+        };
         let attempt = if let Some(attempt) = &self.fork_attempt {
-            if attempt.source != self.session.id || attempt.input.text != text {
+            if attempt.source != self.session.id || attempt.prompt != text {
                 return self.print(&format!(
                     "ev: unresolved fork {}: retry /fork with its original prompt from session {}",
                     attempt.target, attempt.source
@@ -1288,15 +1289,12 @@ impl Ui<'_> {
         } else {
             ForkAttempt {
                 source: self.session.id.clone(),
+                source_incarnation,
                 target: ev_client::new_input_id(),
                 seq,
-                input: Input {
-                    id: ev_client::new_input_id(),
-                    text,
-                    mode: ev_protocol::QUEUE.into(),
-                    ..Default::default()
-                },
+                prompt: text,
                 guard: std::sync::Arc::default(),
+                uncertain: std::sync::Arc::default(),
             }
         };
         let fence = self.setup_fence();
@@ -1308,13 +1306,37 @@ impl Ui<'_> {
             .schedule(Lane::Normal, Failure::Fork(refused), move |client, _| {
                 fence.check()?;
                 let fork = client
-                    .fork(&attempt.source, &attempt.target, attempt.seq)
+                    .fork_guarded(
+                        &attempt.source,
+                        &attempt.target,
+                        attempt.seq,
+                        &attempt.source_incarnation,
+                    )
                     .inspect_err(|error| {
-                        if matches!(error.code(), Some("invalid" | "not_found" | "forbidden")) {
+                        if matches!(error.code(), Some("invalid" | "not_found" | "forbidden"))
+                            && !attempt.uncertain.load(std::sync::atomic::Ordering::Acquire)
+                        {
                             flag.store(true, std::sync::atomic::Ordering::Release);
+                        } else {
+                            attempt
+                                .uncertain
+                                .store(true, std::sync::atomic::Ordering::Release);
                         }
                     })?;
-                let incarnation = session_incarnation(&fork)?;
+                if attempt.uncertain.load(std::sync::atomic::Ordering::Acquire)
+                    && attempt.guard.get().is_none()
+                {
+                    return Err(Error::Message(format!(
+                        "fork creation is unconfirmed; review it explicitly with /resume {} before sending the prompt",
+                        attempt.target
+                    )));
+                }
+                let incarnation = session_incarnation(&fork).map_err(|error| {
+                    attempt
+                        .uncertain
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    error
+                })?;
                 let saved = attempt.guard.get_or_init(|| incarnation.to_owned());
                 if saved != incarnation {
                     return Err(Error::Message(
@@ -1323,10 +1345,6 @@ impl Ui<'_> {
                 }
                 fence.check()?;
                 claim(&client, &fork.id, saved)?;
-                if !attempt.input.text.is_empty() {
-                    fence.check()?;
-                    submit_input(&client, &fork.id, &attempt.input, saved, None)?;
-                }
                 Ok(Some(fork))
             })
             .is_err()
@@ -1461,6 +1479,13 @@ impl Ui<'_> {
             ["/plan"] | ["/plan", "on" | "off"] => {
                 if !self.select_planning(&words)? {
                     return Ok(());
+                }
+            }
+            ["/fork", "--forget"] => {
+                if self.fork_attempt.take().is_some() {
+                    self.print("ev: fork retry forgotten; the earlier fork may still exist")?;
+                } else {
+                    self.print("ev: no unresolved fork")?;
                 }
             }
             ["/fork", ..] => {

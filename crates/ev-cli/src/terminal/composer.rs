@@ -778,7 +778,7 @@ impl Ui<'_> {
         self.search = None;
         if !entry.text.is_empty() && self.history.last() != Some(&entry) {
             self.history.push(entry);
-            if self.history.len() > 100 {
+            if self.history.len() > history::LIMIT {
                 self.history.remove(0);
             }
         }

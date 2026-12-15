@@ -343,10 +343,12 @@ struct Ui<'a> {
 #[derive(Clone)]
 struct ForkAttempt {
     source: String,
+    source_incarnation: String,
     target: String,
     seq: u64,
-    input: Input,
+    prompt: String,
     guard: Arc<OnceLock<String>>,
+    uncertain: Arc<AtomicBool>,
 }
 
 /// What compact mode shows of context ev wrote for the model, even when its
@@ -771,7 +773,26 @@ impl<'a> Ui<'a> {
             return self.shell_finished(ticket, completion.result.as_ref().err());
         }
         match completion.result {
-            Ok(Some(session)) => self.switch(*session),
+            Ok(Some(session)) => {
+                // Only the fork request can authorize its first prompt. Opening
+                // the same target later is a chance to inspect it.
+                let initial = match completion.failure {
+                    Failure::Fork(_) => self.fork_attempt.take_if(|attempt| {
+                        attempt.target == session.id
+                            && !attempt.uncertain.load(Ordering::Acquire)
+                            && attempt
+                                .guard
+                                .get()
+                                .is_some_and(|guard| session.incarnation.as_ref() == Some(guard))
+                    }),
+                    _ => None,
+                };
+                self.switch(*session)?;
+                self.initial = initial
+                    .map(|fork| fork.prompt)
+                    .filter(|text| !text.is_empty());
+                Ok(())
+            }
             Ok(None) => Ok(()),
             Err(error) => match completion.failure {
                 Failure::QueueEdit(ticket) => self.queue_edit_failed(&ticket, &error),
@@ -865,6 +886,13 @@ impl<'a> Ui<'a> {
                 // have been returned again, not refused.
                 if refused.load(std::sync::atomic::Ordering::Acquire) {
                     self.fork_attempt = None;
+                } else if let Some(attempt) = &self.fork_attempt {
+                    let target = attempt.target.clone();
+                    let spelling = format!("/fork {}", attempt.prompt);
+                    if self.draft.is_empty() {
+                        self.recover_draft(&spelling);
+                    }
+                    self.print(&format!("ev: fork {target} is unconfirmed; retry the original /fork, use /resume {target} to review it, or /fork --forget to start another"))?;
                 }
             }
             Failure::Input(input) if !self.input_seen(&input.id) => {
@@ -1192,13 +1220,9 @@ impl<'a> Ui<'a> {
     }
 
     fn switch(&mut self, session: SessionInfo) -> Result<()> {
-        if self
+        let fork = self
             .fork_attempt
-            .as_ref()
-            .is_some_and(|attempt| attempt.target == session.id)
-        {
-            self.fork_attempt = None;
-        }
+            .take_if(|attempt| attempt.target == session.id);
         self.transition = false;
         self.planning_waiting = false;
         self.planning_unconfirmed = false;
@@ -1216,6 +1240,7 @@ impl<'a> Ui<'a> {
         // the next session never records the last one's lines.
         let note = self.unconfirmed_note();
         self.unconfirmed.clear();
+        let pending_initial = self.initial.take();
         if !note.is_empty() {
             let _ = self.print(note.trim_start());
         }
@@ -1237,6 +1262,13 @@ impl<'a> Ui<'a> {
         };
         self.turn.clone_from(&session.turn);
         self.session = session;
+        if let Some(prompt) = pending_initial {
+            self.keep_initial_prompt(&prompt);
+        }
+        if let Some(attempt) = fork.filter(|attempt| !attempt.prompt.is_empty()) {
+            self.keep_initial_prompt(&attempt.prompt);
+            self.print("ev: fork prompt kept for review in the draft or history")?;
+        }
         self.settings_notices.clear();
         self.streamed = ev_protocol::Streamed::default();
         self.banner()?;
@@ -1491,7 +1523,29 @@ impl<'a> Ui<'a> {
             self.recover_draft(&commands::message_spelling(&text));
         }
         if let Some(prompt) = self.initial.take() {
-            self.queue_message(&prompt, "queue")?;
+            let lineage = self.lineage.clone();
+            let same = session_incarnation(&self.session)
+                .ok()
+                .is_some_and(|incarnation| {
+                    self.state.session.incarnation.as_deref() == Some(incarnation)
+                });
+            let ready = self.display_history.complete()
+                && same
+                && self.state.session.id == self.session.id
+                && self.controls();
+            let sent = if let (true, Some(lineage)) = (ready, lineage) {
+                self.queue_message_in(
+                    &prompt,
+                    "plan-queue",
+                    Some((lineage, self.state.planning_selected())),
+                )?
+            } else {
+                false
+            };
+            if !sent {
+                self.keep_initial_prompt(&prompt);
+                self.print("ev: initial prompt was not sent; review it in the draft or history after checking the session and Plan mode")?;
+            }
         }
         Ok(())
     }

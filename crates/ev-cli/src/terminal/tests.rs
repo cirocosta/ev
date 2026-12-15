@@ -26,6 +26,14 @@ fn test_session() -> SessionInfo {
     }))
     .unwrap()
 }
+fn replay_header(ui: &mut Ui<'_>, incarnation: &str) {
+    let header = serde_json::json!({
+        "seq":1, "time":"2026-10-23T00:00:00Z", "type":"session",
+        "session":{"id":ui.session.id, "cwd":"/tmp", "incarnation":incarnation}
+    });
+    ui.event(serde_json::from_value(header).unwrap()).unwrap();
+}
+
 fn test_ui_with_prompt<'a>(app: &'a App, prompt: &str) -> Ui<'a> {
     let (sender, _receiver) = mpsc::sync_channel(64);
     test_ui_with_sender(app, prompt, sender)
@@ -392,6 +400,8 @@ fn literal_slash_drafts_round_trip_through_recall_and_the_wire_limit() {
     let (reports, _finished) = mpsc::sync_channel(8);
     ui.requests = Requests::new(reports, ui.current_generation.clone());
     assert_eq!(ui.history_lines(), ["//quit"]);
+    replay_header(&mut ui, "fixture");
+    ui.lineage = Some("journal".into());
     ui.go_live(None).unwrap();
     assert_eq!(ui.unconfirmed[0].1, "/quit");
     for (spelling, raw) in [
@@ -1080,6 +1090,8 @@ fn the_initial_prompt_keeps_a_followup_typed_during_replay() {
     ui.send_line("/help close".into(), "queue").unwrap();
     ui.draft.set("followup");
     ui.key(KeyCode::Left.into()).unwrap();
+    replay_header(&mut ui, "fixture");
+    ui.lineage = Some("journal".into());
     ui.go_live(None).unwrap();
     ui.go_live(None).unwrap();
     assert_eq!(ui.unconfirmed.len(), 1);
@@ -2762,10 +2774,12 @@ fn a_refused_fork_frees_the_next_fork_and_an_uncertain_one_keeps_it() {
     let mut ui = test_ui(&app);
     let attempt = ForkAttempt {
         source: "abc".into(),
+        source_incarnation: "fixture".into(),
         target: "target".into(),
         seq: 1,
-        input: Input::default(),
+        prompt: String::new(),
         guard: Arc::default(),
+        uncertain: Arc::default(),
     };
     for (refused, kept) in [(false, true), (true, false)] {
         ui.fork_attempt = Some(attempt.clone());
@@ -5050,6 +5064,7 @@ fn guarded_fork_retry_refuses_a_replaced_target() {
         .next()
         .unwrap()
         .unwrap();
+    assert_eq!(body["expected_incarnation"], "source");
     let target = body["id"].as_str().unwrap().to_owned();
     let fork_info = |incarnation| {
         serde_json::json!({"id":target,"cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":incarnation}).to_string()
@@ -5064,23 +5079,15 @@ fn guarded_fork_retry_refuses_a_replaced_target() {
         .unwrap()
         .unwrap();
     assert_eq!(claim_body["expected_incarnation"], "first");
-    respond(&mut claim, "200 OK", "{}");
-    drop(claim);
-    let mut input = crate::test_http::accept(&listener, &route);
-    let sent: serde_json::Value = serde_json::Deserializer::from_reader(&mut input)
-        .into_iter()
-        .next()
-        .unwrap()
-        .unwrap();
-    assert_eq!(sent["expected_incarnation"], "first");
     respond(
-        &mut input,
+        &mut claim,
         "409 Conflict",
         r#"{"code":"conflict","error":"changed"}"#,
     );
-    drop(input);
+    drop(claim);
     ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
         .unwrap();
+    ui.session.incarnation = Some("replacement-source".into());
     ui.send_line("/fork hello".into(), "queue").unwrap();
     let mut retry = crate::test_http::accept(&listener, "POST /v1/sessions/abc/forks");
     let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut retry)
@@ -5089,6 +5096,7 @@ fn guarded_fork_retry_refuses_a_replaced_target() {
         .unwrap()
         .unwrap();
     assert_eq!(body["id"], target);
+    assert_eq!(body["expected_incarnation"], "source");
     respond(&mut retry, "200 OK", &fork_info("replacement"));
     drop(retry);
     ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
@@ -5553,4 +5561,249 @@ fn uncertain_ordinary_input_is_not_retried_as_a_plan_selection() {
     assert_eq!(&*ui.draft, "draft");
     assert_eq!(ui.retry_input.as_ref(), Some(&input));
     assert_eq!(ui.unconfirmed.len(), 1);
+}
+
+#[test]
+fn uncertain_fork_retry_keeps_prompt_for_review_on_returned_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("fork-lost.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let app = test_app();
+    let (sender, received) = mpsc::sync_channel(16);
+    let mut ui = Ui::new(
+        &app,
+        Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+        test_session(),
+        Args::default(),
+        String::new(),
+        sender,
+    );
+    ui.live = true;
+    ui.last_message = 1;
+    ui.send_line("/fork hello".into(), "queue").unwrap();
+    let mut first = crate::test_http::accept(&listener, "POST /v1/sessions/abc/forks");
+    let original: serde_json::Value = serde_json::Deserializer::from_reader(&mut first)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(original["expected_incarnation"], "fixture");
+    let target = original["id"].as_str().unwrap().to_owned();
+    drop(first); // the server could have created the fork before losing its answer
+    ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
+        .unwrap();
+    assert!(
+        ui.fork_attempt
+            .as_ref()
+            .unwrap()
+            .uncertain
+            .load(Ordering::Acquire)
+    );
+    ui.send_line("/fork hello".into(), "queue").unwrap();
+    let mut retry = crate::test_http::accept(&listener, "POST /v1/sessions/abc/forks");
+    let repeated: serde_json::Value = serde_json::Deserializer::from_reader(&mut retry)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(repeated, original);
+    let body = serde_json::json!({"id": target, "cwd":"/tmp", "status":"idle", "updated":"2026-10-23T00:00:00Z", "incarnation":"replacement"}).to_string();
+    write!(
+        retry.get_mut(),
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    )
+    .unwrap();
+    drop(retry);
+    ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
+        .unwrap();
+    assert_eq!(ui.session.id, "abc");
+    assert_eq!(&*ui.draft, "/fork hello");
+    assert!(ui.fork_attempt.is_some());
+    assert!(ui.initial.is_none());
+    assert!(ui.unconfirmed.is_empty());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+
+    // A separate explicit resume is the user's decision to review the target.
+    ui.draft.clear();
+    let mut selected = test_session();
+    selected.id = target;
+    selected.incarnation = Some("replacement".into());
+    ui.switch(selected).unwrap();
+    assert_eq!(&*ui.draft, "hello");
+    assert!(ui.initial.is_none());
+    assert!(ui.unconfirmed.is_empty());
+}
+
+#[test]
+fn initial_prompt_waits_for_a_complete_matching_replay_and_lineage() {
+    for scenario in ["unreadable", "replacement", "missing-lineage"] {
+        let app = test_app();
+        let mut ui = test_ui_with_prompt(&app, "first request");
+        let incarnation = if scenario == "replacement" {
+            "other"
+        } else {
+            "fixture"
+        };
+        replay_header(&mut ui, incarnation);
+        if scenario == "unreadable" {
+            ui.update(Update::Follow(Signal::Unreadable(2, "bad record".into())))
+                .unwrap();
+        }
+        if scenario != "missing-lineage" {
+            ui.lineage = Some("journal".into());
+        }
+        assert_eq!(ui.session.incarnation.as_deref(), Some("fixture"));
+        ui.go_live(None).unwrap();
+        assert_eq!(ui.session.incarnation.as_deref(), Some("fixture"));
+        assert!(ui.unconfirmed.is_empty(), "{scenario}");
+        assert_eq!(&*ui.draft, "first request", "{scenario}");
+    }
+}
+
+#[test]
+fn an_unresolved_fork_can_be_forgotten_explicitly() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.fork_attempt = Some(ForkAttempt {
+        source: "abc".into(),
+        source_incarnation: "fixture".into(),
+        target: "target".into(),
+        seq: 1,
+        prompt: String::new(),
+        guard: Arc::default(),
+        uncertain: Arc::new(AtomicBool::new(true)),
+    });
+    ui.send_line("/fork --forget".into(), "queue").unwrap();
+    assert!(ui.fork_attempt.is_none());
+}
+
+#[test]
+fn initial_prompt_uses_replayed_plan_selection_and_incarnation() {
+    for selected in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("initial.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let app = test_app();
+        let (sender, updates) = mpsc::sync_channel(8);
+        let mut ui = Ui::new(
+            &app,
+            Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+            test_session(),
+            Args::default(),
+            "hello".into(),
+            sender,
+        );
+        replay_header(&mut ui, "fixture");
+        if selected {
+            ui.event(serde_json::from_value(serde_json::json!({"seq":2,"time":"2026-10-23T00:00:01Z","type":"planning","planning":{"enabled":true}})).unwrap()).unwrap();
+        }
+        ui.lineage = Some("journal".into());
+        assert!(listener.accept().is_err());
+        ui.go_live(None).unwrap();
+        let mut request = crate::test_http::accept(&listener, "POST /v1/sessions/abc/commands");
+        let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut request)
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(body["type"], "input.submit_plan");
+        assert_eq!(body["lineage"], "journal");
+        assert_eq!(body["expected_planning"], selected);
+        assert_eq!(body["input"]["expected_incarnation"], "fixture");
+        let id = body["input"]["id"].as_str().unwrap();
+        let reply = format!(r#"{{"seq":3,"lineage":"journal","input":{{"id":"{id}","seq":3}}}}"#);
+        write!(
+            request.get_mut(),
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            reply.len(),
+            reply
+        )
+        .unwrap();
+        let Update::Finished(Completion { result, .. }) =
+            updates.recv_timeout(Duration::from_secs(5)).unwrap().update
+        else {
+            panic!("expected input result")
+        };
+        result.unwrap();
+    }
+}
+
+#[test]
+fn only_a_successful_verified_fork_can_arm_the_first_prompt() {
+    for (confirmed, fork_request) in [(false, true), (true, false), (true, true)] {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        ui.fork_attempt = Some(ForkAttempt {
+            source: "abc".into(),
+            source_incarnation: "fixture".into(),
+            target: "next".into(),
+            seq: 1,
+            prompt: "hello".into(),
+            guard: Arc::default(),
+            uncertain: Arc::default(),
+        });
+        if confirmed {
+            ui.fork_attempt
+                .as_ref()
+                .unwrap()
+                .guard
+                .set("target".to_owned())
+                .unwrap();
+        }
+        let mut target = test_session();
+        target.id = "next".into();
+        target.incarnation = Some("target".into());
+        let failure = if fork_request {
+            Failure::Fork(Arc::default())
+        } else {
+            Failure::Transition
+        };
+        ui.finish_request(Completion {
+            result: Ok(Some(Box::new(target))),
+            failure,
+        })
+        .unwrap();
+        if confirmed && fork_request {
+            assert_eq!(ui.initial.as_deref(), Some("hello"));
+            assert!(ui.draft.is_empty());
+        } else {
+            assert!(ui.initial.is_none());
+            assert_eq!(&*ui.draft, "hello");
+        }
+        assert!(ui.unconfirmed.is_empty());
+    }
+}
+
+#[test]
+fn switching_sessions_disarms_initial_prompt_and_keeps_both_drafts() {
+    for occupied in [false, true] {
+        let app = test_app();
+        let mut ui = test_ui_with_prompt(&app, "first request");
+        if occupied {
+            ui.draft.set("another draft");
+        }
+        let mut next = test_session();
+        next.id = "next".into();
+        next.incarnation = Some("different".into());
+        ui.switch(next).unwrap();
+        assert!(ui.initial.is_none());
+        if occupied {
+            assert_eq!(&*ui.draft, "another draft");
+            assert!(ui.history.iter().any(|entry| entry.text == "first request"));
+        } else {
+            assert_eq!(&*ui.draft, "first request");
+        }
+        replay_header(&mut ui, "different");
+        ui.lineage = Some("other-journal".into());
+        ui.go_live(None).unwrap();
+        assert!(ui.unconfirmed.is_empty());
+    }
 }
