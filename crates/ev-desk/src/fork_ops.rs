@@ -9,6 +9,7 @@ use ev_ui::{Id, Role, Sizing, Style, Ui};
 
 use crate::app::{Desk, NoticeHost};
 use crate::panes::Resource;
+use crate::record::workbench::SavedChip;
 use crate::record::{Drafts, ForkIntent, atomic};
 use crate::wiring::Mail;
 
@@ -374,8 +375,7 @@ impl Desk {
         let Some(dir) = self.forks.directory.as_deref() else {
             return;
         };
-        // drawn every frame: nothing is cloned unless a Retry is pressed
-        let mut pressed = None;
+        // drawn every frame. clone the path only for a chosen action.
         for (index, intent) in self.forks.saved.iter().enumerate() {
             if intent.machine != *tab.key.machine || intent.source != *tab.key.id {
                 continue;
@@ -387,36 +387,114 @@ impl Desk {
                         .incarnation
                         .as_deref()
                         .is_none_or(|s| s.trim().is_empty()));
-            let label =
-                if unresolved && self.forks.discard_confirm.as_deref() == Some(&intent.target) {
-                    "Discard saved fork"
-                } else if unresolved {
-                    "Review unresolved fork"
-                } else if intent.created {
-                    "Retry saved fork input"
-                } else {
-                    "Retry saved fork"
-                };
-            let id = Id::new("retry-fork").with(index as u64);
-            let style = Style::row().size(Sizing::GROW, Sizing::FIT);
-            if ui
-                .clickable(id, Role::Button, label, &style, |ui, _| {
-                    ui.label(Id::new("label"), label, &self.styles.label, false);
-                })
+            let reviewing =
+                unresolved && self.forks.discard_confirm.as_deref() == Some(&intent.target);
+            let mut button = |name: &'static str, label: &'static str| {
+                let style = Style::row().size(Sizing::GROW, Sizing::FIT);
+                ui.clickable(
+                    Id::new(name).with(index as u64),
+                    Role::Button,
+                    label,
+                    &style,
+                    |ui, _| {
+                        ui.label(Id::new("label"), label, &self.styles.label, false);
+                    },
+                )
                 .clicked()
+            };
+            if reviewing && intent.input.is_some() && button("restore-fork", "Restore saved draft")
             {
-                pressed = Some((index, dir.to_owned(), unresolved));
-                break;
+                self.restore_fork(index, &dir.to_owned());
+                return;
+            }
+            let label = if reviewing {
+                "Discard saved fork"
+            } else if unresolved {
+                "Review unresolved fork"
+            } else if intent.created {
+                "Retry saved fork input"
+            } else {
+                "Retry saved fork"
+            };
+            if button("retry-fork", label) {
+                if unresolved {
+                    self.review_fork(index, dir.to_owned());
+                } else {
+                    self.retry_fork(index, dir.to_owned());
+                }
+                return;
             }
         }
-        let Some((index, dir, unresolved)) = pressed else {
+    }
+
+    /// File checks are local. Only an explicit retry starts an upload.
+    fn restore_fork(&mut self, index: usize, dir: &Path) {
+        let Some(intent) = self.forks.saved.get(index).cloned() else {
             return;
         };
-        if unresolved {
-            self.review_fork(index, dir);
-        } else {
-            self.retry_fork(index, dir);
+        let source = source_of(&intent);
+        let Some(tab_index) = self.tabs.find(&source) else {
+            return;
+        };
+        let Some(tab) = self.tabs.get(tab_index) else {
+            return;
+        };
+        if self.command_resource() != Some(Resource::Session(tab.serial)) {
+            self.fork_notice(
+                &source,
+                "Select the source session before restoring the saved draft.".into(),
+            );
+            return;
         }
+        let binding = self.wiring.hub().submit_binding(&source);
+        if intent
+            .source_incarnation
+            .as_deref()
+            .is_none_or(|expected| !binding.matches_live_incarnation(expected))
+        {
+            self.fork_notice(&source, "The source session identity is unavailable or changed. The saved draft remains in the outbox.".into());
+            return;
+        }
+        let mut chips = Vec::with_capacity(intent.attachments.len());
+        for (image, value) in intent.attachments.iter().enumerate() {
+            let Ok(attachment) = serde_json::from_value::<Attachment>(value.clone()) else {
+                self.fork_notice(&source, "A saved image description is unreadable. The saved draft remains in the outbox.".into());
+                return;
+            };
+            let path = image_path(dir, &intent.target, image);
+            let Some(path) = path.to_str() else {
+                self.fork_notice(
+                    &source,
+                    "A saved image path cannot be restored. The saved draft remains in the outbox."
+                        .into(),
+                );
+                return;
+            };
+            chips.push(SavedChip {
+                name: attachment.name,
+                attachment: None,
+                path: Some(path.to_owned()),
+            });
+        }
+        let tab = self.tabs.get_mut(tab_index).expect("source tab");
+        let composer = &mut tab.data.composer;
+        if !composer.field.text().is_empty()
+            || composer.has_local_work()
+            || composer.retry_id().is_some()
+        {
+            composer
+                .say("The composer already has a draft. Clear it before restoring the saved fork.");
+            return;
+        }
+        composer.field.set_text(&intent.prompt);
+        composer.attach.restore(&chips);
+        composer.say(if chips.is_empty() {
+            "Saved draft restored. Review it before sending."
+        } else {
+            "Saved draft restored. Retry each image before sending."
+        });
+        self.start_checks(&source);
+        self.again = true;
     }
 
     fn review_fork(&mut self, index: usize, dir: PathBuf) {
@@ -427,7 +505,29 @@ impl Desk {
         if self.forks.discard_confirm.as_deref() != Some(&intent.target) {
             self.forks.discard_confirm = Some(intent.target.clone());
             self.again = true;
-            self.fork_notice(&source, "The fork may have been created, but its identity is unconfirmed. Check the session list. Discard saved fork deletes the saved copy of this draft and its images; the source draft stays.".into());
+            self.fork_notice(&source, "The fork may have been created. Check the session list first. Discard saved fork deletes the local copy.".into());
+            return;
+        }
+        if self
+            .tabs
+            .find(&source)
+            .and_then(|at| self.tabs.get(at))
+            .is_some_and(|tab| {
+                let saved = tab.data.composer.attach.saved();
+                saved
+                    .iter()
+                    .filter_map(|chip| chip.path.as_deref())
+                    .any(|path| {
+                        intent.attachments.iter().enumerate().any(|(index, _)| {
+                            image_path(&dir, &intent.target, index) == Path::new(path)
+                        })
+                    })
+            })
+        {
+            self.fork_notice(
+                &source,
+                "Retry or remove the restored photos before discarding their saved files.".into(),
+            );
             return;
         }
         self.forks.discard_confirm = None;
