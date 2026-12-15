@@ -140,7 +140,7 @@ line of the first input. `PERMISSIONS` is `-` if the server omits it.
 
 | Flag | Effect |
 | --- | --- |
-| `--last N` | Prints up to N matching sessions across the listed machines, newest first. Ties use machine name, then full session ID, in ascending order. N must be a positive integer. Without text search, counts up to 100 require a server with `session-page-v1`. See [session paging](http-api-session-recovery.md#page-sessions). |
+| `--last N` | Prints up to N matching sessions across the listed machines, newest first. Ties use machine name, then full session ID, in ascending order. N must be a positive integer. Without text search, this requires a server with `session-page-v1`. See [session paging](http-api-session-recovery.md#page-sessions). |
 | `--search TEXT` | Keeps sessions whose displayed title or working directory contains the phrase, using Unicode case folding. For example, `STRASSE` also matches `Straße`. |
 | `--plain` | Prints the full tab-separated rows even on a terminal. |
 | `--status STATUSES` | Keeps sessions whose status is in the comma-separated list. |

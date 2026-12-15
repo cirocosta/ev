@@ -38,11 +38,11 @@ an oversized row. Mark that listing as incomplete. The
 Rust `session_listing` exposes that prefix and error together. Its strict
 `list_with_recent_hint` returns an error instead.
 
-For `ev sessions --last N` without text search, requests for 1 to 100 rows
-require the page route. Upgrade an older server if the route is unavailable.
-The client keeps using `GET /v1/sessions` for conditional polling, text search,
-larger limits, and full listings. Its filters are hints, so callers reapply
-them locally.
+For `ev sessions --last N` without text search, the client uses pages of up to
+100 rows and stops after N matches per server. Each traversal keeps its page
+limit fixed because the cursor binds it. Upgrade an older server if the page
+route is unavailable. Conditional polling, text search, and full listings use
+`GET /v1/sessions`. The filters are hints, so callers reapply them locally.
 
 ## Recover input
 

@@ -104,16 +104,18 @@ impl Client {
             sessions,
             incomplete: None,
         };
-        let Some(limit) = last.filter(|n| (1..=MAX_SESSION_PAGE_SIZE).contains(n)) else {
+        let Some(limit) = last.filter(|n| *n > 0) else {
             return self.list_full(status, top_level).map(complete);
         };
+        // Cursors bind the original page limit, even when fewer rows remain.
+        let page_limit = limit.min(MAX_SESSION_PAGE_SIZE);
         let mut sessions = Vec::new();
         let mut cursor = None;
         let mut seen = std::collections::HashSet::new();
         let mut restarted = false;
         loop {
             let request = SessionPageRequest {
-                limit: Some(limit),
+                limit: Some(page_limit),
                 status: (!status.is_empty()).then_some(status),
                 top_level: top_level.then_some(true),
                 cursor: cursor.as_deref(),
@@ -144,9 +146,8 @@ impl Client {
                 }
                 result => result?,
             };
-            sessions.extend(page.sessions);
-            if sessions.len() >= limit {
-                sessions.truncate(limit);
+            sessions.extend(page.sessions.into_iter().take(limit - sessions.len()));
+            if sessions.len() == limit {
                 break;
             }
             let Some(next) = page.next_cursor else { break };
@@ -347,18 +348,70 @@ mod tests {
     }
 
     #[test]
-    fn full_and_out_of_page_listings_keep_the_full_route() {
-        let (client, server) =
-            crate::tests::raw_server(vec![(200, "[]".into()), (200, "[]".into())]);
+    fn a_full_listing_keeps_the_full_route() {
+        let (client, server) = crate::tests::raw_server(vec![(200, "[]".into())]);
         client.session_listing("idle,running", true, None).unwrap();
-        client
-            .session_listing("", false, Some(MAX_SESSION_PAGE_SIZE + 1))
-            .unwrap();
         let paths = server.join().unwrap();
         assert_eq!(
             paths[0].0,
             "GET /v1/sessions?status=idle%2Crunning&top_level=true HTTP/1.1"
         );
-        assert_eq!(paths[1].0, "GET /v1/sessions HTTP/1.1");
+    }
+
+    #[test]
+    fn a_large_listing_restarts_and_stops_before_an_oversized_row() {
+        let page = |prefix: &str| {
+            let rows = (0..MAX_SESSION_PAGE_SIZE)
+                .map(|n| format!(r#"{{"id":"{prefix}{n:03}","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}}"#))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(r#"{{"sessions":[{rows}],"next_cursor":"next"}}"#)
+        };
+        let (client, server) = crate::tests::raw_server(vec![
+            (200, page("old")),
+            (
+                409,
+                r#"{"code":"conflict","reason":"session_page_changed","error":"changed"}"#.into(),
+            ),
+            (200, page("new")),
+            (
+                200,
+                format!(r#"{{"sessions":[{ROW},{ROW}],"next_cursor":"too-large"}}"#),
+            ),
+        ]);
+        let listing = client.session_listing("idle", true, Some(101)).unwrap();
+        assert!(listing.incomplete.is_none());
+        assert_eq!(listing.sessions.len(), 101);
+        assert_eq!(listing.sessions[0].id, "new000");
+        assert_eq!(listing.sessions[99].id, "new099");
+        assert_eq!(listing.sessions[100].id, "a");
+        let requests = server.join().unwrap();
+        for (index, request) in requests.iter().enumerate() {
+            let cursor = if index % 2 == 1 { "&cursor=next" } else { "" };
+            assert_eq!(
+                request.0,
+                format!(
+                    "GET /v1/session-page?limit=100&status=idle&top_level=true{cursor} HTTP/1.1"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_very_large_hint_does_not_expand_the_page_or_preallocate_the_count() {
+        let (client, server) =
+            crate::tests::raw_server(vec![(200, format!(r#"{{"sessions":[{ROW}]}}"#))]);
+        assert_eq!(
+            client
+                .session_listing("", false, Some(usize::MAX))
+                .unwrap()
+                .sessions
+                .len(),
+            1
+        );
+        assert_eq!(
+            server.join().unwrap()[0].0,
+            "GET /v1/session-page?limit=100 HTTP/1.1"
+        );
     }
 }
