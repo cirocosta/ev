@@ -124,7 +124,7 @@ pub(crate) fn page(
         let size = row.len as usize + usize::from(count > 0);
         if count == query.limit || output.len() + size + PAGE_OVERHEAD > MAX_PAGE_BYTES {
             if count == 0 {
-                return Err(ServerError::internal("session row exceeds page byte limit"));
+                return Err(ServerError::session_page_row_too_large());
             }
             next = Some(index);
             break;

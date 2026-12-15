@@ -127,12 +127,12 @@ const LISTERS: usize = 4;
 /// slow server holds back a bounded number of finished listings.
 const LOOKAHEAD: usize = 2 * LISTERS;
 
-type Listing = std::result::Result<Vec<SessionInfo>, ev_client::Error>;
+type Listing<T = Vec<SessionInfo>> = std::result::Result<T, ev_client::Error>;
 
 /// Every server's listing, in the order of `servers`.
 pub fn lists(servers: &[Server]) -> Vec<(Server, Listing)> {
     let mut rows = Vec::with_capacity(servers.len());
-    let Ok(()) = ordered::<Infallible>(servers, usize::MAX, Client::list, |server, sessions| {
+    let Ok(()) = ordered::<Infallible, _>(servers, usize::MAX, Client::list, |server, sessions| {
         rows.push((server.clone(), sessions));
         Ok(())
     });
@@ -143,21 +143,21 @@ pub fn lists(servers: &[Server]) -> Vec<(Server, Listing)> {
 /// as it and every listing before it have arrived. An error from `visit`
 /// ends the visits and returns at once; the workers finish the requests
 /// already handed out and request nothing more.
-pub fn visit_lists<'s, E>(
+pub fn visit_lists<'s, E, T: Send + 'static>(
     servers: &'s [Server],
-    list: impl Fn(&Client) -> Listing + Clone + Send + 'static,
-    visit: impl FnMut(&'s Server, Listing) -> std::result::Result<(), E>,
+    list: impl Fn(&Client) -> Listing<T> + Clone + Send + 'static,
+    visit: impl FnMut(&'s Server, Listing<T>) -> std::result::Result<(), E>,
 ) -> std::result::Result<(), E> {
     ordered(servers, LOOKAHEAD, list, visit)
 }
 
 /// What `visit_lists` does, handing out a request only when it is fewer
 /// than `lookahead` places ahead of the next listing to visit.
-fn ordered<'s, E>(
+fn ordered<'s, E, T: Send + 'static>(
     servers: &'s [Server],
     lookahead: usize,
-    list: impl Fn(&Client) -> Listing + Clone + Send + 'static,
-    mut visit: impl FnMut(&'s Server, Listing) -> std::result::Result<(), E>,
+    list: impl Fn(&Client) -> Listing<T> + Clone + Send + 'static,
+    mut visit: impl FnMut(&'s Server, Listing<T>) -> std::result::Result<(), E>,
 ) -> std::result::Result<(), E> {
     let (senders, results): (Vec<_>, Vec<_>) =
         servers.iter().map(|_| mpsc::sync_channel(1)).unzip();
@@ -166,7 +166,7 @@ fn ordered<'s, E>(
         .map(|server| server.client.clone())
         .zip(senders);
     // holds at most `lookahead` jobs, since the visits below hand out the rest.
-    let (work, queue) = mpsc::channel::<(Client, SyncSender<Listing>)>();
+    let (work, queue) = mpsc::channel::<(Client, SyncSender<Listing<T>>)>();
     let queue = Arc::new(Mutex::new(queue));
     // each worker takes the next server once it is done, so a slow server
     // holds up only its own worker rather than every server after it. the
@@ -556,7 +556,7 @@ mod tests {
         let (finished, outcome) = mpsc::channel();
         std::thread::spawn(move || {
             let mut visits = 0;
-            let Ok(()) = ordered::<Infallible>(
+            let Ok(()) = ordered::<Infallible, Vec<SessionInfo>>(
                 &servers,
                 usize::MAX,
                 |_| panic!("a bug"),

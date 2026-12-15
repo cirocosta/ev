@@ -102,6 +102,7 @@ async fn session_page_enforces_byte_limit_and_rejects_oversized_row() {
     )
     .await;
     assert_eq!(error["error"], "session row exceeds page byte limit");
+    assert_eq!(error["reason"], "session_page_row_too_large");
 
     // include the envelope when deciding whether a row can fit alone.
     put(&app, "jev", &finished_id(0), "x");

@@ -715,17 +715,25 @@ impl App {
         let top_level = args.flag("top-level");
         let owner_limit = last_count.filter(|_| search.is_empty());
         let list = move |client: &ev_client::Client| {
-            client.list_with_recent_hint(&status_hint, top_level, owner_limit)
+            client.session_listing(&status_hint, top_level, owner_limit)
         };
         crate::selection::visit_lists(&servers, list, |server, sessions| {
-            let mut sessions = match sessions {
-                Ok(sessions) => sessions,
+            let listing = match sessions {
+                Ok(listing) => listing,
                 Err(error) if !server.local => {
                     say!("ev: {}: {}", server.machine, Error::Client(error));
                     return Ok(());
                 }
                 Err(error) => return Err(error.into()),
             };
+            if let Some(error) = listing.incomplete {
+                say!(
+                    "ev: {}: incomplete session listing: {}",
+                    server.machine,
+                    Error::Client(error)
+                );
+            }
+            let mut sessions = listing.sessions;
             if last_count.is_none() {
                 sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
             }

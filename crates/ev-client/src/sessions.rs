@@ -23,6 +23,13 @@ pub struct SessionPage {
     pub next_cursor: Option<String>,
 }
 
+/// A session listing, possibly cut short by a row too large for one page.
+#[derive(Debug)]
+pub struct SessionListing {
+    pub sessions: Vec<SessionInfo>,
+    pub incomplete: Option<Error>,
+}
+
 impl SessionPageRequest<'_> {
     fn path(&self) -> Result<String, Error> {
         if self
@@ -76,13 +83,32 @@ impl Client {
         top_level: bool,
         last: Option<usize>,
     ) -> Result<Vec<SessionInfo>, Error> {
+        let listing = self.session_listing(status, top_level, last)?;
+        match listing.incomplete {
+            Some(error) => Err(error),
+            None => Ok(listing.sessions),
+        }
+    }
+
+    /// Like `list_with_recent_hint`, but exposes a valid prefix when a row
+    /// cannot fit in a page. All other failures remain errors.
+    pub fn session_listing(
+        &self,
+        status: &str,
+        top_level: bool,
+        last: Option<usize>,
+    ) -> Result<SessionListing, Error> {
+        let complete = |sessions| SessionListing {
+            sessions,
+            incomplete: None,
+        };
         let Some(limit) = last.filter(|n| (1..=MAX_SESSION_PAGE_SIZE).contains(n)) else {
-            return self.list_legacy(status, top_level, None);
+            return self.list_legacy(status, top_level, None).map(complete);
         };
         let mut sessions = Vec::new();
         let mut cursor = None;
         let mut seen = std::collections::HashSet::new();
-        // The byte cap can end a page before the requested row count.
+        let mut restarted = false;
         loop {
             let request = SessionPageRequest {
                 limit: Some(limit),
@@ -91,14 +117,35 @@ impl Client {
                 cursor: cursor.as_deref(),
             };
             let page = match self.session_page(&request) {
-                // Older API 9 peers can still accept a recent-list hint.
                 Err(Error::Refused {
                     status: 404,
                     code,
                     text,
                     ..
-                }) if cursor.is_none() && code == "not_found" && text == "unknown API route" => {
-                    return self.list_legacy(status, top_level, last);
+                }) if cursor.is_none()
+                    && !restarted
+                    && code == "not_found"
+                    && text == "unknown API route" =>
+                {
+                    return self.list_legacy(status, top_level, last).map(complete);
+                }
+                Err(error @ Error::Refused { status: 409, .. })
+                    if error.reason() == Some("session_page_changed") && !restarted =>
+                {
+                    restarted = true;
+                    sessions.clear();
+                    cursor = None;
+                    seen.clear();
+                    continue;
+                }
+                Err(error @ Error::Refused { status: 500, .. })
+                    if !sessions.is_empty()
+                        && error.reason() == Some("session_page_row_too_large") =>
+                {
+                    return Ok(SessionListing {
+                        sessions,
+                        incomplete: Some(error),
+                    });
                 }
                 result => result?,
             };
@@ -113,7 +160,7 @@ impl Client {
             }
             cursor = Some(next);
         }
-        Ok(sessions)
+        Ok(complete(sessions))
     }
 
     fn list_legacy(
@@ -271,5 +318,26 @@ mod tests {
             assert!(client.list_with_recent_hint("", false, Some(4)).is_err());
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn a_strict_list_never_presents_an_oversized_prefix_as_complete() {
+        let too_large = || {
+            (
+                500,
+                r#"{"code":"internal","reason":"session_page_row_too_large","error":"too large"}"#
+                    .into(),
+            )
+        };
+        let first = (200, format!(r#"{{"sessions":[{ROW}],"next_cursor":"a"}}"#));
+        let (client, server) = crate::tests::raw_server(vec![first, too_large(), too_large()]);
+        let error = client
+            .list_with_recent_hint("", false, Some(2))
+            .unwrap_err();
+        assert_eq!(error.reason(), Some("session_page_row_too_large"));
+        // No usable prefix on the first page. Do not present an empty list.
+        let error = client.session_listing("", false, Some(2)).unwrap_err();
+        assert_eq!(error.reason(), Some("session_page_row_too_large"));
+        server.join().unwrap();
     }
 }

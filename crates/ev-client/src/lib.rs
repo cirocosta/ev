@@ -52,7 +52,7 @@ pub use bodies::{
 pub use inputs::{SubmitError, SubmitOptions};
 pub use limits::raise_open_files;
 pub use raw_follow::ConnectionStatus;
-pub use sessions::{SessionPage, SessionPageRequest};
+pub use sessions::{SessionListing, SessionPage, SessionPageRequest};
 pub use shared::Transport;
 pub mod remotes;
 mod ssh;

@@ -3989,61 +3989,131 @@ fn sessions_last_includes_a_newer_row_from_another_machine() {
 
 #[test]
 fn sessions_last_follows_short_pages() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let (listener, info, _) = fixture_server(root, "unused");
-    let server = std::thread::spawn(move || {
-        let mut paths = Vec::new();
-        for socket in listener.incoming() {
-            let mut reader = BufReader::new(socket.unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let path = line.split_whitespace().nth(1).unwrap().to_owned();
-            while line != "\r\n" {
-                line.clear();
-                reader.read_line(&mut line).unwrap();
-            }
-            let row = |id, updated| json!({"id":id,"cwd":"/","status":"idle","updated":updated});
-            let body = match path.as_str() {
-                "/v1/info" => info.clone(),
-                "/v1/machines" => "[]".into(),
-                "/v1/session-page?limit=2" => {
-                    json!({"sessions":[row("first", "2026-11-15T00:00:00Z")],"next_cursor":"next"})
-                        .to_string()
-                }
-                "/v1/session-page?limit=2&cursor=next" => {
-                    json!({"sessions":[row("second", "2026-11-14T00:00:00Z")]}).to_string()
-                }
-                _ => panic!("unexpected request: {path}"),
+    use std::os::unix::net::UnixListener;
+    for cross in [false, true] {
+        for case in ["stable", "changed", "oversized", "repeat", "other_error"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let (local, info, _) = fixture_server(root, "unused");
+            let peer_path = root.join("peer.sock");
+            let peer = cross.then(|| UnixListener::bind(&peer_path).unwrap());
+            let machines = if cross {
+                json!([{"name":"ssh:peer","unix":peer_path}]).to_string()
+            } else {
+                "[]".into()
             };
-            let finished = path.contains("cursor=next");
-            paths.push(path);
-            write!(
-                reader.get_mut(),
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-            if finished {
-                break;
+            let stop = Arc::new(AtomicBool::new(false));
+            let serve = |listener: UnixListener, target: bool, machines: String| {
+                listener.set_nonblocking(true).unwrap();
+                let stop = stop.clone();
+                let info = info.clone();
+                std::thread::spawn(move || {
+                    let mut first_count = 0;
+                    let mut requests = Vec::new();
+                    while !stop.load(Ordering::Acquire) {
+                        let socket = match listener.accept() {
+                            Ok((socket, _)) => socket,
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                std::thread::sleep(Duration::from_millis(1));
+                                continue;
+                            }
+                            Err(error) => panic!("accept: {error}"),
+                        };
+                        socket.set_nonblocking(false).unwrap();
+                        let mut reader = BufReader::new(socket);
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        let path = line.split_whitespace().nth(1).unwrap().to_owned();
+                        while line != "\r\n" {
+                            line.clear();
+                            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                        }
+                        let row = |id, updated| json!({"id":id,"cwd":"/","status":"idle","updated":updated});
+                        let (status, body) = match path.as_str() {
+                            "/v1/info" => ("200 OK", info.clone()),
+                            "/v1/machines" => ("200 OK", machines.clone()),
+                            "/v1/session-page?limit=2" if target => {
+                                first_count += 1;
+                                let id = if case == "changed" && first_count == 1 { "old" } else { "first" };
+                                ("200 OK", json!({"sessions":[row(id,"2026-11-15T00:00:00Z")],"next_cursor":"next"}).to_string())
+                            }
+                            "/v1/session-page?limit=2&cursor=next" if target && (case == "repeat" || case == "changed" && first_count == 1) =>
+                                ("409 Conflict", r#"{"code":"conflict","reason":"session_page_changed","error":"session listing changed; restart paging"}"#.into()),
+                            "/v1/session-page?limit=2&cursor=next" if target && case == "oversized" =>
+                                ("500 Internal Server Error", r#"{"code":"internal","reason":"session_page_row_too_large","error":"session row exceeds page byte limit"}"#.into()),
+                            "/v1/session-page?limit=2&cursor=next" if target && case == "other_error" =>
+                                ("500 Internal Server Error", r#"{"code":"internal","error":"other failure"}"#.into()),
+                            "/v1/session-page?limit=2&cursor=next" if target =>
+                                ("200 OK", json!({"sessions":[row("second","2026-11-13T00:00:00Z")]}).to_string()),
+                            "/v1/session-page?limit=2" =>
+                                ("200 OK", json!({"sessions":[row("local","2026-11-14T00:00:00Z")]}).to_string()),
+                            _ => panic!("unexpected request: {path}"),
+                        };
+                        requests.push(path);
+                        write!(reader.get_mut(), "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    }
+                    requests
+                })
+            };
+            let local_worker = serve(local, !cross, machines);
+            let peer_worker = peer.map(|peer| serve(peer, true, "[]".into()));
+            let output = run(root, &["sessions", "--last", "2"]);
+            stop.store(true, Ordering::Release);
+            let local_paths = local_worker.join().unwrap();
+            let peer_paths = peer_worker.map(|worker| worker.join().unwrap());
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            let exit = output.status.code();
+            let failure = matches!(case, "repeat" | "other_error");
+            assert_eq!(
+                exit,
+                Some(if !failure || cross { 0 } else { 1 }),
+                "case={case} cross={cross}: {stderr}"
+            );
+            let ids: Vec<_> = stdout
+                .lines()
+                .skip(1)
+                .map(|line| line.split('\t').next().unwrap())
+                .collect();
+            let expected = match (case, cross) {
+                ("repeat" | "other_error", false) => vec![],
+                ("repeat" | "other_error", true) => vec!["local"],
+                ("oversized", false) => vec!["first"],
+                (_, true) => vec!["first", "local"],
+                _ => vec!["first", "second"],
+            };
+            assert_eq!(ids, expected, "case={case} cross={cross}");
+            if case == "oversized" {
+                let machine = if cross { "ssh:peer" } else { "local" };
+                assert!(
+                    stderr.contains(&format!("ev: {machine}: incomplete session listing")),
+                    "{stderr}"
+                );
+            } else if failure {
+                let message = if case == "repeat" {
+                    "session listing changed; restart paging"
+                } else {
+                    "other failure"
+                };
+                let prefix = if cross { "ev: ssh:peer: " } else { "ev: " };
+                assert_eq!(stderr, format!("{prefix}{message}\n"));
+            } else {
+                assert!(stderr.is_empty(), "{stderr}");
             }
+            let paths = peer_paths.as_ref().unwrap_or(&local_paths);
+            assert_eq!(
+                paths
+                    .iter()
+                    .filter(|path| path.as_str() == "/v1/session-page?limit=2")
+                    .count(),
+                if matches!(case, "changed" | "repeat") {
+                    2
+                } else {
+                    1
+                }
+            );
         }
-        paths
-    });
-    let output = checked(run(root, &["sessions", "--last", "2"]));
-    let output = String::from_utf8(output.stdout).unwrap();
-    let ids: Vec<_> = output
-        .lines()
-        .skip(1)
-        .map(|line| line.split('\t').next().unwrap())
-        .collect();
-    assert_eq!(ids, ["first", "second"]);
-    let paths = server.join().unwrap();
-    assert!(
-        paths
-            .iter()
-            .any(|path| path == "/v1/session-page?limit=2&cursor=next")
-    );
+    }
 }
 
 #[test]
