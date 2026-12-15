@@ -227,3 +227,67 @@ fn an_editor_load_and_save_fence_older_disk_observations() {
         );
     }
 }
+
+#[test]
+fn identical_saved_bytes_keep_a_dirty_preview_until_content_changes() {
+    let server = FakeServer::start("local");
+    seed(&server, "# Original\n", "a");
+    let (mut rig, editor, preview) = open(&server, "local");
+    rig.settle("original preview", |desk| shows(desk, preview, "Original"));
+    rig.desk().show_file(editor);
+    type_in_editor(&mut rig, "# Draft\n\n");
+    rig.desk().show_view(preview);
+    rig.settle("dirty preview", |desk| shows(desk, preview, "Draft"));
+    let mut first = server.hold_next_file_check(ID, PATH);
+    at_check(&mut rig, &mut first);
+    server.set_file(ID, PATH, "# Original\n", "a2");
+    let mut next = server.hold_next_file_check(ID, PATH);
+    let _ = first.release.send(());
+    at_check(&mut rig, &mut next);
+    let mut after = server.hold_next_file_check(ID, PATH);
+    let _ = next.release.send(());
+    at_check(&mut rig, &mut after);
+    assert!(
+        server
+            .seen_where("GET", &format!("/v1/sessions/{ID}/file?"))
+            .last()
+            .unwrap()
+            .path
+            .ends_with("&known_version=a2")
+    );
+    assert!(
+        shows(rig.desk(), preview, "Draft"),
+        "identical saved bytes must not select the disk preview"
+    );
+    let _ = after.release.send(());
+    server.set_file(ID, PATH, "# Changed\n", "b");
+    rig.settle("real content change", |desk| {
+        shows(desk, preview, "Changed")
+    });
+    let revision = rig.desk().views().preview(preview).unwrap().shown();
+    let mut first = server.hold_next_file_check(ID, PATH);
+    at_check(&mut rig, &mut first);
+    server.set_file(ID, PATH, "# Changed\n", "b2");
+    let mut next = server.hold_next_file_check(ID, PATH);
+    let _ = first.release.send(());
+    at_check(&mut rig, &mut next);
+    let mut after = server.hold_next_file_check(ID, PATH);
+    let _ = next.release.send(());
+    at_check(&mut rig, &mut after);
+    assert!(
+        server
+            .seen_where("GET", &format!("/v1/sessions/{ID}/file?"))
+            .last()
+            .unwrap()
+            .path
+            .ends_with("&known_version=b2")
+    );
+    assert_eq!(
+        rig.desk().views().preview(preview).unwrap().shown(),
+        revision
+    );
+    assert!(!rig.desk().views().preview(preview).unwrap().asking());
+    let _ = after.release.send(());
+    server.set_file(ID, PATH, "# Original\n", "a");
+    rig.settle("real revert", |desk| shows(desk, preview, "Original"));
+}

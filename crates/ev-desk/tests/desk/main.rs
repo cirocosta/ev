@@ -176,6 +176,7 @@ mod project_page;
 mod projects;
 mod prompt;
 mod pull_requests;
+mod raster_images;
 mod real_server;
 mod ref_card;
 mod reopen_draft;

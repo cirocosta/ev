@@ -1328,7 +1328,7 @@ impl Desk {
                 ev_ui::Role::List,
                 ev_ui::Sizing::Fixed(0.0),
                 ev_ui::Sizing::Fixed(0.0),
-                ev_ui::NO_RING,
+                ev_ui::FocusIndicator::Custom,
             );
             open = page::show(
                 ui,

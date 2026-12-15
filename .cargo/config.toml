@@ -1,0 +1,3 @@
+[net]
+# use the same private repository credentials as git clone
+git-fetch-with-cli = true

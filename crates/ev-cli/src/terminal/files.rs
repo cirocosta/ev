@@ -17,14 +17,14 @@ impl Ui<'_> {
         let phrase = command["/files".len()..].trim().to_owned();
         let pod = self.session.pod.is_some();
         self.read_files(command, move |client, id| {
-            Ok(matches(&phrase, client.all_files(id)?, pod))
+            Ok(Update::Print(matches(&phrase, client.all_files(id)?, pod)))
         })
     }
 
     pub(super) fn list_edits(&mut self, command: &str, all: bool) -> crate::Result<()> {
         let cwd = self.session.cwd.clone();
         self.read_files(command, move |client, id| {
-            Ok(edits(&cwd, client.changes_summary(id)?, all))
+            Ok(Update::Print(edits(&cwd, client.changes_summary(id)?, all)))
         })
     }
 
@@ -41,12 +41,12 @@ impl Ui<'_> {
         let width = usize::from(self.columns()).saturating_sub(2);
         self.read_files(command, move |client, id| {
             match client.file_change(id, &cwd, &name) {
-                Ok(Some(file)) => Ok(patch::detail(&cwd, &file, all, width)),
-                Ok(None) => Ok("No recorded edits for this path in this session.".into()),
+                Ok(Some(file)) => Ok(Update::Patch(patch::detail(&cwd, &file, all, width))),
+                Ok(None) => Ok(Update::Print("No recorded edits for this path in this session.".into())),
                 Err(ev_client::Error::Refused { status: 404, code, text })
                     if code == "not_found" && text == "unknown API route" =>
                 {
-                    Ok("This server does not support single-file patches. Use /edits to list recorded changes.".into())
+                    Ok(Update::Print("This server does not support single-file patches. Use /edits to list recorded changes.".into()))
                 }
                 Err(error) => Err(error.into()),
             }
@@ -56,12 +56,12 @@ impl Ui<'_> {
     fn read_files(
         &mut self,
         command: &str,
-        read: impl FnOnce(&Client, &str) -> crate::Result<String> + Send + 'static,
+        read: impl FnOnce(&Client, &str) -> crate::Result<Update> + Send + 'static,
     ) -> crate::Result<()> {
         let report = self.reporter();
         if self
             .schedule(Lane::Normal, Failure::Report, move |client, id| {
-                report(Update::Print(read(&client, &id)?));
+                report(read(&client, &id)?);
                 Ok(None)
             })
             .is_err()

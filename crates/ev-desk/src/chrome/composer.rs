@@ -1731,8 +1731,8 @@ pub struct Outcome {
     pub command: Option<(Slashed, Option<String>)>,
     /// The box changed its own text or highlight: another frame shows it.
     pub redraw: bool,
-    /// An image was pasted into the box.
-    pub pasted: Option<ev_host::ClipboardImage>,
+    /// Images pasted into the box in input order.
+    pub pasted: Vec<ev_host::ClipboardImage>,
     /// What the reader did to the Plan line.
     pub plan: Option<crate::chrome::plan::Act>,
     /// `/plan` or `/goal` turned the box into its mode in this frame.
@@ -2245,8 +2245,7 @@ pub(crate) fn show(
             {
                 out.submitted = Some(!send);
             }
-            // a copied image pasted while the box has the keyboard
-            out.pasted = ui.take_pasted_image_for(field_id);
+            out.pasted.extend(ui.drain_pasted_images_for(field_id));
             if composer.field.revision() != revision {
                 composer.confirm = None;
                 composer.dismiss();

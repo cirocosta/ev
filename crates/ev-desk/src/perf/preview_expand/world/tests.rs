@@ -176,6 +176,13 @@ fn invalidated_revision_and_resize_need_a_new_current_paint_and_owner() {
     let point = fixture(&mut window);
     window.arm_modal(WIDTH);
     open_at(&mut window, point);
+    assert_eq!(modal_keys(&window), fitted_keys(&window));
+    // warm observations still need all the fitted draws in the modal clip.
+    let frames = window.world.frames();
+    window.arm_modal(WIDTH);
+    window.modal();
+    assert!(window.world.frames() > frames);
+    assert_eq!(modal_keys(&window), fitted_keys(&window));
     let previous = Arc::downgrade(
         &window
             .world
@@ -202,6 +209,7 @@ fn invalidated_revision_and_resize_need_a_new_current_paint_and_owner() {
     );
     window.arm_modal(WIDTH);
     window.modal();
+    assert_eq!(modal_keys(&window), fitted_keys(&window));
     window.arm_modal(1100.0);
     window
         .world
@@ -213,12 +221,13 @@ fn invalidated_revision_and_resize_need_a_new_current_paint_and_owner() {
         "old geometry rejected in frame callback"
     );
     window.modal();
-    assert_eq!(modal_keys(&window).len(), window.expected().tiles as usize);
+    assert_eq!(modal_keys(&window), fitted_keys(&window));
     window.world.desk().dismiss_expansion(false);
     window.inline();
     let point = inline_point(window.world.desk()).expect("returned inline");
     window.arm_modal(1100.0);
     open_at(&mut window, point);
+    assert_eq!(modal_keys(&window), fitted_keys(&window));
     let next = &window
         .world
         .desk()
@@ -235,27 +244,50 @@ fn invalidated_revision_and_resize_need_a_new_current_paint_and_owner() {
 #[test]
 #[ignore = "explicit unmeasured offscreen Metal preflight"]
 fn metal_setup_publishes_the_full_scene_without_timing() {
+    use ev_ui::Presenter;
+
     let mut window = ImageWorld::metal().expect("offscreen Metal device");
     let point = fixture(&mut window);
     window.arm_modal(WIDTH);
     open_at(&mut window, point);
     window.idle();
     assert!(window.try_idle(), "explicit Metal setup GPU completion");
-    let render = window.world.stats().render;
-    let images = window.images.stats();
-    eprintln!(
-        "unmeasured offscreen Metal/CoreText setup: {:?}; image_draws={} missing={} loads={} pending={}",
-        window.expected(),
-        render.images,
-        render.images_missing,
-        images.loads,
-        images.pending
-    );
-    assert!(window.world.stats().render.images >= window.expected().tiles);
-    assert_eq!(window.world.stats().render.images_missing, 0);
+    let check = |window: &ImageWorld<ev_ui::MetalPresenter>| {
+        // Metal exposes aggregate image counts, including inline content.
+        // check the fitted keys in the store separately.
+        let render = window.world.stats().render;
+        let fitted = fitted_keys(window);
+        assert_eq!(fitted.len(), window.expected().tiles as usize);
+        assert!(
+            fitted
+                .iter()
+                .all(|key| matches!(window.images.peek(*key), ImageState::Ready(_)))
+        );
+        assert!(render.images >= window.expected().tiles);
+        assert_eq!(render.images_missing, 0);
+        let images = window.images.stats();
+        eprintln!(
+            "offscreen Metal/CoreText setup {:?} total_image_draws={} total_missing={} fitted_keys_ready_in_store={} loads={} pending={}",
+            window.expected(),
+            render.images,
+            render.images_missing,
+            fitted.len(),
+            images.loads,
+            images.pending
+        );
+    };
+    check(&window);
+
+    // a second observation of the same pose needs its own tile evidence.
+    let serial = window.world.script.handler().presenter().serial();
+    window.arm_modal(WIDTH);
+    window.modal();
+    window.idle();
+    assert!(window.world.script.handler().presenter().serial() > serial);
+    check(&window);
 }
 
-fn fitted_keys(window: &ImageWorld<NullPresenter>) -> Vec<ImageKey> {
+fn fitted_keys<P: Present>(window: &ImageWorld<P>) -> Vec<ImageKey> {
     let expected = window.expected();
     let scene = window
         .world

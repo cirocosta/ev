@@ -206,12 +206,11 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
     if c.row.source() {
         return TOP + source_panel(c, b, "mermaid", source, None);
     }
-    let (layout_key, layout) = c.pictures.layout(&b.text);
+    let (layout_key, layout) = c.pictures.layout_for(&b.text, Some((c.session, row)));
     match layout {
         Layout::Pending => {
             // the size is not known yet: a guess, and a paint again when
             // the layout lands
-            c.pictures.note(layout_key, c.session, row);
             chrome(
                 c,
                 Rect::new(x, top, w, GUESS),

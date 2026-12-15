@@ -343,6 +343,7 @@ impl Desk {
             saved,
             (source, files.generation),
             files.version.clone(),
+            tab.host.saved_eol(),
         );
     }
 
@@ -352,10 +353,11 @@ impl Desk {
         saved: Option<(ev_edit::buffer::Snapshot, FileRevision)>,
         load: (u64, u64),
         version: Option<String>,
+        eol: &'static str,
     ) {
         let tab = self.views.companion_mut(serial).expect("companion exists");
         tab.source = Source::Saved(saved);
-        tab.disk.detach(self.wiring.hub(), load, version);
+        tab.disk.detach(self.wiring.hub(), load, version, eol);
         if self.preview_disk(serial).is_some()
             && self
                 .views
@@ -469,13 +471,14 @@ impl Desk {
         let files = &tab.host.editor().files;
         let version = files.version.clone();
         let load = (source, files.generation);
+        let eol = tab.host.saved_eol();
         if let Some(serial) = request.companion {
             if self.views.companion(serial).is_none() {
                 return; // explicitly closed while the save was pending
             }
             let shared_root = tab.host.adapter().shared_root.clone();
             self.rebind_companion(serial, session, shared_root);
-            self.set_saved_companion(serial, saved, load, version);
+            self.set_saved_companion(serial, saved, load, version, eol);
             if let Some(line) = request.line {
                 self.navigate_companion(serial, line);
             }
@@ -487,7 +490,7 @@ impl Desk {
             session: session.clone(),
             shared_root: tab.host.adapter().shared_root.clone(),
             source: Source::Saved(saved),
-            disk: DiskFollow::detached(version),
+            disk: DiskFollow::detached(version, eol),
             reopen: None,
             preview: None,
             line: request.line.unwrap_or(tab.preview_line),
@@ -1065,24 +1068,6 @@ impl Desk {
                         .views
                         .preview(view.serial)
                         .is_some_and(MdPreview::search_ready))
-        })
-    }
-
-    /// Whether the preview on screen has rows in view that wait for the
-    /// prepare pool.
-    pub(crate) fn preview_rows_wait(&mut self) -> bool {
-        if self.covered() {
-            return false;
-        }
-        self.panes.selected().any(|resource| {
-            let Resource::View(serial) = resource else {
-                return false;
-            };
-            self.views
-                .preview(serial)
-                .filter(|preview| preview.words().is_none())
-                .and_then(|preview| preview.view.layout())
-                .is_some_and(|layout| layout.needs_frame)
         })
     }
 

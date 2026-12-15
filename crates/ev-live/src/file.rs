@@ -36,9 +36,15 @@ impl FileCheck {
     }
 }
 
+/// Compares newly read text to a caller's confirmed baseline off the UI thread.
+pub type FileBaseline = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// Changes to a watched disk file. An error keeps the last successful text.
 #[derive(Debug, Default)]
 pub struct FileWatchState {
+    /// The exact last observed version, independent of content changes.
+    pub version: String,
+    /// The last changed content; with a baseline its embedded version may be older.
     pub file: Option<Arc<FileContent>>,
     pub error: Option<FileReadError>,
     current: Option<Arc<AtomicBool>>,
@@ -96,7 +102,7 @@ pub(crate) async fn follow_file(
     requests: crate::FileRequests,
     session: crate::SessionKey,
     path: String,
-    initial_version: String,
+    initial: (String, Option<FileBaseline>),
     initial_route: Option<crate::FolderRoute>,
     slot: crate::Slot<FileWatchState>,
     cancel: tokio_util::sync::CancellationToken,
@@ -104,8 +110,8 @@ pub(crate) async fn follow_file(
     const INTERVAL: Duration = Duration::from_millis(250);
     const SLOW: Duration = Duration::from_secs(2);
     const BACKOFF: Duration = Duration::from_secs(4);
-    let mut version = initial_version;
-    let mut file = None;
+    let (mut version, baseline) = initial;
+    let mut file: Option<Arc<FileContent>> = None;
     let mut current = initial_route.map(|route| route.0);
     let mut error = None;
     let mut delay = INTERVAL;
@@ -146,10 +152,30 @@ pub(crate) async fn follow_file(
                 let publish = changed.is_some() || recovered || moved;
                 if let Some(new) = changed {
                     version.clone_from(&new.version);
-                    file = Some(Arc::new(new));
+                    let new = Arc::new(new);
+                    let same = if let Some(baseline) = baseline.clone() {
+                        let candidate = Arc::clone(&new);
+                        let previous = file.clone();
+                        // comparing a large document must not occupy a UI or async worker.
+                        tokio::task::spawn_blocking(move || {
+                            if let Some(previous) = previous {
+                                candidate.content == previous.content
+                            } else {
+                                baseline(&candidate.content)
+                            }
+                        })
+                        .await
+                        .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    if !same {
+                        file = Some(new);
+                    }
                 }
                 if publish {
                     slot.publish(Arc::new(FileWatchState {
+                        version: version.clone(),
                         file: file.clone(),
                         error: None,
                         current: current.clone(),
@@ -164,6 +190,7 @@ pub(crate) async fn follow_file(
                 if error.as_ref() != Some(&next) {
                     error = Some(next);
                     slot.publish(Arc::new(FileWatchState {
+                        version: version.clone(),
                         file: file.clone(),
                         error: error.clone(),
                         current: current.clone(),

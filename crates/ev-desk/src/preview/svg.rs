@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use ev_draw::geom::Rect;
-use ev_draw::image::{ImageDraw, ImageKey, ImageRegistration, ImageStore};
+use ev_draw::image::{Demand, ImageDraw, ImageKey, ImageRegistration, ImageStore};
 use ev_raster::svg::{self, Svg};
 
 use crate::pictures::pixels_of;
@@ -22,8 +22,29 @@ pub(super) struct PreviewSvg {
 struct Detail {
     crop: Crop,
     registration: ImageRegistration,
-    ready: bool,
-    retried: bool,
+    load: Load,
+}
+
+enum Load {
+    Initial,
+    Requested,
+    Ready,
+    Retried,
+}
+
+impl Detail {
+    // the crop has no draw while pending. a full queue spends neither the
+    // first request nor the single retry allowed after eviction.
+    fn demand(&mut self, store: &ImageStore) {
+        let next = match self.load {
+            Load::Initial => Load::Requested,
+            Load::Ready => Load::Retried,
+            Load::Requested | Load::Retried => return,
+        };
+        if store.try_demand(self.registration.key()) != Demand::Deferred {
+            self.load = next;
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -92,16 +113,14 @@ impl PreviewSvg {
                 && let Some(Detail {
                     crop,
                     registration,
-                    ready,
-                    retried,
+                    load,
                 }) = self.detail.take()
                 && let Err(registration) = registration.try_retire()
             {
                 self.detail = Some(Detail {
                     crop,
                     registration,
-                    ready,
-                    retried,
+                    load,
                 });
                 return None;
             }
@@ -135,12 +154,10 @@ impl PreviewSvg {
                 )
             }) {
                 *admission = ticket;
-                store.demand(key);
                 self.detail = Some(Detail {
                     crop,
                     registration,
-                    ready: false,
-                    retried: false,
+                    load: Load::Initial,
                 });
             } else {
                 self.rejected = Some(crop);
@@ -148,15 +165,15 @@ impl PreviewSvg {
         }
         let detail = self.detail.as_mut()?;
         let key = detail.registration.key();
-        // resolve protects a ready texture for this frame. Retry eviction once
-        // at this pose; a rejected render never retries on warm frames.
+        // resolve protects a ready texture for this frame.
         if store.resolve(key).is_some() {
-            detail.ready = true;
+            if matches!(detail.load, Load::Requested) {
+                detail.load = Load::Ready;
+            }
             Some(crop.draw(tree, image, visible, key))
         } else {
-            if !gesturing && detail.ready && !detail.retried {
-                detail.retried = true;
-                store.demand(key);
+            if !gesturing {
+                detail.demand(store);
             }
             None
         }

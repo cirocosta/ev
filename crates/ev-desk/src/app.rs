@@ -413,8 +413,7 @@ pub struct Desk {
     pub(crate) labels_mail_remaining: u8,
     #[cfg(feature = "probe")]
     pub(crate) labels_mail_pumps: crate::timeline::labels::probe::Pumps,
-    /// The check of `App::wake` that last asked for a frame, for the
-    /// trace line.
+    /// The app check that asked for this frame, or the driver itself.
     pub(crate) woke: &'static str,
     /// What opens a link: the system's opener, or a test's recorder.
     pub(crate) opener: Box<dyn FnMut(&str) + Send>,
@@ -884,7 +883,7 @@ impl Desk {
             labels_mail_remaining: 32,
             #[cfg(feature = "probe")]
             labels_mail_pumps: crate::timeline::labels::probe::Pumps::default(),
-            woke: "",
+            woke: "driver",
             opener: Box::new(open_url),
             focus_feed: false,
             restore_focus: false,
@@ -2287,11 +2286,6 @@ impl App for Desk {
             if let Some(why) = self.session_wake(tab) {
                 note(true, why);
             }
-        }
-        // results from the pool for rows in view: the layout the view
-        // asked for says whether this window shows them
-        if why.is_none() {
-            why = self.surfaces_need_frame();
         }
         if let Some(why) = why {
             self.woke = why;

@@ -833,6 +833,19 @@ fn a_visible_preview_follows_saved_writes_before_the_writer_exits() {
         Some(Resource::View(preview))
     );
 
+    // Wait for the preview's own poll to observe an atomic rewrite of the
+    // confirmed bytes; the unsaved editor remains the preview source.
+    let same = work.join("identical");
+    std::fs::write(&same, "# Original heading\n").unwrap();
+    std::fs::rename(&same, &path).unwrap();
+    let version = client.file_working(&id, "notes.md").unwrap().file.version;
+    rig.settle("the identical replacement was checked", |desk| {
+        desk.preview_file_checked_version(preview).as_deref() == Some(&version)
+    });
+    rig.nudge();
+    assert!(shows(rig.desk(), "Unsaved draft"));
+    assert_eq!(editor_text(rig.desk()), draft);
+
     // No tool or journal event announces this write. The writer cannot exit
     // normally until stdin is closed, so turn completion cannot drive refresh.
     let mut writer = Command::new("sh")
@@ -882,6 +895,34 @@ fn a_visible_preview_follows_saved_writes_before_the_writer_exits() {
         draft,
         "refresh is not an editor reload"
     );
+    // A second identical replacement after the real change must not queue
+    // another Markdown build. A subsequent revert is a real change.
+    let revision = rig.desk().views().preview(preview).unwrap().shown();
+    let consumed = rig.desk().md_previews_consumed();
+    let same = work.join("identical-b");
+    std::fs::write(&same, "# In-place heading\n").unwrap();
+    std::fs::rename(&same, &path).unwrap();
+    let version = client.file_working(&id, "notes.md").unwrap().file.version;
+    rig.settle("the identical changed text was checked", |desk| {
+        desk.preview_file_checked_version(preview).as_deref() == Some(&version)
+    });
+    rig.nudge();
+    assert_eq!(
+        rig.desk().views().preview(preview).unwrap().shown(),
+        revision
+    );
+    assert!(!rig.desk().views().preview(preview).unwrap().asking());
+    assert_eq!(rig.desk().md_previews_consumed(), consumed);
+    std::fs::write(&path, "# Original heading\n").unwrap();
+    rig.settle("the external revert is painted", |desk| {
+        shows(desk, "Original heading")
+    });
+    assert_eq!(editor_text(rig.desk()), draft);
+    std::fs::write(&path, "# In-place heading\n").unwrap();
+    rig.settle("the changed text is painted again", |desk| {
+        shows(desk, "In-place heading")
+    });
+
     rig.type_text("Keep focus here");
     assert_eq!(
         rig.desk().feed().unwrap().composer.field.text(),

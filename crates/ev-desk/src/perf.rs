@@ -18,7 +18,7 @@
 // fixture arithmetic on counts far below any precision limit
 #![allow(clippy::cast_precision_loss)]
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use ev_draw::arena::{Arena, HeapBlocks};
@@ -29,13 +29,15 @@ use ev_gauge::{Case, Run};
 use ev_host::{Appearance, Event, Script, WindowId, WindowOptions};
 use ev_live::{Firehose, Params, Status};
 use ev_ui::surface::Pool;
-use ev_ui::{Context, Driver, FrameStats, NullPresenter, Presenter};
+use ev_ui::{Context, Driver, FrameStats, NullPresenter, Presentation, Presenter};
 
 use crate::app::Desk;
 use crate::showcase;
 
 mod preview_expand;
 mod sidebar_catalog;
+#[cfg(test)]
+mod tests;
 use sidebar_catalog::snapshot::{self, Query as CatalogQuery, Stage as CatalogStage};
 
 /// The window's cases, with p95 budgets in microseconds.
@@ -165,6 +167,7 @@ struct Spec {
     /// of the firehose's (zero: the firehose's own).
     timed: usize,
     directory_picker: bool,
+    palette_wakes: bool,
 }
 
 const CALM: Spec = Spec {
@@ -177,6 +180,7 @@ const CALM: Spec = Spec {
     archived: 0,
     timed: 0,
     directory_picker: false,
+    palette_wakes: false,
 };
 
 impl Spec {
@@ -197,6 +201,11 @@ impl Spec {
 
 /// A presenter the world can wait on after a sample.
 trait Present: Presenter + 'static {
+    /// A tracked presenter starts at zero before its first submission.
+    fn gpu_serial(&self) -> Option<u64> {
+        None
+    }
+
     /// Waits until the GPU has finished what was submitted.
     fn idle(&self) {}
 }
@@ -205,8 +214,12 @@ impl Present for NullPresenter {}
 
 #[cfg(target_os = "macos")]
 impl Present for ev_ui::MetalPresenter {
+    fn gpu_serial(&self) -> Option<u64> {
+        Some(self.serial())
+    }
+
     fn idle(&self) {
-        self.wait_idle();
+        assert!(self.wait_idle(), "benchmark GPU wait timed out");
     }
 }
 
@@ -216,12 +229,14 @@ trait Bench {
     /// Delivers wakes, runs the pool, draws frames until none is asked.
     fn settle(&mut self, done: &mut dyn FnMut(&mut Desk) -> bool);
     /// One frame, sampled; wakes and the pool run before it.
-    fn sample(&mut self, run: &mut Run, sums: &mut Sums);
+    fn sample(&mut self, run: &mut Run, sums: &mut Sums) {
+        self.measured().record(run, sums);
+    }
     /// One frame, not sampled.
     fn frame(&mut self) -> bool;
     /// One frame, measured but not recorded; wakes and the pool run
     /// before it.
-    fn measured(&mut self) -> (ev_gauge::Sample, FrameStats);
+    fn measured(&mut self) -> Measured;
     /// Asks for a frame without changing anything.
     fn nudge(&mut self);
     /// Sends one event to the window.
@@ -235,6 +250,8 @@ trait Bench {
     fn placed(&self, label: &str) -> bool;
     fn frames(&self) -> u64;
     fn wake(&mut self) -> bool;
+    fn palette_tick(&mut self);
+    fn take_palette_wakes(&mut self) -> PaletteWakes;
 }
 
 struct World<P: Present> {
@@ -243,6 +260,7 @@ struct World<P: Present> {
     pool: Arc<Pool>,
     // the firehose stops with the world
     _firehose: Arc<Firehose>,
+    clock: Option<PaletteClock>,
 }
 
 /// The pieces of the stack that do not depend on the presenter.
@@ -270,7 +288,22 @@ fn build<P: Present>(spec: Spec, parts: &Parts, scale: f32, presenter: P) -> Wor
     if spec.paused {
         firehose.pause_live();
     }
-    let mut script = Script::with_waker(|waker| {
+    // the script already coalesces wakes. one token suffices to interrupt
+    // a changing palette's wait, even if several publishers wake at once.
+    let mut clock = None;
+    let notify: Arc<dyn Fn() + Send + Sync> = if spec.palette_wakes {
+        let (tx, rx) = mpsc::sync_channel(1);
+        clock = Some(PaletteClock {
+            signal: rx,
+            wakes: PaletteWakes::default(),
+        });
+        Arc::new(move || {
+            let _ = tx.try_send(());
+        })
+    } else {
+        Arc::new(|| {})
+    };
+    let mut script = Script::with_wake_signal(notify, |waker| {
         let context = Context {
             shaper: Arc::clone(&parts.shaper),
             shapes: Arc::new(ShapeCache::new(ev_draw::text::DEFAULT_CACHE_BYTES)),
@@ -310,16 +343,76 @@ fn build<P: Present>(spec: Spec, parts: &Parts, scale: f32, presenter: P) -> Wor
         window,
         pool: Arc::clone(&parts.pool),
         _firehose: firehose,
+        clock,
     }
 }
 
-/// The phases of the sampled frames, summed.
+/// A refresh can be a no-op, for example while draining reset frames.
+struct Measured {
+    sample: ev_gauge::Sample,
+    stats: Option<FrameStats>,
+}
+
+impl Measured {
+    fn record(self, run: &mut Run, sums: &mut Sums) {
+        let stats = self.stats.expect("benchmark sample did not build a frame");
+        sums.add(&stats, self.sample.allocs);
+        run.record(self.sample);
+    }
+}
+
+/// The frame counters just before the timed work.
+struct FrameStart {
+    frames: u64,
+    serial: Option<u64>,
+}
+
+impl FrameStart {
+    fn observed(
+        &self,
+        stats: &FrameStats,
+        presentation: Option<Presentation>,
+        serial: u64,
+        gpu_time: Option<Duration>,
+    ) -> Option<FrameStats> {
+        if stats.frames != self.frames + 1 {
+            return None;
+        }
+        // the driver's GPU time can belong to an earlier submission.
+        // these samples never request captures. require one completion
+        // per Metal submission, including the first, or fail the round.
+        let mut stats = *stats;
+        stats.gpu_time = match presentation {
+            Some(Presentation::Submitted) => self.serial.map(|before| {
+                assert_eq!(
+                    before.checked_add(1),
+                    Some(serial),
+                    "expected exactly one Metal submission after serial {before}"
+                );
+                gpu_time
+                    .filter(|elapsed| !elapsed.is_zero())
+                    .expect("Metal submission has no valid GPU time")
+            }),
+            None => None,
+            Some(outcome) => panic!("benchmark draw did not submit: {outcome:?}"),
+        };
+        Some(stats)
+    }
+}
+
+/// Phases and draw counts cover every measured frame, including reuse.
+/// GPU times cover only submissions with a matching completion.
 #[derive(Default)]
 struct Sums {
     frames: f64,
     phases: [f64; 6],
     allocs: f64,
     worst_allocs: u64,
+    draw_calls: f64,
+    instances: f64,
+    submitted_frames: u32,
+    gpu_frames: u32,
+    gpu_time: Duration,
 }
 
 impl Sums {
@@ -332,9 +425,19 @@ impl Sums {
         self.frames += 1.0;
         self.allocs += allocs as f64;
         self.worst_allocs = self.worst_allocs.max(allocs);
+        self.draw_calls += f64::from(stats.render.draw_calls);
+        self.instances += f64::from(stats.render.instances);
+        self.submitted_frames += u32::from(!stats.render.skipped);
+        if let Some(gpu) = stats.gpu_time {
+            self.gpu_frames += 1;
+            self.gpu_time += gpu;
+        }
     }
 
-    fn note(&self, run: &mut Run, stats: &FrameStats) {
+    fn notes(&self, mut note: impl FnMut(&'static str, f64)) {
+        if self.frames == 0.0 {
+            return;
+        }
         let names = [
             "input_us",
             "build_us",
@@ -344,22 +447,54 @@ impl Sums {
             "render_us",
         ];
         for (name, sum) in names.into_iter().zip(self.phases) {
-            run.note(name, sum / self.frames.max(1.0) / 1000.0);
+            note(name, sum / self.frames / 1000.0);
         }
-        run.note("allocs_per_frame", self.allocs / self.frames.max(1.0));
-        run.note("allocs_worst_frame", self.worst_allocs as f64);
-        run.note("draw_calls", f64::from(stats.render.draw_calls));
-        run.note("instances", f64::from(stats.render.instances));
-        if let Some(gpu) = stats.gpu_time {
-            run.note("gpu_us", gpu.as_secs_f64() * 1e6);
+        note("allocs_per_frame", self.allocs / self.frames);
+        note("allocs_worst_frame", self.worst_allocs as f64);
+        note("draw_calls", self.draw_calls / self.frames);
+        note("instances", self.instances / self.frames);
+        note("submitted_frames", f64::from(self.submitted_frames));
+        note("gpu_frames", f64::from(self.gpu_frames));
+        if self.gpu_frames != 0 {
+            note(
+                "gpu_us",
+                self.gpu_time.as_secs_f64() * 1e6 / f64::from(self.gpu_frames),
+            );
         }
     }
 }
 
 impl<P: Present> World<P> {
     fn deliver(&mut self) {
-        self.script.wake_pending();
         self.pool.run_pending(usize::MAX);
+        if let Some(clock) = &mut self.clock {
+            clock.wakes.deliver(|| self.script.wake_pending());
+        } else {
+            self.script.wake_pending();
+        }
+    }
+
+    fn measure(
+        &mut self,
+        work: impl FnOnce(&mut Script<Driver<Desk, P>>, WindowId) -> bool,
+    ) -> Measured {
+        self.deliver();
+        let driver = self.script.handler();
+        let before = FrameStart {
+            frames: driver.stats().frames,
+            serial: driver.presenter().gpu_serial(),
+        };
+        let (_, sample) = ev_gauge::measure(|| work(&mut self.script, self.window));
+        let driver = self.script.handler();
+        let presenter = driver.presenter();
+        presenter.idle();
+        let stats = before.observed(
+            driver.stats(),
+            driver.last_presentation(),
+            presenter.serial(),
+            presenter.gpu_time(),
+        );
+        Measured { sample, stats }
     }
 }
 
@@ -388,33 +523,13 @@ impl<P: Present> Bench for World<P> {
         }
     }
 
-    fn sample(&mut self, run: &mut Run, sums: &mut Sums) {
-        self.deliver();
-        let window = self.window;
-        // counted inside the sample: the harness's own bookkeeping, which
-        // grows its vectors between samples, is not the frame's
-        let mut allocs = 0;
-        run.sample(|| {
-            let before = ev_gauge::alloc::thread_counts().0;
-            self.script.frame(window);
-            allocs = ev_gauge::alloc::thread_counts().0 - before;
-        });
-        sums.add(self.script.handler().stats(), allocs);
-        self.script.handler().presenter().idle();
-    }
-
     fn frame(&mut self) -> bool {
         self.deliver();
         self.script.frame(self.window)
     }
 
-    fn measured(&mut self) -> (ev_gauge::Sample, FrameStats) {
-        self.deliver();
-        let window = self.window;
-        let (_, sample) = ev_gauge::measure(|| self.script.frame(window));
-        let stats = *self.script.handler().stats();
-        self.script.handler().presenter().idle();
-        (sample, stats)
+    fn measured(&mut self) -> Measured {
+        self.measure(Script::frame)
     }
 
     fn nudge(&mut self) {
@@ -436,13 +551,8 @@ impl<P: Present> Bench for World<P> {
     }
 
     fn resize(&mut self, run: &mut Run, sums: &mut Sums, width: f32) {
-        self.deliver();
-        let window = self.window;
-        let before = ev_gauge::alloc::thread_counts().0;
-        run.sample(|| self.script.resize(window, (width, HEIGHT), 2.0));
-        let allocs = ev_gauge::alloc::thread_counts().0 - before;
-        sums.add(self.script.handler().stats(), allocs);
-        self.script.handler().presenter().idle();
+        self.measure(|script, window| script.resize(window, (width, HEIGHT), 2.0))
+            .record(run, sums);
     }
 
     fn placed(&self, label: &str) -> bool {
@@ -463,6 +573,30 @@ impl<P: Present> Bench for World<P> {
 
     fn wake(&mut self) -> bool {
         self.script.wake_pending()
+    }
+
+    fn palette_tick(&mut self) {
+        let tick = Duration::from_millis(10);
+        let Some(clock) = &mut self.clock else {
+            std::thread::sleep(tick);
+            return;
+        };
+        // let completed ranks reach the desk before the next directory
+        // change can supersede them. leave drawing to the next frame.
+        let end = Instant::now() + tick;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            if clock.signal.recv_timeout(left).is_err() {
+                break;
+            }
+            clock.wakes.deliver(|| self.script.wake_pending());
+        }
+    }
+
+    fn take_palette_wakes(&mut self) -> PaletteWakes {
+        self.clock
+            .as_mut()
+            .map(|clock| std::mem::take(&mut clock.wakes))
+            .unwrap_or_default()
     }
 }
 
@@ -558,7 +692,11 @@ fn quiet(desk: &mut Desk) -> bool {
 }
 
 fn finish(bench: &mut dyn Bench, run: &mut Run, sums: &Sums) {
-    sums.note(run, &bench.stats());
+    sums.notes(|name, value| run.note(name, value));
+    note_retired(bench, run);
+}
+
+fn note_retired(bench: &mut dyn Bench, run: &mut Run) {
     // how the hand-off of replaced snapshots fared (see `Hub::retire`).
     let retired = bench.desk().hub().retire_stats();
     run.note("retire_peak_backlog", retired.peak_backlog as f64);
@@ -767,10 +905,9 @@ fn open_300k(run: &mut Run) {
         let mut most = 0;
         while started.elapsed() < Duration::from_secs(30) {
             bench.nudge();
-            let (sample, stats) = bench.measured();
-            most = most.max(sample.instructions);
-            sums.add(&stats, sample.allocs);
-            run.record(sample);
+            let measured = bench.measured();
+            most = most.max(measured.sample.instructions);
+            measured.record(run, &mut sums);
             if first.is_none()
                 && bench
                     .desk()
@@ -868,19 +1005,19 @@ fn tab_catch_up(run: &mut Run) {
         for tab in 1..TABS {
             bench.desk().activate_tab(tab);
             bench.nudge();
-            let mut costliest: Option<(ev_gauge::Sample, FrameStats, u64, u64)> = None;
+            let mut costliest: Option<(Measured, u64, u64)> = None;
             let started = Instant::now();
             loop {
                 let (before, _) = inline(bench);
-                let (sample, stats) = bench.measured();
+                let measured = bench.measured();
                 let (after, rows) = inline(bench);
                 frames += 1;
-                slowest = slowest.max(sample.nanos);
+                slowest = slowest.max(measured.sample.nanos);
                 if costliest
                     .as_ref()
-                    .is_none_or(|(c, ..)| sample.instructions > c.instructions)
+                    .is_none_or(|(c, ..)| measured.sample.instructions > c.sample.instructions)
                 {
-                    costliest = Some((sample, stats, after.saturating_sub(before), rows));
+                    costliest = Some((measured, after.saturating_sub(before), rows));
                 }
                 let done = bench
                     .desk()
@@ -897,9 +1034,8 @@ fn tab_catch_up(run: &mut Run) {
                 std::thread::sleep(Duration::from_millis(1));
                 bench.nudge();
             }
-            if let Some((sample, stats, inline_rows, rows)) = costliest {
-                sums.add(&stats, sample.allocs);
-                run.record(sample);
+            if let Some((measured, inline_rows, rows)) = costliest {
+                measured.record(run, &mut sums);
                 prepared += inline_rows;
                 drawn += rows;
             }
@@ -951,27 +1087,20 @@ fn idle(run: &mut Run) {
             bench.frame();
         }
         let before = bench.frames();
-        let mut sums = Sums::default();
+        let mut wakes = 0;
         for _ in 0..SAMPLES {
             std::thread::sleep(Duration::from_millis(1));
             // a wake is delivered when traffic published; whether or not
             // one came, no frame may follow
-            let before_wake = ev_gauge::alloc::thread_counts().0;
-            run.sample(|| {
-                let woke = bench.wake();
-                let drawn = bench.stats().frames;
-                (woke, drawn)
-            });
-            let allocs = ev_gauge::alloc::thread_counts().0 - before_wake;
-            sums.add(&bench.stats(), allocs);
+            wakes += u32::from(run.sample(|| bench.wake()));
             // not sampled: if the wake asked for a frame, it is drawn here
             // and counted below
             bench.frame();
         }
         let drawn = bench.frames() - before;
+        run.note("wakes_delivered", f64::from(wakes));
         run.note("frames_drawn", drawn as f64);
         assert_eq!(drawn, 0, "an idle window drew frames");
-        sums.note(run, &bench.stats());
     });
 }
 
@@ -1089,7 +1218,7 @@ fn fetch_after_fold(run: &mut Run) {
 }
 
 /// What an open palette is measured over.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Over {
     /// The All scope, nothing typed.
     Empty,
@@ -1099,12 +1228,102 @@ enum Over {
     Files,
 }
 
-/// The query of the typed cases: it matches a tenth of the sessions.
+/// The typed cases match both session titles and metadata.
 const QUERY: &str = "session 1";
 
-/// A world of `sessions` with the palette open over it.
-fn palette_world(sessions: usize, over: Over, bench: &mut dyn Bench) {
-    bench.settle(&mut |d| quiet(d) && d.sidebar().snapshot().total as usize >= sessions);
+impl Over {
+    fn session_query(self) -> Option<&'static str> {
+        match self {
+            Self::Empty => Some(""),
+            Self::Typed => Some(QUERY),
+            Self::Files => None,
+        }
+    }
+}
+
+// allow coalescing, but reject a quarter of the round's worth of directory
+// changes without a single new result. idle ticks do not add to the gap.
+const RANK_STALL: usize = PALETTE_SAMPLES / 4;
+
+#[derive(Default)]
+struct PaletteProgress {
+    generations: usize,
+    ranked: usize,
+    pending: usize,
+    longest: usize,
+}
+
+impl PaletteProgress {
+    fn observe(&mut self, changed: bool, adopted: bool) {
+        self.generations += usize::from(changed);
+        if adopted {
+            self.ranked += 1;
+            self.pending = 0;
+        } else if changed {
+            self.pending += 1;
+            self.longest = self.longest.max(self.pending);
+        }
+    }
+
+    fn advanced(&self, over: Over) -> bool {
+        self.generations > 0
+            && (over == Over::Files || (self.ranked > 0 && self.longest < RANK_STALL))
+    }
+}
+
+struct PaletteClock {
+    signal: mpsc::Receiver<()>,
+    wakes: PaletteWakes,
+}
+
+/// Script callbacks outside the frame timer, including the final
+/// pre-frame delivery, but excluding the wait for a signal.
+#[derive(Default)]
+struct PaletteWakes {
+    delivered: u32,
+    nanos: u64,
+    allocs: u64,
+    instructions: u64,
+}
+
+impl PaletteWakes {
+    fn deliver(&mut self, wake: impl FnOnce() -> bool) {
+        let (delivered, work) = ev_gauge::measure(wake);
+        // the preceding frame may already have consumed this signal.
+        if delivered {
+            self.delivered += 1;
+            self.nanos += work.nanos;
+            self.allocs += work.allocs;
+            self.instructions += work.instructions;
+        }
+    }
+
+    fn notes(&self, run: &mut Run) {
+        let frames = PALETTE_SAMPLES as f64;
+        run.note("wakes_delivered", f64::from(self.delivered));
+        run.note("wake_us_per_frame", self.nanos as f64 / 1000.0 / frames);
+        run.note("wake_allocs_per_frame", self.allocs as f64 / frames);
+        run.note(
+            "wake_instructions_per_frame",
+            self.instructions as f64 / frames,
+        );
+    }
+}
+
+fn palette_spec(sessions: usize, change: bool) -> Spec {
+    Spec {
+        sessions,
+        follows: 1,
+        replay: 200,
+        summary: if change { 100.0 } else { 0.0 },
+        palette_wakes: change,
+        ..CALM
+    }
+}
+
+/// A world with the palette open over it.
+fn palette_world(spec: Spec, over: Over, bench: &mut dyn Bench) {
+    bench.settle(&mut |d| quiet(d) && d.sidebar().snapshot().total as usize >= spec.sessions);
     let scope = if over == Over::Files {
         crate::palette::Scope::Files
     } else {
@@ -1118,44 +1337,104 @@ fn palette_world(sessions: usize, over: Over, bench: &mut dyn Bench) {
     }
     // the first listing, and whatever the palette builds for it, is
     // not the steady state
-    for _ in 0..30 {
+    for step in 0..30 {
         bench.nudge();
         bench.frame();
-        std::thread::sleep(Duration::from_millis(10));
+        if step == 0
+            && spec.palette_wakes
+            && let Some(wanted) = over.session_query()
+        {
+            // finish the first listing without delivering another
+            // directory change that could supersede its rank.
+            let palette = bench.desk().palette_mut().expect("open palette");
+            let started = Instant::now();
+            while !palette_result(Some(palette), wanted, spec.sessions) {
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "initial palette rank for {wanted:?} timed out"
+                );
+                if !palette.ready() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                palette.poll();
+            }
+        }
+        bench.palette_tick();
     }
 }
 
-/// An open palette while one session changes per frame (the firehose
-/// sends 100 changes a second, one to a 10 ms tick, and a sample is the
-/// frame after one): frame time and the items the UI thread builds.
+fn ranked_version(bench: &mut dyn Bench, over: Over, sessions: usize) -> u64 {
+    let palette = bench
+        .desk()
+        .palette()
+        .expect("palette closed during benchmark");
+    if let Some(wanted) = over.session_query() {
+        assert!(
+            palette_result(Some(palette), wanted, sessions),
+            "palette does not show {wanted:?} over {sessions} sessions"
+        );
+        assert_eq!(palette.parsed().text(), wanted);
+        assert!(palette.selected().is_some());
+        assert!(palette.len() >= crate::palette::SHOWN);
+    } else {
+        assert_eq!(palette.scope(), crate::palette::Scope::Files);
+        assert_eq!(palette.ranked_sessions(), 0);
+    }
+    palette.ranked_corpus_id()
+}
+
+/// An open palette on a 10 ms tick. With changes, the firehose sends
+/// 100 summary updates a second. A sample is the frame after a tick.
 fn palette_run(sessions: usize, over: Over, change: bool, run: &mut Run) {
-    let spec = Spec {
-        sessions,
-        follows: 1,
-        replay: 200,
-        summary: if change { 100.0 } else { 0.0 },
-        paused: true,
-        ..CALM
-    };
+    let spec = palette_spec(sessions, change);
     with_world(spec, run, |bench, run| {
-        palette_world(sessions, over, bench);
+        palette_world(spec, over, bench);
+        bench.take_palette_wakes();
         let mut sums = Sums::default();
-        let (mut built, mut worst, mut generations) = (0u64, 0u64, 0u64);
+        let (mut built, mut worst) = (0u64, 0u64);
         let mut last = bench.desk().sidebar().snapshot().generation;
+        let mut ranked = ranked_version(bench, over, sessions);
+        let mut progress = PaletteProgress::default();
         for _ in 0..PALETTE_SAMPLES {
-            std::thread::sleep(Duration::from_millis(10));
-            bench.nudge();
             let before = crate::palette::built_here();
+            bench.palette_tick();
+            bench.nudge();
             bench.sample(run, &mut sums);
             let now = crate::palette::built_here() - before;
             built += now;
             worst = worst.max(now);
             let generation = bench.desk().sidebar().snapshot().generation;
-            generations += u64::from(generation != last);
+            let next = ranked_version(bench, over, sessions);
+            progress.observe(generation != last, next != ranked);
             last = generation;
+            ranked = next;
         }
+        if change {
+            // the gauge keeps only the best round's notes. log each
+            // measured round after collecting its last frame.
+            if over != Over::Files {
+                if !run.warming() {
+                    eprintln!(
+                        "palette {over:?} {sessions}: directory={} ranked={} longest_rank_gap={}",
+                        progress.generations, progress.ranked, progress.longest
+                    );
+                }
+                run.note("longest_rank_gap", progress.longest as f64);
+            }
+            assert!(
+                progress.advanced(over),
+                "palette {over:?} stalled with {} directory changes, {} ranked changes and a gap of {}",
+                progress.generations,
+                progress.ranked,
+                progress.longest
+            );
+            bench.take_palette_wakes().notes(run);
+        }
+        let palette = bench.desk().palette().expect("open palette");
+        run.note("ranked_sessions", palette.ranked_sessions() as f64);
+        run.note("ranked_generations", progress.ranked as f64);
         run.note("sessions", sessions as f64);
-        run.note("generations", generations as f64);
+        run.note("generations", progress.generations as f64);
         run.note(
             "items_built_per_frame",
             built as f64 / PALETTE_SAMPLES as f64,
@@ -1209,22 +1488,42 @@ fn palette_steady(run: &mut Run) {
     palette_run(10_000, Over::Typed, false, run);
 }
 
-/// `desk.palette_keystroke`: a character typed into the query of a
-/// palette over 50,000 sessions; a sample is the time from the key to
-/// the frame that shows the results of the new query.
+fn palette_result(
+    palette: Option<&crate::palette::Palette>,
+    wanted: &str,
+    sessions: usize,
+) -> bool {
+    let palette = palette.expect("palette closed while waiting for ranked rows");
+    palette.text() == wanted
+        && palette.current()
+        && palette.scope() == crate::palette::Scope::All
+        && palette.ranked_sessions() == sessions
+}
+
+fn wait_for_palette(bench: &mut dyn Bench, wanted: &str, sessions: usize) {
+    let started = Instant::now();
+    loop {
+        bench.frame();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "palette did not show results for {wanted:?} over {sessions} sessions within 5 seconds"
+        );
+        if palette_result(bench.desk().palette(), wanted, sessions) {
+            return;
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// `desk.palette_keystroke` measures from the frame that takes the
+/// input through adoption of its ranked results over 50,000 sessions.
 fn palette_keystroke(run: &mut Run) {
-    let spec = Spec {
-        sessions: 50_000,
-        follows: 1,
-        replay: 200,
-        paused: true,
-        ..CALM
-    };
+    let spec = palette_spec(50_000, false);
     with_world(spec, run, |bench, run| {
-        palette_world(50_000, Over::Empty, bench);
-        let mut sums = Sums::default();
-        // alternate between two queries so that every key changes the
-        // query and the narrowing shortcut is not what is measured
+        palette_world(spec, Over::Empty, bench);
+        let mut frames = 0;
+        // start each search from all the rows so it cannot narrow the
+        // previous result while the empty query is still being ranked.
         let queries = [
             "s",
             "se",
@@ -1236,30 +1535,27 @@ fn palette_keystroke(run: &mut Run) {
             "session 1",
         ];
         for n in 0..PALETTE_SAMPLES {
-            if let Some(p) = bench.desk().palette_mut() {
-                p.query.set_text("");
-                p.filter("");
-            }
-            bench.settle(&mut |d| d.palette().is_some_and(|p| p.text().is_empty()));
+            let palette = bench
+                .desk()
+                .palette_mut()
+                .expect("palette closed before reset");
+            palette.query.set_text("");
+            palette.filter("");
+            bench.nudge();
+            wait_for_palette(bench, "", spec.sessions);
             let wanted = queries[n % queries.len()];
             bench.text(wanted);
-            let before = ev_gauge::alloc::thread_counts().0;
-            run.sample(|| {
-                // the frame that takes the key, and frames until the
-                // list is for the new query
-                bench.frame();
-                let started = Instant::now();
-                while bench.desk().palette().is_some_and(|p| p.text() != wanted)
-                    && started.elapsed() < Duration::from_secs(5)
-                {
-                    bench.frame();
-                    std::thread::yield_now();
-                }
-            });
-            let allocs = ev_gauge::alloc::thread_counts().0 - before;
-            sums.add(&bench.stats(), allocs);
+            let before = bench.frames();
+            run.sample(|| wait_for_palette(bench, wanted, spec.sessions));
+            frames += bench.frames() - before;
         }
-        finish(bench, run, &sums);
+        // each sample covers the entire query, potentially several frames.
+        run.note("sessions", spec.sessions as f64);
+        run.note(
+            "frames_per_keystroke",
+            frames as f64 / PALETTE_SAMPLES as f64,
+        );
+        note_retired(bench, run);
     });
 }
 
@@ -1283,7 +1579,7 @@ fn mention_dir_keystroke(run: &mut Run) {
         for n in 0..120 {
             let text = if n % 2 == 0 { "0" } else { "1" };
             bench.text(text);
-            let (sample, stats) = bench.measured();
+            let measured = bench.measured();
             let expected = if text == "0" {
                 "project-0000"
             } else {
@@ -1293,9 +1589,8 @@ fn mention_dir_keystroke(run: &mut Run) {
             // later frame was needed for it
             assert!(bench.placed(expected), "{expected} is in the timed frame");
             repaints += u32::from(bench.frame());
-            worst_ns = worst_ns.max(sample.nanos);
-            sums.add(&stats, sample.allocs);
-            run.record(sample);
+            worst_ns = worst_ns.max(measured.sample.nanos);
+            measured.record(run, &mut sums);
             assert_eq!(bench.desk().home_first_folder(), Some(expected));
             bench.send(Event::Key(
                 ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::Backspace)
@@ -1570,6 +1865,11 @@ fn archives_10k_scroll(run: &mut Run) {
     });
 }
 
+fn completed_poll(slot: &ev_live::Slot<ev_live::MachineHealth>, previous: u64) -> Option<u64> {
+    let report = slot.load();
+    (report.polls > previous && !report.polling).then_some(report.polls)
+}
+
 /// The machine page with its four charts full (40 samples each): a
 /// sample is the frame that takes a new poll, which moves every chart,
 /// so the four lines are laid again and the page's unit is painted anew.
@@ -1595,18 +1895,26 @@ fn machine_page(run: &mut Run) {
             bench.desk().poll_machine_page();
             bench.settle(&mut |d| d.machine_page_polls() > polls);
         }
+        let slot = bench.desk().machine_page_slot().expect("machine watch");
         for _ in 0..60 {
             let polls = bench.desk().machine_page_polls();
             bench.desk().poll_machine_page();
-            // the poll arrives off the frame; the sample is the frame
-            // that takes it
+            // starting a poll also publishes a snapshot. only a completed
+            // poll moves the charts, and its wake may still be in flight.
             let started = Instant::now();
-            while !bench.desk().machine_page_wants_frame() {
+            let completed = loop {
+                if let Some(next) = completed_poll(&slot, polls) {
+                    break next;
+                }
                 assert!(started.elapsed() < Duration::from_secs(10), "no poll");
                 std::thread::yield_now();
-            }
+            };
+            bench.nudge();
             bench.sample(run, &mut sums);
-            bench.settle(&mut |d| d.machine_page_polls() > polls);
+            assert!(
+                bench.desk().machine_page_polls() >= completed,
+                "the sampled frame did not adopt poll {completed}"
+            );
         }
         let quads: usize = bench.desk().machine_chart_quads().iter().sum();
         #[allow(clippy::cast_precision_loss)] // a few hundred quads

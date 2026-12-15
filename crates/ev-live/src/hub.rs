@@ -2482,6 +2482,19 @@ impl FileRequests {
         version: String,
         route: Option<crate::FolderRoute>,
     ) -> crate::file::FileWatch {
+        self.watch_file_with_baseline(session, path, version, route, None)
+    }
+
+    /// Follows a file, comparing its first changed text to a confirmed baseline.
+    /// The predicate runs on a blocking worker, never on the caller's thread.
+    pub fn watch_file_with_baseline(
+        &self,
+        session: SessionKey,
+        path: String,
+        version: String,
+        route: Option<crate::FolderRoute>,
+        baseline: Option<crate::FileBaseline>,
+    ) -> crate::file::FileWatch {
         let cancel = self.inner.cancel.child_token();
         let slot = Slot::new(Arc::default(), &self.inner.wakes);
         slot.watch(true);
@@ -2490,7 +2503,7 @@ impl FileRequests {
                 self.clone(),
                 session,
                 path,
-                version,
+                (version, baseline),
                 route,
                 slot.clone(),
                 cancel.clone(),

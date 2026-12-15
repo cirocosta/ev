@@ -22,12 +22,13 @@
 //! chunk holds the draw, which shows the picture as soon as the renderer
 //! finds it ready.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use ev_draw::image::{ImageKey, ImageRegistration, ImageStore, Pixels};
+use ev_draw::image::{Demand, ImageKey, ImageRegistration, ImageState, ImageStore, Pixels};
 use ev_live::{RequestError, SessionKey};
 use ev_raster::diagram::{self, Diagram, Themed};
 use ev_raster::{Raster, decode, svg};
@@ -87,6 +88,9 @@ pub struct Pictures {
     fetch: Mutex<(Fetch, Arc<preview_raster::BlobCache>)>,
     /// The rows that placed a key and must paint again when it changes.
     rows: Mutex<FxHashMap<ImageKey, Vec<(SessionKey, u64)>>>,
+    /// only loads turned away by the normal queue, never admitted work
+    deferred: Mutex<BTreeSet<ImageKey>>,
+    retry_seen: AtomicU64,
     svg_ready_seen: AtomicU64,
     dark: AtomicBool,
     document_bytes: Arc<AtomicUsize>,
@@ -141,6 +145,8 @@ impl Pictures {
             overview_gate: crate::md_preview::Gate::default(),
             fetch: Mutex::new((fetch, Arc::default())),
             rows: Mutex::new(FxHashMap::default()),
+            deferred: Mutex::default(),
+            retry_seen: AtomicU64::new(0),
             svg_ready_seen,
             dark: AtomicBool::new(true),
             document_bytes: Arc::default(),
@@ -193,6 +199,16 @@ impl Pictures {
         reference: &str,
         pixels: Option<(u32, u32)>,
     ) -> ImageKey {
+        self.request_thumbnail(session, reference, pixels, None)
+    }
+
+    pub(crate) fn request_thumbnail(
+        &self,
+        session: &SessionKey,
+        reference: &str,
+        pixels: Option<(u32, u32)>,
+        row: Option<(&SessionKey, u64)>,
+    ) -> ImageKey {
         let key = Self::thumbnail_key(reference);
         let (w, h) = pixels.map_or((THUMB_HEIGHT, THUMB_HEIGHT), |(w, h)| thumb_size(w, h));
         // at twice the pixels of the points it shows at
@@ -205,7 +221,7 @@ impl Pictures {
             session.clone(),
             reference.to_owned(),
         );
-        self.store.request(key, move |ctx| {
+        self.store.register(key, None, move |ctx| {
             let bytes = fetch_bytes(&fetch, &session, &reference)?;
             let raster = decode::decode_with_bounds(
                 &bytes,
@@ -215,6 +231,7 @@ impl Pictures {
             )?;
             pixels_of(raster)
         });
+        self.demand_metadata(key, row);
         key
     }
 
@@ -333,12 +350,12 @@ impl Pictures {
             )?;
             pixels_of(raster)
         });
-        self.store.watch(key);
-        self.store.demand(key);
+        self.demand_metadata(key, None);
         Ok(())
     }
 
     pub(crate) fn forget_document_raster(&self, key: ImageKey) {
+        self.deferred.lock().remove(&key);
         self.store.remove(key);
         self.document_rows.lock().remove(&key);
     }
@@ -359,10 +376,21 @@ impl Pictures {
     /// says where it stands. The key names the layout; a row whose layout
     /// is pending notes it with [`Pictures::note`].
     pub fn layout(&self, source: &str) -> (ImageKey, Layout) {
-        use ev_draw::image::ImageState;
+        self.layout_for(source, None)
+    }
+
+    pub(crate) fn layout_for(
+        &self,
+        source: &str,
+        row: Option<(&SessionKey, u64)>,
+    ) -> (ImageKey, Layout) {
         let key = Self::layout_key(source);
+        // a layout outlives the store's one-pixel completion marker.
+        if let Some(layout) = self.cached_layout(key) {
+            return (key, layout);
+        }
         let (text, table) = (source.to_owned(), Arc::clone(&self.layouts));
-        self.store.request(key, move |_| {
+        self.store.register(key, None, move |_| {
             let made = diagram::layout(&text).map(Arc::new);
             let status = made.as_ref().map(|_| ()).map_err(Clone::clone);
             table.lock().insert(key, made);
@@ -370,20 +398,19 @@ impl Pictures {
             // the store holds pixels for a key: this stands for the layout
             Pixels::from_straight(1, 1, vec![0; 4])
         });
-        let state = match self.store.get(key) {
-            ImageState::Ready(_) => match self.layouts.lock().get(&key) {
-                Some(Ok(diagram)) => Layout::Ready(Arc::clone(diagram)),
-                Some(Err(reason)) => Layout::Failed(reason.clone()),
-                // evicted and being laid out again
-                None => Layout::Pending,
-            },
+        let state = match self.demand_metadata(key, row) {
+            ImageState::Ready(_) => self.cached_layout(key).unwrap_or(Layout::Pending),
             ImageState::Failed(reason) => Layout::Failed(reason.to_string()),
             ImageState::Pending { .. } => Layout::Pending,
         };
-        if matches!(state, Layout::Pending) {
-            self.store.watch(key);
-        }
         (key, state)
+    }
+
+    fn cached_layout(&self, key: ImageKey) -> Option<Layout> {
+        Some(match self.layouts.lock().get(&key)? {
+            Ok(diagram) => Layout::Ready(Arc::clone(diagram)),
+            Err(reason) => Layout::Failed(reason.clone()),
+        })
     }
 
     #[cfg(feature = "probe")]
@@ -521,9 +548,58 @@ impl Pictures {
     /// when the store reports it.
     pub fn note(&self, key: ImageKey, session: &SessionKey, row: u64) {
         let mut rows = self.rows.lock();
-        let list = rows.entry(key).or_default();
+        Self::note_row(rows.entry(key).or_default(), session, row);
+    }
+
+    fn note_row(list: &mut Vec<(SessionKey, u64)>, session: &SessionKey, row: u64) {
         if !list.iter().any(|(s, r)| s == session && *r == row) {
             list.push((session.clone(), row));
+        }
+    }
+
+    // a placeholder without dimensions may have no draw to retry the load.
+    // arm its row before starting, even if another painter started it first.
+    fn demand_metadata(&self, key: ImageKey, row: Option<(&SessionKey, u64)>) -> ImageState {
+        self.store.watch(key);
+        let state = {
+            let mut rows = self.rows.lock();
+            let state = self.store.peek(key);
+            if !matches!(state, ImageState::Pending { .. }) {
+                return state;
+            }
+            if let Some((session, row)) = row {
+                Self::note_row(rows.entry(key).or_default(), session, row);
+            }
+            state
+        };
+        let generation = self.store.generation();
+        if self.store.try_demand(key) == Demand::Deferred {
+            self.deferred.lock().insert(key);
+            // a capacity wake could have run between refusal and insertion.
+            if self.store.generation() != generation
+                && self.store.try_demand(key) != Demand::Deferred
+            {
+                self.deferred.lock().remove(&key);
+            }
+        }
+        state
+    }
+
+    fn retry_metadata(&self) {
+        let generation = self.store.generation();
+        if self.retry_seen.swap(generation, Ordering::Relaxed) == generation {
+            return;
+        }
+        let count = self.deferred.lock().len();
+        for _ in 0..count {
+            let Some(key) = self.deferred.lock().first().copied() else {
+                break;
+            };
+            // a full queue arms the next wake for the rest of the set.
+            if self.store.try_demand(key) == Demand::Deferred {
+                break;
+            }
+            self.deferred.lock().remove(&key);
         }
     }
 
@@ -553,8 +629,9 @@ impl Pictures {
     }
 
     /// The rows to paint again for the keys that changed since the last
-    /// call, by session. `O(changed keys)`; nothing when nothing changed.
+    /// call, by session. a capacity wake only retries deferred metadata.
     pub fn changed(&self) -> Vec<(SessionKey, u64)> {
+        self.retry_metadata();
         let mut keys = Vec::new();
         if self.store.drain_changed(&mut keys) == 0 {
             return Vec::new();
@@ -713,3 +790,6 @@ mod tests {
 #[cfg(test)]
 #[path = "pictures/expanded_tests.rs"]
 mod expanded_tests;
+
+#[cfg(test)]
+mod admission;

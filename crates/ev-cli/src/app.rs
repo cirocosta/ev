@@ -142,9 +142,38 @@ pub struct App {
 /// and the remote it is on, as `--remote` takes it; empty for local.
 pub type Located = (Client, SessionInfo, String);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalServer {
+    UpgradeIdle,
+    StartIfMissing,
+    Observe,
+}
+
 struct ListedSession<'a> {
     machine: &'a str,
     session: SessionInfo,
+}
+
+fn session_statuses(args: &Args) -> Result<Vec<&str>> {
+    if !args.has("status") {
+        return Ok(Vec::new());
+    }
+    let allowed = [
+        "idle",
+        "running",
+        "approval",
+        "question",
+        "closed",
+        "provisioning",
+    ];
+    let statuses = args.get("status").split(',').collect::<Vec<_>>();
+    if statuses.iter().any(|status| !allowed.contains(status)) {
+        return Err(Error::Usage(format!(
+            "--status must be a comma-separated list of {}",
+            allowed.join(",")
+        )));
+    }
+    Ok(statuses)
 }
 
 impl ListedSession<'_> {
@@ -157,13 +186,20 @@ impl ListedSession<'_> {
             .then_with(|| self.session.id.cmp(&other.session.id))
     }
 
-    fn write(&self, out: &mut impl Write) -> std::io::Result<()> {
+    fn write(
+        &self,
+        out: &mut impl Write,
+        layout: Option<&terminal::SessionRows>,
+    ) -> std::io::Result<()> {
         let session = &self.session;
         // a pod session runs on its machine's cluster context.
         let machine = session.pod.as_ref().map_or_else(
             || single_line(self.machine),
             |pod| single_line(&format!("{}/{}", self.machine, pod.context)),
         );
+        if let Some(layout) = layout {
+            return writeln!(out, "{}", layout.render(session, &machine));
+        }
         writeln!(
             out,
             "{}\t{machine}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -223,12 +259,29 @@ impl App {
     }
 
     pub fn connect(&self, remote: &str) -> Result<Client> {
-        self.connect_to(remote, false)
+        self.connect_to(remote, LocalServer::UpgradeIdle)
     }
 
-    pub(super) fn local_for_attach(&self, passive: bool) -> Result<Client> {
-        if !passive {
-            return self.paths.local(&self.client_id, true);
+    // replacing a compatible daemon disconnects readers and resets its counters.
+    pub(super) fn connect_for_read(&self, remote: &str) -> Result<Client> {
+        self.connect_to(remote, LocalServer::StartIfMissing)
+    }
+
+    // an attached client can outlive its executable and the original
+    // server. never replace a newer daemon from inside that client.
+    pub(super) fn local_while_attached(&self, passive: bool) -> Result<Client> {
+        self.local(if passive {
+            LocalServer::Observe
+        } else {
+            LocalServer::StartIfMissing
+        })
+    }
+
+    fn local(&self, mode: LocalServer) -> Result<Client> {
+        if mode != LocalServer::Observe {
+            return self
+                .paths
+                .local(&self.client_id, mode == LocalServer::UpgradeIdle);
         }
         // a watcher must never start a daemon or replace a quiet controller's.
         let client = self.paths.client(&self.client_id);
@@ -236,7 +289,7 @@ impl App {
         Ok(client)
     }
 
-    fn connect_to(&self, remote: &str, observe: bool) -> Result<Client> {
+    fn connect_to(&self, remote: &str, mode: LocalServer) -> Result<Client> {
         if let Some(directory) = remote.strip_prefix("vm:") {
             if directory.is_empty() {
                 return Err(Error::Usage("vm: requires a state directory".into()));
@@ -246,8 +299,8 @@ impl App {
             return Ok(client);
         }
         if remote.is_empty() || remote == "local" {
-            return match self.local_for_attach(observe) {
-                Err(Error::Client(error)) if observe && crate::paths::absent(&error) => {
+            return match self.local(mode) {
+                Err(Error::Client(error)) if mode == LocalServer::Observe && crate::paths::absent(&error) => {
                     Err(Error::Message(
                         "no local server is listening. Run ev serve in another terminal, or pass --remote NAME to watch a configured remote.".into(),
                     ))
@@ -269,7 +322,7 @@ impl App {
             check(&client).map_err(|error| Error::Message(format!("remote {name}: {error}")))?;
             return Ok(client);
         }
-        let local = self.local_for_attach(observe)?;
+        let local = self.local(mode)?;
         let machine = local
             .machines()?
             .into_iter()
@@ -286,6 +339,14 @@ impl App {
     }
 
     pub fn locate(&self, args: &Args, reference: &str) -> Result<Located> {
+        self.locate_with(args, reference, LocalServer::UpgradeIdle)
+    }
+
+    pub(super) fn locate_reusing_server(&self, args: &Args, reference: &str) -> Result<Located> {
+        self.locate_with(args, reference, LocalServer::StartIfMissing)
+    }
+
+    fn locate_with(&self, args: &Args, reference: &str, mode: LocalServer) -> Result<Located> {
         // an unset "$ID" in a script must not reach the newest session.
         if reference.is_empty() {
             return Err(Error::Usage(
@@ -293,7 +354,14 @@ impl App {
             ));
         }
         let remote = args.get("remote");
-        let client = self.connect_to(remote, args.flag("observe"))?;
+        let client = self.connect_to(
+            remote,
+            if args.flag("observe") {
+                LocalServer::Observe
+            } else {
+                mode
+            },
+        )?;
         let cwd = if reference == "last" {
             self.cwd(&client, args)?
         } else {
@@ -463,11 +531,11 @@ impl App {
         let app = Self::find()?;
         let output = match (verb.as_str(), args.words.as_slice()) {
             ("list", [session]) => {
-                let client = app.connect_to(args.get("remote"), true)?;
+                let client = app.connect_to(args.get("remote"), LocalServer::Observe)?;
                 serde_json::to_string_pretty(&client.questions(session)?)
             }
             ("show", [session, question]) => {
-                let client = app.connect_to(args.get("remote"), true)?;
+                let client = app.connect_to(args.get("remote"), LocalServer::Observe)?;
                 serde_json::to_string_pretty(&client.question(session, question)?)
             }
             ("reply" | "resume" | "close", []) => {
@@ -490,7 +558,7 @@ impl App {
                     },
                     take_control: args.flag("take-control"),
                 };
-                let client = app.connect_to(args.get("remote"), true)?;
+                let client = app.connect_to(args.get("remote"), LocalServer::Observe)?;
                 serde_json::to_string_pretty(&client.question_operation(&request)?)
             }
             _ => return Err(Error::Usage("questions list needs a session ID; show needs session and question IDs; mutations use --target".into())),
@@ -611,30 +679,15 @@ impl App {
         let args = Args::plain(
             input,
             &["remote", "status", "search", "last"],
-            &["top-level"],
+            &["top-level", "plain"],
         )?;
         let last_count = args.last_count()?;
         let app = Self::find()?;
         no_words(&args)?;
         let search = args.get("search").trim();
         let matches = crate::selection::search_phrase(search);
-        let statuses = args.get("status").split(',').collect::<Vec<_>>();
-        if args.has("status")
-            && statuses.iter().any(|status| {
-                ![
-                    "idle",
-                    "running",
-                    "approval",
-                    "question",
-                    "closed",
-                    "provisioning",
-                ]
-                .contains(status)
-            })
-        {
-            return Err(Error::Usage("--status must be a comma-separated list of idle,running,approval,question,closed,provisioning".into()));
-        }
-        let client = app.connect(args.get("remote"))?;
+        let statuses = session_statuses(&args)?;
+        let client = app.connect_for_read(args.get("remote"))?;
         let servers = if args.get("remote").is_empty() {
             ev_client::discover(&client)?
         } else {
@@ -646,12 +699,17 @@ impl App {
                 build: String::new(),
             }]
         };
-        let mut out = std::io::stdout();
-        writeln!(
-            out,
-            "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS"
-        )?;
+        let mut out = std::io::stdout().lock();
+        let layout = (out.is_terminal() && !args.flag("plain"))
+            .then(|| terminal::SessionRows::for_stdout(&out, search));
+        if layout.is_none() {
+            writeln!(
+                out,
+                "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS"
+            )?;
+        }
         let mut recent = Vec::new();
+        let mut empty = true;
         let status_hint = args.get("status").to_owned();
         let top_level = args.flag("top-level");
         let owner_limit = last_count.filter(|_| search.is_empty());
@@ -671,7 +729,7 @@ impl App {
                 sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
             }
             for session in sessions {
-                if args.has("status") && !statuses.contains(&session.status.as_str())
+                if !statuses.is_empty() && !statuses.contains(&session.status.as_str())
                     || top_level && session.parent.is_some()
                     || !search.is_empty()
                         && !matches(&single_line(session.display_title()))
@@ -679,6 +737,7 @@ impl App {
                 {
                     continue;
                 }
+                empty = false;
                 let row = ListedSession {
                     machine: &server.machine,
                     session,
@@ -691,7 +750,7 @@ impl App {
                         recent.truncate(limit);
                     }
                 } else {
-                    row.write(&mut out)?;
+                    row.write(&mut out, layout.as_ref())?;
                 }
             }
             Ok::<_, Error>(())
@@ -699,7 +758,14 @@ impl App {
         if let Some(limit) = last_count {
             recent.sort_unstable_by(ListedSession::newest_first);
             for row in recent.into_iter().take(limit) {
-                row.write(&mut out)?;
+                row.write(&mut out, layout.as_ref())?;
+            }
+        }
+        if layout.is_some() && empty {
+            if !search.is_empty() || top_level || !statuses.is_empty() {
+                writeln!(out, "No matching sessions.")?;
+            } else {
+                writeln!(out, "No sessions listed.")?;
             }
         }
         Ok(())
@@ -1371,7 +1437,7 @@ pub(crate) fn resume_command(args: &Args, session: &str) -> String {
 }
 
 /// `ev VERB` on `session`, naming the remote that holds it.
-fn session_command(verb: &str, args: &Args, session: &str) -> String {
+pub(crate) fn session_command(verb: &str, args: &Args, session: &str) -> String {
     let observe = if verb == "resume" && args.flag("observe") {
         " --observe"
     } else {
