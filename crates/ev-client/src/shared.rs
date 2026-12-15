@@ -469,24 +469,36 @@ impl Transport {
         }
     }
 
-    /// Sends input, retrying the same id after a transient failure.
+    /// Sends input with the same id on retries, assuming the owner stays the same.
     pub async fn submit(&self, session: &str, input: &Input) -> Result<(), Error> {
-        self.submit_with_outcome(session, input, None)
+        self.submit_outcome(session, input, crate::SubmitOptions::default(), true)
             .await
             .map(drop)
             .map_err(|failure| failure.error)
     }
 
-    /// Sends a frozen input and preserves uncertainty across attempts.
+    /// Sends a frozen input and preserves uncertainty across attempts. An
+    /// unfenced input is not resent after an ambiguous failure.
     pub async fn submit_with_outcome<'a>(
         &self,
         session: &str,
         input: &Input,
         options: impl Into<crate::SubmitOptions<'a>>,
     ) -> Result<command::Accepted, SubmitError> {
-        let command = crate::inputs::submit(input, options.into())?;
+        self.submit_outcome(session, input, options.into(), false)
+            .await
+    }
+
+    async fn submit_outcome(
+        &self,
+        session: &str,
+        input: &Input,
+        options: crate::SubmitOptions<'_>,
+        legacy_retry: bool,
+    ) -> Result<command::Accepted, SubmitError> {
+        let command = crate::inputs::submit(input, options)?;
         let body = Bytes::from(encode(&command).map_err(SubmitError::rejected)?);
-        let mut retry = crate::inputs::Retry::default();
+        let mut retry = crate::inputs::Retry::new(legacy_retry || options.is_guarded());
         loop {
             match self
                 .post_answer(session, body.clone())

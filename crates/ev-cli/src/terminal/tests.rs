@@ -3949,7 +3949,7 @@ fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {
     );
     let worker = std::thread::spawn(move || {
         let mut posts = Vec::new();
-        while posts.len() < 7 {
+        while posts.len() < 3 {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -3979,14 +3979,13 @@ fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {
             } else {
                 assert!(head.starts_with("POST /v1/sessions/abc/commands "));
                 posts.push(body);
-                // the client retries the 503 twice before the terminal
-                // sees it.
+                // Each manual retry sends one unfenced request.
                 match posts.len() {
-                    4..=6 => Some((
+                    2 => Some((
                         "503 Service Unavailable",
                         r#"{"code":"unavailable","error":"storage outcome unresolved"}"#,
                     )),
-                    7 => Some((
+                    3 => Some((
                         "409 Conflict",
                         r#"{"code":"conflict","error":"review again"}"#,
                     )),

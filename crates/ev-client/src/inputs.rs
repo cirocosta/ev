@@ -12,6 +12,13 @@ pub struct SubmitOptions<'a> {
     pub plan_lineage: Option<&'a str>,
 }
 
+impl SubmitOptions<'_> {
+    /// A replacement journal must reject this submission.
+    pub fn is_guarded(self) -> bool {
+        self.expected_incarnation.is_some() || self.plan_lineage.is_some()
+    }
+}
+
 impl<'a> From<Option<&'a str>> for SubmitOptions<'a> {
     fn from(expected_incarnation: Option<&'a str>) -> Self {
         Self {
@@ -25,7 +32,7 @@ impl<'a> From<Option<&'a str>> for SubmitOptions<'a> {
 #[derive(Debug)]
 pub struct SubmitError {
     pub error: Error,
-    /// An attempt may have been accepted. Retry the same input on the same owner.
+    /// An attempt may have been accepted. Reconcile before retrying without a guard.
     pub uncertain: bool,
 }
 
@@ -155,14 +162,22 @@ pub(crate) fn accepted(
     Ok(answer)
 }
 
-/// One input ID and request body across all three attempts. Once an
-/// answer is lost, a later refusal cannot rule out earlier admission.
-#[derive(Default)]
+/// One input ID and request body across attempts. Once an answer is lost,
+/// a later refusal cannot rule out earlier admission.
 pub(crate) struct Retry {
     tries: u32,
     uncertain: bool,
+    retry_uncertain: bool,
 }
 impl Retry {
+    pub(crate) fn new(retry_uncertain: bool) -> Self {
+        Self {
+            tries: 0,
+            uncertain: false,
+            retry_uncertain,
+        }
+    }
+
     pub(crate) fn failure(&mut self, error: Error) -> Result<Option<Duration>, SubmitError> {
         self.uncertain |= match &error {
             Error::Io(_) | Error::Decode(_) => true,
@@ -174,7 +189,7 @@ impl Retry {
             }
             Error::Invalid(_) => false,
         };
-        if self.tries < 2 && error.transient() {
+        if self.tries < 2 && error.transient() && (self.retry_uncertain || !self.uncertain) {
             self.tries += 1;
             Ok(matches!(error, Error::Refused { .. })
                 .then_some(Duration::from_millis(200) * self.tries))

@@ -2311,6 +2311,37 @@ fn plan_submit_freezes_both_fences_and_requires_a_receipt() {
 }
 
 #[test]
+fn plan_lineage_alone_permits_safe_retry_on_both_transports() {
+    let input = Input {
+        id: "input".into(),
+        text: "draft".into(),
+        ..Default::default()
+    };
+    let options = SubmitOptions {
+        expected_incarnation: None,
+        plan_lineage: Some("journal"),
+    };
+    let receipt = r#"{"seq":1,"input":{"id":"input","seq":1},"lineage":"journal"}"#;
+    let (client, server) = raw_server(vec![
+        (502, String::new()),
+        (200, receipt.into()),
+        (502, String::new()),
+        (200, receipt.into()),
+    ]);
+    client.submit_with_outcome("s", &input, options).unwrap();
+    block_on(
+        client
+            .transport()
+            .unwrap()
+            .submit_with_outcome("s", &input, options),
+    )
+    .unwrap();
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert!(seen.iter().all(|(_, _, body)| body == &seen[0].2));
+}
+
+#[test]
 fn command_validates_receipts_for_input_and_plan_input_on_both_transports() {
     let wrong = r#"{"seq":9,"input":{"id":"other","seq":3},"lineage":"journal"}"#;
     let wrong_lineage = r#"{"seq":9,"input":{"id":"input","seq":3},"lineage":"other"}"#;
@@ -2387,6 +2418,35 @@ fn strict_input_transports_keep_proxy_timeout_uncertain_after_conflict() {
     };
     assert!(
         client
+            .submit_with_outcome("s", &input, Some("inc"))
+            .unwrap_err()
+            .uncertain
+    );
+    assert!(
+        block_on(
+            client
+                .transport()
+                .unwrap()
+                .submit_with_outcome("s", &input, Some("inc"))
+        )
+        .unwrap_err()
+        .uncertain
+    );
+    let seen = server.join().unwrap();
+    assert!(seen.iter().all(|(_, _, body)| body == &seen[0].2));
+}
+
+#[test]
+fn unfenced_outcome_submit_stops_on_proxy_timeout() {
+    let timeout = r#"{"code":"timeout","error":"proxy timeout"}"#;
+    let (client, server) = raw_server(vec![(408, timeout.into()), (408, timeout.into())]);
+    let input = Input {
+        id: "input".into(),
+        text: "work".into(),
+        ..Default::default()
+    };
+    assert!(
+        client
             .submit_with_outcome("s", &input, None)
             .unwrap_err()
             .uncertain
@@ -2401,6 +2461,5 @@ fn strict_input_transports_keep_proxy_timeout_uncertain_after_conflict() {
         .unwrap_err()
         .uncertain
     );
-    let seen = server.join().unwrap();
-    assert!(seen.iter().all(|(_, _, body)| body == &seen[0].2));
+    assert_eq!(server.join().unwrap().len(), 2);
 }

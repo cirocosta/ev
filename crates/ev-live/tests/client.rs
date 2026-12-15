@@ -1585,7 +1585,7 @@ fn a_claim_then_the_command_succeeds_and_only_the_claim_takes_control() {
 }
 
 #[test]
-fn a_cut_submit_is_sent_again_with_the_same_input_id() {
+fn a_lost_unguarded_submit_is_not_resent_to_a_possible_replacement() {
     let server = FakeServer::start("alpha");
     server.set_journal(&id(1), fixture("idle"));
     let rig = rig(config(&server));
@@ -1604,29 +1604,50 @@ fn a_cut_submit_is_sent_again_with_the_same_input_id() {
         },
     );
     let bodies = server.commands(&id(1));
-    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[0]["id"], input);
-    assert_eq!(bodies[1]["id"], input);
-    assert_eq!(bodies[0]["mode"], "queue");
-    assert_eq!(bodies[1]["mode"], "queue");
-    assert!(rig.hub.requests().load().last_error(&key).is_none());
+    assert!(
+        rig.hub
+            .requests()
+            .load()
+            .last_error(&key)
+            .unwrap()
+            .error
+            .is_uncertain()
+    );
     rig.hub.shutdown();
 }
 
 #[test]
 fn uncertain_submit_keeps_its_row_and_refusal_removes_only_the_refused_row() {
     let server = FakeServer::start("alpha");
-    server.set_journal(&id(1), fixture("idle"));
+    let mut history = fixture("idle");
+    let mut first: serde_json::Value = serde_json::from_str(&history[0]).unwrap();
+    first["session"]["incarnation"] = "original".into();
+    history[0] = first.to_string();
+    server.set_journal(&id(1), history);
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
     let slot = rig.hub.open(key.clone());
     live(&slot);
+    let send_bound = |command, binding| {
+        let request = rig.hub.request_submit(&key, command, binding);
+        wait_for("guarded submit settles", WAIT, || {
+            rig.hub
+                .requests()
+                .load()
+                .outcome(&key, request)
+                .is_some_and(|outcome| !matches!(outcome, ev_live::Outcome::Pending))
+        });
+        request
+    };
     let input = "fedcba9876543210fedcba9876543210";
 
     // All answers can be lost even when the server accepted an attempt.
     server.fault([Fault::Drop, Fault::Drop, Fault::Drop]);
     let cut = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let request = send(&rig, &key, submit("cut", cut));
+    let request = send_bound(submit("cut", cut), rig.hub.submit_binding(&key));
     let requests = rig.hub.requests().load();
     let failure = requests.last_error(&key).expect("submit failed");
     assert_eq!(failure.id, request);
@@ -1643,7 +1664,8 @@ fn uncertain_submit_keeps_its_row_and_refusal_removes_only_the_refused_row() {
 
     // A later refusal cannot settle an earlier attempt whose answer was lost.
     server.fault([Fault::Drop, Fault::Refuse(409, "conflict")]);
-    let request = send(&rig, &key, submit("again", input));
+    let binding = rig.hub.submit_binding(&key);
+    let request = send_bound(submit("again", input), binding.clone());
     let requests = rig.hub.requests().load();
     let failure = requests.last_error(&key).expect("submit failed");
     assert_eq!(failure.id, request);
@@ -1660,7 +1682,7 @@ fn uncertain_submit_keeps_its_row_and_refusal_removes_only_the_refused_row() {
 
     // A later manual retry that is refused cannot disprove the earlier attempt.
     server.fault([Fault::Refuse(409, "conflict")]);
-    send(&rig, &key, submit("again", input));
+    send_bound(submit("again", input), binding);
     wait_for("retry refusal processed", WAIT, || {
         server.commands(&id(1)).len() == 6
     });
@@ -1675,7 +1697,7 @@ fn uncertain_submit_keeps_its_row_and_refusal_removes_only_the_refused_row() {
     // A refusal on the first attempt is definitive.
     let refused = "0123456789abcdef0123456789abcdef";
     server.fault([Fault::Refuse(409, "conflict")]);
-    let request = send(&rig, &key, submit("refused", refused));
+    let request = send_bound(submit("refused", refused), rig.hub.submit_binding(&key));
     let requests = rig.hub.requests().load();
     let failure = requests.last_error(&key).expect("submit refused");
     assert_eq!(failure.id, request);

@@ -90,26 +90,56 @@ fn a_lost_submit_is_sent_again_until_its_bound() {
         text: "hi".into(),
         ..Default::default()
     };
-    // a legacy acceptance after a lost response cannot identify the journal.
+    // a guarded submit can retry the frozen input after a lost response.
     let mut cut = vec![String::new(); 4];
-    cut.push(reply("200 OK", "{}"));
+    cut.push(reply(
+        "200 OK",
+        r#"{"seq":1,"input":{"id":"stable","seq":1},"lineage":"journal"}"#,
+    ));
     let (client, server) = scripted(cut);
     let bound = |ms| Some(Duration::from_millis(ms));
-    let error = submit_until(&client, "s", &input, None, bound(10_000), "resume")
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("outcome is unknown"), "{error}");
+    submit_until(&client, "s", &input, Some("inc"), bound(10_000), "resume").unwrap();
     server.join().unwrap();
     // a server that stays away fails once the bound passes.
-    let (client, _server) = scripted(vec![String::new(); 64]);
-    let error = submit_until(&client, "s", &input, None, bound(200), "resume")
+    let (client, server) = scripted(vec![String::new(); 3]);
+    let error = submit_until(&client, "s", &input, Some("inc"), bound(200), "resume")
         .unwrap_err()
         .to_string();
     assert!(error.contains("unreachable"), "{error}");
+    server.join().unwrap();
     // a refusal is final at once.
     let (client, server) = scripted(vec![reply("400 Bad Request", r#"{"error":"bad"}"#)]);
     assert!(submit_until(&client, "s", &input, None, bound(10_000), "resume").is_err());
     server.join().unwrap();
+}
+
+#[test]
+fn unfenced_submit_does_not_retry_a_lost_response() {
+    // A replacement listener would accept a second POST. Only the explicit
+    // claim below may reach it.
+    let (client, seen, server) = recorded(vec![String::new(), reply("200 OK", "{}")]);
+    let input = Input {
+        id: "stable".into(),
+        text: "hi".into(),
+        ..Default::default()
+    };
+    let error = submit_until(
+        &client,
+        "s",
+        &input,
+        None,
+        Some(Duration::from_secs(3)),
+        "resume",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("outcome is unknown"), "{error}");
+    client.claim("s").unwrap();
+    server.join().unwrap();
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        ["input.submit null", "control.claim"]
+    );
 }
 
 #[test]
@@ -140,7 +170,7 @@ fn a_later_refusal_does_not_clear_an_uncertain_submit() {
         &client,
         "s",
         &input,
-        None,
+        Some("inc"),
         Some(Duration::from_secs(10)),
         "resume",
     )

@@ -273,24 +273,35 @@ impl Client {
         self.post_again(&commands(session), &encode(&claim)?)
     }
 
-    /// Sends input with the same id on retries.
+    /// Sends input with the same id on retries, assuming the owner stays the same.
     pub fn submit(&self, session: &str, input: &Input) -> Result<(), Error> {
-        self.submit_with_outcome(session, input, None)
+        self.submit_outcome(session, input, SubmitOptions::default(), true)
             .map(drop)
             .map_err(|failure| failure.error)
     }
 
-    /// Sends a frozen input and preserves uncertainty across attempts.
+    /// Sends a frozen input and preserves uncertainty across attempts. An
+    /// unfenced input is not resent after an ambiguous failure.
     pub fn submit_with_outcome<'a>(
         &self,
         session: &str,
         input: &Input,
         options: impl Into<SubmitOptions<'a>>,
     ) -> Result<command::Accepted, SubmitError> {
-        let command = inputs::submit(input, options.into())?;
+        self.submit_outcome(session, input, options.into(), false)
+    }
+
+    fn submit_outcome(
+        &self,
+        session: &str,
+        input: &Input,
+        options: SubmitOptions<'_>,
+        legacy_retry: bool,
+    ) -> Result<command::Accepted, SubmitError> {
+        let command = inputs::submit(input, options)?;
         let body = encode(&command).map_err(SubmitError::rejected)?;
         let path = commands(session);
-        let mut retry = inputs::Retry::default();
+        let mut retry = inputs::Retry::new(legacy_retry || options.is_guarded());
         loop {
             match self
                 .post_bytes(&path, &body)

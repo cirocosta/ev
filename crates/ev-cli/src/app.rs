@@ -1727,10 +1727,10 @@ const SUBMIT_PAUSE: Duration = Duration::from_millis(500);
 
 /// Sends `input` until the server confirms it or has stayed out of reach
 /// for `bound`, or `REMOTE_SUBMIT_BOUND` without one. The server accepts an
-/// input id once, so a request whose answer was lost is sent again
-/// unchanged. A signal ends the wait between attempts, so `stop_turn` is
-/// not held behind it. Meanwhile the follow stream is not read; if the
-/// server drops it, the follow loop resumes from its cursor.
+/// input id once, so a fenced request whose answer was lost is sent again
+/// unchanged. An unfenced ambiguous request is not resent. A signal ends the
+/// wait between attempts so `stop_turn` can run. The follow loop resumes
+/// from its cursor if the server drops the stream in the meantime.
 fn submit_until<'a>(
     client: &Client,
     session: &str,
@@ -1746,13 +1746,6 @@ fn submit_until<'a>(
     let mut uncertain = false;
     loop {
         let failure = match client.submit_with_outcome(session, input, options) {
-            Ok(_) if uncertain && expected.is_none() => {
-                return Err(with_outcome(
-                    Error::Message("cannot confirm the original session incarnation".into()),
-                    true,
-                    resume,
-                ));
-            }
             Ok(_) => return Ok(()),
             Err(failure) => failure,
         };
@@ -1784,7 +1777,10 @@ fn submit_until<'a>(
             }
         };
         let error = failure.error;
-        if !error.transient() || STOPPING.load(Ordering::Acquire) {
+        if (uncertain && !options.is_guarded())
+            || !error.transient()
+            || STOPPING.load(Ordering::Acquire)
+        {
             return Err(finish(error.into()));
         }
         server_lost(&mut lost, &error.to_string(), Some(bound), resume).map_err(finish)?;

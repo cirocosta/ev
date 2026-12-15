@@ -8,10 +8,9 @@
 //! taking a session from another client needs the user's confirmation.
 //! Only a `Claim` command takes control (the control claim is the one
 //! command the server does not check), and the user's confirmed second
-//! step is a `Claim` followed by the command again. Only a submit is sent
-//! again after a transport error, by the client, because its input id
-//! makes a second delivery harmless; a decision, an answer or an
-//! interrupt that is lost in transit is reported, not repeated.
+//! step is a `Claim` followed by the command again. The client can retry
+//! a guarded submit after a transport error because it reuses the input
+//! ID on the same session. Other lost commands surface as uncertain.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
