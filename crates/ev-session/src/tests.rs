@@ -2833,7 +2833,10 @@ fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
 
     let guarded = ev_protocol::command::Interrupt {
         expected_incarnation: Some("stale".into()),
-        expect: Some(ev_protocol::command::ExpectTurn { turn: "B".into() }),
+        expect: Some(ev_protocol::command::ExpectTurn {
+            turn: "B".into(),
+            last_input: None,
+        }),
         take_control: true,
         ..Default::default()
     };
@@ -2877,6 +2880,60 @@ fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
     assert_eq!(session.info()["controller"], "desk");
     assert!(subscription.receiver.is_empty());
 
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn interrupt_guard_refuses_a_newer_delivered_input_in_the_same_turn() {
+    let (root, manager, session) = fixture(&Script::default());
+    session.claim("desk").unwrap();
+    append_event(
+        &session,
+        "input",
+        "input",
+        json!({"id":"first","text":"first","mode":"queue"}),
+    );
+    append_event(&session, "turn.start", "turn_start", json!({"id":"turn"}));
+    append_event(
+        &session,
+        "message",
+        "message",
+        json!({"role":"user","text":"first","input":"first"}),
+    );
+    append_event(
+        &session,
+        "input",
+        "input",
+        json!({"id":"next","text":"next","mode":"queue"}),
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    lock(&session.inner).cancel = Some(cancel.clone());
+    let mut command = ev_protocol::command::Interrupt {
+        expected_incarnation: session.info()["incarnation"].as_str().map(str::to_owned),
+        expect: Some(ev_protocol::command::ExpectTurn {
+            turn: "turn".into(),
+            last_input: Some("first".into()),
+        }),
+        ..Default::default()
+    };
+    // queued input does not change the last delivery.
+    session.interrupt_command("desk", &command).unwrap();
+    assert!(cancel.swap(false, Ordering::AcqRel));
+    append_event(
+        &session,
+        "message",
+        "message",
+        json!({"role":"user","text":"next","input":"next"}),
+    );
+    let error = session.interrupt_command("desk", &command).unwrap_err();
+    assert_eq!(error.reason, Some("interrupt_input_changed"));
+    assert!(!cancel.load(Ordering::Acquire));
+    assert_eq!(session.info()["controller"], "desk");
+    command.expect.as_mut().unwrap().last_input = Some("next".into());
+    session.interrupt_command("desk", &command).unwrap();
+    assert!(cancel.load(Ordering::Acquire));
+    lock(&session.inner).cancel = None;
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

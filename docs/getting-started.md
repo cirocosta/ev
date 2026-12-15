@@ -431,11 +431,12 @@ For a run that must not change anything, pass `--permissions read-only`
 instead. The session refuses those calls itself, so nothing is reported
 on standard error, and the model knows the mode from the start.
 
-Ctrl-C or SIGTERM interrupts the turn, and `ev ask` then ends as that
-signal ends a process. A second signal ends it without waiting for the
-server. The session stays open; `ev ask --id` continues it, and
-`ev resume ID` opens it in the terminal client. [Sessions](sessions.md)
-explains both.
+Ctrl-C or SIGTERM asks the server to stop work on this input, then ends
+`ev ask` with that signal. If another input has reached the model, the
+client leaves its work alone. A second signal exits immediately. If ev
+cannot confirm cancellation, check the session before submitting again.
+`ev ask --id` continues the session and `ev resume ID` opens it in the
+terminal client. [Sessions](sessions.md) explains both.
 
 If the local server stops during the turn, `ev ask` retries for up to 30
 seconds and then fails; the message names the `ev resume` command that

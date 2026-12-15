@@ -2162,6 +2162,20 @@ impl Session {
         command: &ev_protocol::command::Interrupt,
     ) -> Result<()> {
         let turn = command.expect.as_ref().map(|expect| expect.turn.as_str());
+        let last_input = command
+            .expect
+            .as_ref()
+            .and_then(|expect| expect.last_input.as_deref());
+        if let Some(id) = last_input
+            && (id.trim().is_empty()
+                || command.expected_incarnation.is_none()
+                || command.take_control
+                || command.stop_children.is_some())
+        {
+            return Err(SessionError::invalid(
+                "expect.last_input requires a session guard without takeover or child cancellation",
+            ));
+        }
         if let Some(confirmation) = &command.stop_children {
             if command.expected_incarnation.is_some() {
                 return Err(SessionError::invalid(
@@ -2185,6 +2199,7 @@ impl Session {
             turn.unwrap_or_default(),
             command.take_control,
             command.expected_incarnation.as_deref(),
+            last_input,
         )
     }
 
@@ -2198,7 +2213,7 @@ impl Session {
         turn: &str,
         take_control: bool,
     ) -> Result<()> {
-        self.interrupt_turn(client, turn, take_control, None)
+        self.interrupt_turn(client, turn, take_control, None, None)
     }
 
     fn interrupt_turn(
@@ -2207,6 +2222,7 @@ impl Session {
         turn: &str,
         take_control: bool,
         expected_incarnation: Option<&str>,
+        last_input: Option<&str>,
     ) -> Result<()> {
         if expected_incarnation.is_some() && turn.trim().is_empty() {
             return Err(SessionError::invalid(
@@ -2215,6 +2231,16 @@ impl Session {
         }
         let mut owner = lock(&self.inner);
         input::check_incarnation(&owner, expected_incarnation, "session_incarnation_mismatch")?;
+        if last_input.is_some_and(|id| {
+            owner.state.human_shell_turn || !owner.state.view.is_last_delivered_input(id)
+        }) {
+            return Err(SessionError {
+                reason: Some("interrupt_input_changed"),
+                ..SessionError::conflict(
+                    "the last delivered input changed; reload before interrupting",
+                )
+            });
+        }
         if take_control {
             if turn.is_empty() {
                 return Err(SessionError::invalid("take_control requires expect.turn"));

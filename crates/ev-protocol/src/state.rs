@@ -99,6 +99,7 @@ pub struct State {
     planning_calls: Vec<String>,
     queue: Vec<Input>,
     seen: HashMap<String, (u64, InputState)>,
+    last_delivered_seq: Option<u64>,
     observation_sources: Vec<(u64, crate::Time)>,
     observation_seen: HashMap<String, crate::Observation>,
 }
@@ -372,6 +373,15 @@ impl State {
     /// The accepting sequence and current resolution of a recorded input.
     pub fn input_status(&self, id: &str) -> Option<(u64, InputState)> {
         self.seen.get(id).cloned()
+    }
+
+    /// Whether this input is the latest delivery, without reading its text.
+    pub fn is_last_delivered_input(&self, id: &str) -> bool {
+        matches!(
+            self.seen.get(id),
+            Some((_, InputState::Delivered { resolved_seq, .. }))
+                if Some(*resolved_seq) == self.last_delivered_seq
+        )
     }
 
     /// The newest recorded source event, excluding generated updates and metadata.
@@ -979,6 +989,15 @@ impl State {
         let input = self.queue.remove(index);
         let (_, state) = self.seen.get_mut(id).expect("queued input was recorded");
         *state = resolve(&input);
+        // Shell runs and compaction consume the user's next request without
+        // delivering a model message. A discarded draft does not supersede one.
+        match state {
+            InputState::Delivered { resolved_seq, .. } => {
+                self.last_delivered_seq = Some(*resolved_seq)
+            }
+            InputState::Consumed { .. } => self.last_delivered_seq = None,
+            InputState::Queued | InputState::Discarded { .. } => {}
+        }
     }
 }
 

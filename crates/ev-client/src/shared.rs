@@ -898,7 +898,7 @@ impl Transport {
         incarnation: &str,
         take_control: bool,
     ) -> Result<(), Error> {
-        let request = guarded_interrupt(turn, incarnation, take_control)?;
+        let request = guarded_interrupt(turn, incarnation, take_control, None)?;
         self.post(session, encode(&request)?.into()).await
     }
 

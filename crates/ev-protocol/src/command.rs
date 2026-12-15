@@ -218,6 +218,13 @@ pub struct Interrupt {
 #[serde(deny_unknown_fields)]
 pub struct ExpectTurn {
     pub turn: String,
+    /// The most recently delivered input the client owns.
+    #[serde(
+        default,
+        deserialize_with = "crate::present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_input: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

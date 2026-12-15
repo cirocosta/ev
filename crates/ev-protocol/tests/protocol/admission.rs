@@ -391,6 +391,10 @@ fn input_status_replays_real_journal() {
             .unwrap();
         for id in &inputs {
             assert_eq!(state.input_status(id), authority.view.input_status(id));
+            assert_eq!(
+                state.is_last_delivered_input(id),
+                authority.view.is_last_delivered_input(id)
+            );
         }
     }
     assert!(inputs.iter().any(|id| matches!(
@@ -502,4 +506,52 @@ fn generated_async_reply_status_replays_delivery_and_interruption() {
         assert_eq!(view.input_status(&input), Some((5, expected)));
         assert_eq!(view.input_status(&input), replay.view.input_status(&input));
     }
+}
+
+#[test]
+fn latest_delivered_input_replays_and_excludes_queued_and_shell_input() {
+    let mut state = states()[3].clone();
+    apply(
+        &mut state,
+        "message",
+        json!({"role":"user","text":"task","input":"input"}),
+    );
+    assert!(state.is_last_delivered_input("input"));
+    apply(
+        &mut state,
+        "input",
+        json!({"id":"next","text":"next","mode":"queue"}),
+    );
+    assert!(state.is_last_delivered_input("input"));
+    assert!(!state.is_last_delivered_input("next"));
+    apply(
+        &mut state,
+        "message",
+        json!({"role":"user","text":"next","input":"next"}),
+    );
+    assert!(!state.is_last_delivered_input("input"));
+    assert!(state.is_last_delivered_input("next"));
+    apply(&mut state, "turn.end", json!({"id":"turn","status":"done"}));
+    apply(
+        &mut state,
+        "input",
+        json!({"id":"shell","text":"ls","mode":"queue","from":ev_protocol::INPUT_FROM_HUMAN_SHELL}),
+    );
+    apply(
+        &mut state,
+        "turn.start",
+        json!({"id":"shell-turn","human_shell":true}),
+    );
+    apply(
+        &mut state,
+        "discard",
+        json!({"input":"shell","reason":ev_protocol::HUMAN_SHELL_CONSUMED}),
+    );
+    assert!(!state.is_last_delivered_input("next"));
+    apply(
+        &mut state,
+        "turn.end",
+        json!({"id":"shell-turn","status":"done"}),
+    );
+    assert!(!state.is_last_delivered_input("next"));
 }

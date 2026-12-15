@@ -590,7 +590,19 @@ impl Client {
         incarnation: &str,
         take_control: bool,
     ) -> Result<(), Error> {
-        let request = guarded_interrupt(turn, incarnation, take_control)?;
+        let request = guarded_interrupt(turn, incarnation, take_control, None)?;
+        self.accepted(session, &request)
+    }
+
+    /// Stops a turn only while the named input remains the latest delivered input.
+    pub fn interrupt_input(
+        &self,
+        session: &str,
+        turn: &str,
+        incarnation: &str,
+        input: &str,
+    ) -> Result<(), Error> {
+        let request = guarded_interrupt(turn, incarnation, false, Some(input))?;
         self.accepted(session, &request)
     }
 
@@ -910,6 +922,7 @@ fn interrupt(turn: &str) -> Command {
     // no turn to name interrupts whichever runs.
     let expect = (!turn.is_empty()).then(|| command::ExpectTurn {
         turn: turn.to_owned(),
+        last_input: None,
     });
     Command::Interrupt(command::Interrupt {
         expect,
@@ -917,14 +930,25 @@ fn interrupt(turn: &str) -> Command {
     })
 }
 
-fn guarded_interrupt(turn: &str, incarnation: &str, take_control: bool) -> Result<Command, Error> {
+fn guarded_interrupt(
+    turn: &str,
+    incarnation: &str,
+    take_control: bool,
+    last_input: Option<&str>,
+) -> Result<Command, Error> {
+    if last_input.is_some_and(|id| id.trim().is_empty()) {
+        return Err(Error::Invalid("input must be nonempty".into()));
+    }
     if turn.trim().is_empty() || incarnation.trim().is_empty() {
         return Err(Error::Invalid(
             "turn and incarnation must be nonempty".into(),
         ));
     }
     Ok(Command::Interrupt(command::Interrupt {
-        expect: Some(command::ExpectTurn { turn: turn.into() }),
+        expect: Some(command::ExpectTurn {
+            turn: turn.into(),
+            last_input: last_input.map(str::to_owned),
+        }),
         expected_incarnation: Some(incarnation.into()),
         take_control,
         ..Default::default()

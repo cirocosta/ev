@@ -4,7 +4,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use ev_client::{Client, Create, Endpoint, SessionInfo, Signal};
@@ -1618,8 +1618,8 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 /// the input sent or never to be, not on its way.
 static SUBMIT: Once = Once::new();
 
-/// Whether the server holds an input it has yet to deliver, as while a pod saves.
-static UNDELIVERED: AtomicBool = AtomicBool::new(false);
+/// The input observed as delivered, after the guarded submit.
+static DELIVERED_INPUT: OnceLock<String> = OnceLock::new();
 
 /// Starts the watcher of the signals that stop this process's one
 /// unattended input. Once: `--json` owes its object from the session on,
@@ -1756,9 +1756,19 @@ fn stop_turn(
         .ok_or_else(|| {
             Error::Message("the session incarnation is unavailable; cannot safely interrupt".into())
         })?;
-    while UNDELIVERED.load(Ordering::Acquire) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // The signal watcher bounds this wait even if delivery never completes.
+    let input = DELIVERED_INPUT.wait();
+    stop_delivered_turn(client, session, expected, input, resume, close)
+}
+
+fn stop_delivered_turn(
+    client: &Client,
+    session: &str,
+    expected: &str,
+    input: &str,
+    resume: &str,
+    close: &str,
+) -> Result<String> {
     loop {
         let sessions = client.list()?;
         let listed = sessions.iter().find(|listed| listed.id == session);
@@ -1785,7 +1795,7 @@ fn stop_turn(
             }
             return Ok(report);
         };
-        client.interrupt_guarded(session, &running.turn, expected, false)?;
+        client.interrupt_input(session, &running.turn, expected, input)?;
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -2134,7 +2144,7 @@ fn mark_delivered(
         "" => {}
         id if id == input => {
             *delivered = true;
-            UNDELIVERED.store(false, Ordering::Release);
+            let _ = DELIVERED_INPUT.set(input.to_owned());
         }
         // its turn and answer are not for this script's stdout.
         _ if *delivered => {
@@ -2182,7 +2192,6 @@ fn plan_and_submit(
     } else {
         None
     };
-    UNDELIVERED.store(true, Ordering::Release);
     submit_until(
         client,
         session,

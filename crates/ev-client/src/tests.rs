@@ -2628,7 +2628,7 @@ fn unfenced_submit_stops_after_a_lost_response_on_both_transports() {
 
 #[test]
 fn guarded_interrupt_validates_and_sends_the_same_body_on_both_transports() {
-    let (client, server) = raw_server(vec![(200, "{}".into()); 4]);
+    let (client, server) = raw_server(vec![(200, "{}".into()); 5]);
     let transport = client.transport().unwrap();
     for (turn, incarnation) in [("", "inc"), ("  ", "inc"), ("turn", ""), ("turn", "  ")] {
         assert!(matches!(
@@ -2646,7 +2646,17 @@ fn guarded_interrupt_validates_and_sends_the_same_body_on_both_transports() {
             .unwrap();
         block_on(transport.interrupt_guarded("s", "turn", "inc", take_control)).unwrap();
     }
+    assert!(matches!(
+        client.interrupt_input("s", "turn", "inc", "  "),
+        Err(Error::Invalid(_))
+    ));
+    client.interrupt_input("s", "turn", "inc", "input").unwrap();
     let requests = server.join().unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&requests[4].2).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"type":"turn.interrupt", "expect":{"turn":"turn", "last_input":"input"}, "expected_incarnation":"inc"})
+    );
     for (index, take_control) in [false, true].into_iter().enumerate() {
         let blocking = &requests[index * 2];
         let asynchronous = &requests[index * 2 + 1];

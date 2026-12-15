@@ -89,7 +89,14 @@ fn recorded(
                 .ok()
                 .and_then(|body| {
                     let kind = body["type"].as_str()?;
-                    if kind == "input.submit_plan" {
+                    if kind == "turn.interrupt" {
+                        Some(format!(
+                            "{kind} {} {} {}",
+                            body["expect"]["turn"],
+                            body["expect"]["last_input"],
+                            body["expected_incarnation"]
+                        ))
+                    } else if kind == "input.submit_plan" {
                         Some(format!(
                             "{kind} {} {} {}",
                             body["lineage"],
@@ -118,6 +125,39 @@ fn reply(status: &str, body: &str) -> String {
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
+}
+
+#[test]
+fn signal_interrupt_keeps_input_across_follow_up_and_stops_on_conflict() {
+    let listing = |turn: &str| {
+        reply(
+            "200 OK",
+            &format!(
+                r#"[{{"id":"s","cwd":"/","status":"running","updated":"2026-10-31T00:00:00Z","incarnation":"inc","turn":"{turn}"}}]"#
+            ),
+        )
+    };
+    let (client, requests, server) = recorded(vec![
+        listing("first"),
+        reply("200 OK", "{}"),
+        listing("child-follow-up"),
+        reply(
+            "409 Conflict",
+            r#"{"code":"conflict","reason":"interrupt_input_changed","error":"input changed"}"#,
+        ),
+    ]);
+    assert!(stop_delivered_turn(&client, "s", "inc", "ask-input", "resume", "close").is_err());
+    server.join().unwrap();
+    let seen: Vec<_> = requests.try_iter().collect();
+    assert_eq!(
+        seen,
+        [
+            "GET /v1/sessions",
+            "turn.interrupt \"first\" \"ask-input\" \"inc\"",
+            "GET /v1/sessions",
+            "turn.interrupt \"child-follow-up\" \"ask-input\" \"inc\"",
+        ]
+    );
 }
 
 #[test]

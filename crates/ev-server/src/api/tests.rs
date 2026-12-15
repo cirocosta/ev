@@ -2971,6 +2971,11 @@ async fn commands_check_their_preconditions_after_the_session() {
     let response = request(app.clone(), "POST", &commands, &empty).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     for invalid in [
+        json!({"type":"turn.interrupt","expect":{"turn":"t","last_input":null},"expected_incarnation":"inc"}),
+        json!({"type":"turn.interrupt","expect":{"turn":"t","last_input":""},"expected_incarnation":"inc"}),
+        json!({"type":"turn.interrupt","expect":{"turn":"t","last_input":"i"}}),
+        json!({"type":"turn.interrupt","expect":{"turn":"t","last_input":"i"},"expected_incarnation":"inc","take_control":true}),
+        json!({"type":"turn.interrupt","expect":{"turn":"t","last_input":"i"},"expected_incarnation":"inc","stop_children":{"incarnation":"inc","children":[]}}),
         json!({"type":"turn.interrupt","expected_incarnation":"inc"}),
         json!({"type":"turn.interrupt","expected_incarnation":"inc","expect":{"turn":""}}),
         json!({"type":"turn.interrupt","expected_incarnation":null,"expect":{"turn":"A"}}),

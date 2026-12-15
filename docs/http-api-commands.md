@@ -187,28 +187,28 @@ change. An id that the session never saw answers `400` with
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `expect.turn` | With `expected_incarnation`, `stop_children` or `take_control: true` | The turn ID the client saw running. With `stop_children`, `""` confirms an idle parent. |
-| `expected_incarnation` | No | Require the observed session incarnation. Omit with `stop_children`, which has its own guard. |
+| `expected_incarnation` | With `expect.last_input` | Require the observed session incarnation. Omit with `stop_children`, which has its own guard. |
+| `expect.last_input` | No | The most recently delivered input ID. Requires `expect.turn` and `expected_incarnation`. Incompatible with `take_control: true` or `stop_children`. |
 | `take_control` | No | When `true`, take control only if the named turn is still running and the interrupt is accepted. Defaults to `false`. |
 | `stop_children` | No | The confirmed parent incarnation and directly owned child ids, as for [conditional archive](http-api.md#conditional-archive). |
 
-An interrupt requests cancellation. The turn records `turn.end` with status
-`interrupted` afterward. Without `expect`, it cancels whichever turn runs
-and answers `200` even when idle. An empty `expect.turn` is valid only with
-`stop_children`.
+Without `expect`, the server interrupts whichever turn runs or answers `200`
+if idle. An empty `expect.turn` is valid only with `stop_children`.
+Missing required fields and incompatible guards return `400`.
 
-With `session-inputs-v2`, send both the session incarnation and turn ID.
-The server checks them under the session lock before any control transfer
-or cancellation. A different incarnation returns `409` with reason
-`session_incarnation_mismatch`. Missing required fields and combining
-`stop_children` with `expected_incarnation` or `take_control: true` return `400`.
-If the named turn has ended or been replaced, the server answers `409`
-without changing the controller, publishing a `control` frame, or
-cancelling the replacement turn. With `take_control: true`, it takes control
-only when first requesting cancellation. If cancellation has already been
-requested and the named turn is still settling, the server answers `200`
-without changing the controller or publishing a `control` frame. If the
-named turn is still recorded but can no longer be interrupted, the server
-answers `409`, also without a control transfer.
+With `session-inputs-v2`, send the incarnation and turn ID. The server
+checks both under the session lock. A replaced session returns `409` with
+reason `session_incarnation_mismatch`. A missing or different turn returns
+`409`. Neither failure changes control or cancels the replacement.
+
+`ev ask` also sets `expect.last_input` to cover child-result turns. A newer
+delivery, shell run or manual compaction returns `409 interrupt_input_changed`.
+A queued input alone does not change the last delivery.
+
+With `take_control: true`, control changes only on the first cancellation
+request. A repeat during cancellation answers `200` without another control
+frame. If the named turn can no longer be interrupted, the server answers
+`409` without a takeover. The turn records its own `turn.end` afterward.
 
 With `stop_children`, the server also interrupts the confirmed delegated
 tasks and waits for their terminal outcomes. It fences new parent turns
