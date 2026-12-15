@@ -3122,10 +3122,10 @@ fn fixture_server(
     let version = checked(run(root, &["version"])).stdout;
     let build = String::from_utf8(version).unwrap();
     let build = build.trim().strip_prefix("ev ").unwrap();
-    let info = json!({"api": ev_protocol::API, "build": build}).to_string();
+    let info = json!({"api": ev_protocol::API, "build": build, "capabilities":[ev_protocol::SESSION_INPUTS_CAPABILITY]}).to_string();
     let sessions = json!([{
         "id": session, "cwd": "/", "status": "idle", "updated": "2026-11-13T00:00:00Z",
-        "permissions": "full-access",
+        "permissions": "full-access", "incarnation": "selected",
     }])
     .to_string();
     (listener, info, sessions)

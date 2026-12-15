@@ -120,5 +120,5 @@ fn observer_search_lists_only_this_server_and_resume_claims_the_displayed_target
     let Update::Located(located) = drained(&ui, &listener, &receiver).update else {
         panic!("expected a located session")
     };
-    assert_eq!(located.0.1.id, target);
+    assert_eq!(located.1.id, target);
 }

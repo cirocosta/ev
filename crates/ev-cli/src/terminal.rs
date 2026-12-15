@@ -49,20 +49,12 @@ use ev_protocol::{
     TYPE_QUESTION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START,
 };
 
-use crate::app::{App, Located};
+use crate::app::{App, Located, claim, require_session_inputs, session_incarnation};
 use crate::{Error, Result, args::Args};
 
 // the server will repeat a refusal, so retrying the same input cannot help.
 fn definitive_refusal(error: &Error) -> bool {
     matches!(error, Error::Client(error) if error.code().is_some_and(|code| matches!(code, "conflict" | "invalid" | "not_controller")))
-}
-
-fn supports_input_guards(client: &Client) -> Result<bool> {
-    Ok(client
-        .info()?
-        .capabilities
-        .iter()
-        .any(|capability| capability == ev_protocol::SESSION_INPUTS_CAPABILITY))
 }
 
 /// A queued command must not inherit a new connection's capabilities.
@@ -78,27 +70,14 @@ impl SetupFence {
     }
 }
 
-fn session_guard(guarded: bool, session: &SessionInfo) -> Result<Option<String>> {
-    if !guarded {
-        return Ok(None);
-    }
-    session
-        .incarnation
-        .as_ref()
-        .filter(|value| !value.trim().is_empty())
-        .cloned()
-        .map(Some)
-        .ok_or_else(|| Error::Message("session incarnation unavailable; command not sent".into()))
-}
-
 fn submit_input(
     client: &Client,
     session: &str,
     input: &Input,
-    guard: Option<&str>,
+    guard: &str,
 ) -> Result<Option<SessionInfo>> {
     client
-        .submit_with_outcome(session, input, guard)
+        .submit_with_outcome(session, input, Some(guard))
         .map(|_| None)
         .map_err(|failure| {
             if failure.uncertain {
@@ -132,7 +111,7 @@ enum Update {
     ReadFailed(io::Error),
     Follow(Signal),
     Finished(Completion),
-    Located(Box<(Located, bool)>),
+    Located(Box<Located>),
     Print(String),
     Patch(String),
     Sessions(sessions::Listing),
@@ -141,8 +120,8 @@ enum Update {
         history: u64,
         notice: SettingsNotice,
     },
-    ImplementationAttempt(Box<Input>, Option<String>),
-    InputCapabilities(u64, Result<bool>),
+    ImplementationAttempt(Box<Input>, String),
+    InputCapabilities(u64, Result<()>),
     Closed,
     Voice(Box<ev_client::VoiceSignal>),
     WatchVoice(Client),
@@ -300,10 +279,9 @@ struct Ui<'a> {
     controller: String,
     state: ev_protocol::State,
     retry_input: Option<Input>,
-    guarded_inputs: bool,
     input_capability_ready: bool,
     input_capability_epoch: Arc<AtomicU64>,
-    input_guards: HashMap<String, Option<String>>,
+    input_guards: HashMap<String, String>,
     shell: Option<shell::Attempt>,
     recorded_output: output::Output,
     recent_output: output::Recent,
@@ -347,7 +325,6 @@ struct ForkAttempt {
     target: String,
     seq: u64,
     input: Input,
-    guarded: bool,
     guard: Arc<OnceLock<String>>,
 }
 
@@ -398,15 +375,12 @@ pub fn run(
     args: Args,
     prompt: String,
 ) -> Result<()> {
-    let guarded_inputs = supports_input_guards(&client)?;
     if !args.flag("observe") {
-        let guard = session_guard(guarded_inputs, &session)?;
-        crate::app::claim(&client, &session.id, guard.as_deref())?;
+        claim(&client, &session.id, session_incarnation(&session)?)?;
     }
     let raw = Raw::enter()?;
     let (sender, receiver) = mpsc::sync_channel(64);
     let mut ui = Ui::new(app, client, session, args, prompt, sender.clone());
-    ui.guarded_inputs = guarded_inputs;
     let reader = Reader::start(sender, ui.painted_prompt.token.clone());
     ui.banner()?;
     ui.follow();
@@ -515,8 +489,7 @@ impl<'a> Ui<'a> {
             controller,
             state: ev_protocol::State::default(),
             retry_input: None,
-            guarded_inputs: false,
-            input_capability_ready: true,
+            input_capability_ready: !passive,
             input_capability_epoch: Arc::default(),
             input_guards: HashMap::new(),
             shell: None,
@@ -836,28 +809,7 @@ impl<'a> Ui<'a> {
                 }
             }
             Failure::Input(input) if !self.input_seen(&input.id) => {
-                // a refusal is final and already said: the line did not arrive.
-                if definitive_refusal(error) {
-                    self.unconfirmed.retain(|(id, _)| *id != input.id);
-                    self.queued_here.remove(&input.id);
-                }
-                let spelling = commands::message_spelling(&input.text);
-                if self.draft.is_empty() {
-                    self.recover_draft(&spelling);
-                    self.draft.recovery = Some(Recovery::Input(input.id.clone()));
-                } else if *self.draft != *spelling {
-                    // a full queue leaves the text in the draft and out of history.
-                    // no clip: its notice would say the session holds this text.
-                    let end = input.text.floor_char_boundary(240);
-                    let more = if end < input.text.len() { "..." } else { "" };
-                    let text = &input.text[..end];
-                    self.emit(feed::block(
-                        " ",
-                        &format!("ev: not confirmed, and Up recalls it: {text:?}{more}"),
-                    ))?;
-                }
-                self.retry_input = Some(*input);
-                self.prune_input_guards();
+                self.recover_input(*input, error)?;
             }
             Failure::Reply(answer) => {
                 if let Some(draft) = self.pending_reply.as_mut().and_then(|p| p.draft.take()) {
@@ -871,6 +823,32 @@ impl<'a> Ui<'a> {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn recover_input(&mut self, input: Input, error: &Error) -> Result<()> {
+        // a refusal is final and already said: the line did not arrive.
+        if definitive_refusal(error) {
+            self.unconfirmed.retain(|(id, _)| *id != input.id);
+            self.queued_here.remove(&input.id);
+        }
+        let spelling = commands::message_spelling(&input.text);
+        if self.draft.is_empty() {
+            self.recover_draft(&spelling);
+            self.draft.recovery = Some(Recovery::Input(input.id.clone()));
+        } else if *self.draft != *spelling {
+            // a full queue leaves the text in the draft and out of history.
+            // no clip: its notice would say the session holds this text.
+            let end = input.text.floor_char_boundary(240);
+            let more = if end < input.text.len() { "..." } else { "" };
+            let text = &input.text[..end];
+            self.emit(feed::block(
+                " ",
+                &format!("ev: not confirmed, and Up recalls it: {text:?}{more}"),
+            ))?;
+        }
+        self.retry_input = Some(input);
+        self.prune_input_guards();
         Ok(())
     }
 
@@ -915,13 +893,11 @@ impl<'a> Ui<'a> {
                 return Ok(Paint::Now);
             }
             Update::Terminal(TerminalEvent::Resize(_, _), _) => return Ok(Paint::Now),
-            Update::Follow(Signal::Connected) if self.reconnect == Reconnect::Disconnected => {
-                self.reconnect = Reconnect::Replaying;
-                self.refresh_input_capabilities();
-                self.print("ev: reconnected")?;
-            }
-            Update::Terminal(_, _) | Update::Follow(Signal::Connected | Signal::KeepAlive) => {
-                return Ok(Paint::Unchanged);
+            Update::Terminal(_, _) => return Ok(Paint::Unchanged),
+            Update::Follow(signal) => {
+                if self.follow_update(signal)? == Paint::Unchanged {
+                    return Ok(Paint::Unchanged);
+                }
             }
             Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
@@ -963,9 +939,8 @@ impl<'a> Ui<'a> {
             },
             Update::Finished(completion) => self.finish_request(completion)?,
             Update::Located(target) => {
-                let ((client, session, machine), guarded_inputs) = *target;
-                self.guarded_inputs = guarded_inputs;
-                self.input_capability_ready = true;
+                let (client, session, machine) = *target;
+                self.input_capability_ready = !self.passive;
                 self.input_capability_epoch.fetch_add(1, Ordering::AcqRel);
                 if client.endpoint() != self.client.endpoint() {
                     self.forget_shell();
@@ -976,14 +951,9 @@ impl<'a> Ui<'a> {
             }
             Update::InputCapabilities(epoch, result) => {
                 if epoch == self.input_capability_epoch.load(Ordering::Acquire) {
-                    match result {
-                        Ok(guarded) => {
-                            self.guarded_inputs |= guarded;
-                            self.input_capability_ready = true;
-                        }
-                        Err(error) => {
-                            self.print(&format!("ev: input capability check failed: {error}"))?
-                        }
+                    self.input_capability_ready = result.is_ok();
+                    if let Err(error) = result {
+                        self.print(&format!("ev: input capability check failed: {error}"))?;
                     }
                 }
             }
@@ -993,36 +963,56 @@ impl<'a> Ui<'a> {
                     self.retry_input = Some(*input);
                 }
             }
-            Update::Follow(Signal::Event(event)) => {
+        }
+        if self.file_picker.is_some() && self.search_blocked().is_some() {
+            self.cancel_file_picker();
+        }
+        Ok(Paint::Soon)
+    }
+
+    fn follow_update(&mut self, signal: Signal) -> Result<Paint> {
+        match signal {
+            Signal::Connected if self.reconnect == Reconnect::Disconnected => {
+                self.reconnect = Reconnect::Replaying;
+                if !self.passive {
+                    self.refresh_input_capabilities();
+                }
+                self.print("ev: reconnected")?;
+            }
+            Signal::Connected | Signal::KeepAlive => return Ok(Paint::Unchanged),
+            Signal::Event(event) => {
                 self.event(*event)?;
                 self.acknowledge_settings()?;
             }
-            Update::Follow(Signal::Lost(error)) => {
+            Signal::Lost(error) => {
                 if self.reconnect != Reconnect::Disconnected {
                     self.shell_control(false);
-                    self.input_capability_ready = false;
-                    self.input_capability_epoch.fetch_add(1, Ordering::AcqRel);
-                    self.reconnect = Reconnect::Disconnected;
+                    self.disconnect();
                     let resume = crate::app::resume_command(&self.args, &self.session.id);
                     self.print(&format!(
                         "ev: disconnected: {error}\nRetrying. Restart the server or resume in another terminal.\n{resume}"
                     ))?;
                 }
             }
-            Update::Follow(Signal::Unreadable(seq, error)) => {
+            Signal::Unreadable(seq, error) => {
                 self.unreadable_history(seq)?;
                 self.print(&format!("ev: unreadable event {seq}: {error}"))?;
             }
-            Update::Follow(Signal::Reset) => {
+            Signal::Reset => {
+                // A replaced journal can reset the cursor without a preceding Lost.
+                self.disconnect();
                 self.invalidate_settings_notices()?;
                 self.forget_history();
                 self.print("ev: history cursor reset; replaying")?;
             }
         }
-        if self.file_picker.is_some() && self.search_blocked().is_some() {
-            self.cancel_file_picker();
-        }
         Ok(Paint::Soon)
+    }
+
+    fn disconnect(&mut self) {
+        self.input_capability_ready = false;
+        self.input_capability_epoch.fetch_add(1, Ordering::AcqRel);
+        self.reconnect = Reconnect::Disconnected;
     }
 
     fn acknowledge_settings(&mut self) -> Result<()> {
@@ -1144,8 +1134,7 @@ impl<'a> Ui<'a> {
             && self
                 .input_guards
                 .get(id)
-                .and_then(Option::as_deref)
-                .is_none_or(|guard| self.state.session.incarnation.as_deref() == Some(guard))
+                .is_none_or(|guard| self.state.session.incarnation.as_ref() == Some(guard))
     }
 
     fn refresh_input_capabilities(&self) {
@@ -1154,50 +1143,30 @@ impl<'a> Ui<'a> {
         self.action(Lane::Normal, move |client, _| {
             report(Update::InputCapabilities(
                 epoch,
-                supports_input_guards(&client),
+                require_session_inputs(&client),
             ));
             Ok(None)
         });
     }
 
-    fn input_guard(&self, id: &str) -> Result<Option<String>> {
+    fn input_guard(&self, input: Option<&Input>) -> Result<String> {
         if !self.input_capability_ready {
-            if self.reconnect != Reconnect::Disconnected {
-                self.refresh_input_capabilities();
-            }
             return Err(Error::Message(
-                "input capability is not confirmed after reconnect; input not sent".into(),
+                "input capability is not confirmed after reconnect. Resume the session to retry"
+                    .into(),
             ));
         }
-        if let Some(guard) = self.input_guards.get(id) {
-            if self.guarded_inputs && guard.is_none() {
-                return Err(Error::Message(
-                    "the earlier input has no incarnation guard; input not resent".into(),
-                ));
-            }
+        if let Some(guard) = input.and_then(|input| self.input_guards.get(&input.id)) {
             return Ok(guard.clone());
         }
-        if !self.guarded_inputs {
-            return Ok(None);
-        }
-        let incarnation = self.session.incarnation.as_ref().or(self
-            .state
-            .session
-            .incarnation
-            .as_ref());
-        incarnation
-            .filter(|value| !value.trim().is_empty())
-            .cloned()
-            .map(Some)
-            .ok_or_else(|| Error::Message("session incarnation unavailable; input not sent".into()))
+        session_incarnation(&self.session).map(str::to_owned)
     }
 
     fn input_recorded(&mut self, input: &Input) {
         if self
             .input_guards
             .get(&input.id)
-            .and_then(Option::as_deref)
-            .is_some_and(|guard| self.state.session.incarnation.as_deref() != Some(guard))
+            .is_some_and(|guard| self.state.session.incarnation.as_ref() != Some(guard))
         {
             return;
         }

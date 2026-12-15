@@ -9,6 +9,13 @@ use ev_protocol::TYPE_SESSION;
 fn test_ui(app: &App) -> Ui<'_> {
     test_ui_with_prompt(app, "")
 }
+fn test_session() -> SessionInfo {
+    serde_json::from_value(serde_json::json!({
+        "id":"abc","cwd":"/tmp","status":"idle",
+        "updated":"2026-10-23T00:00:00Z","incarnation":"fixture"
+    }))
+    .unwrap()
+}
 fn test_ui_with_prompt<'a>(app: &'a App, prompt: &str) -> Ui<'a> {
     let (sender, _receiver) = mpsc::sync_channel(64);
     Ui::new(
@@ -17,7 +24,7 @@ fn test_ui_with_prompt<'a>(app: &'a App, prompt: &str) -> Ui<'a> {
             ev_client::Endpoint::Socket("/no-test-server".into()),
             "test-client",
         ),
-        serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"})).unwrap(),
+        test_session(),
         Args::default(),
         prompt.into(),
         sender,
@@ -73,7 +80,7 @@ fn accepted_input(ui: &mut Ui<'_>, text: &str) {
     accepted_input_with_id(ui, "stable", text);
 }
 fn accepted_input_with_id(ui: &mut Ui<'_>, id: &str, text: &str) {
-    let first:Event=serde_json::from_value(serde_json::json!({"seq":1,"time":"2026-10-23T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/tmp","settings":{}}})).unwrap();
+    let first:Event=serde_json::from_value(serde_json::json!({"seq":1,"time":"2026-10-23T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/tmp","incarnation":"fixture","settings":{}}})).unwrap();
     if ui.state.last_seq == 0 {
         ui.apply_history(&first).unwrap();
     }
@@ -477,7 +484,7 @@ fn detaching_names_lines_the_server_has_not_confirmed() {
     // once the session records it, it is not mentioned.
     let id = ui.unconfirmed[0].0.clone();
     for event in [
-        serde_json::json!({"seq":1,"time":"2026-10-23T00:00:00Z","type":"session","session":{"id":"abc"}}),
+        serde_json::json!({"seq":1,"time":"2026-10-23T00:00:00Z","type":"session","session":{"id":"abc","incarnation":"fixture"}}),
         serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"input","input":{"id":id,"text":"first line","mode":"queue"}}),
     ] {
         ui.state
@@ -2200,11 +2207,8 @@ fn workspace_read_response(
             ev_client::Endpoint::Socket(dir.path().join("next.sock")),
             &app.client_id,
         );
-        ui.update(Update::Located(Box::new((
-            (client, next, "next".into()),
-            false,
-        ))))
-        .unwrap();
+        ui.update(Update::Located(Box::new((client, next, "next".into()))))
+            .unwrap();
     }
     ui.draft.set("a newer draft");
     write!(
@@ -2400,7 +2404,6 @@ fn a_refused_fork_frees_the_next_fork_and_an_uncertain_one_keeps_it() {
         target: "target".into(),
         seq: 1,
         input: Input::default(),
-        guarded: false,
         guard: Arc::default(),
     };
     for (refused, kept) in [(false, true), (true, false)] {
@@ -2591,6 +2594,7 @@ fn a_full_replay_never_restores_a_previous_journals_discard() {
             }))
             .unwrap()
         };
+        ui.session.incarnation = Some("a".repeat(32));
         ui.event(session("a")).unwrap();
         ui.go_live(None).unwrap();
         ui.submit("local input", "queue").unwrap();
@@ -2647,6 +2651,7 @@ fn an_uncertain_input_keeps_its_id_across_a_full_reset() {
         )
         .unwrap();
         ui.update(Update::Follow(Signal::Reset)).unwrap();
+        ui.update(Update::InputCapabilities(1, Ok(()))).unwrap();
         if recorded {
             accepted_input_with_id(&mut ui, &id, "notes");
         }
@@ -3949,7 +3954,7 @@ fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {
     );
     let worker = std::thread::spawn(move || {
         let mut posts = Vec::new();
-        while posts.len() < 3 {
+        while posts.len() < 7 {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -3979,13 +3984,13 @@ fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {
             } else {
                 assert!(head.starts_with("POST /v1/sessions/abc/commands "));
                 posts.push(body);
-                // Each manual retry sends one unfenced request.
+                // Two uncertain attempts exhaust their transport retries.
                 match posts.len() {
-                    2 => Some((
+                    4..=6 => Some((
                         "503 Service Unavailable",
                         r#"{"code":"unavailable","error":"storage outcome unresolved"}"#,
                     )),
-                    3 => Some((
+                    7 => Some((
                         "409 Conflict",
                         r#"{"code":"conflict","error":"review again"}"#,
                     )),
@@ -4002,6 +4007,8 @@ fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {
             }
         }
         assert!(posts.iter().all(|p| p == &posts[0]));
+        let command: serde_json::Value = serde_json::from_slice(&posts[0]).unwrap();
+        assert_eq!(command["expected_incarnation"], "fixture");
         serde_json::from_slice::<Input>(&posts[0]).unwrap()
     });
     (client, worker)
@@ -4013,8 +4020,14 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
         let (client, worker) = planning_client();
         let app = test_app();
         let (sender, updates) = mpsc::sync_channel(64);
-        let info = serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"})).unwrap();
-        let mut ui = Ui::new(&app, client, info, Args::default(), String::new(), sender);
+        let mut ui = Ui::new(
+            &app,
+            client,
+            test_session(),
+            Args::default(),
+            String::new(),
+            sender,
+        );
         ui.state.planning = Some(ev_protocol::PlanningState {
             enabled: true,
             path: ".ev.local/plans/abc.md".into(),
@@ -4166,11 +4179,14 @@ fn settings_acknowledgement_waits_for_the_journal() {
         Some(r#"{"models":["fixture-model"]}"#),
     );
     let (sender, updates) = mpsc::sync_channel(64);
-    let info = serde_json::from_value(serde_json::json!({
-        "id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"
-    }))
-    .unwrap();
-    let mut ui = Ui::new(&app, client, info, Args::default(), String::new(), sender);
+    let mut ui = Ui::new(
+        &app,
+        client,
+        test_session(),
+        Args::default(),
+        String::new(),
+        sender,
+    );
     ui.event(
         serde_json::from_value(serde_json::json!({
             "seq":1,"time":"2026-10-23T00:00:00Z","type":"session",
@@ -4244,11 +4260,14 @@ fn a_late_settings_receipt_reports_supersession() {
     let app = test_app();
     let (client, worker) = one_command("200 OK", r#"{"seq":2}"#, Some("{}"));
     let (sender, updates) = mpsc::sync_channel(64);
-    let info = serde_json::from_value(serde_json::json!({
-        "id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"
-    }))
-    .unwrap();
-    let mut ui = Ui::new(&app, client, info, Args::default(), String::new(), sender);
+    let mut ui = Ui::new(
+        &app,
+        client,
+        test_session(),
+        Args::default(),
+        String::new(),
+        sender,
+    );
     let session = serde_json::json!({
         "seq":1,"time":"2026-10-23T00:00:00Z","type":"session",
         "session":{"id":"abc","cwd":"/tmp","settings":{}}
@@ -4338,8 +4357,14 @@ fn compact_sends_a_compaction_request_and_prints_a_refusal() {
         None,
     );
     let (sender, updates) = mpsc::sync_channel(64);
-    let info = serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"})).unwrap();
-    let mut ui = Ui::new(&app, client, info, Args::default(), String::new(), sender);
+    let mut ui = Ui::new(
+        &app,
+        client,
+        test_session(),
+        Args::default(),
+        String::new(),
+        sender,
+    );
     ui.live = true;
     ui.controller = "test-client".into();
     ui.draft.set("/compact");
@@ -4476,7 +4501,6 @@ fn guarded_input_retries_the_selected_incarnation_and_keeps_the_draft() {
         serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"old"})).unwrap(),
         Args::default(), String::new(), sender,
     );
-    ui.guarded_inputs = true;
     ui.draft.set("keep me");
     ui.submit("keep me", "queue").unwrap();
     let mut first = crate::test_http::accept(&listener, "POST /v1/sessions/abc/commands");
@@ -4520,88 +4544,82 @@ fn guarded_input_retries_the_selected_incarnation_and_keeps_the_draft() {
 }
 
 #[test]
-fn guarded_input_requires_an_incarnation_and_legacy_does_not() {
+fn a_session_without_an_incarnation_cannot_borrow_one_from_replay() {
     let app = test_app();
     let mut ui = test_ui(&app);
-    ui.guarded_inputs = true;
+    ui.session.incarnation = None;
     ui.draft.set("my draft");
     ui.submit("my draft", "queue").unwrap();
     assert_eq!(&*ui.draft, "my draft");
-    assert!(ui.unconfirmed.is_empty());
+    assert_eq!(ui.unconfirmed, []);
     ui.draft.clear();
     assert!(!ui.queue_message("initial prompt", "queue").unwrap());
     assert_eq!(&*ui.draft, "initial prompt");
     ui.state.session.incarnation = Some("replayed".into());
-    assert_eq!(ui.input_guard("new").unwrap().as_deref(), Some("replayed"));
-    ui.guarded_inputs = false;
-    assert_eq!(ui.input_guard("legacy").unwrap(), None);
+    assert!(ui.input_guard(None).is_err());
 }
 
 #[test]
-fn guarded_input_is_negotiated_from_info_without_downgrade_on_error() {
-    for (status, body, expected) in [
-        (
-            "200 OK",
-            format!(
-                r#"{{"api":{},"capabilities":["session-inputs-v1"]}}"#,
-                ev_protocol::API
-            ),
-            Some(true),
-        ),
-        (
-            "200 OK",
-            format!(r#"{{"api":{}}}"#, ev_protocol::API),
-            Some(false),
-        ),
-        (
-            "503 Unavailable",
-            r#"{"code":"unavailable","error":"offline"}"#.into(),
-            None,
-        ),
-    ] {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = Client::new(
-            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
-            "test",
-        );
-        let worker = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
-            assert_eq!(line, "GET /v1/info HTTP/1.1\r\n");
-            while line != "\r\n" {
-                line.clear();
-                std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
-            }
-            write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-        });
-        assert_eq!(supports_input_guards(&client).ok(), expected);
-        worker.join().unwrap();
-    }
-}
-
-#[test]
-fn guarded_input_waits_for_fresh_capabilities_after_reconnect() {
+fn a_reconnected_peer_must_advertise_guarded_input_before_writes_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("input.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
     let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.guarded_inputs = true;
-    ui.input_capability_ready = false;
-    ui.input_capability_epoch.store(2, Ordering::Release);
-    ui.draft.set("preserve this");
-    ui.submit("preserve this", "queue").unwrap();
-    assert_eq!(&*ui.draft, "preserve this");
-    ui.update(Update::InputCapabilities(1, Ok(false))).unwrap();
+    let (sender, updates) = mpsc::sync_channel(16);
+    let mut ui = Ui::new(
+        &app,
+        Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+        test_session(),
+        Args::default(),
+        String::new(),
+        sender,
+    );
+    ui.live = true;
+    ui.last_message = 1;
+    ui.update(Update::Follow(Signal::Lost("cut".into())))
+        .unwrap();
+    ui.update(Update::Follow(Signal::Connected)).unwrap();
+    ui.update(Update::InputCapabilities(0, Ok(()))).unwrap();
     assert!(!ui.input_capability_ready);
-    ui.update(Update::InputCapabilities(2, Ok(false))).unwrap();
-    assert!(ui.input_capability_ready && ui.guarded_inputs);
-    ui.input_guards.insert("legacy".into(), None);
-    assert!(ui.input_guard("legacy").is_err());
+    let mut request = crate::test_http::accept(&listener, "GET /v1/info");
+    let response = r#"{"api":9}"#;
+    write!(
+        request.get_mut(),
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+        response.len()
+    )
+    .unwrap();
+    drop(request);
+    let failed = updates.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(
+        &failed.update,
+        Update::InputCapabilities(_, Err(_))
+    ));
+    ui.receive(failed).unwrap();
+    ui.go_live(None).unwrap();
+    for line in [
+        "keep me",
+        "/compact",
+        "/plan on",
+        "/model next",
+        "/fork test",
+        "/new",
+    ] {
+        ui.draft.set(line);
+        ui.send_line(line.into(), "queue").unwrap();
+        assert_eq!(&*ui.draft, line);
+    }
+    assert!(!ui.transition && ui.unconfirmed.is_empty());
+    let report = ui.reporter();
+    ui.action(Lane::Normal, move |_, _| {
+        report(Update::Print("done".into()));
+        Ok(None)
+    });
+    assert!(matches!(
+        drained(&ui, &listener, &updates).update,
+        Update::Print(_)
+    ));
 }
 
 #[test]
@@ -4616,7 +4634,6 @@ fn guarded_fork_retry_refuses_a_replaced_target() {
         serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"source"})).unwrap(),
         Args::default(), String::new(), sender);
     ui.live = true;
-    ui.guarded_inputs = true;
     ui.last_message = 1;
     let respond = |reader: &mut std::io::BufReader<std::os::unix::net::UnixStream>,
                    status: &str,
@@ -4686,109 +4703,59 @@ fn guarded_fork_retry_refuses_a_replaced_target() {
 }
 
 #[test]
-fn legacy_input_omits_the_guard_on_the_wire() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let client = Client::new(
-        ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
-        "test",
-    );
-    let worker = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
-        let mut line = String::new();
-        loop {
-            line.clear();
-            std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-        }
-        let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut reader)
-            .into_iter()
-            .next()
-            .unwrap()
-            .unwrap();
-        assert!(body.get("expected_incarnation").is_none());
-        write!(
-            socket,
-            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        )
-        .unwrap();
-    });
-    let input = Input {
-        id: "stable".into(),
-        text: "hello".into(),
-        mode: "queue".into(),
-        ..Default::default()
-    };
-    assert!(
-        submit_input(&client, "abc", &input, None)
-            .unwrap()
-            .is_none()
-    );
-    worker.join().unwrap();
-}
-
-#[test]
-fn setup_commands_use_the_selected_incarnation_or_legacy_shape() {
-    for guarded in [false, true] {
-        for (line, kind, observer, models) in [
-            ("hello", "control.claim", true, false),
-            ("/plan on", "planning.set", false, false),
-            ("/model chosen", "settings.change", false, true),
-            ("/effort high", "settings.change", false, true),
-            ("/provider test model", "settings.change", false, true),
-        ] {
-            let app = test_app();
-            let (client, worker) = one_command("200 OK", "{}", models.then_some("{}"));
-            let (sender, _updates) = mpsc::sync_channel(8);
-            let info = serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"selected"})).unwrap();
-            let mut ui = Ui::new(&app, client, info, Args::default(), String::new(), sender);
-            ui.live = true;
-            ui.guarded_inputs = guarded;
-            ui.controller = if observer { "other" } else { "test-client" }.into();
-            ui.draft.set(line);
-            ui.send_line(line.into(), "queue").unwrap();
-            let body = worker.join().unwrap();
-            assert_eq!(body["type"], kind, "{line}");
-            assert_eq!(
-                body.get("expected_incarnation")
-                    .and_then(serde_json::Value::as_str),
-                guarded.then_some("selected"),
-                "{line}"
-            );
-            if observer {
-                assert_eq!(&*ui.draft, line);
-            }
+fn setup_commands_use_the_selected_incarnation() {
+    for (line, kind, observer, models) in [
+        ("hello", "control.claim", true, false),
+        ("/plan on", "planning.set", false, false),
+        ("/model chosen", "settings.change", false, true),
+        ("/effort high", "settings.change", false, true),
+        ("/provider test model", "settings.change", false, true),
+    ] {
+        let app = test_app();
+        let (client, worker) = one_command("200 OK", "{}", models.then_some("{}"));
+        let (sender, _updates) = mpsc::sync_channel(8);
+        let info = serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"selected"})).unwrap();
+        let mut ui = Ui::new(&app, client, info, Args::default(), String::new(), sender);
+        ui.live = true;
+        ui.controller = if observer { "other" } else { "test-client" }.into();
+        ui.draft.set(line);
+        ui.send_line(line.into(), "queue").unwrap();
+        let body = worker.join().unwrap();
+        assert_eq!(body["type"], kind, "{line}");
+        assert_eq!(
+            body.get("expected_incarnation")
+                .and_then(serde_json::Value::as_str),
+            Some("selected"),
+            "{line}"
+        );
+        if observer {
+            assert_eq!(&*ui.draft, line);
         }
     }
 }
 
 #[test]
 fn setup_target_claims_use_the_returned_incarnation() {
-    for guarded in [false, true] {
-        let app = test_app();
-        let (client, worker) = one_command("200 OK", "{}", None);
-        let (sender, received) = mpsc::sync_channel(8);
-        let mut ui = Ui::new(&app, client, serde_json::from_value(serde_json::json!({"id":"old","cwd":"/","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"old"})).unwrap(), Args::default(), String::new(), sender);
-        ui.guarded_inputs = guarded;
-        let target: SessionInfo = serde_json::from_value(serde_json::json!({"id":"new","cwd":"/","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"target"})).unwrap();
-        ui.navigate(move |_, _| Ok(Some(target))).unwrap();
-        let body = worker.join().unwrap();
-        assert_eq!(body["type"], "control.claim");
-        assert_eq!(
-            body.get("expected_incarnation")
-                .and_then(serde_json::Value::as_str),
-            guarded.then_some("target")
-        );
-        assert!(matches!(
-            received
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .update,
-            Update::Finished(_)
-        ));
-    }
+    let app = test_app();
+    let (client, worker) = one_command("200 OK", "{}", None);
+    let (sender, received) = mpsc::sync_channel(8);
+    let mut ui = Ui::new(&app, client, serde_json::from_value(serde_json::json!({"id":"old","cwd":"/","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"old"})).unwrap(), Args::default(), String::new(), sender);
+    let target: SessionInfo = serde_json::from_value(serde_json::json!({"id":"new","cwd":"/","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"target"})).unwrap();
+    ui.navigate(move |_, _| Ok(Some(target))).unwrap();
+    let body = worker.join().unwrap();
+    assert_eq!(body["type"], "control.claim");
+    assert_eq!(
+        body.get("expected_incarnation")
+            .and_then(serde_json::Value::as_str),
+        Some("target")
+    );
+    assert!(matches!(
+        received
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .update,
+        Update::Finished(_)
+    ));
 }
 
 #[test]
@@ -4796,11 +4763,10 @@ fn stale_input_guards_are_pruned_but_uncertain_inputs_remain() {
     let app = test_app();
     let mut ui = test_ui(&app);
     ui.unconfirmed.push(("uncertain".into(), "text".into()));
-    ui.input_guards
-        .insert("uncertain".into(), Some("old".into()));
+    ui.input_guards.insert("uncertain".into(), "old".into());
     for index in 0..100 {
         let id = format!("refused-{index}");
-        ui.input_guards.insert(id.clone(), Some("old".into()));
+        ui.input_guards.insert(id.clone(), "old".into());
         ui.failed(
             &Error::Client(ev_client::Error::Refused {
                 status: 409,
@@ -4817,7 +4783,7 @@ fn stale_input_guards_are_pruned_but_uncertain_inputs_remain() {
         .unwrap();
     }
     assert_eq!(ui.input_guards.len(), 2);
-    assert_eq!(ui.input_guards["uncertain"].as_deref(), Some("old"));
+    assert_eq!(ui.input_guards["uncertain"], "old");
 }
 
 #[test]
@@ -4828,14 +4794,10 @@ fn queued_setup_does_not_run_after_connection_loss() {
     listener.set_nonblocking(true).unwrap();
     let app = test_app();
     let (sender, received) = mpsc::sync_channel(8);
-    let info = serde_json::from_value(
-        serde_json::json!({"id":"abc","cwd":"/","status":"idle","updated":"2026-10-23T00:00:00Z"}),
-    )
-    .unwrap();
     let mut ui = Ui::new(
         &app,
         Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
-        info,
+        test_session(),
         Args::default(),
         String::new(),
         sender,

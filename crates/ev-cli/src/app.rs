@@ -384,14 +384,7 @@ impl App {
     ) -> Result<Located> {
         let scan_local = if ev_protocol::peer::valid_session(reference) {
             match client.session(reference) {
-                Ok(session) if session.id == reference => {
-                    return Ok((client, session, remote.to_owned()));
-                }
-                Ok(_) => {
-                    return Err(Error::Message(format!(
-                        "the server returned a different session for {reference:?}"
-                    )));
-                }
+                Ok(session) => return Ok((client, session, remote.to_owned())),
                 Err(ev_client::Error::Refused {
                     status: 404, code, ..
                 }) if code == "not_found" => false,
@@ -454,6 +447,7 @@ impl App {
     }
 
     pub fn create(&self, client: &Client, args: &Args) -> Result<SessionInfo> {
+        require_session_inputs(client)?;
         if args.has("input") || args.pod() {
             return crate::volumes::create(client, args, self.local_client(client));
         }
@@ -666,6 +660,20 @@ impl App {
         }
     }
 
+    fn session_servers(&self, remote: &str) -> Result<Vec<ev_client::Server>> {
+        let client = self.connect_for_read(remote)?;
+        if remote.is_empty() {
+            return Ok(ev_client::discover(&client)?);
+        }
+        Ok(vec![ev_client::Server {
+            machine: remote.into(),
+            local: self.local_client(&client),
+            client,
+            host: None,
+            build: String::new(),
+        }])
+    }
+
     fn sessions(input: &[String]) -> Result<()> {
         if let Some(("delete", rest)) = input
             .split_first()
@@ -684,18 +692,7 @@ impl App {
         let search = args.get("search").trim();
         let matches = crate::selection::search_phrase(search);
         let statuses = session_statuses(&args)?;
-        let client = app.connect_for_read(args.get("remote"))?;
-        let servers = if args.get("remote").is_empty() {
-            ev_client::discover(&client)?
-        } else {
-            vec![ev_client::Server {
-                machine: args.get("remote").into(),
-                client: client.clone(),
-                local: app.local_client(&client),
-                host: None,
-                build: String::new(),
-            }]
-        };
+        let servers = app.session_servers(args.get("remote"))?;
         let mut out = std::io::stdout().lock();
         let layout = (out.is_terminal() && !args.flag("plain"))
             .then(|| terminal::SessionRows::for_stdout(&out, search));
@@ -980,13 +977,13 @@ impl App {
             }
             let reference = args.words.first().map_or("last", String::as_str);
             let (client, mut session, machine) = app.locate(&args, reference)?;
+            if !args.flag("observe") {
+                require_session_inputs(&client)?;
+            }
             if let Some(change) = settings_change(&args) {
-                let resume = resume_command(&args, &session.id);
-                let expected =
-                    expected_incarnation(&client, session.incarnation.as_deref(), &resume)?;
-                configure(&client, &session.id, change, expected)?;
+                configure(&client, &session.id, change, session_incarnation(&session)?)?;
                 let updated = client.session(&session.id)?;
-                if expected.is_some() && updated.incarnation != session.incarnation {
+                if updated.incarnation != session.incarnation {
                     return Err(Error::Message(
                         "session changed while applying settings".into(),
                     ));
@@ -1288,7 +1285,12 @@ fn run_turn(
         mode: "queue".into(),
         ..Input::default()
     };
-    let expected = expected_incarnation(client, session.incarnation.as_deref(), &resume)?;
+    // New sessions were checked before creation. A lookup can select a different peer.
+    if args.continues() {
+        require_session_inputs(client).map_err(|error| with_outcome(error, false, &resume))?;
+    }
+    let expected =
+        session_incarnation(session).map_err(|error| with_outcome(error, false, &resume))?;
     if args.continues()
         && let Some(change) = settings_change(args)
     {
@@ -1311,33 +1313,16 @@ fn run_turn(
     result
 }
 
-fn expected_incarnation<'a>(
-    client: &Client,
-    incarnation: Option<&'a str>,
-    resume: &str,
-) -> Result<Option<&'a str>> {
-    let info = client
-        .info()
-        .map_err(|error| with_outcome(error.into(), false, resume))?;
-    if info
-        .capabilities
-        .iter()
-        .any(|cap| cap == ev_protocol::SESSION_INPUTS_CAPABILITY)
-    {
-        return incarnation
-            .filter(|value| !value.trim().is_empty())
-            .map(Some)
-            .ok_or_else(|| {
-                Error::Turn(
-                    "failed".into(),
-                    format!(
-                        "the session has no incarnation; {}",
-                        outcome_context(false, resume)
-                    ),
-                )
-            });
-    }
-    Ok(None)
+/// API 9 remains readable. Writing input also needs guarded setup and receipts.
+pub(crate) fn require_session_inputs(client: &Client) -> Result<()> {
+    client.info()?.require_session_inputs()?;
+    Ok(())
+}
+
+pub(crate) fn session_incarnation(session: &SessionInfo) -> Result<&str> {
+    session.incarnation.as_deref().filter(|value| !value.trim().is_empty()).ok_or_else(|| {
+        Error::Message("this session has no incarnation. Use ev resume --observe to read it or start a new session".into())
+    })
 }
 
 /// Applies the session flags over the server's defaults.
@@ -1392,17 +1377,13 @@ fn settings_change(args: &Args) -> Option<command::Configure> {
     (change != command::Configure::default()).then_some(change)
 }
 
-pub(crate) fn claim(client: &Client, session: &str, expected: Option<&str>) -> Result<()> {
-    if let Some(incarnation) = expected {
-        client.command(
-            session,
-            &SessionCommand::Claim(command::Claim {
-                expected_incarnation: Some(incarnation.to_owned()),
-            }),
-        )?;
-    } else {
-        client.claim(session)?;
-    }
+pub(crate) fn claim(client: &Client, session: &str, expected: &str) -> Result<()> {
+    client.command(
+        session,
+        &SessionCommand::Claim(command::Claim {
+            expected_incarnation: Some(expected.to_owned()),
+        }),
+    )?;
     Ok(())
 }
 
@@ -1410,9 +1391,9 @@ fn configure(
     client: &Client,
     session: &str,
     mut change: command::Configure,
-    expected: Option<&str>,
+    expected: &str,
 ) -> Result<()> {
-    change.expected_incarnation = expected.map(str::to_owned);
+    change.expected_incarnation = Some(expected.to_owned());
     let change = SessionCommand::Configure(change);
     // Check the provider before taking control. The claim and both
     // configuration attempts must refer to the same session.
@@ -1726,48 +1707,53 @@ const REMOTE_SUBMIT_BOUND: Duration = Duration::from_secs(120);
 const SUBMIT_PAUSE: Duration = Duration::from_millis(500);
 
 /// Sends `input` until the server confirms it or has stayed out of reach
-/// for `bound`, or `REMOTE_SUBMIT_BOUND` without one. The server accepts an
-/// input id once, so a fenced request whose answer was lost is sent again
-/// unchanged. An unfenced ambiguous request is not resent. A signal ends the
+/// for `bound`, or `REMOTE_SUBMIT_BOUND` without one. Keep the input and
+/// both guards unchanged when a response is lost. A signal ends the
 /// wait between attempts so `stop_turn` can run. The follow loop resumes
 /// from its cursor if the server drops the stream in the meantime.
-fn submit_until<'a>(
+fn submit_until(
     client: &Client,
     session: &str,
     input: &Input,
-    options: impl Into<ev_client::SubmitOptions<'a>>,
+    expected: &str,
+    plan_lineage: Option<&str>,
     bound: Option<Duration>,
     resume: &str,
 ) -> Result<()> {
-    let options = options.into();
-    let expected = options.expected_incarnation;
+    let options = ev_client::SubmitOptions {
+        expected_incarnation: Some(expected),
+        plan_lineage,
+    };
     let bound = bound.unwrap_or(REMOTE_SUBMIT_BOUND);
     let mut lost = None;
     let mut uncertain = false;
     loop {
-        let failure = match client.submit_with_outcome(session, input, options) {
-            Ok(_) => return Ok(()),
-            Err(failure) => failure,
+        let Err(failure) = client.submit_with_outcome(session, input, options) else {
+            return Ok(());
         };
         uncertain |= failure.uncertain;
+        // Another payload owns a conflicting ID. Its status cannot prove acceptance.
         if uncertain
-            && let Some(incarnation) = expected
+            && failure.error.reason() != Some("input_id_conflict")
             && let Ok(status) = client.input_status(session, &input.id)
         {
-            if status.incarnation.as_deref() == Some(incarnation)
-                && options
-                    .plan_lineage
-                    .is_none_or(|lineage| status.lineage == lineage)
+            if status.incarnation.as_deref() != Some(expected)
+                || plan_lineage.is_some_and(|lineage| status.lineage != lineage)
             {
-                return Ok(());
+                return Err(with_outcome(
+                    Error::Message(
+                        "input status belongs to another session incarnation or lineage".into(),
+                    ),
+                    true,
+                    resume,
+                ));
             }
-            return Err(with_outcome(
-                Error::Message(
-                    "input status belongs to another session incarnation or lineage".into(),
-                ),
-                true,
-                resume,
-            ));
+            return match status.state {
+                command::InputState::Queued | command::InputState::Delivered { .. } => Ok(()),
+                command::InputState::Discarded { .. } | command::InputState::Consumed { .. } => {
+                    Err(discarded_input())
+                }
+            };
         }
         let finish = |error| {
             if uncertain {
@@ -1777,10 +1763,7 @@ fn submit_until<'a>(
             }
         };
         let error = failure.error;
-        if (uncertain && !options.is_guarded())
-            || !error.transient()
-            || STOPPING.load(Ordering::Acquire)
-        {
+        if !error.transient() || STOPPING.load(Ordering::Acquire) {
             return Err(finish(error.into()));
         }
         server_lost(&mut lost, &error.to_string(), Some(bound), resume).map_err(finish)?;
@@ -1791,12 +1774,16 @@ fn submit_until<'a>(
     }
 }
 
+fn discarded_input() -> Error {
+    Error::Turn("discarded".into(), "the input did not run".into())
+}
+
 #[derive(Clone, Copy)]
 struct TurnSubmission<'a> {
     input: &'a Input,
     plan: bool,
     guard: &'a Once,
-    expected: Option<&'a str>,
+    expected: &'a str,
 }
 
 /// Submits the input once the history is read, and returns once the turn and
@@ -1810,13 +1797,8 @@ fn follow_turn(
     bound: Option<Duration>,
     mut observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
 ) -> Result<()> {
-    let TurnSubmission {
-        input,
-        plan,
-        guard,
-        expected,
-    } = submission;
-    claim(client, session, expected)?;
+    let input = submission.input;
+    claim(client, session, submission.expected)?;
     let mut submitted = false;
     let mut delivered = false;
     let mut lost = None;
@@ -1844,6 +1826,15 @@ fn follow_turn(
                 )
             })?;
         }
+        // Earlier turns inform admission but can never be this prompt's answer.
+        if !submitted {
+            if event.kind == TYPE_LIVE {
+                submission.start(client, session, &state, outage, bound, resume)?;
+                history.submitted(submission.expected, state.last_seq);
+                submitted = true;
+            }
+            return Ok(false);
+        }
         if history
             .replaying(&event, &state, &input.id)
             .map_err(|message| {
@@ -1867,26 +1858,6 @@ fn follow_turn(
             _ => {}
         }
         match event.kind.as_str() {
-            TYPE_LIVE if !submitted => {
-                verify_incarnation(&state, expected, resume)?;
-                submitted = true;
-                // the claim keeps other clients out, so work that got in
-                // before it shows here: fail closed, as ask's check would.
-                if occupied(&state) {
-                    let why = format!(
-                        "other work reached the session first; ev ask --id needs it idle; {resume} shows it"
-                    );
-                    return Err(Error::Turn("busy".into(), why));
-                }
-                let mut sent = Ok(());
-                guard.call_once(|| {
-                    sent = plan_and_submit(client, session, input, plan, expected, bound, resume);
-                });
-                sent?;
-                if let Some(incarnation) = expected {
-                    history.submitted(incarnation, state.last_seq);
-                }
-            }
             ev_protocol::TYPE_CHILD_ACTIVITY => {
                 if let Some(activity) = &event.child_activity {
                     say!("{}", crate::terminal::child_activity(activity));
@@ -1900,10 +1871,7 @@ fn follow_turn(
                     .as_ref()
                     .is_some_and(|discard| discard.input == input.id) =>
             {
-                return Err(Error::Turn(
-                    "discarded".into(),
-                    "the input did not run".into(),
-                ));
+                return Err(discarded_input());
             }
             TYPE_TURN_END if owned => {
                 observe(&event)?;
@@ -1927,21 +1895,52 @@ fn follow_turn(
     follow_result(followed, ended, submitted, resume)
 }
 
-fn verify_incarnation(
-    state: &ev_protocol::State,
-    expected: Option<&str>,
-    resume: &str,
-) -> Result<()> {
-    if expected.is_some() && state.session.incarnation.as_deref() != expected {
-        return Err(Error::Turn(
-            "reset".into(),
-            format!(
-                "the session incarnation changed; {}",
-                outcome_context(false, resume)
-            ),
-        ));
+impl TurnSubmission<'_> {
+    fn start(
+        self,
+        client: &Client,
+        session: &str,
+        state: &ev_protocol::State,
+        reconnected: bool,
+        bound: Option<Duration>,
+        resume: &str,
+    ) -> Result<()> {
+        let not_sent = |error| with_outcome(error, false, resume);
+        if state.session.incarnation.as_deref() != Some(self.expected) {
+            return Err(not_sent(Error::Turn(
+                "reset".into(),
+                "the session incarnation changed".into(),
+            )));
+        }
+        if state.seen(&self.input.id) {
+            return Err(not_sent(Error::Message(
+                "this input ID is already recorded".into(),
+            )));
+        }
+        // Work that got in before the claim is visible only after replay.
+        if occupied(state) {
+            let why = format!(
+                "other work reached the session first; ev ask --id needs it idle; {resume} shows it"
+            );
+            return Err(Error::Turn("busy".into(), why));
+        }
+        if reconnected {
+            require_session_inputs(client).map_err(not_sent)?;
+        }
+        let mut sent = Ok(());
+        self.guard.call_once(|| {
+            sent = plan_and_submit(
+                client,
+                session,
+                self.input,
+                self.plan,
+                self.expected,
+                bound,
+                resume,
+            );
+        });
+        sent
     }
-    Ok(())
 }
 
 fn follow_result(
@@ -2047,13 +2046,13 @@ fn plan_and_submit(
     session: &str,
     input: &Input,
     plan: bool,
-    expected: Option<&str>,
+    expected: &str,
     bound: Option<Duration>,
     resume: &str,
 ) -> Result<()> {
-    let lineage = if plan && expected.is_some() {
+    let lineage = if plan {
         let planning = SessionCommand::Planning(command::Planning {
-            expected_incarnation: expected.map(str::to_owned),
+            expected_incarnation: Some(expected.to_owned()),
             enabled: true,
         });
         let accepted = client.command(session, &planning).map_err(|error| {
@@ -2072,11 +2071,6 @@ fn plan_and_submit(
                 })?,
         )
     } else {
-        if plan && let Err(error) = client.set_planning(session, true) {
-            return Err(Error::Message(format!(
-                "cannot enter Plan mode: {error}; the prompt was not sent"
-            )));
-        }
         None
     };
     UNDELIVERED.store(true, Ordering::Release);
@@ -2084,10 +2078,8 @@ fn plan_and_submit(
         client,
         session,
         input,
-        ev_client::SubmitOptions {
-            expected_incarnation: expected,
-            plan_lineage: lineage.as_deref(),
-        },
+        expected,
+        lineage.as_deref(),
         bound,
         resume,
     )

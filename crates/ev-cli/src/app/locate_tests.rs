@@ -148,17 +148,12 @@ fn exact_does_not_retry_real_errors_or_accept_mismatched_rows() {
             Err(Error::Client(ev_client::Error::Refused { status: 400, .. }))
         ));
     }
-    for body in ["{", r#"{"status":"idle"}"#] {
+    for body in ["{", r#"{"status":"idle"}"#, &row(OTHER).to_string()] {
         assert!(matches!(
             locate(vec![exact("200 OK", &body)], "fixture", ID),
             Err(Error::Client(ev_client::Error::Decode(_)))
         ));
     }
-    let mismatch = locate(vec![exact("200 OK", &row(OTHER))], "fixture", ID).unwrap_err();
-    assert_eq!(
-        mismatch.to_string(),
-        format!("the server returned a different session for {ID:?}")
-    );
 }
 
 #[test]
