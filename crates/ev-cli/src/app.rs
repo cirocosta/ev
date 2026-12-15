@@ -1797,7 +1797,7 @@ fn submit_until(
     let mut lost = None;
     let mut uncertain = false;
     loop {
-        let Err(failure) = client.submit_with_outcome(session, input, options) else {
+        let Err(failure) = client.submit(session, input, options) else {
             return Ok(());
         };
         uncertain |= failure.uncertain;

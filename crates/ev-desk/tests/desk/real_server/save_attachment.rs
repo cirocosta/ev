@@ -139,6 +139,7 @@ fn exercise_preview(
                 attachments: attachments.clone(),
                 ..Input::default()
             },
+            None,
         )
         .unwrap();
     tokio::runtime::Handle::current().block_on(timeout_chat(chat, work, &expected, &before));

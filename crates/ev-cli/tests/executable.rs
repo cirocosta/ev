@@ -1672,8 +1672,8 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
         mode: "queue".into(),
         ..Default::default()
     };
-    client.submit(&target, &input).unwrap();
-    client.submit(&target, &input).unwrap();
+    client.submit(&target, &input, None).unwrap();
+    client.submit(&target, &input, None).unwrap();
     provider.join().unwrap(); // both real provider requests included the inherited user message.
     let fork_path = root.join("state/sessions").join(format!("{target}.jsonl"));
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1988,6 +1988,7 @@ fn submit(client: &Client, session: &str, prompt: &str) {
                 mode: "queue".into(),
                 ..ev_protocol::Input::default()
             },
+            None,
         )
         .unwrap();
 }

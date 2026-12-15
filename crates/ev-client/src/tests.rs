@@ -1189,7 +1189,9 @@ fn session_changes_are_commands() {
         })
         .unwrap();
     client.voice_action(&crate::VoiceAction::Mute).unwrap();
-    client.submit(s, &ev_protocol::Input::default()).unwrap();
+    client
+        .submit(s, &ev_protocol::Input::default(), None)
+        .unwrap();
     client.discard(s, "i").unwrap();
     client.set_planning(s, true).unwrap();
     let requests = task.join().unwrap();
@@ -1252,7 +1254,8 @@ fn planning_implementation_transport_retries_exact_snapshot_without_mode_fallbac
         }),
         ..Default::default()
     };
-    let expected = input.clone();
+    let mut expected = ev_protocol::command::InputCommand::from(&input);
+    expected.expected_incarnation = Some("inc".into());
     let server = std::thread::spawn(move || {
         let mut bodies = Vec::new();
         for attempt in 0..2 {
@@ -1277,7 +1280,7 @@ fn planning_implementation_transport_retries_exact_snapshot_without_mode_fallbac
             reader.read_exact(&mut body).unwrap();
             assert_eq!(
                 serde_json::from_slice::<ev_protocol::command::Command>(&body).unwrap(),
-                ev_protocol::command::Command::Input((&expected).into())
+                ev_protocol::command::Command::Input(expected.clone())
             );
             bodies.push(body);
             if attempt == 1 {
@@ -1287,7 +1290,7 @@ fn planning_implementation_transport_retries_exact_snapshot_without_mode_fallbac
         }
         assert_eq!(bodies[0], bodies[1]);
     });
-    assert!(client.submit("s", &input).is_err());
+    assert!(client.submit("s", &input, Some("inc")).is_err());
     server.join().unwrap();
 }
 
@@ -1364,10 +1367,9 @@ fn submit_and_claim_retry_a_proxy_status_with_the_same_input() {
     );
     let input = Input {
         id: "stable".into(),
-        text: "hi".into(),
         ..Default::default()
     };
-    client.submit("s", &input).unwrap();
+    client.submit("s", &input, Some("inc")).unwrap();
     client.claim("s").unwrap();
     let seen = server.join().unwrap();
     assert_eq!(seen.len(), 4);
@@ -1377,19 +1379,17 @@ fn submit_and_claim_retry_a_proxy_status_with_the_same_input() {
 }
 
 #[test]
-fn submit_gives_up_on_a_proxy_status_after_its_attempts() {
+fn unfenced_submit_stops_after_one_proxy_failure() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let client = Client::new(
         Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
         "cli",
     );
-    let server = answer_in_turn(listener, vec![Some("504 Gateway Timeout"); 3]);
-    let error = client.submit("s", &Input::default()).unwrap_err();
-    assert!(
-        matches!(error, Error::Refused { status: 504, .. }),
-        "{error}"
-    );
-    assert_eq!(server.join().unwrap().len(), 3);
+    let server = answer_in_turn(listener, vec![Some("504 Gateway Timeout")]);
+    let error = client.submit("s", &Input::default(), None).unwrap_err();
+    assert!(error.uncertain);
+    assert!(matches!(error.error, Error::Refused { status: 504, .. }));
+    assert_eq!(server.join().unwrap().len(), 1);
 }
 
 /// Runs an async transport call to its end on a runtime of its own.
@@ -1428,11 +1428,10 @@ fn async_command_retries_send_identical_bodies() {
     );
     let input = Input {
         id: "stable".into(),
-        text: "hi".into(),
         ..Default::default()
     };
     block_on(async {
-        transport.submit("s", &input).await.unwrap();
+        transport.submit("s", &input, Some("inc")).await.unwrap();
         transport.claim("s").await.unwrap();
         assert!(matches!(
             transport.discard("s", &input.id).await,
@@ -1448,7 +1447,9 @@ fn async_command_retries_send_identical_bodies() {
         ));
     });
     let seen = server.join().unwrap();
-    let submit = encode(&Command::Input((&input).into())).unwrap();
+    let mut wire_input = command::InputCommand::from(&input);
+    wire_input.expected_incarnation = Some("inc".into());
+    let submit = encode(&Command::Input(wire_input)).unwrap();
     let claim = br#"{"type":"control.claim"}"#;
     let discard = br#"{"type":"input.discard","input":"stable"}"#;
     let expected: [&[u8]; 10] = [
@@ -2301,7 +2302,7 @@ fn guarded_input_retries_frozen_body_and_rejects_malformed_success() {
     ]);
     assert_eq!(
         client
-            .submit_with_outcome("s", &input, Some("inc"))
+            .submit("s", &input, Some("inc"))
             .unwrap()
             .input
             .unwrap()
@@ -2310,7 +2311,7 @@ fn guarded_input_retries_frozen_body_and_rejects_malformed_success() {
     );
     let transport = client.transport().unwrap();
     assert_eq!(
-        block_on(transport.submit_with_outcome("s", &input, Some("inc")))
+        block_on(transport.submit("s", &input, Some("inc")))
             .unwrap()
             .input
             .unwrap()
@@ -2319,12 +2320,12 @@ fn guarded_input_retries_frozen_body_and_rejects_malformed_success() {
     );
     assert!(
         client
-            .submit_with_outcome("s", &input, Some("inc"))
+            .submit("s", &input, Some("inc"))
             .unwrap_err()
             .uncertain
     );
     assert!(
-        block_on(transport.submit_with_outcome("s", &input, Some("inc")))
+        block_on(transport.submit("s", &input, Some("inc")))
             .unwrap_err()
             .uncertain
     );
@@ -2407,9 +2408,9 @@ fn plan_submit_freezes_both_fences_and_requires_a_receipt() {
         (200, receipt.into()),
         (200, "{}".into()),
     ]);
-    client.submit_with_outcome("s", &input, options).unwrap();
+    client.submit("s", &input, options).unwrap();
     let transport = client.transport().unwrap();
-    let failure = block_on(transport.submit_with_outcome("s", &input, options)).unwrap_err();
+    let failure = block_on(transport.submit("s", &input, options)).unwrap_err();
     assert!(failure.uncertain);
     let seen = server.join().unwrap();
     assert!(seen.iter().all(|(_, _, body)| body == &seen[0].2));
@@ -2422,12 +2423,7 @@ fn plan_submit_freezes_both_fences_and_requires_a_receipt() {
         plan_lineage: Some(""),
         ..options
     };
-    assert!(
-        !client
-            .submit_with_outcome("s", &input, invalid)
-            .unwrap_err()
-            .uncertain
-    );
+    assert!(!client.submit("s", &input, invalid).unwrap_err().uncertain);
 }
 
 #[test]
@@ -2449,14 +2445,8 @@ fn plan_lineage_alone_permits_safe_retry_on_both_transports() {
         (502, String::new()),
         (200, receipt.into()),
     ]);
-    client.submit_with_outcome("s", &input, options).unwrap();
-    block_on(
-        client
-            .transport()
-            .unwrap()
-            .submit_with_outcome("s", &input, options),
-    )
-    .unwrap();
+    client.submit("s", &input, options).unwrap();
+    block_on(client.transport().unwrap().submit("s", &input, options)).unwrap();
     let seen = server.join().unwrap();
     assert_eq!(seen.len(), 4);
     assert!(seen.iter().all(|(_, _, body)| body == &seen[0].2));
@@ -2513,8 +2503,9 @@ fn strict_input_rejects_partial_modern_receipts_but_accepts_legacy() {
         lineage: "journal".into(),
         expected_planning: None,
     });
+    assert!(crate::inputs::accepted(br#"{"seq":4}"#, &ordinary, false).is_ok());
+    assert!(crate::inputs::accepted(br#"{"seq":4}"#, &plan, false).is_err());
     for command in [&ordinary, &plan] {
-        assert!(crate::inputs::accepted(br#"{"seq":4}"#, command, false).is_ok());
         assert!(
             crate::inputs::accepted(br#"{"seq":4,"lineage":"journal"}"#, command, false).is_err()
         );
@@ -2541,26 +2532,21 @@ fn strict_input_transports_keep_proxy_timeout_uncertain_after_conflict() {
     };
     assert!(
         client
-            .submit_with_outcome("s", &input, Some("inc"))
+            .submit("s", &input, Some("inc"))
             .unwrap_err()
             .uncertain
     );
     assert!(
-        block_on(
-            client
-                .transport()
-                .unwrap()
-                .submit_with_outcome("s", &input, Some("inc"))
-        )
-        .unwrap_err()
-        .uncertain
+        block_on(client.transport().unwrap().submit("s", &input, Some("inc")))
+            .unwrap_err()
+            .uncertain
     );
     let seen = server.join().unwrap();
     assert!(seen.iter().all(|(_, _, body)| body == &seen[0].2));
 }
 
 #[test]
-fn unfenced_outcome_submit_stops_on_proxy_timeout() {
+fn unfenced_submit_stops_on_proxy_timeout() {
     let timeout = r#"{"code":"timeout","error":"proxy timeout"}"#;
     let (client, server) = raw_server(vec![(408, timeout.into()), (408, timeout.into())]);
     let input = Input {
@@ -2568,21 +2554,35 @@ fn unfenced_outcome_submit_stops_on_proxy_timeout() {
         text: "work".into(),
         ..Default::default()
     };
+    assert!(client.submit("s", &input, None).unwrap_err().uncertain);
     assert!(
-        client
-            .submit_with_outcome("s", &input, None)
+        block_on(client.transport().unwrap().submit("s", &input, None))
             .unwrap_err()
             .uncertain
     );
-    assert!(
-        block_on(
-            client
-                .transport()
-                .unwrap()
-                .submit_with_outcome("s", &input, None)
-        )
-        .unwrap_err()
-        .uncertain
-    );
     assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[test]
+fn unfenced_submit_stops_after_a_lost_response_on_both_transports() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(
+        Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "cli",
+    );
+    let server = answer_in_turn(listener, vec![None, None]);
+    let input = Input {
+        id: "stable".into(),
+        text: "work".into(),
+        ..Default::default()
+    };
+    assert!(client.submit("s", &input, None).unwrap_err().uncertain);
+    assert!(
+        block_on(client.transport().unwrap().submit("s", &input, None))
+            .unwrap_err()
+            .uncertain
+    );
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].1, seen[1].1);
 }

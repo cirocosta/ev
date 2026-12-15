@@ -78,7 +78,7 @@ fn submit_input(
     plan: Option<(&str, bool)>,
 ) -> Result<Option<SessionInfo>> {
     client
-        .submit_with_outcome(
+        .submit(
             session,
             input,
             ev_client::SubmitOptions {

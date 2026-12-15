@@ -171,9 +171,7 @@ pub(crate) fn accepted(
     if null_receipt
         || (!blank
             && answer.input.is_none()
-            && (input.expected_incarnation.is_some()
-                || has_lineage
-                || (legacy_empty && plan_lineage.is_some())))
+            && (input.expected_incarnation.is_some() || has_lineage || plan_lineage.is_some()))
     {
         return Err(Error::Decode("missing input receipt".into()));
     }

@@ -356,7 +356,7 @@ async fn submit(
     failed: impl FnOnce(Error) -> RequestError,
 ) -> Result<Option<command::TitleEdit>, RequestError> {
     transport
-        .submit_with_outcome(session, &input, options)
+        .submit(session, &input, options)
         .await
         .map(|_| None)
         .map_err(|attempt| {

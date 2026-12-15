@@ -125,10 +125,9 @@ request. Keep the same ID and owner while resolving an uncertain send. A
 `404` means the journal currently lacks the ID. An in-flight request could
 still reach the owner.
 
-The Rust `Client::submit_with_outcome` and async `Transport` equivalent report
+The Rust `Client::submit` and async `Transport` equivalent report
 whether admission is uncertain. They retry a transient failure only with an
-incarnation or Plan lineage fence, using the same request and ID. The lower-level
-`submit` retains its explicitly unfenced retry behavior. Swift's `EvClient.input`
-returns `SessionInput`, and `sessionPage` returns `SessionPage`. Callers check
+incarnation or Plan lineage fence, using the same request and ID. Swift's
+`EvClient.input` returns `SessionInput`, and `sessionPage` returns `SessionPage`. Callers check
 capabilities and retain the original identity. The desktop and iOS clients keep
 uncertain sends for reconciliation.
