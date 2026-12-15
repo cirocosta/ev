@@ -3,8 +3,8 @@
 A native SwiftUI client for an ev server. It lists the server's sessions,
 follows a session's event stream live, and sends what a person sends:
 prompts (steer or queue), image attachments, approval decisions, answers
-to questions, and interrupts. It holds no state of its own beyond the
-server address and token.
+to questions, and interrupts. It also keeps local state, including server
+credentials, drafts, and pending operations for recovery.
 
 This is an experiment. It speaks [HTTP API](../../docs/http-api.md)
 version 9 and refuses other versions.
@@ -78,6 +78,20 @@ For development, the app also reads `EV_URL`, `EV_TOKEN`, and `EV_OPEN`
 SIMCTL_CHILD_EV_URL=http://127.0.0.1:7448 SIMCTL_CHILD_EV_TOKEN="$token" \
   xcrun simctl launch booted dev.cirocosta.ev.mobile
 ```
+
+## Recover a start
+
+If an unfinished start has saved words or photos that differ from the
+current draft, New Session offers **Resume** to retry the saved message,
+or **Use Draft** to choose the current draft and then tap **Start**. An
+empty draft takes the saved words and photos for editing. A pending photo
+start is offered only on its original server pairing.
+
+After a relaunch, opening a session may show a **Recovered message**.
+Tap **Review** to inspect it and choose **Send** or **Discard**. When the
+app lacks proof of the original session or Plan setup, **Copy to draft**
+replaces Send. The original stays saved until discarded. The app recognizes
+messages already accepted into the same session's journal.
 
 ## Format, lint, and check
 

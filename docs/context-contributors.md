@@ -47,6 +47,3 @@ needs no restart. Use a separate server with its own `EV_STATE`, as
   messages.
 - [tools.rs](../crates/ev-session/src/peers/tools.rs): the
   `session_context` tool.
-- [prompts.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/prompts.rs) and
-  [compaction.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/compaction.rs) in the
-  previous viewer: the Prompt view and the paused-compaction block.
