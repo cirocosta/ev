@@ -376,12 +376,6 @@ impl Session {
                 .expect("validated image width");
             attachment.height = u32::try_from(described["height"].as_u64().unwrap_or(0))
                 .expect("validated image height");
-            attachment.name = attachment
-                .name
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(100)
-                .collect();
         }
         Ok(())
     }

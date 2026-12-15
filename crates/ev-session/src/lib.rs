@@ -17,6 +17,7 @@ mod error;
 mod files;
 pub mod github;
 mod goals;
+mod input;
 pub mod jira;
 mod journal;
 mod lifecycle;
@@ -51,6 +52,7 @@ pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 use ev_protocol::{TYPE_LIVE, TYPE_TEXT};
 pub use files::{SkillRoot, file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
+pub use input::Admission;
 use journal::{AppendClass, Journal};
 use manager_state::ManagerState;
 pub(crate) use pods::{Compute, Pods};
@@ -2030,160 +2032,6 @@ impl Session {
             counted: self.counted.clone(),
         })
     }
-    pub fn submit(self: &Arc<Self>, client: &str, input: Input) -> Result<()> {
-        self.submit_input(client, input, None)
-    }
-
-    pub fn submit_plan_input(
-        self: &Arc<Self>,
-        client: &str,
-        input: Input,
-        lineage: &str,
-    ) -> Result<()> {
-        if input.implementation.is_some()
-            || input.plan_revision.is_some()
-            || input.review.is_some()
-            || input.resume.is_some()
-            || input.voice.is_some()
-            || input.compact
-            || (input.text.trim().is_empty() && input.attachments.is_empty())
-        {
-            return Err(SessionError::invalid(
-                "Plan input requires ordinary nonempty input",
-            ));
-        }
-        self.submit_input(client, input, Some(lineage))
-    }
-
-    fn prepare_input(input: &mut Input) -> Result<()> {
-        if input.mode != "steer" && input.mode != "queue" {
-            return Err(SessionError::invalid("input mode must be steer or queue"));
-        }
-        if input.text.len() > ev_protocol::MAX_INPUT_TEXT {
-            return Err(SessionError::invalid(
-                "input must have nonempty text or an attachment and fit within 1 MB",
-            ));
-        }
-        if let Some(review) = &input.review {
-            review.check().map_err(SessionError::invalid)?;
-            input.text = review.text();
-        }
-        // a voice delegation needs its text; acknowledging an empty one would lose it.
-        voice::prepare_voice_input(input)?;
-        // structured input expands into model text, so bound the final payload too.
-        if input.text.len() > ev_protocol::MAX_INPUT_TEXT {
-            return Err(SessionError::invalid("rendered input must fit within 1 MB"));
-        }
-        Ok(())
-    }
-
-    fn submit_input(
-        self: &Arc<Self>,
-        client: &str,
-        mut input: Input,
-        lineage: Option<&str>,
-    ) -> Result<()> {
-        validate_id(&input.id)?;
-        input.check_plan_revision().map_err(SessionError::invalid)?;
-        input
-            .check_implementation()
-            .map_err(SessionError::invalid)?;
-        input.check_compact().map_err(SessionError::invalid)?;
-        input.check_turn().map_err(SessionError::invalid)?;
-        // a remote parent's task and stop request arrive over the wire,
-        // which carries no `from`, as this client. any client may take
-        // that name, so `parent` only ever lowers trust below a person's.
-        if client == remote_children::parent_client(&self.id()) {
-            input.from = ev_protocol::INPUT_FROM_PARENT.into();
-        }
-        if input.implementation.is_some() {
-            return self.implement_plan(client, &input);
-        }
-        Self::prepare_input(&mut input)?;
-        if !input.compact && input.text.trim().is_empty() && input.attachments.is_empty() {
-            return Ok(());
-        }
-        if let Some(revision) = input.plan_revision.as_deref() {
-            return self.submit_plan_feedback(client, &input, revision);
-        }
-        self.resolve_attachments(&mut input)?;
-        if input.compact {
-            // the connection store reads files, so not under the lock; the
-            // turn checks the provider again.
-            let provider = lock(&self.inner)
-                .state
-                .view
-                .session
-                .settings
-                .provider
-                .clone();
-            self.check_provider_compacts(&provider)?;
-        }
-        let mut owner = lock(&self.inner);
-        let check_lineage = |owner: &Inner| {
-            if lineage.is_some_and(|expected| expected != owner.journal.lineage) {
-                Err(SessionError::conflict(
-                    "the Plan input belongs to another journal",
-                ))
-            } else {
-                Ok(())
-            }
-        };
-        check_lineage(&owner)?;
-        if let Some(seq) = owner.state.view.input_source(&input.id) {
-            return resubmitted_input(&owner, seq, &input, lineage.is_some());
-        }
-        if input.compact {
-            check_compact_request(&owner)?;
-        }
-        self.action(&owner, client)?;
-        if owner.broken.is_some() {
-            self.repair_storage(&mut owner)?;
-        }
-        check_lineage(&owner)?;
-        if let Some(seq) = owner.state.view.input_source(&input.id) {
-            return resubmitted_input(&owner, seq, &input, lineage.is_some());
-        }
-        if lineage.is_some()
-            && !owner
-                .state
-                .view
-                .planning
-                .as_ref()
-                .is_some_and(|mode| mode.enabled)
-        {
-            return Err(SessionError::conflict("Plan mode is no longer on"));
-        }
-        // any input clears a pause, so a resume may find its turn no longer
-        // paused; a retry of the one that cleared it returned above.
-        if input.resume.is_some()
-            && input.resume.as_deref() != owner.state.view.compaction_paused.as_deref()
-        {
-            return Err(SessionError::conflict(
-                "this input resumes a turn that is not the paused one",
-            ));
-        }
-        if input.mode == "steer" && owner.state.turn.is_some() && owner.state.human_shell_turn {
-            return Err(SessionError::conflict(
-                "a shell command cannot be steered; stop it or queue your message",
-            ));
-        }
-        // checked under the lock that ends a turn, so input bound to a turn
-        // is either queued before it ends, and withdrawn by its end, or
-        // refused here: it never waits to start a turn of its own.
-        if input.turn.is_some() && input.turn.as_deref() != owner.state.turn.as_deref() {
-            return Err(SessionError::steer_turn_mismatch());
-        }
-        let mut record = json!(input);
-        if lineage.is_some() {
-            record["plan_only"] = json!(true);
-        }
-        self.append(&mut owner, "input", "input", record, AppendClass::Normal)?;
-        self.changed.notify_all();
-        drop(owner);
-        self.start_turn();
-        Ok(())
-    }
     pub fn configure(&self, client: &str, change: Change) -> Result<()> {
         self.configure_checked(client, |_| Ok(change))
     }
@@ -3240,69 +3088,6 @@ fn durable_state(journal: &Journal) -> Result<AuthoritativeState> {
         state.apply_line(&journal::decode(line), line)?;
     }
     Ok(state)
-}
-
-/// A retry of the input recorded at `seq` succeeds without a second turn;
-/// reusing its id for other content is a conflict.
-/// Refuse a compaction request that could only fail or repeat one. The
-/// log's message count bounds what a compaction would see: it compacts
-/// at least 4 messages.
-fn check_compact_request(owner: &Inner) -> Result<()> {
-    if owner.state.view.messages < 4 {
-        return Err(SessionError::conflict(
-            "the conversation is too short to compact yet",
-        ));
-    }
-    if owner.state.queue().iter().any(|input| input.compact) {
-        return Err(SessionError::conflict("a compaction is already queued"));
-    }
-    if owner.compact_turn {
-        return Err(SessionError::conflict("a compaction is already running"));
-    }
-    Ok(())
-}
-
-fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
-    resubmitted_input(owner, seq, input, false)
-}
-
-fn resubmitted_input(owner: &Inner, seq: u64, input: &Input, plan_only: bool) -> Result<()> {
-    let recorded = usize::try_from(seq - 1)
-        .ok()
-        .and_then(|index| owner.journal.records(index).next())
-        .unwrap_or_default();
-    let recorded = &recorded["input"];
-    if plan_only && (recorded["plan_only"] != true || text(recorded, "id") != input.id) {
-        return Err(SessionError::conflict(
-            "this input id did not record a Plan-only input",
-        ));
-    }
-    if text(recorded, "id") != input.id {
-        // generated input cannot be an exact retry of saved-plan work.
-        if input.implementation.is_some() || input.plan_revision.is_some() {
-            return Err(SessionError::conflict(
-                "this input id already names a different request",
-            ));
-        }
-        // an input the journal holds elsewhere, as one a goal queued.
-        return Ok(());
-    }
-    let mut recorded: Input = serde_json::from_value(recorded.clone())?;
-    if input.review.is_some() && recorded.review == input.review {
-        // older servers recorded only the summary; review metadata is canonical.
-        recorded.text.clone_from(&input.text);
-    }
-    if recorded.from == ev_protocol::INPUT_FROM_HUMAN_SHELL {
-        return Err(SessionError::conflict(
-            "this input id already names a shell command",
-        ));
-    }
-    if recorded != *input {
-        return Err(SessionError::conflict(
-            "this input id was already submitted with other content; use a new id",
-        ));
-    }
-    Ok(())
 }
 
 /// Refuse a client other than the one controlling the session, if one does.

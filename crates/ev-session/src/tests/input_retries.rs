@@ -149,9 +149,23 @@ fn a_retried_image_input_succeeds_and_changed_metadata_conflicts() {
     let mut sent = input("look at this");
     sent.attachments
         .push(serde_json::from_value(session.put_blob(gif).unwrap()).unwrap());
-    session.submit("client", sent.clone()).unwrap();
+    let first = session
+        .submit_receipt("client", sent.clone(), None)
+        .unwrap()
+        .unwrap();
     done(&session);
-    session.submit("client", sent.clone()).unwrap();
+    fs::remove_file(
+        session
+            .blob_directory()
+            .join(&sent.attachments[0].reference),
+    )
+    .unwrap();
+    assert_eq!(
+        session
+            .submit_receipt("client", sent.clone(), None)
+            .unwrap(),
+        Some(first)
+    );
     assert_eq!(
         session
             .events()
@@ -302,6 +316,124 @@ fn a_retry_from_another_origin_is_refused_without_mutation() {
     let error = session.submit(&parent, task).unwrap_err();
     assert_eq!(error.code, crate::ErrorCode::Conflict);
     assert_eq!(session.events(), before);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn compact_retry_uses_durable_identity_before_provider_checks() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let sent = Input {
+        id: new_id(),
+        mode: "queue".into(),
+        compact: true,
+        ..Default::default()
+    };
+    append_event(&session, "input", "input", json!(sent));
+    let seq = lock(&session.inner)
+        .state
+        .view
+        .input_source(&sent.id)
+        .unwrap();
+    lock(&session.inner).state.view.session.settings.provider = "missing-provider".into();
+    let receipt = session
+        .submit_receipt("client", sent, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.seq, seq);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pending_image_retry_repairs_before_reading_missing_blob() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x21\xf9\x04\x01\x00\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+    let mut sent = input("look");
+    sent.attachments
+        .push(serde_json::from_value(session.put_blob(gif).unwrap()).unwrap());
+    lock(&session.inner).journal.fail_next_sync();
+    assert_eq!(
+        session
+            .submit_receipt("client", sent.clone(), None)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unavailable
+    );
+    assert_eq!(
+        session.input_status(&sent.id).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    let error = session
+        .submit_receipt("client", sent.clone(), Some("other"))
+        .unwrap_err();
+    assert_eq!(error.reason, Some("input_incarnation_mismatch"));
+    lock(&session.inner).controller = "other".into();
+    assert_eq!(
+        session
+            .submit_receipt("client", sent.clone(), None)
+            .unwrap_err()
+            .code,
+        ErrorCode::NotController
+    );
+    lock(&session.inner).controller.clear();
+    let mut changed = sent.clone();
+    changed.text = "different".into();
+    assert_eq!(
+        session
+            .submit_receipt("client", changed, None)
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    assert!(lock(&session.inner).journal.pending());
+    fs::remove_file(
+        session
+            .blob_directory()
+            .join(&sent.attachments[0].reference),
+    )
+    .unwrap();
+    let receipt = session
+        .submit_receipt("client", sent.clone(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.input_status(&sent.id).unwrap().seq, receipt.seq);
+    assert_eq!(session.event(receipt.seq).unwrap()["input"]["id"], sent.id);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pending_compaction_retry_repairs_before_provider_checks() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let sent = Input {
+        id: new_id(),
+        mode: "queue".into(),
+        compact: true,
+        ..Default::default()
+    };
+    {
+        let mut owner = lock(&session.inner);
+        owner.journal.fail_next_sync();
+        assert!(
+            session
+                .append(
+                    &mut owner,
+                    "input",
+                    "input",
+                    json!(sent),
+                    AppendClass::Normal
+                )
+                .is_err()
+        );
+        owner.state.view.session.settings.provider = "missing-provider".into();
+    }
+    let receipt = session
+        .submit_receipt("client", sent.clone(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.input_status(&sent.id).unwrap().seq, receipt.seq);
+    assert_eq!(session.event(receipt.seq).unwrap()["input"]["id"], sent.id);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
