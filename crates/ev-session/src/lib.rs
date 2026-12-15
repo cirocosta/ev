@@ -301,26 +301,32 @@ impl Manager {
         settings: Settings,
         parent: Option<Parent>,
     ) -> Result<Arc<Session>> {
-        let requested = parent
+        let machine = parent
             .as_ref()
-            .map(|parent| (parent.session.clone(), parent.call.clone()));
+            .map(|_| peers::machine_name(&self.config))
+            .unwrap_or_default();
         let session = self.create_raw(
-            json!({"id":id,"cwd":cwd,"settings":serde_json::to_value(settings)?,"parent":serde_json::to_value(parent)?}),
+            json!({"id":id,"cwd":cwd,"settings":settings,"parent":parent}),
             environment,
         )?;
         // the session a retry or a concurrent request created must be this
         // one; a child inherits its parent's project.
         let owner = lock(&session.inner);
         let header = &owner.state.session;
-        let parent = header["parent"].is_object().then(|| {
-            (
-                text(&header["parent"], "session").to_owned(),
-                text(&header["parent"], "call").to_owned(),
-            )
-        });
+        let same_parent = match (&parent, &owner.state.view.session.parent) {
+            (None, None) => true,
+            (Some(request), Some(recorded)) => {
+                let local = |name: &str| name.is_empty() || name.eq_ignore_ascii_case(&machine);
+                request.session == recorded.session
+                    && request.call == recorded.call
+                    && (request.machine.eq_ignore_ascii_case(&recorded.machine)
+                        || (local(&request.machine) && local(&recorded.machine)))
+            }
+            _ => false,
+        };
         if text(header, "cwd") != cwd
-            || parent != requested
-            || (requested.is_none() && header["project_id"].is_string())
+            || !same_parent
+            || (parent.is_none() && header["project_id"].is_string())
             || header["general"].as_bool().unwrap_or(false)
             || header["workspace"].is_object()
             || header["volume"].is_object()
@@ -483,7 +489,7 @@ impl Manager {
         let id = text(description, "id").to_owned();
         validate_id(&id)?;
         let cwd = text(description, "cwd");
-        if !Path::new(cwd).is_absolute() || (!managed(description) && !Path::new(cwd).is_dir()) {
+        if !Path::new(cwd).is_absolute() {
             return Err(SessionError::invalid(
                 "session directory must be an existing absolute directory",
             ));
@@ -501,9 +507,14 @@ impl Manager {
         }
         Ok(id)
     }
-    /// Fill in the instructions, skills, and repository of an unmanaged
-    /// session from its directory.
+    /// Only a new journal needs its workspace to still exist. A retry
+    /// can recover the original session after the directory has gone.
     fn discover(&self, description: &mut Value) -> Result<()> {
+        if !managed(description) && !Path::new(text(description, "cwd")).is_dir() {
+            return Err(SessionError::invalid(
+                "session directory must be an existing absolute directory",
+            ));
+        }
         self.discover_with(description, |cwd| self.origins.origin(cwd))
     }
     /// `discover`, with `origin` answering for the repository.

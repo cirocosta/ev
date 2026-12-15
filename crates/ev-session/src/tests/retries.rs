@@ -444,6 +444,60 @@ fn a_retried_create_must_ask_for_the_same_session() {
 }
 
 #[test]
+fn creation_retry_checks_parent_machine_even_after_the_directory_is_gone() {
+    let root = std::env::temp_dir().join(format!("ev-create-{}", new_id()));
+    let cwd = root.join("workspace");
+    fs::create_dir_all(&cwd).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.machine = Some(Arc::new(|| "here".into()));
+    let parent_id = new_id();
+    let child_id = new_id();
+    let create = |manager: &Manager, id: &str, machine: &str| {
+        let parent = Parent {
+            session: parent_id.clone(),
+            call: "call".into(),
+            machine: machine.into(),
+        };
+        manager.create(
+            id,
+            cwd.to_str().unwrap(),
+            vec![],
+            settings_for_test(),
+            Some(parent),
+        )
+    };
+    let manager = Manager::open(config.clone()).unwrap();
+    manager
+        .create(
+            &parent_id,
+            cwd.to_str().unwrap(),
+            vec![],
+            settings_for_test(),
+            None,
+        )
+        .unwrap();
+    let local_child = new_id();
+    create(&manager, &local_child, "").unwrap();
+    create(&manager, &local_child, "HERE").unwrap();
+    create(&manager, &child_id, "remote-a").unwrap();
+    fs::remove_dir(&cwd).unwrap();
+    let check = |manager: &Manager| {
+        create(manager, &child_id, "REMOTE-A").unwrap();
+        let wrong = create(manager, &child_id, "remote-b").err().unwrap();
+        assert_eq!(wrong.code, ErrorCode::Conflict);
+        let missing = create(manager, &new_id(), "remote-a").err().unwrap();
+        assert_eq!(missing.code, ErrorCode::Invalid);
+    };
+    check(&manager);
+    manager.shutdown().unwrap();
+    drop(manager);
+    let reopened = Manager::open(config).unwrap();
+    check(&reopened);
+    reopened.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_resume_that_names_its_prompt_queues_it_once() {
     let (root, manager, session) = goal_fixture();
     let set = json!({"action":"set","id":new_id(),"objective":"Run the check"});
