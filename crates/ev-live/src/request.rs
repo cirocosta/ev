@@ -67,6 +67,7 @@ impl PartialEq for SubmitBinding {
 pub(crate) struct SubmitContext {
     pub(crate) session: SessionKey,
     pub(crate) incarnation: Option<Arc<str>>,
+    pub(crate) live: bool,
     pub(crate) origin: Option<Arc<crate::DirectoryRoute>>,
     pub(crate) start_route: Option<crate::DirectoryRoute>,
     pub(crate) may_be_accepted: AtomicBool,
@@ -97,6 +98,11 @@ impl SubmitBinding {
         self.same_owner(self)
             .then_some(self.0.incarnation.as_deref())
             .flatten()
+    }
+
+    /// Whether this live feed still belongs to the session returned by create.
+    pub fn matches_live_incarnation(&self, incarnation: &str) -> bool {
+        self.0.live && self.incarnation() == Some(incarnation)
     }
 
     pub(crate) fn failed(&self, error: RequestError) -> RequestError {

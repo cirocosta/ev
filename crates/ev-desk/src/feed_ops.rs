@@ -394,12 +394,13 @@ impl Desk {
         let queue_mode = composer.queue_mode(&snap);
         let mode = |queue: bool| {
             if snap.running && !queue && !planning_queues {
-                Send::Steer
+                Some(Send::Steer)
             } else {
                 queue_mode.clone()
             }
         };
         let mut goal = None;
+        let mut start_uploads = Vec::new();
         let sent = if let Some((revision, queue)) = out.shell {
             let blocked = if queue {
                 Some("Shell commands are not queued. Press Enter to run.")
@@ -440,6 +441,7 @@ impl Desk {
         } else {
             !composer.shell_draft()
                 && out.submitted.is_some_and(|queue| {
+                    composer.cancel_initial();
                     if !queue && composer.planning_request_waiting() {
                         composer.stage_planning_send();
                         return false;
@@ -455,7 +457,23 @@ impl Desk {
                             .say("Wait for the shell command to finish, or queue this message.");
                         return false;
                     }
-                    composer.submit(hub, &key, (mode(queue), snap.closed))
+                    let Some(mode) = mode(queue) else {
+                        composer
+                            .say("Wait for the live session before queueing; your draft is kept.");
+                        return false;
+                    };
+                    if composer
+                        .attach
+                        .chips()
+                        .iter()
+                        .any(|chip| matches!(chip.state, crate::chrome::attach::State::Local))
+                    {
+                        composer.cancel_initial();
+                        start_uploads = composer.attach.start_uploads();
+                        composer.say("Uploading photos. Press Enter again when they are ready.");
+                        return false;
+                    }
+                    composer.submit(hub, &key, (mode, snap.closed))
                 })
         };
         if let Some(question) = question {
@@ -542,8 +560,18 @@ impl Desk {
         if let Some((command, value)) = &out.command {
             self.run_slash_at(tab_index, *command, value.as_deref());
         }
+        for work in start_uploads {
+            self.attach_start(&key, work);
+        }
         if out.aim == Some(composer::Aim::Plan) {
-            if out.submitted.is_some() {
+            if out.submitted.is_some() && queue_mode.is_none() {
+                if let Some(tab) = self.tabs.get_mut(tab_index) {
+                    tab.data.composer.set_aim(None);
+                    tab.data.composer.say(
+                        "Wait for the live session, then choose Plan again. Your draft is kept.",
+                    );
+                }
+            } else if out.submitted.is_some() {
                 self.run_slash_staging_plan_at(tab_index);
             } else {
                 self.run_slash_at(tab_index, crate::slash::Command::Plan, None);

@@ -5,10 +5,10 @@
 //! the reader sends the first message from Home, or chooses "Start
 //! without a project" or "Start in directory". It is one request under
 //! one id: a retry after a failure asks again under the same id, so a
-//! lost answer cannot start two sessions, and a corrected directory is a
+//! lost answer is retried with the same id, and a corrected directory is a
 //! new start with a new id. While the request runs the page takes the
-//! first message; on success the session opens in a tab and the message
-//! goes out as its first input. Nothing here deletes what a server made.
+//! first message. After an uncertain creation, the opened draft needs review
+//! before it is sent. Nothing here deletes what a server made.
 //!
 //! Home says where the session will run (machine, project, directory),
 //! from its `@` mentions and, for what no mention names, the sidebar's
@@ -38,7 +38,8 @@ use crate::wiring::Mail;
 
 /// What Home says when the answer to a start was lost: the session may
 /// exist, and Retry asks again under the same id.
-pub const LOST: &str = "The answer was lost and the session may have started; Retry asks again without starting a second";
+pub const LOST: &str =
+    "The answer was lost and the session may have started; Retry uses the same session ID";
 
 /// What the directory page says of a path it will not send.
 pub const BAD_PATH: &str = "Enter an absolute path, or one under ~, on the selected machine.";
@@ -100,7 +101,7 @@ pub(crate) struct PendingStart {
     pub(crate) owner: u64,
     steps: Vec<String>,
     confirm_discard: bool,
-    deferred_answer: Option<Result<SessionKey, RequestError>>,
+    deferred_answer: Option<Result<ev_live::CreatedSession, RequestError>>,
     route: Option<ev_live::DirectoryRoute>,
     feed: SurfaceView<FeedList, FeedPrepare>,
     rows: usize,
@@ -1835,7 +1836,7 @@ impl Desk {
     pub(crate) fn pending_created(
         &mut self,
         serial: u64,
-        answer: Result<SessionKey, RequestError>,
+        answer: Result<ev_live::CreatedSession, RequestError>,
     ) {
         let Some(pending) = self.pending_starts.get_mut(&serial) else {
             return;
@@ -1861,7 +1862,16 @@ impl Desk {
             }
         });
         match answer {
-            Ok(key) => {
+            Ok(created) => {
+                let key = created.key;
+                // A retry after an unknown creation may name a replacement.
+                let incarnation = created.incarnation.filter(|_| {
+                    !pending
+                        .draft
+                        .prep
+                        .as_ref()
+                        .is_some_and(|prep| prep.uncertain)
+                });
                 let has_draft = pending.has_local_work();
                 let existing_draft = self
                     .tabs
@@ -1904,7 +1914,7 @@ impl Desk {
                 }
                 self.open_started(&key, Some(crate::panes::Resource::Page(serial)));
                 if has_draft {
-                    self.finish_first_draft(&key, pending.draft, pending.images);
+                    self.finish_first_draft(&key, pending.draft, pending.images, incarnation);
                 } else {
                     self.remember_sources(&pending.draft);
                 }
@@ -2138,7 +2148,11 @@ impl Desk {
 
     /// The server's answer to a direct start. One for a page the reader
     /// left is dropped: the session it made shows in the sidebar.
-    pub(crate) fn created(&mut self, id: &str, answer: Result<SessionKey, RequestError>) {
+    pub(crate) fn created(
+        &mut self,
+        id: &str,
+        answer: Result<ev_live::CreatedSession, RequestError>,
+    ) {
         let Some(start) = &mut self.start else {
             return;
         };
@@ -2146,7 +2160,10 @@ impl Desk {
             return;
         };
         match answer {
-            Ok(key) => {
+            Ok(created) => {
+                let key = created.key;
+                // The retry's incarnation cannot identify an unknown earlier creation.
+                let incarnation = created.incarnation.filter(|_| !prep.uncertain);
                 let started = self.start.take().expect("matching start");
                 let home = started.kind == Kind::Home;
                 let page = self
@@ -2165,7 +2182,7 @@ impl Desk {
                 } else {
                     crate::chrome::attach::Attachments::default()
                 };
-                self.finish_first_draft(&key, started, images);
+                self.finish_first_draft(&key, started, images, incarnation);
             }
             Err(error) => {
                 // Even a refusal of a retry need not account for an earlier send.
@@ -2185,7 +2202,8 @@ impl Desk {
         &mut self,
         key: &SessionKey,
         started: Start,
-        mut images: crate::chrome::attach::Attachments,
+        images: crate::chrome::attach::Attachments,
+        incarnation: Option<String>,
     ) {
         if started.kind == Kind::Home {
             self.remember_sources(&started);
@@ -2199,32 +2217,56 @@ impl Desk {
         } else {
             draft.trim()
         };
-        let aim = started.aim;
-        let uploads = images.start_uploads();
         if let Some(at) = self.tabs.find(key)
             && let Some(tab) = self.tabs.get_mut(at)
         {
-            use crate::chrome::composer::Aim;
-            use crate::slash::Command;
-            match aim {
-                // Plan mode is asked for first, on the session's
-                // ordered queue, so the words are planned
-                Some(Aim::Plan) => {
-                    tab.data.composer.start_draft(&text, images);
-                    tab.data.composer.set_aim(Some(Aim::Plan));
-                    self.run_slash_at(at, Command::Plan, None);
-                }
-                // the words are the goal, not a message
-                Some(Aim::Goal) => {
-                    tab.data.composer.start_draft("", images);
-                    tab.data.composer.set_box(&format!("/goal {text}"));
-                    self.run_slash_at(at, Command::Goal, Some(text));
-                }
-                None => tab.data.composer.start_draft(&text, images),
-            }
+            tab.data
+                .composer
+                .start_draft(text, images, incarnation, started.aim);
         }
-        for work in uploads {
-            self.attach_start(key, work);
+        self.again = true;
+    }
+
+    /// Begins the handed-off setup only for the session the create reply named.
+    pub(crate) fn start_setup_at(&mut self, at: usize) {
+        let Some(tab) = self.tabs.get_mut(at) else {
+            return;
+        };
+        use crate::chrome::composer::Aim;
+        let key = &tab.key;
+        let snap = Arc::clone(tab.data.facts());
+        let hub = self.wiring.hub();
+        let composer = &mut tab.data.composer;
+        let Some((aim, binding)) = composer.start_setup(&snap, hub, key) else {
+            return;
+        };
+        match aim {
+            Some(Aim::Plan) => {
+                composer.set_aim(Some(Aim::Plan));
+                let request = hub.request_submit(
+                    key,
+                    ev_live::Command::Planning { enabled: true },
+                    binding.clone(),
+                );
+                composer.planning_request(request, true);
+            }
+            Some(Aim::Goal) => {
+                let text = composer.field.text().to_owned();
+                composer.cancel_initial();
+                composer.set_box(&format!("/goal {text}"));
+                composer.dismiss();
+                let request = hub.request_submit(
+                    key,
+                    ev_live::Command::Goal(ev_live::GoalCommand::set(&text)),
+                    binding.clone(),
+                );
+                composer.aim_request(request, "change the goal", Aim::Goal);
+            }
+            None => {}
+        }
+        let key = key.clone();
+        for work in composer.attach.start_uploads() {
+            self.attach_start_bound(&key, work, binding.clone());
         }
         self.again = true;
     }

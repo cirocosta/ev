@@ -164,11 +164,14 @@ impl Source for Starter {
         &self,
         machine: Arc<str>,
         create: Create,
-    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         Box::pin(async move {
-            Ok(SessionKey {
-                machine,
-                id: create.id.as_str().into(),
+            Ok(ev_live::CreatedSession {
+                key: SessionKey {
+                    machine,
+                    id: create.id.as_str().into(),
+                },
+                incarnation: Some("fixture-incarnation".into()),
             })
         })
     }

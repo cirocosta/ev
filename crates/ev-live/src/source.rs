@@ -30,6 +30,13 @@ use crate::request::{
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// The session and incarnation confirmed by a successful creation reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedSession {
+    pub key: SessionKey,
+    pub incarnation: Option<String>,
+}
+
 /// Why a folder listing failed, as far as a picker must tell them apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirectoryFailure {
@@ -460,7 +467,7 @@ pub trait Source: Send + Sync + 'static {
         &self,
         machine: Arc<str>,
         create: Create,
-    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> BoxFuture<'static, Result<CreatedSession, RequestError>> {
         let _ = (machine, create);
         Box::pin(async { Err(RequestError::new("this source starts no sessions")) })
     }
@@ -471,7 +478,7 @@ pub trait Source: Send + Sync + 'static {
         machine: Arc<str>,
         create: ev_client::VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> BoxFuture<'static, Result<CreatedSession, RequestError>> {
         let _ = (machine, create, progress);
         Box::pin(async {
             Err(RequestError::new(
@@ -487,7 +494,7 @@ pub trait Source: Send + Sync + 'static {
         route: DirectoryRoute,
         create: ev_client::VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> BoxFuture<'static, Result<CreatedSession, RequestError>> {
         let _ = (machine, route, create, progress);
         Box::pin(async {
             Err(RequestError::new(

@@ -1685,3 +1685,27 @@ pub fn text_point(row: &ev_ui::surface::ShownRow<'_>, byte: u32) -> Point {
         row.rect.y + text.origin.y + caret.y + caret.h / 2.0,
     )
 }
+
+/// A newly-created session reaching live replay on one stable route.
+pub fn started_session(id: &str, incarnation: &str) -> ev_live::Batch {
+    use ev_live::Signal;
+    let event = |body| {
+        Signal::Event(Box::new(
+            serde_json::from_value(body).expect("session event"),
+        ))
+    };
+    let (origin, _) = ev_live::DirectoryRoute::staged();
+    ev_live::Batch::now(vec![
+        Signal::Connected,
+        Signal::FollowOrigin(Arc::new(origin)),
+        Signal::Lineage("fixture".into()),
+        event(serde_json::json!({
+            "seq": 1, "time": "2026-10-18T12:00:00Z", "type": "session",
+            "session": {"id": id, "cwd": "/w", "incarnation": incarnation}
+        })),
+        event(serde_json::json!({
+            "seq": 0, "time": "2026-10-18T12:00:00Z", "type": "live",
+            "live": {"status": {"activity": ""}, "controller": "", "text": ""}
+        })),
+    ])
+}

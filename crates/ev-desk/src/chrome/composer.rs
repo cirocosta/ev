@@ -375,6 +375,12 @@ struct SlashSent {
     planning: Option<bool>,
 }
 
+struct StartGuard {
+    incarnation: Option<String>,
+    aim: Option<Aim>,
+    revision: (u64, u64),
+}
+
 /// One session's composer.
 // independent facts of one box, not a state machine
 #[allow(clippy::struct_excessive_bools)]
@@ -391,6 +397,8 @@ pub struct Composer {
     input_uncertain: bool,
     /// The draft handed off from Start, authorized to send once its images upload.
     initial_draft: Option<(u64, u64)>,
+    start_guard: Option<StartGuard>,
+    start_binding: Option<SubmitBinding>,
     /// The images above the box.
     pub attach: Attachments,
     /// The revision of the chips the records last saw.
@@ -799,6 +807,7 @@ impl Composer {
             || !self.field.text().trim().is_empty()
             || self.form.has_local_work()
             || !self.attach.is_empty()
+            || self.start_guard.is_some()
             || self.sending()
     }
 
@@ -870,13 +879,65 @@ impl Composer {
 
     pub(crate) fn cancel_initial(&mut self) {
         self.initial_draft = None;
+        self.start_guard = None;
+        self.start_binding = None;
     }
 
-    pub(crate) fn start_draft(&mut self, text: &str, images: Attachments) {
+    pub(crate) fn start_draft(
+        &mut self,
+        text: &str,
+        images: Attachments,
+        incarnation: Option<String>,
+        aim: Option<Aim>,
+    ) {
         self.field.set_text(text);
         self.attach = images;
-        self.initial_draft =
-            (!text.is_empty() || !self.attach.is_empty()).then(|| self.draft_revision());
+        let revision = self.draft_revision();
+        self.initial_draft = (!text.is_empty() || !self.attach.is_empty()).then_some(revision);
+        self.start_guard = Some(StartGuard {
+            incarnation,
+            aim,
+            revision,
+        });
+    }
+
+    pub(crate) fn start_setup(
+        &mut self,
+        snap: &ev_live::SessionSnap,
+        hub: &Hub,
+        session: &SessionKey,
+    ) -> Option<(Option<Aim>, SubmitBinding)> {
+        let guard = self.start_guard.as_ref()?;
+        if guard.revision != self.draft_revision() {
+            self.cancel_initial();
+            return None;
+        }
+        let Some(expected) = guard.incarnation.as_deref().filter(|id| !id.is_empty()) else {
+            self.cancel_initial();
+            self.say("Could not confirm the created session. Review the draft and photos before sending.");
+            return None;
+        };
+        if snap.status != ev_live::Status::Live || snap.lineage.as_deref().is_none_or(str::is_empty)
+        {
+            return None;
+        }
+        let binding = hub.submit_binding(session);
+        if !binding.matches_live_incarnation(expected) {
+            self.cancel_initial();
+            self.say("The session changed. Review the draft and photos before sending.");
+            return None;
+        }
+        if snap.closed || (!snap.controller.ours && !snap.controller.client.is_empty()) {
+            self.cancel_initial();
+            self.say(
+                "The session is closed or controlled elsewhere. Review the draft before sending.",
+            );
+            return None;
+        }
+        let aim = guard.aim;
+        self.start_guard = None;
+        self.start_binding = Some(binding.clone());
+        Some((aim, binding))
     }
 
     pub(crate) fn draft_revision(&self) -> (u64, u64) {
@@ -890,11 +951,17 @@ impl Composer {
         session: &SessionKey,
         snap: &ev_live::SessionSnap,
     ) -> bool {
+        if self.start_guard.is_some()
+            || self.planning_request_waiting()
+            || self.planning_unconfirmed
+        {
+            return false;
+        }
         let Some(draft) = self.initial_draft else {
             return false;
         };
         if draft != self.draft_revision() {
-            self.initial_draft = None;
+            self.cancel_initial();
             return false;
         }
         if snap.status != ev_live::Status::Live {
@@ -911,10 +978,20 @@ impl Composer {
         }
         // a handed-off draft must never execute a command without an explicit Enter
         if self.shell_draft() {
-            self.initial_draft = None;
+            self.cancel_initial();
             return false;
         }
-        self.submit_message(hub, session, (self.queue_mode(snap), snap.closed));
+        if let Some(original) = &self.start_binding
+            && !original.same_owner(&hub.submit_binding(session))
+        {
+            self.cancel_initial();
+            self.say("The session changed. Review the draft and photos before sending.");
+            return false;
+        }
+        let Some(mode) = self.queue_mode(snap) else {
+            return false;
+        };
+        self.submit_message(hub, session, (mode, snap.closed));
         true
     }
 
@@ -929,7 +1006,7 @@ impl Composer {
         blocked: Option<&str>,
         pasted_image: bool,
     ) -> bool {
-        self.initial_draft = None;
+        self.cancel_initial();
         if self.has_uncertain_input_retry() {
             self.say("This draft may already be sent. Restore it and choose Retry, or forget its retry before sending a new command.");
             return false;
@@ -1067,14 +1144,15 @@ impl Composer {
             return false;
         }
         // an image that is not ready holds the message back, and says which
-        let binding = self
-            .retry
-            .as_ref()
-            .filter(|draft| draft.text == text)
-            .map_or_else(
-                || hub.submit_binding(session),
-                |draft| draft.binding.clone(),
-            );
+        let binding = self.start_binding.take().unwrap_or_else(|| {
+            self.retry
+                .as_ref()
+                .filter(|draft| draft.text == text)
+                .map_or_else(
+                    || hub.submit_binding(session),
+                    |draft| draft.binding.clone(),
+                )
+        });
         let attachments = match self.attach.ready_for(&binding) {
             Ok(attachments) => attachments,
             Err(why) => {
@@ -1750,14 +1828,14 @@ impl Composer {
     }
 
     /// Freeze the observed selection and journal for an ordinary queued message.
-    pub(crate) fn queue_mode(&self, snap: &ev_live::SessionSnap) -> Send {
+    pub(crate) fn queue_mode(&self, snap: &ev_live::SessionSnap) -> Option<Send> {
         let Some(lineage) = snap
             .lineage
             .as_deref()
             .filter(|lineage| !lineage.is_empty())
             .filter(|_| snap.status == ev_live::Status::Live)
         else {
-            return Send::Queue;
+            return None;
         };
         let selected = self
             .planning_receipt
@@ -1774,10 +1852,10 @@ impl Composer {
                 },
                 |(_, expected)| *expected,
             );
-        Send::GuardedQueue {
+        Some(Send::GuardedQueue {
             lineage: lineage.to_owned(),
             expected_planning: selected,
-        }
+        })
     }
 
     fn observe_slash(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {

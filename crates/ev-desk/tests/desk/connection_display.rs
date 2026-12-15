@@ -112,3 +112,47 @@ fn reset_keeps_old_painted_rows_until_the_held_new_replay_is_published() {
     assert!(!shown.iter().any(|r| r.has("old visible answer")));
     assert_rests(&mut h.rig, "new replay accepted");
 }
+
+#[test]
+fn queue_during_lost_follow_keeps_the_draft() {
+    let mut h = Harness::new(false);
+    h.send(vec![Signal::Lineage("fixture".into())], |snap| {
+        snap.lineage.as_deref() == Some("fixture")
+    });
+    h.send(vec![Signal::Lost("cut".into())], |snap| {
+        matches!(snap.status, Status::Lost(_))
+    });
+    h.rig.cmd('l', ev_host::code::L);
+    h.rig.type_text("do this later");
+    h.rig.enter(false);
+    let composer = &h.rig.desk().feed().unwrap().composer;
+    assert_eq!(composer.field.text(), "do this later");
+    assert_eq!(
+        composer.notice(),
+        Some("Wait for the live session before queueing; your draft is kept.")
+    );
+    assert!(!composer.sending());
+}
+
+#[test]
+fn same_frame_plan_and_enter_waits_for_live_replay() {
+    let mut h = Harness::new(false);
+    h.send(vec![Signal::Lost("cut".into())], |snap| {
+        matches!(snap.status, Status::Lost(_))
+    });
+    h.rig.cmd('l', ev_host::code::L);
+    h.rig.queue_paste(Some("/plan keep this"), None);
+    h.rig.send(ev_host::Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::Enter)
+            .with_code(ev_host::code::RETURN),
+    ));
+    h.rig.pump();
+    let composer = &h.rig.desk().feed().unwrap().composer;
+    assert_eq!(composer.field.text(), "keep this");
+    assert_eq!(composer.aim(), None);
+    assert!(!composer.planning_request_waiting());
+    assert_eq!(
+        composer.notice(),
+        Some("Wait for the live session, then choose Plan again. Your draft is kept.")
+    );
+}

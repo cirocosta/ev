@@ -30,7 +30,11 @@ fn rig() -> (FakeServer, Hub) {
     (server, hub)
 }
 
-fn create(hub: &Hub, machine: &str, create: Create) -> Result<SessionKey, RequestError> {
+fn create(
+    hub: &Hub,
+    machine: &str,
+    create: Create,
+) -> Result<ev_live::CreatedSession, RequestError> {
     let (tx, rx) = mpsc::channel();
     let caller = std::thread::current().id();
     hub.create_session(machine, create, move |answer| {
@@ -45,6 +49,7 @@ fn a_directory_session_is_posted_with_its_id_and_comes_back_as_a_key() {
     let (server, hub) = rig();
     let mut answer = session("abc", "", "idle", "2026-10-18T10:00:00Z");
     answer["cwd"] = "/work/repo".into();
+    answer["incarnation"] = "created-incarnation".into();
     server.set_route("POST", "/v1/sessions", 200, answer);
     let request = Create {
         id: "abc".into(),
@@ -53,7 +58,8 @@ fn a_directory_session_is_posted_with_its_id_and_comes_back_as_a_key() {
         ..Create::default()
     };
     let key = create(&hub, "local", request).expect("the session");
-    assert_eq!(key, SessionKey::new("local", "abc"));
+    assert_eq!(key.key, SessionKey::new("local", "abc"));
+    assert_eq!(key.incarnation.as_deref(), Some("created-incarnation"));
     let seen = server.seen_where("POST", "/v1/sessions");
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].body["id"], "abc");
@@ -118,7 +124,7 @@ fn a_lost_answer_is_uncertain_and_asking_again_under_the_id_answers_the_session(
     answer["general"] = true.into();
     server.set_route("POST", "/v1/sessions", 200, answer);
     let key = create(&hub, "local", request).expect("the same session");
-    assert_eq!(key, SessionKey::new("local", "abc"));
+    assert_eq!(key.key, SessionKey::new("local", "abc"));
     let ids: Vec<_> = server
         .seen_where("POST", "/v1/sessions")
         .iter()

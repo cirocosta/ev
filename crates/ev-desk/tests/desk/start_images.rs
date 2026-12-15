@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::common::{Rig, calm, png};
+use crate::common::{self, Rig, calm, png};
 use ev_desk::app::Setup;
 use ev_desk::chrome::attach::State;
 use ev_desk::wiring::{Asked, Mail};
@@ -25,6 +25,10 @@ struct Ledger {
     send_hold: AtomicBool,
     refuse: AtomicBool,
     unknown: AtomicBool,
+    no_incarnation: AtomicBool,
+    create_uncertain: AtomicBool,
+    replacement: AtomicBool,
+    reply_replacement: AtomicBool,
 }
 struct Starter(Arc<Ledger>);
 async fn wait(flag: &AtomicBool) {
@@ -35,12 +39,23 @@ async fn wait(flag: &AtomicBool) {
 impl Source for Starter {
     fn follow(
         &self,
-        _: SessionKey,
+        session: SessionKey,
         _: u64,
         cancel: tokio_util::sync::CancellationToken,
-        _: tokio::sync::mpsc::Sender<ev_live::Batch>,
+        out: tokio::sync::mpsc::Sender<ev_live::Batch>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
+        let replacement = self.0.replacement.load(Ordering::SeqCst);
+        Box::pin(async move {
+            let incarnation = if replacement {
+                "replacement"
+            } else {
+                "fixture-incarnation"
+            };
+            let _ = out
+                .send(common::started_session(&session.id, incarnation))
+                .await;
+            cancel.cancelled().await;
+        })
     }
     fn watch(
         &self,
@@ -61,14 +76,27 @@ impl Source for Starter {
         &self,
         machine: Arc<str>,
         create: Create,
-    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         self.0.creates.lock().unwrap().push(create);
         let ledger = Arc::clone(&self.0);
         Box::pin(async move {
             wait(&ledger.create_hold).await;
-            Ok(SessionKey {
-                machine,
-                id: "created".into(),
+            if ledger.create_uncertain.swap(false, Ordering::SeqCst) {
+                return Err(RequestError::Uncertain("lost create reply".into()));
+            }
+            Ok(ev_live::CreatedSession {
+                key: SessionKey {
+                    machine,
+                    id: "created".into(),
+                },
+                incarnation: (!ledger.no_incarnation.load(Ordering::SeqCst)).then(|| {
+                    if ledger.reply_replacement.load(Ordering::SeqCst) {
+                        "replacement"
+                    } else {
+                        "fixture-incarnation"
+                    }
+                    .into()
+                }),
             })
         })
     }
@@ -77,15 +105,28 @@ impl Source for Starter {
         machine: Arc<str>,
         create: ev_client::VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         let ledger = Arc::clone(&self.0);
         Box::pin(async move {
             // Older servers send only this generic progress frame.
             progress("Pulling inputs and composing the session volume");
             wait(&ledger.create_hold).await;
-            Ok(SessionKey {
-                machine,
-                id: create.id.into(),
+            if ledger.create_uncertain.swap(false, Ordering::SeqCst) {
+                return Err(RequestError::Uncertain("lost create reply".into()));
+            }
+            Ok(ev_live::CreatedSession {
+                key: SessionKey {
+                    machine,
+                    id: create.id.into(),
+                },
+                incarnation: (!ledger.no_incarnation.load(Ordering::SeqCst)).then(|| {
+                    if ledger.reply_replacement.load(Ordering::SeqCst) {
+                        "replacement"
+                    } else {
+                        "fixture-incarnation"
+                    }
+                    .into()
+                }),
             })
         })
     }
@@ -165,10 +206,11 @@ fn submissions(ledger: &Ledger) -> Vec<Submission> {
         .unwrap()
         .iter()
         .filter_map(|(key, command)| match command {
-            Command::Submit {
+            Command::PlanQueue {
                 text,
                 id,
                 attachments,
+                expected_planning: false,
                 ..
             } => Some((key.clone(), text.clone(), id.clone(), attachments.clone())),
             _ => None,
@@ -208,6 +250,132 @@ fn draw_on_home_image(rig: &mut Rig) {
         std::thread::sleep(Duration::from_millis(5));
     }
     super::canvas::draw_arrow(rig);
+}
+
+#[test]
+fn unproven_or_replaced_start_keeps_plan_draft_and_photo_local() {
+    for replacement in [false, true] {
+        let (mut rig, ledger) = rig();
+        ledger.no_incarnation.store(!replacement, Ordering::SeqCst);
+        ledger
+            .create_uncertain
+            .store(!replacement, Ordering::SeqCst);
+        ledger.replacement.store(replacement, Ordering::SeqCst);
+        paste(&mut rig);
+        rig.type_text("/plan review this");
+        rig.enter(false);
+        if !replacement {
+            rig.settle("the create reply was lost", |desk| {
+                desk.start_failure().is_some()
+            });
+            rig.enter(false);
+        }
+        rig.settle("the session needs review", |desk| {
+            desk.feed().is_some_and(|feed| {
+                feed.composer
+                    .notice()
+                    .is_some_and(|notice| notice.contains("Review the draft"))
+            })
+        });
+        let feed = rig.desk().feed().unwrap();
+        assert_eq!(feed.composer.field.text(), "review this");
+        assert_eq!(feed.composer.attach.chips().len(), 1);
+        assert_eq!(feed.composer.attach.chips()[0].state, State::Local);
+        assert!(ledger.uploads.lock().unwrap().is_empty());
+        assert!(ledger.sent.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn retry_after_unknown_create_does_not_trust_a_matching_replacement() {
+    let (mut rig, ledger) = rig();
+    ledger.create_uncertain.store(true, Ordering::SeqCst);
+    ledger.replacement.store(true, Ordering::SeqCst);
+    ledger.reply_replacement.store(true, Ordering::SeqCst);
+    paste(&mut rig);
+    rig.type_text("/plan review this");
+    rig.enter(false);
+    rig.settle("the create reply was lost", |desk| {
+        desk.start_failure().is_some()
+    });
+    rig.enter(false);
+    rig.settle("the retry needs review", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.composer
+                .notice()
+                .is_some_and(|notice| notice.contains("Review the draft"))
+        })
+    });
+    let feed = rig.desk().feed().unwrap();
+    assert_eq!(feed.composer.field.text(), "review this");
+    assert_eq!(feed.composer.attach.chips().len(), 1);
+    assert_eq!(feed.composer.attach.chips()[0].state, State::Local);
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert!(ledger.sent.lock().unwrap().is_empty());
+}
+
+#[test]
+fn retry_after_unknown_volume_does_not_trust_a_matching_replacement() {
+    let (mut rig, ledger) = rig();
+    ledger.create_uncertain.store(true, Ordering::SeqCst);
+    ledger.replacement.store(true, Ordering::SeqCst);
+    ledger.reply_replacement.store(true, Ordering::SeqCst);
+    ledger.create_hold.store(true, Ordering::SeqCst);
+    paste(&mut rig);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main ");
+    rig.click_label("Start");
+    rig.settle("workspace in progress", |desk| {
+        desk.pending_setup_shown("Preparing workspace")
+    });
+    rig.click_label("First message");
+    rig.type_text("review volume");
+    ledger.create_hold.store(false, Ordering::SeqCst);
+    rig.settle("the create reply was lost", |desk| {
+        desk.start_failure().is_some()
+    });
+    rig.click_label("Retry");
+    rig.settle("the retry needs review", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.composer
+                .notice()
+                .is_some_and(|notice| notice.contains("Review the draft"))
+        })
+    });
+    let feed = rig.desk().feed().unwrap();
+    assert_eq!(feed.composer.field.text(), "app review volume");
+    assert_eq!(feed.composer.attach.chips().len(), 1);
+    assert_eq!(feed.composer.attach.chips()[0].state, State::Local);
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert!(ledger.sent.lock().unwrap().is_empty());
+}
+
+#[test]
+fn replaced_volume_start_keeps_draft_and_photo_local() {
+    let (mut rig, ledger) = rig();
+    ledger.replacement.store(true, Ordering::SeqCst);
+    ledger.create_hold.store(true, Ordering::SeqCst);
+    paste(&mut rig);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main ");
+    rig.click_label("Start");
+    rig.settle("workspace in progress", |desk| {
+        desk.pending_setup_shown("Preparing workspace")
+    });
+    rig.click_label("First message");
+    rig.type_text("review volume");
+    ledger.create_hold.store(false, Ordering::SeqCst);
+    rig.settle("the session needs review", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.composer
+                .notice()
+                .is_some_and(|notice| notice.contains("Review the draft"))
+        })
+    });
+    let feed = rig.desk().feed().unwrap();
+    assert_eq!(feed.composer.field.text(), "app review volume");
+    assert_eq!(feed.composer.attach.chips().len(), 1);
+    assert_eq!(feed.composer.attach.chips()[0].state, State::Local);
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert!(ledger.sent.lock().unwrap().is_empty());
 }
 
 #[test]

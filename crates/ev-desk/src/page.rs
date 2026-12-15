@@ -849,6 +849,7 @@ impl Desk {
         let Some(serial) = self.tabs.get(index).map(|tab| tab.serial) else {
             return;
         };
+        self.start_setup_at(index);
         self.plan_sync(index);
         self.settle_plans();
         ui.scope(Id::new("tab").with(serial), |ui| {

@@ -671,7 +671,7 @@ pub(super) async fn create_session(
     inner: Arc<Inner>,
     machine: Arc<str>,
     create: ev_client::Create,
-) -> Result<SessionKey, RequestError> {
+) -> Result<crate::CreatedSession, RequestError> {
     let transport = transport_of(&inner, &machine).await?;
     // a create is safe to ask again under its id, so what can follow the
     // server's act (a lost answer, an unreadable 200, a proxy's word) is
@@ -683,9 +683,12 @@ pub(super) async fn create_session(
     // the new session shows in the directory without waiting for the
     // next listing.
     inner.wake_listings();
-    Ok(SessionKey {
-        machine,
-        id: info.id.as_str().into(),
+    Ok(crate::CreatedSession {
+        key: SessionKey {
+            machine,
+            id: info.id.as_str().into(),
+        },
+        incarnation: info.incarnation,
     })
 }
 
@@ -695,7 +698,7 @@ pub(super) async fn create_volume_session(
     create: ev_client::VolumeSessionCreate,
     route: Option<crate::DirectoryRoute>,
     progress: Box<dyn Fn(&str) + Send>,
-) -> Result<SessionKey, RequestError> {
+) -> Result<crate::CreatedSession, RequestError> {
     let moved = || {
         RequestError::new(
             "The machine connection changed; the original route is no longer available.",
@@ -742,9 +745,12 @@ pub(super) async fn create_volume_session(
             "the session may be ready on the original route, which is no longer available".into(),
         ));
     }
-    Ok(SessionKey {
-        machine,
-        id: info.id.into(),
+    Ok(crate::CreatedSession {
+        key: SessionKey {
+            machine,
+            id: info.id.into(),
+        },
+        incarnation: info.incarnation,
     })
 }
 

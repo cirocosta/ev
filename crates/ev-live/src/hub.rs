@@ -1179,7 +1179,7 @@ impl Hub {
         &self,
         machine: &str,
         create: ev_client::Create,
-        done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
+        done: impl FnOnce(Result<crate::CreatedSession, RequestError>) + Send + 'static,
     ) {
         let inner = Arc::clone(&self.inner);
         let machine: Arc<str> = machine.into();
@@ -1205,7 +1205,7 @@ impl Hub {
         route: Option<crate::DirectoryRoute>,
         create: ev_client::VolumeSessionCreate,
         progress: impl Fn(&str) + Send + 'static,
-        done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
+        done: impl FnOnce(Result<crate::CreatedSession, RequestError>) + Send + 'static,
     ) {
         self.start_volume(machine, route, create, Box::new(progress), done);
     }
@@ -1215,7 +1215,7 @@ impl Hub {
         scope: &crate::github_pulls::Scope,
         create: ev_client::VolumeSessionCreate,
         progress: impl Fn(&str) + Send + 'static,
-        done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
+        done: impl FnOnce(Result<crate::CreatedSession, RequestError>) + Send + 'static,
     ) {
         self.start_volume(
             &scope.machine,
@@ -1232,7 +1232,7 @@ impl Hub {
         route: Option<crate::DirectoryRoute>,
         create: ev_client::VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-        done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
+        done: impl FnOnce(Result<crate::CreatedSession, RequestError>) + Send + 'static,
     ) {
         let Ok(permit) = Arc::clone(&self.inner.volume_starts).try_acquire_owned() else {
             self.inner.handle.spawn(async move {
@@ -3325,6 +3325,9 @@ fn submit_binding_in(inner: &Inner, session: &SessionKey) -> crate::SubmitBindin
     crate::SubmitBinding(Arc::new(request::SubmitContext {
         session: session.clone(),
         incarnation: snap.as_ref().and_then(|snap| snap.incarnation.clone()),
+        live: snap
+            .as_ref()
+            .is_some_and(|snap| snap.status == crate::Status::Live),
         origin: snap.as_ref().and_then(|snap| snap.follow_origin.clone()),
         start_route: entry.and_then(|entry| entry.start_route.clone()),
         may_be_accepted: std::sync::atomic::AtomicBool::new(false),

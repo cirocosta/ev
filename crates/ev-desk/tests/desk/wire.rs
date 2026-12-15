@@ -31,7 +31,7 @@ fn wait(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[test]
-fn enter_steers_and_cmd_enter_queues_on_the_wire_during_a_running_turn() {
+fn enter_steers_and_queue_waits_for_a_lineage() {
     let server = FakeServer::start("alpha");
     server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     // the journal up to the turn's start: a turn that runs
@@ -71,17 +71,17 @@ fn enter_steers_and_cmd_enter_queues_on_the_wire_during_a_running_turn() {
     });
     rig.type_text("for later");
     rig.key(Key::Enter, Modifiers::META, code::RETURN);
-    wait("the second input arrived", || {
-        server.commands(ID).len() == 2
-    });
-
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "for later"
+    );
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.notice(),
+        Some("Wait for the live session before queueing; your draft is kept.")
+    );
     let bodies = server.commands(ID);
+    assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[0]["type"], "input.submit");
     assert_eq!(bodies[0]["text"], "change course");
     assert_eq!(bodies[0]["mode"], "steer", "Enter steers the running turn");
-    // This legacy follow does not advertise a journal lineage.
-    assert_eq!(bodies[1]["type"], "input.submit");
-    assert_eq!(bodies[1]["text"], "for later");
-    assert_eq!(bodies[1]["mode"], "queue", "Cmd-Enter queues for after it");
-    assert_ne!(bodies[0]["id"], bodies[1]["id"]);
 }

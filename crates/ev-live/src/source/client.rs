@@ -322,7 +322,7 @@ impl Source for ClientSource {
         &self,
         machine: Arc<str>,
         create: ev_client::Create,
-    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> BoxFuture<'static, Result<crate::CreatedSession, RequestError>> {
         Box::pin(requests::create_session(
             Arc::clone(&self.inner),
             machine,
@@ -335,7 +335,7 @@ impl Source for ClientSource {
         machine: Arc<str>,
         create: ev_client::VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> BoxFuture<'static, Result<crate::CreatedSession, RequestError>> {
         Box::pin(requests::create_volume_session(
             Arc::clone(&self.inner),
             machine,
@@ -351,7 +351,7 @@ impl Source for ClientSource {
         route: crate::DirectoryRoute,
         create: ev_client::VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> BoxFuture<'static, Result<crate::CreatedSession, RequestError>> {
         Box::pin(requests::create_volume_session(
             Arc::clone(&self.inner),
             machine,
