@@ -117,6 +117,11 @@ the same B and C updates also run with the worker idle and its result taken.
 The park, reply staging, and waits between drains are outside the samples.
 These are stage timings, not native frame time or input-to-present latency.
 
+## Session catalogue burst
+
+The [catalogue burst record](catalogue-burst-1873.md) describes a
+reproducible contention experiment and why its prototype was not adopted.
+
 ## Foundation Models research
 
 The [activity-summary probe](foundation-models/README.md) compares local

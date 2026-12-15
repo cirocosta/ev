@@ -30,7 +30,7 @@ cards, `title`, `accTitle`, and `accDescr` are parsed. Data type tags are `json`
 `jsobj`, `figma`, `salt`, `uri`, `md`, `html`, and `text`; payloads render as text,
 not embedded HTML, images, or interactive content. Layout is horizontal only.
 See the [parser](../../src/eventmodeling/parser.rs) and
-[semantic tests](../eventmodeling.rs).
+[semantic tests](../mermaid/eventmodeling.rs).
 
 ## Gantt
 
@@ -68,7 +68,7 @@ supported. `axisFormat` supports `%Y`, `%y`, `%m`, `%d`, `%e`, `%H`, `%M`, `%S`,
 `todayMarker` date in the configured `dateFormat` draws a marker; clock-dependent
 or CSS-style marker values do not. Click directives have no interactive effect.
 See the [parser](../../src/gantt/parser.rs),
-[calendar implementation](../../src/gantt/calendar.rs), and [tests](../gantt.rs).
+[calendar implementation](../../src/gantt/calendar.rs), and [tests](../mermaid/gantt.rs).
 
 ## Swimlanes
 
@@ -92,7 +92,7 @@ Lane titles stay unrotated because `Scene` has no text rotation. Routing uses
 bounded orthogonal edge tracks rather than Pele's iterative dummy-node
 optimization, so paths and spacing can differ. CSS styling and click directives
 have no effect. See the [swimlane implementation](../../src/swimlane/mod.rs),
-[shared flowchart parser](../../src/flowchart/parse.rs), and [tests](../swimlane.rs).
+[shared flowchart parser](../../src/flowchart/parse.rs), and [tests](../mermaid/swimlane.rs).
 
 ## Provenance
 
@@ -113,24 +113,21 @@ Pele is MIT-licensed; see [NOTICE](../../NOTICE) for attribution and license tex
 
 ## Regenerate snapshots
 
-From `view/`, generate SVGs from the native renderer:
+From the repository root, generate SVGs from the native renderer.
 
 ```sh
 EV_MERMAID_GALLERY="$PWD/crates/ev-mermaid/tests/examples" cargo test -p ev-mermaid --test mermaid gallery:: -- --ignored --nocapture
 ```
 
 The gallery reads each sibling `.mmd` file and writes a same-stem `.svg` beside
-it. To rasterize those SVGs, install `rsvg-convert` (librsvg) and use the viewer's
-bundled IBM Plex fonts through an isolated fontconfig configuration:
+it. To reproduce the PNGs, install the IBM Plex fonts from
+[ev-fonts](https://github.com/cirocosta/ev-ui/tree/103e204ef4479bc197c03302c5ed0a6834b9c069/crates/ev-fonts)
+and run `rsvg-convert` on each generated file.
 
 ```sh
-scratch="$(mktemp -d)"
-printf '<fontconfig><dir>%s</dir><cachedir>%s</cachedir></fontconfig>\n' \
-  "$PWD/crates/ev-view-ui/assets/fonts" "$scratch/cache" > "$scratch/fonts.conf"
 for svg in crates/ev-mermaid/tests/examples/*.svg; do
-  FONTCONFIG_FILE="$scratch/fonts.conf" rsvg-convert "$svg" -o "${svg%.svg}.png"
+  rsvg-convert "$svg" -o "${svg%.svg}.png"
 done
-rm -r "$scratch"
 ```
 
 The committed PNGs use librsvg 2.63.3 at the SVG's native dimensions. Font and

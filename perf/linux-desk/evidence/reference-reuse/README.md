@@ -1,6 +1,6 @@
 # Exact per-flight reference reuse: no native feed win
 
-Historical evidence. The reproduction commands below apply only to the
+Historical evidence. The reproduction tools apply only to the
 [pinned lab tree](https://github.com/cirocosta/ev/tree/0fa83a0d7c8335000575283d108f2acd2f8fd487/perf/linux-desk/evidence/reference-reuse),
 not to the current preview.
 
@@ -58,23 +58,10 @@ demand at exit. All 240 offered wheel events were received in every run.
   displayed FPS, or input-to-light latency.
 
 [Table](comparison.txt) · [replay coverage and foreground allocations](replay.log) ·
-[trace analyzer](compare.py) · [scratch patch](experiment.patch)
+[trace analyzer](https://github.com/cirocosta/ev/blob/0fa83a0d7c8335000575283d108f2acd2f8fd487/perf/linux-desk/evidence/reference-reuse/compare.py) ·
+[scratch patch](https://github.com/cirocosta/ev/blob/0fa83a0d7c8335000575283d108f2acd2f8fd487/perf/linux-desk/evidence/reference-reuse/experiment.patch)
 
-## Reproduce safely
-
-In a separate scratch checkout at `16e8cb97e9f743bf4fe01a43a0751e21ca6374b7`,
-apply `experiment.patch`. Before running the replay, verify the pixel test:
-
-```sh
-git apply --check /path/to/experiment.patch
-git apply /path/to/experiment.patch
-cargo test --locked -p ev-draw --features linux-sdl,linux-fonts \
-  --lib exact_reference_reuse -- --ignored
-cargo build --locked --release -p ev-desk --features linux-sdl-capture \
-  --bin linux_capture
-sh /path/to/replay.sh "$PWD/target/release/linux_capture" /tmp/ev-ref-ab
-python3 /path/to/compare.py /tmp/ev-ref-ab/?-?.json
-```
+The pinned lab tree retains the reproduction recipe and replay tools.
 
 If we revisit the upload, first attribute churn to retained spans/slot
 IDs versus transient insertions on the same trace. Then compare a

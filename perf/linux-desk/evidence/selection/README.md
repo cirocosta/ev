@@ -1,6 +1,6 @@
 # Native selection replay with an exact clipboard oracle
 
-Historical evidence. The reproduction commands below apply only to the
+Historical evidence. The reproduction tools apply only to the
 [pinned lab tree](https://github.com/cirocosta/ev/tree/0fa83a0d7c8335000575283d108f2acd2f8fd487/perf/linux-desk/evidence/selection),
 not to the current preview.
 
@@ -34,7 +34,9 @@ workers, 1120-pixel dark feed, no capture; hold schedule 0 / 30 / 30 / 0 ms:
   (500–820 B), including copies. The probe does not count Mesa or
   render worker allocations.
 
-[Numbers](results.txt) · [Analyzer](analyze.py) · [Replay command](replay.sh)
+[Numbers](results.txt) ·
+[Analyzer](https://github.com/cirocosta/ev/blob/0fa83a0d7c8335000575283d108f2acd2f8fd487/perf/linux-desk/evidence/selection/analyze.py) ·
+[Replay command](https://github.com/cirocosta/ev/blob/0fa83a0d7c8335000575283d108f2acd2f8fd487/perf/linux-desk/evidence/selection/replay.sh)
 
 Earlier [manual Mousepad verification](https://github.com/cirocosta/ev/commit/7984cb002daac47423e66461ed296921cc3f53e1)
 covered the system clipboard. This workload covers repeatable selection
@@ -43,12 +45,4 @@ exercise a wheel-induced row replacement between press and release,
 two-pane ownership, the native presented-scene guard, or physical
 display cadence. Do not use the clean oracle to infer those are fixed.
 
-To replay from the branch on an X11 desktop:
-
-```sh
-cargo build --locked --release -p ev-desk --features linux-sdl-capture \
-  --bin linux_capture
-sh perf/linux-desk/evidence/selection/replay.sh \
-  "$PWD/target/release/linux_capture" /tmp/ev-selection-replay
-python3 perf/linux-desk/evidence/selection/analyze.py /tmp/ev-selection-replay/?-*.json
-```
+The pinned lab tree retains the reproduction recipe and replay tools.
