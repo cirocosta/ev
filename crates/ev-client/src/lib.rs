@@ -11,6 +11,7 @@ mod children;
 mod discovery;
 pub use discovery::{Server, default_socket, discover, discover_fresh, machine_client};
 mod ids;
+mod inputs;
 pub use ids::{new_client_id, new_input_id};
 
 mod file;
@@ -45,9 +46,10 @@ pub use bodies::{
     Provider, SESSION_APPROVAL, SESSION_CLOSED, SESSION_IDLE, SESSION_QUESTION, SESSION_RUNNING,
     SessionActivity, SessionInfo, SessionShells, Shell, Span,
 };
+pub use inputs::SubmitError;
 pub use limits::raise_open_files;
 pub use raw_follow::ConnectionStatus;
-pub use shared::{SubmitError, Transport};
+pub use shared::Transport;
 pub mod remotes;
 mod ssh;
 mod stop;
@@ -267,11 +269,44 @@ impl Client {
         self.post_again(&commands(session), &encode(&claim)?)
     }
 
-    /// Sends input. The server accepts an input id once, so a request
-    /// that failed in transit is sent again with the same id.
+    /// Sends input with the same id on retries.
     pub fn submit(&self, session: &str, input: &Input) -> Result<(), Error> {
-        let input = Command::Input(input.into());
-        self.post_again(&commands(session), &encode(&input)?)
+        self.submit_with_outcome(session, input, None)
+            .map(drop)
+            .map_err(|failure| failure.error)
+    }
+
+    /// Sends a frozen input and preserves uncertainty across attempts.
+    pub fn submit_with_outcome(
+        &self,
+        session: &str,
+        input: &Input,
+        expected_incarnation: Option<&str>,
+    ) -> Result<command::Accepted, SubmitError> {
+        let command = inputs::submit(input, expected_incarnation)?;
+        let body = encode(&command).map_err(SubmitError::rejected)?;
+        let path = commands(session);
+        let mut retry = inputs::Retry::default();
+        loop {
+            match self
+                .post_bytes(&path, &body)
+                .and_then(|body| inputs::accepted(&body, &command, true))
+            {
+                Ok(answer) => return Ok(answer),
+                Err(error) => {
+                    if let Some(delay) = retry.failure(error)? {
+                        std::thread::sleep(delay);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reads the journal-derived status of an input on its owner.
+    pub fn input_status(&self, session: &str, input: &str) -> Result<command::InputStatus, Error> {
+        let path = inputs::path(session, input)?;
+        let response = self.get_json(&path)?;
+        inputs::status(response, input)
     }
 
     /// Sends `command` to `session` with the default deadline, once, and
@@ -279,7 +314,7 @@ impl Client {
     /// such as a `goal.*` one, goes through this.
     pub fn command(&self, session: &str, command: &Command) -> Result<command::Accepted, Error> {
         let path = commands(session);
-        decode(&path, &self.exchange("POST", &path, command)?)
+        inputs::accepted(&self.exchange("POST", &path, command)?, command, false)
     }
 
     /// Sends `command` like [`Self::command`], for a caller that needs

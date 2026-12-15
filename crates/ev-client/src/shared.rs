@@ -20,7 +20,8 @@ use tokio::sync::Semaphore;
 use crate::raw_follow::network_error;
 use crate::{
     Client, Endpoint, Error, HEAD_TIMEOUT, Info, LABEL_TIMEOUT, Label, Listed, Machine, SESSIONS,
-    Server, SessionInfo, commands, decide, discovery, encode, escape, interrupt, refusal,
+    Server, SessionInfo, SubmitError, commands, decide, discovery, encode, escape, interrupt,
+    refusal,
 };
 
 /// The most a listing may hold; the blocking client's 16 MiB would refuse
@@ -54,38 +55,6 @@ impl std::fmt::Debug for Transport {
         f.debug_struct("Transport")
             .field("origin", &self.shared.origin)
             .finish_non_exhaustive()
-    }
-}
-
-/// A submit that did not return acceptance.
-#[derive(Debug)]
-pub struct SubmitError {
-    pub error: Error,
-    /// An attempt may have been accepted. Retry the same input on the same owner.
-    pub uncertain: bool,
-}
-
-impl SubmitError {
-    fn rejected(error: Error) -> Self {
-        Self {
-            error,
-            uncertain: false,
-        }
-    }
-}
-
-impl std::fmt::Display for SubmitError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.uncertain {
-            f.write_str("input acceptance unknown: ")?;
-        }
-        self.error.fmt(f)
-    }
-}
-
-impl std::error::Error for SubmitError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.error)
     }
 }
 
@@ -323,7 +292,7 @@ impl Transport {
         command: &Command,
     ) -> Result<command::Accepted, Error> {
         let answer = self.post_answer(session, encode(command)?.into()).await?;
-        crate::decode(&commands(session), &answer)
+        crate::inputs::accepted(&answer, command, false)
     }
 
     /// Sets a session's title or description, once, as
@@ -502,44 +471,47 @@ impl Transport {
 
     /// Sends input, retrying the same id after a transient failure.
     pub async fn submit(&self, session: &str, input: &Input) -> Result<(), Error> {
-        self.submit_with_outcome(session, input)
+        self.submit_with_outcome(session, input, None)
             .await
+            .map(drop)
             .map_err(|failure| failure.error)
     }
 
-    /// Sends input as [`Self::submit`] does, preserving uncertainty across
-    /// attempts. A later refusal cannot rule out an earlier lost answer.
+    /// Sends a frozen input and preserves uncertainty across attempts.
     pub async fn submit_with_outcome(
         &self,
         session: &str,
         input: &Input,
-    ) -> Result<(), SubmitError> {
-        let body =
-            Bytes::from(encode(&Command::Input(input.into())).map_err(SubmitError::rejected)?);
-        let mut tries = 0u32;
-        let mut uncertain = false;
+        expected_incarnation: Option<&str>,
+    ) -> Result<command::Accepted, SubmitError> {
+        let command = crate::inputs::submit(input, expected_incarnation)?;
+        let body = Bytes::from(encode(&command).map_err(SubmitError::rejected)?);
+        let mut retry = crate::inputs::Retry::default();
         loop {
-            match self.post(session, body.clone()).await {
-                Ok(()) => return Ok(()),
+            match self
+                .post_answer(session, body.clone())
+                .await
+                .and_then(|answer| crate::inputs::accepted(&answer, &command, true))
+            {
+                Ok(answer) => return Ok(answer),
                 Err(error) => {
-                    uncertain |= match &error {
-                        Error::Io(_) | Error::Decode(_) => true,
-                        Error::Refused { status, code, .. } => {
-                            *status >= 500 || code.is_empty() || code == "unavailable"
-                        }
-                        Error::Invalid(_) => false,
-                    };
-                    if tries < 2 && error.transient() {
-                        tries += 1;
-                        if matches!(error, Error::Refused { .. }) {
-                            tokio::time::sleep(Duration::from_millis(200) * tries).await;
-                        }
-                    } else {
-                        return Err(SubmitError { error, uncertain });
+                    if let Some(delay) = retry.failure(error)? {
+                        tokio::time::sleep(delay).await;
                     }
                 }
             }
         }
+    }
+
+    /// Reads the journal-derived status of an input on its owner.
+    pub async fn input_status(
+        &self,
+        session: &str,
+        input: &str,
+    ) -> Result<command::InputStatus, Error> {
+        let path = crate::inputs::path(session, input)?;
+        let response = self.get_json(&path).await?;
+        crate::inputs::status(response, input)
     }
 
     /// Takes control of a session; claiming again is harmless, so a cut

@@ -1,0 +1,166 @@
+//! Validation and retry policy for input admission.
+use crate::Error;
+use ev_protocol::command::{self, Command, InputState};
+use std::time::Duration;
+
+/// A submit that did not return acceptance.
+#[derive(Debug)]
+pub struct SubmitError {
+    pub error: Error,
+    /// An attempt may have been accepted. Retry the same input on the same owner.
+    pub uncertain: bool,
+}
+
+impl SubmitError {
+    pub(crate) fn rejected(error: Error) -> Self {
+        Self {
+            error,
+            uncertain: false,
+        }
+    }
+}
+
+impl std::fmt::Display for SubmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.uncertain {
+            f.write_str("input acceptance unknown: ")?;
+        }
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for SubmitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+pub(crate) fn path(session: &str, input: &str) -> Result<String, Error> {
+    if !ev_protocol::is_lower_hex(session, 32) || !ev_protocol::is_lower_hex(input, 32) {
+        return Err(Error::Invalid(
+            "session and input IDs need 32 lowercase hexadecimal characters".into(),
+        ));
+    }
+    Ok(format!("/v1/sessions/{session}/inputs/{input}"))
+}
+
+pub(crate) fn status(
+    value: command::InputStatus,
+    input: &str,
+) -> Result<command::InputStatus, Error> {
+    let resolved = match value.state {
+        InputState::Queued => None,
+        InputState::Delivered { resolved_seq, .. }
+        | InputState::Discarded { resolved_seq }
+        | InputState::Consumed { resolved_seq } => Some(resolved_seq),
+    };
+    if value.id != input
+        || value.seq == 0
+        || value.lineage.trim().is_empty()
+        || value
+            .incarnation
+            .as_ref()
+            .is_some_and(|s| s.trim().is_empty())
+        || resolved.is_some_and(|seq| seq <= value.seq)
+    {
+        return Err(Error::Decode("invalid input status".into()));
+    }
+    Ok(value)
+}
+
+pub(crate) fn accepted(
+    body: &[u8],
+    command: &Command,
+    legacy_empty: bool,
+) -> Result<command::Accepted, Error> {
+    let (input, plan_lineage) = match command {
+        Command::Input(input) => (input, None),
+        Command::PlanInput(plan) => (&plan.input, Some(plan.lineage.as_str())),
+        _ => return crate::decode("command acceptance", body),
+    };
+    if legacy_empty && body.is_empty() && input.expected_incarnation.is_none() {
+        return Ok(command::Accepted::default());
+    }
+    let json: serde_json::Value = crate::decode("command acceptance", body)?;
+    let Some(object) = json.as_object() else {
+        return Err(Error::Decode("invalid command acceptance".into()));
+    };
+    if !object.is_empty()
+        && !object
+            .keys()
+            .any(|key| matches!(key.as_str(), "seq" | "input" | "lineage"))
+    {
+        return Err(Error::Decode("unknown input acceptance".into()));
+    }
+    let null_receipt = object.get("input").is_some_and(serde_json::Value::is_null);
+    let answer: command::Accepted = serde_json::from_value(json)
+        .map_err(|e| Error::Decode(format!("command acceptance: {e}")))?;
+    let blank = plan_lineage.is_none()
+        && input.text.trim().is_empty()
+        && input.attachments.is_empty()
+        && !input.compact
+        && input.implementation.is_none()
+        && input.plan_revision.is_none()
+        && input.review.is_none()
+        && input.voice.is_none()
+        && input.resume.is_none()
+        && input.turn.is_none();
+    if null_receipt || (input.expected_incarnation.is_some() && !blank && answer.input.is_none()) {
+        return Err(Error::Decode("missing input receipt".into()));
+    }
+    if let Some(receipt) = &answer.input {
+        let lineage = answer.lineage.as_deref().filter(|s| !s.trim().is_empty());
+        if receipt.id != input.id
+            || receipt.seq == 0
+            || receipt.seq > answer.seq
+            || lineage.is_none()
+            || plan_lineage.is_some_and(|expected| Some(expected) != lineage)
+        {
+            return Err(Error::Decode("invalid input receipt".into()));
+        }
+    }
+    Ok(answer)
+}
+
+/// One input ID and request body across all three attempts. Once an
+/// answer is lost, a later refusal cannot rule out earlier admission.
+#[derive(Default)]
+pub(crate) struct Retry {
+    tries: u32,
+    uncertain: bool,
+}
+impl Retry {
+    pub(crate) fn failure(&mut self, error: Error) -> Result<Option<Duration>, SubmitError> {
+        self.uncertain |= match &error {
+            Error::Io(_) | Error::Decode(_) => true,
+            Error::Refused { status, code, .. } => {
+                *status >= 500 || code.is_empty() || code == "unavailable"
+            }
+            Error::Invalid(_) => false,
+        };
+        if self.tries < 2 && error.transient() {
+            self.tries += 1;
+            Ok(matches!(error, Error::Refused { .. })
+                .then_some(Duration::from_millis(200) * self.tries))
+        } else {
+            Err(SubmitError {
+                error,
+                uncertain: self.uncertain,
+            })
+        }
+    }
+}
+
+pub(crate) fn submit(
+    input: &ev_protocol::Input,
+    incarnation: Option<&str>,
+) -> Result<Command, SubmitError> {
+    if incarnation.is_some_and(|s| s.trim().is_empty()) {
+        return Err(SubmitError::rejected(Error::Invalid(
+            "empty expected incarnation".into(),
+        )));
+    }
+    let mut command: command::InputCommand = input.into();
+    command.expected_incarnation = incarnation.map(str::to_owned);
+    Ok(Command::Input(command))
+}

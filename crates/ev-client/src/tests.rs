@@ -2143,3 +2143,167 @@ fn split_lines_bounds_a_line_whole_or_in_pieces() {
     assert!(unfinished(MAX_STREAM_LINE).unwrap().is_continue());
     assert!(too_large(unfinished(1).err()));
 }
+
+#[test]
+fn input_receipts_require_consistent_identity_and_guarded_acceptance() {
+    let command = Command::Input(command::InputCommand {
+        id: "input".into(),
+        text: "hello".into(),
+        expected_incarnation: Some("inc".into()),
+        ..Default::default()
+    });
+    let good = br#"{"seq":8,"input":{"id":"input","seq":3},"lineage":"journal"}"#;
+    assert!(crate::inputs::accepted(good, &command, false).is_ok());
+    let blank = Command::Input(command::InputCommand {
+        expected_incarnation: Some("inc".into()),
+        ..Default::default()
+    });
+    assert!(crate::inputs::accepted(br#"{}"#, &blank, false).is_ok());
+    let structured = Command::Input(command::InputCommand {
+        compact: true,
+        expected_incarnation: Some("inc".into()),
+        ..Default::default()
+    });
+    assert!(crate::inputs::accepted(br#"{}"#, &structured, false).is_err());
+    for bad in [
+        &br#"{}"#[..],
+        br#"{"seq":8,"input":{"id":"other","seq":3},"lineage":"journal"}"#,
+        br#"{"seq":8,"input":{"id":"input","seq":0},"lineage":"journal"}"#,
+        br#"{"seq":8,"input":{"id":"input","seq":3},"lineage":""}"#,
+    ] {
+        assert!(
+            crate::inputs::accepted(bad, &command, false).is_err(),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn input_status_rejects_inconsistent_records() {
+    let input = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let good = format!(
+        r#"{{"id":"{input}","seq":5,"lineage":"j","incarnation":"i","status":"delivered","resolved_seq":6,"turn":null}}"#
+    );
+    assert!(crate::inputs::status(serde_json::from_str(&good).unwrap(), input).is_ok());
+    for bad in [
+        good.replace("\"seq\":5", "\"seq\":0"),
+        good.replace("\"resolved_seq\":6", "\"resolved_seq\":5"),
+        good.replace("\"lineage\":\"j\"", "\"lineage\":\"\""),
+        good.replace("\"incarnation\":\"i\"", "\"incarnation\":\"\""),
+    ] {
+        assert!(
+            crate::inputs::status(serde_json::from_str(&bad).unwrap(), input).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn input_status_checks_wire_paths_and_status_in_both_transports() {
+    let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let input = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let response = r#"{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":3,"lineage":"j","incarnation":null,"status":"queued"}"#;
+    let (client, server) = server(vec![response.into(), response.into()]);
+    assert_eq!(client.input_status(session, input).unwrap().seq, 3);
+    assert_eq!(
+        block_on(client.transport().unwrap().input_status(session, input))
+            .unwrap()
+            .seq,
+        3
+    );
+    assert!(client.input_status("../bad", input).is_err());
+    let seen = server.join().unwrap();
+    assert!(
+        seen.iter()
+            .all(|(head, _)| head
+                .starts_with(&format!("GET /v1/sessions/{session}/inputs/{input} ")))
+    );
+}
+
+#[test]
+fn guarded_input_retries_frozen_body_and_rejects_malformed_success() {
+    let input = Input {
+        id: "input".into(),
+        text: "hello".into(),
+        ..Default::default()
+    };
+    let good = r#"{"seq":9,"input":{"id":"input","seq":3},"lineage":"j"}"#;
+    let (client, server) = raw_server(vec![
+        (502, String::new()),
+        (200, good.into()),
+        (502, String::new()),
+        (200, good.into()),
+        (200, "{}".into()),
+        (200, "{}".into()),
+    ]);
+    assert_eq!(
+        client
+            .submit_with_outcome("s", &input, Some("inc"))
+            .unwrap()
+            .input
+            .unwrap()
+            .seq,
+        3
+    );
+    let transport = client.transport().unwrap();
+    assert_eq!(
+        block_on(transport.submit_with_outcome("s", &input, Some("inc")))
+            .unwrap()
+            .input
+            .unwrap()
+            .seq,
+        3
+    );
+    assert!(
+        client
+            .submit_with_outcome("s", &input, Some("inc"))
+            .unwrap_err()
+            .uncertain
+    );
+    assert!(
+        block_on(transport.submit_with_outcome("s", &input, Some("inc")))
+            .unwrap_err()
+            .uncertain
+    );
+    let seen = server.join().unwrap();
+    assert!(seen.iter().all(|(_, _, body)| body == &seen[0].2));
+    let body: serde_json::Value = serde_json::from_slice(&seen[0].2).unwrap();
+    assert_eq!(body["expected_incarnation"], "inc");
+}
+
+#[test]
+fn command_validates_receipts_for_input_and_plan_input_on_both_transports() {
+    let wrong = r#"{"seq":9,"input":{"id":"other","seq":3},"lineage":"journal"}"#;
+    let wrong_lineage = r#"{"seq":9,"input":{"id":"input","seq":3},"lineage":"other"}"#;
+    let (client, server) = server(vec![
+        wrong.into(),
+        wrong.into(),
+        wrong_lineage.into(),
+        wrong_lineage.into(),
+    ]);
+    let input = command::InputCommand {
+        id: "input".into(),
+        text: "work".into(),
+        ..Default::default()
+    };
+    let direct = Command::Input(input.clone());
+    let plan = Command::PlanInput(command::PlanInputCommand {
+        input,
+        lineage: "journal".into(),
+    });
+    let transport = client.transport().unwrap();
+    assert!(matches!(
+        client.command("s", &direct),
+        Err(Error::Decode(_))
+    ));
+    assert!(matches!(
+        block_on(transport.command("s", &direct)),
+        Err(Error::Decode(_))
+    ));
+    assert!(matches!(client.command("s", &plan), Err(Error::Decode(_))));
+    assert!(matches!(
+        block_on(transport.command("s", &plan)),
+        Err(Error::Decode(_))
+    ));
+    assert_eq!(server.join().unwrap().len(), 4);
+}

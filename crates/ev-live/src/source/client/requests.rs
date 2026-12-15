@@ -121,9 +121,9 @@ async fn send(
     };
     let submit = async |input: Input| {
         transport
-            .submit_with_outcome(session, &input)
+            .submit_with_outcome(session, &input, None)
             .await
-            .map(|()| None)
+            .map(|_| None)
             .map_err(|attempt| {
                 if attempt.uncertain {
                     RequestError::Uncertain(
