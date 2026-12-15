@@ -194,3 +194,30 @@ async fn the_live_frame_after_a_replays_close_is_delivered_before_the_end() {
     );
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn complete_corrupt_records_end_batch_follow() {
+    for body in [
+        "not json\n",
+        "{\"seq\":2,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"message\"}\n",
+    ] {
+        let (transport, _seen, server) = serve(vec![ok(body)]).await;
+        let mut lost = false;
+        let result = transport
+            .follow_batches("s1", 0, CancellationToken::new(), |batch| {
+                if batch.iter().any(|signal| matches!(signal, Signal::Lost(_))) {
+                    lost = true;
+                    std::future::ready(ControlFlow::Break(()))
+                } else {
+                    std::future::ready(ControlFlow::Continue(()))
+                }
+            })
+            .await;
+        server.await.unwrap();
+        assert!(
+            matches!(result, Err(Error::Decode(_))),
+            "{body:?}: {result:?}"
+        );
+        assert!(!lost);
+    }
+}

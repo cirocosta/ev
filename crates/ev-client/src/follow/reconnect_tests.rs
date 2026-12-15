@@ -92,7 +92,6 @@ fn waits(
                 },
             ),
             None,
-            super::refused,
         )
         .unwrap();
     waits.into_inner()
@@ -264,7 +263,6 @@ fn replaced_lineage_resets_before_replay() {
                 |_| false,
             ),
             None,
-            super::refused,
         )
         .unwrap();
     assert_eq!(
@@ -280,4 +278,69 @@ fn replaced_lineage_resets_before_replay() {
         ]
     );
     server.join().unwrap();
+}
+
+#[test]
+fn complete_corrupt_records_end_both_followers() {
+    for body in [
+        "not json\n",
+        "{\"seq\":2,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"message\"}\n",
+    ] {
+        for stoppable in [false, true] {
+            let (client, server) = crate::tests::server(vec![body.into()]);
+            let mut lost = false;
+            let mut handle = |signal| {
+                if matches!(signal, Signal::Lost(_)) {
+                    lost = true;
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            };
+            let result = if stoppable {
+                client.follow_until("s", 0, &crate::Stop::new(), &mut handle)
+            } else {
+                client.follow("s", 0, &mut handle)
+            };
+            server.join().unwrap();
+            assert!(
+                matches!(result, Err(crate::Error::Decode(_))),
+                "{body:?}, stoppable={stoppable}, result={result:?}"
+            );
+            assert!(!lost);
+        }
+    }
+}
+
+#[test]
+fn a_cut_record_reconnects_from_the_last_complete_sequence() {
+    let (client, requests) = crate::tests::server(vec![
+        "{\"seq\":1,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"message\"}\n{\"seq\":2,".into(),
+        "{\"seq\":2,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"close\"}\n".into(),
+    ]);
+    let mut seqs = Vec::new();
+    let mut reconnects = 0;
+    client
+        .follow_paced(
+            "s",
+            0,
+            |signal| {
+                if let Signal::Event(event) = signal {
+                    seqs.push(event.seq);
+                }
+                ControlFlow::Continue(())
+            },
+            (
+                Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(1)),
+                |_| {
+                    reconnects += 1;
+                    reconnects > 1
+                },
+            ),
+            None,
+        )
+        .unwrap();
+    assert_eq!(seqs, [1, 2]);
+    assert_eq!(reconnects, 1);
+    assert!(requests.join().unwrap()[1].0.contains("after=1 "));
 }

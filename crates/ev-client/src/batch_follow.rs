@@ -50,7 +50,8 @@ impl Transport {
     /// A session the server refuses ends the follow with the refusal (a
     /// `404` is `code() == Some("not_found")`). The first cursor is
     /// unpinned; subsequent streams check lineage when the cursor is nonzero.
-    /// Two streams without lineage retain legacy cursor behavior.
+    /// Two streams without lineage retain legacy cursor behavior. A complete
+    /// malformed frame or invalid sequence ends the follow with a decode error.
     pub async fn follow_batches<F, Fut>(
         &self,
         session: &str,
@@ -90,9 +91,8 @@ impl Transport {
                     }
                     continue;
                 }
-                // what a retry can mend: the connection, a proxy's cut, a
-                // stream that does not decode (it resumes from the cursor).
-                Err(error @ (Error::Io(_) | Error::Decode(_))) => error.to_string(),
+                // a complete malformed frame cannot be repaired by retrying
+                // the same cursor; a transport cut can.
                 Err(error) if error.transient() => error.to_string(),
                 Err(error) => return Err(error),
             };

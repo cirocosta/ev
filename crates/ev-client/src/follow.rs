@@ -109,7 +109,8 @@ impl Client {
     /// handler breaks, the session closes, or the server refuses the
     /// stream. It never claims control. The first cursor is unpinned;
     /// subsequent streams check their lineage when the cursor is nonzero.
-    /// Two streams without lineage retain legacy cursor behavior.
+    /// Two streams without lineage retain legacy cursor behavior. A complete
+    /// malformed frame or invalid sequence ends the follow with a decode error.
     pub fn follow(
         &self,
         session: &str,
@@ -121,7 +122,7 @@ impl Client {
             std::thread::sleep(wait);
             false
         };
-        self.follow_paced(session, after, handle, (backoff, sleep), None, refused)
+        self.follow_paced(session, after, handle, (backoff, sleep), None)
     }
 
     /// Follows as [`Client::follow`] does until `stop` is set, from any
@@ -138,16 +139,15 @@ impl Client {
     ) -> Result<(), Error> {
         let backoff = Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::new());
         let sleep = |wait| stop.sleep(wait);
-        let fatal = |error: &Error| refused(error) || matches!(error, Error::Decode(_));
-        let result = self.follow_paced(session, after, handle, (backoff, sleep), Some(stop), fatal);
+        let result = self.follow_paced(session, after, handle, (backoff, sleep), Some(stop));
         stop.release();
         result
     }
 
     /// Follows as its callers say: waiting what `backoff` gives through
     /// `sleep`, which a test scripts and which reports a stop; ending
-    /// once `stop` is set; and returning the errors `fatal` picks, where
-    /// it reconnects after the others.
+    /// once `stop` is set. Structural errors cannot be repaired by
+    /// reconnecting at the same cursor.
     fn follow_paced(
         &self,
         session: &str,
@@ -155,7 +155,6 @@ impl Client {
         mut handle: impl FnMut(Signal) -> ControlFlow<()>,
         (mut backoff, mut sleep): (Backoff, impl FnMut(Duration) -> bool),
         stop: Option<&Stop>,
-        fatal: impl Fn(&Error) -> bool,
     ) -> Result<(), Error> {
         if session.is_empty() || !session.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err(Error::Invalid(format!("invalid session id {session:?}")));
@@ -182,8 +181,8 @@ impl Client {
                     continue;
                 }
                 Err(err)
-                    if fatal(&err)
-                        || matches!(err, Error::Invalid(_))
+                    if refused(&err)
+                        || matches!(err, Error::Invalid(_) | Error::Decode(_))
                         || matches!(&err, Error::Io(e) if e.kind() == std::io::ErrorKind::InvalidData) =>
                 {
                     return Err(err);
