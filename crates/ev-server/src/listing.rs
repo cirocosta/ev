@@ -85,6 +85,29 @@ struct Listed {
     projection: Arc<Projection>,
 }
 
+impl Listed {
+    // the tag is order-independent. reuse offsets and sort keys only when
+    // the encoded rows and the summaries that pin their cache keys still match.
+    fn matches(
+        &self,
+        generation: u64,
+        rows: &[Row],
+        summaries: &[Arc<Value>],
+        body: &[u8],
+    ) -> bool {
+        let cached = &self.projection;
+        cached.generation == generation
+            && cached.rows == rows
+            && cached.summaries.len() == summaries.len()
+            && cached
+                .summaries
+                .iter()
+                .zip(summaries)
+                .all(|(previous, current)| Arc::ptr_eq(previous, current))
+            && self.body.as_ref() == body
+    }
+}
+
 struct Projection {
     generation: u64,
     page_order: OnceLock<Option<Vec<page::Span>>>,
@@ -213,7 +236,7 @@ fn status_bit(status: &str) -> u8 {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Row {
     // zero means this row cannot be represented in the compact index.
     len: u32,
@@ -487,10 +510,17 @@ fn rebuild(
     drop(origins);
     let until = until.min(kept.origins_due.unwrap_or(started));
     body.extend_from_slice(b"]\n");
-    let generation = tag;
-    let tag = format!("\"{:x}-{tag:016x}\"", entries.len());
-    let body = Bytes::from(body);
     kept.entries = entries;
+    if let Some(listed) = &mut kept.listed
+        && listed.matches(tag, &rows, &infos, &body)
+    {
+        listed.key = key;
+        listed.until = until;
+        return Ok(());
+    }
+    let generation = tag;
+    let tag = format!("\"{:x}-{tag:016x}\"", kept.entries.len());
+    let body = Bytes::from(body);
     kept.listed = Some(Listed {
         key,
         until,

@@ -182,6 +182,19 @@ async fn cursors_survive_refresh_but_reject_a_changed_listing() {
     assert_eq!(actual, expected);
     let value = page_json(&app, "/v1/session-page?limit=1", StatusCode::OK).await;
     let cursor = value["next_cursor"].as_str().unwrap();
+    let projection = || {
+        app.listing
+            .kept
+            .lock()
+            .unwrap()
+            .listed
+            .as_ref()
+            .unwrap()
+            .projection
+            .clone()
+    };
+    let original = projection();
+    assert!(original.page_order.get().is_some());
     assert_eq!(
         get(&app, &format!("/v1/session-page?limit=2&cursor={cursor}"))
             .await
@@ -196,9 +209,45 @@ async fn cursors_survive_refresh_but_reject_a_changed_listing() {
         get(&app, &continuation).await.unwrap().status(),
         StatusCode::OK
     );
+    assert!(Arc::ptr_eq(&original, &projection()));
     put(&app, "jev", &finished_id(0), "verified");
     let error = page_json(&app, &continuation, StatusCode::CONFLICT).await;
     assert_eq!(error["reason"], "session_page_changed");
+    let changed = projection();
+    assert!(!Arc::ptr_eq(&original, &changed));
+    assert!(changed.page_order.get().is_none());
+    page_json(&app, "/v1/session-page?limit=1", StatusCode::OK).await;
+    assert!(changed.page_order.get().is_some());
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn page_index_reuse_checks_bytes_and_spans_even_if_tag_is_unchanged() {
+    let (_root, app) = finished(2);
+    let wall = chrono::Utc::now().fixed_offset();
+    let mut tick = Instant::now();
+    app.listing.set_time(tick, wall);
+    for change_bytes in [true, false] {
+        page_json(&app, "/v1/session-page?limit=1", StatusCode::OK).await;
+        let old = {
+            let mut kept = app.listing.kept.lock().unwrap();
+            let listed = kept.listed.as_mut().unwrap();
+            if change_bytes {
+                let mut body = listed.body.to_vec();
+                body[1] ^= 1;
+                listed.body = body.into();
+            } else {
+                Arc::get_mut(&mut listed.projection).unwrap().rows[0].len += 1;
+            }
+            listed.projection.clone()
+        };
+        tick += MAX_AGE + Duration::from_secs(1);
+        app.listing.set_time(tick, wall);
+        get(&app, "/v1/sessions").await.unwrap();
+        let kept = app.listing.kept.lock().unwrap();
+        let listed = kept.listed.as_ref().unwrap();
+        assert!(!Arc::ptr_eq(&old, &listed.projection));
+    }
     app.sessions.shutdown().unwrap();
 }
 
