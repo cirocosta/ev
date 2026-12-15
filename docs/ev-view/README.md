@@ -63,6 +63,7 @@ Finder or the Dock. Both paths run the same code.
 | Command | What it does |
 | --- | --- |
 | `ev view` | Opens the window, or brings the running viewer to the front. |
+| `ev open PATH` | Opens an existing local file or directory in the local editor. |
 | `ev view open ID` | Opens the session with that ID, or the first listed session whose ID starts with `ID`, on any machine. |
 | `ev view DIR` | Creates a session on the local server with `DIR` as its working directory, then opens it. |
 | `ev view DIR --resume ID` | Opens an existing local session that works in `DIR` instead of creating one. |
@@ -71,6 +72,10 @@ Finder or the Dock. Both paths run the same code.
 | `ev view dump [--full] FILE` | Prints a file of session events (one JSON event per line) as text and exits. |
 | `ev view dump [--full] --live ID` | Prints a session as its server has it now and exits. |
 | `ev view showcase` | Opens a synthetic feed on generated sessions (see [ev-desk](../ev-desk/README.md)). It needs no server. |
+
+The local editor uses its own warm window and accesses local files directly.
+Session documents continue to use the server that owns the session. Local
+opens do not start or connect to an ev server.
 
 `ev view DIR` prints the session it created or resumed, for example:
 

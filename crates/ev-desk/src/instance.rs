@@ -90,6 +90,7 @@ pub struct Identity {
     codex: PathBuf,
     home: PathBuf,
     isolated: bool,
+    local: bool,
     monitor: Option<String>,
 }
 
@@ -103,6 +104,7 @@ impl Identity {
             codex: resolve(codex)?,
             home: resolve(home)?,
             isolated: false,
+            local: false,
             monitor: None,
         })
     }
@@ -115,6 +117,11 @@ impl Identity {
 
     pub(crate) fn isolated(mut self) -> Self {
         self.isolated = true;
+        self
+    }
+
+    pub(crate) fn local(mut self) -> Self {
+        self.local = true;
         self
     }
 
@@ -146,10 +153,11 @@ impl Identity {
                 hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
             }
         }
-        match (self.monitor.is_some(), self.isolated) {
-            (true, _) => format!("m-{hash:016x}"),
-            (false, true) => format!("v2-{hash:016x}"),
-            (false, false) => format!("{hash:016x}"),
+        match (self.monitor.is_some(), self.isolated, self.local) {
+            (true, _, _) => format!("m-{hash:016x}"),
+            (false, _, true) => format!("l-{hash:016x}"),
+            (false, true, false) => format!("v2-{hash:016x}"),
+            (false, false, false) => format!("{hash:016x}"),
         }
     }
 
@@ -222,6 +230,27 @@ pub enum Role {
 pub struct Instance;
 
 impl Instance {
+    /// Finds a running owner without starting or preparing an instance.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn running(identity: &Identity) -> Result<Option<Other>, Error> {
+        let state = identity.state().map_err(Error::io(&identity.socket))?;
+        let key = identity.key();
+        let lock_path = state.join(format!("viewer-{key}.lock"));
+        let lock = match OpenOptions::new().read(true).write(true).open(&lock_path) {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(Error::io(&lock_path)(error)),
+        };
+        match lock.try_lock() {
+            Ok(()) => Ok(None),
+            Err(fs::TryLockError::WouldBlock) => {
+                let uid = lock.metadata().map_err(Error::io(&lock_path))?.uid();
+                socket_path(state, &key, uid).map(|socket| Some(Other { socket }))
+            }
+            Err(fs::TryLockError::Error(source)) => Err(Error::io(&lock_path)(source)),
+        }
+    }
+
     /// Takes the instance's lock, or finds that another process has it.
     pub fn acquire(identity: &Identity) -> Result<Role, Error> {
         Self::acquire_with(identity, Limits::DEFAULT)

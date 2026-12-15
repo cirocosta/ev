@@ -532,9 +532,40 @@ impl Desk {
         }
     }
 
+    /// Handles editor-specific commands and consumes session-only ones.
+    fn run_local_action(&mut self, action: Action) -> bool {
+        match action {
+            Action::Palette | Action::Files => self.toggle_palette(crate::palette::Scope::Files),
+            Action::ToggleSidebar
+                if self.local.as_ref().is_some_and(|workspace| {
+                    workspace.target.kind == crate::local::Kind::Directory
+                }) =>
+            {
+                self.toggle_sidebar();
+            }
+            Action::CloseTab if self.command_resource().is_none() => self.begin_local_close(),
+            Action::CloseTab
+            | Action::Quit
+            | Action::NextTab
+            | Action::PreviousTab
+            | Action::GoTab(_)
+            | Action::Minimize
+            | Action::ToggleFilePreview
+            | Action::Search
+            | Action::Back
+            | Action::Forward
+            | Action::Pane(_) => return false,
+            _ => {}
+        }
+        true
+    }
+
     /// Runs what a key or a menu item asks for.
     pub fn run(&mut self, action: Action) {
         if self.expansion.blocked() && action != Action::Quit {
+            return;
+        }
+        if self.local.is_some() && self.run_local_action(action) {
             return;
         }
         match action {
@@ -791,7 +822,11 @@ impl Desk {
 
     /// A resident viewer keeps its service and instance when the window hides.
     pub(crate) fn close_window(&mut self, cx: &mut ev_ui::EventCx) {
-        if self.quit_blocked() {
+        if self.local.is_some() {
+            self.begin_local_close();
+            cx.handled();
+            cx.request_frame();
+        } else if self.quit_blocked() {
             cx.handled();
             cx.request_frame();
         } else if self
@@ -910,6 +945,29 @@ impl Desk {
         self.scan_after = Time::default();
     }
 
+    fn apply_instance_request(&mut self, request: Request) {
+        match request {
+            Request::Editor { target } if self.local.is_some() => self.handoff_local(target),
+            Request::Editor { .. } => return,
+            Request::Activate => {}
+            Request::Settings => self.set_settings_open(true),
+            Request::Open { session } => self.want(&session, false),
+            Request::OpenLocal { session } => self.want(&session, true),
+            Request::Review { root } => self.open_local_review(root),
+            Request::Monitor {
+                machine,
+                root,
+                owner,
+                name,
+                number,
+            } => {
+                self.monitor_request(&machine, &root, &owner, &name, number);
+                return;
+            }
+        }
+        self.bring_forward();
+    }
+
     #[allow(clippy::too_many_lines)] // one dispatch arm per mailbox message
     pub(crate) fn handle_mail(
         &mut self,
@@ -925,33 +983,18 @@ impl Desk {
                 break;
             }
             let Some(mail) = self.inbox.pop() else { break };
+            if self.local.is_some()
+                && matches!(&mail, Mail::Request(Request::Editor { .. }))
+                && ui.events().next().is_some()
+            {
+                self.inbox.requeue_front(mail);
+                ui.request_frame();
+                break;
+            }
             let start = *started.get_or_insert_with(Instant::now);
             match mail {
-                Mail::Request(Request::Activate) => self.bring_forward(),
-                Mail::Request(Request::Settings) => {
-                    self.set_settings_open(true);
-                    self.bring_forward();
-                }
+                Mail::Request(request) => self.apply_instance_request(request),
                 Mail::BrowserWake => (),
-                Mail::Request(Request::Open { session }) => {
-                    self.want(&session, false);
-                    self.bring_forward();
-                }
-                Mail::Request(Request::Review { root }) => {
-                    self.open_local_review(root);
-                    self.bring_forward();
-                }
-                Mail::Request(Request::Monitor {
-                    machine,
-                    root,
-                    owner,
-                    name,
-                    number,
-                }) => self.monitor_request(&machine, &root, &owner, &name, number),
-                Mail::Request(Request::OpenLocal { session }) => {
-                    self.want(&session, true);
-                    self.bring_forward();
-                }
                 Mail::Created(id, answer) => {
                     if let Some(serial) = self.pending_start_serial(&id) {
                         completed_starts.push((serial, answer));

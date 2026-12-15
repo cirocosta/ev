@@ -325,6 +325,14 @@ impl Inbox {
         }
         mail
     }
+
+    pub(crate) fn requeue_front(&self, mail: Mail) {
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if !queue.closed {
+            queue.mail.push_front(mail);
+            self.any.store(true, Ordering::Release);
+        }
+    }
 }
 
 #[cfg(test)]

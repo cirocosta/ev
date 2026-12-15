@@ -1268,6 +1268,7 @@ dependencies = [
  "ev-voice",
  "futures-util",
  "image",
+ "libc",
  "memchr",
  "objc2",
  "objc2-app-kit",

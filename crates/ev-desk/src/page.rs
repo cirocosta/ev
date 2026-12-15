@@ -141,7 +141,11 @@ impl Desk {
             let body = Style::row().grow();
             ui.container(Id::new("body"), &body, |ui| {
                 if self.sidebar_open {
-                    self.sidebar_column(ui);
+                    if self.local.is_some() {
+                        self.local_explorer(ui);
+                    } else {
+                        self.sidebar_column(ui);
+                    }
                 }
                 self.main_column(ui);
             });
@@ -406,6 +410,9 @@ impl Desk {
                     }
                     return;
                 }
+                if self.local.is_some() {
+                    return;
+                }
                 if self.tabs.active().is_none() && self.views.shown.is_none() {
                     if empty::is_home(self.ever_opened, !self.pending.is_empty()) {
                         // a window with nothing to open starts on Home,
@@ -454,13 +461,14 @@ impl Desk {
                 _ => self.panes.command() == id && self.page_scrolled(),
             }
         };
-        let enabled = !self.covered()
+        let enabled = self.local.is_none()
+            && !self.covered()
             && selected
                 .and_then(|resource| self.resource_owner(resource))
                 .is_some();
         let facts = tabs::Facts {
-            sidebar_open: self.sidebar_open,
-            leading: if self.sidebar_open {
+            sidebar_open: self.sidebar_open || self.local.is_some(),
+            leading: if self.sidebar_open || self.local.is_some() {
                 0.0
             } else {
                 let rect = self.workbench.pane_rect(id).unwrap_or_default();
@@ -972,7 +980,7 @@ impl Desk {
     }
 
     pub(crate) fn paint_surfaces(&mut self, cx: &mut PaintCx) {
-        if self.sidebar_open {
+        if self.sidebar_open && self.local.is_none() {
             self.sidebar.view().paint(cx);
             self.paint_selection(cx);
             self.paint_cursor(cx);
