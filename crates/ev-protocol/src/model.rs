@@ -58,6 +58,35 @@ pub struct Message {
     #[serde(skip)]
     pub reasoning_effort: Option<ReasoningEffort>,
 }
+
+impl Message {
+    /// A text-only user message, possibly carrying phase or effort metadata.
+    pub fn is_plain_user_text(&self) -> bool {
+        self.plain_user_metadata().is_some()
+    }
+
+    // list every field so a new one must be considered before sharing
+    // two decoded messages with the same text.
+    pub(crate) fn plain_user_metadata(&self) -> Option<(&str, Option<ReasoningEffort>)> {
+        let Self {
+            role,
+            phase,
+            text: _,
+            tool_calls,
+            tool_call_id,
+            replay,
+            attachments,
+            reasoning_effort,
+        } = self;
+        (role == "user"
+            && replay.is_none()
+            && tool_calls.is_empty()
+            && tool_call_id.is_empty()
+            && attachments.is_empty())
+        .then_some((phase, *reasoning_effort))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolCall {

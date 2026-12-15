@@ -1,6 +1,6 @@
 # Session profiler Linux proof
 
-Code revision: `e7f5bc8fd664be8e222fe1f2185b7545bf708373`. Release build, repository-pinned Rust 1.99.1, SDL offscreen with software OpenGL, 1280×800. These are native Desk drawable readbacks, not mockups. All inputs are synthetic EV journals; tools and providers were not invoked. See [build and replay commands](../session-profiler.md#reproduce-the-linux-captures).
+Code revision: `e7f5bc8fd664be8e222fe1f2185b7545bf708373`. Release build, repository-pinned Rust 1.99.1, SDL offscreen with software OpenGL, 1280×800. These are native Desk drawable readbacks, not mockups. All inputs are synthetic EV journals; tools and providers were not invoked. See [historical capture context](../session-profiler.md#historical-linux-captures).
 
 | Session | What the capture verifies |
 | --- | --- |

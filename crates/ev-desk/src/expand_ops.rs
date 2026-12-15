@@ -713,20 +713,6 @@ impl Desk {
             self.dismiss_expansion(true);
         }
     }
-
-    pub(crate) fn expansion_waiting(&self) -> bool {
-        if let Some(feed) = &self.expansion.feed {
-            return feed.view.waiting();
-        }
-        self.expansion
-            .owner
-            .and_then(|owner| match owner {
-                Resource::View(serial) => self.views.preview(serial),
-                Resource::Session(_) | Resource::Page(_) => None,
-            })
-            .and_then(|p| p.expanded.as_ref())
-            .is_some_and(|v| v.waiting())
-    }
 }
 
 // preserve clipped source fractions, but put inline destinations in diagram units.

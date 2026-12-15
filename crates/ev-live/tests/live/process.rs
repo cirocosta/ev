@@ -84,6 +84,33 @@ impl Journal {
     }
 }
 
+#[test]
+fn merged_reports_count_as_calls_without_repeating_process_status() {
+    let mut journal = Journal::new();
+    journal.turn("t1");
+    journal.start("run", "cargo test");
+    journal.observe("run", "job", true, None, "started");
+    journal.poll("early", "job");
+    journal.observe("early", "job", true, None, "running");
+    let head = |snap: SessionSnap| {
+        snap.rows
+            .iter()
+            .find_map(|row| {
+                if let RowBody::Group(group) = &*row.body {
+                    Some((row.id, group.calls, group.running, group.failed))
+                } else {
+                    None
+                }
+            })
+            .expect("work disclosure")
+    };
+    let (id, calls, running, failed) = head(journal.snap());
+    assert_eq!((calls, running, failed), (2, true, 0));
+    journal.poll("last", "job");
+    journal.observe("last", "job", false, Some(1), "failed");
+    assert_eq!(head(journal.snap()), (id, 3, false, 1));
+}
+
 fn rows(snap: &SessionSnap) -> Vec<&Row> {
     snap.rows.iter().collect()
 }

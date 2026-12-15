@@ -85,6 +85,338 @@ fn rows(snap: &SessionSnap) -> Vec<&Row> {
     snap.rows.iter().collect()
 }
 
+#[test]
+fn commentary_groups_its_search_and_command_but_not_the_answer() {
+    let mut feed = Feed::new();
+    feed.push(
+        "message",
+        json!({"role": "assistant", "phase": "commentary", "text": "I'll verify the macOS permission APIs and Ev's existing hooks.", "tool_calls": [
+            {"id": "search", "name": "grep_files", "arguments": {"query": "permission"}},
+            {"id": "shell", "name": "shell", "arguments": {"command": "git status --short"}}
+        ]}),
+    );
+    feed.push(
+        "message",
+        json!({"role": "assistant", "phase": "final_answer", "text": "We can build it ourselves."}),
+    );
+    let snap = feed.snap();
+    assert_eq!(shape(&snap), "T0 U1 R1 N2 X2 X2 o3 A1");
+    let head = group(&snap, 2);
+    assert_eq!(
+        head.intent.as_deref(),
+        Some("I'll verify the macOS permission APIs and Ev's existing hooks.")
+    );
+    assert_eq!(&*head.label, "Searched once, ran a command");
+}
+
+#[test]
+fn commentary_extends_the_existing_work_group_in_live_and_replay() {
+    let replay = |incremental| {
+        let mut feed = Feed::new();
+        feed.call("a", "read_file", json!({"path":"a"}));
+        feed.call("b", "read_file", json!({"path":"b"}));
+        let original = rows(&feed.snap())[2].id;
+        let events = [
+            event(
+                feed.seq + 1,
+                "message",
+                json!({"role":"assistant","phase":"commentary","text":"Run the check."}),
+            ),
+            event(
+                feed.seq + 2,
+                "message",
+                json!({"role":"assistant","tool_calls":[{"id":"c","name":"shell","arguments":{"command":"true"}}]}),
+            ),
+            event(
+                feed.seq + 3,
+                "message",
+                json!({"role":"assistant","phase":"commentary","text":"Have an agent check the result.","tool_calls":[{"id":"review","name":"subagent","arguments":{"task":"Review the result"}}]}),
+            ),
+            event(
+                feed.seq + 4,
+                "message",
+                json!({"role":"assistant","phase":"final_answer","text":"Done."}),
+            ),
+        ];
+        if incremental {
+            for event in events {
+                feed.folder.apply(vec![event]);
+                let _ = feed.snap();
+            }
+        } else {
+            feed.folder.apply(Vec::from(events));
+        }
+        let snap = feed.snap();
+        let heads: Vec<_> = snap
+            .rows
+            .iter()
+            .filter_map(|row| match &*row.body {
+                RowBody::Group(head) => Some((row.id, head.intent.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heads, [(original, None)]);
+        assert_eq!(
+            &*group(&snap, 2).label,
+            "Read 2 files, ran a command, used an agent"
+        );
+        let prose: Vec<_> = snap
+            .rows
+            .iter()
+            .filter_map(|row| match &*row.body {
+                RowBody::Text(text) if text.role != Role::User => Some((text.role, row.depth)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prose, [(Role::Note, 2), (Role::Note, 2), (Role::Answer, 1)]);
+        snap.rows
+            .iter()
+            .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(replay(true), replay(false));
+}
+
+#[test]
+fn brief_thinking_and_artifact_calls_keep_commentary_in_one_run() {
+    let mut feed = Feed::new();
+    feed.call("read", "read_file", json!({"path":"a"}));
+    feed.push(
+        "message",
+        json!({"role":"assistant","phase":"commentary","text":"Check the capture."}),
+    );
+    let _ = feed.snap();
+    feed.push(
+        "thinking",
+        json!({"op":"delta","turn":"t1","segment":"short","delta":" "}),
+    );
+    let _ = feed.snap();
+    feed.push("thinking", json!({"op":"end","turn":"t1","segment":"short","duration_ms":13,"truncated":false,"interrupted":false}));
+    let _ = feed.snap();
+    feed.call("image", "view_artifact", json!({"path":"capture.png"}));
+    feed.push(
+        "message",
+        json!({"role":"assistant","phase":"final_answer","text":"Done."}),
+    );
+    let snap = feed.snap();
+    assert_eq!(shape(&snap), "T0 U1 R1 X2 N2 X2 A1");
+    assert_eq!(group(&snap, 2).calls, 2);
+}
+
+#[test]
+fn commentary_attaches_to_work_but_not_to_the_question_card() {
+    let mut feed = Feed::new();
+    feed.push("message", json!({"role":"assistant","phase":"commentary","text":"Check the config and ask.","tool_calls":[
+        {"id":"read","name":"read_file","arguments":{"path":"config"}},
+        {"id":"ask","name":"ask","arguments":{}}
+    ]}));
+    feed.push(
+        "question",
+        json!({"id":"q","call_id":"ask","questions":[{"question":"Continue?","options":[]}]}),
+    );
+    let snap = feed.snap();
+    assert_eq!(shape(&snap), "T0 U1 R1 N2 X2 Q1");
+    assert_eq!(
+        group(&snap, 2).intent.as_deref(),
+        Some("Check the config and ask.")
+    );
+}
+
+#[test]
+fn failed_question_calls_without_cards_remain_visible_without_claiming_commentary() {
+    for name in ["ask", "ask_async"] {
+        let mut feed = Feed::new();
+        feed.push(
+            "message",
+            json!({"role":"assistant","phase":"commentary","text":"Ask which target to check."}),
+        );
+        feed.call("q", name, json!({}));
+        assert_eq!(shape(&feed.snap()), "T0 U1 A1");
+        feed.push(
+            "message",
+            json!({"role":"tool","tool_call_id":"q","failed":true,"text":"missing questions"}),
+        );
+        feed.call("read", "read_file", json!({"path":"build.log"}));
+        let snap = feed.snap();
+        let row = snap.rows.get(3).expect("standalone failed question call");
+        assert_eq!(row.depth, 1);
+        assert!(matches!(row.body.as_ref(), RowBody::Tool(line)
+            if line.name.as_ref() == name && line.state == ToolState::Failed));
+        assert!(
+            !snap
+                .rows
+                .iter()
+                .any(|r| matches!(r.body.as_ref(), RowBody::Group(_)))
+        );
+    }
+}
+
+#[test]
+fn a_late_question_card_regroups_the_same_work_as_replay() {
+    let messages = [
+        (
+            "message",
+            json!({"role":"assistant","phase":"commentary","text":"Check the config and ask.","tool_calls":[
+                {"id":"read","name":"read_file","arguments":{"path":"config"}},
+                {"id":"ask","name":"ask","arguments":{}}
+            ]}),
+        ),
+        (
+            "message",
+            json!({"role":"tool","tool_call_id":"ask","failed":true,"text":"missing questions"}),
+        ),
+        (
+            "question",
+            json!({"id":"q","call_id":"ask","questions":[{"question":"Continue?","options":[]}]}),
+        ),
+        (
+            "message",
+            json!({"role":"assistant","phase":"final_answer","text":"The config is ready."}),
+        ),
+    ];
+    let derive = |live| {
+        let mut feed = Feed::new();
+        if live {
+            for (kind, payload) in &messages[..2] {
+                feed.push(kind, payload.clone());
+                let _ = feed.snap();
+            }
+            assert!(feed.snap().rows.iter().any(|row| matches!(&*row.body,
+                RowBody::Tool(line) if line.name.as_ref() == "ask" && line.state == ToolState::Failed)));
+        }
+        let remaining = if live { &messages[2..] } else { &messages[..] };
+        feed.folder.apply(
+            remaining
+                .iter()
+                .enumerate()
+                .map(|(i, (kind, payload))| event(feed.seq + 1 + i as u64, kind, payload.clone())),
+        );
+        feed.snap()
+    };
+    let replay = derive(false);
+    assert_eq!(shape(&replay), "T0 U1 R1 N2 X2 Q1 A1");
+    let live = derive(true);
+    let rendered = |snap: &SessionSnap| {
+        snap.rows
+            .iter()
+            .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rendered(&live), rendered(&replay));
+}
+
+#[test]
+fn an_empty_response_consumes_an_unused_commentary_note() {
+    let mut feed = Feed::new();
+    feed.push(
+        "message",
+        json!({"role":"assistant","phase":"commentary","text":"This stays inline."}),
+    );
+    let _ = feed.snap();
+    feed.push("message", json!({"role":"assistant"}));
+    feed.call("read", "read_file", json!({"path":"build.log"}));
+    assert_eq!(shape(&feed.snap()), "T0 U1 A1 X1");
+}
+
+#[test]
+fn shared_work_grouping_keeps_polls_and_plan_with_their_notes() {
+    let journal =
+        include_str!("../../../ev-protocol/tests/fixtures/grouping/work-group-parity.jsonl");
+    let events = || {
+        journal
+            .lines()
+            .map(|line| Signal::Event(Box::new(serde_json::from_str(line).unwrap())))
+    };
+    let replay = |incremental| {
+        let mut folder = Folder::new(Arc::from("work-group-parity"));
+        let mut head_id = None;
+        if incremental {
+            for signal in events() {
+                folder.apply([signal]);
+                let prefix = folder.snapshot(Duration::ZERO);
+                let mut heads = prefix
+                    .rows
+                    .iter()
+                    .filter(|row| matches!(&*row.body, RowBody::Group(_)));
+                if let Some(head) = heads.next() {
+                    assert_eq!(*head_id.get_or_insert(head.id), head.id);
+                    assert!(heads.next().is_none());
+                }
+            }
+        } else {
+            folder.apply(events());
+        }
+        let snap = folder.snapshot(Duration::ZERO);
+        let heads: Vec<_> = snap
+            .rows
+            .iter()
+            .filter_map(|row| match &*row.body {
+                RowBody::Group(head) => Some(head),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heads.len(), 1, "{}", shape(&snap));
+        assert_eq!(heads[0].calls, 4);
+        assert!(heads[0].intent.is_none());
+        assert!(!heads[0].running);
+        let tools: Vec<_> = snap
+            .rows
+            .iter()
+            .filter_map(|row| match &*row.body {
+                RowBody::Tool(tool) if row.depth == 2 => Some(tool.name.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tools,
+            ["shell", "read_file"],
+            "the poll is merged into the process surface"
+        );
+        let notes: Vec<_> = snap
+            .rows
+            .iter()
+            .filter_map(|row| match &*row.body {
+                RowBody::Text(text) if text.role == Role::Note || text.role == Role::Answer => {
+                    Some((text.text.as_ref(), row.depth))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                ("I’ll start the build.", 2),
+                ("I’ll check the result.", 2),
+                ("I’ll mark the check complete.", 2),
+                ("I’ll inspect the build log.", 2),
+                ("The build passed.", 1)
+            ]
+        );
+        assert!(
+            snap.rows
+                .iter()
+                .any(|row| row.depth == 2 && matches!(&*row.body, RowBody::Plan(_)))
+        );
+        snap.rows
+            .iter()
+            .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(replay(false), replay(true));
+}
+
+#[test]
+fn rowless_plan_calls_do_not_publish_an_empty_disclosure() {
+    let mut feed = Feed::new();
+    feed.call("p1", "plan", json!({}));
+    feed.call("p2", "plan", json!({}));
+    assert_eq!(shape(&feed.snap()), "T0 U1");
+    feed.push("message", json!({"role":"tool","tool_call_id":"p2","text":"ok","facts":{"plan":{"title":"Check","goal":"Check","steps":[{"text":"done","status":"done"}]}}}));
+    let snap = feed.snap();
+    assert_eq!(shape(&snap), "T0 U1 R1 L2");
+    assert_eq!(group(&snap, 2).calls, 2);
+}
+
 /// One letter per row, as in the rows tests, plus its depth.
 fn shape(snap: &SessionSnap) -> String {
     snap.rows
@@ -826,8 +1158,8 @@ fn a_plan_row_stands_for_the_first_plan_call_and_updates_in_place() {
     feed.shell("c2", "y");
     feed.call("p2", "plan", json!({"title": "T"}));
     let before = feed.snap();
-    assert_eq!(shape(&before), "T0 U1 L1 R1 X2 o3 X2 o3");
-    let plan_row = rows(&before)[2];
+    assert_eq!(shape(&before), "T0 U1 R1 L2 X2 o3 X2 o3");
+    let plan_row = rows(&before)[3];
     assert_eq!(plan_row.fold, Fold::Open, "open while the turn runs");
     feed.push(
         "message",
@@ -835,17 +1167,17 @@ fn a_plan_row_stands_for_the_first_plan_call_and_updates_in_place() {
     );
     let after = feed.snap();
     // the later call has no row; the plan row changed in place.
-    assert_eq!(shape(&after), "T0 U1 L1 R1 X2 o3 X2 o3");
-    assert_eq!(rows(&after)[2].id, plan_row.id);
-    assert!(rows(&after)[2].rev > plan_row.rev);
-    let RowBody::Plan(p) = &*rows(&after)[2].body else {
+    assert_eq!(shape(&after), "T0 U1 R1 L2 X2 o3 X2 o3");
+    assert_eq!(rows(&after)[3].id, plan_row.id);
+    assert!(rows(&after)[3].rev > plan_row.rev);
+    let RowBody::Plan(p) = &*rows(&after)[3].body else {
         panic!("plan")
     };
     assert_eq!((p.done, p.steps.len()), (1, 2));
     feed.push("turn.end", json!({"id": "t1", "status": "done"}));
     let ended = feed.snap();
     assert_eq!(
-        rows(&ended)[2].fold,
+        rows(&ended)[3].fold,
         Fold::Open,
         "stays open when the turn ends"
     );
@@ -1452,9 +1784,9 @@ fn a_plan_call_with_no_recorded_plan_is_no_row_and_ends_no_run() {
     );
     feed.shell("c2", "y");
     let snap = feed.snap();
-    // the plan call neither shows nor splits the two commands.
+    // the plan call counts in the group before it has a row.
     assert_eq!(shape(&snap), "T0 U1 R1 X2 o3 X2 o3", "{}", dump_of(&snap));
-    assert_eq!(group(&snap, 2).calls, 2);
+    assert_eq!(group(&snap, 2).calls, 3);
 
     // the recorded plan shows at the turn's first plan call, in place.
     let plan =
@@ -1465,14 +1797,19 @@ fn a_plan_call_with_no_recorded_plan_is_no_row_and_ends_no_run() {
         json!({"role": "tool", "tool_call_id": "p2", "text": "ok", "facts": plan}),
     );
     let snap = feed.snap();
-    // the row sits where the first plan call was, and ends the run there.
-    assert_eq!(shape(&snap), "T0 U1 X1 o2 L1 X1 o2", "{}", dump_of(&snap));
-    assert_eq!(rows(&snap)[4].fold, Fold::Open, "open while the turn runs");
+    // the row sits where the first plan call was, inside the same run.
+    assert_eq!(
+        shape(&snap),
+        "T0 U1 R1 X2 o3 L2 X2 o3",
+        "{}",
+        dump_of(&snap)
+    );
+    assert_eq!(rows(&snap)[5].fold, Fold::Open, "open while the turn runs");
     feed.push("turn.end", json!({"id": "t1", "status": "done"}));
     let ended = feed.snap();
-    assert_eq!(rows(&ended)[4].id, rows(&snap)[4].id);
+    assert_eq!(rows(&ended)[5].id, rows(&snap)[5].id);
     assert_eq!(
-        rows(&ended)[4].fold,
+        rows(&ended)[5].fold,
         Fold::Open,
         "stays open after the turn"
     );

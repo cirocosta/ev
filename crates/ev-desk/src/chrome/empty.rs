@@ -146,7 +146,7 @@ pub(crate) struct HomeOut {
     pub pick: picker::Out,
     /// Start (or Retry, in its place) was clicked.
     pub start: bool,
-    pub pasted: Option<ev_host::ClipboardImage>,
+    pub pasted: Vec<ev_host::ClipboardImage>,
     pub images: super::chips::Out,
     /// `/plan` or `/goal` left the text and became the box's mode.
     pub aim: Option<composer::Aim>,
@@ -942,7 +942,7 @@ fn message_box(
                 ui.label(Id::new("suffix"), suffix, &ink, false);
             });
         }
-        out.pasted = ui.take_pasted_image_for(full);
+        out.pasted.extend(ui.drain_pasted_images_for(full));
         // a send in order with the text: an Enter on a query is the picker's
         let using_directory = held_send
             || message.composition().is_some()

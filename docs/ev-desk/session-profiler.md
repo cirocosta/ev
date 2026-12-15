@@ -32,14 +32,8 @@ Verification: serial model and command, overlapping subagents, and a slow or int
 - The existing cancellable receipt worker folds and flattens; the UI holds an immutable profile, looks up selected IDs, and declares only visible bars. Per-depth width bins allow viewport lookup without walking invisible spans. Each of up to nine depths admits at most 48 legible frames; zooming into a frame increases resolution. No full trace is sorted, parsed or flattened on the UI thread. Temporary aggregate data is dropped in the worker, and the outgoing snapshot uses the existing retirement path.
 - The [Chromium flame chart data provider](https://github.com/ChromeDevTools/devtools-frontend/blob/main/front_end/panels/timeline/TimelineFlameChartDataProvider.ts#L1051-L1067) keeps time and duration data outside the paint loop. Its chronology and EV's weight-space are different data. [DevTools' table implementations](https://github.com/ChromeDevTools/devtools-frontend/blob/main/front_end/panels/timeline/TimelineTreeView.ts) are a reference for later bottom-up and event-log views, not new requirements for this PR.
 
-## Reproduce the Linux captures
+## Historical Linux captures
 
-```sh
-cargo build --release --locked -p ev-desk --features linux-capture --bin ev-view
-for case in serial parallel running zoomed dense; do
-  SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 \
-    target/release/ev-view --linux-preview --profile-capture "$case" "$case.png"
-done
-```
-
-Append `-light` to use Desk’s light appearance. The fixtures replay EV protocol events through the same follow/watch and Desk UI used by the app. No commands run and no provider account or server is required. Capture uses the retained Linux OpenGL renderer on a 1280×800 SDL offscreen drawable; it does not use a web renderer or generate SVG mockups. The diagnostic feature is opt-in, and the normal X11 path remains asynchronous. The timing log covers the warm UI phases, not GL completion, compositor presentation, ProMotion or physical FPS. Allocation counts cover Rust allocations on the diagnostic thread; during a click that count can span both the input and follow-up paint frames.
+The [Linux captures](session-profiler-proof/README.md) were made at the revision
+named in that report. They used an in-tree diagnostic renderer that predates
+the external draw backend and is no longer available in this checkout.

@@ -242,7 +242,7 @@ fn breakdown_uses_the_chart_slice_and_returning_keeps_the_pick() {
     let mut ready = false;
     for _ in 0..200 {
         rig.nudge();
-        if rig.rect_of("Turns ranked by activity time").is_some() {
+        if rig.rect_of("Session flame graph").is_some() {
             ready = true;
             break;
         }
@@ -258,4 +258,44 @@ fn breakdown_uses_the_chart_slice_and_returning_keeps_the_pick() {
     let view = rig.desk().shown_timeline_mut().expect("timeline");
     assert_eq!(view.selected, picked);
     assert_eq!(view.picked().expect("picked shell").target, Some(target));
+}
+
+#[test]
+fn dense_profile_reports_hidden_frames() {
+    use serde_json::json;
+    let mut events = vec![
+        (0, "session", json!({"id":"fixture","cwd":"/tmp"})),
+        (0, "turn.start", json!({"id":"turn"})),
+        (0, "message", json!({"role":"user","text":"run"})),
+    ];
+    for i in 0..100 {
+        let id = format!("call-{i}");
+        events.push((2*i+1, "message", json!({"role":"assistant","tool_calls":[{"id":id,"name":"shell","arguments":{"action":"run","command":format!("command {i}")}}]})));
+        events.push((
+            2 * i + 2,
+            "message",
+            json!({"role":"tool","tool_call_id":id,"text":"done"}),
+        ));
+    }
+    events.push((201, "turn.end", json!({"id":"turn","status":"done"})));
+    let journal = events.into_iter().enumerate().map(|(i,(second,kind,payload))| {
+        let mut record = json!({"seq":i+1,"time":chrono::DateTime::from_timestamp(1_800_000_000+second,0).unwrap().to_rfc3339(),"type":kind});
+        record[kind.replace('.', "_")] = payload;
+        record.to_string()
+    }).collect::<Vec<_>>().join("\n");
+    let mut rig = TimelineRig::new(&journal);
+    rig.desk().open_timeline_view();
+    rig.laid_out();
+    rig.click_label("Breakdown");
+    for _ in 0..200 {
+        rig.nudge();
+        if rig.rect_of("Session flame graph").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        rig.rect_of("Small frames hidden; use a Chart range to inspect them.")
+            .is_some()
+    );
 }

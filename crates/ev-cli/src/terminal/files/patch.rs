@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 use ev_protocol::FileChange;
 
-use super::super::{display_text_with, feed, layout_control};
+use super::super::{display_text_with, feed};
 
 /// Read the same escapes that the listing and the path picker write.
 pub(super) fn decode_path(spelling: &str) -> Option<String> {
@@ -82,8 +82,7 @@ pub(super) fn detail(cwd: &str, file: &FileChange, all: bool, width: usize) -> S
             let prefix = feed::grapheme_prefix(row, 4096);
             let cut = prefix.len() < row.len() || i == 0 && section.len() < hunk.section.len();
             shortened += usize::from(cut);
-            let mut safe = display_text_with(prefix, |ch| ch == '\n' || layout_control(ch))
-                .replace('\t', "    ");
+            let mut safe = display_text_with(prefix, |ch| ch == '\n').replace('\t', "    ");
             if cut {
                 safe.push('…');
             }

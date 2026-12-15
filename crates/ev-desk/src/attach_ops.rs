@@ -343,8 +343,8 @@ impl Desk {
         tab_index: usize,
         out: &crate::chrome::composer::Outcome,
     ) {
-        if let Some(image) = out.pasted.clone() {
-            self.attach_paste_at(tab_index, image);
+        for image in &out.pasted {
+            self.attach_paste_at(tab_index, image.clone());
         }
         if let Some(chip) = out.chips.retry {
             self.retry_attachment_at(tab_index, chip);

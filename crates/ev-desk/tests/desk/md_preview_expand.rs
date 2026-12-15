@@ -584,8 +584,8 @@ fn replace(rig: &mut crate::common::Rig, source: &str) {
 
 fn frame(rig: &mut crate::common::Rig) {
     let before = rig.frames();
-    rig.script.wake_pending();
     rig.pool.run_pending(usize::MAX);
+    rig.script.wake_pending();
     assert!(rig.script.frame(rig.window));
     assert_eq!(rig.frames(), before + 1);
 }
@@ -1009,6 +1009,28 @@ fn an_old_presented_canvas_cannot_open_a_different_accepted_revision() {
     frame(&mut rig);
     assert!(rig.rect_of("Expanded diagram").is_none());
     gate.hold(false);
+}
+
+#[test]
+fn expanded_canvas_sleeps_until_its_prepare_finishes() {
+    let (mut rig, _notifications) = crate::common::preview_expand::no_store();
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    assert!(rig.script.frame(rig.window));
+    assert!(rig.rect_of("Expanded diagram").is_some());
+    // the modal can change the control under the resting pointer.
+    if rig.script.frame(rig.window) {
+        assert_eq!(rig.script.handler().stats().cause.kind, "hover");
+    }
+    assert!(rig.pool.queued() > 0);
+    assert!(!rig.script.frame(rig.window), "held canvas must not poll");
+
+    assert!(rig.pool.run_pending(usize::MAX) > 0);
+    assert!(rig.script.wake_pending());
+    assert!(rig.script.frame(rig.window), "the ready canvas must paint");
+    assert_eq!(rig.script.handler().stats().cause.kind, "wake");
+    assert_rests(&mut rig, "prepared canvas");
 }
 
 #[test]

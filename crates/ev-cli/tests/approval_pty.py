@@ -1,4 +1,4 @@
-"""Exercise the decision receipt and journal independently through ev's PTY."""
+"""Exercise approval receipts and journal replay through ev's PTY."""
 import http.server
 import pty
 import select
@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-binary, root, api, scenario = sys.argv[1:]
+binary, root, api, scenario, *extra = sys.argv[1:]
 for name in ("home", "state"):
     os.mkdir(os.path.join(root, name), 0o700)
 private_json("settings.json", {"tailscale": False})
@@ -53,6 +53,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/v1/voice/events":
             self.reply()
             stop.wait(15)
+        elif scenario == "navigation" and self.path.startswith((path + "/events?", other_path + "/events?")):
+            self.reply()
+            current = other if self.path.startswith(other_path) else sid
+            self.event("session", 1, session={"id": current, "cwd": root})
+            self.event("live", live={"controller": self.headers["X-Ev-Client"]})
+            stop.wait(15)
         elif self.path.startswith(other_path + "/events?"):
             if self.path.endswith("after=2"):
                 self.reply({"code": "cursor", "error": "server restarted"}, 409)
@@ -68,12 +74,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.event("approval", 3, approval={"id": "again", "tool": "shell", "effect": "after restart"})
                 self.event("live", live={})
                 stop.wait(10)
+        elif self.path.startswith(path + "/events?") and scenario == "replay":
+            self.reply()
+            self.event("session", 1, session={"id": sid, "cwd": root})
+            seq = 2
+            for turn in ("first", "second"):
+                self.event("turn.start", seq, turn_start={"id": turn})
+                for index in range(3):
+                    seq += 1
+                    name = f"Reply {turn}-{index}"
+                    body = f"## {name}\n\n" + extra[0] * (16384 // len(extra[0]) + 1)
+                    self.event(
+                        "message", seq, message={"role": "assistant", "text": body}
+                    )
+                self.event("turn.end", seq + 1, turn_end={"id": turn, "status": "done"})
+                seq += 2
+            history.set()
+            if advance.wait(15):
+                self.event("live", live={})
+                stop.wait(15)
         elif self.path.startswith(path + "/events?"):
             self.reply()
             if not advance.is_set():
                 self.event("session", 1, session={"id": sid, "cwd": root})
                 self.event("turn.start", 2, turn_start={"id": "turn"})
-                self.event("approval", 3, approval={"id": "a", "tool": "shell", "effect": "first"})
+                if scenario == "observe":
+                    self.event("message", 3, message={"role": "assistant", "tool_calls": [
+                        {"name": "shell", "id": "call", "arguments": {"command": "report"}}]})
+                    self.event("message", 4, message={"role": "tool", "tool_call_id": "call",
+                        "facts": {"shell": {"id": "sh27", "exit_code": 0}},
+                        "text": json.dumps({"id": "sh27", "running": False, "exit_code": 0,
+                                           "output": "recorded-only\n"})})
+                self.event("approval", 5 if scenario == "observe" else 3,
+                           approval={"id": "a", "tool": "shell", "effect": "first"})
                 if scenario == "loading-help":
                     history.set()
                     stop.wait()
@@ -81,8 +114,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.event("live", live={})
                 if scenario == "observe":
                     if advance.wait(10):
-                        self.event("decision", 4, decision={"approval": "a", "approved": True})
-                        self.event("question", 5, question={"id": "q", "questions": [
+                        self.event("decision", 6, decision={"approval": "a", "approved": True})
+                        self.event("question", 7, question={"id": "q", "questions": [
                             {"question": "Which directory?"}, {"question": "Which branch?"}]})
                         self.event("control", control={"client": self.headers["X-Ev-Client"]})
                         self.event("status", status={"activity": "owner updated"})
@@ -99,17 +132,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.event("live", live={})
             stop.wait(15)
         else:
-            self.reply({"/v1/info": {"api": int(api), "build": build}, path: session,
+            version = "new-build" if scenario == "navigation" and advance.is_set() else build
+            self.reply({"/v1/info": {"api": int(api), "build": version}, path: session,
                         "/v1/sessions": [session], other_path: dict(session, id=other)}[self.path])
 
     def unexpected_write(self):
         commands.append((self.command, self.path))
-        self.reply({"error": "passive client sent a mutation"}, 403)
+        self.reply({"error": "unexpected mutation"}, 403)
 
     do_PUT = do_PATCH = do_DELETE = unexpected_write
 
     def do_POST(self):
-        if scenario == "observe":
+        if scenario == "observe" or not self.path.endswith("/commands"):
             self.unexpected_write()
             return
         cmd = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -131,6 +165,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 master, slave = pty.openpty()
+if scenario == "replay":
+    import fcntl
+    import struct
+    import termios
+
+    session["status"] = "idle"
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 36, 0, 0))
 raw = bytearray()
 def wait(text):
     marker = text.encode()
@@ -145,8 +186,60 @@ def wait(text):
     return seen
 
 
+def exercise_replay():
+    # Drain the PTY while timing. Defer layout checks until after key echo.
+    wait("loading> ")
+    loading = time.perf_counter_ns()
+    assert history.wait(10)
+    released = time.perf_counter_ns()
+    advance.set()
+    wait("Reply first-0")
+    sent = time.perf_counter_ns()
+    os.write(master, b"k")
+    transcript = wait("\r\n> ")
+    ready = time.perf_counter_ns()
+    wait("k")
+    echo = time.perf_counter_ns()
+    os.write(master, b"eep")
+    redraw = wait("> keep")
+    typed = time.perf_counter_ns()
+    assert (
+        b"Reply second-2" in transcript
+        and transcript.count(b"terminal preview truncated") == 6
+    )
+    assert b"Command: cargo test" in transcript and b"**Completed" not in transcript, (
+        transcript[:600]
+    )
+    assert b"Reply " not in redraw and b"Completed checks" not in redraw
+    assert commands == ["control.claim"], commands
+    print(
+        f"PTY ms: launch to loading {(loading - launched) / 1e6:.2f}, "
+        f"live to composer {(ready - released) / 1e6:.2f}, "
+        f"queued key to echo {(echo - sent) / 1e6:.2f}, "
+        f"next draft redraw {(typed - echo) / 1e6:.2f}"
+    )
+    os.write(master, b"\x03\x04")
+    wait("detached")
+
+
 def exercise(proc):
+    if scenario == "replay":
+        exercise_replay()
+        return
+    if scenario == "navigation":
+        wait("\r\n> ")
+        advance.set()
+        os.write(master, ("/resume " + other + "\r").encode())
+        wait("session: " + other)
+        wait("\r\n> ")
+        assert commands == ["control.claim", "control.claim"], commands
+        os.write(master, b"/quit\r")
+        assert proc.wait(timeout=5) == 0
+        return
     if scenario == "observe":
+        assert b"recorded-only" not in wait("[observing")
+        os.write(master, b"/output sh27\r")
+        wait("│ recorded-only")
         wait("[observing")
         os.write(master, b"y\r")
         wait("draft kept")
@@ -164,6 +257,8 @@ def exercise(proc):
         wait("> ")
         os.write(master, b"\x1b")
         wait("[observing")
+        os.write(master, b"/output sh27\r")
+        assert b"recorded-only" not in wait("No recent output for sh27")
         os.write(master, b"/status\r")
         wait("Reported tokens")
         received.set()  # Drop the stream and reject its cursor once.
@@ -171,19 +266,21 @@ def exercise(proc):
         wait("requests approval: after restart")
         wait("[observing")
         wait("> ")
+        os.write(master, b"/output sh27\r")
+        assert b"recorded-only" not in wait("No recent output for sh27")
         os.write(master, b"y\r\x03/status\r")
         wait("Reported tokens")
         os.write(master, b"/quit\r")
-        wait("ev resume --remote fixture --observe " + other + " returns")
-        assert b"Esc interrupts" not in raw, bytes(raw)
+        departure = wait("\r\n  ev resume --remote fixture --observe " + other + "\r\n")
+        assert b"Esc to interrupt" not in departure, departure
         assert proc.wait(timeout=5) == 0
         assert commands == [], commands
         return
     if scenario == "loading-help":
-        banner = wait("/help lists commands; Ctrl-D detaches")
-        expected = (f"  session: {sid}\r\n  cwd: {root}\r\n"
-                    "  model: fixture-model#medium\r\n  \r\n"
-                    "  /help lists commands; Ctrl-D detaches")
+        banner = wait("Ctrl-D detach")
+        expected = ("  ev  ·  access unknown  ·  model: fixture-model#medium\r\n"
+                    f"  cwd: {root}\r\n  session: {sid}\r\n"
+                    "  /help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach")
         assert banner.endswith(expected.encode()), banner
         assert history.wait(5)
         wait("loading> ")
@@ -191,14 +288,22 @@ def exercise(proc):
         wait("Closes this session and exits the terminal client.")
         wait("loading> ")
         os.write(master, b"/quit\r")
-        wait("ev: detached; ev resume")
+        wait("ev: detached\r\n  ev resume " + sid + "\r\n")
         deadline = time.monotonic() + 5
         while proc.poll() is None and time.monotonic() < deadline:
             time.sleep(.01)
         assert proc.returncode == 0 and not stop.is_set(), (proc.returncode, commands)
         assert commands == ["control.claim"], commands  # the initial attachment only
         return
+    wait("y + Enter allow")
     wait("approve [y/N]> ")
+    if scenario == "refused":
+        os.write(master, b"work in progress\x01")
+        wait("Ctrl-X cut draft")
+        wait("approve [y/N]> work in progress")
+        os.write(master, b"\x18")
+        wait("y + Enter allow")
+        wait("approve [y/N]> ")
     os.write(master, b"yes\r")
     wait("deciding> ")
     assert received.wait(5)
@@ -224,11 +329,16 @@ def exercise(proc):
     wait(prompt + draft)
     os.write(master, b"X")
     wait(prompt + "X" + draft)
+    if scenario == "refused":
+        os.write(master, b"\x03\x19")
+        wait(prompt + "work in progress")
     os.write(master, b"\x03\x04")
     wait("detached")
     assert decisions == [("a", True)] * (2 if scenario == "refused" else 1), decisions
 
 
+if scenario == "navigation":
+    session["status"] = "idle"
 if scenario == "observe":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     with open(root + "/state/remotes.json", "w") as profiles:
@@ -239,6 +349,7 @@ else:
     args = []
 with server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    launched = time.perf_counter_ns()
     proc = subprocess.Popen([binary, "resume", *args, sid], cwd=root, env=env, stdin=slave,
                             stdout=slave, stderr=slave, start_new_session=True)
     try:

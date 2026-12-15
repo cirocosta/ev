@@ -1,5 +1,5 @@
-//! File-preview policy from the pinned viewer's `file_preview.rs`.
-//! Parser events retain the containers the feed's row model flattens.
+//! Markdown preview policy. Parser events retain the containers the feed's
+//! row model flattens.
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
@@ -14,7 +14,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            max_mermaid_diagrams: 50,
+            max_mermaid_diagrams: 500,
             max_mermaid_bytes: 16 * 1024,
             max_mermaid_marks: 768,
         }
@@ -55,6 +55,36 @@ pub fn diagram_source(source: &str) -> &str {
 
 pub const SOURCE_NOTICE: &str = "Source excerpt. Use Edit for the complete diagram.";
 const COMPLEX: &str = "a Markdown block exceeds preview complexity limits";
+pub(super) const MAX_ROW: usize = 16 * 1024;
+const MAX_COLUMNS: usize = 16;
+
+#[derive(Clone, Copy)]
+pub(super) struct Budget {
+    bytes: usize,
+    size_label: &'static str,
+    lines: usize,
+    items: usize,
+    container: usize,
+}
+
+impl Budget {
+    pub(super) const FILE: Self = Self {
+        bytes: ev_protocol::MAX_FILE_BYTES,
+        size_label: "2.5 MiB",
+        lines: 40_000,
+        items: 1280,
+        container: 160 * 1024,
+    };
+
+    // PR conversations lay out whole bodies rather than virtualizing rows.
+    pub(super) const REVIEW: Self = Self {
+        bytes: 256 * 1024,
+        size_label: "256 KiB",
+        lines: 4000,
+        items: 128,
+        container: MAX_ROW,
+    };
+}
 
 #[cfg(test)]
 mod tests;
@@ -72,12 +102,12 @@ struct Frame {
 }
 
 impl Frame {
-    fn finish(mut self, end: TagEnd) -> Result<usize, String> {
+    fn finish(mut self, end: TagEnd, budget: Budget) -> Result<usize, String> {
         match end {
-            TagEnd::List(_) if self.count > 128 => return Err("list exceeds 128 items".into()),
-            TagEnd::Table if self.count > 128 => {
-                return Err("table exceeds 128 rows or 16 columns".into());
+            TagEnd::List(_) if self.count > budget.items => {
+                return Err(format!("list exceeds {} items", budget.items));
             }
+            TagEnd::Table if self.count > budget.items => return Err(table_limit(budget)),
             _ => {}
         }
         if self.span && self.size > 0 {
@@ -91,11 +121,25 @@ impl Frame {
                 source.len()
             };
         }
-        if self.block && self.size > 16 * 1024 {
+        let limit = match end {
+            TagEnd::List(_) | TagEnd::Table | TagEnd::BlockQuote(_) => budget.container,
+            // tight list items and table rows have no paragraph frame of their own
+            TagEnd::Item | TagEnd::TableHead | TagEnd::TableRow => MAX_ROW,
+            _ if self.block => MAX_ROW,
+            _ => return Ok(self.completed + self.size),
+        };
+        if self.size > limit {
             return Err(COMPLEX.into());
         }
         Ok(self.completed + self.size)
     }
+}
+
+fn table_limit(budget: Budget) -> String {
+    format!(
+        "table exceeds {} rows or {MAX_COLUMNS} columns",
+        budget.items
+    )
 }
 
 /// Images split a paragraph into separate blocks in the pinned renderer.
@@ -114,7 +158,7 @@ fn flush_inline(frames: &mut [Frame]) -> Result<Option<usize>, String> {
             size += 16;
         }
     }
-    if size > 16 * 1024 {
+    if size > MAX_ROW {
         return Err(COMPLEX.into());
     }
     frames[at].completed += size;
@@ -126,6 +170,7 @@ fn start(
     frames: &mut [Frame],
     diagrams: &mut usize,
     limits: Limits,
+    budget: Budget,
 ) -> Result<Frame, String> {
     let in_image = frames.iter().any(|f| f.end == Some(TagEnd::Image));
     let text_image = in_image
@@ -177,9 +222,7 @@ fn start(
             }
             frame.source = Some(String::new());
         }
-        Tag::Table(aligns) if aligns.len() > 16 => {
-            return Err("table exceeds 128 rows or 16 columns".into());
-        }
+        Tag::Table(aligns) if aligns.len() > MAX_COLUMNS => return Err(table_limit(budget)),
         Tag::Image { dest_url, .. } if !text_image => frame.size = dest_url.len(),
         Tag::Link { dest_url, .. }
             if dest_url.starts_with("ev:") && !dest_url.starts_with("ev:ref/") =>
@@ -191,15 +234,14 @@ fn start(
     Ok(frame)
 }
 
-/// Counts the original blocks before the feed splits code and flattens
-/// lists and quotes. Child sizes flow to their enclosing block, so a
-/// deeply grouped block cannot evade the 16 KiB budget by splitting.
-pub(super) fn check(source: &str, limits: Limits) -> Result<(), String> {
-    if source.len() > 256 * 1024 {
-        return Err("document exceeds 256 KiB".into());
+/// Counts the original blocks before the feed flattens containers into
+/// rows. Keep both the aggregate container cost and individual rows bounded.
+pub(super) fn check(source: &str, limits: Limits, budget: Budget) -> Result<(), String> {
+    if source.len() > budget.bytes {
+        return Err(format!("document exceeds {}", budget.size_label));
     }
-    if source.lines().count() > 4000 {
-        return Err("document exceeds 4000 lines".into());
+    if source.lines().count() > budget.lines {
+        return Err(format!("document exceeds {} lines", budget.lines));
     }
     let body = super::split_front(source).map_or(source, |(_, at)| &source[at..]);
     for line in body.lines() {
@@ -216,10 +258,10 @@ pub(super) fn check(source: &str, limits: Limits) -> Result<(), String> {
             return Err("nesting exceeds preview limits".into());
         }
     }
-    events(body, limits)
+    events(body, limits, budget)
 }
 
-fn events(source: &str, limits: Limits) -> Result<(), String> {
+fn events(source: &str, limits: Limits, budget: Budget) -> Result<(), String> {
     let mut frames: Vec<Frame> = Vec::new();
     let mut diagrams = 0;
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
@@ -229,7 +271,7 @@ fn events(source: &str, limits: Limits) -> Result<(), String> {
                 if frames.len() >= 32 {
                     return Err("nesting exceeds 32 levels".into());
                 }
-                let frame = start(tag, &mut frames, &mut diagrams, limits)?;
+                let frame = start(tag, &mut frames, &mut diagrams, limits, budget)?;
                 frames.push(frame);
             }
             Event::End(end) => {
@@ -238,7 +280,7 @@ fn events(source: &str, limits: Limits) -> Result<(), String> {
                 };
                 let separate_image = end == TagEnd::Image && frame.block;
                 let block = frame.block;
-                let size = frame.finish(end)?;
+                let size = frame.finish(end, budget)?;
                 if separate_image
                     && let Some(at) = frames
                         .iter()

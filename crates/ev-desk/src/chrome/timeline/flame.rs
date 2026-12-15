@@ -42,6 +42,7 @@ pub(super) fn show(
     let picked = nav.pick.is_some();
     nav.set_metrics([selected.weight(), selected.observed_ms, selected.self_ms]);
     let mut next = None;
+    let mut hidden = false;
     let body = Style::column()
         .grow()
         .padding(Edges::xy(EDGE, space::S8))
@@ -131,11 +132,15 @@ pub(super) fn show(
                     depth,
                     pixels,
                     &mut nav.scratch,
+                    &mut hidden,
                 ) {
                     next = Some(id);
                 }
             }
         });
+        if hidden {
+            ui.label(Id::new("profile-hidden"), "Small frames hidden; use a Chart range to inspect them.", &regular, true);
+        }
         ui.container(Id::new("profile-details"), &row, |ui| {
             ui.label_truncating(
                 Id::new("profile-name"),
@@ -219,6 +224,7 @@ fn level(
     depth: usize,
     pixels: f32,
     scratch: &mut Vec<usize>,
+    hidden: &mut bool,
 ) -> Option<FrameId> {
     let mut clicked = None;
     let scale = f64::from(pixels) / focus.weight() as f64;
@@ -228,6 +234,15 @@ fn level(
     profile.visible(depth, focus.start..focus.end, min_weight, |index, _| {
         scratch.push(index);
     });
+    let (count, total) = profile.coverage(depth, focus.start..focus.end);
+    let shown = scratch
+        .iter()
+        .map(|&index| {
+            let bar = profile.bar(index);
+            bar.end.min(focus.end) - bar.start.max(focus.start)
+        })
+        .sum::<u64>();
+    *hidden |= count > scratch.len() && total > shown;
     // Only legible bars enter; each level is bounded even on huge traces.
     scratch.sort_unstable_by_key(|&i| profile.bar(i).start);
     let row = Style::row()

@@ -239,8 +239,7 @@ pub fn mark_ranges(
 
 /// Prepares the feed's rows.
 pub struct FeedPrepare {
-    /// File previews bound diagram source views; feed diagrams keep the
-    /// conversation's own policy.
+    /// File previews give pictures the pane width and bound diagram source views.
     pub document: bool,
     /// The text styles.
     pub styles: Styles,
@@ -665,7 +664,13 @@ impl FeedPrepare {
         match row.body() {
             RowBody::Turn(_) => turn::estimate_turn(row),
             RowBody::TurnEnd(end) => turn::estimate_end(end, w),
-            RowBody::Text(block) => text::estimate((st, &self.pictures), row, block, w),
+            RowBody::Text(block) => text::estimate(
+                (st, &self.pictures),
+                row,
+                block,
+                w,
+                self.document.then_some(width),
+            ),
             RowBody::Tool(_) | RowBody::Child(_) => tool::height(row),
             RowBody::Group(_) => group::HEIGHT,
             RowBody::Output(chunk) => detail::estimate_output(chunk, w),

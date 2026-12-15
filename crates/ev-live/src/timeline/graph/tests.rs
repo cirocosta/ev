@@ -358,6 +358,7 @@ fn long_hints_have_eighty_characters_without_the_chart_prefix() {
         ("subagent", json!({"task": "λ".repeat(100)}), "subagent"),
     ] {
         let tool = ToolCallItem {
+            message_seq: 0,
             human_shell: false,
             time: chrono::DateTime::from_timestamp_millis(0)
                 .unwrap()
@@ -713,7 +714,11 @@ fn profiler_splits_observations_without_inventing_missing_process_or_model_phase
     let mut model = node(Kind::Model, "provider", 0, 20, 1);
     model.graph = GraphMeta::FirstOutput(12);
     let mut shell = node(Kind::Shell, "cargo test", 20, 100, 1);
-    shell.graph = GraphMeta::Command("cargo test".into(), "call-1".into());
+    shell.graph = GraphMeta::Command(
+        "cargo test".into(),
+        "call-1".into(),
+        Some("cargo test".into()),
+    );
     let mut history = session(vec![node(Kind::Turn, "debug", 0, 100, 0), model, shell]);
     history.measured_shells = Arc::new([("call-1".into(), Some((30, 75)))].into_iter().collect());
     let root = built(&history, Some((5, 88)), 100);
@@ -785,4 +790,47 @@ fn a_grouped_frame_never_jumps_to_an_arbitrary_occurrence() {
     );
     let whole = built(&timeline, None, 20);
     assert_eq!(child(child(&whole, "turn"), "tools").target, None);
+}
+
+#[test]
+fn shell_runs_with_matching_previews_keep_exact_identity() {
+    let timeline = shell_history(&[
+        "set -e\ncargo test",
+        "set -e\ncargo test",
+        "set -e\ncargo build",
+    ]);
+    let (graph, window) = profile_walk(
+        &SessionKey::new("m", "root"),
+        &timeline,
+        &[],
+        None,
+        timeline.at,
+        Grouping::HotPaths,
+        &mut Walk::new(None),
+    )
+    .unwrap();
+    let operations = &child(&graph, "command").children;
+    assert_eq!(operations.len(), 2);
+    assert_eq!(
+        operations.iter().map(|f| f.aggregate_ms).sum::<i64>(),
+        3_000
+    );
+    assert!(
+        operations
+            .iter()
+            .any(|f| f.aggregate_ms == 2_000 && f.target.is_none())
+    );
+    assert!(
+        operations
+            .iter()
+            .any(|f| f.aggregate_ms == 1_000 && f.target.is_some())
+    );
+    let flame = flame::Flame::build(&graph, window, &mut Walk::new(None)).unwrap();
+    let mut bars = Vec::new();
+    flame.visible(2, 0..flame.root().unwrap().end, 1, |_, bar| {
+        bars.push((bar.id, bar.label.clone()))
+    });
+    assert_eq!(bars.len(), 2);
+    assert_ne!(bars[0].0, bars[1].0);
+    assert_ne!(bars[0].1, bars[1].1);
 }

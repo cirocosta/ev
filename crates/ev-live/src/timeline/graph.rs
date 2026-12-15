@@ -68,7 +68,7 @@ mod tests;
 pub enum GraphMeta {
     #[default]
     Span,
-    Command(Arc<str>, Arc<str>),
+    Command(Arc<str>, Arc<str>, Option<Arc<str>>),
     FirstOutput(i64),
     Files(Arc<str>),
     Search(Arc<str>),
@@ -84,7 +84,12 @@ impl GraphMeta {
                 .map_or_else(|| Arc::clone(hint), |(at, _)| Arc::from(&hint[..at]))
         };
         match call.name.as_str() {
-            "shell" => Self::Command(shell_key(call, hint), call.id.as_str().into()),
+            "shell" => Self::Command(
+                shell_key(call, hint),
+                call.id.as_str().into(),
+                matches!(argument(call, "action"), "" | "run")
+                    .then(|| Arc::from(argument(call, "command"))),
+            ),
             "read_file" | "edit_file" | "write_file" => Self::Files(clipped_hint()),
             "glob_files" | "grep_files" => Self::Search(clipped_hint()),
             "subagent" => Self::Subagent(clipped_hint()),
@@ -94,7 +99,7 @@ impl GraphMeta {
 
     fn keys(&self, span: &Span) -> (GraphKey, Option<&Arc<str>>) {
         let (label, operation) = match self {
-            Self::Command(label, _) => (&LABELS[0], Some(label)),
+            Self::Command(label, _, _) => (&LABELS[0], Some(label)),
             Self::Files(label) => (&LABELS[1], Some(label)),
             Self::Search(label) => (&LABELS[2], Some(label)),
             Self::Subagent(label) => (&LABELS[3], Some(label)),
@@ -114,6 +119,7 @@ impl GraphMeta {
             GraphKey {
                 kind: Some(span.kind),
                 label: Arc::clone(label),
+                identity: None,
             },
             operation.filter(|s| !s.is_empty()),
         )
@@ -124,7 +130,7 @@ impl GraphMeta {
     pub(crate) fn operation(&self) -> Option<&Arc<str>> {
         match self {
             Self::Span | Self::FirstOutput(_) => None,
-            Self::Command(s, _)
+            Self::Command(s, _, _)
             | Self::Files(s)
             | Self::Search(s)
             | Self::Subagent(s)
@@ -170,6 +176,8 @@ fn shell_key(call: &ToolCall, hint: &Arc<str>) -> Arc<str> {
 pub struct GraphKey {
     pub kind: Option<Kind>,
     pub label: Arc<str>,
+    /// Exact shell script for grouping; labels remain bounded.
+    pub identity: Option<Arc<str>>,
 }
 
 /// Aggregate and inclusive milliseconds. Children are sorted stably by
@@ -274,6 +282,7 @@ fn profile_walk(
     let mut output = Builder::new(GraphKey {
         kind: None,
         label: "session".into(),
+        identity: None,
     });
     let range = range.unwrap_or((i64::MIN, i64::MAX));
     let mut earliest = i64::MAX;
@@ -291,6 +300,7 @@ fn profile_walk(
         let mut frame = Builder::new(GraphKey {
             kind: Some(Kind::Turn),
             label: Arc::clone(&head.span.label),
+            identity: None,
         });
         frame.inclusive_ms = duration(clip);
         let mut coverage = Vec::new();
@@ -320,6 +330,7 @@ fn profile_walk(
                 let mut unknown = Builder::new(GraphKey {
                     kind: None,
                     label: Arc::clone(&UNATTRIBUTED),
+                    identity: None,
                 });
                 unknown.inclusive_ms = unobserved;
                 unknown.aggregate_ms = unobserved;
@@ -355,7 +366,7 @@ struct Context<'a> {
 impl Context<'_> {
     // nodes are the existing depth-1/2 pre-order, not an arbitrary source tree.
     // coverage returns immediate invocation intervals, flattening child turns.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn add(
         &self,
         parent: &mut Builder,
@@ -393,6 +404,10 @@ impl Context<'_> {
                 label: operation
                     .cloned()
                     .unwrap_or_else(|| Arc::clone(&group_key.label)),
+                identity: match &node.graph {
+                    GraphMeta::Command(_, _, identity) => identity.clone(),
+                    _ => None,
+                },
             });
             leaf.aggregate_ms = duration(clip);
             leaf.inclusive_ms = duration(clip);
@@ -449,6 +464,7 @@ impl Context<'_> {
                     let mut waiting = Builder::new(GraphKey {
                         kind: group_key.kind,
                         label: Arc::clone(&LABELS[8]),
+                        identity: None,
                     });
                     waiting.aggregate_ms = own;
                     waiting.inclusive_ms = own;
@@ -493,6 +509,7 @@ fn phase_spans(
         let mut phase = Builder::new(GraphKey {
             kind: Some(kind),
             label: Arc::clone(&PHASES[label]),
+            identity: None,
         });
         phase.aggregate_ms = ms;
         phase.inclusive_ms = ms;
@@ -504,7 +521,7 @@ fn phase_spans(
             add(0, Kind::Model, start, *at)?;
             add(1, Kind::Model, *at, end)?;
         }
-        GraphMeta::Command(_, call) if node.span.kind == Kind::Shell && !node.span.open => {
+        GraphMeta::Command(_, call, _) if node.span.kind == Kind::Shell && !node.span.open => {
             if let Some(Some((spawn, exit))) = owner.measured_shells.get(call)
                 && start <= *spawn
                 && spawn < exit

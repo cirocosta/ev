@@ -133,8 +133,11 @@ pub fn attachments(c: &mut Canvas, row: &AttachmentsRow) -> f32 {
 fn thumbnail(c: &mut Canvas, source: &SessionKey, item: &AttachmentRef, rect: Rect, index: usize) {
     let st = c.st;
     let size = (item.width > 0 && item.height > 0).then_some((item.width, item.height));
-    let key = c.pictures.request(source, &item.blob, size);
+    let key =
+        c.pictures
+            .request_thumbnail(source, &item.blob, size, Some((c.session, c.row.row_id())));
     let style = ImageStyle {
+        lazy: true,
         radius: 8.0,
         placeholder: Paint::indexed(slots::CODE_BG),
         ..ImageStyle::default()
@@ -152,12 +155,7 @@ fn thumbnail(c: &mut Canvas, source: &SessionKey, item: &AttachmentRef, rect: Re
             // the store reports the key if it is asked for again
             c.pictures.note(key, c.session, c.row.row_id());
         }
-        placed => {
-            if matches!(placed, Placed::Pending { .. }) {
-                // a size the row guessed, or a load that may yet fail,
-                // paints this row again
-                c.pictures.note(key, c.session, c.row.row_id());
-            }
+        Placed::Ready | Placed::Pending { .. } => {
             c.cx.builder.fore(
                 Instance::quad(rect, Paint::Literal(Rgba::TRANSPARENT))
                     .radius(8.0)

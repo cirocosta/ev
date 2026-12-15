@@ -60,6 +60,41 @@ fn malformed_front_matter_source_is_bounded_without_losing_the_body() {
 }
 
 #[test]
+fn large_valid_front_matter_keeps_bounded_source_and_the_body() {
+    let source = format!("---\nsummary: {}\n---\n\nBody.\n", "é".repeat(200_000));
+    let doc = derive_with_limits(&source, Limits::default()).expect("bounded metadata");
+    assert!(!doc.pieces.iter().any(|p| matches!(p, Piece::Field(_))));
+    assert!(
+        doc.pieces
+            .iter()
+            .any(|p| matches!(p, Piece::Notice(text) if text.contains("Source excerpt")))
+    );
+    let mut bytes = 0;
+    let mut body = false;
+    for row in &doc.rows {
+        if let RowBody::Text(block) = &*row.body {
+            match block.kind {
+                BlockKind::Code { .. } => bytes += block.text.len(),
+                BlockKind::Paragraph => body |= &*block.text == "Body.",
+                _ => {}
+            }
+        }
+    }
+    assert!(bytes > 0 && bytes <= 8192);
+    assert!(body);
+}
+
+#[test]
+fn large_documents_keep_monotonic_line_mapping_when_images_multiply_rows() {
+    let source = "![x](a) ![x](a) ![x](a) ![x](a)\n".repeat(40_000);
+    let doc = derive_with_limits(&source, Limits::default()).expect("40,000 source lines fit");
+    assert!(doc.lines.len() >= 160_000);
+    assert!(doc.lines.is_sorted());
+    assert_eq!(doc.lines.first(), Some(&0));
+    assert_eq!(doc.lines.last(), Some(&39_999));
+}
+
+#[test]
 fn mixed_case_mermaid_uses_the_same_count_and_source_budgets() {
     for lang in ["MERMAID", "MeRmAiD"] {
         let small = derive_with_limits(

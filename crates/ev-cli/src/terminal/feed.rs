@@ -6,9 +6,18 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
+    Banner,
+    Report,
+    ShellOutput,
+    Attention,
+    Patch,
     Submission,
     User,
-    Assistant,
+    // the suffix holds literal client notices outside the Markdown document.
+    Assistant {
+        source_bytes: usize,
+        commentary: bool,
+    },
     Context,
     Detail,
 }
@@ -24,32 +33,300 @@ impl Block {
     }
 }
 
+pub(super) fn assistant(text: &str, commentary: bool) -> (Kind, String) {
+    let text = if text.trim().is_empty() { "" } else { text };
+    let mut source = grapheme_prefix(text, 16 << 10);
+    let omitted = &text[source.len()..];
+    // Avoid leaving a partial table row, list item or command at the
+    // cutoff when the preceding complete line is close by.
+    if !omitted.is_empty()
+        && !omitted.starts_with('\n')
+        && !omitted.starts_with("\r\n")
+        && let Some((complete, tail)) = source.rsplit_once('\n')
+        && tail.len() <= 128
+        && !complete.trim().is_empty()
+    {
+        source = &source[..=complete.len()];
+    }
+    while let Some(line) = source.strip_suffix('\n') {
+        source = line.strip_suffix('\r').unwrap_or(line);
+    }
+    let mut rendered = source.trim_start_matches('\n').to_owned();
+    let source_bytes = rendered.len();
+    if !omitted.is_empty() {
+        rendered.push_str("\n  ");
+        rendered.push_str(super::replay::TRUNCATED);
+    }
+    (
+        Kind::Assistant {
+            source_bytes,
+            commentary,
+        },
+        rendered,
+    )
+}
+
+pub(super) fn attachments(text: &mut String, indent: &str, count: usize) {
+    if count == 0 {
+        return;
+    }
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    let suffix = if count == 1 { "" } else { "s" };
+    let _ = write!(text, "{indent}[{count} attachment{suffix}]");
+}
+
 #[derive(Default)]
 pub(super) struct Grouping(Option<Kind>);
 impl Grouping {
+    #[cfg(test)]
     pub fn append(&mut self, block: &Block, color: bool) -> String {
-        let dense = |kind| matches!(kind, Kind::Detail | Kind::Context);
+        self.append_at(block, color, None)
+    }
+
+    pub fn append_at(&mut self, block: &Block, color: bool, columns: Option<usize>) -> String {
+        let dense = |kind| {
+            matches!(kind, Kind::Detail | Kind::Context)
+                || (columns.is_some()
+                    && matches!(
+                        kind,
+                        Kind::Assistant {
+                            commentary: true,
+                            ..
+                        }
+                    ))
+        };
         let separate = self
             .0
             .is_some_and(|previous| !(dense(previous) && dense(block.kind)));
         self.0 = Some(block.kind);
-        let text = &block.text;
+        let wrapped;
+        let text = if let Some(width) = columns
+            && matches!(block.kind, Kind::Submission | Kind::User)
+        {
+            wrapped = wrap_gutter(&block.text, width);
+            &wrapped
+        } else {
+            &block.text
+        };
         let rendered = match block.kind {
-            Kind::Submission | Kind::Context => {
-                let code = if block.kind == Kind::Submission {
-                    "38;2;38;38;38;48;2;248;248;248"
-                } else {
-                    "90"
-                };
-                text.split('\n')
-                    .map(|line| paint(line, code, color))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+            Kind::Patch => text
+                .lines()
+                .enumerate()
+                .map(|(i, line)| {
+                    // the first two lines are the title and path, even for +file.
+                    let style = match i {
+                        0 => "1;36",
+                        1 => "",
+                        _ => diff_style(line),
+                    };
+                    format!("  {}", paint(line, style, color && !style.is_empty()))
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Kind::Report | Kind::Attention => report(text, columns, color, block.kind),
+            Kind::ShellOutput => {
+                let (title, body) = text.split_once('\n').unwrap_or((text, ""));
+                let mut shown = report(title, columns, color, Kind::Report);
+                super::output::append_rows(&mut shown, body, columns, color);
+                shown
             }
+            Kind::Banner => banner(text, columns, color),
+            Kind::Submission if color && text.starts_with('>') => {
+                format!("\x1b[1;36m>\x1b[0m{}", super::display_text(&text[1..]))
+            }
+            Kind::Context => text
+                .split('\n')
+                .map(|line| paint(line, "90", color))
+                .collect::<Vec<_>>()
+                .join("\n"),
             Kind::Detail => styled(text, color),
-            Kind::User | Kind::Assistant => super::display_text(text),
+            Kind::Submission | Kind::User => super::display_text(text),
+            Kind::Assistant {
+                source_bytes,
+                commentary,
+            } => {
+                let (source, notes) = text.split_at(source_bytes);
+                let mut reply = if source.is_empty() {
+                    String::new()
+                } else if let Some(columns) = columns {
+                    let mut body = super::markdown::render(source, columns, color);
+                    if commentary && body.starts_with("  ") {
+                        body.replace_range(..1, &paint("•", "90", color));
+                    }
+                    body
+                } else {
+                    super::display_text(&self::block(" ", source))
+                };
+                if !notes.is_empty() {
+                    reply.push_str(&reply_notes(notes, columns));
+                }
+                reply
+            }
         };
         format!("{}{rendered}", if separate { "\n" } else { "" })
+    }
+}
+
+fn reply_notes(notes: &str, columns: Option<usize>) -> String {
+    let Some(columns) = columns else {
+        return super::display_text(notes);
+    };
+    let budget = columns.saturating_sub(3);
+    let full = super::replay::TRUNCATED;
+    let short = "[terminal preview truncated]";
+    if full.len() > budget && notes.contains(full) {
+        let label = if short.len() <= budget {
+            short
+        } else {
+            "[truncated]"
+        };
+        return wrap_gutter(&notes.replacen(full, label, 1), columns);
+    }
+    wrap_gutter(notes, columns)
+}
+
+fn banner(text: &str, columns: Option<usize>, color: bool) -> String {
+    // The session ID and shortcut guide follow the workspace, however
+    // many rows the model name and directory need.
+    let dim_from = text.lines().count().saturating_sub(2);
+    let mut rows = Vec::new();
+    for (index, field) in text.lines().enumerate() {
+        let wrapped = columns.map(|width| wrap_gutter(field, width));
+        for row in wrapped.as_deref().unwrap_or(field).lines() {
+            rows.push(match index {
+                0 => paint(row, "1;36", color),
+                i if i >= dim_from => paint(row, "2", color),
+                _ => super::display_text(row),
+            });
+        }
+    }
+    rows.join("\n")
+}
+
+// Keep approvals and questions literal, even when they include Markdown.
+// In /status the first column names a field or introduces a group of rows.
+fn report(text: &str, columns: Option<usize>, color: bool, kind: Kind) -> String {
+    let accent = if kind == Kind::Attention {
+        "1;33"
+    } else {
+        "1;36"
+    };
+    let width = columns.map_or(usize::MAX, |w| w.saturating_sub(3));
+    let mut rows = Vec::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let plain = super::display_text(line).replace('\t', "    ");
+        // Give a copyable status value the full row before breaking it.
+        let plain = if kind == Kind::Report && plain.width() > width {
+            plain.strip_prefix("  ").unwrap_or(&plain)
+        } else {
+            &plain
+        };
+        let label = if let Some((label, _)) = plain.split_once("  ") {
+            label.len()
+        } else if rows.is_empty() || lines.peek().is_some_and(|next| next.starts_with("  ")) {
+            plain.len()
+        } else {
+            0
+        };
+        for range in wrap(plain, width) {
+            let cut = label.clamp(range.start, range.end);
+            let title = &plain[range.start..cut];
+            let title = paint(title, accent, color && !title.is_empty());
+            rows.push(format!("  {title}{}", &plain[cut..range.end]));
+        }
+    }
+    rows.join("\n")
+}
+
+// keep offsets into the unstyled text so a style change never breaks a word.
+// consume at least one grapheme even if the pane is narrower than it.
+pub(super) fn wrap(text: &str, width: usize) -> Vec<std::ops::Range<usize>> {
+    wrap_line(text, width, Wrap::Words)
+}
+
+/// Match the cell counts used when breaking a row into graphemes.
+pub(super) fn cells(text: &str) -> usize {
+    if classic_xterm() && !text.is_ascii() {
+        text.graphemes(true).map(xterm_cells).sum()
+    } else {
+        text.width()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Wrap {
+    Words,
+    Literal,
+    Log,
+}
+
+pub(super) fn wrap_line(text: &str, width: usize, mode: Wrap) -> Vec<std::ops::Range<usize>> {
+    let mut rows = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let mut cells = 0;
+        let mut space = None;
+        let mut slash = None;
+        let mut content = false;
+        let mut end = text.len();
+        for (offset, g) in text[start..].grapheme_indices(true) {
+            if mode == Wrap::Words && g == " " && content {
+                space = Some(start + offset);
+            }
+            content |= g != " ";
+            cells += if classic_xterm() {
+                xterm_cells(g)
+            } else {
+                g.width()
+            };
+            if cells > width && offset > 0 {
+                end = space.or(slash).unwrap_or(start + offset);
+                break;
+            }
+            if cells >= width.div_ceil(2) {
+                // keep long path components together. log rows can also
+                // break after a nearby space, retaining the separator.
+                if mode != Wrap::Literal && g == "/" {
+                    slash = Some(start + offset + 1);
+                } else if mode == Wrap::Log && g == " " && content {
+                    space = Some(start + offset + 1);
+                }
+            }
+        }
+        rows.push(start..end);
+        start = end + usize::from(mode == Wrap::Words && space == Some(end));
+    }
+    if rows.is_empty() {
+        rows.push(0..0);
+    }
+    rows
+}
+
+fn wrap_gutter(text: &str, columns: usize) -> String {
+    let plain = super::display_text(text).replace('\t', "    ");
+    let mut rows = Vec::new();
+    for line in plain.split('\n') {
+        let (prefix, body) = line.split_at_checked(2).unwrap_or(("", line));
+        for (i, range) in wrap(body, columns.saturating_sub(3))
+            .into_iter()
+            .enumerate()
+        {
+            let gutter = if i == 0 { prefix } else { "  " };
+            rows.push(format!("{gutter}{}", &body[range]));
+        }
+    }
+    rows.join("\n")
+}
+
+pub(super) fn diff_style(line: &str) -> &'static str {
+    match line.as_bytes().first() {
+        Some(b'+') => "32",
+        Some(b'-') => "31",
+        Some(b'@') if line.starts_with("@@") => "36",
+        _ => "",
     }
 }
 
@@ -77,6 +354,8 @@ pub(super) fn styled(text: &str, enabled: bool) -> String {
                 (&line[..1], "36")
             } else if line.starts_with("  │") {
                 ("  │", "90")
+            } else if line.starts_with("  ┊") {
+                ("  ┊", "90")
             } else if line.starts_with("· ") {
                 ("·", "90")
             } else {
@@ -93,22 +372,14 @@ pub(super) fn styled(text: &str, enabled: bool) -> String {
 }
 
 fn preview(text: &str, width: usize, lines: usize) -> String {
-    bounded_preview(
-        text,
-        width,
-        lines,
-        text.len(),
-        |_| false,
-        "… preview truncated",
-    )
+    bounded_preview(text, width, lines, text.len(), "… preview truncated")
 }
 
-fn bounded_preview(
+pub(super) fn bounded_preview(
     text: &str,
     width: usize,
     lines: usize,
     bytes: usize,
-    extra_control: impl Fn(char) -> bool,
     notice: &str,
 ) -> String {
     if width == 0 {
@@ -122,7 +393,7 @@ fn bounded_preview(
         .match_indices('\n')
         .nth(lines)
         .map_or(text, |(end, _)| &text[..=end]);
-    let plain = super::display_text_with(shown, extra_control).replace('\t', "    ");
+    let plain = super::display_text(shown).replace('\t', "    ");
     let mut result = Vec::new();
     for line in plain.lines() {
         if result.len() == lines {
@@ -298,15 +569,19 @@ fn xterm_cells(grapheme: &str) -> usize {
     cells.max(first.width().unwrap_or(0) + chars.filter_map(UnicodeWidthChar::width).sum::<usize>())
 }
 
-pub(super) fn compact_shell_preview(value: &serde_json::Value, width: usize) -> Option<String> {
+pub(super) fn compact_shell_preview(
+    value: &serde_json::Value,
+    width: usize,
+    lookup: Option<&str>,
+) -> Option<String> {
     let (_, body) = shell_body(value)?;
+    let notice = lookup.map(|id| format!("… /output {id}"));
     Some(bounded_preview(
         body,
-        width.saturating_sub(4),
+        width.saturating_sub(5),
         4,
         4096,
-        super::layout_control,
-        "… preview truncated; /output",
+        notice.as_deref().unwrap_or("… preview truncated; /output"),
     ))
 }
 
@@ -480,22 +755,154 @@ mod tests {
     }
 
     #[test]
-    fn typed_lines_preserve_geometry_and_reset_before_every_newline() {
+    fn patch_colors_belong_to_the_diff_and_never_the_filename_or_shell() {
+        let source = "Recorded net patch\n+file\n@@ -1 +1 @@\n-old\n+new\x1b[2J";
+        let patch = Block::new(Kind::Patch, source.into());
+        let color = Grouping::default().append(&patch, true);
+        assert!(color.contains("\n  +file\n  \x1b[36m@@ -1 +1 @@\x1b[0m"));
+        assert!(color.ends_with("\x1b[31m-old\x1b[0m\n  \x1b[32m+new\\u{1b}[2J\x1b[0m"));
+        assert!(!Grouping::default().append(&patch, false).contains('\x1b'));
+        assert_eq!(styled("+not a patch", true), "+not a patch");
+    }
+
+    #[test]
+    fn approval_wraps_before_a_path_and_never_interprets_markup() {
+        let block = Block::new(
+            Kind::Attention,
+            "edit requests approval: edit /home/ciro/**file**.txt\u{202e}".into(),
+        );
+        let plain = Grouping::default().append_at(&block, false, Some(35));
+        assert_eq!(
+            plain,
+            "  edit requests approval: edit\n  /home/ciro/**file**.txt\\u{202e}"
+        );
+        let styled = Grouping::default().append_at(&block, true, Some(35));
+        assert!(styled.starts_with("  \x1b[1;33medit requests approval: edit\x1b[0m\n"));
+    }
+
+    #[test]
+    fn report_wraps_literal_help_and_escapes_status_fields() {
+        let help = report(
+            "/model [ID]\nShows the **current** model.",
+            Some(22),
+            false,
+            Kind::Report,
+        );
+        assert_eq!(help, "  /model [ID]\n  Shows the\n  **current** model.");
+        let status = report(
+            "Access   ask\nPlace    a\x1b[2J",
+            Some(40),
+            true,
+            Kind::Report,
+        );
+        assert!(status.contains("\x1b[1;36mAccess\x1b[0m   ask"));
+        assert!(status.contains(r"a\u{1b}[2J"));
+    }
+
+    #[test]
+    fn narrow_banner_keeps_the_whole_id_on_a_continuation_line() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let block = Block::new(Kind::Banner, format!("  session: {id}"));
+        let output = Grouping::default().append_at(&block, false, Some(42));
+        assert_eq!(output, format!("  session:\n  {id}"));
+    }
+
+    #[test]
+    fn long_paths_wrap_between_components_outside_code() {
+        let path = "/home/ciro/projects/ev";
+        let wrapped = wrap(path, 21);
+        assert_eq!(&path[wrapped[0].clone()], "/home/ciro/projects/");
+        assert_eq!(&path[wrapped[1].clone()], "ev");
+        assert_eq!(wrap_line(path, 21, Wrap::Literal), [0..21, 21..22]);
+        let path = "/home/界/long-name";
+        for width in 5..24 {
+            let rows = wrap(path, width);
+            assert!(rows.iter().all(|r| path[r.clone()].width() <= width));
+            assert_eq!(rows.into_iter().map(|r| &path[r]).collect::<String>(), path);
+        }
+    }
+
+    #[test]
+    fn a_wrapped_banner_does_not_dim_the_workspace() {
+        let banner = Block::new(
+            Kind::Banner,
+            "  ev  ·  ask\n  model: terra\n  cwd: /my/long/directory\n  session: abc\n  /help"
+                .into(),
+        );
+        let output = Grouping::default().append_at(&banner, true, Some(23));
+        assert!(
+            output.contains("\n  cwd:\n  /my/long/directory\n"),
+            "{output}"
+        );
+        assert!(output.contains("\x1b[2m  session: abc\x1b[0m"));
+    }
+
+    #[test]
+    fn reply_boundaries_preserve_complete_crlf_lines_and_escape_bare_returns() {
+        for (source, expected) in [("done\r\n\r\n", "done"), ("done\r", "done\r")] {
+            assert_eq!(assistant(source, false).1, expected);
+        }
+        let input = format!("{}\r\nlast\r\nmore", "x".repeat((16 << 10) - 6));
+        assert!(assistant(&input, false).1.contains("\r\nlast\n"));
+    }
+
+    #[test]
+    fn capped_replies_end_on_a_nearby_line_and_fit_the_notice() {
         let text = format!(
-            "\n  indented  \n\t界e\u{301}👩‍💻ⵏ⵿ⴾ\n{}\n\nend\n",
+            "{}\n\n| Command | Result | Follow-up |\n{}",
+            "ab\n".repeat(5454),
+            "xy".repeat(100)
+        );
+        let (kind, source) = assistant(&text, false);
+        let block = Block::new(kind, source);
+        let output = Grouping::default().append_at(&block, false, Some(36));
+        assert!(!output.contains("| Command"), "partial header");
+        assert!(output.ends_with("\n  [terminal preview truncated]"));
+        assert!(output.lines().all(|row| row.width() < 36));
+        let wide = Grouping::default().append_at(&block, false, Some(100));
+        assert!(wide.ends_with(super::super::replay::TRUNCATED));
+        // A long line still gets a full preview. Do not drop a complete line
+        // just because the next character is a line break.
+        let (kind, _) = assistant(&"x".repeat(20 << 10), false);
+        assert_eq!(
+            kind,
+            Kind::Assistant {
+                source_bytes: 16 << 10,
+                commentary: false
+            }
+        );
+        let (_, end) = assistant(
+            &format!("{}\nlast\nmore", "x".repeat((16 << 10) - 5)),
+            false,
+        );
+        assert!(end.contains("\nlast\n"));
+    }
+
+    #[test]
+    fn submissions_wrap_at_words_without_parsing_markdown() {
+        let block = Block::new(
+            Kind::Submission,
+            "> **read** this file\n    界界界界界界".into(),
+        );
+        let mut grouping = Grouping::default();
+        assert_eq!(
+            grouping.append_at(&block, false, Some(14)),
+            "> **read**\n  this file\n    界界界界\n  界界"
+        );
+        assert_eq!(Grouping::default().append(&block, false), block.text);
+    }
+
+    #[test]
+    fn only_the_submission_marker_uses_color() {
+        let text = format!(
+            "\n  indented  \n> pasted\n│ output\n\t界e\u{301}👩‍💻ⵏ⵿ⴾ\n{}\n\nend\n",
             "x".repeat(16 << 10)
         );
         let text = block(">", text.trim_matches('\n'));
         let submission = Block::new(Kind::Submission, text.clone());
         let rendered = Grouping::default().append(&submission, true);
-        let style = "\x1b[38;2;38;38;38;48;2;248;248;248m";
-        let expected = text
-            .split('\n')
-            .map(|line| format!("{style}{line}\x1b[0m"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(rendered, expected);
-        assert!(rendered.starts_with(&format!("{style}>   indented  \x1b[0m\n")));
+        assert!(rendered.starts_with("\x1b[1;36m>\x1b[0m   indented  \n"));
+        assert_eq!(rendered, text.replacen('>', "\x1b[1;36m>\x1b[0m", 1));
         assert!(!rendered.contains("\x1b[K"));
         // no layout work: the same glyphs survive every terminal width.
         for enabled in [
@@ -505,12 +912,10 @@ mod tests {
         ] {
             assert_eq!(Grouping::default().append(&submission, enabled), text);
         }
-        for kind in [Kind::Assistant, Kind::User] {
-            assert_eq!(
-                Grouping::default().append(&Block::new(kind, "> fake prefix".into()), true),
-                "> fake prefix"
-            );
-        }
+        assert_eq!(
+            Grouping::default().append(&Block::new(Kind::User, "> fake prefix".into()), true),
+            "> fake prefix"
+        );
     }
 
     #[test]
@@ -518,7 +923,10 @@ mod tests {
         for kind in [
             Kind::Submission,
             Kind::User,
-            Kind::Assistant,
+            Kind::Assistant {
+                source_bytes: 3,
+                commentary: false,
+            },
             Kind::Context,
             Kind::Detail,
         ] {
@@ -682,12 +1090,16 @@ mod tests {
         let value =
             serde_json::json!({"id":"sh1", "running":false, "output":"a\u{202e}界\u{202c}b\nnext"});
         assert_eq!(
-            compact_shell_preview(&value, 40).unwrap(),
+            compact_shell_preview(&value, 40, None).unwrap(),
             "a\\u{202e}界\\u{202c}b\nnext"
         );
         assert_eq!(
-            compact_shell_preview(&value, 16).unwrap(),
+            compact_shell_preview(&value, 17, None).unwrap(),
             "a\\u{202e}界…\nnext\n… truncated"
+        );
+        assert_eq!(
+            compact_shell_preview(&value, 16, None).unwrap(),
+            "a\\u{202e}…\nnext\n… truncated"
         );
     }
 
@@ -700,7 +1112,7 @@ mod tests {
             (26, "… preview truncated"),
             (8, "…"),
         ] {
-            let text = compact_shell_preview(&envelope, width).unwrap();
+            let text = compact_shell_preview(&envelope, width, None).unwrap();
             assert_eq!(text.lines().last(), Some(last));
             assert_eq!(text.lines().count(), 5);
         }
@@ -714,7 +1126,7 @@ mod tests {
     fn a_compact_shell_preview_bounds_even_zero_width_output() {
         let body = format!("a{}last", "\u{301}".repeat(3000));
         let value = serde_json::json!({"id":"sh1","running":false,"output":body});
-        let preview = compact_shell_preview(&value, 40).unwrap();
+        let preview = compact_shell_preview(&value, 40, None).unwrap();
         assert_eq!(preview, "… preview truncated; /output");
     }
 
@@ -730,7 +1142,7 @@ mod tests {
             let first = "x".repeat(4096 - "\na\nb\n".len() - at_limit.len());
             let body = format!("{first}\na\nb\n{at_limit}{after}");
             let envelope = serde_json::json!({"id":"sh1","running":false,"output":body});
-            let preview = compact_shell_preview(&envelope, 40).unwrap();
+            let preview = compact_shell_preview(&envelope, 40, None).unwrap();
             assert_eq!(preview.lines().nth(3), Some(expected));
             assert!(preview.ends_with("… preview truncated; /output"));
         }

@@ -43,6 +43,8 @@ struct Level {
     // Within each logarithmic width bucket, frames are ordered by start.
     // Querying a zoom needs neither per-frame items nor a scan over tiny bars.
     bins: Vec<Vec<usize>>,
+    ordered: Vec<usize>,
+    prefix: Vec<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -75,6 +77,32 @@ impl Flame {
 
     pub fn depth(&self) -> usize {
         self.levels.len()
+    }
+
+    /// Count and weight of frames intersecting bounds without scanning them.
+    pub fn coverage(&self, depth: usize, bounds: Range<u64>) -> (usize, u64) {
+        let Some(level) = self.levels.get(depth) else {
+            return (0, 0);
+        };
+        if bounds.is_empty() {
+            return (0, 0);
+        }
+        let from = level
+            .ordered
+            .partition_point(|&index| self.bars[index].end <= bounds.start);
+        let to = level
+            .ordered
+            .partition_point(|&index| self.bars[index].start < bounds.end);
+        if from >= to {
+            return (0, 0);
+        }
+        let first = &self.bars[level.ordered[from]];
+        let last = &self.bars[level.ordered[to - 1]];
+        let total = level.prefix[to] - level.prefix[from];
+        let clipped = total
+            .saturating_sub(bounds.start.saturating_sub(first.start))
+            .saturating_sub(last.end.saturating_sub(bounds.end));
+        (to - from, clipped)
     }
 
     /// Visits only bins of potentially wide-enough frames and the intervals
@@ -149,6 +177,25 @@ impl Flame {
         if t.weight != 0 {
             let label = if parent.is_none() {
                 Arc::from("Session")
+            } else if let Some(identity) = &frame.key.identity
+                && identity.as_ref() != frame.key.label.as_ref()
+            {
+                let mut detail = FxHasher::default();
+                identity.hash(&mut detail);
+                let next = identity
+                    .lines()
+                    .skip(1)
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or(identity)
+                    .trim();
+                let excerpt: String = next.chars().take(40).collect();
+                format!(
+                    "{:016x} · {} · {}",
+                    detail.finish(),
+                    excerpt,
+                    frame.key.label
+                )
+                .into()
             } else {
                 Arc::clone(&frame.key.label)
             };
@@ -172,8 +219,15 @@ impl Flame {
             if self.levels.len() <= depth {
                 self.levels.resize_with(depth + 1, Level::default);
             }
+            let level = &mut self.levels[depth];
+            level.ordered.push(index);
+            let previous = level.prefix.last().copied().unwrap_or(0);
+            if level.prefix.is_empty() {
+                level.prefix.push(0);
+            }
+            level.prefix.push(previous.saturating_add(t.weight));
             let bin = t.weight.ilog2() as usize;
-            let bins = &mut self.levels[depth].bins;
+            let bins = &mut level.bins;
             if bins.len() <= bin {
                 bins.resize_with(bin + 1, Vec::new);
             }
@@ -244,6 +298,7 @@ mod tests {
             key: GraphKey {
                 kind: None,
                 label: label.into(),
+                identity: None,
             },
             aggregate_ms: elapsed,
             inclusive_ms: elapsed,
@@ -251,6 +306,37 @@ mod tests {
             target: None,
             children,
         }
+    }
+
+    #[test]
+    fn coverage_reports_dense_and_clipped_work_without_enumerating_it() {
+        for count in [47, 48, 49] {
+            let root = frame(
+                "session",
+                0,
+                (0..count)
+                    .map(|i| frame(&i.to_string(), 100, vec![]))
+                    .collect(),
+            );
+            let flame = Flame::build(&root, 1, &mut Walk::new(None)).unwrap();
+            let end = flame.root().unwrap().end;
+            let threshold = end.div_ceil(48);
+            let mut visible = 0;
+            flame.visible(1, 0..end, threshold, |_, _| visible += 1);
+            assert_eq!(flame.coverage(1, 0..end), (count, count as u64 * 100));
+            assert_eq!(visible, if count <= 48 { count } else { 0 });
+            assert_eq!(flame.coverage(1, 50..250), (3, 200));
+        }
+        let mut children = vec![frame("dominant", 30_000, vec![])];
+        children.extend((0..10_000).map(|i| frame(&i.to_string(), 1, vec![])));
+        let flame = Flame::build(&frame("session", 0, children), 1, &mut Walk::new(None)).unwrap();
+        let end = flame.root().unwrap().end;
+        let mut visible = Vec::new();
+        flame.visible(1, 0..end, end.div_ceil(48), |_, bar| {
+            visible.push(bar.weight())
+        });
+        assert_eq!(visible, [30_000]);
+        assert_eq!(flame.coverage(1, 0..end), (10_001, 40_000));
     }
 
     #[test]

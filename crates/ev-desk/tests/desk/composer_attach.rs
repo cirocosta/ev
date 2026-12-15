@@ -106,22 +106,117 @@ fn submits(bus: &Bus) -> Vec<(String, Vec<String>)> {
 }
 
 #[test]
+fn image_paste_burst_keeps_chip_order_while_uploads_wait() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    rig.cmd('l', code::L);
+    bus.hold_uploads(true);
+    let first = png(8, 8);
+    let second = png(20, 12);
+    let sizes = [first.len(), second.len()];
+    rig.queue_paste(None, Some(first));
+    rig.queue_paste(None, Some(second));
+    rig.queue_paste(Some("caption"), Some(png(4, 4)));
+    assert!(rig.script.frame(rig.window));
+    assert_eq!(text(&mut rig), "caption");
+    assert_eq!(
+        chips(&mut rig),
+        [
+            ("Screenshot 1".into(), State::Preparing),
+            ("Screenshot 2".into(), State::Preparing),
+        ]
+    );
+    settle_chips(&mut rig, "both uploads show progress", |chips| {
+        chips.len() == 2
+            && chips
+                .iter()
+                .all(|(_, state)| matches!(state, State::Uploading(1..=99)))
+    });
+    bus.hold_uploads(false);
+    settle_chips(&mut rig, "both pastes ready", all_ready);
+    rig.nudge();
+    let ready = rig.desk().feed().unwrap().composer.attach.ready().unwrap();
+    assert_eq!(ready.len(), 2);
+    for (index, (image, size)) in ready.iter().zip(sizes).enumerate() {
+        assert_eq!(image.name, format!("Screenshot {}", index + 1));
+        assert_eq!(image.size, size as u64);
+    }
+    assert_eq!(bus.uploads_entered(), 2);
+}
+
+#[test]
+fn same_frame_pastes_hold_the_message_until_an_explicit_retry() {
+    for enter_first in [false, true] {
+        let (mut rig, bus) = Rig::with_bus(&calm_session());
+        rig.cmd('l', code::L);
+        rig.type_text("look here");
+        bus.hold_uploads(true);
+        let enter =
+            || Event::Key(KeyEvent::new(KeyState::Down, Key::Enter).with_code(code::RETURN));
+        if enter_first {
+            rig.send(enter());
+        }
+        rig.queue_paste(None, Some(png(64, 32)));
+        rig.queue_paste(Some(" together"), Some(png(4, 4)));
+        rig.queue_paste(None, Some(png(32, 16)));
+        if !enter_first {
+            rig.send(enter());
+        }
+        assert!(rig.script.frame(rig.window));
+        assert!(!rig.desk().feed().unwrap().composer.sending());
+        assert_eq!(text(&mut rig), "look here together");
+        assert_eq!(chips(&mut rig).len(), 2);
+        assert_eq!(
+            notice(&mut rig).as_deref(),
+            Some("Screenshot 1 is still uploading")
+        );
+        entered(&mut rig, &bus, 2);
+        bus.hold_uploads(false);
+        settle_chips(&mut rig, "both images ready", all_ready);
+        assert_eq!(submits(&bus), []);
+        rig.enter(false);
+        rig.settle("the full message went", |_| !submits(&bus).is_empty());
+        let sent = submits(&bus);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "look here together");
+        assert_eq!(sent[0].1.len(), 2);
+        assert_eq!(bus.uploads_entered(), 2);
+    }
+}
+
+#[test]
+fn same_frame_pastes_hold_a_queued_message_when_one_upload_fails() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    rig.cmd('l', code::L);
+    rig.type_text("queue this");
+    bus.refuse_upload_of("Screenshot 2", "disk full");
+    rig.queue_paste(None, Some(png(64, 32)));
+    rig.queue_paste(None, Some(png(32, 16)));
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    settle_chips(&mut rig, "the second upload failed", |chips| {
+        matches!(chips, [(_, State::Ready(_)), (_, State::Failed(_))])
+    });
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    assert_eq!(text(&mut rig), "queue this");
+    assert_eq!(
+        notice(&mut rig).as_deref(),
+        Some("Screenshot 2 did not upload. Retry it or remove it.")
+    );
+    common::barrier::nothing_was_sent(&mut rig, &bus);
+}
+
+#[test]
 fn a_paste_in_the_same_frame_as_enter_blocks_a_bang_command() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     let draft = "!printf hi";
     rig.cmd('l', code::L);
     rig.type_text(draft);
-    rig.script.host_mut().clipboard_image = Some(png(64, 32));
-    rig.send(Event::Key(
-        KeyEvent::new(KeyState::Down, Key::char('v'))
-            .with_modifiers(Modifiers::META)
-            .with_code(code::V),
-    ));
+    rig.queue_paste(None, Some(png(64, 32)));
+    rig.queue_paste(None, Some(png(32, 16)));
     rig.send(Event::Key(
         KeyEvent::new(KeyState::Down, Key::Enter).with_code(code::RETURN),
     ));
     rig.pump();
-    assert_eq!(chips(&mut rig).len(), 1);
+    assert_eq!(chips(&mut rig).len(), 2);
     assert_eq!(text(&mut rig), draft);
     assert_eq!(
         notice(&mut rig).as_deref(),

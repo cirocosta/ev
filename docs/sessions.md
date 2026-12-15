@@ -125,26 +125,24 @@ removed when you delete the session.
 
 ## List sessions
 
-`ev sessions` prints one tab-separated row per session under this header:
+`ev sessions` fits titles and paths to the terminal. Copy a full ID into
+`ev resume ID`. Set `NO_COLOR` to disable color. With `--plain`, a pipe or
+redirection, each session occupies one tab-separated row.
 
 ```text
 ID	MACHINE	PARENT	STATUS	UPDATED	DIRECTORY	TITLE	PERMISSIONS
 ```
 
-`MACHINE` is the server that holds the session; for a pod session, the
-pod's context follows it after a `/`. `PARENT` is the ID of the session
-that started this one as a subagent, or `-`; see
-[Subagents](subagents.md). `UPDATED` is in your local time zone,
-as month-day and hour:minute. Within a machine, the most recently updated
-session comes first. `TITLE` is the session's title, or else the first
-line of its first input. `PERMISSIONS` is the session's permission mode,
-or `-` from a server that does not report it; it is the last column, so
-the columns before it keep their positions.
+`MACHINE` names the server, with `/CONTEXT` for a pod. `PARENT` is the
+[parent session](subagents.md) ID or `-`. `UPDATED` uses local time
+(`MM-DD HH:MM`), newest first per machine. `TITLE` falls back to the first
+line of the first input. `PERMISSIONS` is `-` if the server omits it.
 
 | Flag | Effect |
 | --- | --- |
 | `--last N` | Prints up to N matching sessions across the listed machines, newest first. Ties use machine name, then full session ID, in ascending order. N must be a positive integer. Without text search, counts up to 64 let each machine send just its newest candidates. |
 | `--search TEXT` | Keeps sessions whose displayed title or working directory contains the phrase, using Unicode case folding. For example, `STRASSE` also matches `Straße`. |
+| `--plain` | Prints the full tab-separated rows even on a terminal. |
 | `--status STATUSES` | Keeps sessions whose status is in the comma-separated list. |
 | `--top-level` | Leaves out subagent sessions. |
 | `--remote NAME` | Lists only that server. Without it, the listing also covers the other machines your server knows; see [Remote work](remote.md). |
@@ -356,8 +354,13 @@ added up their usage; `ev show` gives the last turn's, and
 `--transcript` has them all. A turn that `/compact` started sends the
 model nothing, so the answer is that of the turn before it.
 
-`ev show --transcript` prints every turn in order, the one that runs
-included, with an empty line between two turns:
+`ev show --transcript` prints all turns in order, including a running turn.
+In a terminal, it wraps replies at the current width and renders Markdown.
+Progress stays beside its tools. Questions show their status and omit replies.
+Shell rows can group adjacent polls and show a label, duration, and process ID.
+Raw tool output stays out. Set `NO_COLOR` to keep the layout without colors.
+
+Pipes and `--transcript --plain` use a fixed format with a blank line between turns.
 
 ```text
 > summarize the open TODOs
@@ -384,9 +387,6 @@ order, in plain text or JSON. N must be a positive integer. Each started
 turn counts, including a running turn, a local shell command, a reader
 compaction, or a turn started by a subagent's result. Queued inputs and
 session notes do not count. The command still reads the full history.
-
-The parts of a turn always come in this order. The output has no colors
-and does not change with the terminal.
 
 `ev show --transcript --json` prints one array on one line, with an
 object for each turn: the fields of `ev ask --json`, and these two. A
