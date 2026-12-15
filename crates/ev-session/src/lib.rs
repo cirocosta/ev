@@ -1899,11 +1899,23 @@ impl Session {
         self.summary_version.fetch_add(1, Ordering::Release);
         self.generation.fetch_add(1, Ordering::Release);
     }
+    /// Check before any fallible setup. Recheck under the operation lock.
+    pub fn check_incarnation(&self, expected: &str) -> Result<()> {
+        input::check_incarnation(
+            &lock(&self.inner),
+            Some(expected),
+            "session_incarnation_mismatch",
+        )
+    }
     pub fn claim(&self, client: &str) -> Result<()> {
+        self.claim_guarded(client, None)
+    }
+    pub fn claim_guarded(&self, client: &str, expected: Option<&str>) -> Result<()> {
         if client.is_empty() {
             return Err(SessionError::invalid("a client identity is required"));
         }
         let mut owner = lock(&self.inner);
+        input::check_incarnation(&owner, expected, "session_incarnation_mismatch")?;
         refuse_disabled_reclaim(&owner.state)?;
         if owner.cascading {
             return Err(SessionError::conflict("a child stop is in progress"));
@@ -1995,16 +2007,18 @@ impl Session {
         })
     }
     pub fn configure(&self, client: &str, change: Change) -> Result<()> {
-        self.configure_checked(client, |_| Ok(change))
+        self.configure_checked(client, None, |_| Ok(change))
     }
     /// Resolves the change against the current settings under the journal lock.
     /// The resolver must not do I/O or call back into the session.
     pub fn configure_checked(
         &self,
         client: &str,
+        expected: Option<&str>,
         resolve: impl FnOnce(&Settings) -> Result<Change>,
     ) -> Result<()> {
         let mut owner = lock(&self.inner);
+        input::check_incarnation(&owner, expected, "session_incarnation_mismatch")?;
         self.action(&owner, client)?;
         let change = resolve(&owner.state.view.session.settings)?;
         self.append(
@@ -2384,12 +2398,21 @@ impl Session {
         Ok(owner.controller != client)
     }
     pub fn planning(&self, client: &str, enabled: bool) -> Result<()> {
-        self.planning_receipt(client, enabled).map(|_| ())
+        self.planning_receipt(client, enabled, None).map(drop)
     }
 
-    pub fn planning_receipt(&self, client: &str, enabled: bool) -> Result<(u64, String)> {
+    pub fn planning_receipt(
+        &self,
+        client: &str,
+        enabled: bool,
+        expected: Option<&str>,
+    ) -> Result<(u64, String)> {
+        if let Some(expected) = expected {
+            self.check_incarnation(expected)?;
+        }
         self.verify_workspace()?;
         let mut owner = lock(&self.inner);
+        input::check_incarnation(&owner, expected, "session_incarnation_mismatch")?;
         self.action(&owner, client)?;
         owner
             .state

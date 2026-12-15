@@ -269,7 +269,7 @@ impl Client {
     /// Takes control of a session from whoever has it. Claiming again is
     /// harmless, so a cut request is sent again.
     pub fn claim(&self, session: &str) -> Result<(), Error> {
-        let claim = Command::Claim(command::Empty {});
+        let claim = Command::Claim(command::Claim::default());
         self.post_again(&commands(session), &encode(&claim)?)
     }
 
@@ -389,6 +389,7 @@ impl Client {
     /// Switches the model or the effort from the next turn on.
     pub fn configure(&self, session: &str, change: &Change) -> Result<(), Error> {
         let configure = command::Configure {
+            expected_incarnation: None,
             provider: change.provider.clone(),
             model: change.model.clone(),
             effort: change.effort.clone(),
@@ -545,7 +546,10 @@ impl Client {
 
     /// Changes planning mode without sending input or creating the document.
     pub fn set_planning(&self, session: &str, enabled: bool) -> Result<(), Error> {
-        let planning = command::Planning { enabled };
+        let planning = command::Planning {
+            enabled,
+            expected_incarnation: None,
+        };
         self.accepted(session, &Command::Planning(planning))
     }
 

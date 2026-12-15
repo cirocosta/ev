@@ -7358,3 +7358,124 @@ async fn a_panicking_handler_answers_500() {
     );
     app.sessions.shutdown().unwrap();
 }
+
+#[tokio::test]
+async fn setup_commands_guard_session_incarnation_before_effects() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    assert!(
+        request(
+            app.clone(),
+            "POST",
+            "/v1/sessions",
+            &json!({"id":id,"cwd":root.path()}).to_string()
+        )
+        .await
+        .status()
+        .is_success()
+    );
+    let session_path = format!("/v1/sessions/{id}");
+    let old =
+        value(request(app.clone(), "GET", &session_path, "").await).await["incarnation"].clone();
+    assert_eq!(
+        request(app.clone(), "PUT", &format!("{session_path}/archive"), "")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "DELETE", &session_path, "")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(
+            app.clone(),
+            "POST",
+            "/v1/sessions",
+            &json!({"id":id,"cwd":root.path()}).to_string()
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let session = app.sessions.get(&id).unwrap();
+    let incarnation = session.info()["incarnation"].clone();
+    assert_ne!(old, incarnation);
+    let before = session.last_seq();
+    let controller = session.subscribe(0).unwrap().live["live"]["controller"].clone();
+    let path = format!("{session_path}/commands");
+    for command in [
+        json!({"type":"control.claim"}),
+        json!({"type":"settings.change"}),
+        json!({"type":"settings.change", "effort":"high"}),
+        json!({"type":"planning.set", "enabled":true}),
+        json!({"type":"planning.set", "enabled":false}),
+    ] {
+        let mut stale = command.clone();
+        stale["expected_incarnation"] = old.clone();
+        let response = request(app.clone(), "POST", &path, &stale.to_string()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{stale}");
+        assert_eq!(
+            value(response).await["reason"],
+            "session_incarnation_mismatch"
+        );
+        assert_eq!(session.last_seq(), before);
+        assert_eq!(
+            session.subscribe(0).unwrap().live["live"]["controller"],
+            controller
+        );
+        for invalid in [json!(null), json!(""), json!(7)] {
+            let mut bad = command.clone();
+            bad["expected_incarnation"] = invalid;
+            assert_eq!(
+                request(app.clone(), "POST", &path, &bad.to_string())
+                    .await
+                    .status(),
+                StatusCode::BAD_REQUEST,
+                "{bad}"
+            );
+        }
+    }
+    for mut command in [
+        json!({"type":"control.claim"}),
+        json!({"type":"settings.change","effort":"high"}),
+        json!({"type":"planning.set","enabled":true}),
+    ] {
+        command["expected_incarnation"] = incarnation.clone();
+        assert_eq!(
+            request(app.clone(), "POST", &path, &command.to_string())
+                .await
+                .status(),
+            StatusCode::OK,
+            "{command}"
+        );
+    }
+    let after = session.last_seq();
+    for command in [
+        json!({"type":"control.claim", "expected_incarnation":old}),
+        json!({"type":"planning.set", "enabled":true, "expected_incarnation":old}),
+    ] {
+        let response = request(app.clone(), "POST", &path, &command.to_string()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            value(response).await["reason"],
+            "session_incarnation_mismatch"
+        );
+        assert_eq!(session.last_seq(), after);
+    }
+    for command in [
+        json!({"type":"control.claim"}),
+        json!({"type":"settings.change","effort":"high"}),
+        json!({"type":"planning.set","enabled":false}),
+    ] {
+        assert_eq!(
+            request(app.clone(), "POST", &path, &command.to_string())
+                .await
+                .status(),
+            StatusCode::OK,
+            "{command}"
+        );
+    }
+}

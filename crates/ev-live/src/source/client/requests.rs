@@ -280,7 +280,13 @@ async fn send(
             .await
             .map(drop),
         Command::Planning { enabled } => transport
-            .command(session, &Wire::Planning(command::Planning { enabled }))
+            .command(
+                session,
+                &Wire::Planning(command::Planning {
+                    enabled,
+                    expected_incarnation: None,
+                }),
+            )
             .await
             .map(drop),
         Command::ImplementPlan { id, plan } => {

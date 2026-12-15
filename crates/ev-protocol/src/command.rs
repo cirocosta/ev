@@ -23,7 +23,7 @@ use crate::{
 pub enum Command {
     /// Takes control of the session from whoever holds it.
     #[serde(rename = "control.claim")]
-    Claim(Empty),
+    Claim(Claim),
     #[serde(rename = "input.submit")]
     Input(InputCommand),
     #[serde(rename = "input.submit_plan")]
@@ -81,6 +81,18 @@ pub struct ShellCommand {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
+
+/// Takes control, optionally fencing the session incarnation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Claim {
+    #[serde(
+        default,
+        deserialize_with = "crate::present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_incarnation: Option<String>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -235,6 +247,12 @@ impl From<AnswerCommand> for crate::Answer {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Configure {
+    #[serde(
+        default,
+        deserialize_with = "crate::present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_incarnation: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub provider: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -306,6 +324,12 @@ pub struct TitleEdit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Planning {
+    #[serde(
+        default,
+        deserialize_with = "crate::present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_incarnation: Option<String>,
     pub enabled: bool,
 }
 

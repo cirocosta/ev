@@ -205,7 +205,9 @@ pub(crate) fn command(call: &Call) -> Reply {
         .map_err(|e| ServerError::invalid(format!("invalid command: {e}")))?;
     let client = call.client.as_str();
     match command {
-        Command::Claim(_) => session.claim(client)?,
+        Command::Claim(claim) => {
+            session.claim_guarded(client, claim.expected_incarnation.as_deref())?
+        }
         Command::Input(input) => return submit(&session, client, input, None),
         Command::PlanInput(plan) => {
             return submit(&session, client, plan.input, Some(&plan.lineage));
@@ -259,7 +261,11 @@ pub(crate) fn command(call: &Call) -> Reply {
             }));
         }
         Command::Planning(planning) => {
-            let (seq, lineage) = session.planning_receipt(client, planning.enabled)?;
+            let (seq, lineage) = session.planning_receipt(
+                client,
+                planning.enabled,
+                planning.expected_incarnation.as_deref(),
+            )?;
             return Ok(json_response(Accepted {
                 seq,
                 lineage: Some(lineage),
@@ -329,13 +335,17 @@ fn encode(fields: &impl serde::Serialize) -> Result<Value, ServerError> {
     serde_json::to_value(fields).map_err(|e| ServerError::internal(e.to_string()))
 }
 fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), ServerError> {
+    let expected = change.expected_incarnation;
+    if let Some(expected) = expected.as_deref() {
+        session.check_incarnation(expected)?;
+    }
     let mut change = Change {
         provider: change.provider,
         model: change.model,
         effort: change.effort,
     };
     if change == Change::default() {
-        session.configure(&call.client, change)?;
+        session.configure_checked(&call.client, expected.as_deref(), |_| Ok(change))?;
         return Ok(());
     }
     let catalog = call.app.providers.settings_catalog()?;
@@ -345,7 +355,7 @@ fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), Se
         select_model(&mut settings, &catalog, &change.provider, &change.model)?;
         change.model = settings.model;
     }
-    session.configure_checked(&call.client, |current| {
+    session.configure_checked(&call.client, expected.as_deref(), |current| {
         validate_effort(&catalog, current, &change)
             .map_err(|error| SessionError::invalid(error.to_string()))?;
         Ok(change)

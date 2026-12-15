@@ -2014,6 +2014,7 @@ fn plan_and_submit(
 ) -> Result<()> {
     let lineage = if plan && expected.is_some() {
         let planning = ev_protocol::command::Command::Planning(ev_protocol::command::Planning {
+            expected_incarnation: expected.map(str::to_owned),
             enabled: true,
         });
         let accepted = client.command(session, &planning).map_err(|error| {

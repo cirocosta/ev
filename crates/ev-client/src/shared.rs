@@ -517,7 +517,7 @@ impl Transport {
     /// Takes control of a session; claiming again is harmless, so a cut
     /// request is sent again as [`Client::claim`] does.
     pub async fn claim(&self, session: &str) -> Result<(), Error> {
-        let body = encode(&Command::Claim(command::Empty {}))?.into();
+        let body = encode(&Command::Claim(command::Claim::default()))?.into();
         self.retry_command_io(session, body).await
     }
 
@@ -599,6 +599,7 @@ impl Transport {
         change: &ev_protocol::Change,
     ) -> Result<(), Error> {
         let configure = command::Configure {
+            expected_incarnation: None,
             provider: change.provider.clone(),
             model: change.model.clone(),
             effort: change.effort.clone(),

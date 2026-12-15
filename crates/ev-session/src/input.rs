@@ -271,13 +271,11 @@ impl Admission {
     }
 }
 
-/// Test the fences even on a retry. Repair may change journal lineage.
-pub(crate) fn recorded(
+pub(crate) fn check_incarnation(
     owner: &Inner,
-    input: &Input,
     expected: Option<&str>,
-    lineage: Option<&str>,
-) -> Result<Option<Admission>> {
+    reason: &'static str,
+) -> Result<()> {
     if expected == Some("") {
         return Err(SessionError::invalid(
             "expected incarnation must be nonempty",
@@ -287,10 +285,21 @@ pub(crate) fn recorded(
         .is_some_and(|expected| owner.state.view.session.incarnation.as_deref() != Some(expected))
     {
         return Err(SessionError {
-            reason: Some("input_incarnation_mismatch"),
-            ..SessionError::conflict("the input belongs to another session incarnation")
+            reason: Some(reason),
+            ..SessionError::conflict("the command belongs to another session incarnation")
         });
     }
+    Ok(())
+}
+
+/// Test the fences even on a retry. Repair may change journal lineage.
+pub(crate) fn recorded(
+    owner: &Inner,
+    input: &Input,
+    expected: Option<&str>,
+    lineage: Option<&str>,
+) -> Result<Option<Admission>> {
+    check_incarnation(owner, expected, "input_incarnation_mismatch")?;
     if lineage.is_some_and(|expected| expected != owner.journal.lineage) {
         return Err(SessionError::conflict(
             "the Plan input belongs to another journal",
