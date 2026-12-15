@@ -152,6 +152,9 @@ impl Desk {
         };
         let hub = self.wiring.hub();
         let key = tab.key.clone();
+        let stop_binding = (command == Command::Stop)
+            .then(|| tab.data.presented_binding(hub, false))
+            .flatten();
         let (running, busy, turn) = {
             let snap = tab.data.facts();
             (
@@ -161,6 +164,15 @@ impl Desk {
             )
         };
         let composer = &mut tab.data.composer;
+        if command == Command::Stop && stop_binding.is_none() {
+            composer.clear_stop_confirmation();
+            if composer.field.text().is_empty() {
+                composer.set_box("/stop");
+            }
+            composer.say("Wait for the displayed session to catch up before stopping.");
+            self.again = true;
+            return;
+        }
         if command == Command::Goal && value.is_some() && !composer.attach.is_empty() {
             composer.say(composer::GOAL_ATTACHMENTS);
             self.again = true;
@@ -222,7 +234,8 @@ impl Desk {
             match (command, value) {
                 (Command::Stop, _) if !running => composer.say("No turn is running"),
                 (Command::Stop, _) => {
-                    let id = composer.request_stop(hub, &key, turn);
+                    let binding = stop_binding.expect("checked displayed stop target");
+                    let id = composer.request_stop(hub, &key, turn, binding);
                     if composer.planning_request_waiting() {
                         composer.stop_sent(id);
                     } else {

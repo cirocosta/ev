@@ -74,6 +74,14 @@ pub(crate) struct SubmitContext {
 }
 
 impl SubmitBinding {
+    /// Compare the observed source with a rendered snapshot. The transport
+    /// separately requires a live route and a nonempty incarnation for writes.
+    pub fn observed(&self, snapshot: &crate::SessionSnap) -> bool {
+        self.0.incarnation == snapshot.incarnation
+            && self.0.origin == snapshot.follow_origin
+            && self.0.session.id == snapshot.id
+    }
+
     /// Whether both bindings identify the same still-current session owner.
     pub fn same_owner(&self, other: &Self) -> bool {
         let a = &self.0;

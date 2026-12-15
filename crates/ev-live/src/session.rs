@@ -321,6 +321,14 @@ pub fn diffs_here() -> u64 {
 }
 
 impl SessionSnap {
+    /// Whether two snapshots came from the same session and machine registration.
+    /// A match alone does not authorize a write to a legacy or retired source.
+    pub fn same_source(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.incarnation == other.incarnation
+            && self.follow_origin == other.follow_origin
+    }
+
     /// The endpoint of the live session displayed by this snapshot.
     pub fn voice_origin(&self) -> Option<&crate::DirectoryRoute> {
         if self.closed || self.status != Status::Live {

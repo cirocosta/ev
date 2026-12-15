@@ -380,6 +380,13 @@ impl Desk {
         };
         let hub = self.wiring.hub();
         let snap = std::sync::Arc::clone(tab.data.facts());
+        let presented =
+            (out.escape || out.action.is_some() || out.steer.is_some() || out.submitted.is_some())
+                .then(|| {
+                    tab.data
+                        .presented_binding(hub, out.submitted == Some(false))
+                })
+                .flatten();
         let key = tab.key.clone();
         // a question that waits comes first; a card's reply panel only
         // while none does
@@ -429,10 +436,15 @@ impl Desk {
             composer.forget_input_retry();
             false
         } else if let Some(turn) = &out.steer {
-            if let Some(mode) = steer_turn(Some(turn)) {
-                composer.submit(hub, &key, (mode, snap.closed))
+            if snap.running
+                && snap.open_turn.as_ref() == Some(turn)
+                && let Some(mode) = steer_turn(Some(turn))
+                && let Some(binding) = &presented
+            {
+                composer.submit(hub, &key, (mode, snap.closed), Some(binding.clone()))
             } else {
-                composer.say("The running turn is unavailable; your draft is kept.");
+                composer.clear_presented_confirmation();
+                composer.say("Wait for the displayed session to catch up; your draft is kept.");
                 false
             }
         } else {
@@ -452,6 +464,12 @@ impl Desk {
                     if snap.human_shell_running && !queue {
                         composer
                             .say("Wait for the shell command to finish, or queue this message.");
+                        return false;
+                    }
+                    if !queue && presented.is_none() {
+                        composer.clear_presented_confirmation();
+                        composer
+                            .say("Wait for the displayed session to catch up; your draft is kept.");
                         return false;
                     }
                     let mode = if snap.running && !queue && !composer.planning_queues(&snap) {
@@ -480,7 +498,7 @@ impl Desk {
                         composer.say("Uploading photos. Press Enter again when they are ready.");
                         return false;
                     }
-                    composer.submit(hub, &key, (mode, snap.closed))
+                    composer.submit(hub, &key, (mode, snap.closed), presented.clone())
                 })
         };
         if let Some(question) = question {
@@ -543,14 +561,16 @@ impl Desk {
             }
         }
         if let Some(Action::Stop) = action {
-            if let Some(turn) = snap
-                .open_turn
-                .as_deref()
-                .filter(|turn| !turn.trim().is_empty())
+            if let Some(binding) = presented
+                && let Some(turn) = snap
+                    .open_turn
+                    .as_deref()
+                    .filter(|turn| !turn.trim().is_empty())
             {
-                let id = composer.request_stop(hub, &key, turn);
+                let id = composer.request_stop(hub, &key, turn, binding);
                 composer.stop_sent(id);
             } else {
+                composer.clear_stop_confirmation();
                 composer.say("The running turn is unavailable; nothing was stopped.");
             }
         }

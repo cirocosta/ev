@@ -82,6 +82,22 @@ pub struct Restore {
     pub(crate) start_route: Option<ev_live::DirectoryRoute>,
 }
 
+/// Ignore streamed rows and counters. Only changes that affect what a
+/// keystroke does should invalidate input between frames.
+fn same_target(a: &SessionSnap, b: &SessionSnap) -> bool {
+    a.same_source(b)
+        && a.open_turn == b.open_turn
+        && a.running == b.running
+        && a.controller == b.controller
+        && a.human_shell_running == b.human_shell_running
+}
+
+fn same_plan(a: &SessionSnap, b: &SessionSnap) -> bool {
+    a.facts.planning_pending == b.facts.planning_pending
+        && a.facts.planning.as_ref().is_some_and(|plan| plan.enabled)
+            == b.facts.planning.as_ref().is_some_and(|plan| plan.enabled)
+}
+
 /// One session open in a tab.
 // independent switches of the view, not a state machine
 #[allow(clippy::struct_excessive_bools)]
@@ -99,6 +115,7 @@ pub struct FeedTab {
     live_seen: bool,
     view: SurfaceView<FeedList, FeedPrepare>,
     pub(crate) presented_node: Option<Id>,
+    presented: Option<Arc<SessionSnap>>,
     changes: Vec<Change>,
     live: Vec<ev_live::Change>,
     /// A recorded anchor whose row has not arrived yet.
@@ -281,6 +298,7 @@ impl FeedTab {
             live_seen,
             view,
             presented_node: None,
+            presented: None,
             changes: Vec::with_capacity(16),
             live: Vec::with_capacity(16),
             restore: restore
@@ -392,6 +410,22 @@ impl FeedTab {
     /// snapshot whose rows the feed surface presents.
     pub fn facts(&self) -> &Arc<SessionSnap> {
         self.facts.as_ref().unwrap_or(&self.snap)
+    }
+
+    /// Dispatch may run before new rows paint, or while the feed is catching
+    /// up. A fresh binding keeps delivery uncertainty local to this action.
+    pub(crate) fn presented_binding(
+        &self,
+        hub: &Hub,
+        implicit_send: bool,
+    ) -> Option<ev_live::SubmitBinding> {
+        let shown = self.presented.as_ref()?;
+        let binding = hub.submit_binding(&self.key);
+        let agrees = |snap: &SessionSnap| {
+            same_target(shown, snap) && (!implicit_send || same_plan(shown, snap))
+        };
+        (binding.observed(shown) && agrees(self.facts()) && agrees(&self.slot.load()))
+            .then_some(binding)
     }
 
     /// The generation of the snapshot shown.
@@ -680,6 +714,14 @@ impl FeedTab {
     /// view, and the end of `Tail` (see the module's note). Returns
     /// whether the first changed, which the pill "Jump to latest" shows.
     pub fn after_paint(&mut self, view: ev_draw::geom::Rect, scale: ev_draw::geom::Scale) -> bool {
+        if self
+            .presented
+            .as_ref()
+            .is_some_and(|old| !same_target(old, &self.snap))
+        {
+            self.composer.clear_presented_confirmation();
+        }
+        self.presented = Some(Arc::clone(&self.snap));
         let below = self
             .view
             .layout()

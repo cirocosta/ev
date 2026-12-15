@@ -977,7 +977,7 @@ impl Composer {
         let Some(mode) = self.queue_mode(snap) else {
             return false;
         };
-        self.submit_message(hub, session, (mode, snap.closed));
+        self.submit_message(hub, session, (mode, snap.closed), false, None);
         true
     }
 
@@ -1044,19 +1044,19 @@ impl Composer {
     /// waits, or in a closed session (which says so). When another client
     /// controls the session the first call asks for a confirmation and
     /// the second takes control and sends.
-    pub fn submit(
+    pub(crate) fn submit(
         &mut self,
         hub: &Hub,
         session: &SessionKey,
         (mode, closed): (Send, bool),
+        binding: Option<SubmitBinding>,
     ) -> bool {
         self.planning_send = None;
-        // The field may have changed after the submit event in this frame.
-        // Never send an exact fork draft as an ordinary conversation input.
+        // The field can change again after a submit event in the same frame.
         if slash::fork_prompt(self.field.text()).is_some() {
             return false;
         }
-        self.submit_message(hub, session, (mode, closed))
+        self.submit_message(hub, session, (mode, closed), false, binding)
     }
 
     fn has_uncertain_input_retry(&self) -> bool {
@@ -1079,7 +1079,7 @@ impl Composer {
         let Some(mode) = self.uncertain_input_retry() else {
             return false;
         };
-        self.submit_message_checked(hub, session, (mode, closed), true)
+        self.submit_message(hub, session, (mode, closed), true, None)
     }
 
     pub fn forget_input_retry(&mut self) {
@@ -1102,16 +1102,8 @@ impl Composer {
         hub: &Hub,
         session: &SessionKey,
         (mode, closed): (Send, bool),
-    ) -> bool {
-        self.submit_message_checked(hub, session, (mode, closed), false)
-    }
-
-    fn submit_message_checked(
-        &mut self,
-        hub: &Hub,
-        session: &SessionKey,
-        (mode, closed): (Send, bool),
         explicit_retry: bool,
+        presented: Option<SubmitBinding>,
     ) -> bool {
         if self.has_uncertain_input_retry()
             && (self.uncertain_input_retry().as_ref() != Some(&mode)
@@ -1135,7 +1127,7 @@ impl Composer {
                 .as_ref()
                 .filter(|draft| draft.text == text)
                 .map_or_else(
-                    || hub.submit_binding(session),
+                    || presented.unwrap_or_else(|| hub.submit_binding(session)),
                     |draft| draft.binding.clone(),
                 )
         });
@@ -1424,6 +1416,21 @@ impl Composer {
         }
     }
 
+    pub(crate) fn clear_stop_confirmation(&mut self) {
+        if self
+            .armed
+            .as_ref()
+            .is_some_and(|(command, _)| *command == Slashed::Stop)
+        {
+            self.armed = None;
+        }
+    }
+
+    pub(crate) fn clear_presented_confirmation(&mut self) {
+        self.clear_stop_confirmation();
+        self.confirm = None;
+    }
+
     /// Records a command's request: its text stays in the box until the
     /// server accepts it.
     pub fn slash_request(&mut self, request: RequestId, what: &'static str) {
@@ -1660,14 +1667,20 @@ impl Composer {
         self.deciding.is_some()
     }
 
-    pub(crate) fn request_stop(&self, hub: &Hub, session: &SessionKey, turn: &str) -> RequestId {
+    pub(crate) fn request_stop(
+        &self,
+        hub: &Hub,
+        session: &SessionKey,
+        turn: &str,
+        binding: SubmitBinding,
+    ) -> RequestId {
         hub.request_submit(
             session,
             Command::Interrupt {
                 turn: turn.into(),
                 take_control: self.other_controller().is_some(),
             },
-            hub.submit_binding(session),
+            binding,
         )
     }
 
@@ -1773,7 +1786,7 @@ impl Composer {
             && snap.question.is_none()
             && self.replying.is_none()
             && self.other_controller().is_none()
-            && self.submit(hub, session, (mode, snap.closed))
+            && self.submit(hub, session, (mode, snap.closed), None)
     }
 
     pub fn planning_send_blocked(&self) -> bool {
