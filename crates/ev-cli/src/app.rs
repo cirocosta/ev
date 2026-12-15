@@ -8,8 +8,9 @@ use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use ev_client::{Client, Create, Endpoint, SessionInfo, Signal};
+use ev_protocol::command::{self, Command as SessionCommand};
 use ev_protocol::{
-    Answer, Change, Decision, Input, TYPE_APPROVAL, TYPE_CODEMODE_CALL, TYPE_DISCARD, TYPE_LIVE,
+    Answer, Decision, Input, TYPE_APPROVAL, TYPE_CODEMODE_CALL, TYPE_DISCARD, TYPE_LIVE,
     TYPE_MESSAGE, TYPE_QUESTION, TYPE_STATUS, TYPE_TURN_END,
 };
 
@@ -633,10 +634,6 @@ impl App {
         if args.flag("json") {
             watch_signals(client, args, &session.id);
         }
-        if args.continues() {
-            configure(client, &session.id, args)?;
-        }
-        say!("ev: session {}", session.id);
         run_ask(self, client, args, session, prompt)
     }
 
@@ -653,7 +650,6 @@ impl App {
         let prompt = crate::judge::prompt(&question, &questions)?;
         let client = app.connect(args.get("remote"))?;
         let session = app.create(&client, &args)?;
-        say!("ev: session {}", session.id);
         let mut transcript = crate::judge::Transcript::default();
         run_turn(&app, &client, &args, &session, &prompt, false, |event| {
             if let Some(text) = transcript.record(event) {
@@ -984,8 +980,18 @@ impl App {
             }
             let reference = args.words.first().map_or("last", String::as_str);
             let (client, mut session, machine) = app.locate(&args, reference)?;
-            if configure(&client, &session.id, &args)? {
-                session = client.session(&session.id)?;
+            if let Some(change) = settings_change(&args) {
+                let resume = resume_command(&args, &session.id);
+                let expected =
+                    expected_incarnation(&client, session.incarnation.as_deref(), &resume)?;
+                configure(&client, &session.id, change, expected)?;
+                let updated = client.session(&session.id)?;
+                if expected.is_some() && updated.incarnation != session.incarnation {
+                    return Err(Error::Message(
+                        "session changed while applying settings".into(),
+                    ));
+                }
+                session = updated;
             }
             args.set_remote(machine);
             (client, session, String::new())
@@ -1009,7 +1015,6 @@ impl App {
             (client, session, prompt)
         };
         if !terminal_available() {
-            say!("ev: session {}", session.id);
             return run_ask(&app, &client, &args, &session, &prompt);
         }
         terminal::run(&app, client, session, args, prompt)
@@ -1283,8 +1288,14 @@ fn run_turn(
         mode: "queue".into(),
         ..Input::default()
     };
-    watch_signals(client, args, &session.id);
     let expected = expected_incarnation(client, session.incarnation.as_deref(), &resume)?;
+    if args.continues()
+        && let Some(change) = settings_change(args)
+    {
+        configure(client, &session.id, change, expected)?;
+    }
+    say!("ev: session {}", session.id);
+    watch_signals(client, args, &session.id);
     let bound = app.local_client(client).then_some(LOST_SERVER_BOUND);
     let submission = TurnSubmission {
         input: &input,
@@ -1371,26 +1382,50 @@ pub(crate) fn session_settings(
     Ok(())
 }
 
-/// Applies the session flags on an existing session, returning whether it sent a change.
-fn configure(client: &Client, session: &str, args: &Args) -> Result<bool> {
-    let change = Change {
+fn settings_change(args: &Args) -> Option<command::Configure> {
+    let change = command::Configure {
         provider: args.get("provider").to_owned(),
         model: args.get("model").to_owned(),
         effort: args.get("effort").to_owned(),
+        ..Default::default()
     };
-    if change == Change::default() {
-        return Ok(false);
+    (change != command::Configure::default()).then_some(change)
+}
+
+pub(crate) fn claim(client: &Client, session: &str, expected: Option<&str>) -> Result<()> {
+    if let Some(incarnation) = expected {
+        client.command(
+            session,
+            &SessionCommand::Claim(command::Claim {
+                expected_incarnation: Some(incarnation.to_owned()),
+            }),
+        )?;
+    } else {
+        client.claim(session)?;
     }
-    // a claim cannot be undone, and the server refuses a bad provider before
-    // it asks who controls the session; so claim only when that is the refusal.
-    match client.configure(session, &change) {
+    Ok(())
+}
+
+fn configure(
+    client: &Client,
+    session: &str,
+    mut change: command::Configure,
+    expected: Option<&str>,
+) -> Result<()> {
+    change.expected_incarnation = expected.map(str::to_owned);
+    let change = SessionCommand::Configure(change);
+    // Check the provider before taking control. The claim and both
+    // configuration attempts must refer to the same session.
+    match client.command(session, &change) {
         Err(error) if error.code() == Some("not_controller") => {
-            client.claim(session)?;
-            client.configure(session, &change)?;
+            claim(client, session, expected)?;
+            client.command(session, &change)?;
         }
-        result => result?,
+        result => {
+            result?;
+        }
     }
-    Ok(true)
+    Ok(())
 }
 
 /// A session's permissions are fixed when it starts; asking an existing
@@ -1785,7 +1820,7 @@ fn follow_turn(
         guard,
         expected,
     } = submission;
-    client.claim(session)?;
+    claim(client, session, expected)?;
     let mut submitted = false;
     let mut delivered = false;
     let mut lost = None;
@@ -2021,7 +2056,7 @@ fn plan_and_submit(
     resume: &str,
 ) -> Result<()> {
     let lineage = if plan && expected.is_some() {
-        let planning = ev_protocol::command::Command::Planning(ev_protocol::command::Planning {
+        let planning = SessionCommand::Planning(command::Planning {
             expected_incarnation: expected.map(str::to_owned),
             enabled: true,
         });

@@ -59,7 +59,7 @@ fn recorded(
                             "{kind} {} {}",
                             body["lineage"], body["input"]["expected_incarnation"]
                         ))
-                    } else if kind == "input.submit" {
+                    } else if kind == "input.submit" || body.get("expected_incarnation").is_some() {
                         Some(format!("{kind} {}", body["expected_incarnation"]))
                     } else {
                         Some(kind.to_owned())
@@ -357,12 +357,45 @@ fn a_connection_without_frames_does_not_restart_the_outage_bound() {
 }
 
 #[test]
+fn settings_retry_keeps_the_selected_incarnation_through_claim() {
+    let (client, requests, server) = recorded(vec![
+        reply(
+            "409 Conflict",
+            r#"{"code":"not_controller","error":"claim first"}"#,
+        ),
+        reply("200 OK", "{}"),
+        reply(
+            "409 Conflict",
+            r#"{"code":"conflict","reason":"session_incarnation_mismatch","error":"changed"}"#,
+        ),
+    ]);
+    let change = command::Configure {
+        effort: "high".into(),
+        ..Default::default()
+    };
+    let error = configure(&client, "abc", change, Some("original")).unwrap_err();
+    assert!(
+        matches!(error, Error::Client(error) if error.reason() == Some("session_incarnation_mismatch"))
+    );
+    server.join().unwrap();
+    assert_eq!(
+        requests.try_iter().collect::<Vec<_>>(),
+        [
+            r#"settings.change "original""#,
+            r#"control.claim "original""#,
+            r#"settings.change "original""#,
+        ]
+    );
+}
+
+#[test]
 fn changed_incarnation_in_replay_does_not_send_input() {
     let history = replay(false).replace(
         "\"cwd\":\"/\"",
         "\"cwd\":\"/\",\"incarnation\":\"replacement\"",
     );
-    let (client, requests, server) = recorded(vec![reply("200 OK", ""), reply("200 OK", &history)]);
+    let (client, requests, server) =
+        recorded(vec![reply("200 OK", "{}"), reply("200 OK", &history)]);
     let input = Input {
         id: "mine".into(),
         text: "hi".into(),
@@ -385,7 +418,13 @@ fn changed_incarnation_in_replay_does_not_send_input() {
     server.join().unwrap();
     assert!(error.contains("incarnation changed"), "{error}");
     assert!(error.contains("not sent"), "{error}");
-    assert_eq!(requests.try_iter().count(), 2);
+    assert_eq!(
+        requests.try_iter().collect::<Vec<_>>(),
+        [
+            "control.claim \"original\"",
+            "GET /v1/sessions/abc/events?after=0",
+        ]
+    );
 }
 
 /// The status and the message a followed turn fails with.
@@ -656,7 +695,10 @@ fn plan_submit_requires_the_lineage_from_planning_set() {
     server.join().unwrap();
     assert_eq!(
         requests.try_iter().collect::<Vec<_>>(),
-        ["planning.set", "input.submit_plan \"journal\" \"inc\""]
+        [
+            "planning.set \"inc\"",
+            "input.submit_plan \"journal\" \"inc\""
+        ]
     );
 }
 
@@ -682,7 +724,10 @@ fn plan_mode_without_lineage_does_not_send_input() {
     server.join().unwrap();
     assert!(error.contains("no lineage"), "{error}");
     assert!(error.contains("not sent"), "{error}");
-    assert_eq!(requests.try_iter().collect::<Vec<_>>(), ["planning.set"]);
+    assert_eq!(
+        requests.try_iter().collect::<Vec<_>>(),
+        ["planning.set \"inc\""]
+    );
 }
 
 #[test]
