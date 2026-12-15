@@ -1012,6 +1012,12 @@ impl Ui<'_> {
         }
         let edits_objective =
             matches!(&command, Command::GoalEdit(edit) if !edit.objective.is_empty());
+        if (sets_goal || matches!(command, Command::GoalEdit(_)))
+            && let Some(target) = &self.draft.goal_target
+            && (target.generation != self.generation || !target.expect.matches(goal))
+        {
+            return self.print("ev: the goal changed while you were editing; draft kept. Check /goal before retrying.");
+        }
         if sets_goal
             && !replace
             && let Some(goal) = goal
@@ -1026,16 +1032,13 @@ impl Ui<'_> {
                 "ev: replace the unfinished goal? Enter confirms · Ctrl-C cancels",
             );
         }
-        let goal_target = if replace || edits_objective {
+        let goal_target = if sets_goal || matches!(command, Command::GoalEdit(_)) {
             if let Some(target) = &self.draft.goal_target {
-                if target.generation != self.generation
-                    || goal.is_none_or(|g| !target.expect.matches(g))
-                {
-                    return self.print("ev: the goal changed while you were editing; draft kept. Check /goal before retrying.");
-                }
                 Some(Arc::clone(target))
             } else if let Some(goal) = goal {
                 Some(self.goal_target(goal.into()))
+            } else if sets_goal && !replace {
+                Some(self.goal_target(ExpectGoal::Absent {}))
             } else {
                 return self
                     .print("ev: no goal to change; draft kept. Use /goal OBJECTIVE to start one.");

@@ -34,12 +34,9 @@ impl Session {
             return Ok(());
         }
         if let Some(expect) = expect
-            && owner
-                .state
-                .view
-                .goal
-                .as_ref()
-                .is_none_or(|goal| !expect.matches(goal))
+            && (!expect.matches(owner.state.view.goal.as_ref())
+                || (action != "set"
+                    && matches!(expect, ev_protocol::command::ExpectGoal::Absent {})))
         {
             return Err(SessionError::conflict(
                 "the goal changed; check /goal before submitting again",
@@ -806,12 +803,63 @@ mod tests {
     }
 
     #[test]
+    fn absent_goal_expectation_admits_only_an_absent_goal() {
+        let root = std::env::temp_dir().join(format!("ev-goal-absent-{}", new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.clone())).unwrap();
+        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"unconfigured-goal-test","permissions":"read-only"}}), Vec::new()).unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            session
+                .append(
+                    &mut owner,
+                    "turn.start",
+                    "turn_start",
+                    json!({"id":new_id()}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+        }
+        let before = session.last_seq();
+        assert!(
+            matches!(session.goal("terminal", json!({"action":"edit","token_budget":0,"expect":{"kind":"absent"}})), Err(error) if error.code == crate::ErrorCode::Conflict)
+        );
+        assert_eq!(session.last_seq(), before);
+        let expected = json!({"kind":"absent"});
+        let id = new_id();
+        session
+            .goal(
+                "terminal",
+                json!({"action":"set","id":id,"objective":"first","expect":expected}),
+            )
+            .unwrap();
+        // An exact retry remains valid even though the goal is no longer absent.
+        session
+            .goal(
+                "terminal",
+                json!({"action":"set","id":id,"objective":"first","expect":expected}),
+            )
+            .unwrap();
+        let before = session.last_seq();
+        assert!(
+            matches!(session.goal("terminal", json!({"action":"edit","token_budget":0,"expect":{"kind":"absent"}})), Err(error) if error.code == crate::ErrorCode::Conflict)
+        );
+        assert!(
+            matches!(session.goal("terminal", json!({"action":"set","id":new_id(),"objective":"stale","expect":expected})), Err(error) if error.code == crate::ErrorCode::Conflict)
+        );
+        assert_eq!(session.last_seq(), before);
+        assert_eq!(session.info()["goal"]["objective"], "first");
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_stale_goal_draft_leaves_the_new_goal_and_its_queue_untouched() {
         let (root, manager, session, _, replacement) = paused_fixture();
         let expected = {
             let mut owner = lock(&session.inner);
             let original = owner.state.view.goal.as_ref().unwrap();
-            let expected = json!({"id":original.id,"objective":original.objective});
+            let expected =
+                json!({"kind":"matching","id":original.id,"objective":original.objective});
             session
                 .append(
                     &mut owner,
@@ -832,11 +880,22 @@ mod tests {
             expected
         };
         let before = session.last_seq();
-        for action in ["edit", "set"] {
-            let result = session.goal(
-                "terminal",
-                json!({"action":action,"id":new_id(),"objective":"stale draft","expect":expected}),
-            );
+        for action in ["edit", "set", "budget", "absent", "finished"] {
+            let change = match action {
+                "budget" => json!({"action":"edit","token_budget":0,"expect":expected}),
+                "absent" => {
+                    json!({"action":"set","id":new_id(),"objective":"stale draft","expect":{"kind":"absent"}})
+                }
+                "finished" => {
+                    let mut finished = expected.clone();
+                    finished["finished"] = json!(true);
+                    json!({"action":"set","id":new_id(),"objective":"stale draft","expect":finished})
+                }
+                _ => {
+                    json!({"action":action,"id":new_id(),"objective":"stale draft","expect":expected})
+                }
+            };
+            let result = session.goal("terminal", change);
             assert!(matches!(result, Err(error) if error.code == crate::ErrorCode::Conflict));
             assert_eq!(session.last_seq(), before);
             let owner = lock(&session.inner);
@@ -865,10 +924,24 @@ mod tests {
         let expected = {
             let owner = lock(&session.inner);
             let goal = owner.state.view.goal.as_ref().unwrap();
-            json!({"id":goal.id,"objective":goal.objective})
+            json!({"kind":"matching","id":goal.id,"objective":goal.objective})
         };
+        // The same goal resumed after the terminal saw it finished.
+        let mut finished = expected.clone();
+        finished["finished"] = json!(true);
+        let before = session.last_seq();
+        assert!(
+            matches!(session.goal("terminal", json!({"action":"set","id":new_id(),"objective":"new","expect":finished})), Err(error) if error.code == crate::ErrorCode::Conflict)
+        );
+        assert_eq!(session.last_seq(), before);
         session
             .goal("other", json!({"action":"edit","token_budget":1200}))
+            .unwrap();
+        session
+            .goal(
+                "terminal",
+                json!({"action":"edit","token_budget":1500,"expect":expected}),
+            )
             .unwrap();
         session
             .goal(
@@ -878,7 +951,7 @@ mod tests {
             .unwrap();
         let info = session.info();
         assert_eq!(info["goal"]["objective"], "edited objective");
-        assert_eq!(info["goal"]["token_budget"], 1200);
+        assert_eq!(info["goal"]["token_budget"], 1500);
         {
             let owner = lock(&session.inner);
             let record = crate::journal::decode(owner.journal.lines().last().unwrap());

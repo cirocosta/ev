@@ -2437,6 +2437,86 @@ fn bare_goal_is_a_local_read_for_an_observer() {
 }
 
 #[test]
+fn goal_start_and_budget_history_keep_the_seen_target() {
+    use ev_protocol::command::ExpectGoal;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.draft.set("/goal first");
+    ui.send_line("/goal first".into(), "queue").unwrap();
+    assert_eq!(
+        ui.history
+            .last()
+            .unwrap()
+            .goal_target
+            .as_ref()
+            .unwrap()
+            .expect,
+        ExpectGoal::Absent {}
+    );
+    // Both submissions retain absence until a journal event arrives.
+    ui.draft.set("/goal second");
+    ui.send_line("/goal second".into(), "queue").unwrap();
+    assert_eq!(
+        ui.history
+            .last()
+            .unwrap()
+            .goal_target
+            .as_ref()
+            .unwrap()
+            .expect,
+        ExpectGoal::Absent {}
+    );
+    let goal = ev_protocol::Goal {
+        id: "first".into(),
+        objective: "done".into(),
+        status: ev_protocol::GOAL_COMPLETED.into(),
+        ..Default::default()
+    };
+    ui.state.goal = Some(goal.clone());
+    ui.draft.set("/goal next");
+    ui.send_line("/goal next".into(), "queue").unwrap();
+    assert_eq!(
+        ui.history
+            .last()
+            .unwrap()
+            .goal_target
+            .as_ref()
+            .unwrap()
+            .expect,
+        ExpectGoal::from(&goal)
+    );
+    ui.draft.set("/goal budget off");
+    ui.send_line("/goal budget off".into(), "queue").unwrap();
+    assert_eq!(
+        ui.history
+            .last()
+            .unwrap()
+            .goal_target
+            .as_ref()
+            .unwrap()
+            .expect,
+        ExpectGoal::from(&goal)
+    );
+    // A recalled start stays bound to absence when another goal arrives.
+    ui.draft.set("/goal first");
+    ui.draft.goal_target = ui.history[0].goal_target.clone();
+    let count = ui.history.len();
+    ui.send_line("/goal first".into(), "queue").unwrap();
+    assert_eq!(ui.history.len(), count);
+    assert_eq!(&*ui.draft, "/goal first");
+    // A goal seen finished cannot silently become the target of a new start
+    // after the same goal resumes.
+    let target = ui.history[2].goal_target.clone();
+    ui.draft.set("/goal next");
+    ui.draft.goal_target = target;
+    ui.state.goal.as_mut().unwrap().status = ev_protocol::GOAL_WORKING.into();
+    ui.send_line("/goal next".into(), "queue").unwrap();
+    assert_eq!(ui.history.len(), count);
+    assert_eq!(&*ui.draft, "/goal next");
+}
+
+#[test]
 fn goal_edit_prefills_multiline_text_and_preserves_it_if_the_goal_changes() {
     let app = test_app();
     let mut ui = test_ui(&app);

@@ -357,6 +357,14 @@ fn refreshed_goal_state_is_not_required_to_protect_a_goal_draft() {
 }
 
 #[test]
+fn an_unseen_goal_cannot_be_overwritten_by_a_stale_start() {
+    pty_script(
+        include_str!("approval_pty.py"),
+        &[&ev_protocol::API.to_string(), "goal-start"],
+    );
+}
+
+#[test]
 fn a_clipped_shell_draft_names_the_action_before_enter() {
     client_notice_case("shell_draft");
 }
