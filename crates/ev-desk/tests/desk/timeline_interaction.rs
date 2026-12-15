@@ -231,15 +231,24 @@ fn subagent_details_toggle_and_a_nested_operation_jumps_to_the_parent_call() {
 }
 
 #[test]
-fn returning_from_the_unbuilt_graph_keeps_the_charts_slice_and_pick() {
+fn breakdown_uses_the_chart_slice_and_returning_keeps_the_pick() {
     let mut rig = rig();
     let (at, target) = span_point(&mut rig, Kind::Shell, false);
     click(&mut rig, at, 2);
     let slice = window(&mut rig);
     assert!(rig.desk().shown_timeline_mut().expect("timeline").zoomed());
     let picked: Option<At> = rig.desk().shown_timeline_mut().expect("timeline").selected;
-    rig.click_label("Graph");
-    assert!(rig.rect_of("The graph is not built yet").is_some());
+    rig.click_label("Breakdown");
+    let mut ready = false;
+    for _ in 0..200 {
+        rig.nudge();
+        if rig.rect_of("Turns ranked by activity time").is_some() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(ready, "the selected range published its breakdown");
     assert_eq!(
         rig.desk().shown_timeline_mut().expect("timeline").mode,
         Mode::Graph

@@ -268,6 +268,7 @@ mod tests {
                 calls: responses
                     .into_iter()
                     .map(|(ms, item)| Response {
+                        seq: 0,
                         time: time(ms),
                         item,
                         call: None,

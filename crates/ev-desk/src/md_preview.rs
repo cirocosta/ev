@@ -31,7 +31,8 @@ use ev_draw::geom::{Point, Size};
 use ev_draw::text::TextStyle;
 use ev_edit::highlight::Span;
 use ev_live::row::document::{self, Document, Field, Piece};
-use ev_live::{Hub, SessionKey, Tree};
+use ev_live::row::model::BlockKind;
+use ev_live::{Hub, RowBody, SessionKey, Tree};
 use ev_ui::surface::{Anchor, Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface};
 use ev_ui::{Context, FrameRequest, Id, SurfaceView};
 use rustc_hash::FxHashMap;
@@ -302,6 +303,14 @@ impl Prepare for PreviewPrepare {
             PreviewRow::Field { first, .. } => Self::field_gap(*first) + Type::UI.line,
             PreviewRow::Notice { .. } => space::S4 + Type::CAPTION.line,
         }
+    }
+
+    fn allow_inline(&self, row: &PreviewRow) -> bool {
+        let PreviewRow::Feed(row, _) = row else {
+            return true;
+        };
+        // a table row measures width candidates from across the table
+        !matches!(row.body(), RowBody::Text(block) if matches!(block.kind, BlockKind::TableRow { .. }))
     }
 
     fn prepare(&self, row: &PreviewRow, cx: &mut PrepareCx<'_>) -> Prepared {
@@ -641,6 +650,8 @@ pub struct MdPreview {
     pub(crate) presented_node: Option<Id>,
     /// Names this preview's requests.
     generation: u64,
+    /// Invalidates an outstanding parse when its source is replaced.
+    source_epoch: u64,
     image_source: Option<images::Source>,
     image_ticket: u64,
     /// The file load and revision of the editor text these rows show.
@@ -724,6 +735,7 @@ impl MdPreview {
             expanded: None,
             presented_node: None,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+            source_epoch: 0,
             image_source: None,
             image_ticket: 0,
             shown: None,
@@ -801,6 +813,15 @@ impl MdPreview {
         self.view
             .layout()
             .is_some_and(|l| !l.needs_frame && l.placeholders == 0)
+    }
+
+    pub(crate) fn navigate_line(&mut self, line: u32, revision: Option<FileRevision>) {
+        if self.shows_revision(revision) && self.words().is_none() {
+            self.want_line = None;
+            self.show_line(line);
+        } else {
+            self.want_line = Some(line);
+        }
     }
 
     /// Puts the piece that holds `line` of the file at the top.
@@ -1102,7 +1123,8 @@ impl MdPreview {
 
     /// Whether a finished scan waits for the next frame.
     pub fn search_ready(&self) -> bool {
-        self.search.as_ref().is_some_and(Search::ready)
+        // the status page has no rows and does not poll Find
+        self.words().is_none() && self.search.as_ref().is_some_and(Search::ready)
     }
 
     /// The query changed: scan the rows for it (cut at 4 KiB).

@@ -83,8 +83,16 @@ pub struct Restored {
     pub seen: Seen,
     /// What Home last picked.
     pub home: Option<workbench::HomePicks>,
-    sessions: FxHashMap<SessionKey, Restore>,
+    sessions: FxHashMap<SessionKey, Remembered>,
     saved_sessions: workbench::Sessions,
+    saved_drafts: Option<(Records, BTreeMap<String, Draft>)>,
+}
+
+#[derive(Debug)]
+struct Remembered {
+    view: Restore,
+    // A folds update or closing a placeholder must not replace a payload.
+    draft_known: bool,
 }
 
 impl Restored {
@@ -106,6 +114,7 @@ impl Restored {
             home: None,
             sessions: FxHashMap::default(),
             saved_sessions: workbench::Sessions::default(),
+            saved_drafts: None,
         }
     }
 
@@ -119,22 +128,99 @@ impl Restored {
         unavailable: bool,
         chips: Vec<SavedChip>,
     ) {
-        let entry = self.sessions.entry(key.clone()).or_default();
-        draft.clone_into(&mut entry.draft);
-        entry.draft_unavailable = unavailable;
-        entry.attachments = chips;
+        let entry = self.remembered(key);
+        draft.clone_into(&mut entry.view.draft);
+        entry.view.draft_unavailable = unavailable;
+        entry.view.attachments = chips;
+        entry.draft_known |= !unavailable;
     }
 
-    /// Where to put the reader of `key`, and what they had opened.
-    pub fn session(&self, key: &SessionKey) -> Restore {
+    fn remembered(&mut self, key: &SessionKey) -> &mut Remembered {
+        let saved = &self.saved_sessions;
         self.sessions
-            .get(key)
-            .cloned()
-            .unwrap_or_else(|| self.saved_folds(key))
+            .entry(key.clone())
+            .or_insert_with(|| Remembered {
+                view: restore_session(saved.get(&record_key(key)), None),
+                draft_known: false,
+            })
     }
 
-    fn saved_folds(&self, key: &SessionKey) -> Restore {
-        restore_folds(self.saved_sessions.get(&record_key(key)))
+    pub(crate) fn pin_start_route(&mut self, key: &SessionKey, route: ev_live::DirectoryRoute) {
+        self.remembered(key).view.start_route = Some(route);
+    }
+
+    pub(crate) fn start_route(&self, key: &SessionKey) -> Option<&ev_live::DirectoryRoute> {
+        self.sessions.get(key)?.view.start_route.as_ref()
+    }
+
+    fn saved_draft(&self, key: &SessionKey) -> Option<(&Records, &Draft)> {
+        if self
+            .sessions
+            .get(key)
+            .is_some_and(|entry| entry.draft_known)
+        {
+            return None;
+        }
+        let (records, drafts) = self.saved_drafts.as_ref()?;
+        Some((records, drafts.get(&record_key(key).name())?))
+    }
+
+    pub(crate) fn payload(&self, key: &SessionKey) -> Option<(&Records, &Draft)> {
+        self.saved_draft(key)
+            .filter(|(_, draft)| matches!(draft, Draft::Payload(_)))
+    }
+
+    pub(crate) fn has_saved_work(&self, key: &SessionKey) -> bool {
+        let attachments_or_cached = self.sessions.get(key).map_or_else(
+            || {
+                self.saved_sessions
+                    .get(&record_key(key))
+                    .is_some_and(|s| !s.attachments.is_empty())
+            },
+            |entry| {
+                !entry.view.attachments.is_empty()
+                    || entry.view.draft_unavailable
+                    || !entry.view.draft.trim().is_empty()
+            },
+        );
+        attachments_or_cached
+            || self.saved_draft(key).is_some_and(|(_, draft)| match draft {
+                Draft::Inline(text) => !text.trim().is_empty(),
+                // The reference cannot tell us whether the text trims to empty.
+                Draft::Payload(_) => true,
+            })
+    }
+
+    /// Where to put the reader of `key`, including draft bytes. May read disk.
+    pub fn session(&self, key: &SessionKey) -> Restore {
+        self.session_with(key, |records, draft| {
+            draft_payload::load(records, draft).ok()
+        })
+    }
+
+    /// Frame-safe restore: an unresolved payload is a placeholder, not a clear.
+    pub(crate) fn session_for_tab(&self, key: &SessionKey) -> Restore {
+        self.session_with(key, |_, draft| match draft {
+            Draft::Inline(text) => Some(text.clone()),
+            Draft::Payload(_) => None,
+        })
+    }
+
+    fn session_with(
+        &self,
+        key: &SessionKey,
+        text: impl FnOnce(&Records, &Draft) -> Option<String>,
+    ) -> Restore {
+        let mut view = self.sessions.get(key).map_or_else(
+            || restore_session(self.saved_sessions.get(&record_key(key)), None),
+            |entry| entry.view.clone(),
+        );
+        if let Some((records, draft)) = self.saved_draft(key) {
+            let text = text(records, draft);
+            view.draft_unavailable = text.is_none();
+            view.draft = text.unwrap_or_default();
+        }
+        view
     }
 
     pub(crate) fn remember_folds(
@@ -143,11 +229,7 @@ impl Restored {
         tab: &crate::feed::FeedTab,
         compact: Compact,
     ) {
-        let saved = &self.saved_sessions;
-        let entry = self
-            .sessions
-            .entry(key.clone())
-            .or_insert_with(|| restore_folds(saved.get(&record_key(key))));
+        let entry = &mut self.remembered(key).view;
         entry.expanded = tab.folds().expanded.iter().copied().collect();
         entry.collapsed = tab.folds().collapsed.iter().copied().collect();
         // a reopen in this run reads the place the reader left, as a
@@ -409,7 +491,7 @@ impl Persist {
                     (
                         key.clone(),
                         PerSession {
-                            anchor: r.anchor,
+                            anchor: r.view.anchor,
                             ..PerSession::default()
                         },
                     )
@@ -1329,6 +1411,21 @@ fn save_folds(model: &mut Model, key: &SessionKey, saved: SavedFolds) -> bool {
     true
 }
 
+fn restore_session(state: Option<&SessionState>, draft: Option<io::Result<String>>) -> Restore {
+    let draft = draft.unwrap_or_else(|| Ok(String::new()));
+    Restore {
+        draft_unavailable: draft.is_err(),
+        draft: draft.unwrap_or_default(),
+        anchor: state
+            .filter(|s| !s.tail)
+            .and_then(|s| s.anchor.as_ref())
+            .map(|a| (a.row, a.offset)),
+        follow: state.is_some_and(|s| s.tail),
+        attachments: state.map(|s| s.attachments.clone()).unwrap_or_default(),
+        ..restore_folds(state)
+    }
+}
+
 fn restore_folds(state: Option<&SessionState>) -> Restore {
     state.map_or_else(Restore::default, |s| Restore {
         expanded: s.folds.expanded.iter().copied().collect(),
@@ -1386,23 +1483,18 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
         .map(|key| {
             let record_key = record_key(key);
             let state = state.sessions.get(&record_key);
-            let name = record_key.name();
-            let draft = file.content.drafts.get(&name).map_or_else(
-                || Ok(String::new()),
-                |draft| draft_payload::load(records, draft),
-            );
-            let restore = Restore {
-                draft_unavailable: draft.is_err(),
-                draft: draft.unwrap_or_default(),
-                anchor: state
-                    .filter(|s| !s.tail)
-                    .and_then(|s| s.anchor.as_ref())
-                    .map(|a| (a.row, a.offset)),
-                follow: state.is_some_and(|s| s.tail),
-                attachments: state.map(|s| s.attachments.clone()).unwrap_or_default(),
-                ..restore_folds(state)
-            };
-            (key.clone(), restore)
+            let draft = file
+                .content
+                .drafts
+                .get(&record_key.name())
+                .map(|draft| draft_payload::load(records, draft));
+            (
+                key.clone(),
+                Remembered {
+                    view: restore_session(state, draft),
+                    draft_known: true,
+                },
+            )
         })
         .collect();
     Restored {
@@ -1420,12 +1512,37 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
         home: state.home.clone(),
         sessions,
         saved_sessions: state.sessions.clone(),
+        // Off-layout payloads are read only when Desk opens that key.
+        saved_drafts: Some((records.clone(), file.content.drafts.clone())),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_known_draft_replaces_an_unresolved_payload() {
+        let key = key(1);
+        let mut restored = Restored::empty();
+        restored.saved_drafts = Some((
+            Records::new("unused"),
+            BTreeMap::from([(record_key(&key).name(), Draft::Payload("unread".into()))]),
+        ));
+        restored.remembered(&key).view.anchor = Some((9, 2.0));
+        assert!(restored.has_saved_work(&key));
+        assert!(restored.session_for_tab(&key).draft_unavailable);
+        assert_eq!(restored.session_for_tab(&key).anchor, Some((9, 2.0)));
+
+        restored.leave(&key, "", true, Vec::new());
+        assert!(restored.has_saved_work(&key));
+        assert!(restored.payload(&key).is_some());
+
+        restored.leave(&key, "", false, Vec::new());
+        assert!(!restored.has_saved_work(&key));
+        assert!(restored.payload(&key).is_none());
+        assert!(!restored.session_for_tab(&key).draft_unavailable);
+    }
 
     #[test]
     fn topology_is_stamped_after_opaque_column_merge_and_rejects_legacy_rewrites() {
@@ -2059,7 +2176,9 @@ mod tests {
             std::thread::scope(|scope| {
                 let shutdown = scope.spawn(move || drop(persist));
                 ready.recv().unwrap();
-                println!("RECORDER BUSY");
+                // single-threaded libtest prints the test name without a
+                // newline. the parent waits for the marker on its own line.
+                println!("\nRECORDER BUSY");
                 std::io::stdin().read_exact(&mut [0]).unwrap();
                 release.send(()).unwrap();
                 shutdown.join().unwrap();
@@ -2164,7 +2283,8 @@ mod tests {
             match std::env::var(STAGE).unwrap().as_str() {
                 "write" => {
                     lock(&persist.shared.drafts).before_publish = Some(Box::new(|| {
-                        println!("PAYLOAD VISIBLE");
+                        // single-threaded libtest may leave the test name on this line.
+                        println!("\nPAYLOAD VISIBLE");
                         std::io::stdout().flush().unwrap();
                         let mut request = [0];
                         std::io::stdin().read_exact(&mut request).unwrap();

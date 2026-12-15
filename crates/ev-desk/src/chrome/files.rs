@@ -37,6 +37,9 @@ enum Dir {
         /// Git status by name, from `file_status` when the listing had
         /// none.
         status: FxHashMap<String, String>,
+        fresh_at: Option<u64>,
+        route: Option<FolderRoute>,
+        seen_at: Option<u64>,
     },
 }
 
@@ -80,11 +83,14 @@ pub struct Tree {
     /// Last accepted change to names, reachability or listing completeness.
     pub(crate) names_ticket: Option<u64>,
     revision: u64,
+    // Skipped folders owe this refresh without visiting their caches.
+    refresh_epoch: u64,
 }
 
 struct FolderRequest {
     ticket: u64,
     picker_only: bool,
+    refresh_epoch: u64,
     state: FolderState,
 }
 
@@ -97,6 +103,7 @@ enum FolderState {
 pub(crate) enum Listed {
     Stale,
     Refresh,
+    Kept,
     Applied,
 }
 
@@ -442,6 +449,7 @@ fn reveal(ui: &mut Ui, at: usize) {
 pub struct Out {
     /// Folders to list: the data plane is asked for each.
     pub load: Vec<String>,
+    pub(crate) revalidate: Vec<String>,
     /// A file was chosen: its path from the workspace.
     pub file: Option<String>,
     pub(crate) status: Vec<(String, u64, Option<FolderRoute>)>,
@@ -473,14 +481,19 @@ impl Tree {
     /// Joins a read already in flight. A refresh schedules one follow-up
     /// unless the GET starts late enough to cover it.
     pub(crate) fn ask(&mut self, path: &str, refresh: bool) -> Option<(u64, Arc<AtomicU64>)> {
-        self.ask_dir(path, refresh, false)
+        self.ask_dir(path, refresh, false, self.refresh_epoch)
+    }
+
+    pub(crate) fn retry(&mut self, path: &str) -> Option<(u64, Arc<AtomicU64>)> {
+        let request = self.asked.get(path)?;
+        self.ask_dir(path, false, false, request.refresh_epoch)
     }
 
     pub(crate) fn ask_picker(&mut self, path: &str) -> Option<(u64, Arc<AtomicU64>)> {
         if !self.can_ask_picker(path) {
             return None;
         }
-        self.ask_dir(path, false, true)
+        self.ask_dir(path, false, true, self.refresh_epoch)
     }
 
     pub(crate) fn can_ask_picker(&self, path: &str) -> bool {
@@ -497,6 +510,7 @@ impl Tree {
         path: &str,
         refresh: bool,
         picker_only: bool,
+        epoch: u64,
     ) -> Option<(u64, Arc<AtomicU64>)> {
         // A completion left over from a discarded tree cannot match the
         // first request of its replacement, even on the same host/path.
@@ -505,11 +519,13 @@ impl Tree {
         if let Some(FolderRequest {
             state: FolderState::Waiting(generation),
             picker_only: pending_picker_only,
+            refresh_epoch,
             ..
         }) = self.asked.get_mut(path)
         {
             *pending_picker_only &= picker_only;
             if refresh {
+                *refresh_epoch = epoch;
                 generation.fetch_add(1, Ordering::Relaxed);
             }
             return None;
@@ -521,6 +537,7 @@ impl Tree {
             FolderRequest {
                 ticket,
                 picker_only,
+                refresh_epoch: epoch,
                 state: FolderState::Waiting(Arc::clone(&generation)),
             },
         );
@@ -552,8 +569,15 @@ impl Tree {
         if latest != 0 && (answer.is_err() || dispatched_refresh != Some(latest)) {
             return Listed::Refresh;
         }
+        let refresh_epoch = request.refresh_epoch;
+        if answer.is_err() && matches!(self.dirs.get(path), Some(Dir::Loaded { .. })) {
+            return Listed::Kept;
+        }
         if self.set_listing(path, answer) {
             self.names_ticket = Some(ticket);
+        }
+        if let Some(Dir::Loaded { fresh_at, .. }) = self.dirs.get_mut(path) {
+            *fresh_at = Some(refresh_epoch);
         }
         self.listed_from.insert(path.to_owned(), ticket);
         Listed::Applied
@@ -582,6 +606,20 @@ impl Tree {
                     FolderState::Settled
                 )
         })
+    }
+
+    /// No visible tree is asking for the replacement. Keep cached rows stale,
+    /// or free the first-load slot for the tree or picker to discover again.
+    pub(crate) fn defer_retry(&mut self, path: &str) {
+        self.asked.remove(path);
+        if let Some(Dir::Loaded {
+            fresh_at, seen_at, ..
+        }) = self.dirs.get_mut(path)
+        {
+            *fresh_at = None;
+            *seen_at = None;
+        }
+        self.dirty = true;
     }
 
     #[cfg(test)]
@@ -641,6 +679,9 @@ impl Tree {
             Ok(listing) => Dir::Loaded {
                 entries: listing,
                 status: FxHashMap::default(),
+                fresh_at: Some(self.refresh_epoch),
+                route: None,
+                seen_at: None,
             },
             Err(why) => Dir::Failed(why),
         };
@@ -698,9 +739,50 @@ impl Tree {
         matches!(self.dirs.get(path), Some(Dir::Loaded { entries, .. }) if entries.git_deferred)
     }
 
-    pub(crate) fn defer_status(&mut self, path: &str, route: Option<FolderRoute>) {
+    pub(crate) fn listing_route(&mut self, path: &str, route: Option<FolderRoute>) {
+        if let Some(Dir::Loaded { route: owner, .. }) = self.dirs.get_mut(path) {
+            owner.clone_from(&route);
+        }
         if self.wants_status(path) {
             self.status_due.insert(path.to_owned(), route);
+        }
+    }
+
+    fn revalidate_revealed(&mut self, out: &mut Out) {
+        for path in std::iter::once("").chain(self.rows.iter().filter_map(|row| {
+            matches!(row.kind, Kind::Folder { open: true }).then_some(row.path.as_str())
+        })) {
+            let waiting = self
+                .asked
+                .get_mut(path)
+                .filter(|request| matches!(request.state, FolderState::Waiting(_)));
+            let covered = waiting.is_some_and(|request| {
+                // Files now needs this read even if the picker has closed.
+                request.picker_only = false;
+                request.refresh_epoch == self.refresh_epoch
+            });
+            if matches!(self.dirs.get(path), Some(Dir::Loading)) && !self.asked.contains_key(path) {
+                out.load.push(path.to_owned());
+                continue;
+            }
+            let Some(Dir::Loaded {
+                fresh_at,
+                route,
+                seen_at,
+                ..
+            }) = self.dirs.get_mut(path)
+            else {
+                continue;
+            };
+            let previous = seen_at.replace(self.revision);
+            if previous == Some(self.revision - 1)
+                || (*fresh_at == Some(self.refresh_epoch)
+                    && route.as_ref().is_none_or(FolderRoute::is_current))
+                || covered
+            {
+                continue;
+            }
+            out.revalidate.push(path.to_owned());
         }
     }
 
@@ -729,7 +811,7 @@ impl Tree {
                 for entry in &entries.entries {
                     if entry.directory {
                         let child = join(&path, &entry.name);
-                        if entry.name != ".git" && !self.asked.contains_key(&child) {
+                        if entry.name != ".git" && self.can_ask_picker(&child) {
                             folders.push(child.clone());
                         }
                         pending.push(child);
@@ -756,27 +838,55 @@ impl Tree {
         }
     }
 
-    /// The folders to list again: the root and the open ones, when the
-    /// tree has been shown; none before, since showing it asks.
-    pub fn visible_if_started(&self) -> Vec<String> {
-        if self.started {
-            self.visible()
-        } else {
-            Vec::new()
+    /// Refresh the shown tree. A tree that has never been shown will
+    /// ask for its root when it first appears.
+    pub(crate) fn refresh_paths(&mut self) -> Vec<String> {
+        if !self.started {
+            return Vec::new();
         }
+        self.refresh_epoch += 1;
+        self.visible()
     }
 
-    /// The folders that show: the root and the open ones. A Refresh asks
-    /// for them again, keeping what is on screen until they answer.
-    pub fn visible(&self) -> Vec<String> {
+    pub(crate) fn wants_retry(&self, path: &str) -> bool {
+        self.started && self.visible().iter().any(|visible| visible == path)
+    }
+
+    /// Walk the reachable expanded tree, not the retained expansion set.
+    fn visible(&self) -> Vec<String> {
         let mut paths = vec![String::new()];
-        paths.extend(
-            self.open
-                .iter()
-                .filter(|p| self.dirs.contains_key(*p))
-                .cloned(),
-        );
+        let mut room = ROW_LIMIT;
+        self.select_visible("", &mut room, &mut paths);
         paths
+    }
+
+    fn select_visible(&self, path: &str, room: &mut usize, paths: &mut Vec<String>) {
+        // Count the same entry and note rows as walk, without constructing them.
+        let Some(Dir::Loaded { entries, .. }) = self.dirs.get(path) else {
+            *room = room.saturating_sub(1);
+            return;
+        };
+        if entries.entries.is_empty() {
+            *room = room.saturating_sub(1);
+        }
+        for entry in &entries.entries {
+            if *room == 0 {
+                return;
+            }
+            *room -= 1;
+            if entry.directory {
+                let child = join(path, &entry.name);
+                if self.open.contains(&child) {
+                    if self.dirs.contains_key(&child) {
+                        paths.push(child.clone());
+                    }
+                    self.select_visible(&child, room, paths);
+                }
+            }
+        }
+        if entries.truncated {
+            *room = room.saturating_sub(1);
+        }
     }
 
     /// Opens the folders along `path` (`["crates", "app"]` opens
@@ -847,7 +957,9 @@ impl Tree {
             Some(Dir::Failed(why)) => {
                 rows.push(note(&format!("{why} - click to retry"), Kind::Retry));
             }
-            Some(Dir::Loaded { entries, status }) => {
+            Some(Dir::Loaded {
+                entries, status, ..
+            }) => {
                 if entries.entries.is_empty() {
                     rows.push(note("Empty folder", Kind::Note));
                 }
@@ -928,13 +1040,18 @@ fn begin(tree: &mut Tree, out: &mut Out) {
     if !tree.started {
         tree.started = true;
         if !matches!(tree.dirs.get(""), Some(Dir::Loaded { .. })) {
+            // Revalidation handles unasked and pending reads. Retry a
+            // settled picker error on the first Files presentation.
+            if matches!(tree.dirs.get(""), Some(Dir::Failed(_))) && tree.asked.contains_key("") {
+                out.load.push(String::new());
+            }
             tree.dirs.insert(String::new(), Dir::Loading);
-            out.load.push(String::new());
         }
         tree.dirty = true;
     }
     if tree.dirty {
         tree.build();
+        tree.revalidate_revealed(out);
         tree.take_status(out);
     }
 }
@@ -1130,7 +1247,10 @@ pub fn view(
 ) -> (Out, bool) {
     let look = Look::new(styles);
     let mut out = Out::default();
-    begin(tree, &mut out);
+    let visible = ui.presentation_visible();
+    if visible {
+        begin(tree, &mut out);
+    }
     if state.cursor.is_none() {
         state.cursor = tree
             .rows
@@ -1163,7 +1283,7 @@ pub fn view(
             grab && state.find.is_none(),
         );
     });
-    let refresh = tree.turn_ended(running);
+    let refresh = visible && tree.turn_ended(running);
     (out, refresh)
 }
 
@@ -1354,6 +1474,86 @@ mod tests {
         let mut out = Out::default();
         tree.activate(0, &mut out);
         assert_eq!(out.file.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn refresh_selects_only_reachable_expanded_folders() {
+        let mut tree = Tree::default();
+        tree.set_listing(
+            "",
+            Ok(listing(
+                &[("vendor", true, ""), ("visible", true, "")],
+                false,
+            )),
+        );
+        let children: Vec<_> = (0..80).map(|i| format!("child{i:02}")).collect();
+        let entries: Vec<_> = children
+            .iter()
+            .map(|name| (name.as_str(), true, ""))
+            .collect();
+        tree.set_listing("vendor", Ok(listing(&entries, false)));
+        for name in children {
+            let path = join("vendor", &name);
+            tree.set_listing(&path, Ok(listing(&[], false)));
+            tree.open.insert(path);
+        }
+        tree.set_listing("visible", Ok(listing(&[], false)));
+        tree.open.insert("visible".into());
+        assert_eq!(tree.visible(), ["", "visible"]);
+
+        // Truncation can hide an expanded directory without retiring its cache.
+        tree.open.insert("vendor".into());
+        tree.set_listing("", Ok(listing(&[("visible", true, "")], true)));
+        assert!(tree.dirs.contains_key("vendor"));
+        assert_eq!(tree.visible(), ["", "visible"]);
+    }
+
+    #[test]
+    fn refresh_skips_an_expanded_sibling_beyond_the_row_limit() {
+        let mut tree = Tree::default();
+        tree.set_listing(
+            "",
+            Ok(listing(&[("large", true, ""), ("later", true, "")], false)),
+        );
+        let names: Vec<_> = (0..ROW_LIMIT).map(|i| format!("file{i}")).collect();
+        let entries: Vec<_> = names
+            .iter()
+            .map(|name| (name.as_str(), false, ""))
+            .collect();
+        tree.set_listing("large", Ok(listing(&entries, false)));
+        tree.set_listing("later", Ok(listing(&[], false)));
+        tree.open.extend(["large".into(), "later".into()]);
+        assert_eq!(tree.visible(), ["", "large"]);
+    }
+
+    #[test]
+    fn picker_candidates_skip_four_deferred_cached_folders_ahead_of_new_work() {
+        let mut tree = Tree::default();
+        let cached = ["a", "b", "c", "d"];
+        let entries: Vec<_> = cached
+            .into_iter()
+            .chain(["new"])
+            .map(|path| (path, true, ""))
+            .collect();
+        tree.set_listing("", Ok(listing(&entries, false)));
+        for path in cached {
+            tree.set_listing(path, Ok(listing(&[("cached.txt", false, "")], false)));
+            tree.ask(path, true).unwrap();
+            tree.defer_retry(path);
+        }
+
+        let (files, candidates, partial) = tree.picker_paths(true);
+        assert_eq!(
+            files,
+            [
+                "a/cached.txt",
+                "b/cached.txt",
+                "c/cached.txt",
+                "d/cached.txt"
+            ]
+        );
+        assert_eq!(candidates, ["new"]);
+        assert!(!partial);
     }
 
     #[test]

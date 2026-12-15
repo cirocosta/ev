@@ -314,6 +314,28 @@ struct PreambleTests {
         #expect(summary.answer == nil)
     }
 
+    @Test func sharedWorkGroupingKeepsPollsAndPlanWithTheirNotes() throws {
+        let url = fixtures.appendingPathComponent("grouping/work-group-parity.jsonl")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        var transcript = Transcript()
+        for line in text.split(separator: "\n") {
+            try transcript.apply(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
+        }
+        let runs = transcript.blocks.compactMap { block -> WorkRun? in
+            if case let .work(_, run) = block { return run }
+            return nil
+        }
+        let run = try #require(runs.first)
+        #expect(runs.count == 1)
+        #expect(run.tools.map(\.call.id) == ["start", "poll", "plan", "read"])
+        #expect(run.tools.map(\.intent) == ["I’ll start the build.", "I’ll check the result.", "I’ll mark the check complete.", "I’ll inspect the build log."])
+        #expect(run.items.map(\.id) == ["msg-5", "call-start", "msg-7", "call-poll", "msg-10", "call-plan", "msg-12", "call-read"])
+        #expect(transcript.blocks.contains { block in
+            if case let .item(item) = block, case let .assistant(text) = item.kind { return text == "The build passed." }
+            return false
+        })
+    }
+
     /// The fixture of the server's replay test: the first preamble labels
     /// the calls after it, the second has no calls before the turn ends
     /// and labels nothing in the next turn.

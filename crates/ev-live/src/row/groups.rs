@@ -14,7 +14,7 @@ use super::model::{Fold, GroupHead};
 use super::tools::{count_tests, plural};
 
 /// How many nouns activity counts tell apart.
-const NOUNS: usize = 14;
+const NOUNS: usize = 15;
 /// The parts a tally keeps before it sums the rest.
 const PARTS: usize = 3;
 /// The memory actions a memory group tallies apart.
@@ -36,7 +36,8 @@ fn noun_index(name: &str) -> u8 {
         "mcp_search" => 10,
         "mcp_select_tool" => 11,
         n if n.starts_with("mcp__") => 12,
-        _ => 13,
+        "plan" => 13,
+        _ => 14,
     }
 }
 
@@ -57,6 +58,7 @@ const NOUN_WORDS: [(&str, &str); NOUNS] = [
     ("searched for tools", "searched for tools {} times"),
     ("selected a tool", "selected {} tools"),
     ("called an MCP tool", "called {} MCP tools"),
+    ("updated the plan", "updated the plan {} times"),
     ("used a tool", "used {} tools"),
 ];
 
@@ -333,6 +335,7 @@ impl Agg {
             }
         };
         GroupHead {
+            intent: None,
             label: label.into(),
             calls: self.calls,
             thoughts: self.thoughts,

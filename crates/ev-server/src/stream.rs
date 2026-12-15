@@ -30,6 +30,8 @@ pub(crate) fn heartbeat(jitter: &mut Jitter) -> tokio::time::Interval {
 pub(crate) mod perf;
 mod projections;
 mod raw;
+mod volume_jobs;
+pub(crate) use volume_jobs::{Jobs as VolumeJobs, start as volumes};
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -661,28 +663,6 @@ fn line(value: &impl serde::Serialize) -> Result<Vec<u8>, serde_json::Error> {
     let mut bytes = serde_json::to_vec(value)?;
     bytes.push(b'\n');
     Ok(bytes)
-}
-
-pub(crate) fn volumes(app: App, request: Value, environment: Vec<String>) -> Response {
-    let manager = app.sessions.clone();
-    // a network caller must not reach a cluster the server's owner did not
-    // list for it; the session decides from the settings it places by.
-    let listed_only = !app.trusted;
-    prepared(
-        app,
-        "Pulling inputs and composing the session volume",
-        // a pod's first image pull can take a while.
-        Duration::from_mins(20),
-        move |cancel, progress| {
-            let permissions = request["settings"]["permissions"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            manager
-                .create_volumes(request, environment, listed_only, cancel, progress)?
-                .created(&permissions)
-        },
-    )
 }
 
 /// Stream progress while slow work prepares a result, such as a session's

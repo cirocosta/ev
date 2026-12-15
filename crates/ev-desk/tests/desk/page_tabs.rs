@@ -60,15 +60,51 @@ fn settings_is_a_tab_and_switching_away_keeps_it_open() {
         rig.rect_of("Back to app").is_none(),
         "a tab closes as tabs do"
     );
-    // opening the conversation selects it; Settings stays in the strip
-    rig.desk().open_session(&key);
-    rig.pump();
+    // Clicking the conversation selects it; Settings stays in the strip.
+    let label = rig
+        .desk()
+        .tabs()
+        .get(0)
+        .expect("session tab")
+        .data
+        .label()
+        .to_owned();
+    rig.click_label(&label);
+    assert_eq!(rig.desk().active_key(), Some(&key));
     assert!(!rig.desk().settings_open());
     assert_eq!(strip(&mut rig), ["session", "page"]);
     rig.cmd(',', code::COMMA);
     rig.pump();
     assert!(rig.desk().settings_open(), "the same tab again");
     assert_eq!(strip(&mut rig), ["session", "page"]);
+}
+
+#[test]
+fn closing_inactive_settings_keeps_the_selected_tab() {
+    let mut rig = Rig::new(calm(), 2);
+    rig.ready();
+    let key = rig.desk().tabs().get(0).expect("first session").key.clone();
+    rig.cmd(',', code::COMMA);
+    rig.desk().open_session(&key);
+    rig.pump();
+    assert_eq!(strip(&mut rig), ["session", "session", "page"]);
+    let at = rig.center_of("Settings").expect("Settings tab");
+    rig.middle_click(at.x, at.y);
+    assert_eq!(strip(&mut rig), ["session", "session"]);
+    assert_eq!(rig.desk().active_key(), Some(&key));
+}
+
+#[test]
+fn selecting_settings_from_archives_shows_settings() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    rig.cmd(',', code::COMMA);
+    rig.desk().open_archives();
+    rig.pump();
+    assert!(rig.desk().archives_open());
+    rig.click_label("Settings");
+    assert!(!rig.desk().archives_open());
+    assert!(rig.rect_of("General").is_some());
 }
 
 #[test]

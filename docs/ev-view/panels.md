@@ -342,13 +342,30 @@ visible as a dimmed row with an explanation and cannot be copied.
 
 ## Timeline
 
-The timeline shows where a session's time went. It has two views:
-**Chart** (operations over time, with a **Processes** lane for the shell
-commands that ran) and **Graph** (`Aggregate call time; parallel work
-adds`). In the chart, drag to focus a time slice and double-click a span
-to zoom; **Back** and **Reset** undo the zoom. Selecting an operation
-offers **Zoom** and **Show in transcript**. **Subagent details: on** or
-**off** includes or hides the operations of subagent sessions.
+Use **Chart** to see when operations ran. Drag to focus a time range,
+or double-click a span to zoom to it. **Back** and **Reset** undo zoom.
+Select a span to see its kind, duration, and start and end relative to
+the beginning of the chart. An open span shows `live` instead of an end.
+**Show in transcript** jumps to the source row when one is available.
+The **Processes** lane includes shell processes not already represented
+by calls that waited for them. **Subagent details** expands child work.
+
+Use **Breakdown** to see what accounted for time in the whole session or
+the selected Chart range. Select a ranked turn to see its activity groups;
+select a group or wrapper operation to see the calls within it. Identical
+prompts still have separate turn rows. **Refresh time** resamples open work.
+
+- **Activity time** sums top-level timed steps, including queue and approval
+  waits. Concurrent steps add. Nested calls explain their parent rather than
+  being added again to a turn's activity time.
+- **Covered** time counts each moment in the selected turn window once.
+  **Unattributed** time is the rest of that window; it does not imply idleness.
+  For example, two five-second calls overlapping by three seconds contribute
+  ten seconds of activity and seven seconds of coverage.
+- Some older records lack measured start or end times. Timeline can infer
+  step bounds from the surrounding events. It does not assign durations to
+  messages, thinking text, workspace setup, or between-turn notes in the
+  Breakdown. Detached process time is only visible in Chart.
 
 ## For contributors
 

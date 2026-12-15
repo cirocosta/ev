@@ -170,17 +170,21 @@ impl Session {
                     Ok(Err(error)) => Some(error.to_string()),
                     Err(_) => Some("internal error: shell command worker panicked".into()),
                 };
-                let in_pod =
-                    session.finish_worker(&id, &cancel, Usage::default(), error.as_deref());
-                if in_pod {
-                    session.checkpoint_after_turn();
-                }
                 let mut owner = lock(&session.inner);
+                session.finish_worker_locked(
+                    &mut owner,
+                    &id,
+                    &cancel,
+                    Usage::default(),
+                    error.as_deref(),
+                );
                 owner.cancel = None;
                 session.changed.notify_all();
                 drop(clock);
-                drop(owner);
-                session.start_turn();
+                // archive replay must not revive a failed worker handoff.
+                if owner.broken.is_none() {
+                    session.start_turn_locked(&mut owner);
+                }
             });
         if let Err(error) = spawned {
             owner.cancel = None;

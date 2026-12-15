@@ -33,6 +33,8 @@ use ev_ui::surface::Anchor;
 use ev_ui::{Guides, Ui};
 
 #[cfg(all(test, target_os = "macos"))]
+mod commentary_capture;
+#[cfg(all(test, target_os = "macos"))]
 mod composer_anchor;
 mod expanded_preview;
 mod explorer_find;
@@ -44,6 +46,8 @@ mod mcp;
 mod missing;
 #[cfg(all(test, target_os = "macos"))]
 mod offscreen;
+#[cfg(all(test, target_os = "macos"))]
+mod pending_workspace_capture;
 mod recovery;
 mod waits;
 

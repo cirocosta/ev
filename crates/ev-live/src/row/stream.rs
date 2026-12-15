@@ -23,20 +23,20 @@
 //! numbered by `first_line`), so a painter sees nothing new. The cut
 //! belongs to the live rows only: inline marks do not span it, and the
 //! recorded message, which parses whole, replaces the rows when it comes.
-//! A flat, plain unordered list reuses rows before its provisional last
-//! item. If the list grows a more complex shape, parsing resumes at its
+//! A plain flat unordered list or a quote of plain single-line paragraphs
+//! reuses rows before its provisional last row. Complex syntax resumes at the
 //! original top-level boundary before publishing the new rows.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::RowId;
-use super::blocks::{MAX_LINES, Parsed};
+use super::blocks::{MAX_LINES, Parsed, Top};
 use super::markdown;
 use super::model::{BlockKind, Fold, Role, Row, RowBody, TextBlock};
 
-mod list;
-use list::ListTail;
+mod plain_tail;
+use plain_tail::PlainTail;
 
 /// How many bytes of a live paragraph or code block pass before a cut.
 pub const CUT: usize = 2048;
@@ -76,7 +76,7 @@ pub struct StreamState {
     /// The bytes of the text already read.
     parsed: usize,
     resume: Resume,
-    list: ListTail,
+    plain_tail: PlainTail,
 }
 
 impl StreamState {
@@ -119,7 +119,7 @@ impl StreamState {
             self.tail_from = 0;
             self.parsed = 0;
             self.resume = Resume::Fresh;
-            self.list = ListTail::default();
+            self.plain_tail = PlainTail::default();
             self.id = Some(id);
             self.depth = depth;
         } else if text.len() == self.parsed {
@@ -149,16 +149,12 @@ impl StreamState {
             }
         };
         let (blocks, keep, next_from) = loop {
-            if let Some((row, blocks)) = self.list.advance(text) {
+            if let Some((row, blocks)) = self.plain_tail.advance(text) {
                 next = row;
                 break (blocks, 0, self.tail_from);
             }
             let (src, mut parsed, prefix_len) = parse_tail(&text[self.tail_from..], &self.resume);
-            // the last top-level block that has rows (one just begun, such
-            // as a `>` with no text yet, has none): the rows before it are
-            // final.
-            let count = parsed.blocks.len();
-            let last = parsed.tops.iter().rev().find(|t| t.first < count);
+            let last = provisional_top(&parsed, &src);
             let (keep, line) = match last {
                 Some(top) if top.first > 0 => (
                     top.first,
@@ -180,7 +176,7 @@ impl StreamState {
                 // and `prefix_len` of those are not in `text`.
                 self.tail_from += line + cut.at - prefix_len;
                 self.resume = cut.resume;
-                self.list = ListTail::default();
+                self.plain_tail = PlainTail::default();
                 self.frozen = next;
                 continue;
             }
@@ -191,10 +187,10 @@ impl StreamState {
                 self.tail_from
             };
             if next_from != self.tail_from {
-                self.list = ListTail::default();
+                self.plain_tail = PlainTail::default();
             }
             if self.resume == Resume::Fresh && last.is_some_and(|top| top.start == line) {
-                self.list
+                self.plain_tail
                     .seed(&src[line..], &parsed.blocks[keep..], next_from, next + keep);
             }
             break (parsed.blocks, keep, next_from);
@@ -212,6 +208,41 @@ impl StreamState {
         self.parsed = text.len();
         (changed.unwrap_or(self.rows.len()), old_len)
     }
+}
+
+/// Rows before this top-level block are final. Skip empty tops, such as
+/// a new quote marker with no text yet.
+fn provisional_top(parsed: &Parsed, src: &str) -> Option<Top> {
+    let mut tops = parsed
+        .tops
+        .iter()
+        .rev()
+        .filter(|t| t.first < parsed.blocks.len());
+    let last = *tops.next()?;
+
+    // A partial line such as a bare pipe can start a paragraph before
+    // more text makes it part of the preceding table.
+    if let Some(previous) = tops.next()
+        && matches!(
+            parsed.blocks[previous.first].kind,
+            BlockKind::TableRow { .. }
+        )
+        && !src[last.start..].contains('\n')
+        && let Some((before_line, _)) = src[..last.start].rsplit_once('\n')
+        && !is_blank_line(before_line.rsplit('\n').next().unwrap_or(""))
+    {
+        return Some(*previous);
+    }
+    Some(last)
+}
+
+// match pulldown-cmark's blank-line scan for a line split on LF.
+fn is_blank_line(line: &str) -> bool {
+    matches!(
+        line.trim_start_matches([' ', '\t', '\x0b', '\x0c'])
+            .as_bytes(),
+        [] | [b'\r', ..]
+    )
 }
 
 /// Parses the suffix and reports how many bytes were prepended for a resumed fence.
@@ -427,5 +458,54 @@ mod tests {
             panic!("a code row");
         };
         assert_eq!((*first_line, &**lang), (81, "rs"));
+    }
+}
+
+#[cfg(all(test, feature = "perf"))]
+mod perf_tests {
+    use super::*;
+
+    #[test]
+    fn settled_plain_rows_are_outside_the_next_parse() {
+        for (item, append, prefixes) in [
+            (
+                "> A settled quote paragraph.\n>\n",
+                "> A new paragraph.",
+                &[][..],
+            ),
+            (
+                "- A settled list item.\n",
+                "- A new item.",
+                &["-", "- "][..],
+            ),
+        ] {
+            for history in [64, 4096] {
+                let mut text = item.repeat(history);
+                let mut stream = StreamState::default();
+                let mut rev = 0;
+                let mut next_rev = || {
+                    rev += 1;
+                    rev
+                };
+                for prefix in prefixes {
+                    stream.update(RowId(10), 1, prefix, &mut next_rev);
+                }
+                stream.update(RowId(10), 1, &text, &mut next_rev);
+                let old_rows = stream.rows().to_vec();
+                text.push_str(append);
+                markdown::work::start();
+                let (first, old_len) = stream.update(RowId(10), 1, &text, &mut next_rev);
+                let (read, _) = markdown::work::finish();
+                assert_eq!(read, item.len() + append.len(), "{item:?}, {history} rows");
+                assert_eq!((first, old_len), (history - 1, history));
+                assert_eq!(stream.rows().len(), history + 1);
+                assert!(
+                    stream.rows()[..history - 1]
+                        .iter()
+                        .zip(&old_rows)
+                        .all(|(new, old)| new.same(old))
+                );
+            }
+        }
     }
 }

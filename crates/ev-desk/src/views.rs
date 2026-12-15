@@ -22,7 +22,7 @@ pub enum Body {
     /// A workspace file in an editor.
     File(Box<FileTab>),
     /// A read-only companion to a Markdown editor.
-    Preview { source: u64, label: String },
+    Preview(Box<crate::md_preview_ops::Companion>),
     /// A private browser context on the viewing Mac.
     Browser(Box<crate::browser::BrowserTab>),
     /// A shell the server owns.
@@ -84,7 +84,7 @@ impl View {
     pub fn label(&self) -> &str {
         match &self.body {
             Body::File(tab) => &tab.label,
-            Body::Preview { label, .. } => label,
+            Body::Preview(tab) => &tab.label,
             Body::Terminal(tab) => tab.label(),
             Body::Browser(tab) => &tab.title,
             Body::Files(view) => &view.label,
@@ -160,6 +160,62 @@ impl Views {
     pub(crate) fn next_serial(&mut self) -> u64 {
         self.serial += 1;
         self.serial
+    }
+
+    pub(crate) fn companion(&self, serial: u64) -> Option<&crate::md_preview_ops::Companion> {
+        match &self.get(serial)?.body {
+            Body::Preview(tab) => Some(tab),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn companion_mut(
+        &mut self,
+        serial: u64,
+    ) -> Option<&mut crate::md_preview_ops::Companion> {
+        match &mut self
+            .list
+            .iter_mut()
+            .find(|view| view.serial == serial)?
+            .body
+        {
+            Body::Preview(tab) => Some(tab),
+            _ => None,
+        }
+    }
+
+    /// The retained preview belonging to this view.
+    pub fn preview(&self, serial: u64) -> Option<&crate::md_preview::MdPreview> {
+        match &self.get(serial)?.body {
+            Body::File(tab) if tab.mode.shows_preview() => tab.preview.as_deref(),
+            Body::Preview(tab) => tab.preview.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn preview_mut(&mut self, serial: u64) -> Option<&mut crate::md_preview::MdPreview> {
+        match &mut self
+            .list
+            .iter_mut()
+            .find(|view| view.serial == serial)?
+            .body
+        {
+            Body::File(tab) if tab.mode.shows_preview() => tab.preview.as_deref_mut(),
+            Body::Preview(tab) => tab.preview.as_deref_mut(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn previews_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut crate::md_preview::MdPreview> {
+        self.list
+            .iter_mut()
+            .filter_map(|view| match &mut view.body {
+                Body::File(tab) => tab.preview.as_deref_mut(),
+                Body::Preview(tab) => tab.preview.as_deref_mut(),
+                _ => None,
+            })
     }
 
     pub(crate) fn file_iter(&self) -> impl Iterator<Item = &FileTab> {

@@ -712,7 +712,8 @@ impl Look {
 fn tone_slots(tone: Tone) -> (Option<u8>, u8) {
     match tone {
         Tone::Running => (Some(slot::TEXT_DIM), slot::TEXT),
-        Tone::Waiting => (Some(slots::QUESTION), slots::QUESTION),
+        Tone::Waiting => (Some(slots::WAITING), slots::WAITING),
+        Tone::Question => (Some(slots::QUESTION), slots::QUESTION),
         Tone::Idle | Tone::Closed => (None, slot::TEXT_DIM),
         Tone::Blocked => (Some(slots::FAILED), slot::TEXT_DIM),
         Tone::Failed => (Some(slots::FAILED), slots::FAILED),
@@ -1318,6 +1319,11 @@ mod tests {
         let mut texts = Texts::default();
         texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
         assert_eq!(texts.word, "Waiting for your answer");
+        assert_eq!(
+            tone_slots(texts.tone.expect("question tone")),
+            (Some(slots::QUESTION), slots::QUESTION),
+            "question dot and label"
+        );
         let built = (texts.detail.as_ptr(), texts.key);
         for seconds in 1..=5 {
             let now = at("2026-10-18T10:30:00Z") + chrono::Duration::seconds(seconds);
@@ -1328,8 +1334,17 @@ mod tests {
                 "the line was built again after {seconds}s"
             );
         }
-        // while the turn runs, the line counts seconds and is built again
         snap.question = None;
+        snap.approval = Some(Arc::new(ev_protocol::Approval::default()));
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        assert_eq!(texts.word, "Waiting for your approval");
+        assert_eq!(
+            tone_slots(texts.tone.expect("approval tone")),
+            (Some(slots::WAITING), slots::WAITING),
+            "approval dot and label"
+        );
+        // while the turn runs, the line counts seconds and is built again
+        snap.approval = None;
         texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
         let running = texts.key;
         texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:01Z"));

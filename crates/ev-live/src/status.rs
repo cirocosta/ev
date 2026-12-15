@@ -20,8 +20,10 @@ use crate::session::{SessionSnap, Status as Connection};
 pub enum Tone {
     /// A turn runs: a muted dot.
     Running,
-    /// An approval or a question waits: blue.
+    /// An approval waits: amber.
     Waiting,
+    /// A question waits: blue.
+    Question,
     /// Nothing runs: no dot.
     Idle,
     /// Nothing runs and the label says the work cannot go on: a red dot,
@@ -78,7 +80,7 @@ pub fn status(f: &Facts, now: Time) -> Status {
             return line(Tone::Waiting, "Waiting for your approval", first(f.waiting));
         }
         SESSION_QUESTION => {
-            return line(Tone::Waiting, "Waiting for your answer", first(f.waiting));
+            return line(Tone::Question, "Waiting for your answer", first(f.waiting));
         }
         SESSION_CLOSED => return line(Tone::Closed, "Archived", String::new()),
         SESSION_RUNNING => {
@@ -277,7 +279,7 @@ mod tests {
         assert_eq!(
             line(&questioning),
             (
-                Tone::Waiting,
+                Tone::Question,
                 "Waiting for your answer",
                 "Which one?".into()
             )

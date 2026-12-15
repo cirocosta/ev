@@ -338,7 +338,7 @@ fn question_header(c: &mut Canvas, q: &QuestionRow, state: &str, pending: bool) 
         return LINE;
     }
     let style = if pending && c.row.can_answer() {
-        tint(st.small, slots::LINK)
+        tint(st.small, slots::QUESTION)
     } else {
         st.small
     };

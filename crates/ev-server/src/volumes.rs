@@ -281,7 +281,7 @@ fn start_session(call: &Call) -> Reply {
         ));
     }
     let environment = request_environment(app, &mut request)?;
-    Ok(crate::stream::volumes(app.clone(), request, environment))
+    crate::stream::volumes(app, request, environment)
 }
 
 /// Whether a volume input copies the server's own files: a directory, or

@@ -17,12 +17,13 @@ material appropriate for the session's readers.
    form without discarding your work. To start a fresh session, first apply any
    pending edit or choose **Cancel** to keep the last accepted list.
 4. Type a first message separately and press Enter in the message box, or
-   choose **Start** with no message. The viewer waits for preparation before
-   handing off a message; a source-only start sends no message. If the server
-   refuses the start, **Retry** on the unchanged page resends the same request.
-   If the answer is lost, **Retry** is the only start action on that page, even
-   after edits or filter changes. It sends the original request to the original
-   machine, because the session may already exist.
+   choose **Start** with no message. The conversation opens immediately and
+   shows workspace setup in the feed. Your draft stays in Desk until setup is
+   ready; a source-only start sends no message. Closing Desk does not cancel
+   work an updated server has accepted, but Desk does not restore an unsent
+   draft after restart. **Retry** uses the original create request, machine,
+   and session ID: it can rejoin running work or resume a recorded start.
+   After a definite refusal, you can also return to editing the sources.
 
 An `@repo:OWNER/REPO[#BRANCH]` mention comes before the sources in the form.
 Its checkout name must not collide with an explicit folder name. Neither kind

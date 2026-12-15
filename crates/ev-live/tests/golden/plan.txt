@@ -1,7 +1,7 @@
 v [turn] Turn 1  done  22:00:02  "make a module"
     [user p] make a module
-  v [plan] Go module 3/3  [x] write module  [x] write test  [x] run test
-  v [group] Edited a file, ran a command  +1 -0
+  v [group] Updated the plan 4 times, edited a file, ran a command  1 call failed  +1 -0
+    v [plan] Go module 3/3  [x] write module  [x] write test  [x] run test
     > [tool] Created ./a.go  +1 -0  1 lines
         [out 1+1 preview] wrote 10 bytes
     > [tool] Ran go test ./...  1 lines  [Completed]

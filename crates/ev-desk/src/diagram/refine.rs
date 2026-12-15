@@ -6,8 +6,10 @@ use std::sync::{
 };
 
 use ev_draw::geom::Rect;
-use ev_draw::image::{ImageDraw, ImageKey, ImageRegistration, ImageState, RetiredImage};
-use ev_raster::diagram::{Colors, Diagram, Themed};
+use ev_draw::image::{
+    Demand as ImageDemand, ImageDraw, ImageKey, ImageRegistration, ImageState, RetiredImage,
+};
+use ev_raster::diagram::{Diagram, Themed};
 
 use super::viewport::Viewport;
 use crate::md_preview::{RetiredTiles, TileRetirement};
@@ -99,6 +101,7 @@ pub(crate) struct Refinement {
     scratch: Vec<Tile>, // empty between reconciliations
     fallback: Vec<Tile>,
     denied_at: Option<usize>,
+    deferred_at: Option<u64>,
 }
 
 impl Refinement {
@@ -113,13 +116,32 @@ impl Refinement {
         changed
     }
 
-    pub(crate) fn admission_changed(&self, pictures: &Pictures) -> bool {
+    pub(crate) fn admission_changed(&mut self, pictures: &Pictures) -> bool {
+        if self
+            .deferred_at
+            .is_some_and(|seen| seen != pictures.store().generation())
+        {
+            self.demand_current(pictures);
+        }
         self.denied_at
             .is_some_and(|seen| seen != pictures.refinement.release_generation())
     }
 
+    // detail has no draw until it is ready. retry only this pose's current
+    // visible tiles, leaving the fallback and retired registrations alone.
+    fn demand_current(&mut self, pictures: &Pictures) {
+        let store = pictures.store();
+        let generation = store.generation();
+        self.deferred_at = self
+            .current
+            .iter()
+            .any(|tile| store.try_demand(tile.registration.key()) == ImageDemand::Deferred)
+            .then_some(generation);
+    }
+
     pub(crate) fn close(&mut self, retired: &mut Vec<RetiredImage>) {
         self.denied_at = None;
+        self.deferred_at = None;
         // cancel pending registrations before handing ready ones to retirement.
         let mut ready = |tile: &mut Tile| tile.registration.retain_ready(retired);
         self.current.retain_mut(&mut ready);
@@ -132,6 +154,7 @@ impl Refinement {
         Self::detach(&mut retired, self.fallback.drain(..));
         self.density = 1.0;
         self.denied_at = None;
+        self.deferred_at = None;
         retired.themed = self.themed.take();
         retirement.submit(retired);
     }
@@ -201,13 +224,8 @@ impl Refinement {
         let per_unit = fit * factor * density;
         let grid = diagram.grid(per_unit);
         let view = raster_view(viewport, clip, factor, density);
-        self.themed.get_or_insert_with(|| {
-            diagram.themed(if dark {
-                Colors::dark()
-            } else {
-                Colors::light()
-            })
-        });
+        self.themed
+            .get_or_insert_with(|| diagram.themed(crate::theme::mermaid_colors(dark)));
         // a shared detail key can keep another pose's tree alive until the
         // last reload closure drops synchronously in detach.
         if self.namespace == 0 {
@@ -230,9 +248,7 @@ impl Refinement {
             waker,
             &mut retired,
         );
-        for tile in &self.current {
-            let _ = pictures.store().get(tile.registration.key());
-        }
+        self.demand_current(pictures);
         self.draw_ready(pictures, viewport, clip, paint);
         if self.current.iter().all(|tile| tile.painted_ready)
             && self.current.len() == grid.near(view, 0.0).count()
@@ -356,7 +372,6 @@ impl Refinement {
                 status: super::observe::Status::Pending,
                 painted_ready: false,
             });
-            let _ = pictures.store().get(key);
         }
     }
 

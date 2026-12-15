@@ -126,7 +126,7 @@ fn every_kind_takes_its_colors_from_the_roles() {
 }
 
 #[test]
-fn question_actions_use_the_shared_attention_button() {
+fn question_actions_use_the_question_blue() {
     let fixture = include_str!("../../../ev-protocol/tests/fixtures/question.jsonl");
     let journal = fixture.lines().take(6).collect::<Vec<_>>().join("\n");
     let (mut rig, _) = Rig::with_bus(&journal);
@@ -135,7 +135,7 @@ fn question_actions_use_the_shared_attention_button() {
         let at = node(&rig, label);
         assert_eq!(
             fill_at(&rig, at).map(|f| f.0),
-            Some(Paint::indexed(role::ACCENT))
+            Some(Paint::indexed(role::BLUE))
         );
         assert!(near(at.h, 28.0), "{at:?}");
         if label == "Next question" {

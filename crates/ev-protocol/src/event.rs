@@ -2116,6 +2116,15 @@ pub struct FileEdit {
     pub edit: EditFacts,
 }
 
+/// Maximum decoded text size for native file reads and saves.
+pub const MAX_FILE_BYTES: usize = 2560 * 1024;
+
+/// Wire budget for one text, which can expand sixfold in JSON, plus metadata.
+pub const FILE_JSON_BYTES: usize = MAX_FILE_BYTES * 6 + (64 << 10);
+
+/// A combined file response may include both working text and Git HEAD.
+pub const FILE_WITH_HEAD_JSON_BYTES: usize = FILE_JSON_BYTES + MAX_FILE_BYTES * 6;
+
 /// Exact UTF-8 file bytes and an opaque optimistic concurrency token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileContent {

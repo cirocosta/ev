@@ -2,6 +2,7 @@
 use std::sync::{Arc, Weak};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_width::UnicodeWidthStr as _;
 
 use super::{Draft, Failure, Lane, Ui, Update, files::FileMatches};
 
@@ -14,6 +15,8 @@ enum Stage {
 
 pub(super) struct Picker {
     pub(super) line: Draft,
+    // the match or notice replaces the editable query until Ctrl-T.
+    query: Draft,
     label: String,
     stage: Stage,
 }
@@ -22,17 +25,45 @@ impl Picker {
     fn new(pod: bool) -> Self {
         Self {
             line: Draft::default(),
+            query: Draft::default(),
             label: if pod { "file (pod)> " } else { "file> " }.into(),
             stage: Stage::Query,
         }
     }
 
-    pub(super) fn hint(&self) -> &'static str {
-        match self.stage {
-            Stage::Query => "Enter searches · Esc cancels",
-            Stage::Matches(..) => "Enter inserts · ↑/↓ select · ←/→ inspect · Esc cancels",
-            Stage::Loading(_) | Stage::Notice => "Esc returns to the draft",
-        }
+    pub(super) fn hint(&self, columns: usize) -> &'static str {
+        let hints: &[&str] = match &self.stage {
+            Stage::Query => &[
+                "Enter searches · Esc cancels",
+                "Enter search · Esc",
+                "Enter search",
+            ],
+            Stage::Matches(found, _) if found.paths.len() == 1 => &[
+                "Enter insert · ←/→ inspect · Ctrl-T edit query · Esc cancel",
+                "Enter insert · Ctrl-T edit query · Esc cancel",
+                "Enter insert · Ctrl-T edit query",
+                "Enter insert · Ctrl-T refine",
+                "Enter insert",
+            ],
+            Stage::Matches(..) => &[
+                "Enter insert · ↑/↓ select · ←/→ inspect · Ctrl-T edit query · Esc cancel",
+                "Enter insert · ↑/↓ select · Ctrl-T refine · Esc",
+                "Enter insert · ↑/↓ · Ctrl-T query",
+                "Enter insert · Ctrl-T refine",
+                "Enter insert",
+            ],
+            Stage::Loading(_) | Stage::Notice => &[
+                "Ctrl-T edit query · Esc returns to the draft",
+                "Ctrl-T edit query · Esc cancel",
+                "Ctrl-T edit · Esc",
+                "Ctrl-T edit",
+            ],
+        };
+        hints
+            .iter()
+            .copied()
+            .find(|hint| hint.width() <= columns.saturating_sub(3))
+            .unwrap_or("")
     }
 
     pub(super) fn layout(&self, columns: usize, rows: u16) -> super::editor::Layout {
@@ -55,7 +86,14 @@ impl Picker {
         };
         // all picker labels are ASCII.
         label.truncate(room);
-        super::editor::Layout::with_label(&self.line, label, self.hint(), columns, rows, false)
+        super::editor::Layout::with_label(
+            &self.line,
+            label,
+            self.hint(columns),
+            columns,
+            rows,
+            matches!(self.stage, Stage::Query | Stage::Matches(..)),
+        )
     }
 
     pub(super) fn paste(&mut self, text: &str) {
@@ -118,9 +156,20 @@ impl Ui<'_> {
             return true;
         }
         match (&mut picker.stage, key.code) {
+            (stage, KeyCode::Char('t')) if ctrl => {
+                if !matches!(stage, Stage::Query) {
+                    // dropping the loading ticket also rejects a late result.
+                    picker = Picker {
+                        line: picker.query,
+                        ..Picker::new(self.session.pod.is_some())
+                    };
+                    self.painted_prompt.picker_changed();
+                }
+            }
             (Stage::Query, KeyCode::Enter) if key.modifiers.is_empty() => {
                 let phrase = picker.line.trim().to_owned();
                 if !phrase.is_empty() {
+                    picker.query = std::mem::take(&mut picker.line);
                     self.request_file_matches(&mut picker, phrase);
                     self.painted_prompt.picker_changed();
                 }

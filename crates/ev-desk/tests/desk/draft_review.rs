@@ -189,14 +189,30 @@ fn a_question_replaces_vim_and_its_answer_restores_the_dirty_editor() {
 
 #[test]
 fn d4_keys_typed_one_frame_after_ctrl_g_go_to_the_editor_and_the_first_save_does_not_conflict() {
-    let (mut rig, _bus) = session();
-    rig.cmd('l', code::L);
-    rig.type_text("abc");
+    typing_after_ctrl_g(false);
+}
+
+#[test]
+fn typing_one_frame_after_paste_and_ctrl_g_reaches_the_editor() {
+    typing_after_ctrl_g(true);
+}
+
+fn ctrl_g(rig: &mut Rig) {
     rig.send(Event::Key(
         KeyEvent::new(KeyState::Down, Key::char('g'))
             .with_modifiers(Modifiers::CTRL)
             .with_code(code::G),
     ));
+}
+
+fn typing_after_ctrl_g(paste: bool) {
+    let (mut rig, _bus) = session();
+    rig.cmd('l', code::L);
+    rig.type_text("abc");
+    if paste {
+        rig.queue_paste(None, Some(common::png(8, 8)));
+    }
+    ctrl_g(&mut rig);
     // exactly one frame: what the reader's next keys meet
     rig.script.frame(rig.window);
     let event = KeyEvent::new(KeyState::Down, Key::char('i')).with_text("i");
@@ -210,12 +226,141 @@ fn d4_keys_typed_one_frame_after_ctrl_g_go_to_the_editor_and_the_first_save_does
         "the box did not get the typing"
     );
     assert_eq!(draft_text(&mut rig).as_deref(), Some("xabc"));
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.attach.chips().len(),
+        usize::from(paste)
+    );
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     let before = rig.desk().documents_consumed();
     command(&mut rig, "w");
     rig.settle("the save is consumed", |d| d.documents_consumed() > before);
     assert_eq!(composer_text(&mut rig), "xabc", "the save did not conflict");
 }
+
+#[test]
+fn the_first_editor_frame_keeps_clipboard_order_and_saves_without_sending() {
+    let (mut rig, bus) = session();
+    rig.cmd('l', code::L);
+    rig.type_text("abc");
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Left)));
+    ctrl_g(&mut rig);
+    assert!(rig.script.frame(rig.window));
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('i')).with_text("i"),
+    ));
+    rig.queue_paste(Some("one"), None);
+    rig.queue_paste(Some("two"), None);
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    assert_eq!(composer_text(&mut rig), "onetwoabc");
+    assert!(draft_text(&mut rig).is_none());
+    common::barrier::nothing_was_sent(&mut rig, &bus);
+}
+
+#[test]
+fn typing_in_the_ctrl_g_batch_finishes_the_compact_draft() {
+    let (mut rig, bus) = session();
+    rig.cmd('l', code::L);
+    rig.type_text("abc");
+    ctrl_g(&mut rig);
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('i')).with_text("i"),
+    ));
+    rig.type_text("x");
+    ready(&mut rig);
+    assert_eq!(draft_text(&mut rig).as_deref(), Some("abcix"));
+    common::barrier::nothing_was_sent(&mut rig, &bus);
+}
+
+#[test]
+fn the_editor_does_not_inherit_a_stale_compact_replacement_range() {
+    let (mut rig, _bus) = session();
+    rig.cmd('l', code::L);
+    rig.type_text("abc");
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Left)));
+    ctrl_g(&mut rig);
+    assert!(rig.script.frame(rig.window));
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('i')).with_text("i"),
+    ));
+    rig.send(Event::Text(
+        ev_host::TextEvent::CommitReplacing {
+            text: "bad".into(),
+            range: (0, 3),
+        },
+        ev_host::Time::default(),
+    ));
+    rig.type_text("x");
+    assert_eq!(draft_text(&mut rig).as_deref(), Some("xabc"));
+}
+
+#[test]
+fn switching_tabs_before_the_first_editor_frame_leaves_its_draft_alone() {
+    let mut rig = Rig::new(calm(), 2);
+    rig.ready();
+    let (c1, k1) = common::digit(1);
+    let (c2, k2) = common::digit(2);
+    rig.cmd(c1, k1);
+    rig.cmd('l', code::L);
+    rig.type_text("abc");
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Left)));
+    ctrl_g(&mut rig);
+    assert!(rig.script.frame(rig.window));
+    rig.cmd(c2, k2);
+    rig.cmd('l', code::L);
+    rig.type_text("elsewhere");
+    rig.cmd(c1, k1);
+    ready(&mut rig);
+    assert_eq!(draft_text(&mut rig).as_deref(), Some("abc"));
+    assert!(rig.desk().keyboard_in_draft());
+    rig.cmd(c2, k2);
+    assert_eq!(composer_text(&mut rig), "elsewhere");
+}
+
+#[test]
+fn cancelling_before_the_first_editor_frame_keeps_the_compact_draft() {
+    let (mut rig, bus) = session();
+    rig.cmd('l', code::L);
+    rig.type_text("abc");
+    rig.queue_paste(None, Some(common::png(8, 8)));
+    ctrl_g(&mut rig);
+    assert!(rig.script.frame(rig.window));
+    rig.cmd('w', code::W);
+    assert!(draft_text(&mut rig).is_none());
+    rig.type_text("x");
+    assert_eq!(composer_text(&mut rig), "abcx");
+    assert_eq!(rig.desk().feed().unwrap().composer.attach.chips().len(), 1);
+    common::barrier::nothing_was_sent(&mut rig, &bus);
+}
+
+#[test]
+fn same_frame_pastes_reach_the_draft_before_ctrl_g_takes_over() {
+    for edit_first in [false, true] {
+        let (mut rig, bus) = session();
+        rig.cmd('l', code::L);
+        rig.type_text("look");
+        let edit = Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char('g'))
+                .with_modifiers(Modifiers::CTRL)
+                .with_code(code::G),
+        );
+        if edit_first {
+            rig.send(edit.clone());
+        }
+        rig.queue_paste(None, Some(common::png(64, 32)));
+        rig.queue_paste(Some(" here"), None);
+        rig.queue_paste(None, Some(common::png(32, 16)));
+        if !edit_first {
+            rig.send(edit);
+            rig.enter(false);
+        }
+        ready(&mut rig);
+        assert_eq!(rig.desk().feed().unwrap().composer.attach.chips().len(), 2);
+        assert_eq!(draft_text(&mut rig).as_deref(), Some("look here"));
+        assert!(rig.desk().keyboard_in_draft());
+        common::barrier::nothing_was_sent(&mut rig, &bus);
+    }
+}
+
 #[test]
 fn a_text_commit_in_the_ctrl_g_frame_reaches_the_draft_without_sending() {
     for start in ["abc", "/rename Test "] {

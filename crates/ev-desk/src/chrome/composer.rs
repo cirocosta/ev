@@ -599,6 +599,12 @@ impl Composer {
         self.focus = false;
     }
 
+    pub(crate) fn restore_draft_text(&mut self, text: &str) {
+        self.field.set_text(text);
+        self.saved = self.field.revision();
+        self.draft_unavailable = false;
+    }
+
     /// The text to record as the draft, when it changed since the last
     /// call.
     pub fn changed_draft(&mut self) -> Option<&str> {
@@ -773,7 +779,7 @@ impl Composer {
             (!text.is_empty() || !self.attach.is_empty()).then(|| self.draft_revision());
     }
 
-    fn draft_revision(&self) -> (u64, u64) {
+    pub(crate) fn draft_revision(&self) -> (u64, u64) {
         (self.field.revision(), self.attach.content_revision())
     }
 
@@ -1725,8 +1731,8 @@ pub struct Outcome {
     pub command: Option<(Slashed, Option<String>)>,
     /// The box changed its own text or highlight: another frame shows it.
     pub redraw: bool,
-    /// An image was pasted into the box.
-    pub pasted: Option<ev_host::ClipboardImage>,
+    /// Images pasted into the box in input order.
+    pub pasted: Vec<ev_host::ClipboardImage>,
     /// What the reader did to the Plan line.
     pub plan: Option<crate::chrome::plan::Act>,
     /// `/plan` or `/goal` turned the box into its mode in this frame.
@@ -1778,11 +1784,7 @@ pub(crate) fn show(
     }
     let expanded = draft_slot.is_some() && composer.draft.is_some();
     let caption = ui.theme().caption;
-    let mut field_style = field_style(ui);
-    // the toolkit keeps a field's text its resting edge's width further
-    // in, so the edge never moves it: less that, the text is one reading
-    // bleed inside the box, on the feed's column
-    field_style.padding = Edges::all(bleed::READING - controls::EDGE);
+    let mut field_style = conversation_field(ui);
     if view.voice {
         field_style.padding.right = VOICE_INSET + height::CONTROL + space::S4;
     }
@@ -1811,15 +1813,7 @@ pub(crate) fn show(
     // no fill: the feed's ground shows behind the box; 12 above, 16 below.
     // The box is a box of the reading column: it hangs one reading bleed
     // outside the feed's column, so its text is on the column's edge
-    let outer = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges {
-            left: size::INSET - bleed::READING,
-            top: metrics::TOP,
-            right: size::INSET - bleed::READING,
-            bottom: metrics::BOTTOM,
-        })
-        .align(Align::Center, Align::Start);
+    let outer = conversation_frame();
     let mut out = Outcome::default();
     if view.closed {
         // a closed session accepts no input: the line takes the box's
@@ -1868,7 +1862,7 @@ pub(crate) fn show(
         return out;
     }
     ui.container(Id::new("composer"), &outer, |ui| {
-        let column = Style::column().size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT);
+        let column = conversation_column();
         ui.container(Id::new("column"), &column, |ui| {
             // notices: on the box's text edge, 4 above it
             let notice = Edges {
@@ -1883,7 +1877,6 @@ pub(crate) fn show(
             let auxiliary = Style::column().size(Sizing::GROW, Sizing::FIT);
             ui.scroll(Id::new("feedback"), &auxiliary, |ui| {
                 if view.question.is_some() {
-                    // amber answers the wait; the mode heading keeps its context hue
                     let aside = Style::row()
                         .size(Sizing::GROW, Sizing::FIT)
                         .padding(Edges::xy(bleed::READING, 0.0));
@@ -2252,8 +2245,7 @@ pub(crate) fn show(
             {
                 out.submitted = Some(!send);
             }
-            // a copied image pasted while the box has the keyboard
-            out.pasted = ui.take_pasted_image_for(field_id);
+            out.pasted.extend(ui.drain_pasted_images_for(field_id));
             if composer.field.revision() != revision {
                 composer.confirm = None;
                 composer.dismiss();
@@ -2477,6 +2469,29 @@ fn asked_of(ui: &Ui, field: Id, keys: &Keys) -> Asked {
 /// bleed of padding so its text is on the feed's column, the prose role,
 /// the text ink for the caret (amber means only "waiting for you"), and
 /// a placeholder in the second ink: it says what the box is for.
+pub(crate) fn conversation_frame() -> Style {
+    Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges {
+            left: size::INSET - bleed::READING,
+            top: metrics::TOP,
+            right: size::INSET - bleed::READING,
+            bottom: metrics::BOTTOM,
+        })
+        .align(Align::Center, Align::Start)
+}
+
+pub(crate) fn conversation_column() -> Style {
+    Style::column().size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
+}
+
+pub(crate) fn conversation_field(ui: &Ui) -> TextFieldStyle {
+    let mut style = field_style(ui);
+    // account for the resting border so the text aligns with the feed.
+    style.padding = Edges::all(bleed::READING - controls::EDGE);
+    style
+}
+
 pub fn field_style(ui: &Ui) -> TextFieldStyle {
     let t = ui.theme();
     let mut style = TextFieldStyle::from_theme(t);

@@ -194,9 +194,10 @@ impl Gallery {
     }
 }
 
-const KINDS: [(Kind, &str); 6] = [
+const KINDS: [(Kind, &str); 7] = [
     (Kind::Primary, "Primary"),
     (Kind::Attention, "Attention"),
+    (Kind::Question, "Question"),
     (Kind::Secondary, "Secondary"),
     (Kind::Ghost, "Ghost"),
     (Kind::Danger, "Danger"),

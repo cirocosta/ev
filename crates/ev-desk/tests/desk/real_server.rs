@@ -637,6 +637,115 @@ async fn followed_across_loads() {
     server.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn large_native_files_round_trip_with_json_escaping_and_git_head() {
+    use ev_protocol::MAX_FILE_BYTES;
+
+    let scratch = Scratch::new();
+    let mut server = Server::start(&scratch, true).await;
+    let work = server.work();
+    let local = server.client("writer");
+    let (url, token) = server.tcp.clone().unwrap();
+    let remote = Client::new(Endpoint::Remote { url, token }, "writer");
+    let transport = remote.transport().unwrap();
+    let head = "\u{1}".repeat(MAX_FILE_BYTES);
+    let working = "\u{2}".repeat(MAX_FILE_BYTES);
+    let path = "large.txt";
+    let id = blocking({
+        let head = head.clone();
+        let local = local.clone();
+        let work = work.clone();
+        move || {
+            let git = |args: &[&str]| {
+                let out = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&work)
+                    .output()
+                    .expect("git");
+                assert!(out.status.success(), "{out:?}");
+            };
+            git(&["init"]);
+            std::fs::write(work.join(path), head).unwrap();
+            git(&["add", path]);
+            git(&[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-m",
+                "baseline",
+            ]);
+            let id = create(&local, &work, 1);
+            local.claim(&id).expect("claim");
+            id
+        }
+    })
+    .await;
+
+    let loaded = transport
+        .file_working(&id, path)
+        .await
+        .expect("working read");
+    // avoid dumping multi-megabyte fixture strings if an assertion fails.
+    assert!(
+        loaded.file.content == head,
+        "working text matches HEAD before save"
+    );
+    assert!(loaded.file.git_head.is_none());
+    assert!(
+        transport.file_head(&id, &loaded).await.unwrap().as_deref() == Some(head.as_str()),
+        "deferred HEAD matches"
+    );
+    let mut draft = loaded.file;
+    draft.content.clone_from(&working);
+    let mut saved = transport
+        .save_file(&id, &draft)
+        .await
+        .expect("save at the limit");
+    assert!(
+        saved.content == working,
+        "save returns the exact submitted text"
+    );
+    assert_ne!(saved.version, draft.version);
+
+    let combined = transport
+        .file(&id, path)
+        .await
+        .expect("combined network read");
+    assert!(
+        combined.content == working,
+        "network read returns saved text"
+    );
+    assert!(
+        combined.git_head.as_deref() == Some(head.as_str()),
+        "network read includes full HEAD"
+    );
+    let local_file = blocking({
+        let id = id.clone();
+        move || local.file(&id, path).expect("combined socket read")
+    })
+    .await;
+    assert!(local_file == combined, "socket and network reads agree");
+
+    saved.content.push('x');
+    let error = transport
+        .save_file(&id, &saved)
+        .await
+        .expect_err("one decoded byte too many");
+    assert_eq!(error.code(), Some("invalid"));
+    assert!(error.to_string().contains("2.5 MiB"), "{error}");
+    let after = transport.file_working(&id, path).await.unwrap();
+    assert!(
+        after.file.content == working,
+        "refused save leaves the file unchanged"
+    );
+    assert_eq!(after.file.version, saved.version);
+    server.stop().await;
+}
+
 #[test]
 fn working_text_is_editable_before_git_head_returns() {
     use crate::common::{Rig, calm, views};
@@ -1445,6 +1554,9 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
     });
     assert_eq!(rig.desk().start_message(), Some(prompt));
     assert!(rig.desk().active_key().is_none());
+    rig.settle("the lost result is shown in the pending feed", |desk| {
+        desk.pending_setup_shown("Workspace failed")
+    });
     let prepared = client.list().unwrap();
     assert_eq!(prepared.len(), before.len() + 1);
     let original = prepared
@@ -1484,6 +1596,14 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
     for _ in 0..5 {
         rig.pump();
     }
+    rig.settle("one journal-backed setup replaces pending progress", |desk| {
+        let Some(feed) = desk.feed() else { return false; };
+        let setup: Vec<_> = feed.snapshot().rows.iter()
+            .filter(|row| matches!(&*row.body, ev_live::RowBody::Setup(_))).collect();
+        matches!(setup.as_slice(), [row] if matches!(&*row.body,
+            ev_live::RowBody::Setup(setup) if setup.state == ev_live::row::model::SetupState::Ready))
+    });
+    assert!(!rig.desk().pending_setup_shown("Workspace failed"));
     assert_eq!(inputs(), 1);
     assert_eq!(client.list().unwrap().len(), prepared.len());
     let reopened = client.session(&original.id).unwrap();

@@ -169,6 +169,9 @@ This surface is read-only. The interactive shell is the
 
 ## Activity groups
 
+This section describes the classic viewer's grouping rules. For current Desk
+rules and the comparison with iOS, see [Desk work grouping](../ev-desk/activity-grouping.md).
+
 Within a turn, the feed folds a run of consecutive tool calls and thinking
 segments under one header when the run has at least two visible items. A
 thinking segment is reasoning text that the model provider streams. An

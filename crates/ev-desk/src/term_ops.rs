@@ -98,7 +98,6 @@ impl Desk {
         let Some(_) = self.views.term(serial) else {
             return;
         };
-        self.set_settings_open(false);
         self.drop_start();
         self.select_resource(crate::panes::Resource::View(serial));
         self.views.show_term(serial);
