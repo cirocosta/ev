@@ -233,6 +233,9 @@ pub struct WorkingFile {
     pub file: FileContent,
     /// Opaque token for the HEAD lookup, absent on older servers.
     pub head_version: Option<String>,
+    /// The server recognized a conditional working-file check.
+    #[serde(default)]
+    pub conditional: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -593,12 +596,14 @@ mod async_tests {
             ok("null"),
             ok(r#"{"path":"a b","content":"unchanged","version":"v&1","git_head":"old"}"#),
             ok(r#"{"path":"a b","content":"changed","version":"v2","head_version":"head"}"#),
+            ok(r#"{"path":"a b","content":"current","version":"v3","head_version":"head","conditional":true}"#),
         ])
         .await;
         for expected in [
             None,
-            Some(("unchanged", "v&1", None)),
-            Some(("changed", "v2", Some("head"))),
+            Some(("unchanged", "v&1", None, false)),
+            Some(("changed", "v2", Some("head"), false)),
+            Some(("current", "v3", Some("head"), true)),
         ] {
             let answer = transport
                 .file_working_if_changed("s/1", "a b", "v&1")
@@ -608,7 +613,8 @@ mod async_tests {
                 answer.as_ref().map(|working| (
                     working.file.content.as_str(),
                     working.file.version.as_str(),
-                    working.head_version.as_deref()
+                    working.head_version.as_deref(),
+                    working.conditional
                 )),
                 expected
             );

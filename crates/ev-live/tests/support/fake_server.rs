@@ -1210,6 +1210,7 @@ async fn file_route(
                 let mut body = json!({"path": wanted, "content": content, "version": version});
                 if known.is_some() {
                     body["head_version"] = json!(version);
+                    body["conditional"] = json!(true);
                 }
                 respond(stream, 200, &json_type, body.to_string().as_bytes()).await
             }

@@ -92,6 +92,7 @@ pub(super) async fn run(
     };
     let seq = AtomicU64::new(after);
     let mut jitter = Jitter::new();
+    let mut connected_once = false;
     loop {
         // state is the truth: a move that happened while no stream was
         // open (or whose wake was missed) shows here.
@@ -100,6 +101,7 @@ pub(super) async fn run(
             .moved_since(&session.machine, route.generation)
         {
             (route.transport, route.generation) = (transport, generation);
+            connected_once = false;
         }
         let transport = route.transport.clone();
         let generation = route.generation;
@@ -113,15 +115,20 @@ pub(super) async fn run(
             |signals| {
                 let next = cursor_after(seq.load(Ordering::Acquire), &signals);
                 let mut batch = Batch::now(signals.into_iter().map(Signal::from).collect());
-                if batch
+                let connected = batch
                     .signals
                     .iter()
-                    .any(|signal| matches!(signal, Signal::Connected | Signal::Reset))
-                {
+                    .any(|signal| matches!(signal, Signal::Connected));
+                let reset = batch
+                    .signals
+                    .iter()
+                    .any(|signal| matches!(signal, Signal::Reset));
+                if reset || (connected && connected_once) {
                     inner
                         .registry
                         .reset_capabilities(&session.machine, generation);
                 }
+                connected_once |= connected;
                 if matches!(batch.signals.as_slice(), [Signal::Connected])
                     && let Some(origin) = &origin
                 {

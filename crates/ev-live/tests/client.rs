@@ -37,6 +37,85 @@ fn wait_for(what: &str, limit: Duration, mut check: impl FnMut() -> bool) {
 const WAIT: Duration = Duration::from_secs(10);
 
 #[test]
+fn file_watch_refuses_an_old_server_on_the_same_endpoint() {
+    let server = FakeServer::start("alpha");
+    server.set_file("s1", "notes.md", "original", "v1");
+    let hub = Hub::new(
+        Arc::new(ClientSource::new(config(&server))),
+        Wakes::new(|| {}),
+        Config::default(),
+    );
+    let watch = hub.file_requests().watch_file(
+        SessionKey::new("alpha", "s1"),
+        "notes.md".into(),
+        "initial".into(),
+        None,
+    );
+    wait_for("initial file", WAIT, || watch.slot().load().version == "v1");
+    server.set_route(
+        "GET",
+        "/v1/info",
+        200,
+        serde_json::json!({"api":ev_protocol::API,"name":"alpha"}),
+    );
+    server.set_route(
+        "GET",
+        "/v1/sessions/s1/file",
+        200,
+        serde_json::json!({"path":"notes.md","content":"legacy change","version":"v2","head_version":"v2"}),
+    );
+    wait_for("old server is detected", Duration::from_secs(3), || {
+        matches!(
+            watch.slot().load().error,
+            Some(ev_live::FileReadError::UpdateRequired)
+        )
+    });
+    assert_eq!(
+        watch.slot().load().file.as_ref().unwrap().content,
+        "original"
+    );
+    let checks = server.seen_where("GET", "/v1/sessions/s1/file").len();
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(
+        server.seen_where("GET", "/v1/sessions/s1/file").len(),
+        checks
+    );
+    drop(watch);
+    hub.shutdown();
+}
+
+#[test]
+fn file_watch_refuses_an_unmarked_first_read_without_a_route_token() {
+    let server = FakeServer::start("alpha");
+    server.set_route(
+        "GET",
+        "/v1/sessions/s1/file",
+        200,
+        serde_json::json!({"path":"notes.md","content":"legacy","version":"v2","head_version":"v2"}),
+    );
+    let hub = Hub::new(
+        Arc::new(ClientSource::new(config(&server))),
+        Wakes::new(|| {}),
+        Config::default(),
+    );
+    let watch = hub.file_requests().watch_file(
+        SessionKey::new("alpha", "s1"),
+        "notes.md".into(),
+        String::new(),
+        None,
+    );
+    wait_for("unmarked first read", WAIT, || {
+        matches!(
+            watch.slot().load().error,
+            Some(ev_live::FileReadError::UpdateRequired)
+        )
+    });
+    assert!(watch.slot().load().file.is_none());
+    drop(watch);
+    hub.shutdown();
+}
+
+#[test]
 fn file_watch_stops_on_old_route_and_resumes_on_a_current_route() {
     let (local, local_addr) = FakeServer::start_loopback("alpha");
     let (first, first_addr) = FakeServer::start_loopback("beta");

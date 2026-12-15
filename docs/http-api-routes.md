@@ -240,7 +240,9 @@ means deleted. A mismatch or deletion runs no Git. Keep the working draft on
 failure and apply a baseline only to the load generation that requested it.
 
 A deferred read can send the save `version` as `known_version`: a match returns
-JSON `null`. Read errors still apply. Older servers may ignore the parameter.
+JSON `null`. A file response includes `conditional: true` when the query is
+present, even when `known_version` is empty. Read errors still apply. Older
+servers may ignore the parameter and omit the marker.
 
 ## Session visual previews
 

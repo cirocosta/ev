@@ -146,11 +146,8 @@ pub(crate) async fn follow_file(
                 let size = check.file.as_ref().map(|new| new.content.len());
                 let changed = check.file.filter(|new| new.version != version);
                 current = check.current;
-                let recovered = error.take().is_some();
-                cadence.success(size, moved || recovered);
-                let publish = changed.is_some() || recovered || moved;
+                let changed_version = changed.is_some();
                 if let Some(new) = changed {
-                    version.clone_from(&new.version);
                     let new = Arc::new(new);
                     let same = if let Some(baseline) = baseline.as_ref() {
                         let matches = Arc::clone(&baseline.matches);
@@ -169,10 +166,26 @@ pub(crate) async fn follow_file(
                     } else {
                         false
                     };
+                    if current
+                        .as_ref()
+                        .is_some_and(|route| !route.load(Ordering::Acquire))
+                    {
+                        continue;
+                    }
+                    version.clone_from(&new.version);
                     if !same {
                         file = Some(new);
                     }
                 }
+                if current
+                    .as_ref()
+                    .is_some_and(|route| !route.load(Ordering::Acquire))
+                {
+                    continue;
+                }
+                let recovered = error.take().is_some();
+                cadence.success(size, moved || recovered);
+                let publish = changed_version || recovered || moved;
                 if publish {
                     slot.publish(Arc::new(FileWatchState {
                         version: version.clone(),
@@ -227,7 +240,7 @@ impl FileCadence {
         if let Some(bytes) = bytes {
             self.bytes = Some(bytes);
         }
-        if bytes.is_none() && !reset && self.bytes.is_some_and(|bytes| bytes >= LARGE_FILE) {
+        if bytes.is_none() && !reset && self.bytes.is_none_or(|bytes| bytes >= LARGE_FILE) {
             self.unchanged = self.unchanged.saturating_add(1);
         } else {
             self.unchanged = 0;
@@ -391,9 +404,110 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_route_lost_during_baseline_comparison_cannot_publish() {
+        use std::sync::{Mutex, atomic::AtomicUsize, mpsc};
+
+        struct Checks {
+            current: Arc<AtomicBool>,
+            calls: AtomicUsize,
+            second: mpsc::Sender<()>,
+        }
+        impl crate::Source for Checks {
+            fn watch(
+                &self,
+                cancel: tokio_util::sync::CancellationToken,
+                _: tokio::sync::mpsc::Sender<crate::DirectoryUpdate>,
+            ) -> crate::BoxFuture<'static, ()> {
+                Box::pin(async move { cancel.cancelled().await })
+            }
+            fn follow(
+                &self,
+                _: crate::SessionKey,
+                _: u64,
+                cancel: tokio_util::sync::CancellationToken,
+                _: tokio::sync::mpsc::Sender<crate::Batch>,
+            ) -> crate::BoxFuture<'static, ()> {
+                Box::pin(async move { cancel.cancelled().await })
+            }
+            fn check_file(
+                &self,
+                _: crate::SessionKey,
+                _: String,
+                _: String,
+                _: Option<crate::FolderRoute>,
+            ) -> Option<crate::BoxFuture<'static, Result<FileCheck, FileReadError>>> {
+                if self.calls.fetch_add(1, Ordering::AcqRel) == 0 {
+                    let current = Arc::clone(&self.current);
+                    Some(Box::pin(async move {
+                        Ok(FileCheck {
+                            file: Some(FileContent {
+                                path: "a.md".into(),
+                                content: "old".into(),
+                                version: "v1".into(),
+                                git_head: None,
+                            }),
+                            current: Some(current),
+                        })
+                    }))
+                } else {
+                    self.second.send(()).unwrap();
+                    Some(Box::pin(std::future::pending()))
+                }
+            }
+        }
+        let current = Arc::new(AtomicBool::new(true));
+        let (second_tx, second_rx) = mpsc::channel();
+        let hub = crate::Hub::new(
+            Arc::new(Checks {
+                current: Arc::clone(&current),
+                calls: AtomicUsize::new(0),
+                second: second_tx,
+            }),
+            crate::Wakes::new(|| {}),
+            crate::Config::default(),
+        );
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let watch = hub.file_requests().watch_file_with_baseline(
+            crate::SessionKey::new("remote", "session"),
+            "a.md".into(),
+            "v0".into(),
+            None,
+            Some(FileBaseline {
+                bytes: None,
+                matches: Arc::new(move |_| {
+                    entered_tx.send(()).unwrap();
+                    release_rx.lock().unwrap().recv().unwrap();
+                    false
+                }),
+            }),
+        );
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        current.store(false, Ordering::Release);
+        release_tx.send(()).unwrap();
+        second_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            watch.slot().generation(),
+            0,
+            "the stale result was published"
+        );
+        drop(watch);
+        hub.shutdown();
+    }
+
+    #[test]
     fn cadence_slows_only_known_large_unchanged_files_and_resets() {
         let mut unknown = FileCadence::new(None);
         let mut small = FileCadence::new(Some(LARGE_FILE - 1));
+        for _ in 0..3 {
+            unknown.success(None, false);
+            small.success(None, false);
+        }
+        assert_eq!(unknown.delay, INTERVAL);
+        unknown.success(None, false);
+        assert_eq!(unknown.delay, LARGE_IDLE);
+        unknown.success(Some(2), false);
         for _ in 0..8 {
             unknown.success(None, false);
             small.success(None, false);
