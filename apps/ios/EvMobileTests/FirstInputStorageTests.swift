@@ -166,12 +166,19 @@ struct FirstInputStorageTests {
             text: "hello",
             photos: [StagedPhoto(bytes: Data([1, 2]), mime: "image/png")]
         )
-        try await store.keep(original, for: ref)
+        let created = await store.startTracked(
+            original.text, photos: original.photos, id: original.id, pairing: "", incarnation: nil,
+            planningReceipt: nil, requiresPlanning: false, for: ref
+        )
+        let ticket = try #require(created.ticket)
+        #expect(await store.isIntact(ticket, at: ref))
         let set = try #require(files.read(ref)?.photoSet)
         let root = directory.appending(path: files.manifest(ref).deletingPathExtension().lastPathComponent + ".photos")
         try Data([9, 9]).write(to: root.appending(path: set.id.uuidString).appending(path: "0"))
         let manifest = try Data(contentsOf: files.manifest(ref))
         #expect(files.read(ref) != nil)
+        #expect(await store.isCurrent(ticket, at: ref))
+        #expect(await !store.isIntact(ticket, at: ref))
         #expect(await store.pending(ref) == nil)
         let retry = await store.startTracked(
             "hello", photos: original.photos, id: "input", pairing: "", incarnation: nil,
@@ -212,5 +219,106 @@ struct FirstInputStorageTests {
             #expect(!result.kept && !result.created)
         }
         #expect(await store.pending(ref, pairing: "pair")?.input == original)
+    }
+
+    @Test func rollbackOnlyRemovesUnchangedCreatedRecordAndLeavesPendingStart() async throws {
+        let pendingDir = directory.appending(path: "starts")
+        let starts = PendingStarts(directory: pendingDir, inbox: nil)
+        let firsts = FirstInputs(directory: directory.appending(path: "firsts"), starts: starts)
+        var attempt = Attempt(machine: ref.server, id: ref.id, place: .ownFolder, project: nil)
+        attempt.settings = StartSettings(provider: "codex", model: "model", effort: "low")
+        attempt.pairing = Endpoint(baseURL: ref.server, token: "", pairing: "pair")
+        attempt.prompt = Draft(text: "hello", revision: 1)
+        attempt.photos = [StartPhoto(photo: Composer.Photo(bytes: Data([1]), mime: "image/png"))]
+        try await starts.save(#require(PendingStart(attempt)))
+        let result = await firsts.startTracked(
+            "hello", photos: attempt.photos.map(\.staged), id: attempt.firstInput, pairing: "pair", incarnation: "life",
+            planningReceipt: nil, requiresPlanning: false, for: ref
+        )
+        let ticket = try #require(result.ticket)
+        #expect(await firsts.isCurrent(ticket, at: ref))
+        await firsts.rollback(ticket, at: ref)
+        #expect(await firsts.pending(ref, pairing: "pair") == nil)
+        #expect(await starts.all().count == 1)
+    }
+
+    @Test func rollbackRetainsReplacementAndChangedMetadata() async throws {
+        let store = FirstInputs(directory: directory)
+        let result = await store.startTracked(
+            "hello",
+            photos: [],
+            id: "input",
+            pairing: "pair",
+            incarnation: "life",
+            planningReceipt: nil,
+            requiresPlanning: true,
+            for: ref
+        )
+        let ticket = try #require(result.ticket)
+        let receipt = SessionModel.PlanningReceipt(lineage: "journal", sequence: 1)
+        try await store.confirmPlanning(receipt, id: "input", life: "life", at: ref, pairing: "pair")
+        #expect(await store.isCurrent(ticket, at: ref))
+        await store.rollback(ticket, at: ref)
+        #expect(await store.pending(ref, pairing: "pair")?.input.planningReceipt == receipt)
+        let replacement = FirstInput(id: "input", text: "new", expectedIncarnation: "life", requiresPlanning: true)
+        try await store.keep(replacement, for: ref, pairing: "pair")
+        #expect(await !store.isCurrent(ticket, at: ref))
+        await store.rollback(ticket, at: ref)
+        #expect(await store.pending(ref, pairing: "pair")?.input == replacement)
+    }
+
+    @Test func relaunchReclaimsAbandonedPhotoSetsWithoutTouchingLiveOrUnreadableRecords() async throws {
+        let files = FirstInputFiles(directory: directory)
+        let manager = FileManager.default
+        let store = FirstInputs(directory: directory)
+        let input = FirstInput(id: "input", text: "hello", photos: [StagedPhoto(bytes: Data([1]), mime: "image/png")])
+        func root(_ ref: SessionRef) -> URL {
+            directory.appending(path: files.manifest(ref).deletingPathExtension().lastPathComponent + ".photos")
+        }
+
+        try await store.keep(input, for: ref)
+        let staged = SessionRef(server: ref.server, id: "staged")
+        let retired = SessionRef(server: ref.server, id: "retired")
+        let unreadable = SessionRef(server: ref.server, id: "unreadable")
+        for session in [staged, retired, unreadable] {
+            try await store.keep(input, for: session)
+        }
+        // Interrupted before publishing a first manifest, or after unlinking it at settlement.
+        try manager.removeItem(at: files.manifest(staged))
+        try manager.removeItem(at: files.manifest(retired))
+        try Data("unreadable".utf8).write(to: files.manifest(unreadable))
+        // An interrupted replacement can also leave a second set beside a valid one.
+        let extra = root(ref).appending(path: UUID().uuidString)
+        try manager.createDirectory(at: extra, withIntermediateDirectories: false)
+        let reopened = FirstInputs(directory: directory)
+        #expect(await reopened.pending(ref)?.input == input)
+        for orphan in [root(staged), root(retired), extra] {
+            #expect(!manager.fileExists(atPath: orphan.path(percentEncoded: false)))
+        }
+        #expect(manager.fileExists(atPath: root(unreadable).path(percentEncoded: false)))
+    }
+
+    @Test func photoManifestIsNotReadableAsAnOldTextOnlyRecord() async throws {
+        let files = FirstInputFiles(directory: directory)
+        let store = FirstInputs(directory: directory)
+        let input = FirstInput(id: "input", text: "hello", photos: [StagedPhoto(bytes: Data([1]), mime: "image/png")])
+        try await store.keep(input, for: ref)
+        let data = try Data(contentsOf: files.manifest(ref))
+        #expect((try? JSONDecoder().decode(FirstInputs.Kept.self, from: data)) == nil)
+        #expect(await store.pending(ref)?.input == input)
+    }
+
+    @Test func earlierPhotoManifestIsMadeSafeBeforeReturningIt() async throws {
+        let store = FirstInputs(directory: directory)
+        let files = FirstInputFiles(directory: directory)
+        let input = FirstInput(id: "input", text: "hello", photos: [StagedPhoto(bytes: Data([1]), mime: "image/png")])
+        try await store.keep(input, for: ref)
+        let url = files.manifest(ref)
+        var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json["input"] = json.removeValue(forKey: "payload")
+        try JSONSerialization.data(withJSONObject: json).write(to: url, options: .atomic)
+        #expect(try JSONDecoder().decode(FirstInputs.Kept.self, from: Data(contentsOf: url)).input.photos.isEmpty)
+        #expect(await store.pending(ref)?.input == input)
+        #expect((try? JSONDecoder().decode(FirstInputs.Kept.self, from: Data(contentsOf: url))) == nil)
     }
 }

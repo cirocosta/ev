@@ -31,6 +31,15 @@ struct StartReceiptTests {
         return attempt
     }
 
+    private func photoAttempt() -> Attempt {
+        var attempt = sent(on: old)
+        attempt.settings = StartSettings(provider: "codex", model: "fixture", effort: "low")
+        attempt.prompt = Draft(text: "fix the race", revision: 0)
+        let photo = Composer.Photo(bytes: Data([1, 2, 3]), mime: "image/png")
+        attempt.photos = [StartPhoto(photo: photo)]
+        return attempt
+    }
+
     /// `pairings` answers each call for the machine's pairing in turn: the
     /// check before the write, then the one after its hop to the store.
     @Test(arguments: [[1, 1], [0, 1]])
@@ -55,6 +64,65 @@ struct StartReceiptTests {
         }
         #expect(result == nil)
         #expect(await store.pending(ref, pairing: old.pairing)?.input == original)
+    }
+
+    @Test func pairingChangeRollsBackOnlyTheNewInputAndKeepsThePendingStart() async throws {
+        let starts = PendingStarts(directory: directory.appending(path: "starts"))
+        let store = FirstInputs(directory: directory.appending(path: "firsts"), starts: starts)
+        let attempt = photoAttempt()
+        let pending = try #require(PendingStart(attempt))
+        try await starts.save(pending)
+        var answers = [old, new]
+        let result = await StartPairing.keep(
+            "fix the race", photos: attempt.photos.map(\.staged), for: ref,
+            after: attempt, incarnation: "life", in: store
+        ) { answers.removeFirst() }
+        #expect(result == nil)
+        #expect(await store.pending(ref, pairing: old.pairing) == nil)
+        #expect(await starts.all() == [pending])
+    }
+
+    @Test func aCorruptInputCannotRetireTheIntactPendingStart() async throws {
+        let starts = PendingStarts(directory: directory.appending(path: "starts"))
+        let root = directory.appending(path: "firsts")
+        let store = FirstInputs(directory: root, starts: starts)
+        let attempt = photoAttempt()
+        let pending = try #require(PendingStart(attempt))
+        try await starts.save(pending)
+        let result = try #require(await StartPairing.keep(
+            "fix the race", photos: attempt.photos.map(\.staged), for: ref,
+            after: attempt, incarnation: "life", in: store, current: { old }
+        ))
+        let ticket = try #require(result.ticket)
+        let files = FirstInputFiles(directory: root)
+        let record = try #require(files.read(ref))
+        let set = try #require(record.photoSet)
+        let payload = files.manifest(ref).deletingPathExtension().appendingPathExtension("photos")
+            .appending(path: set.id.uuidString).appending(path: "0")
+        try Data([9, 9, 9]).write(to: payload)
+        #expect(await !StartPairing.canHandoff(ticket, at: ref, after: attempt, firsts: store, current: { old }))
+        #expect(await starts.all() == [pending])
+        #expect(await starts.all().first?.photos == attempt.photos.map(\.staged))
+    }
+
+    @Test func replacingARecordInvalidatesItsRecoveryTicket() async throws {
+        let starts = PendingStarts(directory: directory.appending(path: "starts"))
+        let firsts = FirstInputs(directory: directory.appending(path: "firsts"))
+        var attempt = photoAttempt()
+        attempt.uncertain = true
+        let pending = try #require(PendingStart(attempt))
+        try await starts.save(pending)
+        let written = try #require(await StartPairing.keep(
+            "fix the race", photos: attempt.photos.map(\.staged), for: ref,
+            after: attempt, in: firsts, current: { old }
+        ))
+        let input = try #require(written.saved?.input)
+        try await firsts.keep(input, for: ref, pairing: old.pairing)
+        #expect(await !StartPairing.recoverUnbound(
+            attempt, at: ref, written: written, firsts: firsts, starts: starts, current: { old }
+        ))
+        #expect(await starts.all() == [pending])
+        #expect(await firsts.pending(ref, pairing: old.pairing)?.input == input)
     }
 
     @Test func theSamePairingKeepsItForRecovery() async throws {

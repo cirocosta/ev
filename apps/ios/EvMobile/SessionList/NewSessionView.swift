@@ -382,27 +382,28 @@ private extension NewSessionView {
 
     /// Replace only the saved payload selected for this attempt.
     func replaceCreatedDraft(_ id: String, draft: Draft, photos images: [StartPhoto]) async -> Bool {
-        if let saved = created, saved.attempt.id == id {
-            guard let pairing = saved.attempt.pairing,
-                  model.client(for: saved.attempt.machine)?.endpoint == pairing
-            else {
-                error = StartPairing.replaced
-                return false
+        guard var saved = created, saved.attempt.id == id else { return true }
+        let machine = saved.attempt.machine
+        guard let pairing = saved.attempt.pairing, model.client(for: machine)?.endpoint == pairing else {
+            error = StartPairing.replaced
+            return false
+        }
+        do {
+            let ref = SessionRef(server: machine, id: saved.session.id)
+            let ticket = try await FirstInputs.shared.replaceUnattempted(
+                saved.attempt, with: draft, photos: images, life: saved.session.incarnation,
+                at: ref, pairing: pairing.pairing
+            )
+            guard model.client(for: machine)?.endpoint == pairing else { throw StartRefusal(StartPairing.replaced) }
+            guard created?.attempt == saved.attempt else {
+                throw StartRefusal("The saved message changed. Review it in the session.")
             }
-            do {
-                try await FirstInputs.shared.replaceUnattempted(
-                    saved.attempt, with: draft, photos: images, life: saved.session.incarnation,
-                    at: SessionRef(server: saved.attempt.machine, id: saved.session.id), pairing: pairing.pairing
-                )
-                guard model.client(for: saved.attempt.machine)?.endpoint == pairing else {
-                    error = StartPairing.replaced
-                    return false
-                }
-            } catch {
-                self.error = ErrorText(error)?.summary ?? error.localizedDescription
-                return false
-            }
-            ResumePayload.useDraft(&created!.attempt, draft: draft, photos: images)
+            ResumePayload.useDraft(&saved.attempt, draft: draft, photos: images)
+            saved.attempt.firstInputTicket = ticket
+            created = saved
+        } catch {
+            self.error = ErrorText(error)?.summary ?? error.localizedDescription
+            return false
         }
         return true
     }
@@ -439,7 +440,13 @@ private extension NewSessionView {
                     return false
                 }
             }
-            ResumePayload.useDraft(&attempt!, draft: draft, photos: images)
+            guard attempt == saved else {
+                error = "The saved message changed. Review it in the session."
+                return false
+            }
+            var updated = saved
+            ResumePayload.useDraft(&updated, draft: draft, photos: images)
+            attempt = updated
         }
         return true
     }
@@ -590,7 +597,10 @@ private extension NewSessionView {
             let admitted = try await StartPairing.admitFirst(
                 attempt, session: session, client: client, current: { model.client(for: attempt.machine)?.endpoint }
             )
-            if admitted == .review {
+            switch admitted {
+            case let .ready(ticket):
+                attempt.firstInputTicket = ticket
+            case .review:
                 let ref = SessionRef(server: attempt.machine, id: session.id)
                 self.attempt = nil
                 resumeChoice = nil
@@ -785,16 +795,17 @@ private extension NewSessionView {
         let ref = SessionRef(server: machine, id: session.id)
         // the pairing it was sent on, or nothing: the draft stays.
         let current = { model.client(for: machine)?.endpoint }
-        // the photos are kept with the words before they go up, so an
-        // app ended during the upload still offers them.
-        guard let written = await StartPairing.keep(
-            message, photos: staged.map(\.staged), for: ref, after: done,
-            incarnation: session.incarnation.isEmpty ? nil : session.incarnation, current: current
-        ) else { return error = StartPairing.replaced }
-        guard written.kept else { throw StartRefusal("Could not keep your message. Your draft is still here.") }
-        let attachments = try await upload(staged, input: written.id, to: session, after: done)
+        guard done.pairing == current() else { return error = StartPairing.replaced }
+        if done.requiresFirstInput {
+            guard let ticket = done.firstInputTicket,
+                  await StartPairing.canHandoff(ticket, at: ref, after: done, current: current)
+            else {
+                throw StartRefusal("The saved message changed. Review it in the session.")
+            }
+        }
+        let attachments = try await upload(staged, input: done.firstInput, to: session, after: done)
         guard let landed = Started(
-            ref: ref, message: message, input: written.id, attachments: attachments,
+            ref: ref, message: message, input: done.firstInput, attachments: attachments,
             planning: sent?.mode == .plan, live: live,
             incarnation: session.incarnation.isEmpty ? nil : session.incarnation, planningReceipt: done.planningReceipt
         )
@@ -840,7 +851,19 @@ private extension NewSessionView {
             }
         #endif
         // its photos are marked in the inbox before the record goes.
-        await PendingStarts.shared.retire(server: done.machine, session: session.id)
+        guard let pairing = done.pairing, model.client(for: done.machine)?.endpoint == pairing else {
+            throw StartRefusal(StartPairing.replaced)
+        }
+        if done.requiresFirstInput {
+            guard let ticket = done.firstInputTicket, await FirstInputs.shared.isCurrent(ticket, at: ref),
+                  model.client(for: done.machine)?.endpoint == pairing
+            else {
+                throw StartRefusal("The saved message changed. Review it in the session.")
+            }
+        }
+        await PendingStarts.shared.retire(
+            server: done.machine, session: session.id, input: done.firstInput, pairing: pairing.pairing
+        )
         resumeChoice = nil
         #if DEBUG
             if PendingStarts.hold == "upload", !staged.isEmpty {

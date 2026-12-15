@@ -101,7 +101,25 @@ actor FirstInputs {
         var pairing: String
     }
 
+    struct StartTicket: Equatable {
+        fileprivate let ref: SessionRef
+        fileprivate let pairing: String
+        fileprivate let at: Date
+        fileprivate let metadata: FirstInput
+        fileprivate let revision: UUID
+        fileprivate let created: Bool
+    }
+
+    struct StartResult {
+        let id: String
+        let kept: Bool
+        let created: Bool
+        let saved: Kept?
+        let ticket: StartTicket?
+    }
+
     private let directory: URL
+    private var swept = false
     /// Photo starts kept from before their create request: settling the
     /// first message settles its start too.
     private let starts: PendingStarts?
@@ -144,7 +162,7 @@ actor FirstInputs {
     func startTracked(
         _ text: String, photos: [StagedPhoto], id: String, pairing: String, incarnation: String?,
         planningReceipt: SessionModel.PlanningReceipt?, requiresPlanning: Bool, for ref: SessionRef
-    ) -> (id: String, kept: Bool, created: Bool) {
+    ) -> StartResult {
         let input = FirstInput(
             id: id,
             text: text,
@@ -154,26 +172,31 @@ actor FirstInputs {
             requiresPlanning: requiresPlanning,
             attempted: incarnation == nil
         )
-        guard !input.isEmpty else { return (id, true, false) }
+        _ = files
+        let empty = StartResult(id: id, kept: true, created: false, saved: nil, ticket: nil)
+        let failed = StartResult(id: id, kept: false, created: false, saved: nil, ticket: nil)
+        guard !input.isEmpty else { return empty }
         do {
-            if let existing = files.read(ref) {
+            if var existing = files.read(ref) {
                 guard existing.pairing == pairing, existing.input.id == id,
-                      let saved = files.materialize(existing, at: ref) else { return (id, false, false) }
-                let matches = saved.input.text == text && saved.input.photos == photos
-                    && saved.input.requiresPlanning == requiresPlanning
-                return (id, matches, false)
+                      let saved = files.materialize(existing, at: ref),
+                      saved.input.text == text, saved.input.photos == photos,
+                      saved.input.requiresPlanning == requiresPlanning else { return failed }
+                if existing.photoSet == nil {
+                    existing = try files.write(saved, at: ref, verified: true)
+                }
+                return result(saved, record: existing, created: false)
             }
-            if FileManager.default.fileExists(atPath: files.manifest(ref).path(percentEncoded: false)) {
-                return (id, false, false)
-            }
-            try keep(input, for: ref, pairing: pairing)
-            return (id, true, true)
+            let saved = Kept(server: ref.server, session: ref.id, input: input, at: .now, pairing: pairing)
+            let record = try files.write(saved, at: ref, onlyNew: true)
+            return result(saved, record: record, created: true)
         } catch {
-            return (id, false, false)
+            return failed
         }
     }
 
     /// Replace only the payload that this still-unsubmitted start kept.
+    @discardableResult
     func replaceUnattempted(
         _ original: Attempt,
         with draft: Draft,
@@ -181,10 +204,11 @@ actor FirstInputs {
         life: String,
         at ref: SessionRef,
         pairing: String
-    ) throws {
+    ) throws -> StartTicket {
         guard !life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               original.prompt?.mode == draft.mode,
-              let kept = stored(ref), kept.pairing == pairing, kept.input.id == original.firstInput,
+              let record = files.read(ref), let kept = files.materialize(record, at: ref),
+              kept.pairing == pairing, kept.input.id == original.firstInput,
               kept.input.expectedIncarnation == life, !kept.input.attempted,
               kept.input.text == original.prompt?.message,
               kept.input.photos == original.photos.map(\.staged),
@@ -205,7 +229,10 @@ actor FirstInputs {
             requiresPlanning: kept.input.requiresPlanning,
             attempted: false
         )
-        try keep(input, for: ref, now: kept.at, pairing: pairing)
+        let replacement = Kept(server: kept.server, session: kept.session, input: input, at: kept.at, pairing: pairing)
+        let updated = try files.write(replacement, at: ref, verified: true)
+        guard let ticket = result(replacement, record: updated, created: false).ticket else { throw changedInput() }
+        return ticket
     }
 
     func confirmPlanning(
@@ -215,17 +242,13 @@ actor FirstInputs {
         at ref: SessionRef,
         pairing: String
     ) throws {
-        guard var record = files.read(ref) else { throw changedInput() }
-        let kept = record.kept
-        guard kept.pairing == pairing, kept.input.id == id,
-              kept.input.expectedIncarnation == life, kept.input.requiresPlanning,
-              kept.input.planningReceipt == nil || kept.input.planningReceipt == receipt
+        var record = try record(ref, id: id, life: life, pairing: pairing)
+        guard record.input.requiresPlanning,
+              record.input.planningReceipt == nil || record.input.planningReceipt == receipt
         else {
             throw EvError(status: 0, code: "first_input_changed", message: "The saved message changed.")
         }
-        var input = kept.input
-        input.planningReceipt = receipt
-        record.input = input
+        record.input.planningReceipt = receipt
         try files.update(record, at: ref)
     }
 
@@ -238,18 +261,13 @@ actor FirstInputs {
         at ref: SessionRef,
         pairing: String
     ) throws {
-        guard var record = files.read(ref) else { throw changedInput() }
-        let kept = record.kept
-        guard kept.pairing == pairing, kept.input.id == id,
-              kept.input.expectedIncarnation == life,
-              kept.input.text.trimmingCharacters(in: .whitespacesAndNewlines) == text,
-              kept.input.attachments == attachments, kept.input.planningReceipt == planningReceipt
+        var record = try record(ref, id: id, life: life, pairing: pairing)
+        guard record.input.text.trimmingCharacters(in: .whitespacesAndNewlines) == text,
+              record.input.attachments == attachments, record.input.planningReceipt == planningReceipt
         else {
             throw EvError(status: 0, code: "first_input_changed", message: "The saved message changed.")
         }
-        var input = kept.input
-        input.attempted = true
-        record.input = input
+        record.input.attempted = true
         try files.update(record, at: ref)
     }
 
@@ -270,7 +288,65 @@ actor FirstInputs {
     }
 
     /// The file's record for `ref`, whatever pairing kept it.
-    private var files: FirstInputFiles { FirstInputFiles(directory: directory) }
+    private var files: FirstInputFiles {
+        let files = FirstInputFiles(directory: directory)
+        if !swept {
+            swept = true
+            files.sweepOrphans()
+        }
+        return files
+    }
+
+    private func result(_ saved: Kept, record: FirstInputFiles.Record, created: Bool) -> StartResult {
+        guard let set = record.photoSet else {
+            return StartResult(id: saved.input.id, kept: false, created: false, saved: nil, ticket: nil)
+        }
+        var metadata = saved.input
+        metadata.photos = []
+        let ticket = StartTicket(
+            ref: SessionRef(server: saved.server, id: saved.session),
+            pairing: saved.pairing,
+            at: saved.at,
+            metadata: metadata,
+            revision: set.id,
+            created: created
+        )
+        return StartResult(id: saved.input.id, kept: true, created: created, saved: saved, ticket: ticket)
+    }
+
+    private func matches(_ record: FirstInputFiles.Record, ticket: StartTicket, ref: SessionRef) -> Bool {
+        ticket.ref == ref && record.photoSet?.id == ticket.revision
+            && record.pairing == ticket.pairing && record.at == ticket.at
+            && record.input.id == ticket.metadata.id && record.input.text == ticket.metadata.text
+            && record.input.expectedIncarnation == ticket.metadata.expectedIncarnation
+            && record.input.requiresPlanning == ticket.metadata.requiresPlanning
+    }
+
+    func isCurrent(_ ticket: StartTicket, at ref: SessionRef) -> Bool {
+        guard let record = files.read(ref) else { return false }
+        return matches(record, ticket: ticket, ref: ref)
+    }
+
+    /// Verify bytes at the handoff before another copy may be retired.
+    func isIntact(_ ticket: StartTicket, at ref: SessionRef) -> Bool {
+        guard let record = files.read(ref), matches(record, ticket: ticket, ref: ref) else { return false }
+        return files.isIntact(record, at: ref) && isCurrent(ticket, at: ref)
+    }
+
+    /// Undo only a newly created record that no one has changed.
+    func rollback(_ ticket: StartTicket, at ref: SessionRef) {
+        guard ticket.created, ticket.ref == ref else { return }
+        files.remove(ref) { record in
+            record.photoSet?.id == ticket.revision && record.pairing == ticket.pairing
+                && record.at == ticket.at && record.input == ticket.metadata
+        }
+    }
+
+    private func record(_ ref: SessionRef, id: String, life: String, pairing: String) throws -> FirstInputFiles.Record {
+        guard let record = files.read(ref), record.pairing == pairing, record.input.id == id,
+              record.input.expectedIncarnation == life else { throw changedInput() }
+        return record
+    }
 
     private func changedInput() -> EvError {
         EvError(status: 0, code: "first_input_changed", message: "The saved message changed.")
@@ -283,20 +359,15 @@ actor FirstInputs {
     /// Keep uploaded refs while retaining the original bytes until acceptance.
     /// Only while the file still holds that input, not a newer start's.
     func attach(_ attachments: [Attachment], to id: String, life: String, at ref: SessionRef, pairing: String) throws {
-        guard var record = files.read(ref) else { throw changedInput() }
-        let kept = record.kept
-        guard !life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, kept.pairing == pairing,
-              kept.input.id == id,
-              kept.input.expectedIncarnation == life,
-              (record.photoSet?.photos.count ?? kept.input.photos.count) == attachments.count,
-              kept.input.attachments.isEmpty || kept.input.attachments == attachments,
-              !kept.input.attempted || kept.input.attachments == attachments
+        var record = try record(ref, id: id, life: life, pairing: pairing)
+        guard !life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              (record.photoSet?.photos.count ?? record.input.photos.count) == attachments.count,
+              record.input.attachments.isEmpty || record.input.attachments == attachments,
+              !record.input.attempted || record.input.attachments == attachments
         else {
             throw EvError(status: 0, code: "first_input_changed", message: "The saved message changed.")
         }
-        var input = kept.input
-        input.attachments = attachments
-        record.input = input
+        record.input.attachments = attachments
         try files.update(record, at: ref)
     }
 
@@ -305,7 +376,8 @@ actor FirstInputs {
         forDraft: Bool, at ref: SessionRef, pairing: String
     ) throws -> FirstInput {
         guard !life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let kept = stored(ref), kept.pairing == pairing, kept.input == original,
+              var record = files.read(ref), let kept = files.materialize(record, at: ref),
+              kept.pairing == pairing, kept.input == original,
               forDraft || kept.input.expectedIncarnation == life,
               forDraft || kept.input.attachments.isEmpty || kept.input.attachments == attachments
         else {
@@ -317,13 +389,10 @@ actor FirstInputs {
         } else {
             input.attachments = attachments
         }
-        guard var record = files.read(ref) else { throw changedInput() }
-        if record.photoSet == nil {
-            record.input = input
+        if forDraft {
+            record.input.draftCopy = input.draftCopy
         } else {
-            var metadata = input
-            metadata.photos = []
-            record.input = metadata
+            record.input.attachments = input.attachments
         }
         try files.update(record, at: ref)
         return input
@@ -331,19 +400,11 @@ actor FirstInputs {
 
     /// Persist the guard before the first request can leave the phone.
     func pin(_ incarnation: String, input id: String, at ref: SessionRef, pairing: String) throws {
-        guard var record = files.read(ref) else { throw changedInput() }
-        var kept = record.kept
-        guard kept.pairing == pairing, kept.input.id == id,
-              kept.input.expectedIncarnation == nil || kept.input.expectedIncarnation == incarnation
-        else { throw EvError(
-            status: 0,
-            code: "first_input_changed",
-            message: "Could not keep the first message's session identity"
-        ) }
-        var input = kept.input
-        input.expectedIncarnation = incarnation
-        kept = Kept(server: kept.server, session: kept.session, input: input, at: kept.at, pairing: kept.pairing)
-        record.input = kept.input
+        guard var record = files.read(ref),
+              record.pairing == pairing, record.input.id == id,
+              record.input.expectedIncarnation == nil || record.input.expectedIncarnation == incarnation
+        else { throw changedInput() }
+        record.input.expectedIncarnation = incarnation
         try files.update(record, at: ref)
     }
 
@@ -362,14 +423,9 @@ actor FirstInputs {
         if let starts, await !starts.settle(server: ref.server, session: ref.id, input: id) {
             return
         }
-        guard let kept = files.read(ref), kept.input.id == id,
-              expectedIncarnation.map({ kept.input.expectedIncarnation == $0 }) ?? true
-        else { return }
-        do {
-            try FileManager.default.removeItem(at: files.manifest(ref))
-            files.cleanup(ref)
-        } catch {
-            return
+        files.remove(ref) { record in
+            record.input.id == id
+                && (expectedIncarnation.map { record.input.expectedIncarnation == $0 } ?? true)
         }
     }
 }

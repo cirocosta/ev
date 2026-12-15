@@ -62,21 +62,32 @@ struct PendingStartTests {
         let firsts = FirstInputs(directory: firstsDirectory)
         let starts = PendingStarts(directory: directory)
         try await starts.save(try #require(PendingStart(attempt)))
-        _ = await firsts.start(attempt.prompt!.message, photos: attempt.photos.map(\.staged), id: attempt.firstInput,
-                               pairing: pairing.pairing, requiresPlanning: true, for: ref)
+        let written = try #require(await StartPairing.keep(
+            attempt.prompt!.message, photos: attempt.photos.map(\.staged), for: ref,
+            after: attempt, in: firsts, current: { pairing }
+        ))
         let other = Endpoint(baseURL: server, token: "other", pairing: "other")
-        #expect(await !StartPairing.recoverUnbound(attempt, at: ref, firsts: firsts, starts: starts, current: { other }))
-        #expect(await starts.retire(server: server, session: attempt.id, input: attempt.firstInput, pairing: "other") == nil)
+        #expect(await !StartPairing.recoverUnbound(
+            attempt, at: ref, written: written, firsts: firsts, starts: starts, current: { other }
+        ))
+        #expect(await starts.retire(
+            server: server, session: attempt.id, input: attempt.firstInput, pairing: "other"
+        ) == nil)
         #expect(await starts.all().count == 1)
-        #expect(await StartPairing.recoverUnbound(attempt, at: ref, firsts: firsts, starts: starts, current: { pairing }))
-        let recovered = try #require(await FirstInputs(directory: firstsDirectory).pending(ref, pairing: pairing.pairing)?.input)
+        #expect(await StartPairing.recoverUnbound(
+            attempt, at: ref, written: written, firsts: firsts, starts: starts, current: { pairing }
+        ))
+        let reopened = FirstInputs(directory: firstsDirectory)
+        let recovered = try #require(await reopened.pending(ref, pairing: pairing.pairing)?.input)
         #expect(recovered.expectedIncarnation == nil && recovered.attempted)
         #expect(recovered.text == attempt.prompt?.message && recovered.photos == attempt.photos.map(\.staged))
         #expect(await starts.all().isEmpty)
         let started = Started(ref: ref, message: "", pairing: pairing, recovers: true)
-        let model = SessionModel(client: EvClient(endpoint: pairing), id: started.ref.id, info: nil,
-                                 first: started.message, firstID: started.input, recovers: started.recovers, firsts: firsts,
-                                 submit: { _ in Issue.record("recovery must not send by itself") })
+        let model = SessionModel(
+            client: EvClient(endpoint: pairing), id: started.ref.id, info: nil,
+            first: started.message, firstID: started.input, recovers: started.recovers, firsts: firsts,
+            submit: { _ in Issue.record("recovery must not send by itself") }
+        )
         await model.recoverFirst()
         #expect(model.recovered == recovered)
         #expect(model.outgoing.isEmpty)

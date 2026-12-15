@@ -113,6 +113,8 @@ struct Attempt: Equatable {
     /// across a relaunch, is still one input.
     var firstInput = EvID.make()
     var planningReceipt: SessionModel.PlanningReceipt?
+    /// The verified first-input record for the current created session.
+    var firstInputTicket: FirstInputs.StartTicket?
     /// A goal retry may target only the life returned by its first create.
     var goalIncarnation: String?
     /// The GitHub issues the request carries, frozen with it: a retry or
