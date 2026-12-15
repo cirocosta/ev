@@ -20,7 +20,13 @@ use crate::workbench::solve_viewport;
 
 #[derive(Clone, Copy)]
 enum Destination {
-    Append(PaneId, bool),
+    Append(PaneId),
+    Insert {
+        pane: PaneId,
+        before: Option<Resource>,
+        cue: Rect,
+        clip: Rect,
+    },
     Split(Split),
 }
 
@@ -75,17 +81,14 @@ struct Caption {
     chunk: Chunk,
 }
 
+fn strip_node(pane: PaneId) -> Id {
+    [Id::new("pane-root"), Id::new("tabs-bar"), Id::new("tabs")]
+        .into_iter()
+        .fold(pane_scope(pane), Id::within)
+}
+
 fn tab_node(pane: PaneId, local: Id) -> Id {
-    let mut scope = pane_scope(pane);
-    for id in [
-        Id::new("pane-root"),
-        Id::new("tabs-bar"),
-        Id::new("tabs"),
-        local,
-    ] {
-        scope = Id::within(scope, id);
-    }
-    scope
+    Id::within(strip_node(pane), local)
 }
 
 fn destination(
@@ -94,6 +97,7 @@ fn destination(
     point: Point,
     source: PaneId,
     resource: Resource,
+    local_tab: impl Fn(Resource) -> Option<Id>,
 ) -> Option<Destination> {
     let mut node = geometry.hit(point)?;
     loop {
@@ -110,7 +114,43 @@ fn destination(
                 return None;
             }
             if point.y < rect.y + height::STRIP {
-                return (pane.id() != source).then_some(Destination::Append(pane.id(), true));
+                let strip = geometry.get(strip_node(pane.id()))?;
+                let clip = strip.rect().intersect(strip.clip());
+                if !clip.contains(point) {
+                    return None;
+                }
+                let mut before = None;
+                let mut edge = clip.x;
+                for &tab in pane.tabs().iter().filter(|&&tab| tab != resource) {
+                    let Some(node) =
+                        local_tab(tab).and_then(|id| geometry.get(tab_node(pane.id(), id)))
+                    else {
+                        continue;
+                    };
+                    let rect = node.rect().intersect(clip);
+                    if rect.is_empty() {
+                        // If the next tab is entirely to the right, the
+                        // visible end is an insertion point, not necessarily append.
+                        if node.rect().x >= clip.max().x {
+                            before = Some(tab);
+                            break;
+                        }
+                        continue;
+                    }
+                    if point.x < rect.x + rect.w / 2.0 {
+                        before = Some(tab);
+                        edge = rect.x;
+                        break;
+                    }
+                    edge = rect.max().x;
+                }
+                let x = edge.clamp(clip.x, (clip.max().x - 2.0).max(clip.x));
+                return Some(Destination::Insert {
+                    pane: pane.id(),
+                    before,
+                    cue: Rect::new(x, rect.y + 5.0, 2.0, height::STRIP - 10.0),
+                    clip,
+                });
             }
             let body = body_rect(rect);
             return if let Some((axis, side)) = split_edge(body, point) {
@@ -123,7 +163,7 @@ fn destination(
                         extent: axis.extent(rect),
                     }))
             } else {
-                (pane.id() != source).then_some(Destination::Append(pane.id(), false))
+                (pane.id() != source).then_some(Destination::Append(pane.id()))
             };
         }
         node = geometry.node(node.parent()?)?;
@@ -161,11 +201,33 @@ impl Desk {
     pub(crate) fn dragging_pane(&self) -> Option<PaneId> {
         self.tab_drag.as_ref().map(|drag| drag.source)
     }
+    pub(crate) fn drag_scroll_pointer(&self) -> Option<Point> {
+        let drag = self.tab_drag.as_ref()?;
+        (drag.active && !drag.released && self.workbench.viewport.contains(drag.pointer))
+            .then_some(drag.pointer)
+    }
+
     fn can_drag_pane(&self) -> bool {
         !self.covered()
             && self.preview.is_none()
             && self.palette.is_none()
             && !self.expansion.blocked()
+    }
+
+    fn tab_drop_target(
+        &self,
+        geometry: Geometry<'_>,
+        point: Point,
+        drag: &TabDrag,
+    ) -> Option<Destination> {
+        destination(
+            &self.panes,
+            geometry,
+            point,
+            drag.source,
+            drag.resource,
+            |tab| titlebar::drag_tab(&self.tabs, (&self.views, &self.pages), tab).map(|(id, _)| id),
+        )
     }
 
     pub(crate) fn pane_drag_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
@@ -214,23 +276,17 @@ impl Desk {
                 }
             }
             Event::Pointer(pointer) => {
-                if let Some(drag) = &mut self.tab_drag {
-                    if drag.released {
-                        return;
+                if let Some(mut drag) = self.tab_drag.take() {
+                    if !drag.released {
+                        drag.pointer = Point::new(pointer.position.0, pointer.position.1);
+                        if pointer.kind == PointerKind::Up
+                            && pointer.button.is_none_or(|button| button == Button::Left)
+                        {
+                            drag.target = self.tab_drop_target(cx.geometry(), drag.pointer, &drag);
+                            drag.released = true;
+                        }
                     }
-                    drag.pointer = Point::new(pointer.position.0, pointer.position.1);
-                    if pointer.kind == PointerKind::Up
-                        && pointer.button.is_none_or(|button| button == Button::Left)
-                    {
-                        drag.target = destination(
-                            &self.panes,
-                            cx.geometry(),
-                            drag.pointer,
-                            drag.source,
-                            drag.resource,
-                        );
-                        drag.released = true;
-                    }
+                    self.tab_drag = Some(drag);
                 }
             }
             Event::Scroll(scroll) => {
@@ -261,16 +317,11 @@ impl Desk {
             drag.active = true;
             if native.ended {
                 if let Some(target) = drag.target.filter(|_| drag.released) {
-                    let pane = match target {
-                        Destination::Append(pane, _) | Destination::Split(Split { pane, .. }) => {
-                            pane
-                        }
-                    };
-                    if self.panes.pane(pane).is_none() {
-                        return;
-                    }
                     let changed = match target {
-                        Destination::Append(pane, _) => self.panes.place(pane, drag.resource),
+                        Destination::Append(pane) => self.panes.place(pane, drag.resource),
+                        Destination::Insert { pane, before, .. } => {
+                            self.panes.insert_tab(pane, drag.resource, before)
+                        }
                         Destination::Split(split) => split
                             .apply(&mut self.panes, &self.workbench.layout, drag.resource)
                             .is_some(),
@@ -302,13 +353,7 @@ impl Desk {
             let target = if drag.released {
                 drag.target
             } else {
-                destination(
-                    &self.panes,
-                    cx.geometry(),
-                    drag.pointer,
-                    drag.source,
-                    drag.resource,
-                )
+                self.tab_drop_target(cx.geometry(), drag.pointer, &drag)
             };
             if let Some((rect, clip)) =
                 target.and_then(|target| self.drag_cue(cx, target, drag.resource))
@@ -348,15 +393,10 @@ impl Desk {
         resource: Resource,
     ) -> Option<(Rect, Rect)> {
         match target {
-            Destination::Append(pane, strip) => {
+            Destination::Insert { cue, clip, .. } => Some((cue, clip)),
+            Destination::Append(pane) => {
                 let node = cx.geometry().get(pane_node(pane))?;
-                let mut rect = node.rect();
-                if strip {
-                    rect.h = height::STRIP;
-                } else {
-                    rect = body_rect(rect);
-                }
-                Some((rect, node.clip()))
+                Some((body_rect(node.rect()), node.clip()))
             }
             Destination::Split(split) => {
                 let viewport = self.workbench.viewport;

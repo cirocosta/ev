@@ -1083,7 +1083,19 @@ fn context_labels_a_compaction_summary_and_aligns_retained_origins() {
         "session_context",
         json!({"section":"messages","limit":20}),
     ));
-    session.submit("client", input("second request")).unwrap();
+    let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    let stored = session.put_blob(gif).unwrap();
+    let mut other_gif = gif.to_vec();
+    other_gif[16] = 0x80;
+    let other = session.put_blob(&other_gif).unwrap();
+    let mut request = input("second request");
+    request.attachments = serde_json::from_value(json!([{
+        "ref":other["ref"],"name":"second.gif"
+    }, {
+        "ref":stored["ref"],"name":"clipboard.png","mime":"image/png","size":0
+    }]))
+    .unwrap();
+    session.submit("client", request).unwrap();
     idle_after_turns(&session, 2);
     let page: Value = serde_json::from_str(text(&result_of(&session, "context"), "text")).unwrap();
     let messages = page["messages"].as_array().unwrap();
@@ -1095,6 +1107,15 @@ fn context_labels_a_compaction_summary_and_aligns_retained_origins() {
         .find(|m| text(m, "text") == "second request")
         .unwrap();
     assert_eq!(second["origin"], "human");
+    assert_eq!(second["attachments"], 2);
+    assert_eq!(
+        second["attachment_descriptors"],
+        json!([{
+            "ref":other["ref"],"name":"second.gif","mime":"image/gif","size":other_gif.len()
+        }, {
+            "ref":stored["ref"],"name":"clipboard.png","mime":"image/gif","size":gif.len()
+        }])
+    );
     assert!(messages.iter().all(|m| text(m, "text") != "first request"));
 }
 

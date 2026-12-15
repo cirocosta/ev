@@ -421,6 +421,48 @@ impl Arrangement {
         true
     }
 
+    fn insertion_slot(&self, target: PaneId, before: Option<Resource>) -> Option<(usize, usize)> {
+        let at = self.index(target)?;
+        let tabs = &self.panes[at].tabs;
+        let slot = match before {
+            Some(next) => tabs.iter().position(|tab| *tab == next)?,
+            None => tabs.len(),
+        };
+        Some((at, slot))
+    }
+
+    /// Moves a live tab before a stable neighbor, or to the strip's end.
+    /// A stale neighbor rejects the drop without changing placement or focus.
+    pub(crate) fn insert_tab(
+        &mut self,
+        target: PaneId,
+        resource: Resource,
+        before: Option<Resource>,
+    ) -> bool {
+        let Some(source) = self.placement(resource) else {
+            return false;
+        };
+        if before == Some(resource) || self.insertion_slot(target, before).is_none() {
+            return false;
+        }
+        if source != target {
+            self.place(target, resource);
+        }
+        let (at, to) = self.insertion_slot(target, before).expect("validated slot");
+        let tabs = &mut self.panes[at].tabs;
+        let from = tabs
+            .iter()
+            .position(|tab| *tab == resource)
+            .expect("placed tab");
+        let to = to - usize::from(from < to);
+        if from != to {
+            tabs.remove(from);
+            tabs.insert(to, resource);
+        }
+        self.select(resource);
+        true
+    }
+
     /// Moves or opens beside the originating pane: the next pane, or a new
     /// pane when the origin is last. Empty sources then disappear.
     pub fn beside(&mut self, origin: PaneId, resource: Resource) -> Option<PaneId> {

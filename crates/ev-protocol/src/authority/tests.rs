@@ -634,6 +634,90 @@ fn rejected_input_delivery_preserves_queue_and_full_history() {
 }
 
 #[test]
+fn delivered_attachment_lookup_survives_a_long_suffix_and_compaction() {
+    let early = "a".repeat(64);
+    let repeated = "b".repeat(64);
+    let undelivered = "c".repeat(64);
+    let mut live = AuthoritativeState::default();
+    let mut replay = AuthoritativeState::default();
+    let mut append = |kind, key, body| {
+        let raw = event(&live, kind, key, body);
+        let line = Bytes::from(serde_json::to_vec(&raw).unwrap());
+        live.apply_line(&raw, &line).unwrap();
+        replay
+            .apply_text(std::str::from_utf8(&line).unwrap(), &line)
+            .unwrap();
+    };
+    append("session", "session", json!({"id":"s","cwd":"/work"}));
+    append("turn.start", "turn_start", json!({"id":"t"}));
+    for (id, attachments) in [
+        (
+            "first",
+            json!([
+                {"ref":early,"mime":"image/gif"},
+                {"ref":repeated,"mime":"image/jpeg"}
+            ]),
+        ),
+        (
+            "second",
+            json!([
+                {"ref":repeated,"mime":"image/png"},
+                {"ref":repeated,"mime":"image/gif"}
+            ]),
+        ),
+    ] {
+        append(
+            "input",
+            "input",
+            json!({"id":id,"mode":"queue","text":id,"attachments":attachments}),
+        );
+        append(
+            "message",
+            "message",
+            json!({"role":"user","input":id,"text":id,"attachments":attachments}),
+        );
+    }
+    append(
+        "input",
+        "input",
+        json!({"id":"waiting","mode":"queue","text":"waiting",
+        "attachments":[{"ref":undelivered,"mime":"image/png"}]}),
+    );
+    const SUFFIX: usize = 1024;
+    for i in 0..SUFFIX {
+        append(
+            "message",
+            "message",
+            json!({"role":"assistant","text":format!("reply {i}")}),
+        );
+    }
+    append(
+        "compact",
+        "compact",
+        json!({"start":SUFFIX + 2,"summary":"earlier"}),
+    );
+
+    for state in [&live, &replay] {
+        assert_eq!(state.delivered_attachment_mime(&early), Some("image/gif"));
+        assert_eq!(
+            state.delivered_attachment_mime(&repeated),
+            Some("image/png")
+        );
+        assert_eq!(state.delivered_attachment_mime(&undelivered), None);
+        assert!(
+            state.message_records()[..2]
+                .iter()
+                .all(MessageRecord::has_human_attachments)
+        );
+        assert!(
+            !state.message_records()[2..]
+                .iter()
+                .any(MessageRecord::has_human_attachments)
+        );
+    }
+}
+
+#[test]
 fn a_compaction_request_clears_a_pause_and_retires_by_discard() {
     let mut s = state();
     start(&mut s);
@@ -742,7 +826,7 @@ fn strict_memory_and_voice_reject_viewer_tolerated_corruption() {
 fn repeated_skills_share_only_exact_messages_within_the_selected_history() {
     let line = |text: &str| {
         let line = format!(r#"{{"message":{{"skill":"a","role":"user","text":"{text}"}}}}"#);
-        MessageRecord(Retained::Line(Bytes::from(line)), None)
+        MessageRecord(Retained::Line(Bytes::from(line)), None, false)
     };
     let mut records = vec![
         line("apple"),

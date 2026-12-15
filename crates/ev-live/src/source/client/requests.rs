@@ -222,10 +222,11 @@ fn goal_command(goal: GoalCommand) -> Wire {
             id,
             objective,
             token_budget: None,
+            expect: None,
         }),
         GoalCommand::Edit { objective } => Wire::GoalEdit(command::GoalEdit {
             objective,
-            token_budget: None,
+            ..Default::default()
         }),
         GoalCommand::Pause => Wire::GoalPause(command::Empty {}),
         GoalCommand::Resume => Wire::GoalResume(command::Empty {}),
