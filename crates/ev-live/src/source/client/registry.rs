@@ -407,6 +407,12 @@ impl Registry {
             .map(|known| known.client.clone())
     }
 
+    pub(super) fn client_on_route(&self, machine: &str, route: &Routed) -> Option<Client> {
+        let state = self.state.lock();
+        let known = state.machines.get(machine)?;
+        Arc::ptr_eq(&known.current, &route.current).then(|| known.client.clone())
+    }
+
     /// The names of the machines held.
     pub(super) fn names(&self) -> Vec<Arc<str>> {
         self.state.lock().machines.keys().cloned().collect()

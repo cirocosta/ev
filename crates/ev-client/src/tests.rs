@@ -1789,20 +1789,29 @@ fn guarded_uploads_use_the_distinct_route_and_never_fall_back() {
     );
     assert_eq!(asynchronous[0].0, blocking[0].0);
     assert_eq!(asynchronous[0].2, blocking[0].2);
-    assert!(matches!(
-        client.upload_guarded("s1", " ", "image/png", b"x", &mut |_| {}),
-        Err(Error::Invalid(_))
-    ));
-    assert!(matches!(
-        block_on(transport.upload_guarded(
-            "s1",
-            "",
-            "image/png",
-            std::sync::Arc::from(&b"x"[..]),
-            |_| {}
-        )),
-        Err(Error::Invalid(_))
-    ));
+    for (session, incarnation) in [
+        ("s1", ""),
+        ("s1", " "),
+        ("s1", "."),
+        ("s1", ".."),
+        (".", "life"),
+        ("..", "life"),
+    ] {
+        assert!(matches!(
+            client.upload_guarded(session, incarnation, "image/png", b"x", &mut |_| {}),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            block_on(transport.upload_guarded(
+                session,
+                incarnation,
+                "image/png",
+                std::sync::Arc::from(&b"x"[..]),
+                |_| {}
+            )),
+            Err(Error::Invalid(_))
+        ));
+    }
     for asynchronous in [false, true] {
         let (client, task) = raw_server(vec![(404, "not found".into())]);
         let result = if asynchronous {

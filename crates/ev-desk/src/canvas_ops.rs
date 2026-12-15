@@ -22,7 +22,7 @@ static NEXT_CANVAS: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Exported(Result<Exported, String>),
-    Uploaded(Result<Attachment, UploadError>),
+    Uploaded(Result<Attachment, UploadError>, ev_live::SubmitBinding),
     Local(Result<Arc<ev_raster::prepare::Prepared>, String>),
     Glyphs(crate::canvas::WarmReply),
 }
@@ -364,12 +364,16 @@ impl Desk {
         let ticket = canvas.ticket;
         let inbox = Arc::clone(&self.inbox);
         let waker = self.cx.waker.clone();
-        self.wiring.hub().upload(
-            canvas.key().expect("session drawing"),
+        let key = canvas.key().expect("session drawing");
+        let binding = self.wiring.hub().submit_binding(key);
+        let sent = binding.clone();
+        self.wiring.hub().upload_bound(
+            key,
             image,
+            binding,
             |_| {},
             move |result| {
-                inbox.push(Mail::Canvas(ticket, Answer::Uploaded(result)), &waker);
+                inbox.push(Mail::Canvas(ticket, Answer::Uploaded(result, sent)), &waker);
             },
         );
         self.again = true;
@@ -397,6 +401,11 @@ impl Desk {
         if !self.canvas_target_ready() {
             return;
         }
+        let current_owner = self
+            .canvas
+            .as_ref()
+            .and_then(|canvas| canvas.key())
+            .map(|key| self.wiring.hub().submit_binding(key));
         let canvas = self.canvas.as_mut().expect("current drawing");
         match answer {
             Answer::Exported(result) if matches!(canvas.save, Save::Exporting) => match result {
@@ -417,12 +426,24 @@ impl Desk {
                     Err(why) => canvas.save = Save::Failed { why, retry: None },
                 }
             }
-            Answer::Uploaded(result) if matches!(canvas.save, Save::Uploading(_)) => {
+            Answer::Uploaded(result, binding) if matches!(canvas.save, Save::Uploading(_)) => {
                 let Save::Uploading(export) = std::mem::take(&mut canvas.save) else {
                     unreachable!("the canvas is uploading")
                 };
                 match result {
-                    Ok(attachment) => self.finish_canvas_upload(export, attachment),
+                    Ok(attachment)
+                        if current_owner
+                            .as_ref()
+                            .is_some_and(|current| binding.same_owner(current)) =>
+                    {
+                        self.finish_canvas_upload(export, attachment, binding)
+                    }
+                    Ok(_) => {
+                        canvas.save = Save::Failed {
+                            why: "The session owner changed; retry the image.".into(),
+                            retry: Some(export),
+                        }
+                    }
                     Err(error) => {
                         canvas.save = Save::Failed {
                             why: error.to_string(),
@@ -462,7 +483,12 @@ impl Desk {
         false
     }
 
-    fn finish_canvas_upload(&mut self, export: Exported, mut attachment: Attachment) {
+    fn finish_canvas_upload(
+        &mut self,
+        export: Exported,
+        mut attachment: Attachment,
+        binding: ev_live::SubmitBinding,
+    ) {
         let Some(canvas) = &self.canvas else {
             return;
         };
@@ -473,7 +499,7 @@ impl Desk {
         {
             let chips = &mut tab.data.composer.attach;
             if let Some(original) = canvas.replacing() {
-                if let Some(chip) = chips.replace_image(original, attachment) {
+                if let Some(chip) = chips.replace_image(original, attachment, binding) {
                     let key = icon_key(original.id);
                     let pictures = self.pictures.store();
                     chip.icon = export.icon.is_some_and(|icon| {
@@ -486,7 +512,7 @@ impl Desk {
                     }
                 }
             } else {
-                chips.ready_drawing(attachment);
+                chips.ready_drawing(attachment, binding);
             }
         }
         self.close_canvas();

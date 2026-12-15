@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use ev_live::UploadError;
+use ev_live::{SubmitBinding, UploadError};
 use ev_protocol::Attachment;
 use ev_raster::prepare::{self, Prepared};
 
@@ -95,6 +95,7 @@ pub struct Chip {
     ticket: u64,
     source: Source,
     prepared: Option<Arc<Prepared>>,
+    owner: Option<SubmitBinding>,
     /// Set when the chip goes: a worker that has not begun skips it.
     cancel: Arc<AtomicBool>,
 }
@@ -258,9 +259,10 @@ impl Attachments {
         self.content_revision
     }
 
-    pub(crate) fn ready_drawing(&mut self, attachment: Attachment) {
+    pub(crate) fn ready_drawing(&mut self, attachment: Attachment, owner: SubmitBinding) {
         let name = attachment.name.clone();
-        self.stage(&name, State::Ready(attachment), false);
+        let id = self.stage(&name, State::Ready(attachment), false);
+        self.chip_mut(id).owner = Some(owner);
     }
 
     pub(crate) fn ready_image(&self, id: u64) -> Option<(&Attachment, ReadyImage)> {
@@ -284,8 +286,10 @@ impl Attachments {
         &mut self,
         original: &ReadyImage,
         attachment: Attachment,
+        owner: SubmitBinding,
     ) -> Option<&mut Chip> {
         let chip = self.chips.iter_mut().find(|chip| original.matches(chip))?;
+        chip.owner = Some(owner);
         chip.detail = fmt::bytes(attachment.size);
         chip.state = State::Ready(attachment);
         chip.ticket = ticket();
@@ -318,6 +322,7 @@ impl Attachments {
             ticket: ticket(),
             source: Source::Bytes(Arc::default()),
             prepared: None,
+            owner: None,
             cancel: Arc::default(),
         });
         self.saved_revision += 1;
@@ -459,6 +464,7 @@ impl Attachments {
             ticket,
             source: source.clone(),
             prepared: None,
+            owner: None,
             cancel: Arc::clone(&cancel),
         });
         self.saved_revision += 1;
@@ -534,6 +540,44 @@ impl Attachments {
         reply
     }
 
+    #[cfg(feature = "probe")]
+    pub(crate) fn bind_staged(&mut self, id: u64, owner: SubmitBinding) {
+        self.chip_mut(id).owner = Some(owner);
+    }
+
+    pub(crate) fn bind_upload(&mut self, ticket: u64, owner: SubmitBinding) {
+        if let Some(chip) = self.by_ticket(ticket) {
+            chip.owner = Some(owner);
+        }
+    }
+
+    pub(crate) fn upload_owner_matches(&self, ticket: u64, owner: &SubmitBinding) -> bool {
+        self.chips
+            .iter()
+            .find(|chip| chip.ticket == ticket)
+            .and_then(|chip| chip.owner.as_ref())
+            .is_some_and(|binding| binding.same_owner(owner))
+    }
+
+    pub(crate) fn ready_for(&mut self, owner: &SubmitBinding) -> Result<Vec<Attachment>, String> {
+        self.ready()?;
+        let mut changed = false;
+        for chip in &mut self.chips {
+            if chip
+                .owner
+                .as_ref()
+                .is_none_or(|binding| !binding.same_owner(owner))
+            {
+                chip.fail("The session owner changed; retry or remove this image.".into());
+                changed = true;
+            }
+        }
+        if changed {
+            return Err("The session owner changed; retry or remove the images.".into());
+        }
+        self.ready()
+    }
+
     /// The upload of the step `ticket` sent `percent` of the image.
     pub fn progress(&mut self, ticket: u64, percent: u8) {
         if let Some(chip) = self.by_ticket(ticket)
@@ -560,8 +604,6 @@ impl Attachments {
                 attachment.name.clone_from(&chip.name);
                 chip.detail = fmt::bytes(attachment.size);
                 chip.state = State::Ready(attachment);
-                // the server holds it now
-                chip.prepared = None;
             }
             Err(error) => {
                 // the old viewer's words (`attaching.rs:640`)

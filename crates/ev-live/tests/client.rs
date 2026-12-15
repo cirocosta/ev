@@ -731,6 +731,7 @@ fn id(n: usize) -> String {
 fn fork_routes_to_source_machine_and_can_create_an_idle_target() {
     let local = FakeServer::start("alpha");
     let remote = FakeServer::start("ssh:beta");
+    remote.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     local.set_machines(vec![
         machine("alpha", true, None),
         machine("ssh:beta", false, Some(remote.path())),
@@ -743,6 +744,9 @@ fn fork_routes_to_source_machine_and_can_create_an_idle_target() {
         target: target.clone(),
         seq: 37,
         created: false,
+        source_incarnation: Some("source-life".into()),
+        source_binding: None,
+        incarnation: Some("fork-life".into()),
         input: None,
     };
     let send = || {
@@ -775,27 +779,30 @@ fn fork_routes_to_source_machine_and_can_create_an_idle_target() {
     assert_eq!(posts.len(), 3);
     for post in posts {
         assert_eq!(post.path, route);
-        assert_eq!(post.body, serde_json::json!({"id": target, "seq": 37}));
+        assert_eq!(
+            post.body,
+            serde_json::json!({"id": target, "seq": 37, "expected_incarnation": "source-life"})
+        );
     }
 }
 
 #[test]
 fn fork_reports_uncertain_first_input_and_retries_once_with_the_frozen_identity() {
     let server = FakeServer::start("alpha");
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     let rig = rig(config(&server));
     let source = key("alpha", &id(1));
     let target = id(2);
     let input = id(3);
-    server.set_journal(&target, vec![]);
+    server.set_journal(&target, idle_journal("fork-life"));
     let forks = format!("/v1/sessions/{}/forks", source.id);
-    let blobs = format!("/v1/sessions/{target}/blobs");
+    let blobs = format!("/v1/sessions/{target}/incarnations/fork-life/blobs");
     let commands = format!("/v1/sessions/{target}/commands");
-    server.set_route(
-        "POST",
-        &forks,
-        200,
-        session(&target, "fork", "idle", "2026-10-18T12:00:00Z"),
-    );
+    server.set_route("POST", &forks, 200, {
+        let mut info = session(&target, "fork", "idle", "2026-10-18T12:00:00Z");
+        info["incarnation"] = "fork-life".into();
+        info
+    });
     server.set_route(
         "POST",
         &blobs,
@@ -806,6 +813,9 @@ fn fork_reports_uncertain_first_input_and_retries_once_with_the_frozen_identity(
         target: target.clone(),
         seq: 12,
         created,
+        source_incarnation: Some("source-life".into()),
+        source_binding: None,
+        incarnation: Some("fork-life".into()),
         input: Some(ForkInput {
             id: input.clone(),
             text: String::new(),
@@ -829,14 +839,14 @@ fn fork_reports_uncertain_first_input_and_retries_once_with_the_frozen_identity(
         });
         rx.recv_timeout(WAIT).unwrap().unwrap()
     };
-    server.fault([Fault::Drop]);
+    server.fault([Fault::Drop, Fault::Drop, Fault::Drop]);
     let result = send(false);
     assert_eq!(result.target, key("alpha", &target));
     assert!(result.first_input.unwrap_err().is_uncertain());
     assert_eq!(
         server.commands(&target).len(),
-        1,
-        "do not silently replay input"
+        3,
+        "bounded retries keep the frozen input"
     );
     assert_eq!(send(true).first_input, Ok(()));
 
@@ -846,18 +856,152 @@ fn fork_reports_uncertain_first_input_and_retries_once_with_the_frozen_identity(
             .iter()
             .map(|post| post.path.as_str())
             .collect::<Vec<_>>(),
-        [&forks, &blobs, &blobs, &commands, &blobs, &blobs, &commands]
+        [
+            &forks, &blobs, &blobs, &commands, &commands, &commands, &blobs, &blobs, &commands
+        ]
     );
     for post in posts.iter().filter(|post| post.path == blobs) {
         assert_eq!(post.raw, b"frozen image bytes");
         assert_eq!(post.content_type, "image/png");
     }
     let inputs = server.commands(&target);
-    assert_eq!(inputs[0], inputs[1]);
+    assert!(inputs.iter().all(|input| *input == inputs[0]));
+    assert_eq!(inputs[0]["expected_incarnation"], "fork-life");
     assert_eq!(inputs[0]["type"], "input.submit");
     assert_eq!(inputs[0]["id"], input);
     assert_eq!(inputs[0]["attachments"][0]["name"], "z.png");
     assert_eq!(inputs[0]["attachments"][1]["name"], "a.png");
+}
+
+#[test]
+fn fork_creation_requires_and_sends_the_selected_source_incarnation() {
+    let server = FakeServer::start("alpha");
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    let rig = rig(config(&server));
+    let source = key("alpha", &id(1));
+    let target = id(2);
+    let path = format!("/v1/sessions/{}/forks", source.id);
+    server.set_route("POST", &path, 409, serde_json::json!({"code":"conflict", "reason":"session_incarnation_mismatch", "error":"source changed"}));
+    for expected in [None, Some("old-source".to_owned())] {
+        let request = ForkRequest {
+            target: target.clone(),
+            seq: 12,
+            created: false,
+            source_incarnation: expected,
+            source_binding: None,
+            incarnation: None,
+            input: None,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        rig.hub
+            .fork(&source, request, move |answer| tx.send(answer).unwrap());
+        assert!(rx.recv_timeout(WAIT).unwrap().is_err());
+    }
+    let posts = server.seen_where("POST", &path);
+    assert_eq!(posts.len(), 1, "missing source identity cannot dispatch");
+    assert_eq!(posts[0].body["expected_incarnation"], "old-source");
+}
+
+#[test]
+fn fork_creation_does_not_follow_a_replaced_source_route() {
+    let local = FakeServer::start("alpha");
+    let old = FakeServer::start("ssh:beta");
+    let replacement = FakeServer::start("ssh:beta");
+    let session = id(1);
+    old.set_journal(&session, idle_journal("source-life"));
+    replacement.set_journal(&session, idle_journal("source-life"));
+    old.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    replacement.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    local.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(old.path())),
+    ]);
+    let rig = rig(config(&local));
+    let source = key("ssh:beta", &session);
+    live(&rig.hub.open(source.clone()));
+    let binding = rig.hub.submit_binding(&source);
+    assert_eq!(binding.incarnation(), Some("source-life"));
+    local.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(replacement.path())),
+    ]);
+    local
+        .block_on(rig.source.refresh_machine("ssh:beta".into()))
+        .unwrap();
+    let request = ForkRequest {
+        target: id(2),
+        seq: 1,
+        created: false,
+        source_incarnation: Some("source-life".into()),
+        source_binding: Some(binding),
+        incarnation: None,
+        input: None,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    rig.hub
+        .fork(&source, request, move |answer| tx.send(answer).unwrap());
+    assert!(rx.recv_timeout(WAIT).unwrap().is_err());
+    assert!(old.seen_where("POST", "/v1/sessions/").is_empty());
+    assert!(replacement.seen_where("POST", "/v1/sessions/").is_empty());
+}
+
+#[test]
+fn fork_retry_rejects_missing_or_replaced_target_incarnation() {
+    let server = FakeServer::start("alpha");
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    let rig = rig(config(&server));
+    let source = key("alpha", &id(1));
+    let target = id(2);
+    server.set_journal(&target, idle_journal("replacement"));
+    for incarnation in [None, Some("first".to_owned())] {
+        for with_image in [false, true] {
+            let request = ForkRequest {
+                target: target.clone(),
+                seq: 12,
+                created: true,
+                source_incarnation: Some("source-life".into()),
+                source_binding: None,
+                incarnation: incarnation.clone(),
+                input: Some(ForkInput {
+                    id: id(3),
+                    text: "draft".into(),
+                    images: if with_image {
+                        vec![ForkImage {
+                            attachment: ev_protocol::Attachment {
+                                reference: "hash".into(),
+                                name: "a.png".into(),
+                                mime: "image/png".into(),
+                                ..Default::default()
+                            },
+                            bytes: Arc::from(&b"image"[..]),
+                        }]
+                    } else {
+                        vec![]
+                    },
+                }),
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            rig.hub
+                .fork(&source, request, move |answer| tx.send(answer).unwrap());
+            let result = rx.recv_timeout(WAIT).unwrap().unwrap();
+            assert!(result.first_input.is_err());
+        }
+    }
+    let posts = server.seen_where("POST", "/v1/sessions/");
+    assert_eq!(posts.len(), 2, "missing identity must send nothing");
+    assert!(
+        posts
+            .iter()
+            .any(|post| post.path.ends_with("/incarnations/first/blobs"))
+    );
+    let commands = server.commands(&target);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["expected_incarnation"], "first");
+    assert!(
+        server
+            .seen_where("POST", &format!("/v1/sessions/{target}/blobs"))
+            .is_empty()
+    );
 }
 
 #[test]
@@ -882,6 +1026,9 @@ fn invalid_fork_input_posts_nothing_even_when_the_target_is_already_confirmed() 
                 target: target.clone(),
                 seq: 12,
                 created,
+                source_incarnation: Some("source-life".into()),
+                source_binding: None,
+                incarnation: Some("fork-life".into()),
                 input: Some(ForkInput {
                     id: input_id.clone(),
                     text: text.clone(),

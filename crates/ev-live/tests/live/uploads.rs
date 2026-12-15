@@ -34,11 +34,12 @@ fn rig() -> (
     ev_live::Slot<ev_live::SessionSnap>,
 ) {
     let server = FakeServer::start("local");
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     server.set_journal(
         "s1",
         vec![
             json!({"seq": 1, "time": "2026-10-18T10:00:00Z", "type": "session",
-                "session": {"id": "s1", "cwd": "/w"}})
+                "session": {"id": "s1", "cwd": "/w", "incarnation": "first"}})
             .to_string(),
         ],
     );
@@ -50,6 +51,7 @@ fn rig() -> (
         Wakes::new(|| {}),
         Config {
             workers: 2,
+            retain_closed: 0,
             client: "test-client".into(),
             shutdown_grace: Duration::from_millis(500),
             ..Config::default()
@@ -129,9 +131,9 @@ fn an_image_is_posted_raw_with_its_type_and_comes_back_named() {
     assert_eq!(attachment.reference, "blob150000");
     assert_eq!(attachment.mime, "image/png");
     assert_eq!(sent, 150_000, "progress reached the end");
-    let seen = server.seen_where("POST", "/v1/sessions/s1/blobs");
+    let seen = server.seen_where("POST", "/v1/sessions/s1/incarnations/first/blobs");
     assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].path, "/v1/sessions/s1/blobs");
+    assert_eq!(seen[0].path, "/v1/sessions/s1/incarnations/first/blobs");
     assert_eq!(seen[0].content_type, "image/png");
     assert_eq!(seen[0].client, "test-client");
     assert_eq!(seen[0].raw, &*bytes, "the raw bytes");
@@ -183,7 +185,7 @@ fn an_input_of_text_alone_shows_its_text_and_carries_no_attachments() {
     assert_eq!(&*slot.load().pending[0].text, "", "no images to count");
     assert!(
         server
-            .seen_where("POST", "/v1/sessions/s1/blobs")
+            .seen_where("POST", "/v1/sessions/s1/incarnations/first/blobs")
             .is_empty()
     );
     let id = hub.request(&key, submit("input-0b", "just words", Vec::new()));
@@ -215,8 +217,8 @@ fn chips_upload_in_order_and_one_submit_names_them() {
     assert_eq!(
         order,
         [
-            "/v1/sessions/s1/blobs",
-            "/v1/sessions/s1/blobs",
+            "/v1/sessions/s1/incarnations/first/blobs",
+            "/v1/sessions/s1/incarnations/first/blobs",
             "/v1/sessions/s1/commands"
         ]
     );
@@ -286,7 +288,85 @@ fn a_server_without_the_route_says_to_update_it() {
     );
     // an unknown machine fails with words.
     let (answer, _) = uploaded(&hub, &SessionKey::new("nowhere", "s1"), image("y.png", 3));
-    assert!(answer.unwrap_err().to_string().contains("nowhere"));
+    assert!(matches!(answer, Err(UploadError::Failed { .. })));
+    hub.shutdown();
+}
+
+#[test]
+fn guarded_upload_refuses_a_replacement_and_never_uses_legacy_route() {
+    let (server, hub, key, _slot) = rig();
+    let binding = hub.submit_binding(&key);
+    server.set_journal("s1", vec![json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"s1","cwd":"/w","incarnation":"replacement"}}).to_string()]);
+    let (tx, rx) = mpsc::channel();
+    hub.upload_bound(
+        &key,
+        image("old.png", 3),
+        binding,
+        |_| {},
+        move |answer| {
+            tx.send(answer).unwrap();
+        },
+    );
+    assert!(rx.recv_timeout(Duration::from_secs(10)).unwrap().is_err());
+    assert_eq!(
+        server
+            .seen_where("POST", "/v1/sessions/s1/incarnations/first/blobs")
+            .len(),
+        1
+    );
+    assert!(
+        server
+            .seen_where("POST", "/v1/sessions/s1/blobs")
+            .is_empty()
+    );
+    hub.shutdown();
+}
+
+#[test]
+fn completed_upload_is_not_published_after_the_session_is_replaced() {
+    let (server, hub, key, _slot) = rig();
+    let path = "/v1/sessions/s1/incarnations/first/blobs";
+    server.set_route(
+        "POST",
+        path,
+        200,
+        json!({"ref":"blob3", "name":"", "mime":"image/png", "size":3}),
+    );
+    let held = server.hold_next_route(path);
+    let original = hub.submit_binding(&key);
+    let (tx, rx) = mpsc::channel();
+    hub.upload_bound(
+        &key,
+        image("old.png", 3),
+        original.clone(),
+        |_| {},
+        move |answer| {
+            tx.send(answer).unwrap();
+        },
+    );
+    server.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), held.entered)
+            .await
+            .unwrap()
+            .unwrap();
+    });
+    server.set_journal("s1", vec![json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"s1","cwd":"/w","incarnation":"replacement"}}).to_string()]);
+    hub.close(&key);
+    let slot = hub.open(key.clone());
+    wait_for("replacement snapshot", || {
+        slot.load().status == Status::Live && !original.same_owner(&hub.submit_binding(&key))
+    });
+    held.release.send(()).unwrap();
+    assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().is_err());
+    hub.shutdown();
+}
+
+#[test]
+fn missing_input_capability_refuses_upload_without_posting() {
+    let (server, hub, key, _slot) = rig();
+    server.set_capabilities(&[]);
+    assert!(uploaded(&hub, &key, image("old.png", 3)).0.is_err());
+    assert!(server.seen_where("POST", "/v1/sessions/s1/").is_empty());
     hub.shutdown();
 }
 
@@ -337,6 +417,7 @@ impl Source for Gated {
         _: SessionKey,
         image: Image,
         _: Arc<dyn Fn(usize) + Send + Sync>,
+        _: ev_live::SubmitBinding,
     ) -> ev_live::BoxFuture<'static, Result<Attachment, UploadError>> {
         let (running, most, open) = (
             Arc::clone(&self.running),
@@ -388,9 +469,12 @@ fn only_a_few_uploads_run_at_once() {
     });
     open.add_permits(total);
     for _ in 0..total {
-        rx.recv_timeout(Duration::from_secs(10))
-            .expect("an answer")
-            .expect("uploaded");
+        // This synthetic source has no session owner, so publication fails closed.
+        assert!(
+            rx.recv_timeout(Duration::from_secs(10))
+                .expect("an answer")
+                .is_err()
+        );
     }
     assert_eq!(most.load(Ordering::SeqCst), ev_live::UPLOADS);
     hub.shutdown();

@@ -19,6 +19,7 @@ pub(crate) struct Forks {
     saved: Vec<ForkIntent>,
     active: Option<Attempt>,
     removed: bool,
+    discard_confirm: Option<String>,
     open: Option<(SessionKey, SessionKey)>,
     // only the original in-memory capture proves draft identity; matching
     // saved contents could identify a later edit with the same bytes.
@@ -38,6 +39,8 @@ struct Capture {
 struct Attempt {
     source: SessionKey,
     target: String,
+    discard: bool,
+    source_binding: Option<ev_live::SubmitBinding>,
 }
 
 /// Replies travel even if the source tab or pane has closed.
@@ -67,6 +70,9 @@ fn request(intent: &ForkIntent, images: Vec<ForkImage>) -> ForkRequest {
         target: intent.target.clone(),
         seq: intent.seq,
         created: intent.created,
+        source_incarnation: intent.source_incarnation.clone(),
+        source_binding: None,
+        incarnation: intent.incarnation.clone(),
         input: intent.input.as_ref().map(|id| ForkInput {
             id: id.clone(),
             text: intent.prompt.clone(),
@@ -188,7 +194,7 @@ impl Desk {
             .iter()
             .any(|intent| source_of(intent) == *source)
         {
-            Some("Use Retry saved fork to resume the existing request.")
+            Some("Review or retry the saved fork before starting another.")
         } else {
             None
         }
@@ -203,6 +209,8 @@ impl Desk {
             return;
         };
         let refusal = self.fork_refusal(&source);
+        let binding = self.wiring.hub().submit_binding(&source);
+        let source_incarnation = binding.incarnation().map(str::to_owned);
         let directory = self.forks.directory.clone();
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
@@ -224,6 +232,10 @@ impl Desk {
             composer.say("Wait for the current send to finish before forking.");
             return;
         }
+        let Some(source_incarnation) = source_incarnation else {
+            composer.say("The source session identity is unavailable; wait for it to reconnect before forking.");
+            return;
+        };
         let Some(seq) = seq else {
             composer.say("Nothing to fork from yet. Wait for a recorded message.");
             return;
@@ -233,7 +245,7 @@ impl Desk {
             return;
         }
         let (attachments, images) = if draft.is_some() {
-            let attachments = match composer.attach.ready() {
+            let attachments = match composer.attach.ready_for(&binding) {
                 Ok(attachments) => attachments,
                 Err(why) => {
                     composer.say(why);
@@ -260,6 +272,7 @@ impl Desk {
             input.as_deref(),
             prompt,
         );
+        intent.source_incarnation = Some(source_incarnation);
         let reviews = dir
             .parent()
             .expect("fork directory has state parent")
@@ -303,6 +316,7 @@ impl Desk {
                         .push(serde_json::to_value(&attachment).map_err(|e| e.to_string())?);
                     images.push(ForkImage { attachment, bytes });
                 }
+                intent.creation_attempted = true;
                 intent.save(&dir).map_err(|e| e.to_string())?;
                 let request = request(&intent, images);
                 Ok((intent, request))
@@ -324,7 +338,12 @@ impl Desk {
                         },
                     ));
                 }
-                self.forks.active = Some(Attempt { source, target });
+                self.forks.active = Some(Attempt {
+                    source,
+                    target,
+                    discard: false,
+                    source_binding: Some(binding),
+                });
             }
             Err(error) => self.fork_notice(&source, format!("Could not prepare fork: {error}")),
         }
@@ -361,11 +380,23 @@ impl Desk {
             if intent.machine != *tab.key.machine || intent.source != *tab.key.id {
                 continue;
             }
-            let label = if intent.created {
-                "Retry saved fork input"
-            } else {
-                "Retry saved fork"
-            };
+            let unresolved = (!intent.created && intent.creation_attempted)
+                || (intent.created
+                    && intent.input.is_some()
+                    && intent
+                        .incarnation
+                        .as_deref()
+                        .is_none_or(|s| s.trim().is_empty()));
+            let label =
+                if unresolved && self.forks.discard_confirm.as_deref() == Some(&intent.target) {
+                    "Discard saved fork"
+                } else if unresolved {
+                    "Review unresolved fork"
+                } else if intent.created {
+                    "Retry saved fork input"
+                } else {
+                    "Retry saved fork"
+                };
             let id = Id::new("retry-fork").with(index as u64);
             let style = Style::row().size(Sizing::GROW, Sizing::FIT);
             if ui
@@ -374,14 +405,58 @@ impl Desk {
                 })
                 .clicked()
             {
-                pressed = Some((index, dir.to_owned()));
+                pressed = Some((index, dir.to_owned(), unresolved));
                 break;
             }
         }
-        let Some((index, dir)) = pressed else {
+        let Some((index, dir, unresolved)) = pressed else {
             return;
         };
-        self.retry_fork(index, dir);
+        if unresolved {
+            self.review_fork(index, dir);
+        } else {
+            self.retry_fork(index, dir);
+        }
+    }
+
+    fn review_fork(&mut self, index: usize, dir: PathBuf) {
+        let Some(intent) = self.forks.saved.get(index).cloned() else {
+            return;
+        };
+        let source = source_of(&intent);
+        if self.forks.discard_confirm.as_deref() != Some(&intent.target) {
+            self.forks.discard_confirm = Some(intent.target.clone());
+            self.again = true;
+            self.fork_notice(&source, "The fork may have been created, but its identity is unconfirmed. Check the session list. Discard saved fork deletes the saved copy of this draft and its images; the source draft stays.".into());
+            return;
+        }
+        self.forks.discard_confirm = None;
+        let target = intent.target.clone();
+        let result = self.fork_worker(move || {
+            Event::Removed((|| {
+                let current: ForkIntent = atomic::read_json(&intent.path(&dir))
+                    .ok_or("The saved fork is no longer readable.")?;
+                if current != intent {
+                    return Err("The saved fork changed; reopen the viewer.".into());
+                }
+                intent.remove(&dir).map_err(|e| e.to_string())?;
+                let _ = std::fs::remove_dir_all(dir.join(&intent.target));
+                Ok(())
+            })())
+        });
+        match result {
+            Ok(()) => {
+                self.forks.active = Some(Attempt {
+                    source,
+                    target,
+                    discard: true,
+                    source_binding: None,
+                })
+            }
+            Err(error) => {
+                self.fork_notice(&source, format!("Could not discard saved fork: {error}"))
+            }
+        }
     }
 
     /// Prepares the saved intent `index` again from its record, as it was
@@ -391,25 +466,49 @@ impl Desk {
             return;
         };
         let source = source_of(intent);
+        if (!intent.created && intent.creation_attempted)
+            || (intent.created
+                && intent.input.is_some()
+                && intent
+                    .incarnation
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty()))
+        {
+            self.fork_notice(
+                &source,
+                "The fork identity is unconfirmed. Review unresolved fork before continuing."
+                    .into(),
+            );
+            return;
+        }
         let target = intent.target.clone();
         let path = intent.path(&dir);
         let expected = intent.clone();
         let result = self.fork_worker(move || {
             Event::Prepared((|| {
-                let intent: ForkIntent = atomic::read_json(&path)
+                let mut intent: ForkIntent = atomic::read_json(&path)
                     .ok_or("The saved fork is no longer readable or pending.")?;
                 intent.validate().map_err(str::to_owned)?;
                 if intent != expected {
                     return Err("The saved fork changed. Reopen the viewer to reload it.".into());
                 }
                 let images = read_images(&dir, &intent)?;
+                if !intent.created {
+                    intent.creation_attempted = true;
+                    intent.save(&dir).map_err(|e| e.to_string())?;
+                }
                 let request = request(&intent, images);
                 Ok((intent, request))
             })())
         });
         match result {
             Ok(()) => {
-                self.forks.active = Some(Attempt { source, target });
+                self.forks.active = Some(Attempt {
+                    source,
+                    target,
+                    discard: false,
+                    source_binding: None,
+                });
             }
             Err(error) => {
                 self.fork_notice(&source, format!("Could not recover fork: {error}"));
@@ -488,6 +587,9 @@ impl Desk {
                 self.forks.saved.retain(|old| old.target != target);
                 let created = intent.created;
                 self.forks.saved.push(intent);
+                if !created {
+                    request.source_binding = active.source_binding.clone();
+                }
                 // validate before splitting off the create request: that request
                 // no longer carries the frozen input for the transport to check.
                 if let Some(input) = &request.input
@@ -516,7 +618,7 @@ impl Desk {
             }
             Event::Prepared(Err(error)) => format!("Could not prepare saved fork: {error}"),
             Event::Sent(Err(error)) => {
-                format!("Fork creation was not confirmed: {error}. Use Retry saved fork.")
+                format!("Fork creation was not confirmed: {error}. Use Review unresolved fork.")
             }
             Event::Sent(Ok(forked)) => {
                 self.forks.open = Some((source.clone(), forked.target));
@@ -540,6 +642,7 @@ impl Desk {
                     )
                 } else if !intent.created && intent.input.is_some() {
                     intent.created = true;
+                    intent.incarnation = forked.incarnation;
                     match self.fork_worker(move || {
                         Event::Prepared((|| {
                             let images = read_images(&dir, &intent)?;
@@ -621,17 +724,24 @@ impl Desk {
         if !std::mem::take(&mut self.forks.removed) {
             return;
         }
-        let Some(Attempt { source, target, .. }) = self.forks.active.take() else {
+        let Some(Attempt {
+            source,
+            target,
+            discard,
+            ..
+        }) = self.forks.active.take()
+        else {
             return;
         };
         self.forks.saved.retain(|intent| intent.target != target);
         if let Some(i) = self.forks.captures.iter().position(|(id, _)| *id == target) {
             let (_, capture) = self.forks.captures.swap_remove(i);
-            if let Some(tab) = self
-                .tabs
-                .find(&source)
-                .and_then(|i| self.tabs.get_mut(i))
-                .filter(|tab| tab.serial == capture.serial)
+            if !discard
+                && let Some(tab) = self
+                    .tabs
+                    .find(&source)
+                    .and_then(|i| self.tabs.get_mut(i))
+                    .filter(|tab| tab.serial == capture.serial)
             {
                 let composer = &mut tab.data.composer;
                 if composer.field.revision() == capture.revision {

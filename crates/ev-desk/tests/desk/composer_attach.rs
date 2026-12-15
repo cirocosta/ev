@@ -17,7 +17,17 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/test
 fn calm_session() -> String {
     // a finished turn: nothing runs, nothing waits
     let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
-    text.lines().take(10).collect::<Vec<_>>().join("\n")
+    let mut events: Vec<serde_json::Value> = text
+        .lines()
+        .take(10)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    events[0]["session"]["incarnation"] = "fixture-life".into();
+    events
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn paste(rig: &mut Rig, bytes: Vec<u8>) {
@@ -728,7 +738,17 @@ fn a_pasted_image_past_the_size_cap_fails_with_the_old_words() {
 #[test]
 fn the_answer_form_says_the_images_are_kept() {
     let text = std::fs::read_to_string(format!("{FIXTURES}/question.jsonl")).expect("fixture");
-    let journal = text.lines().take(6).collect::<Vec<_>>().join("\n");
+    let mut events: Vec<serde_json::Value> = text
+        .lines()
+        .take(6)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    events[0]["session"]["incarnation"] = "fixture-life".into();
+    let journal = events
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
     let (mut rig, _bus) = Rig::with_bus(&journal);
     rig.click_label("Message mode");
     paste(&mut rig, png(64, 64));

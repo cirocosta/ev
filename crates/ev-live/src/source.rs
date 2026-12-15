@@ -541,36 +541,19 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source has no journals")) })
     }
 
-    /// Uploads `image` to `session`, for an input to name; `progress`
-    /// learns how many bytes went out. A source that takes no images
-    /// keeps this default, which refuses.
+    /// Uploads for the same observed owner as the eventual input.
+    /// `progress` receives the total number of bytes sent so far.
     fn upload(
-        &self,
-        session: SessionKey,
-        image: Image,
-        progress: Arc<dyn Fn(usize) + Send + Sync>,
-    ) -> BoxFuture<'static, Result<Attachment, UploadError>> {
-        let _ = (session, progress);
-        Box::pin(async move {
-            Err(UploadError::Failed {
-                name: image.name.into(),
-                reason: "this source takes no images".into(),
-            })
-        })
-    }
-
-    /// Uploads only through the registration that admitted the start.
-    fn upload_on_route(
         &self,
         _session: SessionKey,
         image: Image,
         _progress: Arc<dyn Fn(usize) + Send + Sync>,
-        _route: DirectoryRoute,
+        _binding: crate::SubmitBinding,
     ) -> BoxFuture<'static, Result<Attachment, UploadError>> {
         Box::pin(async move {
             Err(UploadError::Failed {
                 name: image.name.into(),
-                reason: START_ROUTE_LOST.into(),
+                reason: "this source takes no images".into(),
             })
         })
     }

@@ -94,6 +94,7 @@ impl Source for Starter {
         key: SessionKey,
         image: Image,
         _: Arc<dyn Fn(usize) + Send + Sync>,
+        _: ev_live::SubmitBinding,
     ) -> ev_live::BoxFuture<'static, Result<ev_protocol::Attachment, UploadError>> {
         self.0.uploads.lock().unwrap().push((key, image.clone()));
         let ledger = Arc::clone(&self.0);

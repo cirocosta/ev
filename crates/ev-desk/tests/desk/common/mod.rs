@@ -520,7 +520,7 @@ pub fn journal(turns: &[(&str, &str)]) -> String {
 /// Like [`journal`], for a session called `title`.
 pub fn journal_titled(title: &str, turns: &[(&str, &str)]) -> String {
     let head = serde_json::json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
-        "id":"0123456789abcdef0123456789abcdef","cwd":"/w","title":title,"settings":{"model":"m","permissions":"ask"}}});
+        "id":"0123456789abcdef0123456789abcdef","cwd":"/w","incarnation":"fixture-life","title":title,"settings":{"model":"m","permissions":"ask"}}});
     format!("{head}\n{}", more_turns(0, turns))
 }
 
@@ -761,8 +761,10 @@ impl ev_live::Source for Fixture {
         let controller = self.controller.clone();
         let later = Arc::clone(&self.later);
         Box::pin(async move {
+            let (origin, _retire) = ev_live::DirectoryRoute::staged();
             let mut signals = vec![
                 ev_live::Signal::Connected,
+                ev_live::Signal::FollowOrigin(Arc::new(origin)),
                 ev_live::Signal::Lineage("fixture".into()),
             ];
             signals.extend(
@@ -866,6 +868,7 @@ impl ev_live::Source for Fixture {
         session: SessionKey,
         image: ev_live::Image,
         progress: Arc<dyn Fn(usize) + Send + Sync>,
+        _: ev_live::SubmitBinding,
     ) -> ev_live::BoxFuture<'static, Result<ev_protocol::Attachment, ev_live::UploadError>> {
         let (uploaded, entered) = (Arc::clone(&self.uploaded), Arc::clone(&self.upload_entered));
         let (hold, refusals) = (

@@ -971,6 +971,7 @@ impl Composer {
             session,
             (Send::Queue, self.field.text().to_owned(), Vec::new()),
             true,
+            hub.submit_binding(session),
         );
         true
     }
@@ -1066,7 +1067,15 @@ impl Composer {
             return false;
         }
         // an image that is not ready holds the message back, and says which
-        let attachments = match self.attach.ready() {
+        let binding = self
+            .retry
+            .as_ref()
+            .filter(|draft| draft.text == text)
+            .map_or_else(
+                || hub.submit_binding(session),
+                |draft| draft.binding.clone(),
+            );
+        let attachments = match self.attach.ready_for(&binding) {
             Ok(attachments) => attachments,
             Err(why) => {
                 self.notice = Some(why);
@@ -1083,7 +1092,7 @@ impl Composer {
             return false;
         }
         self.confirm = None;
-        self.send(hub, session, (mode, text, attachments), false);
+        self.send(hub, session, (mode, text, attachments), false, binding);
         true
     }
 
@@ -1093,6 +1102,7 @@ impl Composer {
         session: &SessionKey,
         (mode, text, attachments): (Send, String, Vec<Attachment>),
         shell: bool,
+        binding: ev_live::SubmitBinding,
     ) {
         self.forget_input_confirm = false;
         let recovering = self.has_uncertain_input_retry()
@@ -1108,7 +1118,7 @@ impl Composer {
             }
             _ => Draft {
                 input: ev_client::new_input_id(),
-                binding: hub.submit_binding(session),
+                binding,
                 text,
                 attachments,
                 mode,

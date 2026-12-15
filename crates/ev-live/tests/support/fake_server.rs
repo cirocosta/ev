@@ -1094,6 +1094,28 @@ async fn route(shared: &Arc<Shared>, stream: &mut dyn Wire, request: &Request) -
                 }
                 ("POST", "label") => label_route(shared, stream, id).await,
                 ("POST", "blobs") => upload_route(shared, stream, id, request).await,
+                ("POST", tail) if tail.starts_with("incarnations/") && tail.ends_with("/blobs") => {
+                    let expected = tail
+                        .trim_start_matches("incarnations/")
+                        .trim_end_matches("/blobs");
+                    let matches = {
+                        let state = shared.state.lock();
+                        state
+                            .sessions
+                            .get(id)
+                            .and_then(|journal| journal.lines.first())
+                            .and_then(|line| serde_json::from_str::<Value>(line).ok())
+                            .and_then(|event| {
+                                event["session"]["incarnation"].as_str().map(str::to_owned)
+                            })
+                            .is_some_and(|incarnation| incarnation == expected)
+                    };
+                    if matches {
+                        upload_route(shared, stream, id, request).await
+                    } else {
+                        refuse(stream, 409, "conflict", "session incarnation changed").await
+                    }
+                }
                 ("GET", blob) if blob.starts_with("blobs/") => {
                     let key = (id.to_owned(), blob["blobs/".len()..].to_owned());
                     let (bytes, gate) = {

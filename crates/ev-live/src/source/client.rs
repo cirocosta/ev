@@ -398,29 +398,14 @@ impl Source for ClientSource {
         session: SessionKey,
         image: Image,
         progress: Arc<dyn Fn(usize) + Send + Sync>,
+        binding: crate::SubmitBinding,
     ) -> BoxFuture<'static, Result<Attachment, UploadError>> {
         Box::pin(requests::upload(
             Arc::clone(&self.inner),
             session,
             image,
             progress,
-            None,
-        ))
-    }
-
-    fn upload_on_route(
-        &self,
-        session: SessionKey,
-        image: Image,
-        progress: Arc<dyn Fn(usize) + Send + Sync>,
-        route: crate::DirectoryRoute,
-    ) -> BoxFuture<'static, Result<Attachment, UploadError>> {
-        Box::pin(requests::upload(
-            Arc::clone(&self.inner),
-            session,
-            image,
-            progress,
-            Some(route),
+            binding,
         ))
     }
 

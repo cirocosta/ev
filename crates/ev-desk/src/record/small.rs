@@ -109,6 +109,15 @@ pub struct ForkIntent {
     /// The server confirmed creation before the first input was attempted.
     #[serde(default)]
     pub created: bool,
+    /// Creation may have left the viewer, even if its reply was lost.
+    #[serde(default = "fork_attempted_default")]
+    pub creation_attempted: bool,
+    /// The selected source life at fork initiation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_incarnation: Option<String>,
+    /// The target life returned by the confirmed fork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incarnation: Option<String>,
     /// Attachments of the first message, as the protocol shapes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Value>,
@@ -197,6 +206,10 @@ fn is_id(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn fork_attempted_default() -> bool {
+    true
+}
+
 impl ForkIntent {
     /// An intent of version 1.
     pub fn new(
@@ -216,6 +229,9 @@ impl ForkIntent {
             input: input.map(str::to_owned),
             prompt: prompt.to_owned(),
             created: false,
+            creation_attempted: false,
+            source_incarnation: None,
+            incarnation: None,
             attachments: Vec::new(),
             extra: BTreeMap::new(),
         }

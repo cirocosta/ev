@@ -55,6 +55,14 @@ const KEPT_ERRORS: usize = 256;
 #[derive(Clone, Debug)]
 pub struct SubmitBinding(pub(crate) Arc<SubmitContext>);
 
+impl Eq for SubmitBinding {}
+
+impl PartialEq for SubmitBinding {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct SubmitContext {
     pub(crate) session: SessionKey,
@@ -65,6 +73,32 @@ pub(crate) struct SubmitContext {
 }
 
 impl SubmitBinding {
+    /// Whether both bindings identify the same still-current session owner.
+    pub fn same_owner(&self, other: &Self) -> bool {
+        let a = &self.0;
+        let b = &other.0;
+        a.session == b.session
+            && a.incarnation
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            && a.incarnation == b.incarnation
+            && a.origin
+                .as_deref()
+                .zip(b.origin.as_deref())
+                .is_some_and(|(a, b)| a.is_current() && b.is_current() && a == b)
+            && a.start_route == b.start_route
+            && a.start_route
+                .as_ref()
+                .is_none_or(crate::DirectoryRoute::is_current)
+    }
+
+    /// The selected incarnation, only while its observed owner is current.
+    pub fn incarnation(&self) -> Option<&str> {
+        self.same_owner(self)
+            .then_some(self.0.incarnation.as_deref())
+            .flatten()
+    }
+
     pub(crate) fn failed(&self, error: RequestError) -> RequestError {
         if error.is_uncertain() {
             self.0.may_be_accepted.store(true, Ordering::Release);
@@ -324,6 +358,12 @@ pub struct ForkRequest {
     pub seq: u64,
     /// Skip creation only if this exact fork's creation is already confirmed.
     pub created: bool,
+    /// The selected source life, required before creation.
+    pub source_incarnation: Option<String>,
+    /// The in-memory route observed at creation, when available.
+    pub source_binding: Option<SubmitBinding>,
+    /// The incarnation returned by the confirmed creation, for retry.
+    pub incarnation: Option<String>,
     /// `None` creates an idle fork.
     pub input: Option<ForkInput>,
 }
@@ -361,6 +401,7 @@ pub struct ForkImage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Forked {
     pub target: SessionKey,
+    pub incarnation: Option<String>,
     /// `Ok(())` if no first input was requested or the server accepted it.
     pub first_input: Result<(), RequestError>,
 }

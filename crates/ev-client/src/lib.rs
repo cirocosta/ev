@@ -1073,8 +1073,11 @@ fn encode(value: &impl Serialize) -> Result<Vec<u8>, Error> {
 }
 
 fn guarded_upload_path(session: &str, incarnation: &str) -> Result<String, Error> {
-    if incarnation.trim().is_empty() {
-        return Err(Error::Invalid("empty expected incarnation".into()));
+    if [session, incarnation]
+        .iter()
+        .any(|id| id.trim().is_empty() || matches!(*id, "." | ".."))
+    {
+        return Err(Error::Invalid("invalid session id or incarnation".into()));
     }
     Ok(format!(
         "/v1/sessions/{}/incarnations/{}/blobs",

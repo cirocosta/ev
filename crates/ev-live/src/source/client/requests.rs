@@ -59,6 +59,45 @@ pub(super) async fn run(
     result
 }
 
+/// Use a single capability probe per route and verify that discovery did
+/// not replace the endpoint while the probe was in flight. A refusal can
+/// be retried after an in-place server upgrade.
+async fn input_route(
+    inner: &Inner,
+    session: &SessionKey,
+    binding: Option<&crate::SubmitBinding>,
+) -> Result<super::registry::Routed, RequestError> {
+    let machine = &session.machine;
+    let route = if let Some(binding) = binding {
+        let context = &binding.0;
+        if context.session != *session {
+            return Err(RequestError::new("The selected session changed."));
+        }
+        let origin = context.origin.as_deref().ok_or_else(|| {
+            RequestError::new("The original session connection is unavailable; nothing was sent.")
+        })?;
+        inner
+            .registry
+            .submit_route(machine, origin, context.start_route.as_ref())
+    } else {
+        // A persisted fork outbox can outlive its in-memory registration.
+        inner.registry.routed(machine)
+    }
+    .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))?;
+    let support = route
+        .capabilities()
+        .await
+        .map_err(|error| RequestError::new(&client_error_text(&error)))?;
+    if let Err(error) = &support.session_inputs {
+        inner.registry.recheck_capabilities(machine, &route);
+        return Err(RequestError::new(&client_error_text(error)));
+    }
+    if !inner.registry.holds_capabilities(machine, &route) {
+        return Err(RequestError::new(crate::source::START_ROUTE_LOST));
+    }
+    Ok(route)
+}
+
 /// Sends an input or its setup to the owner that supplied its snapshot.
 pub(super) async fn run_submit(
     inner: Arc<Inner>,
@@ -66,13 +105,8 @@ pub(super) async fn run_submit(
     command: Command,
     binding: crate::SubmitBinding,
 ) -> Result<Option<command::Accepted>, RequestError> {
-    let binding = &binding.0;
-    let origin = binding.origin.as_deref().ok_or_else(|| {
-        RequestError::new("The original session connection is unavailable; nothing was sent.")
-    })?;
     let expected = binding
-        .incarnation
-        .as_deref()
+        .incarnation()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| {
             RequestError::new(
@@ -93,24 +127,9 @@ pub(super) async fn run_submit(
             "This binding is only for an input or its setup.",
         ));
     }
-    let route = inner
-        .registry
-        .submit_route(&session.machine, origin, binding.start_route.as_ref())
-        .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))?;
-    let support = route
-        .capabilities()
-        .await
-        .map_err(|error| RequestError::new(&client_error_text(&error)))?;
-    if let Err(error) = &support.session_inputs {
-        inner
-            .registry
-            .recheck_capabilities(&session.machine, &route);
-        return Err(RequestError::new(&client_error_text(error)));
-    }
-    if !inner.registry.holds_capabilities(&session.machine, &route) {
-        return Err(RequestError::new(crate::source::START_ROUTE_LOST));
-    }
-    let transport = route.transport;
+    let transport = input_route(&inner, &session, Some(&binding))
+        .await?
+        .transport;
     let result = if let Command::Planning { enabled } = command {
         planning(&transport, &session.id, enabled, Some(expected))
             .await
@@ -743,48 +762,88 @@ pub(super) async fn fork(
     }
     let target = SessionKey::new(&source.machine, &request.target);
     let created = request.created;
+    if !created
+        && request
+            .source_incarnation
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(RequestError::new(
+            "The source session incarnation is unavailable; no fork was created.",
+        ));
+    }
     if let Some(input) = &request.input
         && let Err(error) = input.validate()
     {
         return if created {
             Ok(Forked {
                 target,
+                incarnation: request.incarnation.clone(),
                 first_input: Err(error),
             })
         } else {
             Err(error)
         };
     }
+    let prior_incarnation = request.incarnation.clone();
     let work = async {
-        // The blocking client supplies the exact-cut fork and one-shot input APIs.
-        let client = client_of(&inner, &source.machine).await?;
+        if inner.registry.routed(&source.machine).is_none() {
+            inner.discover_for_request().await;
+        }
+        let binding = request.source_binding.as_ref().filter(|_| !created);
+        if binding.is_some_and(|b| b.incarnation() != request.source_incarnation.as_deref()) {
+            return Err(RequestError::new("The selected source session changed."));
+        }
+        let route = input_route(&inner, &source, binding).await?;
+        let client = inner
+            .registry
+            .client_on_route(&source.machine, &route)
+            .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))?;
+        let owner = Arc::clone(&inner);
         tokio::task::spawn_blocking(move || {
-            if !created {
-                let answer = client.fork(&source.id, &request.target, request.seq);
-                // A lost response can hide a new target, so also refresh on error.
-                inner.wake_listings();
+            let incarnation = if created {
+                request.incarnation.clone()
+            } else {
+                let answer = client.fork_guarded(
+                    &source.id,
+                    &request.target,
+                    request.seq,
+                    request
+                        .source_incarnation
+                        .as_deref()
+                        .expect("source incarnation checked"),
+                );
+                owner.wake_listings();
                 let info = answer.map_err(|error| failure(&error, true, true))?;
                 if info.id != request.target {
                     return Err(RequestError::Uncertain(
                         "the server did not confirm the requested fork id".into(),
                     ));
                 }
-            }
-            Ok(match request.input {
-                Some(input) => fork_input(&client, &request.target, input),
+                info.incarnation
+            };
+            let first_input = match request.input {
+                Some(input) => match incarnation.as_deref().filter(|s| !s.trim().is_empty()) {
+                    Some(expected) => fork_input(&client, &request.target, expected, input),
+                    None => Err(RequestError::new(
+                        "The fork incarnation is unavailable; its first input was not sent.",
+                    )),
+                },
                 None => Ok(()),
-            })
+            };
+            Ok((incarnation, first_input))
         })
         .await
         .map_err(|_| RequestError::Uncertain("the fork worker did not return a result".into()))?
     };
-    let first_input = match work.await {
-        Ok(first_input) => first_input,
-        Err(error) if created => Err(error),
+    let (incarnation, first_input) = match work.await {
+        Ok(result) => result,
+        Err(error) if created => (prior_incarnation, Err(error)),
         Err(error) => return Err(error),
     };
     Ok(Forked {
         target,
+        incarnation,
         first_input,
     })
 }
@@ -792,14 +851,14 @@ pub(super) async fn fork(
 fn fork_input(
     client: &ev_client::Client,
     target: &str,
+    incarnation: &str,
     input: ForkInput,
 ) -> Result<(), RequestError> {
-    const TIMEOUT: Duration = Duration::from_secs(15);
     let mut attachments = Vec::with_capacity(input.images.len());
     for image in input.images {
         let frozen = image.attachment;
         let mut uploaded = client
-            .upload(target, &frozen.mime, &image.bytes, &mut |_| {})
+            .upload_guarded(target, incarnation, &frozen.mime, &image.bytes, &mut |_| {})
             .map_err(|error| {
                 RequestError::new(&format!(
                     "could not upload {} to the fork: {}",
@@ -826,14 +885,17 @@ fn fork_input(
         ..Input::default()
     };
     client
-        .submit_with_timeout(target, &input, TIMEOUT)
+        .submit(target, &input, Some(incarnation))
+        .map(|_| ())
         .map_err(|error| {
-            if error.code() == Some("not_controller") {
+            if error.error.code() == Some("not_controller") {
                 RequestError::NotController {
                     controller: "".into(),
                 }
+            } else if error.uncertain {
+                RequestError::Uncertain(error.to_string().into())
             } else {
-                failure(&error, true, true)
+                failure(&error.error, true, true)
             }
         })
 }
@@ -1460,38 +1522,51 @@ pub(super) async fn save_file(
     }
 }
 
-/// Uploads an image to the session's server. The attachment is named as
-/// the image is, which the server does not do.
+/// Uploads to the owner that supplied the selected snapshot.
 pub(super) async fn upload(
     inner: Arc<Inner>,
     session: SessionKey,
     image: Image,
     progress: Arc<dyn Fn(usize) + Send + Sync>,
-    route: Option<crate::DirectoryRoute>,
+    binding: crate::SubmitBinding,
 ) -> Result<ev_protocol::Attachment, UploadError> {
     let name: Arc<str> = image.name.as_str().into();
     let failed = |reason: &str| UploadError::Failed {
         name: Arc::clone(&name),
         reason: reason.into(),
     };
-    let transport = session_transport(&inner, &session.machine, route.as_ref())
+    let expected = binding
+        .incarnation()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| failed("The session incarnation is unavailable."))?;
+    let route = input_route(&inner, &session, Some(&binding))
         .await
         .map_err(|error| failed(&error.to_string()))?;
-    let uploaded = transport
-        .upload(&session.id, &image.mime, image.bytes, move |sent| {
-            progress(sent);
-        })
-        .await;
-    match uploaded {
-        Ok(mut attachment) => {
-            attachment.name = image.name;
-            Ok(attachment)
-        }
-        Err(Error::Refused {
-            status: 404, code, ..
-        }) if code.is_empty() => Err(UploadError::Unsupported { name }),
-        Err(error) => Err(failed(&client_error_text(&error))),
+    let mut attachment = route
+        .transport
+        .upload_guarded(
+            &session.id,
+            expected,
+            &image.mime,
+            image.bytes,
+            move |sent| progress(sent),
+        )
+        .await
+        .map_err(|error| match error {
+            Error::Refused {
+                status: 404,
+                ref code,
+                ..
+            } if code.is_empty() => UploadError::Unsupported {
+                name: Arc::clone(&name),
+            },
+            _ => failed(&client_error_text(&error)),
+        })?;
+    if !inner.registry.holds_capabilities(&session.machine, &route) {
+        return Err(failed(crate::source::START_ROUTE_LOST));
     }
+    attachment.name = image.name;
+    Ok(attachment)
 }
 
 /// Pins the selected transport and its opaque route generation together.

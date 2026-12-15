@@ -1122,16 +1122,7 @@ impl Hub {
 
     /// Freezes the session identity currently shown for a new input.
     pub fn submit_binding(&self, session: &SessionKey) -> crate::SubmitBinding {
-        let follows = self.inner.follows.lock();
-        let entry = follows.by_key.get(session);
-        let snap = entry.map(|entry| entry.slot.load());
-        crate::SubmitBinding(Arc::new(request::SubmitContext {
-            session: session.clone(),
-            incarnation: snap.as_ref().and_then(|snap| snap.incarnation.clone()),
-            origin: snap.as_ref().and_then(|snap| snap.follow_origin.clone()),
-            start_route: entry.and_then(|entry| entry.start_route.clone()),
-            may_be_accepted: std::sync::atomic::AtomicBool::new(false),
-        }))
+        submit_binding_in(&self.inner, session)
     }
 
     /// Sends an input or its setup using the same observed session binding.
@@ -1878,17 +1869,34 @@ impl Hub {
         progress: impl Fn(usize) + Send + Sync + 'static,
         done: impl FnOnce(Result<Attachment, UploadError>) + Send + 'static,
     ) {
+        let binding = self.submit_binding(session);
+        self.upload_bound(session, image, binding, progress, done);
+    }
+
+    /// Uploads using the same owner binding as the eventual input.
+    pub fn upload_bound(
+        &self,
+        session: &SessionKey,
+        image: Image,
+        binding: crate::SubmitBinding,
+        progress: impl Fn(usize) + Send + Sync + 'static,
+        done: impl FnOnce(Result<Attachment, UploadError>) + Send + 'static,
+    ) {
         let inner = Arc::clone(&self.inner);
         let session = session.clone();
         let progress: Arc<dyn Fn(usize) + Send + Sync> = Arc::new(progress);
-        let route = inner
-            .follows
-            .lock()
-            .by_key
-            .get(&session)
-            .and_then(|e| e.start_route.clone());
         self.inner.handle.spawn(async move {
-            done(upload_in(&inner, session, image, progress, route).await);
+            let name: Arc<str> = image.name.as_str().into();
+            let answer = upload_in(&inner, session.clone(), image, progress, binding.clone()).await;
+            let current = submit_binding_in(&inner, &session);
+            if !binding.same_owner(&current) {
+                done(Err(UploadError::Failed {
+                    name,
+                    reason: "The session owner changed; retry the image.".into(),
+                }));
+            } else {
+                done(answer);
+            }
         });
     }
 
@@ -3310,12 +3318,25 @@ fn fact(answer: MemoryAnswer) -> Result<Arc<Fact>, RequestError> {
 }
 
 /// One upload, under the bound on how many run.
+fn submit_binding_in(inner: &Inner, session: &SessionKey) -> crate::SubmitBinding {
+    let follows = inner.follows.lock();
+    let entry = follows.by_key.get(session);
+    let snap = entry.map(|entry| entry.slot.load());
+    crate::SubmitBinding(Arc::new(request::SubmitContext {
+        session: session.clone(),
+        incarnation: snap.as_ref().and_then(|snap| snap.incarnation.clone()),
+        origin: snap.as_ref().and_then(|snap| snap.follow_origin.clone()),
+        start_route: entry.and_then(|entry| entry.start_route.clone()),
+        may_be_accepted: std::sync::atomic::AtomicBool::new(false),
+    }))
+}
+
 async fn upload_in(
     inner: &Arc<Inner>,
     session: SessionKey,
     image: Image,
     progress: Arc<dyn Fn(usize) + Send + Sync>,
-    route: Option<crate::DirectoryRoute>,
+    binding: crate::SubmitBinding,
 ) -> Result<Attachment, UploadError> {
     let name: Arc<str> = image.name.as_str().into();
     let Ok(_permit) = inner.uploads.acquire().await else {
@@ -3324,14 +3345,7 @@ async fn upload_in(
             reason: "the hub is shutting down".into(),
         });
     };
-    if let Some(route) = route {
-        inner
-            .source
-            .upload_on_route(session, image, progress, route)
-            .await
-    } else {
-        inner.source.upload(session, image, progress).await
-    }
+    inner.source.upload(session, image, progress, binding).await
 }
 
 /// The task of a memory watch: connect, deliver, connect again.

@@ -400,12 +400,19 @@ impl Desk {
     /// each has a name, a state and whether it has a picture, a gradient
     /// made here.
     pub fn stage_chips(&mut self, chips: &[(&str, crate::chrome::attach::State, bool)]) {
+        let owner = self
+            .tabs
+            .active_tab()
+            .map(|tab| self.wiring.hub().submit_binding(&tab.key));
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
         let mut pictures = Vec::new();
         for (at, (name, state, icon)) in chips.iter().enumerate() {
             let id = tab.data.composer.attach.stage(name, state.clone(), *icon);
+            if let Some(owner) = &owner {
+                tab.data.composer.attach.bind_staged(id, owner.clone());
+            }
             if *icon {
                 pictures.push((id, at));
             }
@@ -472,6 +479,26 @@ impl Desk {
 
     /// Starts the step a chip asks for.
     pub(crate) fn attach_start(&mut self, key: &SessionKey, work: Work) {
+        let binding = self.wiring.hub().submit_binding(key);
+        self.attach_start_bound(key, work, binding);
+    }
+
+    /// Uses the owner already selected by a create handoff.
+    pub(crate) fn attach_start_bound(
+        &mut self,
+        key: &SessionKey,
+        work: Work,
+        binding: ev_live::SubmitBinding,
+    ) {
+        self.attach_start_with(key, work, Some(binding));
+    }
+
+    fn attach_start_with(
+        &mut self,
+        key: &SessionKey,
+        work: Work,
+        binding: Option<ev_live::SubmitBinding>,
+    ) {
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         match work {
             Work::Prepare {
@@ -544,9 +571,17 @@ impl Desk {
                 let last = AtomicU8::new(0);
                 let (progress_inbox, progress_waker, progress_asked) =
                     (Arc::clone(&inbox), waker.clone(), asked.clone());
-                self.wiring.hub().upload(
+                let binding = binding.unwrap_or_else(|| self.wiring.hub().submit_binding(key));
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.key == *key) {
+                    tab.data
+                        .composer
+                        .attach
+                        .bind_upload(ticket, binding.clone());
+                }
+                self.wiring.hub().upload_bound(
                     key,
                     image,
+                    binding,
                     move |sent| {
                         let percent = u8::try_from(sent * 100 / total).unwrap_or(100);
                         let before = last.load(Ordering::Relaxed);
@@ -597,6 +632,7 @@ impl Desk {
         let Some(at) = self.tabs.iter().position(|tab| tab.key == asked.key) else {
             return;
         };
+        let owner = self.wiring.hub().submit_binding(&asked.key);
         let tab = self.tabs.iter_mut().nth(at).expect("a tab at its position");
         let chips = &mut tab.data.composer.attach;
         let reply = match step {
@@ -607,7 +643,18 @@ impl Desk {
                 self.again = true;
                 return;
             }
-            Step::Uploaded(answer) => chips.uploaded(asked.ticket, answer),
+            Step::Uploaded(answer) => {
+                let answer = match answer {
+                    Ok(attachment) if !chips.upload_owner_matches(asked.ticket, &owner) => {
+                        Err(ev_live::UploadError::Failed {
+                            name: attachment.name.into(),
+                            reason: "The session owner changed; retry the image.".into(),
+                        })
+                    }
+                    other => other,
+                };
+                chips.uploaded(asked.ticket, answer)
+            }
         };
         if let Some(say) = reply.say {
             tab.data.composer.say(say);

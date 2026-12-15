@@ -223,6 +223,7 @@ impl Source for Staged {
                 .map_err(|_| ev_live::RequestError::new("staged fork gate closed"))?;
             Ok(ev_live::Forked {
                 target,
+                incarnation: Some("staged".into()),
                 first_input: Ok(()),
             })
         })
