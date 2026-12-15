@@ -190,9 +190,9 @@ impl Flame {
                     .trim();
                 let excerpt: String = next.chars().take(40).collect();
                 format!(
-                    "{:016x} · {} · {}",
-                    detail.finish(),
+                    "{} · {:016x} · {}",
                     excerpt,
+                    detail.finish(),
                     frame.key.label
                 )
                 .into()

@@ -38,6 +38,13 @@ pub(super) fn show(
         return;
     };
     let focus = nav.focus.and_then(|id| profile.frame(id)).unwrap_or(root);
+    let full = focus.start..focus.end;
+    if nav.sections.iter().any(|section| {
+        section.start < full.start || section.end > full.end || section.start >= section.end
+    }) {
+        nav.sections.clear();
+    }
+    let bounds = nav.sections.last().cloned().unwrap_or_else(|| full.clone());
     let selected = nav.pick.and_then(|id| profile.frame(id)).unwrap_or(focus);
     let picked = nav.pick.is_some();
     nav.set_metrics([selected.weight(), selected.observed_ms, selected.self_ms]);
@@ -76,11 +83,12 @@ pub(super) fn show(
                 styles,
                 None,
                 Id::new("profile-reset"),
-                Button::new(Kind::Ghost, "Reset zoom").enabled(nav.focus.is_some()),
-            ) || ui.input().pressed(Key::Escape) && nav.focus.is_some()
+                Button::new(Kind::Ghost, "Reset zoom").enabled(nav.focus.is_some() || !nav.sections.is_empty()),
+            ) || ui.input().pressed(Key::Escape) && (nav.focus.is_some() || !nav.sections.is_empty())
             {
                 nav.focus = None;
                 nav.pick = None;
+                nav.sections.clear();
                 ui.request_frame();
             }
             if button(
@@ -127,7 +135,7 @@ pub(super) fn show(
                     ui,
                     styles,
                     &profile,
-                    focus,
+                    &bounds,
                     picked.then_some(selected.id),
                     depth,
                     pixels,
@@ -138,8 +146,39 @@ pub(super) fn show(
                 }
             }
         });
-        if hidden {
-            ui.label(Id::new("profile-hidden"), "Small frames hidden; use a Chart range to inspect them.", &regular, true);
+        if hidden || !nav.sections.is_empty() {
+            ui.container(Id::new("profile-sections"), &row, |ui| {
+                if hidden && bounds.end - bounds.start > 1 && button(
+                    ui, styles, None, Id::new("profile-inspect"),
+                    Button::new(Kind::Ghost, "Inspect small frames"),
+                ) {
+                    nav.sections.push(bounds.start..bounds.start + (bounds.end - bounds.start) / 2);
+                    nav.pick = None;
+                    ui.request_frame();
+                }
+                if let Some(current) = nav.sections.last().cloned() {
+                    let parent = nav.sections.iter().rev().nth(1).cloned().unwrap_or_else(|| full.clone());
+                    let middle = parent.start + (parent.end - parent.start) / 2;
+                    if button(ui, styles, None, Id::new("profile-previous-section"),
+                        Button::new(Kind::Ghost, "Previous section").enabled(current.start >= middle)) {
+                        *nav.sections.last_mut().expect("section") = parent.start..middle;
+                        nav.pick = None;
+                        ui.request_frame();
+                    }
+                    if button(ui, styles, None, Id::new("profile-next-section"),
+                        Button::new(Kind::Ghost, "Next section").enabled(current.end <= middle)) {
+                        *nav.sections.last_mut().expect("section") = middle..parent.end;
+                        nav.pick = None;
+                        ui.request_frame();
+                    }
+                    if button(ui, styles, None, Id::new("profile-out-section"),
+                        Button::new(Kind::Ghost, "Zoom out")) {
+                        nav.sections.pop();
+                        nav.pick = None;
+                        ui.request_frame();
+                    }
+                }
+            });
         }
         ui.container(Id::new("profile-details"), &row, |ui| {
             ui.label_truncating(
@@ -157,6 +196,7 @@ pub(super) fn show(
                 Button::new(Kind::Ghost, "Zoom to frame").enabled(selected.id != focus.id),
             ) {
                 nav.focus = Some(selected.id);
+                nav.sections.clear();
                 ui.request_frame();
             }
             if let Some(target) = selected.target
@@ -199,7 +239,7 @@ pub(super) fn show(
         } else if running {
             "Open spans are provisional. Switch to Chart to see elapsed time and overlap."
         } else {
-            "Click a frame to inspect it. Use a Chart range for activity too small to show here."
+            "Click a frame to inspect it. Use Inspect small frames to zoom by activity weight."
         };
         ui.label(Id::new("profile-hint"), hint, &regular, true);
     });
@@ -219,7 +259,7 @@ fn level(
     ui: &mut Ui,
     styles: &Styles,
     profile: &Flame,
-    focus: &ev_live::timeline::graph::flame::FlameBar,
+    bounds: &std::ops::Range<u64>,
     selected: Option<FrameId>,
     depth: usize,
     pixels: f32,
@@ -227,19 +267,19 @@ fn level(
     hidden: &mut bool,
 ) -> Option<FrameId> {
     let mut clicked = None;
-    let scale = f64::from(pixels) / focus.weight() as f64;
+    let scale = f64::from(pixels) / (bounds.end - bounds.start) as f64;
     let min_points = (pixels / MAX_BARS_PER_LEVEL).max(MIN_BAR);
     let min_weight = (f64::from(min_points) / scale).ceil() as u64;
     scratch.clear();
-    profile.visible(depth, focus.start..focus.end, min_weight, |index, _| {
+    profile.visible(depth, bounds.clone(), min_weight, |index, _| {
         scratch.push(index);
     });
-    let (count, total) = profile.coverage(depth, focus.start..focus.end);
+    let (count, total) = profile.coverage(depth, bounds.clone());
     let shown = scratch
         .iter()
         .map(|&index| {
             let bar = profile.bar(index);
-            bar.end.min(focus.end) - bar.start.max(focus.start)
+            bar.end.min(bounds.end) - bar.start.max(bounds.start)
         })
         .sum::<u64>();
     *hidden |= count > scratch.len() && total > shown;
@@ -251,12 +291,12 @@ fn level(
         .clip();
     let text = typed(styles, Type::UI, role::TEXT);
     ui.container(Id::new("profile-depth").with(depth as u64), &row, |ui| {
-        let at = |n: u64| ((n - focus.start) as f64 * scale) as f32;
+        let at = |n: u64| ((n - bounds.start) as f64 * scale) as f32;
         let mut left = 0.0;
         for &index in scratch.iter() {
             let bar = profile.bar(index);
-            let start = at(bar.start.max(focus.start));
-            let end = at(bar.end.min(focus.end));
+            let start = at(bar.start.max(bounds.start));
+            let end = at(bar.end.min(bounds.end));
             let gap = (start - left).max(0.0);
             if gap > 0.25 {
                 ui.spacer(Sizing::Fixed(gap), Sizing::Fixed(1.0));

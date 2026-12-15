@@ -294,8 +294,64 @@ fn dense_profile_reports_hidden_frames() {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    assert!(rig.rect_of("Inspect small frames").is_some());
+}
+
+#[test]
+fn overlapping_small_frames_can_be_inspected_without_time_slicing() {
+    use serde_json::json;
+    let calls: Vec<_> = (0..49).map(|i| json!({"id":format!("call-{i}"),"name":"shell","arguments":{"action":"run","command":format!("command {i}")}})).collect();
+    let mut records = vec![
+        (0, "session", json!({"id":"fixture","cwd":"/tmp"})),
+        (0, "turn.start", json!({"id":"turn"})),
+        (0, "message", json!({"role":"user","text":"run"})),
+        (1, "message", json!({"role":"assistant","tool_calls":calls})),
+    ];
+    for i in 0..49 {
+        records.push((
+            2,
+            "message",
+            json!({"role":"tool","tool_call_id":format!("call-{i}"),"text":"done","run":{"start":chrono::DateTime::from_timestamp(1_800_000_001,0).unwrap().to_rfc3339(),"duration_ms":1000}}),
+        ));
+    }
+    records.push((3, "turn.end", json!({"id":"turn","status":"done"})));
+    let journal = records.into_iter().enumerate().map(|(i,(second,kind,payload))| {
+        let mut event = json!({"seq":i+1,"time":chrono::DateTime::from_timestamp(1_800_000_000+second,0).unwrap().to_rfc3339(),"type":kind});
+        event[kind.replace('.', "_")] = payload;
+        event.to_string()
+    }).collect::<Vec<_>>().join("\n");
+    let mut rig = TimelineRig::new(&journal);
+    rig.desk().open_timeline_view();
+    rig.laid_out();
+    let view = rig.desk().shown_timeline_mut().unwrap();
+    let spans: Vec<_> = view
+        .snapshot()
+        .rows
+        .iter()
+        .flatten()
+        .filter(|span| span.kind == Kind::Shell)
+        .collect();
+    assert_eq!(spans.len(), 49);
     assert!(
-        rig.rect_of("Small frames hidden; use a Chart range to inspect them.")
-            .is_some()
+        spans
+            .iter()
+            .all(|span| span.start == spans[0].start && span.end == spans[0].end)
     );
+    rig.click_label("Breakdown");
+    for _ in 0..200 {
+        rig.nudge();
+        if rig.rect_of("Session flame graph").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(rig.rect_of("Inspect small frames").is_some());
+    rig.click_label("Inspect small frames");
+    assert!(rig.rect_of("command 0").is_some());
+    rig.click_label("Next section");
+    assert!(rig.rect_of("command 48").is_some());
+    rig.click_label("command 48");
+    assert!(rig.rect_of("Show in transcript").is_some());
+    rig.click_label("Zoom out");
+    assert!(rig.rect_of("Inspect small frames").is_some());
 }

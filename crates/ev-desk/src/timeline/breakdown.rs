@@ -16,6 +16,8 @@ pub(crate) struct Breakdown {
     // The frame identifier follows the causal path, not its sorted rank.
     pub pick: Option<FrameId>,
     pub focus: Option<FrameId>,
+    /// Nested weight-space sections, independent of chronological Chart ranges.
+    pub sections: Vec<std::ops::Range<u64>>,
     pub scratch: Vec<usize>,
     pub metrics: [String; 3],
     metric_values: Option<[u64; 3]>,
@@ -42,6 +44,7 @@ impl Breakdown {
             if scope_changed {
                 self.pick = None;
                 self.focus = None;
+                self.sections.clear();
             }
             watch.graph_slot().watch(true);
             watch.set_graph(self.query);
@@ -57,6 +60,9 @@ impl Breakdown {
                     let pick = self.pick.filter(|id| profile.frame(*id).is_some());
                     let focus = self.focus.filter(|id| profile.frame(*id).is_some());
                     self.pick = pick;
+                    if self.focus != focus {
+                        self.sections.clear();
+                    }
                     self.focus = focus;
                 }
             } else {
