@@ -123,6 +123,24 @@ impl Manager {
             }
         };
         self.check_create_identity(&session, &identity)?;
+        {
+            let owner = lock(&session.inner);
+            let header = owner.journal.records(0).next().unwrap_or_default();
+            let original = &header["session"]["settings"];
+            for (field, requested) in [
+                ("provider", &request.provider),
+                ("model", &request.model),
+                ("effort", &request.effort),
+            ] {
+                // old journals may lack a field; an explicit value then cannot
+                // establish that this is the original request.
+                if !requested.is_empty() && original[field].as_str() != Some(requested.as_str()) {
+                    return Err(SessionError::conflict(
+                        "session id belongs to different creation settings",
+                    ));
+                }
+            }
+        }
         Ok(Some(session))
     }
 
@@ -149,7 +167,7 @@ impl Manager {
                         "session id belongs to a different project association",
                     ));
                 }
-                if !header["general"].as_bool().unwrap_or(false) {
+                if !header["general"].as_bool().unwrap_or(false) || header["fork"].is_object() {
                     return Err(SessionError::conflict(
                         "session id belongs to a different creation mode",
                     ));
@@ -3440,6 +3458,123 @@ mod tests {
                 .create_general_in_project(text(&other.info(), "id"), Vec::new(), settings(), None)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn general_creation_refuses_a_fork_id() {
+        let fixture = Fixture::new();
+        let source = fixture
+            .manager
+            .create_general_in_project(&new_id(), Vec::new(), settings(), None)
+            .unwrap();
+        let boundary = transcript(&source);
+        let target = new_id();
+        fixture
+            .manager
+            .fork(&source.id(), &target, boundary)
+            .unwrap();
+        let error = fixture
+            .manager
+            .create_general_in_project(&target, Vec::new(), settings(), None)
+            .err()
+            .expect("fork must not match general creation");
+        assert_eq!(error.code, ErrorCode::Conflict);
+    }
+
+    #[test]
+    fn unavailable_provider_retry_matches_original_settings() {
+        let fixture = Fixture::new();
+        let mut initial = settings();
+        initial.effort = "medium".into();
+        let session = fixture
+            .manager
+            .create(
+                &new_id(),
+                fixture.root.to_str().unwrap(),
+                Vec::new(),
+                initial,
+                None,
+            )
+            .unwrap();
+        session
+            .configure(
+                "owner",
+                crate::Change {
+                    provider: "other".into(),
+                    model: "new-model".into(),
+                    effort: "high".into(),
+                },
+            )
+            .unwrap();
+        fixture
+            .manager
+            .archive(&session.id(), "owner", true, false)
+            .unwrap();
+        let request = ev_protocol::CreateSession {
+            id: session.id(),
+            cwd: fixture.root.to_string_lossy().into_owned(),
+            provider: "codex".into(),
+            model: "test-model".into(),
+            effort: "medium".into(),
+            ..Default::default()
+        };
+        assert!(
+            fixture
+                .manager
+                .existing_create(&request, &request.cwd)
+                .unwrap()
+                .is_some()
+        );
+        for (field, bad) in [
+            ("provider", "unknown"),
+            ("model", "bad-model"),
+            ("effort", "bad-effort"),
+        ] {
+            let mut changed = request.clone();
+            match field {
+                "provider" => changed.provider = bad.into(),
+                "model" => changed.model = bad.into(),
+                _ => changed.effort = bad.into(),
+            }
+            let error = fixture
+                .manager
+                .existing_create(&changed, &request.cwd)
+                .err()
+                .expect("changed creation settings must conflict");
+            assert_eq!(error.code, ErrorCode::Conflict, "{field}");
+        }
+    }
+
+    #[test]
+    fn unavailable_provider_retry_does_not_guess_missing_legacy_settings() {
+        let fixture = Fixture::new();
+        let id = new_id();
+        fixture
+            .manager
+            .create_raw(
+                json!({"id":id,"cwd":fixture.root,"settings":{"permissions":"ask"}}),
+                Vec::new(),
+            )
+            .unwrap();
+        let mut request = ev_protocol::CreateSession {
+            id,
+            cwd: fixture.root.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        assert!(
+            fixture
+                .manager
+                .existing_create(&request, &request.cwd)
+                .unwrap()
+                .is_some()
+        );
+        request.provider = "codex".into();
+        let error = fixture
+            .manager
+            .existing_create(&request, &request.cwd)
+            .err()
+            .expect("missing legacy settings cannot establish a match");
+        assert_eq!(error.code, ErrorCode::Conflict);
     }
 
     #[test]
