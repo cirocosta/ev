@@ -30,6 +30,33 @@ use crate::{Error, Signal, Transport};
 /// the runtime's workers and one callback pays for many reads.
 const GATHER: usize = 512 << 10;
 
+/// A session cursor retained across separate follow calls. Keep it with the
+/// consumer that accepted its batches, and do not reuse it for another session.
+#[derive(Default)]
+pub struct FollowCursor {
+    after: u64,
+    lineage: Lineage,
+    reset_on_next: bool,
+}
+
+impl FollowCursor {
+    /// An initial cursor has no lineage until its first connection.
+    pub fn new(after: u64) -> Self {
+        Self {
+            after,
+            ..Self::default()
+        }
+    }
+
+    /// Call when the endpoint changes. Legacy streams cannot prove that the
+    /// new endpoint has the same journal, so the next follow resets them.
+    pub fn endpoint_changed(&mut self) {
+        if !matches!(self.lineage, Lineage::Named(_)) {
+            self.reset_on_next = true;
+        }
+    }
+}
+
 /// How a connection attempt ended without an error.
 enum Step {
     /// The follow is over: the session closed or the handler broke.
@@ -57,6 +84,23 @@ impl Transport {
         session: &str,
         after: u64,
         cancel: CancellationToken,
+        handle: F,
+    ) -> Result<(), Error>
+    where
+        F: FnMut(Vec<Signal>) -> Fut,
+        Fut: Future<Output = ControlFlow<()>>,
+    {
+        self.follow_batches_resuming(session, &mut FollowCursor::new(after), cancel, handle)
+            .await
+    }
+
+    /// Follows with a cursor retained across calls, including terminal errors
+    /// and dropped futures. Cursor advances only when the handler accepts a batch.
+    pub async fn follow_batches_resuming<F, Fut>(
+        &self,
+        session: &str,
+        cursor: &mut FollowCursor,
+        cancel: CancellationToken,
         mut handle: F,
     ) -> Result<(), Error>
     where
@@ -66,12 +110,27 @@ impl Transport {
         if session.is_empty() || !session.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
             return Err(Error::Invalid(format!("invalid session id {session:?}")));
         }
-        let mut after = after;
-        let mut lineage = Lineage::default();
         let mut backoff = Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::new());
         loop {
-            let attempt =
-                self.stream_once(session, &mut after, &mut lineage, &mut backoff, &mut handle);
+            if cursor.reset_on_next {
+                let flow = tokio::select! {
+                    () = cancel.cancelled() => return Ok(()),
+                    flow = handle(vec![Signal::Reset]) => flow,
+                };
+                cursor.after = 0;
+                cursor.lineage = Lineage::Unpinned;
+                cursor.reset_on_next = false;
+                if flow.is_break() {
+                    return Ok(());
+                }
+            }
+            let attempt = self.stream_once(
+                session,
+                &mut cursor.after,
+                &mut cursor.lineage,
+                &mut backoff,
+                &mut handle,
+            );
             let result = tokio::select! {
                 () = cancel.cancelled() => return Ok(()),
                 result = attempt => result,
@@ -80,15 +139,7 @@ impl Transport {
                 Ok(Step::Done) => return Ok(()),
                 Ok(Step::Reconnect) => "event stream ended; reconnecting".to_owned(),
                 Ok(Step::Reset) => {
-                    after = 0;
-                    lineage = Lineage::Unpinned;
-                    let flow = tokio::select! {
-                        () = cancel.cancelled() => return Ok(()),
-                        flow = handle(vec![Signal::Reset]) => flow,
-                    };
-                    if flow.is_break() {
-                        return Ok(());
-                    }
+                    cursor.reset_on_next = true;
                     continue;
                 }
                 // a complete malformed frame cannot be repaired by retrying
@@ -193,14 +244,25 @@ impl Transport {
             let block = std::mem::replace(&mut pending, tail);
             let decoded = decode_block(block).await?;
             let mut signals = Vec::with_capacity(decoded.len());
-            let outcome = deliver_block(decoded, after, &mut boundary, &mut signals, &mut closed);
+            let mut next_after = *after;
+            let outcome = deliver_block(
+                decoded,
+                &mut next_after,
+                &mut boundary,
+                &mut signals,
+                &mut closed,
+            );
             // what was read before a bad frame still counts: the cursor
             // moved past it.
             live |= signals
                 .iter()
                 .any(|signal| matches!(signal, Signal::Event(e) if e.kind == TYPE_LIVE));
-            if !signals.is_empty() && handle(signals).await.is_break() {
-                return Ok(Step::Done);
+            if !signals.is_empty() {
+                let flow = handle(signals).await;
+                *after = next_after;
+                if flow.is_break() {
+                    return Ok(Step::Done);
+                }
             }
             outcome?;
             // a replay that ends in `close` is over at its `live` frame.

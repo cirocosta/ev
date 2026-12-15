@@ -25,8 +25,9 @@
 //!
 //! A machine's endpoint (URL, socket path or token) has a generation
 //! that rises when discovery moves it. An open follow waits on it and,
-//! on a change, drops its stream and goes on at the new endpoint from
-//! the last sequence it delivered. A machine that is forgotten and
+//! on a change, drops its stream and checks the new endpoint against the
+//! retained lineage. A mismatch or legacy endpoint resets the folder; a
+//! matching lineage resumes at the cursor. A machine that is forgotten and
 //! returns at the same endpoint moved nothing.
 //!
 //! Commands: a request is accepted when the server says so; whether it

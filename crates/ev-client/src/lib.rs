@@ -42,7 +42,7 @@ mod raw_follow;
 mod scripted;
 mod sessions;
 mod shared;
-pub use batch_follow::decode_chunk;
+pub use batch_follow::{FollowCursor, decode_chunk};
 pub use bodies::{
     Activity, Archive, ArchiveReview, Checkout, Close, Counts, Ended, Git, Host, Info,
     LABEL_BLOCKED, Label, Machine, MachineReport, Models, PendingApproval, PlanProgress, Project,

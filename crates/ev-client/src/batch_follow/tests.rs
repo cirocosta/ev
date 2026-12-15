@@ -221,3 +221,97 @@ async fn complete_corrupt_records_end_batch_follow() {
         assert!(!lost);
     }
 }
+
+#[tokio::test]
+async fn retained_cursor_checks_lineage_after_terminal_error() {
+    let old = format!("{SESSION}\nnot json\n");
+    let replacement = format!("{SESSION}\n{INPUT}\n{MESSAGE}\n{CLOSE}\n");
+    let (transport, mut seen, server) = serve(vec![
+        named(&old, "old"),
+        named(&replacement, "new"),
+        named(&replacement, "new"),
+    ])
+    .await;
+    let mut cursor = FollowCursor::new(0);
+    let mut batches = Vec::new();
+    let first = transport
+        .follow_batches_resuming("s1", &mut cursor, CancellationToken::new(), |batch| {
+            batches.push(batch);
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+    assert!(matches!(first, Err(Error::Decode(_))));
+    transport
+        .follow_batches_resuming("s1", &mut cursor, CancellationToken::new(), |batch| {
+            batches.push(batch);
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(&batches),
+        [
+            "Connected",
+            "1:session",
+            "Reset",
+            "Connected",
+            "1:session",
+            "2:input",
+            "3:message",
+            "4:close"
+        ]
+    );
+    for after in [0, 1, 0] {
+        assert!(
+            seen.recv()
+                .await
+                .unwrap()
+                .head
+                .contains(&format!("after={after} "))
+        );
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_delivery_does_not_advance_retained_cursor() {
+    let first = format!("{SESSION}\n");
+    let rest = format!("{SESSION}\n{INPUT}\n{MESSAGE}\n{CLOSE}\n");
+    let (transport, mut seen, server) =
+        serve(vec![named(&first, "same"), named(&rest, "same")]).await;
+    let mut cursor = FollowCursor::new(0);
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    transport
+        .follow_batches_resuming("s1", &mut cursor, cancel, |batch| {
+            let pending = batch
+                .iter()
+                .any(|signal| matches!(signal, Signal::Event(_)));
+            let token = token.clone();
+            async move {
+                if pending {
+                    token.cancel();
+                    std::future::pending::<()>().await;
+                }
+                ControlFlow::Continue(())
+            }
+        })
+        .await
+        .unwrap();
+    let mut batches = Vec::new();
+    transport
+        .follow_batches_resuming("s1", &mut cursor, CancellationToken::new(), |batch| {
+            batches.push(batch);
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(&batches),
+        ["Connected", "1:session", "2:input", "3:message", "4:close"]
+    );
+    for _ in 0..2 {
+        assert!(seen.recv().await.unwrap().head.contains("after=0 "));
+    }
+    server.await.unwrap();
+}
