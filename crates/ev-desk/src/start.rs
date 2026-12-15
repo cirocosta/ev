@@ -80,6 +80,11 @@ pub(crate) struct Prep {
     uncertain: bool,
 }
 
+/// An unknown earlier creation may have been replaced before a retry.
+fn confirmed_incarnation(incarnation: Option<String>, prep: Option<&Prep>) -> Option<String> {
+    incarnation.filter(|_| !prep.is_some_and(|prep| prep.uncertain))
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum StartRequest {
     Plain(Create),
@@ -1864,14 +1869,8 @@ impl Desk {
         match answer {
             Ok(created) => {
                 let key = created.key;
-                // A retry after an unknown creation may name a replacement.
-                let incarnation = created.incarnation.filter(|_| {
-                    !pending
-                        .draft
-                        .prep
-                        .as_ref()
-                        .is_some_and(|prep| prep.uncertain)
-                });
+                let incarnation =
+                    confirmed_incarnation(created.incarnation, pending.draft.prep.as_ref());
                 let has_draft = pending.has_local_work();
                 let existing_draft = self
                     .tabs
@@ -1914,7 +1913,7 @@ impl Desk {
                 }
                 self.open_started(&key, Some(crate::panes::Resource::Page(serial)));
                 if has_draft {
-                    self.finish_first_draft(&key, pending.draft, pending.images, incarnation);
+                    self.finish_first_draft(&key, &pending.draft, pending.images, incarnation);
                 } else {
                     self.remember_sources(&pending.draft);
                 }
@@ -1942,6 +1941,36 @@ impl Desk {
         self.again = true;
     }
 
+    fn confirm_pending_discard(&mut self, ui: &mut Ui, serial: u64) {
+        use crate::chrome::composer::{conversation_column, conversation_frame};
+        let mut discard = false;
+        let mut keep = false;
+        ui.container(Id::new("discard-pending"), &conversation_frame(), |ui| {
+            ui.container(Id::new("column"), &conversation_column().gap(6.0), |ui| {
+                ui.label(
+                    Id::new("question"),
+                    "Discard the unsent draft? This does not cancel workspace setup.",
+                    &self.styles.small,
+                    false,
+                );
+                discard =
+                    start::button(ui, &self.styles, Id::new("discard"), "Discard draft", false);
+                keep = start::button(ui, &self.styles, Id::new("keep"), "Keep draft", true);
+            });
+        });
+        if discard {
+            self.discard_pending_start(serial);
+        } else if keep {
+            let pending = self.pending_starts.get_mut(&serial).expect("pending start");
+            pending.confirm_discard = false;
+            pending.draft.focus = true;
+            if let Some(answer) = pending.deferred_answer.take() {
+                self.pending_created(serial, answer);
+            }
+            self.again = true;
+        }
+    }
+
     pub(crate) fn declare_pending_start(&mut self, ui: &mut Ui, serial: u64) {
         use crate::chrome::composer::{
             conversation_column, conversation_field, conversation_frame,
@@ -1949,33 +1978,9 @@ impl Desk {
         let Some(pending) = self.pending_starts.get_mut(&serial) else {
             return;
         };
+        pending.feed.declare(ui);
         if pending.confirm_discard {
-            pending.feed.declare(ui);
-            let mut discard = false;
-            let mut keep = false;
-            ui.container(Id::new("discard-pending"), &conversation_frame(), |ui| {
-                ui.container(Id::new("column"), &conversation_column().gap(6.0), |ui| {
-                    ui.label(
-                        Id::new("question"),
-                        "Discard the unsent draft? This does not cancel workspace setup.",
-                        &self.styles.small,
-                        false,
-                    );
-                    discard =
-                        start::button(ui, &self.styles, Id::new("discard"), "Discard draft", false);
-                    keep = start::button(ui, &self.styles, Id::new("keep"), "Keep draft", true);
-                });
-            });
-            if discard {
-                self.discard_pending_start(serial);
-            } else if keep {
-                pending.confirm_discard = false;
-                pending.draft.focus = true;
-                if let Some(answer) = pending.deferred_answer.take() {
-                    self.pending_created(serial, answer);
-                }
-                self.again = true;
-            }
+            self.confirm_pending_discard(ui, serial);
             return;
         }
         let prep = pending.draft.prep.as_ref().expect("create request");
@@ -1985,7 +1990,6 @@ impl Desk {
         let mut preparations = Vec::new();
         let field_id = Id::new("message-field");
         let field = conversation_field(ui);
-        pending.feed.declare(ui);
         ui.container(Id::new("composer"), &conversation_frame(), |ui| {
             ui.container(Id::new("column"), &conversation_column().gap(6.0), |ui| {
                 ui.label(
@@ -2162,8 +2166,7 @@ impl Desk {
         match answer {
             Ok(created) => {
                 let key = created.key;
-                // The retry's incarnation cannot identify an unknown earlier creation.
-                let incarnation = created.incarnation.filter(|_| !prep.uncertain);
+                let incarnation = confirmed_incarnation(created.incarnation, Some(prep));
                 let started = self.start.take().expect("matching start");
                 let home = started.kind == Kind::Home;
                 let page = self
@@ -2182,7 +2185,7 @@ impl Desk {
                 } else {
                     crate::chrome::attach::Attachments::default()
                 };
-                self.finish_first_draft(&key, started, images, incarnation);
+                self.finish_first_draft(&key, &started, images, incarnation);
             }
             Err(error) => {
                 // Even a refusal of a retry need not account for an earlier send.
@@ -2201,12 +2204,12 @@ impl Desk {
     fn finish_first_draft(
         &mut self,
         key: &SessionKey,
-        started: Start,
+        started: &Start,
         images: crate::chrome::attach::Attachments,
         incarnation: Option<String>,
     ) {
         if started.kind == Kind::Home {
-            self.remember_sources(&started);
+            self.remember_sources(started);
         }
         let draft = started.message.text();
         let text = if started.refs.only_pills(&started.message) {

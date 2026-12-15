@@ -261,7 +261,7 @@ fn a_send_during_plan_confirmation_queues_only_for_a_matching_receipt() {
         bus.await_entered(1);
         rig.enter(false);
         assert_eq!(composer(&mut rig).field.text(), "my draft");
-        assert!(bus.sent().is_empty());
+        assert_eq!(bus.sent(), []);
         if feed_first {
             bus.append(event);
             if next_turn {
@@ -470,7 +470,7 @@ fn same_frame_plan_text_and_enter_stages_until_plan_is_confirmed() {
     rig.pump();
     bus.await_entered(1);
     assert_eq!(composer(&mut rig).field.text(), "my draft");
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent(), []);
     bus.hold(false);
     rig.settle("planning request and staged draft", |_| {
         bus.sent().len() == 2
@@ -491,7 +491,7 @@ fn enter_during_pending_leave_queues_after_its_own_receipt() {
     bus.await_entered(1);
     rig.type_text("draft");
     rig.enter(false);
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent(), []);
     bus.hold(false);
     rig.settle("leave and staged draft", |_| bus.sent().len() == 2);
     assert_eq!(bus.sent()[0], Command::Planning { enabled: false });

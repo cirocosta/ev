@@ -849,7 +849,6 @@ impl Desk {
         let Some(serial) = self.tabs.get(index).map(|tab| tab.serial) else {
             return;
         };
-        self.start_setup_at(index);
         self.plan_sync(index);
         self.settle_plans();
         ui.scope(Id::new("tab").with(serial), |ui| {
@@ -955,8 +954,13 @@ impl Desk {
         if out != Outcome::default() {
             self.composer_outcome_at(index, &out);
         }
-        if self.canvas.is_none()
-            && let Some(tab) = self.tabs.get_mut(index).filter(|tab| tab.serial == serial)
+        // Setup can post a goal or start uploads. Apply this frame's edits
+        // first, and only continue if the same composer is still visible.
+        if self.canvas.is_some() || self.tabs.get(index).is_none_or(|tab| tab.serial != serial) {
+            return;
+        }
+        self.start_setup_at(index);
+        if let Some(tab) = self.tabs.get_mut(index)
             && tab
                 .data
                 .composer
