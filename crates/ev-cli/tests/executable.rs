@@ -2073,10 +2073,10 @@ fn a_read_only_ask_refuses_effects_quietly_and_keeps_its_mode() {
     for path in ["model-ran-this", "model-wrote-this"] {
         assert!(!root.join(path).exists(), "{path}");
     }
-    // the model read why, for each call.
-    for _ in 0..2 {
+    // Shell has read operations. The write-only tool is absent altogether.
+    for reason in ["read-only", "not offered"] {
         let result = read.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(result.contains("read-only"), "{result}");
+        assert!(result.contains(reason), "{result}");
     }
     let id = stderr
         .lines()

@@ -637,7 +637,7 @@ impl App {
             configure(client, &session.id, args)?;
         }
         say!("ev: session {}", session.id);
-        run_ask(self, client, args, &session.id, prompt)
+        run_ask(self, client, args, session, prompt)
     }
 
     /// `ev decide`: an ask whose answer is Jev's, as JSON on stdout.
@@ -655,7 +655,7 @@ impl App {
         let session = app.create(&client, &args)?;
         say!("ev: session {}", session.id);
         let mut transcript = crate::judge::Transcript::default();
-        run_turn(&app, &client, &args, &session.id, &prompt, false, |event| {
+        run_turn(&app, &client, &args, &session, &prompt, false, |event| {
             if let Some(text) = transcript.record(event) {
                 say!("{text}");
             }
@@ -1002,7 +1002,7 @@ impl App {
         };
         if !terminal_available() {
             say!("ev: session {}", session.id);
-            return run_ask(&app, &client, &args, &session.id, &prompt);
+            return run_ask(&app, &client, &args, &session, &prompt);
         }
         terminal::run(&app, client, session, args, prompt)
     }
@@ -1190,7 +1190,13 @@ fn opened(status: std::io::Result<std::process::ExitStatus>, app: &Path) -> Resu
 
 /// Runs `prompt` and prints each answer as it comes, or with `--json`
 /// keeps them for the object `ask` prints.
-fn run_ask(app: &App, client: &Client, args: &Args, session: &str, prompt: &str) -> Result<()> {
+fn run_ask(
+    app: &App,
+    client: &Client,
+    args: &Args,
+    session: &SessionInfo,
+    prompt: &str,
+) -> Result<()> {
     let json = args.flag("json");
     let plan = args.flag("plan");
     let mut activity = (!json && std::io::stderr().is_terminal()).then(String::new);
@@ -1257,31 +1263,62 @@ fn run_turn(
     app: &App,
     client: &Client,
     args: &Args,
-    session: &str,
+    session: &SessionInfo,
     prompt: &str,
     plan: bool,
     observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
 ) -> Result<()> {
-    let resume = resume_command(args, session);
+    let resume = resume_command(args, &session.id);
     let input = Input {
         id: ev_client::new_input_id(),
         text: prompt.to_owned(),
         mode: "queue".into(),
         ..Input::default()
     };
-    watch_signals(client, args, session);
+    watch_signals(client, args, &session.id);
+    let expected = expected_incarnation(client, session.incarnation.as_deref(), &resume)?;
     let bound = app.local_client(client).then_some(LOST_SERVER_BOUND);
     let submission = TurnSubmission {
         input: &input,
         plan,
         guard: &SUBMIT,
+        expected,
     };
-    let result = follow_turn(client, session, submission, &resume, bound, observe);
+    let result = follow_turn(client, &session.id, submission, &resume, bound, observe);
     // the signal's watcher owns the exit; this bound outlives only its death.
     if STOPPING.load(Ordering::Acquire) {
         std::thread::sleep(2 * STOP_WAIT);
     }
     result
+}
+
+fn expected_incarnation<'a>(
+    client: &Client,
+    incarnation: Option<&'a str>,
+    resume: &str,
+) -> Result<Option<&'a str>> {
+    let info = client
+        .info()
+        .map_err(|error| with_outcome(error.into(), false, resume))?;
+    if info
+        .capabilities
+        .iter()
+        .any(|cap| cap == ev_protocol::SESSION_INPUTS_CAPABILITY)
+    {
+        return incarnation
+            .filter(|value| !value.trim().is_empty())
+            .map(Some)
+            .ok_or_else(|| {
+                Error::Turn(
+                    "failed".into(),
+                    format!(
+                        "the session has no incarnation; {}",
+                        outcome_context(false, resume)
+                    ),
+                )
+            });
+    }
+    Ok(None)
 }
 
 /// Applies the session flags over the server's defaults.
@@ -1655,21 +1692,54 @@ fn submit_until(
     client: &Client,
     session: &str,
     input: &Input,
+    expected: Option<&str>,
     bound: Option<Duration>,
     resume: &str,
 ) -> Result<()> {
     let bound = bound.unwrap_or(REMOTE_SUBMIT_BOUND);
     let mut lost = None;
+    let mut uncertain = false;
     loop {
-        match client.submit(session, input) {
-            Err(error) if error.transient() && !STOPPING.load(Ordering::Acquire) => {
-                server_lost(&mut lost, &error.to_string(), Some(bound), resume)?;
-                std::thread::sleep(SUBMIT_PAUSE);
-                if STOPPING.load(Ordering::Acquire) {
-                    return Err(error.into());
-                }
+        let failure = match client.submit_with_outcome(session, input, expected) {
+            Ok(_) if uncertain && expected.is_none() => {
+                return Err(with_outcome(
+                    Error::Message("cannot confirm the original session incarnation".into()),
+                    true,
+                    resume,
+                ));
             }
-            sent => return Ok(sent?),
+            Ok(_) => return Ok(()),
+            Err(failure) => failure,
+        };
+        uncertain |= failure.uncertain;
+        if uncertain
+            && let Some(incarnation) = expected
+            && let Ok(status) = client.input_status(session, &input.id)
+        {
+            if status.incarnation.as_deref() == Some(incarnation) {
+                return Ok(());
+            }
+            return Err(with_outcome(
+                Error::Message("input status belongs to another session incarnation".into()),
+                true,
+                resume,
+            ));
+        }
+        let finish = |error| {
+            if uncertain {
+                with_outcome(error, true, resume)
+            } else {
+                error
+            }
+        };
+        let error = failure.error;
+        if !error.transient() || STOPPING.load(Ordering::Acquire) {
+            return Err(finish(error.into()));
+        }
+        server_lost(&mut lost, &error.to_string(), Some(bound), resume).map_err(finish)?;
+        std::thread::sleep(SUBMIT_PAUSE);
+        if STOPPING.load(Ordering::Acquire) {
+            return Err(finish(error.into()));
         }
     }
 }
@@ -1679,6 +1749,7 @@ struct TurnSubmission<'a> {
     input: &'a Input,
     plan: bool,
     guard: &'a Once,
+    expected: Option<&'a str>,
 }
 
 /// Submits the input once the history is read, and returns once the turn and
@@ -1692,15 +1763,25 @@ fn follow_turn(
     bound: Option<Duration>,
     mut observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
 ) -> Result<()> {
-    let TurnSubmission { input, plan, guard } = submission;
+    let TurnSubmission {
+        input,
+        plan,
+        guard,
+        expected,
+    } = submission;
     client.claim(session)?;
     let mut submitted = false;
     let mut delivered = false;
     let mut lost = None;
     let mut outage = false;
     let mut state = ev_protocol::State::default();
+    let mut history = crate::turn::History::default();
     // whether the wait is over, as what ends it may be a failure.
     let mut step = |signal| -> Result<bool> {
+        if matches!(signal, Signal::Reset) && history.restart(state.last_seq) {
+            state = ev_protocol::State::default();
+            return Ok(false);
+        }
         let Some(event) = follow_signal(signal, &mut lost, &mut outage, submitted, bound, resume)?
         else {
             return Ok(false);
@@ -1715,6 +1796,14 @@ fn follow_turn(
                     ),
                 )
             })?;
+        }
+        if history
+            .replaying(&event, &state, &input.id)
+            .map_err(|message| {
+                with_outcome(Error::Turn("reset".into(), message.into()), true, resume)
+            })?
+        {
+            return Ok(false);
         }
         let owned = delivered;
         match delivered_input(&event) {
@@ -1732,6 +1821,7 @@ fn follow_turn(
         }
         match event.kind.as_str() {
             TYPE_LIVE if !submitted => {
+                verify_incarnation(&state, expected, resume)?;
                 submitted = true;
                 // the claim keeps other clients out, so work that got in
                 // before it shows here: fail closed, as ask's check would.
@@ -1743,9 +1833,12 @@ fn follow_turn(
                 }
                 let mut sent = Ok(());
                 guard.call_once(|| {
-                    sent = plan_and_submit(client, session, input, plan, bound, resume);
+                    sent = plan_and_submit(client, session, input, plan, expected, bound, resume);
                 });
                 sent?;
+                if let Some(incarnation) = expected {
+                    history.submitted(incarnation, state.last_seq);
+                }
             }
             ev_protocol::TYPE_CHILD_ACTIVITY => {
                 if let Some(activity) = &event.child_activity {
@@ -1787,6 +1880,23 @@ fn follow_turn(
     follow_result(followed, ended, submitted, resume)
 }
 
+fn verify_incarnation(
+    state: &ev_protocol::State,
+    expected: Option<&str>,
+    resume: &str,
+) -> Result<()> {
+    if expected.is_some() && state.session.incarnation.as_deref() != expected {
+        return Err(Error::Turn(
+            "reset".into(),
+            format!(
+                "the session incarnation changed; {}",
+                outcome_context(false, resume)
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn follow_result(
     followed: std::result::Result<(), ev_client::Error>,
     ended: Option<Result<()>>,
@@ -1823,11 +1933,7 @@ fn follow_signal(
     resume: &str,
 ) -> Result<Option<Box<ev_protocol::Event>>> {
     match signal {
-        Signal::Connected => {
-            if lost.take().is_some() {
-                say!("ev: reconnected");
-            }
-        }
+        Signal::Connected => {}
         Signal::Lost(reason) => {
             *outage = true;
             server_lost(lost, &reason, bound, resume)
@@ -1852,8 +1958,17 @@ fn follow_signal(
                 ),
             ));
         }
-        Signal::Event(event) => return Ok(Some(event)),
-        Signal::KeepAlive => {}
+        Signal::Event(event) => {
+            if event.persisted() && lost.take().is_some() {
+                say!("ev: reconnected");
+            }
+            return Ok(Some(event));
+        }
+        Signal::KeepAlive => {
+            if lost.take().is_some() {
+                say!("ev: reconnected");
+            }
+        }
     }
     Ok(None)
 }
@@ -1885,6 +2000,7 @@ fn plan_and_submit(
     session: &str,
     input: &Input,
     plan: bool,
+    expected: Option<&str>,
     bound: Option<Duration>,
     resume: &str,
 ) -> Result<()> {
@@ -1894,7 +2010,7 @@ fn plan_and_submit(
         )));
     }
     UNDELIVERED.store(true, Ordering::Release);
-    submit_until(client, session, input, bound, resume)
+    submit_until(client, session, input, expected, bound, resume)
 }
 
 /// The failure of a turn that ended, but not done.
@@ -2409,7 +2525,14 @@ mod turn_tests {
                 reader.read_exact(&mut request).unwrap();
                 let kind = serde_json::from_slice::<Value>(&request)
                     .ok()
-                    .and_then(|body| body["type"].as_str().map(str::to_owned));
+                    .and_then(|body| {
+                        let kind = body["type"].as_str()?;
+                        if kind == "input.submit" {
+                            Some(format!("{kind} {}", body["expected_incarnation"]))
+                        } else {
+                            Some(kind.to_owned())
+                        }
+                    });
                 let _ = asked.send(kind.unwrap_or(head));
                 reader.get_mut().write_all(response.as_bytes()).unwrap();
             }
@@ -2435,22 +2558,25 @@ mod turn_tests {
             text: "hi".into(),
             ..Default::default()
         };
-        // the client's own three tries fail, then one more, then it lands.
+        // a legacy acceptance after a lost response cannot identify the journal.
         let mut cut = vec![String::new(); 4];
         cut.push(reply("200 OK", "{}"));
         let (client, server) = scripted(cut);
         let bound = |ms| Some(Duration::from_millis(ms));
-        submit_until(&client, "s", &input, bound(10_000), "resume").unwrap();
+        let error = submit_until(&client, "s", &input, None, bound(10_000), "resume")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("outcome is unknown"), "{error}");
         server.join().unwrap();
         // a server that stays away fails once the bound passes.
         let (client, _server) = scripted(vec![String::new(); 64]);
-        let error = submit_until(&client, "s", &input, bound(200), "resume")
+        let error = submit_until(&client, "s", &input, None, bound(200), "resume")
             .unwrap_err()
             .to_string();
         assert!(error.contains("unreachable"), "{error}");
         // a refusal is final at once.
         let (client, server) = scripted(vec![reply("400 Bad Request", r#"{"error":"bad"}"#)]);
-        assert!(submit_until(&client, "s", &input, bound(10_000), "resume").is_err());
+        assert!(submit_until(&client, "s", &input, None, bound(10_000), "resume").is_err());
         server.join().unwrap();
     }
 
@@ -2460,6 +2586,277 @@ mod turn_tests {
         let bound = Some(Duration::from_secs(30));
         assert!(server_lost(&mut Some(long_ago), "cut", bound, "resume").is_err());
         assert!(server_lost(&mut Some(long_ago), "cut", None, "resume").is_ok());
+    }
+
+    #[test]
+    fn a_later_refusal_does_not_clear_an_uncertain_submit() {
+        let input = Input {
+            id: "stable".into(),
+            text: "hi".into(),
+            ..Default::default()
+        };
+        let (client, server) = scripted(vec![
+            String::new(),
+            String::new(),
+            String::new(),
+            reply(
+                "400 Bad Request",
+                r#"{"code":"conflict","error":"refused"}"#,
+            ),
+        ]);
+        let error = submit_until(
+            &client,
+            "s",
+            &input,
+            None,
+            Some(Duration::from_secs(10)),
+            "resume",
+        )
+        .unwrap_err()
+        .to_string();
+        server.join().unwrap();
+        assert!(error.contains("outcome is unknown"), "{error}");
+    }
+
+    #[test]
+    fn guarded_submit_resolves_lost_acceptance_only_on_original_incarnation() {
+        let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let input = Input {
+            id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            text: "hi".into(),
+            ..Default::default()
+        };
+        for incarnation in ["original", "replacement"] {
+            let status = format!(
+                r#"{{"id":"{}","seq":1,"lineage":"journal","incarnation":"{incarnation}","status":"queued"}}"#,
+                input.id
+            );
+            let (client, requests, server) = recorded(vec![
+                String::new(),
+                String::new(),
+                String::new(),
+                reply("200 OK", &status),
+            ]);
+            let result = submit_until(
+                &client,
+                session,
+                &input,
+                Some("original"),
+                Some(Duration::from_secs(10)),
+                "resume",
+            );
+            server.join().unwrap();
+            if incarnation == "original" {
+                result.unwrap();
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("outcome is unknown"), "{error}");
+            }
+            let asked: Vec<_> = requests.try_iter().collect();
+            assert_eq!(asked[0], "input.submit \"original\"");
+            assert!(
+                asked
+                    .last()
+                    .unwrap()
+                    .ends_with(&format!("/inputs/{}", input.id))
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_submit_does_not_send_an_incarnation_guard() {
+        let input = Input {
+            id: "stable".into(),
+            text: "hi".into(),
+            ..Default::default()
+        };
+        let (client, requests, server) = recorded(vec![reply("200 OK", "{}")]);
+        submit_until(
+            &client,
+            "s",
+            &input,
+            None,
+            Some(Duration::from_secs(1)),
+            "resume",
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            requests.try_iter().collect::<Vec<_>>(),
+            ["input.submit null"]
+        );
+    }
+
+    #[test]
+    fn capability_negotiation_selects_guard_or_legacy() {
+        for (capabilities, expected) in
+            [(r#"["session-inputs-v1"]"#, Some("original")), ("[]", None)]
+        {
+            let (client, requests, server) = recorded(vec![reply(
+                "200 OK",
+                &format!(r#"{{"api":9,"capabilities":{capabilities}}}"#),
+            )]);
+            assert_eq!(
+                expected_incarnation(&client, Some("original"), "resume").unwrap(),
+                expected
+            );
+            server.join().unwrap();
+            assert_eq!(requests.try_iter().collect::<Vec<_>>(), ["GET /v1/info"]);
+        }
+        let (client, server) = scripted(vec![reply(
+            "200 OK",
+            r#"{"api":9,"capabilities":["session-inputs-v1"]}"#,
+        )]);
+        assert!(
+            expected_incarnation(&client, None, "resume")
+                .unwrap_err()
+                .to_string()
+                .contains("not sent")
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn status_lookup_failure_never_clears_uncertainty() {
+        let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let input = Input {
+            id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            text: "hi".into(),
+            ..Default::default()
+        };
+        let missing = reply("404 Not Found", r#"{"code":"not_found","error":"missing"}"#);
+        let refused = reply(
+            "400 Bad Request",
+            r#"{"code":"conflict","error":"refused"}"#,
+        );
+        let (client, requests, server) = recorded(vec![
+            String::new(),
+            String::new(),
+            String::new(),
+            missing.clone(),
+            refused,
+            missing,
+        ]);
+        let error = submit_until(
+            &client,
+            session,
+            &input,
+            Some("original"),
+            Some(Duration::from_secs(10)),
+            "resume",
+        )
+        .unwrap_err()
+        .to_string();
+        server.join().unwrap();
+        assert!(error.contains("outcome is unknown"), "{error}");
+        let asked: Vec<_> = requests.try_iter().collect();
+        assert_eq!(
+            asked
+                .iter()
+                .filter(|value| value.starts_with("input.submit"))
+                .count(),
+            4
+        );
+        assert!(
+            asked
+                .iter()
+                .filter(|value| value.starts_with("input.submit"))
+                .all(|value| value == "input.submit \"original\"")
+        );
+    }
+
+    #[test]
+    fn guarded_acceptance_after_failed_lookup_resolves_uncertainty() {
+        let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let input = Input {
+            id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            text: "hi".into(),
+            ..Default::default()
+        };
+        let receipt = format!(
+            r#"{{"seq":1,"input":{{"id":"{}","seq":1}},"lineage":"journal"}}"#,
+            input.id
+        );
+        let missing = reply("404 Not Found", r#"{"code":"not_found","error":"missing"}"#);
+        let (client, requests, server) = recorded(vec![
+            String::new(),
+            String::new(),
+            String::new(),
+            missing,
+            reply("200 OK", &receipt),
+        ]);
+        submit_until(
+            &client,
+            session,
+            &input,
+            Some("original"),
+            Some(Duration::from_secs(10)),
+            "resume",
+        )
+        .unwrap();
+        server.join().unwrap();
+        let asked: Vec<_> = requests.try_iter().collect();
+        assert_eq!(asked.last().unwrap(), "input.submit \"original\"");
+    }
+
+    #[test]
+    fn a_connection_without_frames_does_not_restart_the_outage_bound() {
+        let mut lost = Some(Instant::now().checked_sub(Duration::from_secs(60)).unwrap());
+        let mut outage = true;
+        let bound = Some(Duration::from_secs(30));
+        follow_signal(
+            Signal::Connected,
+            &mut lost,
+            &mut outage,
+            false,
+            bound,
+            "resume",
+        )
+        .unwrap();
+        assert!(
+            follow_signal(
+                Signal::Lost("cut".into()),
+                &mut lost,
+                &mut outage,
+                false,
+                bound,
+                "resume"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn changed_incarnation_in_replay_does_not_send_input() {
+        let history = replay(false).replace(
+            "\"cwd\":\"/\"",
+            "\"cwd\":\"/\",\"incarnation\":\"replacement\"",
+        );
+        let (client, requests, server) =
+            recorded(vec![reply("200 OK", ""), reply("200 OK", &history)]);
+        let input = Input {
+            id: "mine".into(),
+            text: "hi".into(),
+            ..Default::default()
+        };
+        let result = follow_turn(
+            &client,
+            "abc",
+            TurnSubmission {
+                input: &input,
+                plan: false,
+                guard: &Once::new(),
+                expected: Some("original"),
+            },
+            "resume",
+            Some(Duration::from_millis(300)),
+            |_| Ok(()),
+        );
+        let error = result.unwrap_err().to_string();
+        server.join().unwrap();
+        assert!(error.contains("incarnation changed"), "{error}");
+        assert!(error.contains("not sent"), "{error}");
+        assert_eq!(requests.try_iter().count(), 2);
     }
 
     /// The status and the message a followed turn fails with.
@@ -2484,6 +2881,7 @@ mod turn_tests {
                 input: &input,
                 plan,
                 guard: &Once::new(),
+                expected: None,
             },
             "ev resume abc",
             bound,
@@ -2538,6 +2936,89 @@ mod turn_tests {
         assert!(error.contains("outcome"), "{error}");
         assert!(error.contains("ev resume abc"), "{error}");
         assert_eq!(requests.try_iter().count(), 3);
+    }
+
+    #[test]
+    fn guarded_restart_emits_each_answer_once_and_rejects_changed_history() {
+        let header = "{\"seq\":1,\"time\":\"2026-10-31T00:00:00Z\",\"type\":\"session\",\"session\":{\"id\":\"abc\",\"cwd\":\"/\",\"incarnation\":\"original\"}}\n";
+        let body = r#"{"seq":2,"time":"2026-10-31T00:00:01Z","type":"input","input":{"id":"mine","mode":"queue","text":"Fix issue"}}
+{"seq":3,"time":"2026-10-31T00:00:02Z","type":"turn.start","turn_start":{"id":"turn"}}
+{"seq":4,"time":"2026-10-31T00:00:03Z","type":"message","message":{"role":"user","input":"mine","text":"Fix issue"}}
+{"seq":5,"time":"2026-10-31T00:00:04Z","type":"message","message":{"role":"assistant","text":"first"}}
+"#;
+        let end = r#"{"seq":6,"time":"2026-10-31T00:00:05Z","type":"message","message":{"role":"assistant","text":"second"}}
+{"seq":7,"time":"2026-10-31T00:00:06Z","type":"turn.end","turn_end":{"id":"turn","status":"done"}}
+"#;
+        let live = "{\"type\":\"live\",\"time\":\"2026-10-31T00:00:00Z\"}\n";
+        let stream = |lineage: &str, body: &str| {
+            reply("200 OK", body).replacen(
+                "Content-Length:",
+                &format!("X-Ev-Lineage: {lineage}\r\nContent-Length:"),
+                1,
+            )
+        };
+        let original = format!("{header}{body}");
+        for recovered in [
+            original.clone(),
+            original.replace("first", "changed"),
+            original.replace("original", "replacement"),
+            format!("{header}{live}"),
+        ] {
+            let (client, requests, server) = recorded(vec![
+                reply("200 OK", "{}"),
+                stream("old", &format!("{header}{live}{body}")),
+                reply(
+                    "200 OK",
+                    r#"{"seq":2,"input":{"id":"mine","seq":2},"lineage":"old"}"#,
+                ),
+                stream("new", ""),
+                stream("new", &format!("{recovered}{end}")),
+            ]);
+            let mut answers = vec![];
+            let input = Input {
+                id: "mine".into(),
+                text: "Fix issue".into(),
+                mode: "queue".into(),
+                ..Default::default()
+            };
+            let result = follow_turn(
+                &client,
+                "abc",
+                TurnSubmission {
+                    input: &input,
+                    plan: false,
+                    guard: &Once::new(),
+                    expected: Some("original"),
+                },
+                "resume",
+                Some(Duration::from_secs(3)),
+                |event| {
+                    if let Some(text) = crate::turn::final_text(event) {
+                        answers.push(text.into_owned());
+                    }
+                    Ok(())
+                },
+            );
+            if recovered == original {
+                result.unwrap();
+                assert_eq!(answers, ["first", "second"]);
+            } else {
+                assert!(
+                    matches!(result, Err(Error::Turn(ref status, _)) if status == "reset"),
+                    "{result:?}"
+                );
+                assert_eq!(answers, ["first"]);
+            }
+            server.join().unwrap();
+            let requests: Vec<_> = requests.try_iter().collect();
+            assert_eq!(
+                requests[3..],
+                [
+                    "GET /v1/sessions/abc/events?after=5",
+                    "GET /v1/sessions/abc/events?after=0"
+                ]
+            );
+        }
     }
 
     #[test]

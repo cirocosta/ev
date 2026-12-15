@@ -6,6 +6,66 @@ use std::borrow::Cow;
 
 use ev_protocol::{Event, TURN_DONE, Usage};
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
+
+/// A restart changes stream lineage even when the durable session survives.
+/// Rebuild the fold from zero, but never emit output or answer a request
+/// twice. Hash only records since submission so long histories stay cheap.
+#[derive(Default)]
+pub struct History<'a> {
+    submitted: Option<(&'a str, u64)>,
+    digest: Sha256,
+    replay: Option<(u64, [u8; 32])>,
+}
+
+impl<'a> History<'a> {
+    pub fn submitted(&mut self, incarnation: &'a str, after: u64) {
+        self.submitted = Some((incarnation, after));
+    }
+
+    pub fn restart(&mut self, through: u64) -> bool {
+        if self.submitted.is_none() || self.replay.is_some() || through == 0 {
+            return false;
+        }
+        self.replay = Some((through, self.digest.finalize_reset().into()));
+        true
+    }
+
+    /// True while rebuilding the prefix already handled by this process.
+    pub fn replaying(
+        &mut self,
+        event: &Event,
+        state: &ev_protocol::State,
+        input: &str,
+    ) -> Result<bool, &'static str> {
+        let Some((incarnation, after)) = self.submitted else {
+            return Ok(false);
+        };
+        if event.kind == ev_protocol::TYPE_LIVE && (self.replay.is_some() || !state.seen(input)) {
+            return Err("the recovered journal is missing accepted input or earlier records");
+        }
+        if !event.persisted() {
+            return Ok(self.replay.is_some());
+        }
+        if state.session.incarnation.as_deref() != Some(incarnation) {
+            return Err("the session incarnation changed");
+        }
+        if event.seq > after {
+            serde_json::to_writer(&mut self.digest, event)
+                .map_err(|_| "cannot verify the turn history")?;
+        }
+        let Some((through, expected)) = self.replay else {
+            return Ok(false);
+        };
+        if event.seq == through {
+            if self.digest.clone().finalize().as_slice() != expected {
+                return Err("the recovered turn differs from the observed history");
+            }
+            self.replay = None;
+        }
+        Ok(true)
+    }
+}
 
 /// The text of a message that answers, as `ev ask` prints it: an
 /// assistant's that calls no tool, without its marks and outer space.
