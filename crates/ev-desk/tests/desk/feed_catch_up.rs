@@ -503,6 +503,8 @@ impl Source for Pair {
         self.of(&session).follow(session, after, cancel, out)
     }
 
+    crate::common::record_bound_commands!();
+
     fn request(
         &self,
         session: SessionKey,

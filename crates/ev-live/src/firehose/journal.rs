@@ -758,6 +758,7 @@ impl Journal {
                 let mut event = self.templates.session.clone();
                 if let Some(session) = event.session.as_mut() {
                     session.id.clone_from(&self.id);
+                    session.incarnation = Some(self.id.clone());
                     session.cwd.clone_from(&self.cwd);
                 }
                 (event, Step::Input)

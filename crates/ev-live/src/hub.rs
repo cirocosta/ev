@@ -1892,8 +1892,7 @@ impl Hub {
         self.inner.handle.spawn(async move {
             let name: Arc<str> = image.name.as_str().into();
             let answer = upload_in(&inner, session.clone(), image, progress, binding.clone()).await;
-            let current = submit_binding_in(&inner, &session);
-            if !binding.same_owner(&current) {
+            if answer.is_ok() && !binding.same_owner(&submit_binding_in(&inner, &session)) {
                 done(Err(UploadError::Failed {
                     name,
                     reason: "The session owner changed; retry the image.".into(),

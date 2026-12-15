@@ -452,7 +452,15 @@ async fn stream(
     let (calls, mut commands) = mpsc::unbounded_channel();
     shared.calls.lock().insert(session.clone(), calls);
     let _registered = Registered { shared, session };
-    if out.send(Batch::now(vec![Signal::Connected])).await.is_err() {
+    // The synthetic journal has one owner for the lifetime of this follow.
+    let (_retire, changes) = tokio::sync::watch::channel(0);
+    let origin = crate::DirectoryRoute::new(Arc::new(AtomicBool::new(true)), changes);
+    let connected = Batch::now(vec![
+        Signal::Connected,
+        Signal::FollowOrigin(Arc::new(origin)),
+        Signal::Lineage(Arc::clone(&session.id)),
+    ]);
+    if out.send(connected).await.is_err() {
         return;
     }
     let mut batch = Vec::with_capacity(REPLAY_BATCH);
