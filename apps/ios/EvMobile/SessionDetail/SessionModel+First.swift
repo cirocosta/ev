@@ -16,21 +16,28 @@ extension SessionModel {
               let kept = await firsts.pending(ref, pairing: client.endpoint.pairing)
         else { return }
         let id = kept.input.id
-        let recorded = transcript.items.contains {
-            if case let .user(user) = $0.kind { user.input.id == id } else { false }
-        }
+        let recorded = transcript.items.compactMap { item -> UserItem? in
+            if case let .user(user) = item.kind, user.input.id == id { return user }
+            return nil
+        }.first
         let sameLife = kept.input.expectedIncarnation.map { $0 == transcript.incarnation && !$0.isEmpty } ?? true
-        if recorded && sameLife {
-            await firsts.settle(id, at: ref)
+        if let recorded, sameLife {
+            if case .discarded = recorded.state {
+                recovered = kept.input
+                recoveredDiscarded = true
+            } else {
+                await firsts.settle(id, at: ref)
+            }
         } else {
             recovered = kept.input
+            recoveredDiscarded = false
         }
     }
 
     /// The person sends the offered message: under its kept id, kept on
     /// disk until the server has it.
     func sendRecovered() {
-        guard let input = recovered else { return }
+        guard let input = recovered, !recoveredDiscarded else { return }
         guard input.photos.isEmpty else {
             guard inputAvailable(input.expectedIncarnation, required: input.expectedIncarnation != nil) else {
                 error = ErrorText(summary: "The original session is unavailable. The message was not sent.")
@@ -71,6 +78,7 @@ extension SessionModel {
     func discardRecovered() async {
         guard let input = recovered else { return }
         recovered = nil
+        recoveredDiscarded = false
         await firsts.settle(input.id, at: ref)
     }
 

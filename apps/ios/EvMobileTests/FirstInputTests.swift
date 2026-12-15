@@ -228,3 +228,25 @@ import Testing
         #expect(await store().pending(ref) == nil)
     }
 }
+
+@MainActor @Test func aDiscardedFirstInputRemainsAvailableForEditing() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "first-discarded-\(UUID())")
+    let ref = SessionRef(server: URL(string: "http://127.0.0.1:9")!, id: "s")
+    let firsts = FirstInputs(directory: directory)
+    let id = String(repeating: "a", count: 32)
+    try await firsts.keep(FirstInput(id: id, text: "recover this"), for: ref)
+    let client = EvClient(endpoint: Endpoint(baseURL: ref.server, token: ""))
+    let model = SessionModel(client: client, id: ref.id, info: nil, recovers: true, firsts: firsts, submit: { _ in })
+    try model.receive(recordedInput(id, seq: 2))
+    let discard = #"{"seq":3,"type":"discard","discard":{"input":"\#(id)"}}"#
+    model.receive(.event(try JSONDecoder().decode(Event.self, from: Data(discard.utf8))))
+    model.receive(liveFrame())
+    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(model.recovered?.id == id)
+    #expect(model.recoveredDiscarded)
+    model.sendRecovered()
+    await Task.yield()
+    #expect(model.recovered?.id == id)
+    #expect(model.outgoing.isEmpty)
+    #expect(await firsts.pending(ref)?.input.id == id)
+}

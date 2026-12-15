@@ -120,6 +120,9 @@ final class SessionModel {
         var planRevision: String?
         var planningReceipt: PlanningReceipt?
         var failure: String?
+        /// The last authoritative input disposition, when observed.
+        var disposition: SessionInput.Status?
+        var discarded: Bool { disposition == .discarded }
         /// The server answered and refused it: nothing was recorded, so it
         /// can be edited and sent again as something new. A failure without
         /// this, a lost connection or a timeout, leaves delivery unknown:
@@ -142,6 +145,7 @@ final class SessionModel {
     @ObservationIgnored private var preparation: Task<Void, Never>?
     /// Sends a replay has recorded, which leave when its rows are published.
     @ObservationIgnored private var recorded: Set<String> = []
+    @ObservationIgnored private var reconciling: Set<String> = []
     private var infoDirty = false
     var error: ErrorText?
     /// What the person chose and wrote for the waiting question, kept
@@ -193,6 +197,7 @@ final class SessionModel {
     @ObservationIgnored var tracked: String?
     @ObservationIgnored let recovers: Bool
     var recovered: FirstInput?
+    var recoveredDiscarded = false
     /// A recovered message's images are on their way up.
     @ObservationIgnored var uploadingRecovered = false
 
@@ -313,7 +318,12 @@ final class SessionModel {
             let life = outgoing.first(where: { $0.id == input.id })?.expectedIncarnation
                 ?? (input.id == recovered?.id ? recovered?.expectedIncarnation : nil)
             let sameLife = life.map { !$0.isEmpty && $0 == transcript.incarnation } ?? true
-            if sameLife && (input.id == tracked || input.id == recovered?.id) {
+            let awaitingGuarded = outgoing.contains {
+                $0.id == input.id && $0.expectedIncarnation != nil && $0.failure == nil && !$0.acknowledged
+            }
+            if sameLife && !awaitingGuarded && !reconciling.contains(input.id)
+                && (input.id == tracked || input.id == recovered?.id)
+            {
                 Task { await settleFirst(input.id) }
             }
             if caughtUp {
@@ -324,6 +334,14 @@ final class SessionModel {
                 // before its row appeared. only sends of this view: a long
                 // history holds many inputs that are none of them.
                 recorded.insert(input.id)
+            }
+        case let .message(message) where message.role == "user" && !message.input.isEmpty:
+            if handoff?.expectedIncarnation.map({ !$0.isEmpty && $0 == transcript.incarnation }) ?? true {
+                handoff?.observed(message.input, status: .delivered)
+            }
+        case let .discard(discard):
+            if handoff?.expectedIncarnation.map({ !$0.isEmpty && $0 == transcript.incarnation }) ?? true {
+                handoff?.discarded(discard.input)
             }
         case .turnEnd, .settings:
             scheduleInfoRefresh()
@@ -448,7 +466,8 @@ final class SessionModel {
     static let missedTurn = "Its turn ended before it arrived."
 
     func retry(_ item: Outgoing) {
-        guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].failure != nil else { return }
+        guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].failure != nil,
+              !outgoing[i].discarded else { return }
         outgoing[i].failure = nil
         outgoing[i].rejected = false
         // sent again: it is the message to hold in view once more.
@@ -493,20 +512,39 @@ final class SessionModel {
         outgoing[i].failure = "The original session is unavailable. The message was not sent on this attempt."
     }
 
-    private func inputRecorded(_ input: String, incarnation: String?, lineage: String? = nil) async -> Bool {
+    private func inputRecorded(_ input: String, incarnation: String?, lineage: String? = nil) async -> SessionInput? {
         guard let incarnation, inputAvailable(incarnation, required: true),
               let found = try? await client.input(id, id: input),
               found.incarnation == incarnation, lineage.map({ found.lineage == $0 }) ?? true,
               inputAvailable(incarnation, required: true)
-        else { return false }
-        return true
+        else { return nil }
+        return found
     }
 
-    private func reconcileInput(_ input: String, incarnation: String?, lineage: String?) async -> Bool {
-        guard let incarnation, await inputRecorded(input, incarnation: incarnation, lineage: lineage) else { return false }
-        await settleFirst(input, incarnation: incarnation)
+    private func reconcileInput(_ item: Outgoing) async -> Bool {
+        guard reconciling.insert(item.id).inserted else { return false }
+        defer { reconciling.remove(item.id) }
+        guard let incarnation = item.expectedIncarnation,
+              let found = await inputRecorded(item.id, incarnation: incarnation, lineage: item.planningReceipt?.lineage)
+        else { return false }
+        if found.status == .discarded {
+            // A replay can publish the accepted input while this lookup is in flight.
+            if !outgoing.contains(where: { $0.id == item.id }) { outgoing.append(item) }
+            if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
+                outgoing[i].disposition = .discarded
+                outgoing[i].failure = "The message was discarded before delivery."
+                outgoing[i].rejected = true
+                outgoing[i].uncertain = false
+                outgoing[i].acknowledged = false
+            }
+            return true
+        }
+        await settleFirst(item.id, incarnation: incarnation)
         guard inputAvailable(incarnation, required: true) else { return false }
-        if let i = outgoing.firstIndex(where: { $0.id == input }) { outgoing[i].acknowledged = true }
+        if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
+            outgoing[i].disposition = found.status
+            outgoing[i].acknowledged = true
+        }
         return true
     }
 
@@ -539,7 +577,7 @@ final class SessionModel {
             markUnavailable(item.id)
             return
         }
-        if item.uncertain, await reconcileInput(item.id, incarnation: item.expectedIncarnation, lineage: item.planningReceipt?.lineage) { return }
+        if item.uncertain, await reconcileInput(item) { return }
         guard inputAvailable(item.expectedIncarnation, required: item.requiresIncarnation) else {
             markUnavailable(item.id)
             return
@@ -589,7 +627,7 @@ final class SessionModel {
             if let i = outgoing.firstIndex(where: { $0.id == item.id }) { outgoing[i].acknowledged = true }
         } catch {
             if (error as? EvError)?.isRefusal != true,
-               await reconcileInput(item.id, incarnation: item.expectedIncarnation, lineage: item.planningReceipt?.lineage) { return }
+               await reconcileInput(item) { return }
             if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
                 // a steer whose turn ended is not queued by itself: the refusal
                 // speaks for the journal that answered, which may not be the
@@ -732,7 +770,9 @@ extension SessionModel {
     func takeBack(_ item: Outgoing, forEditing: Bool = true) -> Outgoing? {
         guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].rejected,
               !forEditing || outgoing[i].planRevision == nil else { return nil }
-        return outgoing.remove(at: i)
+        let taken = outgoing.remove(at: i)
+        if taken.discarded { Task { await settleFirst(taken.id, incarnation: taken.expectedIncarnation) } }
+        return taken
     }
 
     /// A room's voice finished `lines`: see `spoken`.
@@ -793,8 +833,8 @@ extension SessionModel {
             handoff?.answered(attempt.id, error: EvError(status: 0, code: "incarnation_unavailable", message: "The original session is unavailable."))
             return
         }
-        if attempt.uncertain, await inputRecorded(attempt.id, incarnation: attempt.expectedIncarnation) {
-            handoff?.answered(attempt.id)
+        if attempt.uncertain, let found = await inputRecorded(attempt.id, incarnation: attempt.expectedIncarnation) {
+            handoff?.observed(attempt.id, status: found.status)
             return
         }
         guard inputAvailable(attempt.expectedIncarnation, required: attempt.requiresIncarnation) else {
@@ -814,9 +854,9 @@ extension SessionModel {
             handoff?.answered(attempt.id)
         } catch {
             if (error as? EvError)?.isRefusal != true,
-               await inputRecorded(attempt.id, incarnation: attempt.expectedIncarnation)
+               let found = await inputRecorded(attempt.id, incarnation: attempt.expectedIncarnation)
             {
-                handoff?.answered(attempt.id)
+                handoff?.observed(attempt.id, status: found.status)
             } else {
                 handoff?.answered(attempt.id, error: error)
             }

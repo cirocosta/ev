@@ -90,7 +90,18 @@ struct SessionView: View {
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: Space.tight) {
                 if let input = model.recovered {
-                    RecoveredFirst(input: input, source: (model.client, model.id)) { model.sendRecovered() } discard: {
+                    RecoveredFirst(
+                        input: input, discarded: model.recoveredDiscarded,
+                        canEdit: draft.isEmpty && attachments.isEmpty, source: (model.client, model.id)
+                    ) {
+                        if model.recoveredDiscarded {
+                            draft = input.text
+                            attachments = input.attachments
+                            Task { await model.discardRecovered() }
+                        } else {
+                            model.sendRecovered()
+                        }
+                    } discard: {
                         Task { await model.discardRecovered() }
                     }
                 }

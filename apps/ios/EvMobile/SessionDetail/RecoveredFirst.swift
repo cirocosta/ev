@@ -8,6 +8,8 @@ import SwiftUI
 /// until the journal shows it arrived after all.
 struct RecoveredFirst: View {
     let input: FirstInput
+    var discarded = false
+    var canEdit = true
     /// Where its uploaded images are read from, for their previews.
     var source: (client: EvClient, session: String)?
     let send: () -> Void
@@ -18,7 +20,7 @@ struct RecoveredFirst: View {
         Button { reviewing = true } label: {
             HStack(alignment: .firstTextBaseline, spacing: Space.block) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Recovered message")
+                    Text(discarded ? "Discarded message" : "Recovered message")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.inkDim)
                     Text(input.summary)
@@ -37,7 +39,7 @@ struct RecoveredFirst: View {
         .padding(.horizontal, Space.block)
         .accessibilityIdentifier("recovered-review")
         .sheet(isPresented: $reviewing) {
-            RecoveredReview(input: input, source: source) {
+            RecoveredReview(input: input, discarded: discarded, canEdit: canEdit, source: source) {
                 reviewing = false
                 send()
             } discard: {
@@ -51,6 +53,8 @@ struct RecoveredFirst: View {
 /// All of a recovered message, to read before it is sent.
 private struct RecoveredReview: View {
     let input: FirstInput
+    let discarded: Bool
+    let canEdit: Bool
     let source: (client: EvClient, session: String)?
     let send: () -> Void
     let discard: () -> Void
@@ -73,14 +77,15 @@ private struct RecoveredReview: View {
                     Button("Discard", role: .destructive, action: discard)
                         .accessibilityIdentifier("recovered-discard")
                     Spacer()
-                    Button("Send", action: send)
+                    Button(discarded ? "Edit" : "Send", action: send)
+                        .disabled(discarded && !canEdit)
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("recovered-send")
                 }
                 .padding(Space.block + 4)
             }
             .background { Theme.background.ignoresSafeArea() }
-            .navigationTitle("Recovered message")
+            .navigationTitle(discarded ? "Discarded message" : "Recovered message")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

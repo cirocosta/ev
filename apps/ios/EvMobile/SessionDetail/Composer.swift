@@ -681,7 +681,7 @@ struct UnsentRow: View {
                     .contextMenu {
                         Button("Copy Feedback", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text }
                     }
-            } else {
+            } else if !item.discarded {
                 Button(action: retry) { Text("Retry").hitTarget() }
                     .buttonStyle(.borderless)
                     .fontWeight(.semibold)
@@ -703,7 +703,7 @@ struct UnsentRow: View {
     }
 
     private var title: String {
-        missed ? "Its turn ended" : item.rejected ? "Not sent" : "Delivery unconfirmed"
+        item.discarded ? "Discarded before delivery" : missed ? "Its turn ended" : item.rejected ? "Not sent" : "Delivery unconfirmed"
     }
 
     /// The message's words, and its images when it has any: an image-only

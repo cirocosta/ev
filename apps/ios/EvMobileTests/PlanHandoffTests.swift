@@ -96,6 +96,8 @@ private func until(_ model: SessionModel, _ phase: PlanHandoff.Phase) async {
     handoffs.answer(URLError(.timedOut))
     try await first.value
     #expect(model.handoff?.phase == .settled)
+    #expect(model.handoff?.disposition == .queued)
+    #expect(!model.state.isRunning, "queued acceptance does not mean a turn started")
     #expect(handoffs.bodies.count == 1)
 }
 
@@ -243,5 +245,7 @@ private final class PlanLookupStub: URLProtocol, @unchecked Sendable {
     #expect(model.handoff?.phase == .unconfirmed)
     try await model.accept(plan: plan("v2", "other"))
     #expect(model.handoff?.phase == .settled)
+    #expect(model.handoff?.disposition == .queued)
+    #expect(!model.state.isRunning, "queued acceptance does not mean a turn started")
     #expect(handoffs.bodies.count == 1)
 }

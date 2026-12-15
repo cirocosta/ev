@@ -12,6 +12,8 @@ public struct PlanHandoff: Equatable, Sendable {
     public let expectedIncarnation: String?
     public let requiresIncarnation: Bool
     public private(set) var phase: Phase = .sending
+    /// The last authoritative input disposition, when observed.
+    public private(set) var disposition: SessionInput.Status?
     /// An attempt ended without the server's word. From then on a refusal
     /// proves nothing: the server checks who asks before it looks for the
     /// input, so a retry can be refused while an earlier send is recorded.
@@ -26,8 +28,10 @@ public struct PlanHandoff: Equatable, Sendable {
         /// A request ended without the server's word: the plan may have
         /// been taken. Only this same input can be sent again.
         case unconfirmed
-        /// The server took it, by its receipt or by the journal's record.
+        /// The server accepted it; it may still be queued.
         case settled
+        /// The input was discarded before delivery. A new attempt needs a new ID.
+        case discarded
         /// The server answered and refused: nothing was recorded.
         case refused(String)
     }
@@ -91,8 +95,18 @@ public struct PlanHandoff: Equatable, Sendable {
     /// settles the attempt whether the answer was lost, comes later, or
     /// already said otherwise.
     public mutating func recorded(_ input: String) {
-        if input == id {
-            phase = .settled
-        }
+        observed(input, status: .queued)
+    }
+
+    /// The server's disposition; terminal states cannot regress to queued.
+    public mutating func observed(_ input: String, status: SessionInput.Status) {
+        guard input == id, disposition == nil || disposition == .queued else { return }
+        disposition = status
+        phase = status == .discarded ? .discarded : .settled
+    }
+
+    /// A queued input was withdrawn before it reached a turn.
+    public mutating func discarded(_ input: String) {
+        observed(input, status: .discarded)
     }
 }
