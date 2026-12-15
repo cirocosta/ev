@@ -102,6 +102,7 @@ pub(super) async fn run(
             (route.transport, route.generation) = (transport, generation);
         }
         let transport = route.transport.clone();
+        let generation = route.generation;
         let origin = inner
             .registry
             .follow_origin(&session.machine, route.generation);
@@ -112,6 +113,15 @@ pub(super) async fn run(
             |signals| {
                 let next = cursor_after(seq.load(Ordering::Acquire), &signals);
                 let mut batch = Batch::now(signals.into_iter().map(Signal::from).collect());
+                if batch
+                    .signals
+                    .iter()
+                    .any(|signal| matches!(signal, Signal::Connected | Signal::Reset))
+                {
+                    inner
+                        .registry
+                        .reset_capabilities(&session.machine, generation);
+                }
                 if matches!(batch.signals.as_slice(), [Signal::Connected])
                     && let Some(origin) = &origin
                 {

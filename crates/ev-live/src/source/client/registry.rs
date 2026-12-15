@@ -13,7 +13,7 @@ use std::time::Duration;
 use ev_client::{Client, Endpoint, Server, Transport};
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, OnceCell, watch};
 use tokio::time::Instant;
 
 use super::ClientConfig;
@@ -33,6 +33,7 @@ pub(super) struct Known {
     pub(super) missing_since: Option<Instant>,
     registration: u64,
     current: Arc<AtomicBool>,
+    capabilities: Arc<OnceCell<Vec<String>>>,
     client: Client,
 }
 
@@ -58,9 +59,19 @@ pub(super) struct Routed {
     pub(super) moved: watch::Receiver<u64>,
     registration: u64,
     pub(super) current: Arc<AtomicBool>,
+    pub(super) capabilities: Arc<OnceCell<Vec<String>>>,
 }
 
 impl Routed {
+    /// Negotiate capabilities once per route, without caching request failures.
+    pub(super) async fn supports(&self, capability: &str) -> Result<bool, ev_client::Error> {
+        let capabilities = self
+            .capabilities
+            .get_or_try_init(|| async { self.transport.info().await.map(|info| info.capabilities) })
+            .await?;
+        Ok(capabilities.iter().any(|name| name == capability))
+    }
+
     /// Resolves when the machine's endpoint generation may have moved;
     /// never when the registry is gone.
     pub(super) async fn moved_wake(&mut self) {
@@ -175,7 +186,21 @@ impl Registry {
             moved: beacon.moved.subscribe(),
             registration: known.registration,
             current: known.current.clone(),
+            capabilities: Arc::clone(&known.capabilities),
         })
+    }
+
+    /// A reconnect can expose a new server at the same endpoint.
+    pub(super) fn reset_capabilities(&self, machine: &str, generation: u64) {
+        let mut state = self.state.lock();
+        if state
+            .beacons
+            .get(machine)
+            .is_some_and(|beacon| beacon.generation == generation)
+            && let Some(known) = state.machines.get_mut(machine)
+        {
+            known.capabilities = Arc::default();
+        }
     }
 
     pub(super) fn follow_origin(
@@ -237,6 +262,19 @@ impl Registry {
         let state = self.state.lock();
         state.machines.get(machine).is_some_and(|known| {
             known.registration == route.registration
+                && state
+                    .beacons
+                    .get(machine)
+                    .is_some_and(|beacon| beacon.generation == route.generation)
+        })
+    }
+
+    /// Whether capability negotiation still belongs to the same route epoch.
+    pub(super) fn holds_capabilities(&self, machine: &str, route: &Routed) -> bool {
+        let state = self.state.lock();
+        state.machines.get(machine).is_some_and(|known| {
+            known.registration == route.registration
+                && Arc::ptr_eq(&known.capabilities, &route.capabilities)
                 && state
                     .beacons
                     .get(machine)
@@ -354,13 +392,17 @@ impl Registry {
             seen.insert(Arc::clone(&name));
             match state.machines.get_mut(&name) {
                 Some(known) if known.client.endpoint() == server.client.endpoint() => {
-                    changed |= known.missing_since.take().is_some();
+                    if known.missing_since.take().is_some() {
+                        known.capabilities = Arc::default();
+                        changed = true;
+                    }
                 }
                 Some(known) => {
                     // a transport that cannot be made leaves the old one.
                     if let Ok(transport) = server.client.transport() {
                         known.current.store(false, Ordering::Release);
                         known.current = Arc::new(AtomicBool::new(true));
+                        known.capabilities = Arc::default();
                         known.transport = transport;
                         known.client = server.client;
                         known.generation += 1;
@@ -386,6 +428,7 @@ impl Registry {
                                 missing_since: None,
                                 registration,
                                 current: Arc::new(AtomicBool::new(true)),
+                                capabilities: Arc::default(),
                                 client: server.client,
                             },
                         );
@@ -509,6 +552,36 @@ mod tests {
         registry.found(vec![server("alpha", "http://127.0.0.1:1236")], now);
         assert!(!first.is_current());
         assert!(Some(first) != registry.registered_route("alpha"));
+    }
+
+    #[test]
+    fn capability_cache_expires_on_reconnect_and_route_replacement() {
+        let server = |address| Server {
+            machine: "remote".to_owned(),
+            client: Client::from_url(address, "regression").unwrap(),
+            local: false,
+            host: None,
+            build: String::new(),
+        };
+        let registry = Registry::new();
+        let now = Instant::now();
+        registry.found(vec![server("http://127.0.0.1:1234")], now);
+        let first = registry.routed("remote").unwrap();
+        assert!(registry.holds_capabilities("remote", &first));
+        registry.reset_capabilities("remote", first.generation);
+        assert!(!registry.holds_capabilities("remote", &first));
+        let reconnected = registry.routed("remote").unwrap();
+        assert!(registry.holds_capabilities("remote", &reconnected));
+        registry.found(vec![server("http://127.0.0.1:1235")], now);
+        assert!(!registry.holds_capabilities("remote", &reconnected));
+        // A late reset from the old generation must not invalidate the replacement.
+        let replacement = registry.routed("remote").unwrap();
+        registry.reset_capabilities("remote", reconnected.generation);
+        assert!(registry.holds_capabilities("remote", &replacement));
+        registry.found(Vec::new(), now);
+        registry.found(vec![server("http://127.0.0.1:1235")], now);
+        assert!(!registry.holds_capabilities("remote", &replacement));
+        assert!(registry.holds_capabilities("remote", &registry.routed("remote").unwrap()));
     }
 
     #[test]

@@ -84,9 +84,11 @@ The read-only preview is available for `.md` and `.markdown` files.
 Following a Markdown link opens its companion tab. The visible tab checks the
 session server for saved changes, whether an agent tool, a script, or
 another editor wrote them. It follows the latest version at that path,
-not every intermediate write. Older servers without conditional reads
-check less often. A pod's files are visible only after they sync back to
-the server.
+not every intermediate write. After a file of at least 1 MiB stays unchanged,
+the preview checks it about once per second to reduce server work; after a
+change it checks more often again. An older server must be updated to follow
+saved changes; the preview keeps the last rendering until then. A pod's files
+are visible only after they sync back to the server.
 
 The preview shows unsaved typing in ev until the file changes on disk.
 Then it shows the saved file and leaves the editor draft untouched. If

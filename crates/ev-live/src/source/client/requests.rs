@@ -1084,6 +1084,16 @@ pub(super) async fn check_file(
             .routed(&session.machine)
             .ok_or_else(|| RequestError::new(&inner.registry.unknown(&session.machine)))?
     };
+    let supported = route
+        .supports(ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY)
+        .await
+        .map_err(|error| crate::file::read_error(&error))?;
+    if !inner.registry.holds_capabilities(&session.machine, &route) {
+        return Err(RequestError::new("The machine connection changed").into());
+    }
+    if !supported {
+        return Err(crate::FileReadError::UpdateRequired);
+    }
     // background admission may have queued this check while discovery replaced the route.
     let version = if known_route
         .as_ref()
@@ -1097,14 +1107,11 @@ pub(super) async fn check_file(
         .transport
         .file_working_if_changed(&session.id, &path, version)
         .await;
-    if !inner.registry.holds_route(&session.machine, &route) {
+    if !inner.registry.holds_capabilities(&session.machine, &route) {
         return Err(RequestError::new("The machine connection changed").into());
     }
     let file = file.map_err(|error| crate::file::read_error(&error))?;
     Ok(crate::file::FileCheck {
-        legacy: file.as_ref().is_some_and(|working| {
-            working.head_version.is_none() || working.file.version == version
-        }),
         file: file.map(|working| working.file),
         current: Some(route.current),
     })

@@ -288,9 +288,10 @@ impl DiskFollow {
     }
 
     pub(crate) fn status(&self, ui: &mut Ui, showing_disk: bool, dirty: bool) {
-        use ev_live::FileReadError::{Failed, Missing, Unsupported};
+        use ev_live::FileReadError::{Failed, Missing, Unsupported, UpdateRequired};
         let words = match &self.error {
             Some(Missing(_)) => "File missing; preview is not current.",
+            Some(UpdateRequired) => "Update the server to follow file changes.",
             Some(Failed(_)) => "Could not check the file; preview is not current.",
             None if !self.route_current() => "File connection changed; checking for updates.",
             Some(Unsupported { .. }) => "File is not supported text; preview is not current.",
@@ -329,20 +330,29 @@ impl DiskFollow {
             .has_base(basis.load, basis.version)
             .then(|| self.file.clone())
             .flatten();
-        let baseline: ev_live::FileBaseline = if let Some(file) = previous {
-            Arc::new(move |text| file.content == text)
+        let baseline = if let Some(file) = previous {
+            Some(ev_live::FileBaseline {
+                bytes: Some(file.content.len()),
+                matches: Arc::new(move |text| file.content == text),
+            })
         } else if let Some(saved) = basis.saved.cloned() {
             let eol = basis.saved_eol;
-            Arc::new(move |text| same_snapshot(&saved, eol, text))
+            Some(ev_live::FileBaseline {
+                bytes: Some(saved.len() + eol.len()),
+                matches: Arc::new(move |text| same_snapshot(&saved, eol, text)),
+            })
         } else {
-            Arc::new(|_| false)
+            Some(ev_live::FileBaseline {
+                bytes: None,
+                matches: Arc::new(|_| false),
+            })
         };
         let watch = requests.watch_file_with_baseline(
             session.clone(),
             path.to_owned(),
             version.unwrap_or_default().to_owned(),
             self.route.clone(),
-            Some(baseline),
+            baseline,
         );
         Watching {
             watch,

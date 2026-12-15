@@ -22,7 +22,6 @@ pub use ev_protocol::MAX_FILE_BYTES;
 #[derive(Debug)]
 pub struct FileCheck {
     pub(crate) file: Option<FileContent>,
-    pub(crate) legacy: bool,
     pub(crate) current: Option<Arc<AtomicBool>>,
 }
 
@@ -30,14 +29,18 @@ impl FileCheck {
     pub fn new(file: Option<FileContent>) -> Self {
         Self {
             file,
-            legacy: false,
             current: None,
         }
     }
 }
 
 /// Compares newly read text to a caller's confirmed baseline off the UI thread.
-pub type FileBaseline = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+pub struct FileBaseline {
+    /// Size of the confirmed saved text, including its final line ending.
+    pub bytes: Option<usize>,
+    /// Compares a later read to that confirmed text.
+    pub matches: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+}
 
 /// Changes to a watched disk file. An error keeps the last successful text.
 #[derive(Debug, Default)]
@@ -107,15 +110,11 @@ pub(crate) async fn follow_file(
     slot: crate::Slot<FileWatchState>,
     cancel: tokio_util::sync::CancellationToken,
 ) {
-    const INTERVAL: Duration = Duration::from_millis(250);
-    const SLOW: Duration = Duration::from_secs(2);
-    const BACKOFF: Duration = Duration::from_secs(4);
     let (mut version, baseline) = initial;
+    let mut cadence = FileCadence::new(baseline.as_ref().and_then(|base| base.bytes));
     let mut file: Option<Arc<FileContent>> = None;
     let mut current = initial_route.map(|route| route.0);
     let mut error = None;
-    let mut delay = INTERVAL;
-    let mut legacy = false;
     while !cancel.is_cancelled() {
         let (send, receive) = tokio::sync::oneshot::channel();
         requests.check_file(
@@ -144,16 +143,17 @@ pub(crate) async fn follow_file(
                     (Some(before), Some(now)) => !Arc::ptr_eq(before, now),
                     _ => false,
                 };
-                legacy = check.legacy || (legacy && !moved && check.file.is_some());
-                delay = if legacy { SLOW } else { INTERVAL };
+                let size = check.file.as_ref().map(|new| new.content.len());
                 let changed = check.file.filter(|new| new.version != version);
                 current = check.current;
                 let recovered = error.take().is_some();
+                cadence.success(size, moved || recovered);
                 let publish = changed.is_some() || recovered || moved;
                 if let Some(new) = changed {
                     version.clone_from(&new.version);
                     let new = Arc::new(new);
-                    let same = if let Some(baseline) = baseline.clone() {
+                    let same = if let Some(baseline) = baseline.as_ref() {
+                        let matches = Arc::clone(&baseline.matches);
                         let candidate = Arc::clone(&new);
                         let previous = file.clone();
                         // comparing a large document must not occupy a UI or async worker.
@@ -161,7 +161,7 @@ pub(crate) async fn follow_file(
                             if let Some(previous) = previous {
                                 candidate.content == previous.content
                             } else {
-                                baseline(&candidate.content)
+                                matches(&candidate.content)
                             }
                         })
                         .await
@@ -183,10 +183,7 @@ pub(crate) async fn follow_file(
                 }
             }
             Err(next) => {
-                // An old server may do Git work even for a check with no useful answer.
-                delay = (delay * 2)
-                    .min(BACKOFF)
-                    .max(if legacy { SLOW } else { INTERVAL });
+                cadence.failure(error.is_some());
                 if error.as_ref() != Some(&next) {
                     error = Some(next);
                     slot.publish(Arc::new(FileWatchState {
@@ -201,8 +198,54 @@ pub(crate) async fn follow_file(
         tokio::select! {
             biased;
             () = cancel.cancelled() => return,
-            () = tokio::time::sleep(delay) => {},
+            () = tokio::time::sleep(cadence.delay) => {},
         }
+    }
+}
+
+const INTERVAL: Duration = Duration::from_millis(250);
+const LARGE_IDLE: Duration = Duration::from_secs(1);
+const BACKOFF: Duration = Duration::from_secs(4);
+const LARGE_FILE: usize = 1024 * 1024;
+
+struct FileCadence {
+    bytes: Option<usize>,
+    unchanged: u8,
+    delay: Duration,
+}
+
+impl FileCadence {
+    fn new(bytes: Option<usize>) -> Self {
+        Self {
+            bytes,
+            unchanged: 0,
+            delay: INTERVAL,
+        }
+    }
+
+    fn success(&mut self, bytes: Option<usize>, reset: bool) {
+        if let Some(bytes) = bytes {
+            self.bytes = Some(bytes);
+        }
+        if bytes.is_none() && !reset && self.bytes.is_some_and(|bytes| bytes >= LARGE_FILE) {
+            self.unchanged = self.unchanged.saturating_add(1);
+        } else {
+            self.unchanged = 0;
+        }
+        self.delay = if self.unchanged >= 4 {
+            LARGE_IDLE
+        } else {
+            INTERVAL
+        };
+    }
+
+    fn failure(&mut self, already_failed: bool) {
+        self.unchanged = 0;
+        if !already_failed {
+            // the idle cadence must not change the first error retry.
+            self.delay = INTERVAL;
+        }
+        self.delay = (self.delay * 2).min(BACKOFF);
     }
 }
 
@@ -231,6 +274,8 @@ pub enum FileReadError {
     },
     /// There is no such file.
     Missing(Arc<str>),
+    /// The peer cannot follow saved changes without an update.
+    UpdateRequired,
     /// The request failed: the connection, the machine, the bound on
     /// file requests, or another refusal.
     Failed(RequestError),
@@ -246,6 +291,7 @@ impl std::fmt::Display for FileReadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unsupported { message, .. } | Self::Missing(message) => f.write_str(message),
+            Self::UpdateRequired => f.write_str("Update the server to follow file changes"),
             Self::Failed(error) => error.fmt(f),
         }
     }
@@ -343,6 +389,48 @@ pub(crate) fn save_error(error: &Error) -> SaveError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cadence_slows_only_known_large_unchanged_files_and_resets() {
+        let mut unknown = FileCadence::new(None);
+        let mut small = FileCadence::new(Some(LARGE_FILE - 1));
+        for _ in 0..8 {
+            unknown.success(None, false);
+            small.success(None, false);
+        }
+        assert_eq!(unknown.delay, INTERVAL);
+        assert_eq!(small.delay, INTERVAL);
+
+        let mut large = FileCadence::new(Some(LARGE_FILE));
+        for _ in 0..3 {
+            large.success(None, false);
+            assert_eq!(large.delay, INTERVAL);
+        }
+        large.success(None, false);
+        assert_eq!(large.delay, LARGE_IDLE);
+        large.success(Some(LARGE_FILE + 1), false);
+        assert_eq!(large.delay, INTERVAL);
+        for _ in 0..4 {
+            large.success(None, false);
+        }
+        assert_eq!(large.delay, LARGE_IDLE);
+        large.success(None, true);
+        assert_eq!(large.delay, INTERVAL);
+        for _ in 0..4 {
+            large.success(None, false);
+        }
+        large.failure(false);
+        assert_eq!(large.delay, Duration::from_millis(500));
+        large.failure(true);
+        assert_eq!(large.delay, Duration::from_secs(1));
+        large.success(None, true);
+        assert_eq!(large.delay, INTERVAL);
+        large.success(Some(2), false);
+        for _ in 0..8 {
+            large.success(None, false);
+        }
+        assert_eq!(large.delay, INTERVAL);
+    }
 
     fn refused(code: &str, text: &str) -> Error {
         Error::Refused {

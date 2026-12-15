@@ -36,6 +36,88 @@ fn wait_for(what: &str, limit: Duration, mut check: impl FnMut() -> bool) {
 
 const WAIT: Duration = Duration::from_secs(10);
 
+#[test]
+fn file_watch_stops_on_old_route_and_resumes_on_a_current_route() {
+    let (local, local_addr) = FakeServer::start_loopback("alpha");
+    let (first, first_addr) = FakeServer::start_loopback("beta");
+    let (old, old_addr) = FakeServer::start_loopback("beta");
+    let (last, last_addr) = FakeServer::start_loopback("beta");
+    for server in [&first, &last] {
+        server.set_route("GET", "/v1/info", 200, serde_json::json!({
+            "api": ev_protocol::API, "name": "beta", "capabilities": ["conditional-file-read-v1"]
+        }));
+    }
+    old.set_route(
+        "GET",
+        "/v1/info",
+        200,
+        serde_json::json!({"api": ev_protocol::API, "name": "beta"}),
+    );
+    first.set_file("s1", "notes.md", "first", "v1");
+    old.set_route(
+        "GET",
+        "/v1/sessions/s1/file",
+        200,
+        serde_json::json!({
+            "path": "notes.md", "content": "old", "version": "old"
+        }),
+    );
+    last.set_file("s1", "notes.md", "last", "v2");
+    let peers = |address: std::net::SocketAddr| {
+        let mut remote = machine("beta", false, None);
+        remote["url"] = serde_json::json!(format!("http://{address}"));
+        vec![machine("alpha", true, None), remote]
+    };
+    local.set_machines(peers(first_addr));
+    let mut config = ClientConfig::new("file-route-test");
+    config.local = ev_client::Endpoint::Tcp(local_addr.to_string());
+    config.discover_interval = Duration::from_millis(20);
+    let hub = Hub::new(
+        Arc::new(ClientSource::new(config)),
+        Wakes::new(|| {}),
+        Config::default(),
+    );
+    let watch = hub.file_requests().watch_file(
+        SessionKey::new("beta", "s1"),
+        "notes.md".into(),
+        "initial".into(),
+        None,
+    );
+    wait_for("first file", WAIT, || {
+        watch
+            .slot()
+            .load()
+            .file
+            .as_ref()
+            .is_some_and(|file| file.content == "first")
+    });
+    local.set_machines(peers(old_addr));
+    wait_for("old route requires update", Duration::from_secs(5), || {
+        watch
+            .slot()
+            .load()
+            .error
+            .as_ref()
+            .is_some_and(|e| e.to_string().to_lowercase().contains("update"))
+    });
+    assert_eq!(watch.slot().load().file.as_ref().unwrap().content, "first");
+    std::thread::sleep(Duration::from_millis(2300));
+    assert!(old.seen_where("GET", "/v1/sessions/s1/file").is_empty());
+    assert_eq!(old.seen_where("GET", "/v1/info").len(), 1);
+    local.set_machines(peers(last_addr));
+    wait_for("current route recovers", WAIT, || {
+        watch
+            .slot()
+            .load()
+            .file
+            .as_ref()
+            .is_some_and(|file| file.content == "last")
+            && watch.slot().load().error.is_none()
+    });
+    drop(watch);
+    hub.shutdown();
+}
+
 /// The sidebar follows the registered endpoint, not an old HTTP poll.
 #[test]
 fn a_retargeted_catalogue_wakes_and_disarms_the_old_listing() {

@@ -1026,7 +1026,8 @@ async fn route(shared: &Arc<Shared>, stream: &mut dyn Wire, request: &Request) -
                 let state = shared.state.lock();
                 json!({"api": state.api, "name": state.name, "build": "fake",
                     "sessions_directory": state.sessions_directory,
-                    "defaults": state.defaults})
+                    "defaults": state.defaults,
+                    "capabilities": [ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY]})
             };
             respond(stream, 200, &json_type, body.to_string().as_bytes()).await
         }

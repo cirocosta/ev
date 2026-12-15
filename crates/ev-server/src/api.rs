@@ -178,7 +178,12 @@ pub(crate) fn info(call: &Call) -> Reply {
         .jira()
         .configured()
         .then_some(ev_session::jira::CAPABILITY);
-    let capabilities = [goals, jira.as_slice()].concat();
+    let capabilities = [
+        [ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY].as_slice(),
+        goals,
+        jira.as_slice(),
+    ]
+    .concat();
     Ok(json_response(Info {
         api: ev_protocol::API,
         build: &app.config.build,
