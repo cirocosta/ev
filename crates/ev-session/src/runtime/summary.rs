@@ -7,6 +7,8 @@ use std::io::Write;
 // Shorten text at both ends of the gap, never a tool ID or a native checkpoint.
 const MAX_BYTES: usize = 512 << 10;
 const SLOT: usize = 1024;
+// Allow for the JSON envelope, truncation metadata, and a separator.
+const MIN_FRAGMENT: usize = 256;
 const FRAMING: usize = 256;
 const INSTRUCTIONS: &str = "Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. The JSON reports omitted middle records and marks any truncated record. Answer with the summary only.";
 
@@ -314,7 +316,7 @@ fn recent_records<'a>(
         .into_iter()
         .chain(newest.filter(|i| Some(*i) != latest_input))
     {
-        if budget < 256 {
+        if budget < MIN_FRAGMENT {
             break;
         }
         let message = &records[index];
@@ -386,15 +388,18 @@ fn leading_records<'a>(
         if message.role != "user" {
             break;
         }
-        if leading_budget < 256 {
+        if leading_budget < MIN_FRAGMENT {
             break;
         }
         let next_user = records
             .get(leading.len() + 1)
             .is_some_and(|next| next.role == "user");
-        let reserve_next = if next_user { leading_budget / 2 } else { 0 };
-        let budget = leading_budget.saturating_sub(reserve_next + 1);
-        let record = Record::fit(message, budget)?;
+        let budget = if next_user {
+            (leading_budget / 2).max(MIN_FRAGMENT)
+        } else {
+            leading_budget
+        };
+        let record = Record::fit(message, budget - 1)?;
         *remaining -= record.bytes.len() + 1;
         leading_budget -= record.bytes.len() + 1;
         leading.push(record);
@@ -549,6 +554,18 @@ mod tests {
             assert_eq!(records[1]["text"], "do not publish");
             assert_eq!(records.last().unwrap()["text"], "latest");
         }
+    }
+
+    #[test]
+    fn small_window_keeps_both_ends_of_consecutive_large_requests() {
+        let mut messages = vec![message("user", "x".repeat(10000)); 8];
+        messages.push(message("user", "keep the tests"));
+        // Dividing the remaining leading budget again here used to leave
+        // less space than the truncation metadata alone requires.
+        let result = transcript(messages, 0, 7549);
+        let records = result["records"].as_array().unwrap();
+        assert_eq!(records[0]["truncated"], true);
+        assert_eq!(records.last().unwrap()["text"], "keep the tests");
     }
 
     #[test]
