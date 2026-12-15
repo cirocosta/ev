@@ -91,8 +91,22 @@ fn what(command: Command) -> &'static str {
 impl Desk {
     /// Runs `command` (with `value`, the choice that came with its chip)
     /// for the open session.
-    #[allow(clippy::too_many_lines)] // one arm for every command
     pub(crate) fn run_slash_at(&mut self, tab_index: usize, command: Command, value: Option<&str>) {
+        self.run_slash(tab_index, command, value, false);
+    }
+
+    pub(crate) fn run_slash_staging_plan_at(&mut self, tab_index: usize) {
+        self.run_slash(tab_index, Command::Plan, None, true);
+    }
+
+    #[allow(clippy::too_many_lines)] // one arm for every command
+    fn run_slash(
+        &mut self,
+        tab_index: usize,
+        command: Command,
+        value: Option<&str>,
+        stage_plan: bool,
+    ) {
         if command == Command::Voice {
             self.slash_voice(tab_index, value);
             return;
@@ -207,7 +221,11 @@ impl Desk {
                 // `/plan` enters Plan mode; the Plan line's Leave sends "off"
                 (Command::Plan, value) => {
                     let enabled = value != Some("off");
-                    if !change_planning(composer, hub, &key, busy, saving, enabled) {
+                    if change_planning(composer, hub, &key, busy, saving, enabled) {
+                        if stage_plan {
+                            composer.stage_planning_send();
+                        }
+                    } else {
                         composer.set_aim(None);
                     }
                 }

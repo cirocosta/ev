@@ -365,6 +365,7 @@ fn uncertain_staged_queue_requires_explicit_retry_before_steer() {
 #[test]
 fn same_frame_plan_text_and_enter_stages_until_plan_is_confirmed() {
     let (mut rig, bus) = Rig::with_bus(&calm());
+    bus.plan_receipt(18, "fixture");
     bus.hold(true);
     rig.cmd('l', ev_host::code::L);
     rig.queue_paste(Some("/plan my draft"), None);
@@ -377,8 +378,57 @@ fn same_frame_plan_text_and_enter_stages_until_plan_is_confirmed() {
     assert_eq!(composer(&mut rig).field.text(), "my draft");
     assert!(bus.sent().is_empty());
     bus.hold(false);
-    rig.settle("planning request", |_| !bus.sent().is_empty());
-    assert_eq!(bus.sent(), [Command::Planning { enabled: true }]);
+    rig.settle("planning request and staged draft", |_| {
+        bus.sent().len() == 2
+    });
+    assert_eq!(bus.sent()[0], Command::Planning { enabled: true });
+    assert!(
+        matches!(&bus.sent()[1], Command::PlanQueue { text, expected_planning: true, .. } if text == "my draft")
+    );
+}
+
+#[test]
+fn enter_during_pending_leave_queues_after_its_own_receipt() {
+    let (mut rig, bus) = Rig::with_bus(&planning(None));
+    bus.plan_receipt(19, "fixture");
+    bus.hold(true);
+    rig.cmd('l', ev_host::code::L);
+    backspace(&mut rig);
+    bus.await_entered(1);
+    rig.type_text("draft");
+    rig.enter(false);
+    assert!(bus.sent().is_empty());
+    bus.hold(false);
+    rig.settle("leave and staged draft", |_| bus.sent().len() == 2);
+    assert_eq!(bus.sent()[0], Command::Planning { enabled: false });
+    assert!(
+        matches!(&bus.sent()[1], Command::PlanQueue { text, expected_planning: false, .. } if text == "draft")
+    );
+}
+
+#[test]
+fn same_frame_plan_draft_does_not_queue_after_a_pending_leave() {
+    let (mut rig, bus) = Rig::with_bus(&planning(None));
+    bus.plan_receipt(19, "fixture");
+    bus.hold(true);
+    rig.cmd('l', ev_host::code::L);
+    backspace(&mut rig);
+    bus.await_entered(1);
+    rig.queue_paste(Some("/plan draft"), None);
+    rig.send(ev_host::Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::Enter)
+            .with_code(ev_host::code::RETURN),
+    ));
+    rig.pump();
+    assert_eq!(composer(&mut rig).field.text(), "draft");
+    bus.hold(false);
+    rig.settle("leave reply", |_| !bus.sent().is_empty());
+    rig.answers_consumed();
+    bus.append(r#"{"seq":19,"time":"2026-10-18T10:07:01Z","type":"planning","planning":{"enabled":false}}"#);
+    rig.settle("leave event", |desk| desk.feed().unwrap().facts().seq >= 19);
+    rig.answers_consumed();
+    assert_eq!(bus.sent(), [Command::Planning { enabled: false }]);
+    assert_eq!(composer(&mut rig).field.text(), "draft");
 }
 
 #[test]

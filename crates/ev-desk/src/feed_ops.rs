@@ -421,7 +421,7 @@ impl Desk {
             revision == composer.field.revision()
                 && composer.submit_shell(hub, &key, blocked, pasted)
         } else if out.aim == Some(composer::Aim::Plan) && out.submitted.is_some() {
-            composer.stage_planning_send();
+            // stage only if the Plan request below is admitted.
             false
         } else if composer.aim() == Some(composer::Aim::Goal) {
             // in Goal mode Enter sets the box's text as the objective
@@ -542,7 +542,11 @@ impl Desk {
             self.run_slash_at(tab_index, *command, value.as_deref());
         }
         if out.aim == Some(composer::Aim::Plan) {
-            self.run_slash_at(tab_index, crate::slash::Command::Plan, None);
+            if out.submitted.is_some() {
+                self.run_slash_staging_plan_at(tab_index);
+            } else {
+                self.run_slash_at(tab_index, crate::slash::Command::Plan, None);
+            }
         }
         if out.leave_plan {
             self.run_slash_at(tab_index, crate::slash::Command::Plan, Some("off"));
