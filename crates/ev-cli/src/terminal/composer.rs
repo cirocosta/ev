@@ -751,8 +751,14 @@ impl Ui<'_> {
             }
         } else if let Some(turn) = self.interrupt_target() {
             let turn = turn.to_owned();
+            let incarnation = match self.input_guard(None) {
+                Ok(guard) => guard,
+                Err(error) => return self.print(&format!("ev: cannot safely interrupt: {error}")),
+            };
+            let fence = self.setup_fence();
             self.action(Lane::Urgent, move |client, id| {
-                no_session(client.interrupt(&id, &turn))
+                fence.check()?;
+                no_session(client.interrupt_guarded(&id, &turn, &incarnation, false))
             });
         }
         Ok(())

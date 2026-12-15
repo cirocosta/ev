@@ -1751,6 +1751,11 @@ fn stop_turn(
             "ev: input was not submitted; {resume} continues the session"
         ));
     }
+    let expected = incarnation
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            Error::Message("the session incarnation is unavailable; cannot safely interrupt".into())
+        })?;
     while UNDELIVERED.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -1758,8 +1763,7 @@ fn stop_turn(
         let sessions = client.list()?;
         let listed = sessions.iter().find(|listed| listed.id == session);
         if let Some(listed) = listed
-            && (incarnation.is_none_or(str::is_empty)
-                || listed.incarnation.as_deref() != incarnation)
+            && listed.incarnation.as_deref() != Some(expected)
         {
             return Err(Error::Message("the session incarnation changed".into()));
         }
@@ -1781,7 +1785,7 @@ fn stop_turn(
             }
             return Ok(report);
         };
-        client.interrupt(session, &running.turn)?;
+        client.interrupt_guarded(session, &running.turn, expected, false)?;
         std::thread::sleep(Duration::from_millis(50));
     }
 }

@@ -2015,6 +2015,57 @@ fn staged_plan_send_keeps_its_guard_after_a_lost_reply() {
 }
 
 #[test]
+fn escape_sends_a_guarded_interrupt_only_with_confirmed_capability() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let (_dir, listener, client) = socket_client();
+    let mut ui = test_ui(&app);
+    ui.client = client;
+    ui.live = true;
+    ui.turn = "turn-a".into();
+    let (reports, finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    ui.input_capability_ready = false;
+    let prompt = ui.paint_prompt();
+    ui.key_read(KeyCode::Esc.into(), prompt).unwrap();
+    ui.action(Lane::Urgent, |_, _| Ok(None));
+    assert!(matches!(
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .update,
+        Update::Finished(Completion {
+            result: Ok(None),
+            ..
+        })
+    ));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+
+    ui.input_capability_ready = true;
+    let prompt = ui.paint_prompt();
+    ui.key_read(KeyCode::Esc.into(), prompt).unwrap();
+    let (mut request, body) = request_json(&listener, "POST /v1/sessions/abc/commands");
+    assert_eq!(body["type"], "turn.interrupt");
+    assert_eq!(body["expect"]["turn"], "turn-a");
+    assert_eq!(body["expected_incarnation"], "fixture");
+    assert_ne!(body["take_control"], true);
+    respond(&mut request, "200 OK", "{}");
+    assert!(matches!(
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .update,
+        Update::Finished(Completion {
+            result: Ok(None),
+            ..
+        })
+    ));
+}
+
+#[test]
 fn escape_keeps_the_turn_it_saw_without_holding_message_input() {
     use crossterm::event::KeyCode;
     let app = test_app();
