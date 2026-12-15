@@ -30,28 +30,20 @@ struct NewSessionView: View {
     @State private var starting = false
     @State private var error: String?
     @State private var progress: String?
-    @State private var attempt: Attempt?
+    @State private var sessionStart = SessionStart()
+
     /// A session that finished starting after this page left the screen,
     /// with the draft and photos it took.
     @State private var waiting: WaitingStart?
     /// The first message's photos, prepared and not yet uploaded (#1568).
     @State private var photos = DraftPhotos()
-    /// Which message a resumed start sends, once the person chose: the
-    /// saved one, or the draft (`ResumePayload`).
-    @State private var resumeChoice: (id: String, useDraft: Bool)?
     @Environment(\.scenePhase) private var phase
-    /// A session made whose photos did not reach it: Start tries the
-    /// upload there again rather than making another.
-    @State private var created: (session: SessionInfo, attempt: Attempt)?
     @State private var showing = Showing()
     @State private var addingRepository = false
     /// Repositories started from before, one `url#branch` a line.
     @AppStorage("repositories") private var savedRepositories = ""
     @State private var started = 0
     @State private var focused = false
-    /// The viewport has shown the composer for this focus already.
-    @State private var revealed = false
-    @State private var scrollPosition = ScrollPosition()
 
     init(
         opening: Binding<Launch.Opening>, model: SessionsModel, scope: Scope,
@@ -71,76 +63,15 @@ struct NewSessionView: View {
     }
 
     var body: some View {
-        // one screen while it fits; past that, at large text or over a
-        // keyboard, it scrolls, and the field keeps its focus (#1542).
-        NewSessionViewport { height in
-            ScrollView {
-                VStack(spacing: 6) {
-                    Spacer()
-                    NewSessionHeading(mode: field.mode)
-                    chips
-                        .padding(.top, Space.block)
-                    if !issues.isEmpty {
-                        Label(
-                            issues.count == 1 ? "Issue #\(issues[0].number)" : "\(issues.count) issues",
-                            systemImage: "smallcircle.filled.circle"
-                        )
-                        .font(.footnote)
-                        .foregroundStyle(Theme.inkDim)
-                        .accessibilityIdentifier("issue-inputs")
-                    }
-                    if !photos.isEmpty {
-                        StartPhotoStrip(photos: photos.items, preparing: photos.preparing, remove: photos.remove)
-                            .padding(.top, Space.close)
-                    }
-                    photoNotes
-                    composer
-                        // the page centers its lines; what is typed starts at the edge.
-                        .multilineTextAlignment(.leading)
-                        .padding(.top, Space.close)
-                    if let progress {
-                        // the slow part of starting from a repository, said as it
-                        // happens: a fetch, or a copy from another machine.
-                        Text(progress)
-                            .font(.footnote)
-                            .foregroundStyle(.primary)
-                            .shimmering()
-                            .contentTransition(.opacity)
-                            .transition(.opacity)
-                            .accessibilityIdentifier("progress")
-                            .padding(.horizontal, 32)
-                            .padding(.top, Space.close)
-                    }
-                    Spacer()
-                    if let error {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(Theme.failed)
-                            .padding(.horizontal, 32)
-                            .padding(.bottom, 8)
-                    }
-                }
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: height)
-                // a tap on the page's empty paper puts the keyboard away.
-                .background { Color.clear.contentShape(.rect).onTapGesture { focused = false } }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .defaultScrollAnchor(focused ? .bottom : nil, for: .sizeChanges)
-            .scrollPosition($scrollPosition)
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: height) { previous, current in
-                // the editing viewport opens with the action in view: held
-                // sideways, or at large text, where the composer and Start
-                // otherwise sat under the keyboard. once per focus: a drag
-                // that starts to put the keyboard away and comes back keeps
-                // the place the person scrolled to.
-                guard focused, !revealed, current < previous else { return }
-                revealed = true
-                scrollPosition.scrollTo(edge: .bottom)
-            }
-            .onChange(of: focused) { revealed = false }
-            .accessibilityIdentifier("new-session-page")
+        NewSessionForm(
+            mode: field.mode, issues: issues, photos: photos, progress: progress, error: error,
+            focused: $focused
+        ) {
+            chips
+        } notes: {
+            photoNotes
+        } composer: {
+            composer
         }
         .background { Theme.background.ignoresSafeArea() }
         .sheet(isPresented: $addingRepository) {
@@ -289,17 +220,17 @@ struct NewSessionView: View {
     /// A kept text attempt the page still asks for: Start resumes it, with
     /// its own words.
     private var resumes: Bool {
-        (attempt?.prompt != nil && retries(live: false)) || uploadsAgain
+        (sessionStart.attempt?.prompt != nil && retries(live: false)) || uploadsAgain
     }
 
     /// A session already made for this start still waits for its photos.
     private var uploadsAgain: Bool {
-        created?.attempt.matches(place: place, project: project.name, live: false, chosen: machine) == true
+        sessionStart.created?.attempt.matches(place: place, project: project.name, live: false, chosen: machine) == true
     }
 
     private func retries(live: Bool) -> Bool {
-        attempt?.settings != nil &&
-            attempt?.matches(place: place, project: project.name, live: live, chosen: machine) == true
+        sessionStart.attempt?.settings != nil &&
+            sessionStart.attempt?.matches(place: place, project: project.name, live: live, chosen: machine) == true
     }
 
     /// The chosen machine, or the least busy one that answers: fewest
@@ -333,11 +264,11 @@ private extension NewSessionView {
     /// `create`, with the choice checked where it goes.
     func start(live: Bool = false) async {
         // a replaced pairing cannot resume the old created session.
-        if let saved = created, let old = saved.attempt.pairing,
+        if let saved = sessionStart.created, let old = saved.attempt.pairing,
            let current = model.client(for: saved.attempt.machine)?.endpoint, current != old
         {
-            created = nil
-            resumeChoice = nil
+            sessionStart.created = nil
+            sessionStart.resumeChoice = nil
             error = StartPairing.replaced
             return
         }
@@ -345,7 +276,7 @@ private extension NewSessionView {
         guard let target, canBegin, live ? catalog != nil || retries(live: true) : canStart else { return }
         // typing goes on while the session is made: only this draft is its.
         // a resume of the saved message checks the mode it was sent in.
-        let saved = resumeChoice?.useDraft == false ? resumable?.prompt : nil
+        let saved = sessionStart.resumeChoice?.useDraft == false ? resumable?.prompt : nil
         let draft = live ? nil : saved ?? field.draft
         let images = live || field.mode == .goal ? [] : photos.items
         let asked = showing.current
@@ -355,19 +286,41 @@ private extension NewSessionView {
             starting = false
             progress = nil
         }
-        if !live, let choice = resumeChoice, choice.useDraft, let draft {
-            guard await replaceCreatedDraft(choice.id, draft: draft, photos: images),
-                  await replacePendingDraft(choice.id, draft: draft, photos: images) else { return }
+        if !live, let choice = sessionStart.resumeChoice, choice.useDraft, let draft,
+           let failure = await sessionStart.replaceDraft(
+               choice.id,
+               draft: draft,
+               photos: images,
+               model: model
+           )
+        {
+            error = failure
+            return
         }
         do {
             let session: SessionInfo, done: Attempt
-            if !live, uploadsAgain, let created {
+            if !live, uploadsAgain, let created = sessionStart.created {
                 (session, done) = created
             } else {
                 // another start: a session left waiting keeps its photos
                 // on disk, offered when it is opened from the list.
-                created = nil
-                (session, done) = try await create(on: target, live: live, draft: draft, photos: images)
+                sessionStart.created = nil
+                switch try await create(on: target, live: live, draft: draft, photos: images) {
+                case let .ready(info, attempt):
+                    (session, done) = (info, attempt)
+                case let .review(started):
+                    waiting = WaitingStart(session: started)
+                    let refusal = StartRefusal(
+                        "The session started, but its original identity is unknown. "
+                            + "Open it to review your saved message."
+                    )
+                    error = ErrorText(refusal)?.summary ?? refusal.localizedDescription
+                    return
+                case let .goalRefused(started, refusal):
+                    waiting = WaitingStart(session: started)
+                    error = ErrorText(refusal)?.summary ?? refusal.localizedDescription
+                    return
+                }
             }
             try await land(session, after: done, live: live, asked: asked)
         } catch {
@@ -375,73 +328,33 @@ private extension NewSessionView {
         }
     }
 
-    /// Replace only the saved payload selected for this attempt.
-    func replaceCreatedDraft(_ id: String, draft: Draft, photos images: [StartPhoto]) async -> Bool {
-        guard var saved = created, saved.attempt.id == id else { return true }
-        let machine = saved.attempt.machine
-        guard let pairing = saved.attempt.pairing, model.client(for: machine)?.endpoint == pairing else {
-            error = StartPairing.replaced
-            return false
+    /// Check the selected settings before the owner sends the attempt.
+    func create(
+        on target: Machine, live: Bool, draft: Draft?, photos: [StartPhoto]
+    ) async throws -> SessionStart.Outcome {
+        var attempt = Attempt.next(
+            after: sessionStart.attempt, place: place, project: project.name, live: live, chosen: machine,
+            target: target.id
+        )
+        let (now, projectID): (StartSettings, String?)
+        if let sent = attempt.settings {
+            now = catalog == nil || attempt.restored ? sent : StartSettings(selection, usual: usualName)
+            projectID = attempt.projectID
+        } else {
+            now = try checked(on: target)
+            projectID = try project.id(in: model, on: attempt.machine, machineName: name(of: attempt.machine))
         }
-        do {
-            let ref = SessionRef(server: machine, id: saved.session.id)
-            let ticket = try await FirstInputs.shared.replaceUnattempted(
-                saved.attempt, with: draft, photos: images, life: saved.session.incarnation, at: ref
+        // a resume sends the photos of its first try, as its words.
+        guard attempt.confirms(
+            now, projectID: projectID, permissions: permissions, prompt: draft, photos: photos, issues: issues
+        ) else {
+            sessionStart.attempt = attempt // the menu moved on since it was sent: said once.
+            throw StartRefusal(
+                "A start here may already be under way, on \(attempt.sentAs). "
+                    + "Start again to resume it as it was."
             )
-            guard model.client(for: machine)?.endpoint == pairing else { throw StartRefusal(StartPairing.replaced) }
-            guard created?.attempt == saved.attempt else {
-                throw StartRefusal("The saved message changed. Review it in the session.")
-            }
-            ResumePayload.useDraft(&saved.attempt, draft: draft, photos: images)
-            saved.attempt.firstInputTicket = ticket
-            created = saved
-        } catch {
-            self.error = ErrorText(error)?.summary ?? error.localizedDescription
-            return false
         }
-        return true
-    }
-
-    func replacePendingDraft(_ id: String, draft: Draft, photos images: [StartPhoto]) async -> Bool {
-        if let saved = attempt, saved.id == id {
-            guard let pairing = saved.pairing, model.client(for: saved.machine)?.endpoint == pairing else {
-                error = StartPairing.replaced
-                resumeChoice = nil
-                return false
-            }
-            let ref = SessionRef(server: saved.machine, id: saved.id)
-            if let kept = await FirstInputs.shared.pending(ref, pairing: pairing.pairing) {
-                do {
-                    guard let life = kept.input.expectedIncarnation else {
-                        throw StartRefusal(
-                            "The original session identity is unavailable. Review the saved message in the session."
-                        )
-                    }
-                    try await FirstInputs.shared.replaceUnattempted(
-                        saved,
-                        with: draft,
-                        photos: images,
-                        life: life,
-                        at: ref
-                    )
-                    guard model.client(for: saved.machine)?.endpoint == pairing else {
-                        throw StartRefusal(StartPairing.replaced)
-                    }
-                } catch {
-                    resumeChoice = nil
-                    self.error = ErrorText(error)?.summary ?? error.localizedDescription
-                    return false
-                }
-            }
-            guard attempt == saved else {
-                error = "The saved message changed. Review it in the session."
-                return false
-            }
-            var updated = saved
-            ResumePayload.useDraft(&updated, draft: draft, photos: images)
-            attempt = updated
-        }
-        return true
+        return try await sessionStart.create(attempt, live: live, model: model) { progress = $0 }
     }
 
     var composer: some View {
@@ -521,116 +434,6 @@ private extension NewSessionView {
             answered: roomAnswered, unreachable: target == nil || target?.error != nil
         )
         return request == .starts && catalog == nil && !retries(live: true) ? .waits : request
-    }
-
-    /// Creates the session under an attempt a lost reply leaves to resume.
-    func create(
-        on target: Machine, live: Bool, draft: Draft?, photos: [StartPhoto]
-    ) async throws -> (SessionInfo, Attempt) {
-        var attempt = Attempt.next(
-            after: attempt, place: place, project: project.name, live: live, chosen: machine, target: target.id
-        )
-        let (now, projectID): (StartSettings, String?)
-        if let sent = attempt.settings {
-            now = catalog == nil || attempt.restored ? sent : StartSettings(selection, usual: usualName)
-            projectID = attempt.projectID
-        } else {
-            now = try checked(on: target)
-            projectID = try project.id(in: model, on: attempt.machine, machineName: name(of: attempt.machine))
-        }
-        // a resume sends the photos of its first try, as its words.
-        guard attempt.confirms(
-            now, projectID: projectID, permissions: permissions, prompt: draft, photos: photos, issues: issues
-        ) else {
-            self.attempt = attempt // the menu moved on since it was sent: said once.
-            throw StartRefusal(
-                "A start here may already be under way, on \(attempt.sentAs). "
-                    + "Start again to resume it as it was."
-            )
-        }
-        guard let client = attempt.client(in: model) else {
-            // paired again since it was sent: its tries were the old pairing's.
-            self.attempt = nil
-            guard model.client(for: attempt.machine) != nil else { throw URLError(.cannotFindHost) }
-            throw StartRefusal(StartPairing.replaced)
-        }
-        let server: ServerInfo? = if attempt.requiresGuardedInput {
-            try await attempt.requireGuardedServer(on: client, in: model)
-        } else {
-            nil
-        }
-        try attempt.prepare(on: client)
-        self.attempt = attempt
-        let session: SessionInfo
-        do {
-            session = try await send(attempt, on: client, live: live)
-        } catch {
-            let finished = await attempt.settle(after: error, usesIssueInputs: !attempt.issues.isEmpty) {
-                _ = try await client.session($0)
-            }
-            if finished {
-                await PendingStarts.shared.remove(server: attempt.machine, session: attempt.id)
-            }
-            self.attempt = finished ? nil : attempt
-            throw error
-        }
-        try attempt.pinGoal(session: session)
-        self.attempt = attempt
-        let finished = try await prepareCreated(attempt, session: session, client: client, server: server)
-        self.attempt = nil
-        return (session, finished)
-    }
-
-    /// Verify the saved input and apply the selected mode before opening.
-    func prepareCreated(
-        _ initial: Attempt, session: SessionInfo, client: EvClient, server: ServerInfo?
-    ) async throws -> Attempt {
-        var attempt = initial
-        if attempt.requiresFirstInput {
-            let admitted = try await StartPairing.admitFirst(
-                attempt, session: session, client: client, current: { model.client(for: attempt.machine)?.endpoint }
-            )
-            switch admitted {
-            case let .ready(ticket):
-                attempt.firstInputTicket = ticket
-            case .review:
-                let ref = SessionRef(server: attempt.machine, id: session.id)
-                self.attempt = nil
-                resumeChoice = nil
-                waiting = WaitingStart(session: Started(
-                    ref: ref,
-                    message: "",
-                    pairing: attempt.pairing,
-                    recovers: true
-                ))
-                throw StartRefusal(
-                    "The session started, but its original identity is unknown. Open it to review your saved message."
-                )
-            }
-        }
-        do {
-            attempt.planningReceipt = try await attempt.beginMode(
-                on: client,
-                in: model,
-                session: session,
-                server: server
-            )
-            if let receipt = attempt.planningReceipt {
-                try await FirstInputs.shared.confirmPlanning(
-                    receipt,
-                    id: attempt.firstInput,
-                    life: session.incarnation,
-                    at: SessionRef(server: attempt.machine, id: session.id),
-                    pairing: client.endpoint.pairing
-                )
-            }
-        } catch let refusal as EvError where attempt.refusedGoal(refusal) {
-            let ref = SessionRef(server: attempt.machine, id: session.id)
-            waiting = WaitingStart(session: Started(ref: ref, message: "", pairing: attempt.pairing))
-            self.attempt = nil
-            throw refusal
-        }
-        return attempt
     }
 }
 
@@ -737,7 +540,10 @@ private extension NewSessionView {
                 throw StartRefusal("The saved message changed. Review it in the session.")
             }
         }
-        let attachments = try await upload(staged, input: done.firstInput, to: session, after: done)
+        await photos.kept(staged)
+        let attachments = try await sessionStart.upload(
+            staged, to: session, after: done, model: model
+        ) { progress = $0 }
         guard let landed = Started(
             ref: ref, message: message, input: done.firstInput, attachments: attachments,
             planning: sent?.mode == .plan, live: live,
@@ -770,113 +576,18 @@ private extension NewSessionView {
         open(landed)
     }
 
-    /// The start's message is kept: its shared files and pending start
-    /// go, and its photos go up to the session, through the pairing it
-    /// was sent on. A failed upload leaves the made session to resume.
-    func upload(
-        _ staged: [StartPhoto], input: String, to session: SessionInfo, after done: Attempt
-    ) async throws -> [Attachment] {
-        let ref = SessionRef(server: done.machine, id: session.id)
-        // kept with the start now: shared files and the pending start can go.
-        await photos.kept(staged)
-        #if DEBUG
-            if PendingStarts.hold == "handoff", !staged.isEmpty {
-                try? await Task.sleep(for: .seconds(3600))
-            }
-        #endif
-        // its photos are marked in the inbox before the record goes.
-        guard let pairing = done.pairing, model.client(for: done.machine)?.endpoint == pairing else {
-            throw StartRefusal(StartPairing.replaced)
-        }
-        if done.requiresFirstInput {
-            guard let ticket = done.firstInputTicket, await FirstInputs.shared.isCurrent(ticket, at: ref),
-                  model.client(for: done.machine)?.endpoint == pairing
-            else {
-                throw StartRefusal("The saved message changed. Review it in the session.")
-            }
-        }
-        await PendingStarts.shared.retire(
-            server: done.machine, session: session.id, input: done.firstInput, pairing: pairing.pairing
-        )
-        resumeChoice = nil
-        #if DEBUG
-            if PendingStarts.hold == "upload", !staged.isEmpty {
-                try? await Task.sleep(for: .seconds(3600))
-            }
-        #endif
-        let attachments: [Attachment]
-        do {
-            attachments = try await StartPhoto.upload(staged, to: session, after: done, in: model) { progress = $0 }
-        } catch {
-            if let current = model.client(for: done.machine)?.endpoint, current != done.pairing {
-                created = nil
-                resumeChoice = nil
-            } else {
-                created = (session, done)
-            }
-            throw error
-        }
-        try await keepAttachments(attachments, input: input, session: session, done: done, ref: ref)
-        created = nil
-        return attachments
-    }
-
-    /// Keep uploaded references and their bytes before handing off the message.
-    func keepAttachments(
-        _ attachments: [Attachment], input: String, session: SessionInfo, done: Attempt, ref: SessionRef
-    ) async throws {
-        if !attachments.isEmpty {
-            guard let pairing = done.pairing else { throw StartRefusal(StartPairing.replaced) }
-            do {
-                // keep both the refs and the original bytes before handing off.
-                try await FirstInputs.shared.attach(
-                    attachments,
-                    to: input,
-                    life: session.incarnation,
-                    at: ref,
-                    pairing: pairing.pairing
-                )
-            } catch {
-                created = (session, done)
-                throw error
-            }
-        }
-    }
-
-    /// One try of the request; a photo start is on disk before it goes.
-    func send(_ attempt: Attempt, on client: EvClient, live: Bool) async throws -> SessionInfo {
-        try await keepPending(attempt, live: live)
-        return try await attempt.send(on: client, issues: attempt.issues) { progress = $0 }
-    }
-
-    /// Keeps a photo start on disk before its request goes, so a relaunch
-    /// while it is out can resume it rather than lose the photos.
-    func keepPending(_ attempt: Attempt, live: Bool) async throws {
-        guard !live, let pending = PendingStart(attempt, inbox: ShareInbox()) else { return }
-        do {
-            try await PendingStarts.shared.save(pending)
-        } catch {
-            throw StartRefusal("The photos could not be kept for this start. Nothing was sent.")
-        }
-        #if DEBUG
-            if PendingStarts.hold == "create" {
-                try? await Task.sleep(for: .seconds(3600))
-            }
-        #endif
-    }
-
     /// The start Start would resume, with its saved words and photos.
     var resumable: Attempt? {
         if uploadsAgain {
-            return created?.attempt
+            return sessionStart.created?.attempt
         }
-        return attempt?.prompt != nil && retries(live: false) ? attempt : nil
+        return sessionStart.attempt?.prompt != nil && retries(live: false) ? sessionStart.attempt : nil
     }
 
     /// Its saved message is not the draft, and the person has not said
     /// which goes: Start waits for that choice.
     var asksPayload: Bool {
-        guard let resumable, resumeChoice?.id != resumable.id else { return false }
+        guard let resumable, sessionStart.resumeChoice?.id != resumable.id else { return false }
         return ResumePayload.differs(resumable, draft: field.draft, photos: photos.items)
     }
 
@@ -892,7 +603,7 @@ private extension NewSessionView {
         }
         if asksPayload, let resumable {
             SavedStartCard(attempt: resumable, machine: name(of: resumable.machine), busy: !canBegin) {
-                resumeChoice = (resumable.id, false)
+                sessionStart.resumeChoice = (resumable.id, false)
                 Task { await start() }
             } useDraft: {
                 useDraft(instead: resumable)
@@ -905,16 +616,16 @@ private extension NewSessionView {
     /// back as this page's attempt, with its place, machine and settings:
     /// its card shows what it saved, and Start waits for a choice.
     func findPendingStart() async {
-        guard attempt == nil, created == nil else { return }
+        guard sessionStart.attempt == nil, sessionStart.created == nil else { return }
         guard let (start, client) = await PendingStarts.shared.offered(in: model) else { return }
         let inbox = ShareInbox()
         let previews = await Task.detached { start.photos.map { Composer.thumbnail($0.bytes) } }.value
-        guard attempt == nil, !starting,
+        guard sessionStart.attempt == nil, !starting,
               let restored = start.attempt(pairing: client.endpoint, previews: previews, inbox: inbox)
         else { return }
         // its shared files are its own: no adoption takes them again.
         photos.hold(restored.photos)
-        attempt = restored
+        sessionStart.attempt = restored
         place = restored.place
         project.name = restored.project
         machine = start.server
@@ -924,7 +635,7 @@ private extension NewSessionView {
     /// The person would rather send the draft under the same id. An
     /// empty draft takes the saved words and photos first, to edit.
     func useDraft(instead saved: Attempt) {
-        resumeChoice = (saved.id, true)
+        sessionStart.resumeChoice = (saved.id, true)
         guard field.text.isEmpty, photos.isEmpty else { return }
         if let prompt = saved.prompt {
             field.edit((prompt.mode.map { $0.rawValue + " " } ?? "") + prompt.text)
