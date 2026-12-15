@@ -1,0 +1,365 @@
+@testable import ev
+@testable import EvKit
+import Foundation
+import Network
+import Observation
+import Synchronization
+import Testing
+
+func planningFrame(_ enabled: Bool, seq: UInt64) throws -> EvClient.StreamElement {
+    let line = #"{"seq":\#(seq),"time":"2026-11-21T20:00:00Z","type":"planning","planning":{"enabled":\#(enabled)}}"#
+    return try .event(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
+}
+
+private final class HeldPlanningFeed: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "held-planning-feed")
+    private let lock = NSLock()
+    private let selection: Bool
+    private var feed: NWConnection?
+    private var commands: [[String: Any]] = []
+
+    private final class Request: @unchecked Sendable {
+        var data = Data()
+    }
+
+    init(_ selection: Bool) throws {
+        self.selection = selection
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+        listener.start(queue: queue)
+    }
+
+    func client() async throws -> EvClient {
+        for _ in 0 ..< 2000 {
+            if let port = listener.port, port.rawValue != 0 {
+                let url = URL(string: "http://127.0.0.1:\(port.rawValue)")!
+                return EvClient(
+                    endpoint: Endpoint(baseURL: url, token: ""),
+                    clientName: UUID().uuidString,
+                    configuration: .ephemeral
+                )
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        throw URLError(.cannotConnectToHost)
+    }
+
+    func sent() -> [[String: Any]] { lock.withLock { commands } }
+    func stop() { lock.withLock { feed?.cancel(); feed = nil }; listener.cancel() }
+
+    func release() {
+        let connection = lock.withLock { feed }
+        let line = #"{"seq":4,"type":"planning","planning":{"enabled":\#(selection)}}"# + "\n"
+        connection?.send(content: chunk(line), completion: .contentProcessed { _ in })
+    }
+
+    private func chunk(_ text: String) -> Data {
+        let body = Data(text.utf8)
+        var data = Data("\(String(body.count, radix: 16))\r\n".utf8)
+        data.append(body)
+        data.append(Data("\r\n".utf8))
+        return data
+    }
+
+    private func accept(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        read(connection, Request())
+    }
+
+    private func read(_ connection: NWConnection, _ request: Request) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
+            guard let self else { connection.cancel(); return }
+            if let data { request.data.append(data) }
+            guard let split = request.data.range(of: Data("\r\n\r\n".utf8)) else {
+                if done || error != nil { connection.cancel() } else { read(connection, request) }
+                return
+            }
+            guard let headers = String(bytes: request.data[..<split.lowerBound], encoding: .utf8) else {
+                connection.cancel()
+                return
+            }
+            let length = headers.components(separatedBy: "\r\n").compactMap { line -> Int? in
+                guard line.lowercased().hasPrefix("content-length:") else { return nil }
+                return Int(line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces))
+            }.first ?? 0
+            let body = request.data[split.upperBound...]
+            guard body.count >= length else { read(connection, request); return }
+            if headers.hasPrefix("GET /v1/sessions/s/events") {
+                lock.withLock { self.feed = connection }
+                let initial = [
+                    #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"fixture"}}"#,
+                    #"{"seq":2,"type":"planning","planning":{"enabled":\#(!selection)}}"#,
+                    #"{"seq":3,"type":"turn.start","turn_start":{"id":"turn-a"}}"#,
+                    #"{"type":"live","live":{"text":"","controller":""}}"#,
+                ].joined(separator: "\n") + "\n"
+                var response = Data(
+                    ("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n"
+                        + "Transfer-Encoding: chunked\r\nX-Ev-Lineage: held\r\n\r\n").utf8
+                )
+                response.append(chunk(initial))
+                connection.send(content: response, completion: .contentProcessed { _ in })
+                return
+            }
+            let command = (try? JSONSerialization.jsonObject(with: Data(body.prefix(length)))) as? [String: Any] ?? [:]
+            if headers.hasPrefix("POST /v1/sessions/s/commands") {
+                lock.withLock { self.commands.append(command) }
+            }
+            var reply: [String: Any] = ["seq": 4, "lineage": "held"]
+            if let input = command["input"] as? [String: Any], let id = input["id"] as? String {
+                reply["input"] = ["id": id, "seq": 4]
+            }
+            let payload = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data()
+            var response = Data(
+                ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: \(payload.count)\r\nConnection: close\r\n\r\n").utf8
+            )
+            response.append(payload)
+            connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+}
+
+@MainActor struct StagedPlanTests {
+    @Test(arguments: [true, false]) func idleQueueCannotFollowACompetingModeChange(selected: Bool) async throws {
+        let receipts = Receipts()
+        let model = session(receipts)
+        model.receive(.named("one"))
+        try model.receive(planningFrame(selected, seq: 1))
+        model.receive(liveFrame())
+        let id = try #require(model.send("keep this selection", mode: .queue))
+        try model.receive(planningFrame(!selected, seq: 2))
+        for _ in 0 ..< 1000 where !model.failed(id) && receipts.posted.isEmpty { await Task.yield() }
+        #expect(receipts.posted.isEmpty)
+        #expect(model.outgoing.first?.expectedPlanning == selected)
+        if !receipts.posted.isEmpty { receipts.deliver(id) }
+    }
+
+    @Test func anUploadedDraftPhotoCannotMoveToAReplacement() async throws {
+        let receipts = Receipts()
+        let client = CapabilityAndPhotoStub.client()
+        let model = SessionModel(client: client, id: "s", info: fixtureInfo(), submit: receipts.submit)
+        fixtureLife(model, incarnation: "life-a")
+        let first = #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"life-a"}}"#
+        try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(first.utf8))))
+        model.receive(.named("one"))
+        model.receive(liveFrame())
+        let image = try #require(await model.upload(
+            Data([1, 2]),
+            mime: "image/png",
+            name: "photo",
+            expectedIncarnation: "life-a"
+        ))
+        model.receive(.reset)
+        fixtureLife(model, incarnation: "life-b")
+        let second = #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"life-b"}}"#
+        try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(second.utf8))))
+        model.receive(.named("two"))
+        model.receive(liveFrame())
+        let id = model.send("photo", mode: .queue, attachments: [image])
+        for _ in 0 ..< 100 where receipts.posted.isEmpty { await Task.yield() }
+        #expect(id == nil && receipts.posted.isEmpty)
+        #expect(model.error?.summary.localizedCaseInsensitiveContains("photo") == true)
+        if let id, !receipts.posted.isEmpty { receipts.deliver(id) }
+        let reuploaded = try #require(await model.upload(
+            Data([1, 2]),
+            mime: "image/png",
+            name: "photo",
+            expectedIncarnation: "life-b"
+        ))
+        let sent = try #require(model.send("photo", mode: .queue, attachments: [reuploaded]))
+        await receipts.settle(posts: 1)
+        #expect(receipts.incarnations == ["life-b"] && receipts.planLineages == ["two"])
+        receipts.deliver(sent)
+    }
+
+    @Test func runningQueueWaitsForAValidJournal() throws {
+        let receipts = Receipts()
+        let model = session(receipts)
+        let start = #"{"seq":1,"type":"turn.start","turn_start":{"id":"turn-a"}}"#
+        try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
+        model.receive(.named("   "))
+        model.receive(liveFrame())
+        #expect(model.send("keep", mode: .queue) == nil)
+        #expect(receipts.posted.isEmpty && model.error != nil)
+    }
+
+    @Test(arguments: [true, false]) func runningQueuePinsCurrentSelectionBeforeItChanges(selected: Bool) async throws {
+        let receipts = Receipts()
+        let model = session(receipts)
+        model.receive(.named("one"))
+        try model.receive(planningFrame(selected, seq: 1))
+        let start = #"{"seq":2,"type":"turn.start","turn_start":{"id":"turn-a"}}"#
+        try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
+        model.receive(liveFrame())
+        let id = try #require(model.send("hold", mode: .queue))
+        try model.receive(planningFrame(!selected, seq: 3))
+        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        #expect(receipts.posted.isEmpty)
+        #expect(model.outgoing.first?.expectedPlanning == selected)
+    }
+
+    @Test(arguments: [true, false]) func waitsForReceiptOnHeldFeed(selected: Bool) async throws {
+        let server = try HeldPlanningFeed(selected)
+        defer { server.stop() }
+        let client = try await server.client()
+        let model = SessionModel(client: client, id: "s", info: fixtureInfo())
+        model.supportsSessionInputs = true
+        let following = Task { await model.follow() }
+        defer { following.cancel() }
+        for _ in 0 ..< 2000 where !model.caughtUp { try await Task.sleep(for: .milliseconds(1)) }
+        guard model.caughtUp else { Issue.record("held feed did not reach live"); return }
+        guard case let .accepted(receipt) = await model.confirmPlan(selected) else {
+            Issue.record("selection was not acknowledged"); return
+        }
+        #expect(!model.confirmsPlanning(receipt, enabled: selected))
+        #expect(server.sent().count == 1)
+        server.release()
+        for _ in 0 ..< 2000 where !model.confirmsPlanning(receipt, enabled: selected) {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(model.state.planningPending == selected)
+        #expect(model.confirmsPlanning(receipt, enabled: selected))
+        let id = try #require(model.send(
+            "after the switch",
+            mode: .queue,
+            planningReceipt: receipt,
+            expectedPlanning: selected
+        ))
+        for _ in 0 ..< 2000 where server.sent().count < 2 { try await Task.sleep(for: .milliseconds(1)) }
+        let sent = server.sent()
+        #expect(sent.count == 2)
+        if sent.count == 2 {
+            #expect(sent[1]["type"] as? String == "input.submit_plan")
+            #expect(sent[1]["lineage"] as? String == "held" && sent[1]["expected_planning"] as? Bool == selected)
+            let input = try #require(sent[1]["input"] as? [String: Any])
+            #expect(input["id"] as? String == id && input["mode"] as? String == "queue")
+            #expect(input["expected_incarnation"] as? String == "fixture")
+        }
+    }
+
+    private func runningSelection(_ selected: Bool, receipts: Receipts) throws -> SessionModel {
+        let model = session(receipts)
+        model.receive(.named("one"))
+        try model.receive(planningFrame(!selected, seq: 1))
+        let start = #"{"seq":2,"type":"turn.start","turn_start":{"id":"turn-a"}}"#
+        try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
+        try model.receive(planningFrame(selected, seq: 3))
+        model.receive(liveFrame())
+        return model
+    }
+
+    @Test(arguments: [true, false]) func anotherClientsPendingSelectionGuardsTheQueue(selected: Bool) async throws {
+        let receipts = Receipts()
+        let model = try runningSelection(selected, receipts: receipts)
+        #expect(model.state.planning == !selected)
+        #expect(model.state.planningPending == selected)
+        #expect(model.state.planningSelected == selected)
+        let id = try #require(model.send("next", mode: .queue))
+        await receipts.settle(posts: 1)
+        #expect(receipts.posted == [id] && receipts.modes == [.queue])
+        #expect(receipts.planLineages == ["one"] && receipts.selectedModes == [selected])
+        #expect(receipts.incarnations == ["fixture"])
+        receipts.deliver(id)
+    }
+
+    @Test(arguments: [true, false]) func supersededSelectionDoesNotReleaseDraft(selected: Bool) async throws {
+        let receipts = Receipts()
+        let model = try runningSelection(selected, receipts: receipts)
+        let id = try #require(model.send("hold", mode: .queue))
+        try model.receive(planningFrame(!selected, seq: 4))
+        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        #expect(receipts.posted.isEmpty)
+        let item = try #require(model.outgoing.first)
+        #expect(item.rejected && item.expectedPlanning == selected)
+        #expect(model.takeBack(item)?.expectedPlanning == selected)
+    }
+
+    @Test func explicitSteerStaysBoundToVisibleTurn() async throws {
+        let receipts = Receipts()
+        let model = try runningSelection(true, receipts: receipts)
+        let target = SessionModel.InputTarget(.steer, runningTurn: model.state.runningTurn)
+        let id = try #require(model.send("steer", mode: target))
+        await receipts.settle(posts: 1)
+        #expect(receipts.modes == [.steer] && receipts.turns == ["turn-a"])
+        #expect(receipts.selectedModes == [nil] && receipts.planLineages == [nil])
+        receipts.deliver(id)
+    }
+
+    @Test(arguments: [true, false]) func uncertainStagedRetryKeepsItsGuard(selected: Bool) async throws {
+        let receipts = Receipts()
+        let model = try runningSelection(selected, receipts: receipts)
+        let id = try #require(model.send("same words", mode: .queue))
+        await receipts.settle(posts: 1)
+        receipts.lose(id)
+        for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
+        try model.receive(planningFrame(!selected, seq: 4))
+        try model.retry(#require(model.outgoing.first))
+        for _ in 0 ..< 1000 where receipts.posted.count < 2 { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(receipts.posted == [id, id] && receipts.claims == 0)
+        #expect(receipts.selectedModes == [selected, selected] && receipts.planLineages == ["one", "one"])
+        #expect(receipts.texts == ["same words", "same words"] && receipts.incarnations == ["fixture", "fixture"])
+        if receipts.posted.count == 2 {
+            receipts.fail(id, with: EvError(status: 409, code: "conflict", message: "selection changed"))
+        }
+        for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(model.outgoing.first?.uncertain == true && model.outgoing.first?.rejected == false)
+    }
+
+    @Test(arguments: [true, false]) func queuedInputClaimsOnlyWithItsPinnedIncarnation(selected: Bool) async throws {
+        var commands: [Command] = []
+        let client = CapabilityAndPhotoStub.client()
+        let model = SessionModel(client: client, id: "s", info: fixtureInfo(), submit: { command in
+            commands.append(command)
+            if commands.count == 1 {
+                throw EvError(status: 409, code: "not_controller", message: "not controller")
+            }
+        })
+        fixtureLife(model)
+        model.receive(.named("l"))
+        if selected { try model.receive(planningFrame(true, seq: 1)) }
+        model.receive(liveFrame())
+        let id = try #require(model.send("hello", mode: .queue))
+        for _ in 0 ..< 1000 where commands.count < 3 { await Task.yield() }
+        #expect(commands.count == 3)
+        if commands.count == 3 {
+            if case .claimControlGuarded(expectedIncarnation: "fixture") = commands[1] {} else {
+                Issue.record("expected a claim guarded by the displayed incarnation")
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            #expect(try encoder.encode(commands[0]) == encoder.encode(commands[2]))
+        }
+        #expect(model.outgoing.first?.id == id)
+    }
+
+    @Test func unsupportedSelectionGuardDoesNotFallBackToOrdinaryInput() async throws {
+        let receipts = Receipts()
+        let model = try runningSelection(true, receipts: receipts)
+        let id = try #require(model.send("keep", mode: .queue))
+        await receipts.settle(posts: 1)
+        receipts.fail(id, with: EvError(status: 400, code: "invalid", message: "unknown field"))
+        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        #expect(receipts.posted == [id] && receipts.selectedModes == [true])
+        #expect(model.outgoing.first?.rejected == true)
+    }
+
+    @Test func uncertainPlanRetryKeepsItsOriginalReceiptAfterModeChanges() async throws {
+        let receipts = Receipts()
+        let model = session(receipts)
+        model.receive(.named("one"))
+        try model.receive(planningFrame(true, seq: 1))
+        model.receive(liveFrame())
+        let proof = SessionModel.PlanningReceipt(lineage: "one", sequence: 1)
+        let id = try #require(model.send("plan this", mode: .queue, planningReceipt: proof))
+        await receipts.settle(posts: 1)
+        receipts.lose(id)
+        for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
+        try model.receive(planningFrame(false, seq: 2))
+        try model.retry(#require(model.outgoing.first))
+        for _ in 0 ..< 1000 where receipts.posted.count < 2 { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(receipts.posted == [id, id])
+        #expect(model.outgoing.first?.planningReceipt == proof)
+        if receipts.posted.count == 2 { receipts.deliver(id) }
+    }
+}

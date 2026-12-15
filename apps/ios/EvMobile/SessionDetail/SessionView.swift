@@ -98,7 +98,13 @@ struct SessionView: View {
                     let needsCopy = model.needsNewDraft(input)
                     RecoveredFirst(
                         input: input, discarded: model.recoveredDiscarded, needsIdentity: needsCopy,
-                        canEdit: Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads) && !copyingRecovered, source: (model.client, model.id)
+                        canEdit: Composer
+                            .canTakeBack(draft: draft, attached: attachments.count, pending: uploads) &&
+                            !copyingRecovered,
+                        source: (
+                            model.client,
+                            model.id
+                        )
                     ) {
                         if model.recoveredDiscarded || needsCopy {
                             let generation = model.inputLifeGeneration
@@ -108,7 +114,8 @@ struct SessionView: View {
                                 guard generation == model.inputLifeGeneration,
                                       let copy = await model.copyRecoveredToDraft(input),
                                       generation == model.inputLifeGeneration,
-                                      Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads) else { return }
+                                      Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads)
+                                else { return }
                                 draft = copy.0
                                 attachments = copy.1
                             }
@@ -120,7 +127,8 @@ struct SessionView: View {
                     }
                 }
                 SessionBar(
-                    model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering, uploads: $uploads,
+                    model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
+                    uploads: $uploads,
                     startLive: startLive
                 )
             }
@@ -282,7 +290,9 @@ struct SessionView: View {
             withAnimation(glides ? .smooth(duration: 0.35) : nil) { anchorAt = (target, y) }
         }
     }
+}
 
+extension SessionView {
     private var feed: some View {
         // the held message, on its way or as its row in the journal.
         let pending = target

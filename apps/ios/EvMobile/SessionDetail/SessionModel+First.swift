@@ -6,6 +6,23 @@ import Foundation
 /// touches the store: its receipt, journal record or explicit discard
 /// settles it, and no other send does any storage work.
 extension SessionModel {
+    func keptFirst(_ id: String) async -> FirstInput? {
+        guard let kept = await firsts.pending(ref, pairing: client.endpoint.pairing), kept.input.id == id
+        else { return nil }
+        return kept.input
+    }
+
+    func pinFirst(_ id: String, incarnation: String) async throws {
+        try await firsts.pin(incarnation, input: id, at: ref, pairing: client.endpoint.pairing)
+    }
+
+    func markFirstAttempted(_ item: Outgoing, incarnation: String) async throws {
+        try await firsts.markAttempted(
+            item.id, life: incarnation, text: item.text, attachments: item.attachments,
+            planningReceipt: item.planningReceipt, at: ref, pairing: client.endpoint.pairing
+        )
+    }
+
     func needsNewDraft(_ input: FirstInput) -> Bool {
         input.expectedIncarnation == nil || (input.requiresPlanning && input.planningReceipt == nil)
             || (inputIncarnation.map { $0 != input.expectedIncarnation } ?? false)
@@ -21,7 +38,7 @@ extension SessionModel {
               let kept = await firsts.pending(ref, pairing: client.endpoint.pairing)
         else { return }
         let id = kept.input.id
-        let recorded = transcript.items.compactMap { item -> UserItem? in
+        let recorded = transcript.items.lazy.compactMap { item -> UserItem? in
             if case let .user(user) = item.kind, user.input.id == id { return user }
             return nil
         }.first
@@ -42,12 +59,13 @@ extension SessionModel {
     /// The person sends the offered message: under its kept id, kept on
     /// disk until the server has it.
     func sendRecovered() {
-        guard let input = recovered, !recoveredDiscarded else { return }
-        guard !needsNewDraft(input) else { return }
+        guard let input = recovered, !recoveredDiscarded, !needsNewDraft(input) else { return }
         guard input.photos.isEmpty else {
             guard inputAvailable(input.expectedIncarnation) else {
-                error = ErrorText(summary: supportsSessionInputs == false ? Self.upgradeMessage
-                    : "The original session is unavailable. The message was not sent.")
+                error = ErrorText(
+                    summary: supportsSessionInputs == false ? Self.upgradeMessage
+                        : "The original session is unavailable. The message was not sent."
+                )
                 return
             }
             Task { await uploadRecovered(input) }
@@ -67,7 +85,7 @@ extension SessionModel {
             return nil
         }
         guard !input.photos.isEmpty else {
-            if !input.attachments.isEmpty && input.expectedIncarnation != life {
+            if !input.attachments.isEmpty, input.expectedIncarnation != life {
                 self.error = ErrorText(summary: "The saved photos are only available in the original session.")
                 return nil
             }
@@ -100,29 +118,29 @@ extension SessionModel {
         let pairing = client.endpoint.pairing
         uploadingRecovered = true
         defer { uploadingRecovered = false }
-        var attachments: [Attachment] = []
+        func current() -> Bool {
+            generation == inputLifeGeneration && inputAvailable(life) && recovered == input
+        }
+        let attachments: [Attachment]
         if input.expectedIncarnation == life, input.attachments.count == input.photos.count {
             attachments = input.attachments
         } else if let copy = input.draftCopy, copy.incarnation == life, copy.attachments.count == input.photos.count {
             attachments = copy.attachments
-        }
-        if attachments.isEmpty {
+        } else {
+            var uploaded: [Attachment] = []
             for (i, photo) in input.photos.enumerated() {
-                guard generation == inputLifeGeneration, inputAvailable(life), recovered == input else { return nil }
                 guard let attachment = await upload(
                     photo.bytes, mime: photo.mime, name: "photo-\(i + 1)", expectedIncarnation: life
-                ) else { return nil }
-                guard generation == inputLifeGeneration, inputAvailable(life), recovered == input else { return nil }
-                attachments.append(attachment)
+                ), current() else { return nil }
+                uploaded.append(attachment)
             }
+            attachments = uploaded
         }
-        guard generation == inputLifeGeneration, inputAvailable(life), recovered == input else { return nil }
         do {
             let saved = try await firsts.keepRecoveredPhotos(
                 attachments, matching: input, life: life, forDraft: forDraft, at: ref, pairing: pairing
             )
-            guard generation == inputLifeGeneration, inputAvailable(life), recovered == input,
-                  client.endpoint.pairing == pairing else { return nil }
+            guard current(), client.endpoint.pairing == pairing else { return nil }
             recovered = saved
             return saved
         } catch {
@@ -161,5 +179,21 @@ extension SessionModel {
                 try? await Task.sleep(for: .seconds(3600))
             }
         #endif
+    }
+}
+
+extension SessionModel.Outgoing {
+    mutating func restoreGuards(_ kept: FirstInput, created: Bool) {
+        if kept.expectedIncarnation == expectedIncarnation {
+            uncertain = kept.attempted
+            planningReceipt = kept.planningReceipt
+            expectedPlanning = kept.planningReceipt == nil ? nil : true
+            if kept.requiresPlanning, kept.planningReceipt == nil { expectedIncarnation = nil }
+        } else if kept.expectedIncarnation != nil {
+            uncertain = true
+        } else if created {
+            expectedIncarnation = nil
+            uncertain = true
+        }
     }
 }

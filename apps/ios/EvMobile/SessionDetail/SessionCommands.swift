@@ -1,12 +1,72 @@
 import EvKit
 import Foundation
 
-extension SessionModel.Outgoing {
-    func command(incarnation: String) -> Command {
-        if let planRevision {
-            return .revisePlanGuarded(id: id, revision: planRevision, text: text, expectedIncarnation: incarnation)
+extension SessionModel {
+    var inputIncarnation: String? {
+        let life = !transcript.incarnation.isEmpty || transcript.cursor > 0 || replayed
+            ? transcript.incarnation : (info?.incarnation ?? "")
+        return life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : life
+    }
+
+    static let upgradeMessage = "Upgrade the server to send messages or change session controls."
+    static let missingInputIdentity = "The session identity was unavailable. Edit this message to send a new one."
+
+    func inputAvailable(_ incarnation: String?) -> Bool {
+        supportsSessionInputs == true && incarnation != nil && inputIncarnation == incarnation
+    }
+
+    func setupIncarnation() throws -> String {
+        if supportsSessionInputs == false {
+            throw EvError(status: 0, code: "upgrade_required", message: Self.upgradeMessage)
         }
-        return .submitGuarded(id: id, text: text, mode: mode, attachments: attachments, turn: turn, expectedIncarnation: incarnation)
+        guard supportsSessionInputs == true, let incarnation = inputIncarnation else {
+            throw EvError(
+                status: 0, code: "incarnation_unavailable",
+                message: "The session identity or server capability is unavailable. Reconnect and try again."
+            )
+        }
+        return incarnation
+    }
+
+    private func submitSetup(expectedIncarnation: String? = nil, _ command: (String) -> Command) async throws {
+        let incarnation = try setupIncarnation()
+        let changed = EvError(status: 0, code: "incarnation_unavailable", message: "The session changed.")
+        if let expectedIncarnation, expectedIncarnation != incarnation { throw changed }
+        try await submit(command(incarnation))
+        guard inputAvailable(incarnation) else { throw changed }
+        error = nil
+    }
+
+    /// Whether the failed turn `turn` can be tried again: it is the
+    /// failure the session stopped at, the feed is caught up with the
+    /// server, and nothing is on its way or waiting, from here or from
+    /// another client. A plan handed over whose answer is not in yet is
+    /// on its way too: it may already have started the work.
+    func canTryAgain(_ turn: String) -> Bool {
+        caughtUp && state.failedLast == turn && outgoing.isEmpty && handoff?.isPending != true
+    }
+
+    /// Asks for the failed turn again, if that still holds when tapped:
+    /// the feed may have moved on, or gone stale, since the button drew.
+    func tryAgain(_ turn: String) {
+        guard canTryAgain(turn), transcript.failedLast == turn else { return }
+        send("Try again.", mode: .queue, captureSelection: false)
+    }
+
+    /// Moves the session to another provider, model or effort: it takes
+    /// effect with the next turn. A provider that stopped serving is the
+    /// usual reason, so the session's own page has to be able to do it.
+    func change(provider: String? = nil, model: String? = nil, effort: String? = nil) async {
+        do {
+            try await submitSetup {
+                .changeSettings(provider: provider, model: model, effort: effort, expectedIncarnation: $0)
+            }
+            // the change is in; reading it back is another matter. a read
+            // that fails keeps the entry the page already has.
+            await refreshInfo()
+        } catch {
+            self.error = ErrorText(error)?.of("Could not change the model")
+        }
     }
 }
 
@@ -41,12 +101,7 @@ extension SessionModel {
         claiming = true
         defer { claiming = false }
         do {
-            let incarnation = try setupIncarnation()
-            try await submit(.claimControlGuarded(expectedIncarnation: incarnation))
-            guard inputAvailable(incarnation) else {
-                throw EvError(status: 0, code: "incarnation_unavailable", message: "The session changed.")
-            }
-            error = nil
+            try await submitSetup { .claimControlGuarded(expectedIncarnation: $0) }
             return nil
         } catch {
             self.error = ErrorText(error)
@@ -54,11 +109,49 @@ extension SessionModel {
         }
     }
 
+    /// The details sheet stays open over a reconnect. Keep the tap tied
+    /// to the displayed session and goal while the task waits to run.
+    func requestGoalAction(_ action: Command.GoalAction, for shown: Goal) {
+        do {
+            let incarnation = try setupIncarnation()
+            let command = Command.goalActionGuarded(action, expectedIncarnation: incarnation)
+            Task {
+                guard caughtUp, state.goal?.id == shown.id else {
+                    error = "Check the current goal before trying again."
+                    return
+                }
+                await goal(command)
+            }
+        } catch {
+            self.error = ErrorText(error)
+        }
+    }
+
     /// Sets, pauses, resumes or clears the goal; the server's refusal,
     /// such as a machine with no way to check a goal, shows as the error.
     @discardableResult
     func goal(_ command: Command) async -> Bool {
-        await run(command)
+        do {
+            switch command {
+            case let .setGoal(id, objective, expected):
+                try await submitSetup(expectedIncarnation: expected) {
+                    .setGoal(id: id, objective: objective, expectedIncarnation: $0)
+                }
+            case let .goalActionGuarded(_, expected):
+                try await submitSetup(expectedIncarnation: expected) { _ in command }
+            case .pauseGoal:
+                try await submitSetup { .goalActionGuarded(.pause, expectedIncarnation: $0) }
+            case .resumeGoal:
+                try await submitSetup { .goalActionGuarded(.resume, expectedIncarnation: $0) }
+            case .clearGoal:
+                try await submitSetup { .goalActionGuarded(.clear, expectedIncarnation: $0) }
+            default: return false
+            }
+            return true
+        } catch {
+            self.error = ErrorText(error)
+            return false
+        }
     }
 
     /// Starts a new session from this one's conversation through the
@@ -81,6 +174,23 @@ extension SessionModel {
         }
     }
 
+    var canSendPlanningDraft: Bool { caughtUp && planningReceiptReached && state.planningSelected }
+
+    var confirmedLineage: String? {
+        guard caughtUp, let lineage,
+              !lineage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return lineage
+    }
+
+    func planningFeedReplayed(after generation: Int) -> Bool {
+        caughtUp && planningFeedGeneration > generation && lineage != nil
+    }
+
+    func confirmsPlanning(_ receipt: PlanningReceipt, enabled: Bool = true, selected: Bool = true) -> Bool {
+        confirmedLineage == receipt.lineage && transcript.cursor >= receipt.sequence
+            && (selected ? state.planningSelected : state.planning) == enabled
+    }
+
     enum PlanningOutcome {
         case accepted(PlanningReceipt)
         case refused
@@ -89,7 +199,7 @@ extension SessionModel {
     }
 
     func confirmPlan(_ enabled: Bool = true) async -> PlanningOutcome {
-        guard caughtUp, let lineage, !lineage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .notAttempted }
+        guard let lineage = confirmedLineage else { return .notAttempted }
         do {
             let incarnation = try setupIncarnation()
             let receipt = try await client.commandReceiptClaiming(
@@ -217,7 +327,11 @@ extension SessionModel {
 
     func upload(_ data: Data, mime: String, name: String, expectedIncarnation: String) async -> Attachment? {
         let generation = inputLifeGeneration
-        let changed = EvError(status: 0, code: "incarnation_unavailable", message: "The session changed. Add the photo again.")
+        let changed = EvError(
+            status: 0,
+            code: "incarnation_unavailable",
+            message: "The session changed. Add the photo again."
+        )
         do {
             guard try setupIncarnation() == expectedIncarnation else { throw changed }
             let photo = try await client.uploadBlob(

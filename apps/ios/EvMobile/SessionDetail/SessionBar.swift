@@ -27,9 +27,16 @@ struct SessionBar: View {
     @Environment(\.verticalSizeClass) private var heightClass
 
     private func canTakeBack(_ item: SessionModel.Outgoing) -> Bool {
-        Self.canRestore(planPending: planRequest != nil, planSelected: planDraft != nil,
-                        goalSelected: goalDraft != nil, restoringPlan: item.planningReceipt != nil,
-                        matchingPlan: item.planningReceipt.map { planDraft == .receipt($0, enabled: item.expectedPlanning ?? true) } == true)
+        Self.canRestore(
+            planPending: planRequest != nil,
+            planSelected: planDraft != nil,
+            goalSelected: goalDraft != nil,
+            restoringPlan: item.planningReceipt != nil,
+            matchingPlan: item.planningReceipt.map { planDraft == .receipt(
+                $0,
+                enabled: item.expectedPlanning ?? true
+            ) } == true
+        )
             && Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads)
     }
 
@@ -78,7 +85,8 @@ struct SessionBar: View {
                         guard canTakeBack(item) else { return }
                         if let taken = model.takeBack(item) {
                             goalDraft = nil
-                            planDraft = taken.planningReceipt.map { .receipt($0, enabled: taken.expectedPlanning ?? true) }
+                            planDraft = taken.planningReceipt
+                                .map { .receipt($0, enabled: taken.expectedPlanning ?? true) }
                             draft = taken.text
                             model.rememberDraftAttachments(taken.attachments, incarnation: taken.expectedIncarnation)
                             attachments = taken.attachments

@@ -40,7 +40,13 @@ struct RecoveredFirst: View {
         .padding(.horizontal, Space.block)
         .accessibilityIdentifier("recovered-review")
         .sheet(isPresented: $reviewing) {
-            RecoveredReview(input: input, discarded: discarded, needsIdentity: needsIdentity, canEdit: canEdit, source: source) {
+            RecoveredReview(
+                input: input,
+                discarded: discarded,
+                needsIdentity: needsIdentity,
+                canEdit: canEdit,
+                source: source
+            ) {
                 reviewing = false
                 send()
             } discard: {
@@ -71,9 +77,12 @@ private struct RecoveredReview: View {
                     .padding(Space.block + 4)
                     .accessibilityIdentifier("recovered-text")
                 if needsIdentity {
-                    Text("The original message may already have arrived. Copy it to a new draft only if you want to send it again. The original stays saved until you discard it.")
-                        .foregroundStyle(Theme.inkDim)
-                        .padding(.horizontal, Space.block + 4)
+                    Text(LocalizedStringKey(
+                        "The original message may already have arrived. Copy it to a new draft only "
+                            + "if you want to send it again. The original stays saved until you discard it."
+                    ))
+                    .foregroundStyle(Theme.inkDim)
+                    .padding(.horizontal, Space.block + 4)
                 }
                 // the photos Send will upload or send, each to see first.
                 RecoveredPhotos(input: input, source: source)

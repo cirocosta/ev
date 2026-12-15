@@ -7,7 +7,11 @@ import Foundation
 /// no second fork. The fork opens only over the page that asked, while
 /// that page is still the one shown.
 struct Forks {
-    private struct Place: Hashable { let seq: UInt64; let life: String }
+    private struct Place: Hashable {
+        let seq: UInt64
+        let life: String
+    }
+
     private var ids: [Place: String] = [:]
     private var flying: Set<Place> = []
     /// The page that asked is the one on screen.

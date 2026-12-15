@@ -195,7 +195,13 @@ struct PlanSheet: View {
                 if model.supportsSessionInputs == false {
                     Text(SessionModel.upgradeMessage).font(.meta).foregroundStyle(Theme.failed)
                 }
-                PlanNotice(phase: phase, disposition: model.handoff?.disposition, refusal: model.handoff?.refusal, asked: asked, current: current)
+                PlanNotice(
+                    phase: phase,
+                    disposition: model.handoff?.disposition,
+                    refusal: model.handoff?.refusal,
+                    asked: asked,
+                    current: current
+                )
                 Button {
                     accept(file)
                 } label: {

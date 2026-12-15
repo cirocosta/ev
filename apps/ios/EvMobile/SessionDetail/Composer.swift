@@ -28,181 +28,6 @@ struct Composer: View {
     @State private var menuUnknown: Int?
     @State private var menuUnknownLineage: String?
 
-    enum PlanDraft: Equatable {
-        case pending
-        case receipt(SessionModel.PlanningReceipt, enabled: Bool = true)
-        case refused
-        case notAttempted
-        case unknown(Int)
-    }
-
-    private var proof: SessionModel.PlanningReceipt? {
-        if case let .receipt(receipt, _) = planDraft { return receipt }
-        return nil
-    }
-
-    private var intendedPlanning: Bool {
-        if case let .receipt(_, enabled) = planDraft { return enabled }
-        return planDraft != nil || model.state.planningSelected
-    }
-
-    private var canSend: Bool {
-        planRequest == nil && aim == nil && (planDraft == nil || (model.planningReceiptReached
-            && proof.map { model.confirmsPlanning($0, enabled: intendedPlanning, selected: mode == .queue || !intendedPlanning) } == true))
-    }
-
-    private var status: String? {
-        if menuSuperseded { return "Plan change superseded" }
-        if menuUnknown != nil { return "Plan change unconfirmed" }
-        if planRequest != nil { return "Confirming Plan change…" }
-        if let menuFailure { return menuFailure }
-        return switch planDraft {
-        case .pending: "Confirming Plan…"
-        case .receipt: canSend ? (intendedPlanning ? "Plan draft" : "Go draft") : "Mode not confirmed"
-        case .refused: "Plan change refused"
-        case .notAttempted: "Waiting for the session feed"
-        case .unknown: "Plan change unconfirmed"
-        case nil: nil
-        }
-    }
-
-    private var menuSettled: Bool {
-        if let menuUnknown {
-            return model.planningFeedReplayed(after: menuUnknown)
-                && model.lineage == menuUnknownLineage && !model.state.planningSelected
-        }
-        if let menuReceipt {
-            return model.planningReceiptReached && model.confirmsPlanning(menuReceipt, enabled: false)
-        }
-        return false
-    }
-
-    private var menuSuperseded: Bool {
-        guard model.caughtUp else { return false }
-        if let menuUnknown {
-            return model.planningFeedReplayed(after: menuUnknown)
-                && (model.lineage != menuUnknownLineage || model.state.planningSelected)
-        }
-        guard let menuReceipt else { return false }
-        return Self.modeWasSuperseded(
-            sameLineage: model.lineage == menuReceipt.lineage,
-            reachedReceipt: model.planningReceiptReached,
-            matchesMode: !model.state.planningSelected
-        )
-    }
-
-    nonisolated static func modeWasSuperseded(sameLineage: Bool, reachedReceipt: Bool, matchesMode: Bool) -> Bool {
-        !sameLineage || (reachedReceipt && !matchesMode)
-    }
-
-    private func changeMenuPlan(_ enabled: Bool) {
-        guard planRequest == nil, !settingGoal, planDraft == nil || canCancelPlanDraft else { return }
-        mode = .queue
-        menuFailure = nil
-        if enabled {
-            requestPlan()
-            return
-        }
-        planRequest = UUID()
-        aim = nil
-        let lineage = model.lineage
-        Task {
-            switch await model.confirmPlan(enabled) {
-            case let .accepted(receipt):
-                menuReceipt = receipt
-            case .unknown:
-                let generation = model.planningFeedGeneration
-                menuUnknownLineage = lineage
-                menuUnknown = generation
-                model.reconcilePlanning()
-            case .refused:
-                menuFailure = "Could not turn off Plan mode"
-                planRequest = nil
-            case .notAttempted:
-                menuFailure = "Plan mode unchanged: no current owner journal"
-                planRequest = nil
-            }
-        }
-    }
-
-    nonisolated static func canChooseGoal(planPending: Bool, settingGoal: Bool, goalAvailable: Bool) -> Bool {
-        !planPending && !settingGoal && goalAvailable
-    }
-
-    private var canChooseGoal: Bool {
-        Self.canChooseGoal(planPending: planRequest != nil, settingGoal: settingGoal, goalAvailable: goalAvailable)
-    }
-
-    private var canCancelPlanDraft: Bool {
-        guard planRequest == nil else { return false }
-        guard case let .unknown(generation) = planDraft else { return true }
-        return model.planningFeedReplayed(after: generation)
-    }
-
-    private var cancelPlanTitle: String {
-        if case .unknown = planDraft { return "Keep Draft and Use Current Mode" }
-        return intendedPlanning ? "Cancel Plan Draft" : "Cancel Go Draft"
-    }
-
-    private var canRetryPlan: Bool {
-        guard model.caughtUp, planRequest == nil else { return false }
-        switch planDraft {
-        case let .unknown(generation): return model.planningFeedReplayed(after: generation)
-        case .receipt: return !canSend
-        case .refused, .notAttempted: return model.lineage != nil
-        default: return false
-        }
-    }
-
-    private func requestPlan() {
-        guard planRequest == nil else { return }
-        mode = .queue
-        let request = UUID()
-        planRequest = request
-        aim = nil
-        menuFailure = nil
-        planDraft = .pending
-        Task {
-            let outcome = await model.confirmPlan()
-            guard planRequest == request else { return }
-            planRequest = nil
-            guard planDraft == .pending else { return }
-            planDraft = Self.planDraft(after: outcome, generation: model.planningFeedGeneration)
-            if case .unknown = outcome { model.reconcilePlanning() }
-        }
-    }
-
-    nonisolated static func planDraft(after outcome: SessionModel.PlanningOutcome, generation: Int) -> PlanDraft {
-        switch outcome {
-        case let .accepted(receipt): .receipt(receipt)
-        case .refused: .refused
-        case .notAttempted: .notAttempted
-        case .unknown: .unknown(generation)
-        }
-    }
-
-    private var editor: Binding<String> {
-        Binding(get: { draft }, set: { raw in
-            revision += 1
-            draft = raw
-        })
-    }
-
-    /// A command counts once whitespace follows it: a bare `/plan` sends
-    /// nothing, so `/planner` typed a key at a time stays text.
-    private func rewrite(_ raw: String, caret: Int) -> (String, Int)? {
-        if case let .unknown(generation) = planDraft, !model.planningFeedReplayed(after: generation) { return nil }
-        guard planRequest == nil, !settingGoal, let parsed = Draft.Mode.typed(raw) else { return nil }
-        switch parsed.mode {
-        case .plan: requestPlan()
-        case .goal:
-            planDraft = nil
-            aim = UUID()
-        }
-        let removed = raw.utf16.count - parsed.text.utf16.count
-        return (parsed.text, max(0, min(parsed.text.utf16.count, caret - removed)))
-    }
-
     /// The draft's images; the session view owns them, so a refused
     /// message can hand its own back with its text.
     @Binding var attachments: [Attachment]
@@ -288,7 +113,165 @@ struct Composer: View {
             add(items.map { item in { try? await item.loadTransferable(type: Data.self) } }, to: pickerIncarnation)
         }
     }
+}
 
+extension Composer {
+    private var proof: SessionModel.PlanningReceipt? {
+        if case let .receipt(receipt, _) = planDraft { return receipt }
+        return nil
+    }
+
+    private var intendedPlanning: Bool {
+        if case let .receipt(_, enabled) = planDraft { return enabled }
+        return planDraft != nil || model.state.planningSelected
+    }
+
+    private var canSend: Bool {
+        planRequest == nil && aim == nil && (planDraft == nil || (model.planningReceiptReached
+                && proof.map { model.confirmsPlanning(
+                    $0,
+                    enabled: intendedPlanning,
+                    selected: mode == .queue || !intendedPlanning
+                ) } == true))
+    }
+
+    private var status: String? {
+        if menuSuperseded { return "Plan change superseded" }
+        if menuUnknown != nil { return "Plan change unconfirmed" }
+        if planRequest != nil { return "Confirming Plan change…" }
+        if let menuFailure { return menuFailure }
+        return switch planDraft {
+        case .pending: "Confirming Plan…"
+        case .receipt: canSend ? (intendedPlanning ? "Plan draft" : "Go draft") : "Mode not confirmed"
+        case .refused: "Plan change refused"
+        case .notAttempted: "Waiting for the session feed"
+        case .unknown: "Plan change unconfirmed"
+        case nil: nil
+        }
+    }
+
+    private var menuSettled: Bool {
+        if let menuUnknown {
+            return model.planningFeedReplayed(after: menuUnknown)
+                && model.lineage == menuUnknownLineage && !model.state.planningSelected
+        }
+        if let menuReceipt {
+            return model.planningReceiptReached && model.confirmsPlanning(menuReceipt, enabled: false)
+        }
+        return false
+    }
+
+    private var menuSuperseded: Bool {
+        guard model.caughtUp else { return false }
+        if let menuUnknown {
+            return model.planningFeedReplayed(after: menuUnknown)
+                && (model.lineage != menuUnknownLineage || model.state.planningSelected)
+        }
+        guard let menuReceipt else { return false }
+        return Self.modeWasSuperseded(
+            sameLineage: model.lineage == menuReceipt.lineage,
+            reachedReceipt: model.planningReceiptReached,
+            matchesMode: !model.state.planningSelected
+        )
+    }
+
+    private func changeMenuPlan(_ enabled: Bool) {
+        guard planRequest == nil, !settingGoal, planDraft == nil || canCancelPlanDraft else { return }
+        mode = .queue
+        menuFailure = nil
+        if enabled {
+            requestPlan()
+            return
+        }
+        planRequest = UUID()
+        aim = nil
+        let lineage = model.lineage
+        Task {
+            switch await model.confirmPlan(enabled) {
+            case let .accepted(receipt):
+                menuReceipt = receipt
+            case .unknown:
+                let generation = model.planningFeedGeneration
+                menuUnknownLineage = lineage
+                menuUnknown = generation
+                model.reconcilePlanning()
+            case .refused:
+                menuFailure = "Could not turn off Plan mode"
+                planRequest = nil
+            case .notAttempted:
+                menuFailure = "Plan mode unchanged: no current owner journal"
+                planRequest = nil
+            }
+        }
+    }
+
+    private var canChooseGoal: Bool {
+        Self.canChooseGoal(planPending: planRequest != nil, settingGoal: settingGoal, goalAvailable: goalAvailable)
+    }
+
+    private var canCancelPlanDraft: Bool {
+        guard planRequest == nil else { return false }
+        guard case let .unknown(generation) = planDraft else { return true }
+        return model.planningFeedReplayed(after: generation)
+    }
+
+    private var cancelPlanTitle: String {
+        if case .unknown = planDraft { return "Keep Draft and Use Current Mode" }
+        return intendedPlanning ? "Cancel Plan Draft" : "Cancel Go Draft"
+    }
+
+    private var canRetryPlan: Bool {
+        guard model.caughtUp, planRequest == nil else { return false }
+        switch planDraft {
+        case let .unknown(generation): return model.planningFeedReplayed(after: generation)
+        case .receipt: return !canSend
+        case .refused, .notAttempted: return model.lineage != nil
+        default: return false
+        }
+    }
+
+    private func requestPlan() {
+        guard planRequest == nil else { return }
+        mode = .queue
+        let request = UUID()
+        planRequest = request
+        aim = nil
+        menuFailure = nil
+        planDraft = .pending
+        Task {
+            let outcome = await model.confirmPlan()
+            guard planRequest == request else { return }
+            planRequest = nil
+            guard planDraft == .pending else { return }
+            planDraft = Self.planDraft(after: outcome, generation: model.planningFeedGeneration)
+            if case .unknown = outcome { model.reconcilePlanning() }
+        }
+    }
+
+    private var editor: Binding<String> {
+        Binding(get: { draft }, set: { raw in
+            revision += 1
+            draft = raw
+        })
+    }
+
+    /// A command counts once whitespace follows it: a bare `/plan` sends
+    /// nothing, so `/planner` typed a key at a time stays text.
+    private func rewrite(_ raw: String, caret: Int) -> (String, Int)? {
+        if case let .unknown(generation) = planDraft, !model.planningFeedReplayed(after: generation) { return nil }
+        guard planRequest == nil, !settingGoal, let parsed = Draft.Mode.typed(raw) else { return nil }
+        switch parsed.mode {
+        case .plan: requestPlan()
+        case .goal:
+            planDraft = nil
+            aim = UUID()
+        }
+        let removed = raw.utf16.count - parsed.text.utf16.count
+        return (parsed.text, max(0, min(parsed.text.utf16.count, caret - removed)))
+    }
+}
+
+extension Composer {
     /// The chosen delivery timing, in the same row as Send.
     private var sendMode: some View {
         let title = mode == .steer ? "Steer now" : "After this turn"
@@ -348,7 +331,7 @@ struct Composer: View {
         // the card stays a field and a microphone.
         Menu {
             Button("Photos", systemImage: "photo.on.rectangle") {
-                pickerIncarnation = photoDestination()
+                pickerIncarnation = captureIncarnation()
                 picking = pickerIncarnation != nil
             }
             .disabled(room == 0)
@@ -406,8 +389,10 @@ struct Composer: View {
         // the accent is send's; this is neutral.
         .tint(Theme.inkDim)
         .accessibilityLabel("Add")
-        .accessibilityValue(status ?? (aim != nil ? "Goal draft" : model.state.planningSelected ? "Plan mode"
-            : workingGoal ? "Goal in progress" : ""))
+        .accessibilityValue(
+            status ?? (aim != nil ? "Goal draft" : model.state.planningSelected ? "Plan mode"
+                : workingGoal ? "Goal in progress" : "")
+        )
         .photosPicker(
             isPresented: $picking, selection: $photos,
             maxSelectionCount: max(1, room), matching: .images
@@ -493,20 +478,9 @@ struct Composer: View {
         }
         .tint(glow ?? .accentColor)
         .modifier(PasteImages { images in
-            guard let incarnation = photoDestination() else { return }
+            guard let incarnation = captureIncarnation() else { return }
             add(images.map { image in { image } }, to: incarnation)
         })
-    }
-
-    /// The previews worth holding: those of the draft, and those of the
-    /// message sent last, which may come back. Every other one is of an
-    /// image removed or long sent; decoded, they would add up over a long
-    /// session for nothing on screen.
-    nonisolated static func kept<Image>(
-        _ previews: [String: Image], current: [String], restorable: Set<String>
-    ) -> [String: Image] {
-        let wanted = restorable.union(current)
-        return previews.filter { wanted.contains($0.key) }
     }
 
     private func placeholder(running: Bool) -> String {
@@ -525,17 +499,21 @@ struct Composer: View {
     /// The words become the session's goal. They stay in the field if the
     /// server refuses, with its reason shown.
     private var goalAvailable: Bool { model.state.goal.map { $0.status == .done } ?? true }
+}
 
+extension Composer {
     private func setGoal() {
         let objective = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let intent = aim, planDraft == nil, planRequest == nil, goalAvailable, !settingGoal, !objective.isEmpty else { return }
+        guard let intent = aim, planDraft == nil, planRequest == nil, goalAvailable, !settingGoal,
+              !objective.isEmpty, let incarnation = captureIncarnation() else { return }
+        let command = Command.setGoal(id: EvID.make(), objective: objective, expectedIncarnation: incarnation)
         let submittedRevision = revision
         let submittedText = draft
         settingGoal = true
         sent += 1
         Task {
             defer { settingGoal = false }
-            if await model.goal(.setGoal(id: EvID.make(), objective: objective)),
+            if await model.goal(command),
                aim == intent, revision == submittedRevision, draft == submittedText
             {
                 draft = ""
@@ -549,7 +527,9 @@ struct Composer: View {
         let images = attachments
         let receipt = mode.turn != nil && !intendedPlanning ? nil : proof
         let expected = mode.turn == nil && receipt != nil ? intendedPlanning : nil
-        guard model.send(draft, mode: mode, attachments: images, planningReceipt: receipt, expectedPlanning: expected) != nil else { return }
+        guard model
+            .send(draft, mode: mode, attachments: images, planningReceipt: receipt, expectedPlanning: expected) != nil
+        else { return }
         // Keep the selected Plan intent for the next draft, not just this send.
         draft = ""
         attachments = []
@@ -564,19 +544,8 @@ struct Composer: View {
         Self.room(attached: attachments.count, pending: pending)
     }
 
-    nonisolated static func room(attached: Int, pending: Int) -> Int {
-        max(0, 8 - attached - pending)
-    }
-
-    /// Edit puts a refused message whole into the draft, so only into an
-    /// empty one: no words, no images, and none still uploading, which
-    /// would land on top of the eight it can give back.
-    nonisolated static func canTakeBack(draft: String, attached: Int, pending: Int) -> Bool {
-        draft.isEmpty && attached == 0 && pending == 0
-    }
-
-    /// Capture the destination before opening the picker or preparing pasted images.
-    private func photoDestination() -> String? {
+    /// Pin the destination at the tap, before a task or picker can outlive the session.
+    private func captureIncarnation() -> String? {
         do {
             return try model.setupIncarnation()
         } catch {
@@ -620,198 +589,6 @@ struct Composer: View {
                 previews[attachment.ref] = photo.preview
                 attachments.append(attachment)
             }
-        }
-    }
-}
-
-/// An image on the pasteboard, as its bytes.
-struct PastedImage: Transferable {
-    let data: Data
-    static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(importedContentType: .image) { PastedImage(data: $0) }
-    }
-}
-
-/// Paste, from the edit menu or a hardware keyboard's command-V, hands
-/// images to `perform`; text still pastes into the field.
-struct PasteImages: ViewModifier {
-    let perform: ([Data]) -> Void
-    func body(content: Content) -> some View {
-        if #available(iOS 27, *) {
-            content.pasteDestination(for: PastedImage.self) { perform($0.map(\.data)) }
-        } else {
-            content
-        }
-    }
-}
-
-/// A message the server did not acknowledge: retry keeps its input id,
-/// so a send that did land is not run twice.
-struct UnsentRow: View {
-    let item: SessionModel.Outgoing
-    /// Editing replaces the draft, so it waits for an empty one: two
-    /// drafts never merge.
-    let canEdit: Bool
-    let retry: () -> Void
-    let edit: () -> Void
-    let dismiss: () -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .footnote) private var actionSpacing = Space.close
-
-    private var rejectedPlanComment: Bool {
-        item.rejected && item.planRevision != nil
-    }
-
-    var body: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.tight))
-            : AnyLayout(HStackLayout(spacing: 10))
-        layout {
-            message
-            if !typeSize.isAccessibilitySize {
-                Spacer(minLength: 8)
-            }
-            actions
-        }
-        .font(.footnote)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(accessibleSummary)
-    }
-
-    private var message: some View {
-        HStack(alignment: typeSize.isAccessibilitySize ? .firstTextBaseline : .center, spacing: 10) {
-            Image(systemName: item.rejected ? "exclamationmark.circle.fill" : "questionmark.circle.fill")
-                .foregroundStyle(item.rejected ? AnyShapeStyle(Theme.failed) : AnyShapeStyle(Theme.inkDim))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .fontWeight(.semibold)
-                Text(rejectedPlanComment ? item.failure ?? summary : summary)
-                    .foregroundStyle(Theme.inkDim)
-                    .lineLimit(rejectedPlanComment ? 3 : typeSize.isAccessibilitySize ? 2 : 1)
-                if item.failure == SessionModel.upgradeMessage || item.failure == SessionModel.missingInputIdentity {
-                    Text(item.failure ?? "")
-                        .foregroundStyle(Theme.inkDim)
-                }
-                // only what is known unsent is offered back to queue.
-                if missed {
-                    Text("Edit it to send After This Turn.")
-                        .foregroundStyle(Theme.inkDim)
-                }
-            }
-        }
-    }
-
-    private var actions: some View {
-        HStack(spacing: actionSpacing) {
-            // only what the server refused can become a new message; one
-            // that may have arrived is retried as itself, or left to the
-            // session's record to settle.
-            if item.rejected, item.planRevision == nil {
-                Button(action: edit) { Text("Edit").hitTarget() }
-                    .buttonStyle(.borderless)
-                    .disabled(!canEdit)
-            }
-            if rejectedPlanComment {
-                Button(action: dismiss) { Text("Dismiss").hitTarget() }
-                    .buttonStyle(.borderless)
-                    .contextMenu {
-                        Button("Copy Feedback", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text }
-                    }
-            } else if !item.discarded && item.expectedIncarnation != nil {
-                Button(action: retry) { Text("Retry").hitTarget() }
-                    .buttonStyle(.borderless)
-                    .fontWeight(.semibold)
-            }
-        }
-    }
-
-    private var accessibleSummary: String {
-        if missed {
-            return "\(title): \(summary). Edit it to send After This Turn."
-        }
-        if item.failure == SessionModel.upgradeMessage { return "\(title): \(summary). \(SessionModel.upgradeMessage)" }
-        if item.failure == SessionModel.missingInputIdentity { return "\(title): \(summary). \(SessionModel.missingInputIdentity)" }
-        return "\(title): \(rejectedPlanComment ? item.failure ?? summary : summary)"
-    }
-
-    /// A steer refused because its turn ended, with no doubtful attempt
-    /// before it.
-    private var missed: Bool {
-        item.rejected && item.failure == SessionModel.missedTurn
-    }
-
-    private var title: String {
-        item.discarded ? "Discarded before delivery" : missed ? "Its turn ended" : item.rejected ? "Not sent" : "Delivery unconfirmed"
-    }
-
-    /// The message's words, and its images when it has any: an image-only
-    /// message is not an empty one.
-    private var summary: String {
-        let images = item.attachments.count
-        let count = images == 0 ? "" : "\(images) image\(images == 1 ? "" : "s")"
-        return [item.text, count].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-}
-
-/// One image of the draft, with a way to take it out.
-struct Thumbnail: View {
-    let image: UIImage?
-    var number: Int?
-    var identifier: String?
-    let remove: () -> Void
-
-    var body: some View {
-        Group {
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill()
-            } else if let number {
-                Text(number, format: .number)
-                    .font(.footnote.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .padding(6)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-            } else {
-                Image(systemName: "photo").foregroundStyle(Theme.inkDim)
-            }
-        }
-        .frame(width: 52, height: 52)
-        .background(Theme.fill)
-        .clipShape(.rect(cornerRadius: Radius.card))
-        .overlay(alignment: .topTrailing) {
-            Button(action: remove) {
-                // the reach grows into the image, not past the strip's
-                // edge, where the scroll view would not pass a tap on.
-                Label(number.map { "Remove photo \($0)" } ?? "Remove image", systemImage: "xmark.circle.fill")
-                    .labelStyle(.iconOnly)
-                    .hitTarget(.topTrailing)
-            }
-            .font(.body)
-            .symbolRenderingMode(.palette)
-            .foregroundStyle(.white, .black.opacity(0.6))
-            .offset(x: 6, y: -6)
-            .modifier(PhotoRemovalAccessibility(identifier: identifier, hasPreview: image != nil))
-        }
-    }
-}
-
-private struct PhotoRemovalAccessibility: ViewModifier {
-    let identifier: String?
-    let hasPreview: Bool
-
-    func body(content: Content) -> some View {
-        if let identifier {
-            content
-                .accessibilityIdentifier(identifier)
-                .accessibilityValue(hasPreview ? "Preview available" : "Preview unavailable")
-        } else {
-            content
         }
     }
 }

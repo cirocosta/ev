@@ -137,8 +137,16 @@ final class Forwards {
             return nil
         }
         outcomes[answer] = nil
-        let attempt = Attempt(id: EvID.make(), answer: answer, to: to, place: place, text: text,
-                              incarnation: incarnation, pairing: pairing, state: .sending)
+        let attempt = Attempt(
+            id: EvID.make(),
+            answer: answer,
+            to: to,
+            place: place,
+            text: text,
+            incarnation: incarnation,
+            pairing: pairing,
+            state: .sending
+        )
         attempts.append(attempt)
         return Task { await deliver(attempt.id, claiming: false) }
     }
@@ -166,8 +174,12 @@ final class Forwards {
     private func deliver(_ id: String, claiming: Bool) async {
         guard let attempt = attempts.first(where: { $0.id == id }) else { return }
         do {
-            if claiming && !attempt.uncertain {
-                try await submit(attempt.to, attempt.pairing, .claimControlGuarded(expectedIncarnation: attempt.incarnation))
+            if claiming, !attempt.uncertain {
+                try await submit(
+                    attempt.to,
+                    attempt.pairing,
+                    .claimControlGuarded(expectedIncarnation: attempt.incarnation)
+                )
             }
             // queued: it waits its turn when the session is at work.
             let command = Command.submitGuarded(

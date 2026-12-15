@@ -23,7 +23,8 @@
                     .accessibilityIdentifier("gallery-sent")
                 if let model {
                     SessionBar(
-                        model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering, uploads: $uploads
+                        model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
+                        uploads: $uploads
                     ) {}
                 }
             }
