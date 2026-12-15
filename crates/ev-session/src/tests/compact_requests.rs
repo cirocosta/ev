@@ -749,6 +749,140 @@ fn fallback_compaction_keeps_only_its_summary_across_reopen() {
 }
 
 #[test]
+fn fallback_compaction_repeats_after_reopening_a_large_summary() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = chat_fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    converse(&session, 2);
+    script.reply(Message {
+        role: "assistant".into(),
+        text: format!("SUMMARY-START{}SUMMARY-END", "x".repeat(600_000)),
+        ..Message::default()
+    });
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 3);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script.clone()));
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    converse_from(&session, 4, 5);
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 6);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    let requests = script.requests();
+    let transcript: Value =
+        serde_json::from_str(&requests.last().unwrap().messages[0].text).unwrap();
+    assert_eq!(transcript["checkpoints"][0]["truncated"], true);
+    assert!(text(&transcript["checkpoints"][0], "text_head").contains("SUMMARY-START"));
+    assert!(text(&transcript["checkpoints"][0], "text_tail").contains("SUMMARY-END"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn fallback_compaction_keeps_initial_task_past_large_middle_result() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = chat_fixture(&script);
+    fs::create_dir_all(root.join("home")).unwrap();
+    fs::write(
+        root.join("home/models-router.json"),
+        br#"[{"id":"test-model","context_tokens":10000000,"auto_compact_tokens":9000000}]"#,
+    )
+    .unwrap();
+    {
+        let mut owner = lock(&session.inner);
+        for (kind, key, payload) in [
+            ("turn.start", "turn_start", json!({"id":"fixture"})),
+            (
+                "message",
+                "message",
+                json!({"role":"user","text":"never publish without approval"}),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"assistant","tool_calls":[{"id":"c","name":"read_file","arguments":{"path":"log"}}]}),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"tool","tool_call_id":"c","text":"x".repeat(700_000)}),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"assistant","text":"recent analysis"}),
+            ),
+            (
+                "turn.end",
+                "turn_end",
+                json!({"id":"fixture","status":"done"}),
+            ),
+        ] {
+            session
+                .append(&mut owner, kind, key, payload, AppendClass::Normal)
+                .unwrap();
+        }
+    }
+    converse_from(&session, 2, 3);
+    // The next turn selects a smaller context than the one that produced the tool result.
+    fs::write(
+        root.join("home/models-router.json"),
+        br#"[{"id":"test-model","context_tokens":32000}]"#,
+    )
+    .unwrap();
+    let before = script.requests().len();
+    script.reply(Message {
+        role: "assistant".into(),
+        text: "summary with original task".into(),
+        ..Message::default()
+    });
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 4);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    let requests = script.requests();
+    assert_eq!(requests.len(), before + 1);
+    let summary = requests.last().unwrap();
+    assert_eq!(summary.max_output_tokens, Some(8000));
+    let prompt = &summary.messages[0].text;
+    assert!(prompt.len() + summary.instructions.len() + 8000 + 256 <= 32_000);
+    let transcript: Value = serde_json::from_str(prompt).unwrap();
+    assert_eq!(
+        transcript["records"][0]["text"],
+        "never publish without approval"
+    );
+    assert!(
+        transcript["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| { record["tool_call_id"] == "c" && record["truncated"] == true })
+    );
+    assert_eq!(transcript["records"][3]["text"], "recent analysis");
+    let id = text(&session.info(), "id").to_owned();
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script));
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    let (request, _) = session.request_without_tools("router", "test-model");
+    assert!(
+        request.messages[0]
+            .text
+            .contains("summary with original task")
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn automatic_compaction_keeps_the_fallback_summary() {
     let script = Script::new(vec![]);
     let (root, manager, session) = chat_fixture(&script);

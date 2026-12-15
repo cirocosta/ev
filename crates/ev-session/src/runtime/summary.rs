@@ -1,0 +1,658 @@
+use super::{Arc, Message, Request, Result, SessionError, ToolCall};
+use std::collections::BTreeSet;
+use std::io::Write;
+
+// Quote the whole prefix when it fits. On overflow, keep checkpoints, the
+// initial request and as much of the recent conversation as the budget allows.
+// Shorten text at both ends of the gap, never a tool ID or a native checkpoint.
+const MAX_BYTES: usize = 512 << 10;
+const SLOT: usize = 1024;
+const FRAMING: usize = 256;
+const INSTRUCTIONS: &str = "Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. The JSON reports omitted middle records and marks any truncated record. Answer with the summary only.";
+
+// Provider replay can duplicate tool calls and contain opaque reasoning. Only
+// synthetic checkpoints need it; ordinary messages use their readable fields.
+#[derive(serde::Serialize)]
+struct QuotedMessage<'a> {
+    role: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    phase: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    text: &'a str,
+    #[serde(skip_serializing_if = "<[ToolCall]>::is_empty")]
+    tool_calls: &'a [ToolCall],
+    #[serde(skip_serializing_if = "str::is_empty")]
+    tool_call_id: &'a str,
+    #[serde(skip_serializing_if = "<[ev_provider::Attachment]>::is_empty")]
+    attachments: &'a [ev_provider::Attachment],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replay: Option<&'a ev_provider::Replay>,
+}
+
+/// Stop the serializer at the byte budget, including JSON escapes.
+struct LimitedWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl LimitedWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit,
+        }
+    }
+
+    fn encode(&mut self, value: &impl serde::Serialize) -> Result<bool> {
+        match serde_json::to_writer(self, value) {
+            Ok(()) => Ok(true),
+            Err(error) if error.is_io() => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn record(&mut self, message: &Message, checkpoint: bool) -> Result<bool> {
+        // Don't even scan long tool output that couldn't fit before escaping.
+        if message
+            .text
+            .len()
+            .saturating_add(message.tool_call_id.len())
+            > self.limit.saturating_sub(self.bytes.len())
+        {
+            return Ok(false);
+        }
+        self.encode(&quote(message, checkpoint))
+    }
+
+    fn records(&mut self, messages: &[Arc<Message>], checkpoints: bool) -> Result<bool> {
+        for (index, message) in messages.iter().enumerate() {
+            if index > 0 && self.write_all(b",").is_err() {
+                return Ok(false);
+            }
+            if !self.record(message, checkpoints)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl Write for LimitedWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
+            return Err(std::io::Error::other("summary record exceeds budget"));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn quote(message: &Message, checkpoint: bool) -> QuotedMessage<'_> {
+    QuotedMessage {
+        role: &message.role,
+        phase: &message.phase,
+        text: &message.text,
+        tool_calls: &message.tool_calls,
+        tool_call_id: &message.tool_call_id,
+        attachments: &message.attachments,
+        replay: message.replay.as_ref().filter(|_| checkpoint),
+    }
+}
+
+fn encode_record(message: &Message, checkpoint: bool, budget: usize) -> Result<Option<Vec<u8>>> {
+    let mut out = LimitedWriter::new(budget);
+    Ok(out.record(message, checkpoint)?.then_some(out.bytes))
+}
+
+const START: &[u8] = br#"{"checkpoints":["#;
+const END: &[u8] = b"]}";
+
+fn complete_transcript(
+    prefix: &Request,
+    checkpoints: usize,
+    limit: usize,
+) -> Result<Option<String>> {
+    let (checkpoints, records) = prefix.messages.split_at(checkpoints);
+    let mut out = LimitedWriter::new(limit);
+    if out.write_all(START).is_err()
+        || !out.records(checkpoints, true)?
+        || out
+            .write_all(br#"],"omitted_records":0,"records":["#)
+            .is_err()
+        || !out.records(records, false)?
+        || out.write_all(END).is_err()
+    {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8(out.bytes).expect("JSON is UTF-8")))
+}
+
+// Preserve the exact tool call id. The head and tail are measured after
+// JSON escaping so they fill the available budget without copying the middle.
+fn fragment(message: &Message, budget: usize) -> Result<Vec<u8>> {
+    #[derive(serde::Serialize)]
+    struct Fragment<'a> {
+        role: &'a str,
+        tool_call_id: &'a str,
+        truncated: bool,
+        omitted_fields: bool,
+        omitted_text_bytes: usize,
+        text_head: &'a str,
+        text_tail: &'a str,
+    }
+    fn encoded_len(c: char) -> usize {
+        match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{0008}' | '\u{000c}' => 2,
+            '\u{0000}'..='\u{001f}' => 6,
+            _ => c.len_utf8(),
+        }
+    }
+    fn encode(fragment: &Fragment<'_>, budget: usize) -> Result<Option<Vec<u8>>> {
+        let mut out = LimitedWriter::new(budget);
+        Ok(out.encode(fragment)?.then_some(out.bytes))
+    }
+    if message.tool_call_id.len() > budget {
+        return Err(SessionError::conflict(
+            "compaction record identity exceeds summary budget",
+        ));
+    }
+    let role = &message.role[..message.role.floor_char_boundary(message.role.len().min(32))];
+    let mut fragment = Fragment {
+        role,
+        tool_call_id: &message.tool_call_id,
+        truncated: true,
+        omitted_fields: true,
+        omitted_text_bytes: message.text.len(),
+        text_head: "",
+        text_tail: "",
+    };
+    let overhead = encode(&fragment, budget)?
+        .ok_or_else(|| SessionError::conflict("compaction record identity exceeds summary budget"))?
+        .len();
+    let part = (budget - overhead) / 2;
+    let mut head = 0;
+    let mut used = 0;
+    for (index, c) in message.text.char_indices() {
+        let size = encoded_len(c);
+        if size > part - used {
+            break;
+        }
+        used += size;
+        head = index + c.len_utf8();
+    }
+    let mut tail = message.text.len();
+    used = 0;
+    for (index, c) in message.text.char_indices().rev() {
+        if index < head {
+            break;
+        }
+        let size = encoded_len(c);
+        if size > part - used {
+            break;
+        }
+        used += size;
+        tail = index;
+    }
+    fragment.omitted_text_bytes = tail - head;
+    fragment.text_head = &message.text[..head];
+    fragment.text_tail = &message.text[tail..];
+    encode(&fragment, budget)?
+        .ok_or_else(|| SessionError::conflict("compaction fragment exceeds summary budget"))
+}
+
+struct Record<'a> {
+    bytes: Vec<u8>,
+    // Revisit clipped records if fitting the rest leaves room to expand.
+    clipped: Option<&'a Message>,
+}
+
+impl<'a> Record<'a> {
+    fn fit(message: &'a Message, checkpoint: bool, budget: usize) -> Result<Self> {
+        if let Some(bytes) = encode_record(message, checkpoint, budget)? {
+            return Ok(Self {
+                bytes,
+                clipped: None,
+            });
+        }
+        if checkpoint && message.replay.is_some() {
+            return Err(SessionError::conflict(
+                "compaction checkpoint exceeds summary budget",
+            ));
+        }
+        Ok(Self {
+            bytes: fragment(message, budget)?,
+            clipped: Some(message),
+        })
+    }
+}
+
+fn encode_checkpoints<'a>(
+    messages: &'a [Arc<Message>],
+    remaining: &mut usize,
+    reserve: usize,
+) -> Result<Vec<Record<'a>>> {
+    let mut checkpoint_records = Vec::new();
+    for message in messages {
+        let mut budget = remaining.saturating_sub(reserve + 1);
+        // A text summary can share its budget with the conversation.
+        if reserve > 0 && message.replay.is_none() {
+            budget /= 2;
+        }
+        let record = Record::fit(message, true, budget)?;
+        *remaining -= record.bytes.len() + 1;
+        checkpoint_records.push(record);
+    }
+    Ok(checkpoint_records)
+}
+
+pub(super) fn request(prefix: &Request, checkpoints: usize, window: usize) -> Result<Request> {
+    // The provider's tokenizer and wire overhead vary. One token per UTF-8
+    // byte is conservative for common tokenizers; reserve output and framing
+    // separately rather than relying on the ordinary bytes/3 estimate.
+    let output = (window / 4).clamp(16, 8192);
+    let limit = window
+        .saturating_sub(output)
+        .saturating_sub(INSTRUCTIONS.len() + FRAMING)
+        .min(MAX_BYTES);
+    if limit < 4096 {
+        return Err(SessionError::conflict(
+            "provider context is too small for a summary",
+        ));
+    }
+    let output = u32::try_from(output).expect("summary output limit is bounded");
+    let checkpoints = checkpoints.min(prefix.messages.len());
+    if let Some(transcript) = complete_transcript(prefix, checkpoints, limit)? {
+        return Ok(prompt(prefix, transcript, output));
+    }
+    // Reserve the JSON envelope and a worst-case omitted count.
+    let mut remaining = limit - 80;
+    let records = &prefix.messages[checkpoints..];
+    // Reserve space for an initial record and a recent fragment before
+    // admitting checkpoints. An opaque replay must never be cut.
+    let reserve = records.len().min(2) * SLOT;
+    let mut checkpoint_records =
+        encode_checkpoints(&prefix.messages[..checkpoints], &mut remaining, reserve)?;
+
+    let (mut leading, leading_calls) = leading_records(records, &mut remaining)?;
+    let mut recent = Vec::new();
+    let mut pending_calls = BTreeSet::new();
+    let mut coherent = 0;
+    for message in records.iter().skip(leading.len()).rev() {
+        let (bytes, complete) = match encode_record(message, false, remaining.saturating_sub(1))? {
+            Some(bytes) => (bytes, true),
+            None => match fragment(message, remaining.saturating_sub(1) / 2) {
+                Ok(bytes) => (bytes, false),
+                Err(error)
+                    if message.role == "tool"
+                        && leading_calls.contains(message.tool_call_id.as_str()) =>
+                {
+                    return Err(error);
+                }
+                Err(_) => break,
+            },
+        };
+        remaining -= bytes.len() + 1;
+        recent.push(Record {
+            bytes,
+            clipped: (!complete).then_some(&**message),
+        });
+        if message.role == "tool" {
+            pending_calls.insert(message.tool_call_id.as_str());
+        }
+        if complete {
+            for call in &message.tool_calls {
+                pending_calls.remove(call.id.as_str());
+            }
+        }
+        if pending_calls.is_empty() {
+            coherent = recent.len();
+        }
+    }
+    // An omitted call must not leave an orphaned tool result in the suffix.
+    if !pending_calls.is_subset(&leading_calls) {
+        for record in recent.drain(coherent..) {
+            remaining += record.bytes.len() + 1;
+        }
+    }
+    let omitted = records.len() - leading.len() - recent.len();
+    let transcript = finish(
+        &mut leading,
+        &mut checkpoint_records,
+        &mut recent,
+        remaining,
+        limit,
+        omitted,
+    )?;
+    Ok(prompt(prefix, transcript, output))
+}
+
+fn leading_records<'a>(
+    records: &'a [Arc<Message>],
+    remaining: &mut usize,
+) -> Result<(Vec<Record<'a>>, BTreeSet<&'a str>)> {
+    // Voice context can precede the human request. Keep their leading run
+    // together while reserving space for the newest conversation.
+    let mut leading = Vec::new();
+    let mut leading_calls = BTreeSet::new();
+    let mut leading_budget = if records.len() > 1 {
+        (remaining.saturating_sub(SLOT) / 2)
+            .max(SLOT)
+            .min(remaining.saturating_sub(SLOT))
+    } else {
+        remaining.saturating_sub(1)
+    };
+    while let Some(message) = records.get(leading.len()) {
+        if !leading.is_empty() && message.role != "user" {
+            break;
+        }
+        if leading_budget < 256 {
+            break;
+        }
+        let next_user = records
+            .get(leading.len() + 1)
+            .is_some_and(|next| next.role == "user");
+        let reserve_next = if next_user { leading_budget / 2 } else { 0 };
+        let budget = leading_budget.saturating_sub(reserve_next + 1);
+        let record = Record::fit(message, false, budget)?;
+        if record.clipped.is_none() {
+            leading_calls.extend(message.tool_calls.iter().map(|call| call.id.as_str()));
+        }
+        *remaining -= record.bytes.len() + 1;
+        leading_budget -= record.bytes.len() + 1;
+        leading.push(record);
+    }
+    Ok((leading, leading_calls))
+}
+
+fn finish<'a>(
+    leading: &mut [Record<'a>],
+    checkpoint_records: &mut [Record<'a>],
+    recent: &mut [Record<'a>],
+    mut remaining: usize,
+    limit: usize,
+    omitted: usize,
+) -> Result<String> {
+    fn append<'a>(out: &mut Vec<u8>, records: impl Iterator<Item = &'a Record<'a>>) {
+        for (index, record) in records.enumerate() {
+            if index > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(&record.bytes);
+        }
+    }
+
+    // Complete records take priority; then share unused space across fragments.
+    let mut fragments = leading
+        .iter()
+        .chain(checkpoint_records.iter())
+        .chain(recent.iter())
+        .filter(|record| record.clipped.is_some())
+        .count();
+    // A clipped checkpoint is always plain text, so it cannot lose replay.
+    for record in leading
+        .iter_mut()
+        .chain(checkpoint_records.iter_mut())
+        .chain(recent.iter_mut())
+    {
+        if let Some(message) = record.clipped {
+            let budget = record.bytes.len() + remaining / fragments;
+            let expanded = Record::fit(message, false, budget)?;
+            if expanded.clipped.is_none() || expanded.bytes.len() > record.bytes.len() {
+                remaining = remaining + record.bytes.len() - expanded.bytes.len();
+                *record = expanded;
+            }
+            fragments -= 1;
+        }
+    }
+
+    let mut transcript = Vec::with_capacity(limit - remaining);
+    transcript.extend_from_slice(START);
+    append(&mut transcript, checkpoint_records.iter());
+    transcript
+        .extend_from_slice(format!(r#"],"omitted_records":{omitted},"records":["#).as_bytes());
+    append(&mut transcript, leading.iter().chain(recent.iter().rev()));
+    transcript.extend_from_slice(END);
+    let transcript = String::from_utf8(transcript).expect("JSON is UTF-8");
+    debug_assert!(transcript.len() <= limit);
+    Ok(transcript)
+}
+
+fn prompt(prefix: &Request, transcript: String, output: u32) -> Request {
+    Request {
+        session: prefix.session.clone(),
+        instructions: INSTRUCTIONS.into(),
+        messages: vec![Arc::new(Message {
+            role: "user".into(),
+            text: transcript,
+            ..Message::default()
+        })],
+        max_output_tokens: Some(output),
+        ..Request::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const LARGE: usize = 2_000_000;
+
+    fn message(role: &str, text: impl Into<String>) -> Arc<Message> {
+        Arc::new(Message {
+            role: role.into(),
+            text: text.into(),
+            ..Message::default()
+        })
+    }
+
+    fn call(id: &str, arguments: Value) -> Arc<Message> {
+        Arc::new(Message {
+            role: "assistant".into(),
+            tool_calls: vec![ToolCall {
+                id: id.into(),
+                name: "read_file".into(),
+                arguments,
+            }],
+            ..Message::default()
+        })
+    }
+
+    fn result(id: &str, text: impl Into<String>) -> Arc<Message> {
+        Arc::new(Message {
+            role: "tool".into(),
+            tool_call_id: id.into(),
+            text: text.into(),
+            ..Message::default()
+        })
+    }
+
+    fn checkpoint(content: &str) -> Arc<Message> {
+        Arc::new(Message {
+            role: "assistant".into(),
+            replay: Some(ev_provider::Replay {
+                provider: "codex".into(),
+                model: "model".into(),
+                items: vec![json!({"type":"compaction","encrypted_content":content})],
+                ..Default::default()
+            }),
+            ..Message::default()
+        })
+    }
+
+    fn transcript(messages: Vec<Arc<Message>>, checkpoints: usize, window: usize) -> Value {
+        let prefix = Request {
+            messages,
+            ..Request::default()
+        };
+        let summary = request(&prefix, checkpoints, window).unwrap();
+        let text = &summary.messages[0].text;
+        assert!(text.len() <= MAX_BYTES);
+        let output = summary.max_output_tokens.unwrap() as usize;
+        assert!(text.len() + summary.instructions.len() + output + FRAMING <= window);
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn keeps_human_request_after_voice_context_in_a_small_window() {
+        for voice in ["voice".into(), "voice".repeat(3000)] {
+            let mut messages = vec![
+                message("user", voice.clone()),
+                message("user", "do not publish"),
+            ];
+            messages.extend((0..8).map(|_| message("assistant", "late".repeat(3000))));
+            messages.push(message("user", "latest"));
+            let value = transcript(messages, 0, 6200);
+            let records = value["records"].as_array().unwrap();
+            if voice == "voice" {
+                assert_eq!(records[0]["text"], voice);
+            } else {
+                assert_eq!(records[0]["truncated"], true);
+            }
+            assert_eq!(records[1]["text"], "do not publish");
+            assert_eq!(records.last().unwrap()["text"], "latest");
+        }
+    }
+
+    #[test]
+    fn keeps_fitting_checkpoint_and_initial_request_even_when_middle_overflows() {
+        for (window, n, middle) in [
+            (LARGE, 180_000, 0),
+            (LARGE, 150_000, 700_000),
+            (6200, 850, 60_000),
+        ] {
+            let checkpoint = "c".repeat(n);
+            let initial = "i".repeat(n);
+            let value = transcript(
+                vec![
+                    message("assistant", &checkpoint),
+                    message("user", &initial),
+                    message("assistant", "x".repeat(middle)),
+                    message("user", "recent"),
+                ],
+                1,
+                window,
+            );
+            assert_eq!(value["checkpoints"][0]["text"], checkpoint);
+            assert_eq!(value["records"][0]["text"], initial);
+            assert_eq!(
+                value["records"].as_array().unwrap().last().unwrap()["text"],
+                "recent"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_text_keeps_both_ends_and_accounts_for_escaped_bytes() {
+        for body in ["x".repeat(700_000), "\u{1}雪".repeat(200_000)] {
+            let text = format!("START{body}END");
+            let value = transcript(vec![message("user", &text)], 0, LARGE);
+            let item = &value["records"][0];
+            let head = item["text_head"].as_str().unwrap();
+            let tail = item["text_tail"].as_str().unwrap();
+            assert!(head.starts_with("START") && head.len() > 40_000);
+            assert!(tail.ends_with("END") && tail.len() > 40_000);
+            assert_eq!(
+                item["omitted_text_bytes"],
+                text.len() - head.len() - tail.len()
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_the_exact_tool_id_or_omits_both_sides() {
+        for id in ["call-".to_owned() + &"x".repeat(80), "x".repeat(600_000)] {
+            let value = transcript(
+                vec![
+                    message("user", "inspect"),
+                    call(&id, json!({})),
+                    result(&id, "x".repeat(700_000)),
+                ],
+                0,
+                LARGE,
+            );
+            let records = &value["records"];
+            assert_eq!(records[0]["text"], "inspect");
+            if id.len() > MAX_BYTES {
+                assert_eq!(value["omitted_records"], 2);
+                assert_eq!(records.as_array().unwrap().len(), 1);
+            } else {
+                assert_eq!(records[1]["tool_calls"][0]["id"], id);
+                assert_eq!(records[2]["tool_call_id"], id);
+            }
+        }
+    }
+
+    #[test]
+    fn omits_orphaned_results_even_with_interleaved_steering() {
+        let value = transcript(
+            vec![
+                message("user", "original task"),
+                call("c", json!({"data":"x".repeat(600_000)})),
+                message("user", "steered while the call was pending"),
+                result("c", "result"),
+                message("user", "later request"),
+            ],
+            0,
+            LARGE,
+        );
+        assert_eq!(value["omitted_records"], 3);
+        assert_eq!(value["records"][0]["text"], "original task");
+        assert_eq!(value["records"][1]["text"], "later request");
+        assert_eq!(value["records"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn keeps_native_replay_separate_from_oversized_tool_arguments() {
+        let value = transcript(
+            vec![
+                checkpoint("opaque"),
+                message("user", "earlier context"),
+                call("call", json!({"huge":"\u{1}".repeat(2_000_000)})),
+            ],
+            1,
+            LARGE,
+        );
+        assert_eq!(
+            value["checkpoints"][0]["replay"]["items"][0]["encrypted_content"],
+            "opaque"
+        );
+        assert_eq!(value["records"][0]["text"], "earlier context");
+        assert_eq!(value["records"][1]["truncated"], true);
+        assert_eq!(value["records"][1]["omitted_fields"], true);
+    }
+
+    #[test]
+    fn native_checkpoint_must_fit_intact() {
+        let opaque = "x".repeat(500_000);
+        let value = transcript(
+            vec![
+                checkpoint(&opaque),
+                message("user", format!("INITIAL{}END", "x".repeat(600_000))),
+                message("user", format!("RECENT{}END", "y".repeat(600_000))),
+            ],
+            1,
+            LARGE,
+        );
+        assert_eq!(
+            value["checkpoints"][0]["replay"]["items"][0]["encrypted_content"],
+            opaque
+        );
+        for (index, prefix) in ["INITIAL", "RECENT"].iter().enumerate() {
+            assert!(
+                value["records"][index]["text_head"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(prefix)
+            );
+        }
+        let prefix = Request {
+            messages: vec![checkpoint(&opaque)],
+            ..Request::default()
+        };
+        assert!(request(&prefix, 1, 128_000).is_err());
+    }
+}
