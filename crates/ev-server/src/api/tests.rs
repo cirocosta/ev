@@ -3705,6 +3705,82 @@ fn settings_fixture() -> (tempfile::TempDir, App) {
 }
 
 #[tokio::test]
+async fn settings_same_provider_preserves_custom_model() {
+    let (root, app) = settings_fixture();
+    for (index, provider) in ["codex", ""].into_iter().enumerate() {
+        let id = format!("{index:032x}");
+        app.sessions
+            .create(
+                &id,
+                root.path().to_str().unwrap(),
+                vec![],
+                Settings {
+                    provider: provider.into(),
+                    model: "custom/model-v1".into(),
+                    effort: "low".into(),
+                    permissions: "read-only".into(),
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
+        let response = request(
+            app.clone(),
+            "POST",
+            &format!("/v1/sessions/{id}/commands"),
+            &json!({"type":"settings.change","provider":"codex","effort":"high"}).to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let events = journal_events(&app, &id);
+        assert_eq!(events[0]["session"]["settings"]["model"], "custom/model-v1");
+        let change = &events.last().unwrap()["settings"];
+        assert!(change.get("model").is_none(), "{change}");
+        assert_eq!(change["effort"], "high");
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn malformed_model_is_refused_for_create_and_settings_change() {
+    let (_root, app) = settings_fixture();
+    let id = "f".repeat(32);
+    let create = json!({"id":id,"provider":"codex","model":"custom/model-v1","effort":"low"});
+    let response = request(app.clone(), "POST", "/v1/sessions", &create.to_string()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
+    let before = journal_events(&app, &id);
+    for (index, model) in [" ".to_owned(), "bad\nmodel".to_owned(), "a".repeat(513)]
+        .into_iter()
+        .enumerate()
+    {
+        let body =
+            json!({"id":format!("{index:032x}"),"provider":"codex","model":model,"effort":"low"});
+        let response = request(app.clone(), "POST", "/v1/sessions", &body.to_string()).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "create {model:?}"
+        );
+        let change = json!({"type":"settings.change","model":model});
+        let response = request(
+            app.clone(),
+            "POST",
+            &format!("/v1/sessions/{id}/commands"),
+            &change.to_string(),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "change {model:?}"
+        );
+        assert_eq!(journal_events(&app, &id), before);
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn create_checks_the_target_models_effort() {
     let (_root, app) = settings_fixture();
     for (index, effort, expected) in [

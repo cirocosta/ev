@@ -231,10 +231,21 @@ impl Store {
     pub fn catalog(&self) -> Result<Value, Error> {
         self.build_catalog(false)
     }
-    /// Like the picker catalog, but with runtime effort constraints instead
-    /// of suggested choices. The server uses this before accepting a switch.
-    pub fn settings_catalog(&self) -> Result<Value, Error> {
-        self.build_catalog(true)
+    /// Read the catalog before taking the session lock. Reject unknown
+    /// providers before a caller is asked to take control, but resolve the
+    /// model and effort against the settings at admission.
+    pub fn prepare_change(
+        &self,
+        change: Change,
+    ) -> Result<impl FnOnce(&Settings) -> Result<Change, Error>, Error> {
+        let catalog = self.build_catalog(true)?;
+        if !change.provider.is_empty() && catalog_provider(&catalog, &change.provider).is_none() {
+            return Err(Error::Protocol(format!(
+                "unknown provider {:?}",
+                change.provider
+            )));
+        }
+        Ok(move |current: &Settings| resolve_change(&catalog, current, change))
     }
     fn build_catalog(&self, for_validation: bool) -> Result<Value, Error> {
         let config = if for_validation {
@@ -663,10 +674,7 @@ fn validate_connection(c: &Connection) -> Result<(), Error> {
             "only chat connections accept a base URL".into(),
         ));
     }
-    if c.models
-        .iter()
-        .any(|m| m.trim().is_empty() || m.len() > 512 || m.chars().any(char::is_control))
-    {
+    if c.models.iter().any(|m| !valid_model_id(m)) {
         return Err(Error::Protocol("invalid model ID".into()));
     }
     if c.adapter == "claude" && c.models.iter().any(|m| crate::claude::is_alias(m)) {
@@ -674,6 +682,11 @@ fn validate_connection(c: &Connection) -> Result<(), Error> {
     }
     Ok(())
 }
+
+fn valid_model_id(model: &str) -> bool {
+    !model.trim().is_empty() && model.len() <= 512 && !model.chars().any(char::is_control)
+}
+
 fn claude_alias() -> Error {
     Error::Protocol("select an exact Claude model ID, such as claude-sonnet-5-5".into())
 }
@@ -723,9 +736,7 @@ fn session_settings(
             inherit_model = true;
         }
         if (inherit_model || !connection.models.is_empty())
-            && (selected.trim().is_empty()
-                || selected.len() > 512
-                || selected.chars().any(char::is_control)
+            && (!valid_model_id(selected)
                 || (connection.adapter == "claude" && !crate::claude::is_exact_model(selected)))
         {
             return Err(Error::Protocol(format!(
@@ -733,7 +744,17 @@ fn session_settings(
             )));
         }
     }
-    select_model(&mut settings, &catalog, provider, selected)?;
+    if !provider.is_empty() && provider != settings.provider {
+        settings.model = switch_model(&catalog, provider, selected)?.into();
+        provider.clone_into(&mut settings.provider);
+    } else if !selected.is_empty() {
+        selected.clone_into(&mut settings.model);
+    }
+    if settings.model.is_empty() {
+        return Err(Error::Protocol(
+            "provider has no default model; specify a model".into(),
+        ));
+    }
     if !effort.is_empty() {
         effort.clone_into(&mut settings.effort);
     }
@@ -820,9 +841,7 @@ fn catalog_for(config: &Config, for_validation: bool) -> Value {
             }
             if for_validation
                 && let Some(model) = models.first()
-                && (model.trim().is_empty()
-                    || model.len() > 512
-                    || model.chars().any(char::is_control)
+                && (!valid_model_id(model)
                     || (c.adapter == "claude" && !crate::claude::is_exact_model(model)))
             {
                 entry["invalid_default_model"] = json!(true);
@@ -976,18 +995,24 @@ fn validate_role_connection(
     Ok(())
 }
 
-/// Check the selected model and effort against the runtime catalog.
-/// An unchanged selection leaves historical settings intact.
-pub fn validate_effort(catalog: &Value, current: &Settings, change: &Change) -> Result<(), Error> {
+fn resolve_change(
+    catalog: &Value,
+    current: &Settings,
+    mut change: Change,
+) -> Result<Change, Error> {
     let current_provider = nonempty(&current.provider).unwrap_or("codex");
     let provider = nonempty(&change.provider).unwrap_or(current_provider);
+    if provider != current_provider && change.model.is_empty() {
+        change.model = switch_model(catalog, provider, "")?.into();
+    }
     let model = nonempty(&change.model).unwrap_or(&current.model);
     if change.effort.is_empty() && provider == current_provider && model == current.model {
-        // leave existing settings alone when the command changes no selection.
-        return Ok(());
+        // a no-op may refer to a historical selection no longer in the catalog.
+        return Ok(change);
     }
     let effort = nonempty(&change.effort).unwrap_or(&current.effort);
-    validate_selection(catalog, provider, model, effort)
+    validate_selection(catalog, provider, model, effort)?;
+    Ok(change)
 }
 
 fn validate_selection(
@@ -996,6 +1021,9 @@ fn validate_selection(
     model: &str,
     effort: &str,
 ) -> Result<(), Error> {
+    if !model.is_empty() && !valid_model_id(model) {
+        return Err(Error::Protocol("invalid model ID".into()));
+    }
     let Some(entry) = catalog_provider(catalog, provider) else {
         return Ok(());
     };
@@ -1040,40 +1068,20 @@ fn catalog_provider<'a>(catalog: &'a Value, provider: &str) -> Option<&'a Value>
         .find(|p| p["name"].as_str() == Some(provider))
 }
 
-/// Resolve a provider switch and its implicit model against the runtime catalog.
-pub fn select_model(
-    settings: &mut Settings,
-    catalog: &Value,
-    provider: &str,
-    model: &str,
-) -> Result<(), Error> {
-    if !provider.is_empty() && provider != settings.provider {
-        let entry = catalog_provider(catalog, provider)
-            .ok_or_else(|| Error::Protocol(format!("unknown provider {provider:?}")))?;
-        settings.provider = provider.into();
-        settings.model = entry
-            .get("models")
-            .and_then(Value::as_array)
-            .and_then(|m| m.first())
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .into();
-        if model.is_empty() && entry["invalid_default_model"].as_bool() == Some(true) {
-            return Err(Error::Protocol(format!(
-                "default model {:?} for provider {provider:?} is invalid; specify an exact model ID",
-                settings.model
-            )));
-        }
-    }
+fn switch_model<'a>(catalog: &'a Value, provider: &str, model: &'a str) -> Result<&'a str, Error> {
+    let entry = catalog_provider(catalog, provider)
+        .ok_or_else(|| Error::Protocol(format!("unknown provider {provider:?}")))?;
     if !model.is_empty() {
-        settings.model = model.into();
+        return Ok(model);
     }
-    if settings.model.is_empty() {
-        return Err(Error::Protocol(
-            "provider has no default model; specify a model".into(),
-        ));
+    let default = entry["models"][0].as_str().unwrap_or_default();
+    if entry["invalid_default_model"].as_bool() == Some(true) {
+        return Err(Error::Protocol(format!(
+            "default model {default:?} for provider {provider:?} is invalid; specify an exact model ID"
+        )));
     }
-    Ok(())
+    nonempty(default)
+        .ok_or_else(|| Error::Protocol("provider has no default model; specify a model".into()))
 }
 
 #[cfg(test)]
@@ -1087,6 +1095,37 @@ mod tests {
             BTreeMap::new(),
         )
     }
+    #[test]
+    fn session_selection_rejects_malformed_models_but_keeps_custom_ids() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = store_in(&temp);
+        let current = store
+            .session_settings("codex", "custom/model-v1", "high")
+            .unwrap();
+        for model in [" ".to_owned(), "bad\nmodel".to_owned(), "a".repeat(513)] {
+            assert!(
+                store.session_settings("codex", &model, "high").is_err(),
+                "create {model:?}"
+            );
+            let change = Change {
+                model: model.clone(),
+                ..Change::default()
+            };
+            assert!(
+                store.prepare_change(change).unwrap()(&current).is_err(),
+                "change {model:?}"
+            );
+        }
+        assert_eq!(current.model, "custom/model-v1");
+        let (mut config, revision) = store.config().unwrap();
+        config.defaults.work.model = " ".into();
+        store.save(&revision, config).unwrap();
+        assert!(
+            store.session_settings("", "", "").is_err(),
+            "implicit default"
+        );
+    }
+
     #[test]
     fn claude_work_effort_matches_runtime() {
         let mut config = seed();

@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use ev_protocol::command::{Accepted, Command, Configure, InputCommand, InputReceipt};
-use ev_protocol::{ArchiveRequest, Change, CreateSession, MetaChange, Settings};
-use ev_provider::config::{select_model, validate_effort};
+use ev_protocol::{ArchiveRequest, Change, CreateSession, MetaChange};
 use ev_session::{Session, SessionError, SkillRoot};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -350,7 +349,7 @@ fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), Se
     if let Some(expected) = expected.as_deref() {
         session.check_incarnation(expected)?;
     }
-    let mut change = Change {
+    let change = Change {
         provider: change.provider,
         model: change.model,
         effort: change.effort,
@@ -359,17 +358,9 @@ fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), Se
         session.configure_checked(&call.client, expected.as_deref(), |_| Ok(change))?;
         return Ok(());
     }
-    let catalog = call.app.providers.settings_catalog()?;
-    if !change.provider.is_empty() {
-        // reject catalog errors before the client is prompted to claim control.
-        let mut settings = Settings::default();
-        select_model(&mut settings, &catalog, &change.provider, &change.model)?;
-        change.model = settings.model;
-    }
+    let resolve = call.app.providers.prepare_change(change)?;
     session.configure_checked(&call.client, expected.as_deref(), |current| {
-        validate_effort(&catalog, current, &change)
-            .map_err(|error| SessionError::invalid(error.to_string()))?;
-        Ok(change)
+        resolve(current).map_err(|error| SessionError::invalid(error.to_string()))
     })?;
     Ok(())
 }
