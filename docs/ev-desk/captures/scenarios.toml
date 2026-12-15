@@ -31,6 +31,8 @@
 #            halve the pixel position in a capture. The pointer is parked
 #            in a screen corner before every capture, so only a scenario
 #            that hovers has it over a viewer.
+#   pose     a pose for the new viewer only, passed as EV_DESK_POSE (none is
+#            defined now: the right panel it once opened is gone)
 #   manual   no capture: the steps to take by hand
 
 [defaults]

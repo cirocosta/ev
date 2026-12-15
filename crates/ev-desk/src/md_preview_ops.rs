@@ -1029,24 +1029,6 @@ impl Desk {
         })
     }
 
-    /// Whether the preview on screen has rows in view that wait for the
-    /// prepare pool.
-    pub(crate) fn preview_rows_wait(&mut self) -> bool {
-        if self.covered() {
-            return false;
-        }
-        self.panes.selected().any(|resource| {
-            let Resource::View(serial) = resource else {
-                return false;
-            };
-            self.views
-                .preview(serial)
-                .filter(|preview| preview.words().is_none())
-                .and_then(|preview| preview.view.layout())
-                .is_some_and(|layout| layout.needs_frame)
-        })
-    }
-
     /// The previews' rows whose pictures the store reported prepare
     /// again; returns whether any did.
     pub(crate) fn previews_pictures_changed(
@@ -1097,7 +1079,7 @@ impl Desk {
             }
             PreviewPose::Plan => ("docs/plan.md", crate::auto::PREVIEW_PLAN.to_owned()),
             PreviewPose::Code => ("example.md", crate::auto::PREVIEW_CODE.to_owned()),
-            PreviewPose::Refused => ("README.md", "- item\n".repeat(129)),
+            PreviewPose::Refused => ("README.md", "- item\n".repeat(1281)),
             PreviewPose::SourceFallback => (
                 "README.md",
                 format!(

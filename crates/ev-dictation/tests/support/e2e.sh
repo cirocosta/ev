@@ -5,10 +5,7 @@
 # It takes over focus, opens scratch TextEdit documents (closed unsaved) and
 # starts a scratch ev-view, so it needs Accessibility for the terminal, a
 # network, and a codex login. Do not type while it runs. It is not part of
-# `make test`; run it by hand with a built viewer:
-#
-#   cargo build -p ev-desk
-#   crates/ev-dictation/tests/support/e2e.sh target/debug/ev-view
+# `make test`; run `make dictation-e2e`.
 #
 # Every case reads the capsule's own log line for its state, so a failure names
 # the phase that broke.

@@ -85,8 +85,8 @@ fn reply_with_head(rig: &mut Rig, bus: &Bus, head: Option<ev_live::DeferredHead>
 
 fn frame(rig: &mut Rig) {
     rig.send(Event::Visibility(true));
-    rig.script.wake_pending();
     rig.pool.run_pending(usize::MAX);
+    rig.script.wake_pending();
     assert!(rig.script.frame(rig.window));
 }
 

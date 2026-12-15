@@ -17,11 +17,12 @@ use crate::theme::make_theme;
 /// The window's size at start, in logical pixels.
 pub const SIZE: (f32, f32) = (1400.0, 900.0);
 
-/// The window's options, at `size` or [`SIZE`].
-fn options(size: Option<(f32, f32)>) -> WindowOptions {
+/// The window's options.
+fn options() -> WindowOptions {
     WindowOptions {
         title: "ev".into(),
-        size: size.unwrap_or(SIZE),
+        size: crate::entry::window_size(std::env::var("EV_DESK_WINDOW").ok().as_deref())
+            .unwrap_or(SIZE),
         min_size: (640.0, 420.0),
         // the toolbar is the title bar: the content runs under it and the
         // traffic lights sit on it (old `main.rs`)
@@ -37,7 +38,6 @@ fn options(size: Option<(f32, f32)>) -> WindowOptions {
 /// steers it (the scripted run), `sink` receives its screenshots.
 pub fn run(setup: Setup, script: Option<Box<dyn Script>>, sink: Option<Sink>) -> ! {
     let forced = setup.forced_dark;
-    let options = options(setup.window_size);
     // the shaper registers the faces before the desk or the theme asks
     // for a font
     let fonts = ev_fonts::all().iter().map(|font| font.data).collect();
@@ -53,7 +53,7 @@ pub fn run(setup: Setup, script: Option<Box<dyn Script>>, sink: Option<Sink>) ->
             }
             desk
         },
-        options,
+        options(),
         move |cx| {
             let dark = forced.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
             make_theme(&*cx.shaper, dark)

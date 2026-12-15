@@ -95,6 +95,7 @@ fn a_watcher_reads_recorded_direct_shell_output_beyond_the_preview() {
         );
         let (preview, output) = stdout.split_once("REQUEST RECORDED OUTPUT").unwrap();
         assert!(!preview.contains("last-recorded-line"), "{preview}");
+        assert!(preview.contains("… /output sh1"), "{preview}");
         assert!(output.contains("last-recorded-line"), "{output}");
         return;
     }
@@ -147,10 +148,45 @@ fn a_watcher_reads_recorded_direct_shell_output_beyond_the_preview() {
         record(&mut ui, kind, field, &body);
     }
     println!("REQUEST RECORDED OUTPUT");
-    ui.draft.set("/output");
+    ui.draft.set("/output ");
+    assert_eq!(ui.status(52), "Recent  sh1");
+    ui.draft.set("/output sh1");
+    assert!(ui.status(52).starts_with("Enter show sh1"));
     press(&mut ui, KeyCode::Enter);
     quiet(&ui, &updates, &listener);
     assert_eq!(ui.controller, "other");
+}
+
+#[test]
+fn shell_drafts_stay_identifiable_after_scrolling_past_the_command() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.draft.set(&format!("/shell echo {}", "test".repeat(50)));
+    for columns in [12, 30, 52, 80] {
+        let status = ui.status(columns);
+        let layout = editor::Layout::new(&ui.draft, "> ", &status, columns, 8);
+        assert!(layout.status.contains("[shell]"), "{status}");
+        assert_eq!(layout.prompt, "« ");
+        assert!(!layout.draft.contains("/shell"));
+    }
+    ui.planning = true;
+    assert!(ui.status(60).contains("[shell · Plan mode]"));
+    ui.planning = false;
+    ui.session.permissions = ev_protocol::PERMISSIONS_READ_ONLY.into();
+    assert!(ui.status(60).contains("[shell · read-only]"));
+    ui.approval = Some(Approval::default());
+    assert!(!ui.status(60).contains("[shell"));
+    ui.approval = None;
+    ui.controller = "other".into();
+    assert!(!ui.status(60).contains("[shell"));
+    ui.controller = ui.client.id().into();
+    for draft in ["//shell echo", " /shell echo", "/shellfish", "echo"] {
+        ui.draft.set(draft);
+        assert!(!ui.status(60).contains("[shell"), "{draft}");
+    }
+    ui.draft.set("/shell");
+    assert!(ui.status(80).starts_with("/shell COMMAND"));
 }
 
 #[test]
@@ -713,6 +749,22 @@ fn an_attention_prompt_or_a_literal_message_never_schedules_a_shell_command() {
 }
 
 #[test]
+fn an_output_lookup_entered_during_replay_needs_a_fresh_enter_once_live() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let loading = ui.paint_prompt();
+    ui.draft.set("/output sh1");
+    ui.go_live(None).unwrap();
+    ui.key_read(KeyCode::Enter.into(), loading).unwrap();
+    let live = ui.paint_prompt();
+    ui.key_read(KeyCode::Enter.into(), loading).unwrap();
+    assert_eq!(&*ui.draft, "/output sh1");
+    assert_eq!(ui.status(52), "No recent output for sh1");
+    ui.key_read(KeyCode::Enter.into(), live).unwrap();
+    assert_eq!(&*ui.draft, "");
+}
+
+#[test]
 fn output_never_retries_an_approval_or_claims_control_and_answers_stay_literal() {
     let app = test_app();
     let dir = tempfile::tempdir().unwrap();
@@ -726,8 +778,16 @@ fn output_never_retries_an_approval_or_claims_control_and_answers_stay_literal()
         approved: true,
         ..Default::default()
     });
-    for (text, kept) in [("/output", ""), ("/output invalid", "/output invalid")] {
+    for (text, kept) in [
+        ("/output", ""),
+        ("/output sh1", ""),
+        ("/output sh1 sh2", "/output sh1 sh2"),
+        ("/output invalid", "/output invalid"),
+    ] {
         ui.draft.set(text);
+        if text == "/output sh1" {
+            assert!(!ui.status(80).contains("retry"));
+        }
         press(&mut ui, KeyCode::Enter);
         assert_eq!(&*ui.draft, kept);
         assert!(

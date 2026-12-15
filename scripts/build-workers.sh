@@ -2,7 +2,7 @@
 # build a coherent source snapshot into four verified portable Rust workers.
 set -euo pipefail
 
-# the Dockerfile pins the base index digest; the thin layer adds CMake for Opus.
+# the Dockerfile pins the base index digest; the build layer adds CMake and Git.
 readonly IMAGE=ev-workers-cross:d8313491ec57
 
 die() {
@@ -48,6 +48,17 @@ sha256() {
     printf '%s\n' "${sum%% *}"
 }
 
+# fetch the locked revision on the host. the container gets a read-only
+# git repository and never needs the host's private GitHub credentials.
+stage_toolkit() {
+    local rev
+    rev=$(sed -n 's|^source = "git+https://github.com/cirocosta/ev-ui.git?.*#\([0-9a-f]*\)"$|\1|p' "$source_stage/source/Cargo.lock" | sort -u)
+    [[ $rev =~ ^[0-9a-f]{40}$ ]] || die 1 'expected one locked ev-ui revision'
+    git init --quiet --bare "$source_stage/toolkit.git"
+    git -C "$source_stage/toolkit.git" fetch --quiet --no-tags \
+        https://github.com/cirocosta/ev-ui.git "$rev:refs/heads/toolkit"
+}
+
 # build_in_container SOURCE_HASH: only the cache and output are writable inside.
 build_in_container() {
     local source_hash=$1 build
@@ -60,6 +71,9 @@ build_in_container() {
     docker run --rm --name "$container" --user "$(id -u):$(id -g)" \
         --cpus "$jobs" --memory 8g --pids-limit 1024 \
         --mount "type=bind,source=$source_stage/source,target=$source_root,readonly" \
+        --mount "type=bind,source=$source_stage/toolkit.git,target=/toolkit.git,readonly" \
+        --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=url.file:///toolkit.git.insteadOf \
+        --env GIT_CONFIG_VALUE_0=https://github.com/cirocosta/ev-ui.git \
         --mount "type=bind,source=$cache,target=/cache" \
         --mount "type=bind,source=$artifacts,target=/output" \
         --mount "type=bind,source=$source_stage/build-workers.sh,target=/build-workers,readonly" \
@@ -71,7 +85,7 @@ main() {
     local root output hash
     root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
     cd "$root"
-    cache="$root/.agi.local/workers"
+    cache=${EV_WORKER_CACHE:-"$root/.agi.local/workers"}
     output=${WORKER_OUTPUT:-"${CARGO_TARGET_DIR:-target}/worker-artifacts"}
     jobs=${WORKER_JOBS:-4}
     check_prerequisites
@@ -90,6 +104,7 @@ main() {
     list_sources >"$source_stage/files"
     tar --null -T "$source_stage/files" -cf "$source_stage/source.tar"
     tar -xf "$source_stage/source.tar" -C "$source_stage/source"
+    stage_toolkit
     hash=$(sha256 "$source_stage/source.tar")
     build_in_container "$hash"
     keep=1

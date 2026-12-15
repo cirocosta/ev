@@ -154,6 +154,57 @@ impl Session {
 mod tests {
     use super::*;
     use ev_provider::claude::Host;
+
+    #[test]
+    fn hosted_requests_keep_the_first_skill_after_a_cut() {
+        use crate::journal::AppendClass::Normal;
+
+        let root = std::env::temp_dir().join(format!("ev-skill-claude-{}", crate::new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let settings = Settings {
+            provider: "claude".into(),
+            model: "claude-test".into(),
+            permissions: "full-access".into(),
+            ..Settings::default()
+        };
+        let session = manager
+            .create_raw(
+                json!({"id":crate::new_id(),"cwd":root,"settings":settings}),
+                Vec::new(),
+            )
+            .unwrap();
+        let record = |kind, key, content| {
+            session
+                .append(&mut lock(&session.inner), kind, key, content, Normal)
+                .unwrap();
+        };
+        let body = "Review the draft.\n".repeat(128);
+        record("turn.start", "turn_start", json!({"id":"t"}));
+        for _ in 0..3 {
+            record(
+                "message",
+                "message",
+                json!({"role":"user","text":body,"skill":"/draft/SKILL.md"}),
+            );
+        }
+        let request = || {
+            session
+                .request_for(&settings, crate::runtime::Offer::Hosted, None)
+                .messages
+        };
+        let all = request();
+        assert_eq!(all[0].text, body);
+        assert!(all[1].text.contains("unchanged"));
+        assert_eq!(all[1], all[2]);
+        assert_eq!(request(), all);
+        record("compact", "compact", json!({"start":1,"summary":"earlier"}));
+        let cut = request();
+        assert_eq!(&cut[1..], &all[..2]);
+        assert_eq!(request(), cut);
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn hosted_requests_retain_compacted_turn_notices() {
         let root = std::env::temp_dir().join(format!("ev-notice-claude-{}", crate::new_id()));

@@ -245,7 +245,8 @@ To check the result, read `GET /v1/providers/settings` again:
 `auth_configured` set to `true`.
 
 The role accepts only the model `jev-1.14.0` and requires a positive
-`budget` while enabled.
+`budget` while enabled. Setting `EV_ROUTINES=off` in the server's
+environment disables it regardless of the saved settings.
 [Model providers and settings](providers.md) describes the settings file
 and the routes.
 

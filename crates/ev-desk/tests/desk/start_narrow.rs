@@ -39,8 +39,11 @@ fn home(width: f32) -> Rig {
     rig.ready();
     rig.resize(width, Rig::window_size().1);
     rig.cmd('n', ev_host::code::N);
-    // the chips come with the machines' listing; under load it is later
-    rig.settle("Home's chips", |desk| desk.start_line().is_some());
+    // the server defaults can arrive after Home opens. measure the row
+    // once the frame has the picker labels whose widths it uses.
+    rig.settle_frame("Home's default pickers", |rig| {
+        PICKERS.iter().all(|label| rig.rect_of(label).is_some())
+    });
     rig.nudge();
     rig.nudge();
     rig

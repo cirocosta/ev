@@ -87,9 +87,8 @@ impl Drop for Host {
 }
 
 /// a synthetic preview must not activate the ordinary viewer or its services.
-/// `capture` names a directory for PNGs of the overlay's own states.
 #[cfg(target_os = "macos")]
-pub(crate) fn preview(capture: Option<&str>) -> u8 {
+pub(crate) fn preview() -> u8 {
     let Some(mtm) = MainThreadMarker::new() else {
         eprintln!("ev-view: dictation preview needs the main thread");
         return 1;
@@ -106,7 +105,7 @@ pub(crate) fn preview(capture: Option<&str>) -> u8 {
         return 1;
     }
     ev_dictation::install(mtm);
-    ev_dictation::preview(capture.map(std::path::PathBuf::from));
+    ev_dictation::preview();
     assert_eq!(before, focused(), "preview bootstrap must preserve focus");
     dispatch2::DispatchQueue::main().exec_async(move || {
         assert_eq!(before, focused(), "preview launch must preserve focus");

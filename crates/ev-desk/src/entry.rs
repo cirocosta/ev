@@ -53,9 +53,19 @@ pub fn run(args: &[String]) -> u8 {
         Command::DumpHelp => 0,
         Command::Showcase(args) => showcase_command(&args),
         Command::AutoReal { screenshot } => auto_real(&env, &paths, &screenshot),
-        Command::DictationPreview { capture } => dictation_preview(capture.as_deref()),
+        Command::DictationPreview => dictation_preview(),
         Command::SoundTest => not_built("this window"),
     }
+}
+
+/// Hidden: `EV_DESK_WINDOW=WIDTHxHEIGHT` opens the window at exactly that
+/// content size in logical pixels, so paired captures against the old
+/// viewer compare equal sizes. Anything else, or a size under 100, is
+/// ignored.
+pub fn window_size(value: Option<&str>) -> Option<(f32, f32)> {
+    let (width, height) = value?.split_once('x')?;
+    let (width, height) = (width.parse::<u16>().ok()?, height.parse::<u16>().ok()?);
+    (width >= 100 && height >= 100).then_some((f32::from(width), f32::from(height)))
 }
 
 fn fail(error: &dyn std::fmt::Display) -> u8 {
@@ -69,12 +79,12 @@ fn not_built(what: &str) -> u8 {
 }
 
 #[cfg(target_os = "macos")]
-fn dictation_preview(capture: Option<&str>) -> u8 {
-    crate::dictation::preview(capture)
+fn dictation_preview() -> u8 {
+    crate::dictation::preview()
 }
 
 #[cfg(not(target_os = "macos"))]
-fn dictation_preview(_: Option<&str>) -> u8 {
+fn dictation_preview() -> u8 {
     eprintln!("ev-view: dictation preview needs macOS");
     2
 }
@@ -269,8 +279,31 @@ fn workbench_startup_failure(error: &std::io::Error) -> u8 {
 /// `showcase`: the window on the firehose, or its scripted run.
 #[cfg(target_os = "macos")]
 fn showcase_command(args: &cli::Showcase) -> u8 {
-    if let Some(measure) = args.measure {
-        return measure_command(args, measure);
+    #[cfg(feature = "perf")]
+    if let Ok(mode) = std::env::var("EV_DESK_BROWSER_MEASURE") {
+        return crate::browser_run::run(args, &mode);
+    }
+    #[cfg(feature = "perf")]
+    if let Ok(capture) = std::env::var("EV_DESK_RESIZE_MEASURE") {
+        return match capture.as_str() {
+            "on" => crate::resize_run::run(args, true),
+            "off" => crate::resize_run::run(args, false),
+            _ => {
+                eprintln!("EV_DESK_RESIZE_MEASURE expects on or off");
+                2
+            }
+        };
+    }
+    #[cfg(feature = "perf")]
+    if let Ok(capture) = std::env::var("EV_DESK_SELECTION_MEASURE") {
+        return match capture.as_str() {
+            "on" => crate::selection_run::run(args, true),
+            "off" => crate::selection_run::run(args, false),
+            _ => {
+                eprintln!("EV_DESK_SELECTION_MEASURE expects on or off");
+                2
+            }
+        };
     }
     if args.auto {
         return crate::auto::run(args);
@@ -283,26 +316,10 @@ fn showcase_command(args: &cli::Showcase) -> u8 {
     }
     let (mut setup, _firehose) = crate::showcase::setup(params, args.follows);
     setup.gallery = args.gallery;
-    setup.window_size = args.window;
     {
         setup.browser_url = args.browser.then(|| ev_host::BROWSER_BLANK_URL.to_owned());
     }
     crate::window::run(setup, None, None)
-}
-
-/// `showcase --measure`: a native timing run instead of the showcase.
-#[cfg(all(target_os = "macos", feature = "perf"))]
-fn measure_command(args: &cli::Showcase, measure: cli::Measure) -> u8 {
-    match measure {
-        cli::Measure::Selection(selection) => crate::selection_run::run(args, selection),
-        cli::Measure::Resize(resize) => crate::resize_run::run(args, resize),
-    }
-}
-
-#[cfg(all(target_os = "macos", not(feature = "perf")))]
-fn measure_command(_: &cli::Showcase, _: cli::Measure) -> u8 {
-    eprintln!("ev-view: no measurement runs are built: build with --features perf");
-    2
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -440,6 +457,16 @@ mod tests {
         assert_eq!(rest, args(&["x", "--write-baseline"]));
         let (path, _) = split_baseline(&args(&["--baseline=a", "--baseline=b"]));
         assert_eq!(path, PathBuf::from("b"));
+    }
+
+    #[test]
+    fn the_window_size_comes_from_width_x_height() {
+        assert_eq!(window_size(Some("1440x900")), Some((1440.0, 900.0)));
+        assert_eq!(window_size(Some("820x900")), Some((820.0, 900.0)));
+        for bad in ["", "1440", "1440x", "x900", "50x900", "axb", "1440x900x2"] {
+            assert_eq!(window_size(Some(bad)), None, "{bad}");
+        }
+        assert_eq!(window_size(None), None);
     }
 
     #[test]

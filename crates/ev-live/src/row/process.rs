@@ -313,6 +313,7 @@ mod tests {
             at: (usize::from(seq > 1), 0),
             seq,
             output: text.map(Into::into),
+            output_warning: false,
             running,
             exit_code,
             truncated,

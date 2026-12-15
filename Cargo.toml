@@ -8,20 +8,23 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+# upgrade the toolkit crates together to keep shared types identical
+ev-draw = { git = "https://github.com/cirocosta/ev-ui.git", rev = "103e204ef4479bc197c03302c5ed0a6834b9c069" }
+ev-fonts = { git = "https://github.com/cirocosta/ev-ui.git", rev = "103e204ef4479bc197c03302c5ed0a6834b9c069" }
+ev-gauge = { git = "https://github.com/cirocosta/ev-ui.git", rev = "103e204ef4479bc197c03302c5ed0a6834b9c069" }
+ev-host = { git = "https://github.com/cirocosta/ev-ui.git", rev = "103e204ef4479bc197c03302c5ed0a6834b9c069" }
+ev-ui = { git = "https://github.com/cirocosta/ev-ui.git", rev = "103e204ef4479bc197c03302c5ed0a6834b9c069" }
+
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "raw_value"] }
 sha2 = "0.10"
 ev-client = { path = "crates/ev-client" }
-ev-draw = { path = "crates/ev-draw" }
-ev-gauge = { path = "crates/ev-gauge" }
-ev-host = { path = "crates/ev-host" }
 ev-live = { path = "crates/ev-live" }
 ev-mermaid = { path = "crates/ev-mermaid" }
 ev-protocol = { path = "crates/ev-protocol" }
 pulldown-cmark = { version = "0.13", default-features = false }
-ev-ui = { path = "crates/ev-ui" }
 unicode-segmentation = "1"
 
 [workspace.lints.rust]
@@ -34,9 +37,8 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 must_use_candidate = "allow"
 
-# two profiles: dev for working and tests, release for installs, packaging
-# and perf runs. dev keeps backtrace line numbers without full debug
-# metadata.
+# keep backtrace line numbers without full debug metadata in every checkout.
+# tests inherit this profile; release and dist are unchanged.
 [profile.dev]
 debug = "line-tables-only"
 
@@ -52,3 +54,13 @@ crc32fast = { opt-level = 3 }
 simd-adler32 = { opt-level = 3 }
 zune-jpeg = { opt-level = 3 }
 image-webp = { opt-level = 3 }
+
+# what `make macos-app` packages, and `make view VIEW_PROFILE=dist`
+# builds: one optimization unit across all crates, for frames 3-10%
+# faster than release, at minutes per build. release stays quick to build
+# for installs, tests, and perf runs.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+

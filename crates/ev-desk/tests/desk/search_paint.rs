@@ -18,7 +18,8 @@ use ev_ui::surface::{Prepare, PrepareCx, RowList};
 /// line and narrower than a bubble: what a match background is.
 fn match_rects(role: Role, src: &str, ranges: &[(u32, u32)], current: Option<usize>) -> usize {
     let heap = Arc::new(HeapBlocks::new());
-    let arena = Arena::new(heap.clone(), 1 << 16);
+    // put the bubble tint and each match in separate arena blocks.
+    let arena = Arena::new(heap.clone(), 1);
     let atlas = Atlas::default();
     let prepare = FeedPrepare::new(
         ev_desk::theme::Styles::new(&FixedShaper),
@@ -64,7 +65,11 @@ fn match_rects(role: Role, src: &str, ranges: &[(u32, u32)], current: Option<usi
         width: 780.0,
     };
     let prepared = prepare.prepare(&row, &mut cx);
-    let back = heap.read(prepared.chunk.back());
+    let back: Vec<_> = prepared
+        .chunk
+        .back_ranges()
+        .flat_map(|range| heap.read(range))
+        .collect();
     let matches: Vec<usize> = (0..back.len())
         .filter(|&i| back[i].rect().h >= 16.0 && back[i].rect().w < 200.0)
         .collect();

@@ -29,7 +29,7 @@ const STUCK: &[&str] = &[
     "RunContainerError",
 ];
 
-/// The `kubectl` that drives pods.
+/// The `kubectl` that drives pods; `EV_KUBECTL` selects another program.
 #[derive(Debug, Clone)]
 pub struct Kubectl {
     program: PathBuf,
@@ -38,7 +38,7 @@ pub struct Kubectl {
 impl Default for Kubectl {
     fn default() -> Self {
         Self {
-            program: "kubectl".into(),
+            program: std::env::var_os("EV_KUBECTL").map_or_else(|| "kubectl".into(), PathBuf::from),
         }
     }
 }

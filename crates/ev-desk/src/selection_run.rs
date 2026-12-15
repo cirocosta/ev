@@ -23,7 +23,7 @@ use ev_ui::surface::{Anchor, Surface};
 use ev_ui::{EventCx, Id, Ui};
 
 use crate::app::Desk;
-use crate::cli::{SelectionMeasure, Showcase};
+use crate::cli::Showcase;
 use crate::feed::{model::FeedList, paint::FeedPrepare};
 use crate::meter::{FrameSample, Script};
 use crate::panes::Resource;
@@ -39,26 +39,27 @@ const QUIET: Duration = Duration::from_millis(75);
 const WATCHDOG: Duration = Duration::from_secs(20);
 const FRAMES: usize = 2048;
 
-pub fn run(args: &Showcase, measure: SelectionMeasure) -> ! {
-    if measure.edge && (measure.mail.is_some() || measure.persist.is_some()) {
-        fail("edge timing uses the streaming workload alone");
-    }
+pub fn run(args: &Showcase, capture: bool) -> ! {
     let mut params = crate::showcase::params(args);
     params.sessions = 2;
     params.replay_events = 20_000;
     params.events_per_sec = 120.0;
     params.summary_changes_per_sec = 0.0;
     let (mut setup, hose) = crate::showcase::setup(params, 1);
-    setup.window_size = args.window;
-    let mail = mail::Trial::configure(&mut setup, &hose, measure.mail);
-    let persistence = persistence::Trial::configure(&mut setup, measure.persist);
+    let mail = mail::Trial::configure(&mut setup, &hose);
+    let persistence = persistence::Trial::configure(&mut setup);
+    let edge = match std::env::var("EV_DESK_SELECTION_EDGE").as_deref() {
+        Err(std::env::VarError::NotPresent) => false,
+        Ok("top") if mail.is_none() && persistence.is_none() => true,
+        Ok("top") => fail("edge timing uses the streaming workload alone"),
+        _ => fail("EV_DESK_SELECTION_EDGE expects top"),
+    };
     let script = SelectionRun {
-        capture: measure.trace,
-        stay: measure.stay,
+        capture,
         right: hose.key(1).expect("two sessions").clone(),
         hose,
         setup: Setup::Split,
-        edge: measure.edge,
+        edge,
         watchdog: false,
         draining: false,
         target: None,
@@ -71,10 +72,9 @@ pub fn run(args: &Showcase, measure: SelectionMeasure) -> ! {
     crate::window::run(setup, Some(Box::new(script)), None)
 }
 
-#[allow(clippy::struct_excessive_bools)] // independent capture, stay, edge, watchdog and drain switches of one run.
+#[allow(clippy::struct_excessive_bools)] // independent capture, edge, watchdog and drain switches of one run.
 struct SelectionRun {
     capture: bool,
-    stay: bool,
     right: SessionKey,
     hose: Arc<Firehose>,
     setup: Setup,
@@ -316,7 +316,7 @@ impl Script for SelectionRun {
         );
         println!("quiet before report (ns)={}", quiet.as_nanos());
         self.setup = Setup::Finished;
-        if !self.stay {
+        if std::env::var_os("EV_DESK_SELECTION_MEASURE_STAY").is_none() {
             cx.host().quit();
         }
     }

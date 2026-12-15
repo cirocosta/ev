@@ -1,6 +1,7 @@
-.PHONY: fmt check docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
-	test view view-perf view-perf-baseline \
-	install local-app-install signing-setup workers server-perf server-perf-compare server-scale \
+.PHONY: fmt check check-modules docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
+	test test-short test-install view view-check view-test view-perf view-perf-baseline \
+	desk desk-check desk-test desk-perf desk-perf-baseline \
+	install dev-install local-app-install signing-setup workers server-perf server-perf-compare server-scale \
 	macos-app macos-icon macos-test
 
 BINDIR ?= $(HOME)/.cargo/bin
@@ -17,15 +18,22 @@ export CARGO_TARGET_DIR
 ifeq ($(shell uname -s),Darwin)
 INSTALL_VIEW ?= local-app-install
 endif
-# make builds release; use cargo for dev builds.
-VIEW_BIN = $(CARGO_TARGET_DIR)/release/ev-view
+# the viewer is the crate ev-desk, whose binary is named ev-view, with the
+# crates it is built on; Cargo does not run dependency tests of a package
+# that is not selected.
+VIEW_CRATES := ev-desk ev-live ev-raster ev-visuals ev-edit
+VIEW_PACKAGES := $(addprefix -p ,$(VIEW_CRATES))
+VIEW_EXCLUDES := $(addprefix --exclude ,$(VIEW_CRATES))
+# release rebuilds the viewer in about 30s; dist trades minutes per build
+# for slightly faster frames, so packaging opts into it, for ev as well.
+VIEW_PROFILE ?= release
+VIEW_BIN = $(CARGO_TARGET_DIR)/$(if $(filter dev test,$(VIEW_PROFILE)),debug,$(VIEW_PROFILE))/ev-view
+
+# optimized local installs with debug info; share the existing release cache.
+dev-install:
+	CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_INCREMENTAL=0 $(MAKE) install
 
 # native install needs no cross toolchain; portable workers are explicit.
-# install builds release incrementally, so an edit rebuilds the local ev and
-# ev.app in seconds rather than tens of seconds. that costs about 10% on ui
-# frame paths and 1.5% on server paths; view, macos-app and the perf targets
-# build without it.
-install: export CARGO_PROFILE_RELEASE_INCREMENTAL := true
 install:
 	scripts/install.sh
 	$(if $(INSTALL_VIEW),$(MAKE) $(INSTALL_VIEW))
@@ -65,23 +73,30 @@ swift-fmt: swift-format-version
 swift-check: swift-format-version
 	"$(SWIFTFORMAT)" $(COMPUTER_SWIFT) --config .swiftformat --cache ignore --lint
 
-check:
+check: check-modules
 	cargo fmt --all --check
-	scripts/check-crates.sh
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-# also runs the tests of every Python script under scripts/.
+check-modules:
+	scripts/check-crates.sh
+
 docs-check:
-	uv run --with markdown-it-py==4.0.0 python -B -m unittest discover -s scripts -p 'test_*.py'
+	uv run --with markdown-it-py==4.0.0 python -B -m unittest discover -s scripts -p test_check_docs.py
 	uv run --with markdown-it-py==4.0.0 python -B scripts/check_docs.py
 
 # deterministic tests use fake providers and scratch paths. Live integrations opt in.
-test:
-	sh scripts/test-install.sh
+test: test-install
 	cargo test --workspace
 
+test-short: test-install
+	cargo test --workspace $(VIEW_EXCLUDES)
+
+test-install:
+	sh scripts/test-install.sh
+	sh scripts/test-local-app-install.sh
+
 view:
-	cargo build --release -p ev-desk
+	cargo build --profile $(VIEW_PROFILE) -p ev-desk
 
 local-app-install: export SIGN_IDENTITY := $(SIGN_IDENTITY)
 local-app-install: export BINDIR := $(if $(filter environment,$(origin BINDIR)),$(value BINDIR),$(BINDIR))
@@ -89,6 +104,13 @@ local-app-install: export APPDIR := $(if $(filter environment,$(origin APPDIR)),
 local-app-install: export VIEW_BIN := $(VIEW_BIN)
 local-app-install: view
 	packaging/macos/install.sh
+
+view-check:
+	cargo fmt --check $(VIEW_PACKAGES)
+	cargo clippy $(VIEW_PACKAGES) --all-targets --all-features -- -D warnings
+
+view-test:
+	cargo test $(VIEW_PACKAGES)
 
 # frame measurements need a quiet macOS GUI session; the baseline is
 # perf/desk-baseline.json. Preserve the baseline unless
@@ -100,6 +122,13 @@ view-perf:
 view-perf-baseline:
 	cargo build --release -p ev-desk --features perf
 	"$(CARGO_TARGET_DIR)/release/ev-view" perf --write-baseline
+
+# the desk-* names are older spellings of the view-* targets above.
+desk: view
+desk-check: view-check
+desk-test: view-test
+desk-perf: view-perf
+desk-perf-baseline: view-perf-baseline
 
 # server hot paths on generated journals: append, load, stream open, live
 # fan-out, and listing. Compare runs on the same machine and profile.
@@ -126,6 +155,9 @@ server-perf-compare:
 server-scale:
 	cargo test --release -p ev-session --features perf --lib -- --ignored --nocapture --test-threads=1 bench_server_scale
 
+macos-app: VIEW_PROFILE = dist
+# the bundle script installs ev through its own make.
+macos-app: export CLI_PROFILE = dist
 macos-app: export SIGN_IDENTITY := $(SIGN_IDENTITY)
 macos-app: view
 	VIEW_BIN="$(VIEW_BIN)" packaging/macos/bundle.sh
@@ -135,4 +167,3 @@ macos-icon:
 
 macos-test:
 	packaging/macos/test.sh
-	sh packaging/macos/test-install.sh

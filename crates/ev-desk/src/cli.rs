@@ -10,7 +10,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview [--capture DIR] | showcase [--gallery composers|controls|changes|home | --browser] [--window WxH] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR] [--layout DIR] [--guides LIST] [--only POSE,...] | --measure selection [--trace] [--stay] [--edge top] [--mail hold|deliver] [--persist hold|write] | --measure resize [--trace] [--stay] [--trial settled|continuous]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes|home | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -48,8 +48,6 @@ pub struct Showcase {
     pub gallery: Option<crate::chrome::gallery::Section>,
     /// Show the Browser next to the synthetic feed.
     pub browser: bool,
-    /// The window's content size at start, in logical pixels.
-    pub window: Option<(f32, f32)>,
     /// Sessions in the directory.
     pub sessions: usize,
     /// Summary changes a second, over all sessions.
@@ -64,54 +62,6 @@ pub struct Showcase {
     pub auto: bool,
     /// With `auto`: where the screenshots go.
     pub screenshot: Option<String>,
-    /// With `auto`: where each pose's laid-out tree goes, as JSON.
-    pub layout: Option<String>,
-    /// With `auto`: the layout guides painted over each pose.
-    pub guides: Option<ev_ui::Guides>,
-    /// With `auto`: take only the poses whose names contain one of these
-    /// fragments, and skip the measured phases. Empty takes every pose.
-    pub only: Vec<String>,
-    /// A native timing run in place of the showcase.
-    pub measure: Option<Measure>,
-}
-
-/// `showcase --measure`: a native timing run in place of the showcase, in
-/// a build with the `perf` feature.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Measure {
-    /// `selection`: a selection drag across history beside a streaming pane.
-    Selection(SelectionMeasure),
-    /// `resize`: a native window-edge resize with a live feed.
-    Resize(ResizeMeasure),
-}
-
-/// The options of `--measure resize`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ResizeMeasure {
-    /// `--trace`: record the detailed draw trace, not only frame timing.
-    pub trace: bool,
-    /// `--stay`: leave the window open after the report.
-    pub stay: bool,
-    /// `--trial continuous`: track a held gesture instead of the settled
-    /// size (`--trial settled`, the default).
-    pub continuous: bool,
-}
-
-/// The options of `--measure selection`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SelectionMeasure {
-    /// `--trace`: match each painted selection to its Metal presentation.
-    pub trace: bool,
-    /// `--stay`: leave the window open after the report.
-    pub stay: bool,
-    /// `--edge top`: start lower and hold the pointer above the feed.
-    pub edge: bool,
-    /// `--mail hold|deliver`: stage a hidden file tab, whose file arrives
-    /// during the drag with `deliver` (`Some(true)`).
-    pub mail: Option<bool>,
-    /// `--persist hold|write`: seed private records, whose draft changes
-    /// during the drag with `write` (`Some(true)`).
-    pub persist: Option<bool>,
 }
 
 impl Default for Showcase {
@@ -119,7 +69,6 @@ impl Default for Showcase {
         Self {
             gallery: None,
             browser: false,
-            window: None,
             sessions: 5_000,
             summary_changes: 2_000.0,
             follows: 4,
@@ -127,10 +76,6 @@ impl Default for Showcase {
             replay: 20_000,
             auto: false,
             screenshot: None,
-            layout: None,
-            guides: None,
-            only: Vec::new(),
-            measure: None,
         }
     }
 }
@@ -165,10 +110,7 @@ pub enum Command {
     /// Play the notification cues (macOS only).
     SoundTest,
     /// Show the dictation overlay states (macOS only).
-    DictationPreview {
-        /// Where PNGs of the overlay's own layer go, one per state.
-        capture: Option<String>,
-    },
+    DictationPreview,
 }
 
 /// Why a command line does not parse.
@@ -230,12 +172,7 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
             screenshot: (*dir).to_owned(),
         }),
         ["sound-test"] => Ok(Command::SoundTest),
-        ["dictation-preview"] => Ok(Command::DictationPreview { capture: None }),
-        ["dictation-preview", "--capture", dir] if !dir.is_empty() => {
-            Ok(Command::DictationPreview {
-                capture: Some((*dir).to_owned()),
-            })
-        }
+        ["dictation-preview"] => Ok(Command::DictationPreview),
         ["perf", rest @ ..] => Ok(Command::Perf(
             rest.iter().map(|arg| (*arg).to_owned()).collect(),
         )),
@@ -282,7 +219,6 @@ fn monitor(args: &[&str]) -> Result<Command, Error> {
 /// `showcase` takes its numbers as `--flag N` or `--flag=N`.
 fn showcase(args: &[&str]) -> Result<Command, Error> {
     let mut out = Showcase::default();
-    let mut measure = MeasureFlags::default();
     let mut words = args.iter().copied();
     while let Some(word) = words.next() {
         let (flag, inline) = match word.split_once('=') {
@@ -297,14 +233,6 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
             out.auto = true;
             continue;
         }
-        if flag == "--trace" && inline.is_none() {
-            measure.trace = true;
-            continue;
-        }
-        if flag == "--stay" && inline.is_none() {
-            measure.stay = true;
-            continue;
-        }
         let value = inline.or_else(|| words.next()).ok_or(Error::Usage)?;
         match flag {
             "--gallery" => {
@@ -316,41 +244,16 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
                     _ => return Err(Error::Usage),
                 });
             }
-            "--window" => out.window = Some(window_size(value)?),
             "--sessions" => out.sessions = value.parse().map_err(|_| Error::Usage)?,
             "--follows" => out.follows = value.parse().map_err(|_| Error::Usage)?,
             "--replay" => out.replay = value.parse().map_err(|_| Error::Usage)?,
             "--summary-changes" => out.summary_changes = rate(value)?,
             "--events" => out.events = rate(value)?,
             "--screenshot" if !value.is_empty() => out.screenshot = Some(value.to_owned()),
-            "--layout" if !value.is_empty() => out.layout = Some(value.to_owned()),
-            "--guides" => out.guides = Some(ev_ui::Guides::parse(value).ok_or(Error::Usage)?),
-            "--only" => {
-                out.only = value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|fragment| !fragment.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                if out.only.is_empty() {
-                    return Err(Error::Usage);
-                }
-            }
-            "--measure" => measure.name = Some(value),
-            "--edge" if value == "top" => measure.edge = true,
-            "--mail" => measure.mail = Some(choice(value, "hold", "deliver")?),
-            "--persist" => measure.persist = Some(choice(value, "hold", "write")?),
-            "--trial" => measure.trial = Some(choice(value, "settled", "continuous")?),
             _ => return Err(Error::Usage),
         }
     }
-    out.measure = measure.run()?;
-    let captures = out.screenshot.is_some()
-        || out.layout.is_some()
-        || out.guides.is_some()
-        || !out.only.is_empty();
-    if (captures && !out.auto)
-        || (out.measure.is_some() && (out.auto || out.gallery.is_some()))
+    if (out.screenshot.is_some() && !out.auto)
         || (out.gallery.is_some() && out.auto)
         || (out.browser
             && (out.gallery.is_some() || out.auto || out.sessions == 0 || out.follows == 0))
@@ -358,68 +261,6 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
         return Err(Error::Usage);
     }
     Ok(Command::Showcase(out))
-}
-
-/// The `--measure` flags of `showcase` as given, before they are checked
-/// against the run they belong to.
-#[derive(Default)]
-struct MeasureFlags<'a> {
-    name: Option<&'a str>,
-    trace: bool,
-    stay: bool,
-    edge: bool,
-    mail: Option<bool>,
-    persist: Option<bool>,
-    trial: Option<bool>,
-}
-
-impl MeasureFlags<'_> {
-    /// The run they ask for: `None` without `--measure`, and a usage error
-    /// for an option without `--measure` or of another run.
-    fn run(self) -> Result<Option<Measure>, Error> {
-        let selection = self.edge || self.mail.is_some() || self.persist.is_some();
-        let resize = self.trial.is_some();
-        match self.name {
-            None if self.trace || self.stay || selection || resize => Err(Error::Usage),
-            None => Ok(None),
-            Some("selection") if !resize => Ok(Some(Measure::Selection(SelectionMeasure {
-                trace: self.trace,
-                stay: self.stay,
-                edge: self.edge,
-                mail: self.mail,
-                persist: self.persist,
-            }))),
-            Some("resize") if !selection => Ok(Some(Measure::Resize(ResizeMeasure {
-                trace: self.trace,
-                stay: self.stay,
-                continuous: self.trial.unwrap_or(false),
-            }))),
-            Some(_) => Err(Error::Usage),
-        }
-    }
-}
-
-/// One of two named values: `off` is false and `on` is true.
-fn choice(value: &str, off: &str, on: &str) -> Result<bool, Error> {
-    if value == off {
-        Ok(false)
-    } else if value == on {
-        Ok(true)
-    } else {
-        Err(Error::Usage)
-    }
-}
-
-/// A window size as `WIDTHxHEIGHT` in logical pixels, each at least 100,
-/// so paired captures against the old viewer compare equal sizes.
-fn window_size(text: &str) -> Result<(f32, f32), Error> {
-    let (width, height) = text.split_once('x').ok_or(Error::Usage)?;
-    match (width.parse::<u16>(), height.parse::<u16>()) {
-        (Ok(width), Ok(height)) if width >= 100 && height >= 100 => {
-            Ok((f32::from(width), f32::from(height)))
-        }
-        _ => Err(Error::Usage),
-    }
 }
 
 /// A rate: a number of events a second, not negative.
@@ -630,16 +471,7 @@ mod tests {
         assert_eq!(ok(&["sessions"]), Command::Sessions);
         assert_eq!(ok(&["showcase"]), Command::Showcase(Showcase::default()));
         assert_eq!(ok(&["sound-test"]), Command::SoundTest);
-        assert_eq!(
-            ok(&["dictation-preview"]),
-            Command::DictationPreview { capture: None }
-        );
-        assert_eq!(
-            ok(&["dictation-preview", "--capture", "/tmp/capsule"]),
-            Command::DictationPreview {
-                capture: Some("/tmp/capsule".into())
-            }
-        );
+        assert_eq!(ok(&["dictation-preview"]), Command::DictationPreview);
     }
 
     #[test]
@@ -667,178 +499,11 @@ mod tests {
         assert!(show.auto);
         assert_eq!(show.screenshot.as_deref(), Some("/tmp/shots"));
         assert_eq!(
-            (show.layout, show.guides, show.only),
-            (None, None, Vec::<String>::new())
-        );
-        assert_eq!(
             ok(&["--auto-real", "--screenshot", "/tmp/real"]),
             Command::AutoReal {
                 screenshot: "/tmp/real".into()
             }
         );
-    }
-
-    #[test]
-    fn showcase_takes_the_capture_options_of_the_scripted_run() {
-        let Command::Showcase(show) = ok(&[
-            "showcase",
-            "--auto",
-            "--layout",
-            "/tmp/dumps",
-            "--guides=padding,gaps",
-            "--only",
-            "dense-feed, 64-details-idle-light,",
-        ]) else {
-            panic!("showcase");
-        };
-        assert_eq!(show.layout.as_deref(), Some("/tmp/dumps"));
-        assert_eq!(
-            show.guides,
-            Some(ev_ui::Guides::PADDING | ev_ui::Guides::GAPS)
-        );
-        assert_eq!(show.only, ["dense-feed", "64-details-idle-light"]);
-        for args in [
-            vec!["showcase", "--layout", "/tmp/dumps"],
-            vec!["showcase", "--guides", "1"],
-            vec!["showcase", "--only", "dense-feed"],
-            vec!["showcase", "--auto", "--layout="],
-            vec!["showcase", "--auto", "--guides", "margins"],
-            vec!["showcase", "--auto", "--only", ","],
-            vec!["showcase", "--auto", "--only"],
-        ] {
-            assert_eq!(parse(&args), Err(Error::Usage), "{args:?}");
-        }
-    }
-
-    #[test]
-    fn showcase_opens_its_window_at_width_x_height() {
-        for (size, expected) in [("1440x900", (1440.0, 900.0)), ("820x900", (820.0, 900.0))] {
-            let Command::Showcase(show) = ok(&["showcase", "--window", size]) else {
-                panic!("showcase");
-            };
-            assert_eq!(show.window, Some(expected));
-        }
-        let Command::Showcase(show) = ok(&["showcase", "--auto", "--window=1100x700"]) else {
-            panic!("showcase");
-        };
-        assert_eq!(show.window, Some((1100.0, 700.0)));
-        for bad in ["", "1440", "1440x", "x900", "50x900", "axb", "1440x900x2"] {
-            assert_eq!(
-                parse(&["showcase", "--window", bad]),
-                Err(Error::Usage),
-                "{bad}"
-            );
-        }
-    }
-
-    fn measure_of(args: &[&str]) -> Option<Measure> {
-        let Command::Showcase(show) = ok(args) else {
-            panic!("showcase");
-        };
-        show.measure
-    }
-
-    #[test]
-    fn showcase_takes_the_selection_measurement() {
-        assert_eq!(measure_of(&["showcase"]), None);
-        assert_eq!(
-            measure_of(&["showcase", "--measure", "selection"]),
-            Some(Measure::Selection(SelectionMeasure::default()))
-        );
-        assert_eq!(
-            measure_of(&[
-                "showcase",
-                "--measure=selection",
-                "--trace",
-                "--stay",
-                "--edge",
-                "top",
-            ]),
-            Some(Measure::Selection(SelectionMeasure {
-                trace: true,
-                stay: true,
-                edge: true,
-                ..SelectionMeasure::default()
-            }))
-        );
-        assert_eq!(
-            measure_of(&[
-                "showcase",
-                "--mail=deliver",
-                "--persist",
-                "hold",
-                "--measure",
-                "selection",
-            ]),
-            Some(Measure::Selection(SelectionMeasure {
-                mail: Some(true),
-                persist: Some(false),
-                ..SelectionMeasure::default()
-            }))
-        );
-        assert_eq!(
-            measure_of(&["showcase", "--measure", "selection", "--mail", "hold"]),
-            Some(Measure::Selection(SelectionMeasure {
-                mail: Some(false),
-                ..SelectionMeasure::default()
-            }))
-        );
-        for args in [
-            vec!["showcase", "--measure"],
-            vec!["showcase", "--measure", "scroll"],
-            vec!["showcase", "--trace"],
-            vec!["showcase", "--stay"],
-            vec!["showcase", "--edge", "top"],
-            vec!["showcase", "--mail", "deliver"],
-            vec!["showcase", "--persist", "write"],
-            vec!["showcase", "--measure", "selection", "--trace=on"],
-            vec!["showcase", "--measure", "selection", "--edge", "bottom"],
-            vec!["showcase", "--measure", "selection", "--mail", "send"],
-            vec!["showcase", "--measure", "selection", "--persist", "on"],
-            vec!["showcase", "--measure", "selection", "--auto"],
-            vec!["showcase", "--measure", "selection", "--gallery", "home"],
-            vec!["showcase", "--measure", "selection", "--trial", "settled"],
-        ] {
-            assert_eq!(parse(&args), Err(Error::Usage), "{args:?}");
-        }
-    }
-
-    #[test]
-    fn showcase_takes_the_resize_measurement() {
-        assert_eq!(
-            measure_of(&["showcase", "--measure", "resize"]),
-            Some(Measure::Resize(ResizeMeasure::default()))
-        );
-        assert_eq!(
-            measure_of(&["showcase", "--measure", "resize", "--trial", "settled"]),
-            Some(Measure::Resize(ResizeMeasure::default()))
-        );
-        assert_eq!(
-            measure_of(&[
-                "showcase",
-                "--window",
-                "1000x650",
-                "--trial=continuous",
-                "--trace",
-                "--stay",
-                "--measure=resize",
-            ]),
-            Some(Measure::Resize(ResizeMeasure {
-                trace: true,
-                stay: true,
-                continuous: true,
-            }))
-        );
-        for args in [
-            vec!["showcase", "--trial", "continuous"],
-            vec!["showcase", "--measure", "resize", "--trial", "held"],
-            vec!["showcase", "--measure", "resize", "--edge", "top"],
-            vec!["showcase", "--measure", "resize", "--mail", "hold"],
-            vec!["showcase", "--measure", "resize", "--persist", "write"],
-            vec!["showcase", "--measure", "resize", "--auto"],
-        ] {
-            assert_eq!(parse(&args), Err(Error::Usage), "{args:?}");
-        }
     }
 
     #[test]
@@ -901,9 +566,6 @@ mod tests {
             vec!["showcase", "--sessions", "many"],
             vec!["showcase", "--events", "-3"],
             vec!["showcase", "--screenshot", "/tmp/x"],
-            vec!["dictation-preview", "x"],
-            vec!["dictation-preview", "--capture"],
-            vec!["dictation-preview", "--capture", ""],
             vec!["--auto-real"],
             vec![""],
             vec!["--help"],

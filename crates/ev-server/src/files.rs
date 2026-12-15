@@ -68,7 +68,7 @@ fn target_git_head(target: &Path) -> Option<String> {
 }
 
 fn git_head(root: &str, path: &str) -> Option<String> {
-    const MAX_TEXT: usize = 1 << 20;
+    use ev_protocol::MAX_FILE_BYTES;
     let budget = Duration::from_secs(2);
     #[cfg(test)]
     let budget = if RELAXED_HEAD_ROOTS.lock().unwrap().contains(Path::new(root)) {
@@ -126,11 +126,11 @@ fn git_head(root: &str, path: &str) -> Option<String> {
     let oid = fields[2];
     let length = run(&["cat-file", "-s", oid]).ok()?;
     let length: usize = std::str::from_utf8(&length).ok()?.trim().parse().ok()?;
-    if length > MAX_TEXT {
+    if length > MAX_FILE_BYTES {
         return None;
     }
     let bytes = run(&["cat-file", "blob", oid]).ok()?;
-    if bytes.len() > MAX_TEXT || bytes.contains(&0) {
+    if bytes.len() > MAX_FILE_BYTES || bytes.contains(&0) {
         return None;
     }
     String::from_utf8(bytes).ok()
@@ -868,7 +868,11 @@ mod tests {
         let _entered = runtime.enter();
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path().to_str().unwrap();
-        std::fs::write(repo.path().join("large"), vec![b'x'; (1 << 20) + 1]).unwrap();
+        std::fs::write(
+            repo.path().join("large"),
+            vec![b'x'; ev_protocol::MAX_FILE_BYTES + 1],
+        )
+        .unwrap();
         std::fs::write(repo.path().join("binary"), b"a\0b").unwrap();
         sh(
             repo.path(),

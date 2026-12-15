@@ -33,10 +33,13 @@ pub(super) struct Trial {
 }
 
 impl Trial {
-    /// The trial `--persist` asks for: `Some(true)` writes the draft during
-    /// the drag, `Some(false)` holds it, `None` keeps no records.
-    pub(super) fn configure(setup: &mut Setup, write: Option<bool>) -> Option<Self> {
-        let write = write?;
+    pub(super) fn configure(setup: &mut Setup) -> Option<Self> {
+        let write = match std::env::var("EV_DESK_SELECTION_PERSIST").as_deref() {
+            Err(std::env::VarError::NotPresent) => return None,
+            Ok("hold") => false,
+            Ok("write") => true,
+            _ => fail("EV_DESK_SELECTION_PERSIST expects hold or write"),
+        };
         let root = PathBuf::from(".agi.local/selection-persist");
         let directory = root.join(format!(
             "{}-{}",

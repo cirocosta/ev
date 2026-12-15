@@ -7,10 +7,9 @@
 //! (its own firehose and hub, built by [`Desk::restart`]), so the load of
 //! one does not leak into the next. With `--screenshot DIR` it first takes
 //! PNG screenshots of the main states in light and dark. With
-//! `--layout DIR` each pose also writes its laid-out tree as JSON
-//! (`ev_ui::Driver::layout_json`), `--guides boxes,padding,gaps,
-//! baselines,grid` (or `1`) paints layout guides over each pose, and
-//! `--only a,b` takes only the poses whose names contain a fragment.
+//! `EV_DESK_LAYOUT=DIR` each pose also writes its laid-out tree as JSON
+//! (`ev_ui::Driver::layout_json`), and `EV_DESK_GUIDES=boxes,padding,
+//! gaps,baselines,grid` (or `1`) paints layout guides over each pose.
 //!
 //! Nothing here sends OS input: the phases move the views through the
 //! window's public methods, so there is no input-to-present latency to
@@ -2362,22 +2361,19 @@ struct Auto {
     report: Vec<String>,
     failures: Vec<String>,
     display: u64,
-    /// `--layout DIR`: a JSON dump of each pose's laid-out tree.
+    /// `EV_DESK_LAYOUT=DIR`: a JSON dump of each pose's laid-out tree.
     layout: Option<PathBuf>,
-    /// `--guides LIST`: layout guides painted over each pose.
+    /// `EV_DESK_GUIDES=...`: layout guides painted over each pose.
     guides: Option<Guides>,
-    /// `--only a,b`: take only the screenshots whose names contain one of
-    /// the fragments, and skip the measured phases. For looking at one
-    /// pose without the several minutes of the whole run.
-    only: Vec<String>,
 }
 
 impl Auto {
-    fn new(shots: Option<PathBuf>, args: &Showcase) -> Auto {
+    fn new(shots: Option<PathBuf>) -> Auto {
         Auto {
-            layout: args.layout.as_ref().map(PathBuf::from),
-            guides: args.guides,
-            only: args.only.clone(),
+            layout: std::env::var_os("EV_DESK_LAYOUT").map(PathBuf::from),
+            guides: std::env::var("EV_DESK_GUIDES")
+                .ok()
+                .and_then(|list| Guides::parse(&list)),
             shots,
             stage: Stage::ShotWorld(0),
             index: 0,
@@ -3439,6 +3435,20 @@ impl Auto {
     }
 }
 
+/// `EV_DESK_SHOTS=a,b`: take only the screenshots whose names contain one
+/// of the fragments, and skip the measured phases. For looking at one
+/// pose without the several minutes of the whole run.
+fn only_shots() -> Option<Vec<String>> {
+    let list = std::env::var("EV_DESK_SHOTS").ok()?;
+    let list: Vec<String> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .map(str::to_owned)
+        .collect();
+    (!list.is_empty()).then_some(list)
+}
+
 fn percentile(v: &mut [u64], p: usize) -> u64 {
     if v.is_empty() {
         return 0;
@@ -3477,7 +3487,8 @@ impl Script for Auto {
         ui.set_trace(posing && (self.layout.is_some() || self.guides.is_some()));
         match self.stage {
             Stage::ShotWorld(n) => {
-                if !self.only.is_empty() && n >= SHOTS.len() {
+                let only = only_shots();
+                if only.is_some() && n >= SHOTS.len() {
                     // a filtered run takes pictures and measures nothing
                     self.finish();
                 }
@@ -3488,8 +3499,9 @@ impl Script for Auto {
                     self.stage = Stage::PhaseWorld(0);
                     return self.frame(desk, ui, None);
                 }
-                if !self.only.is_empty()
-                    && !self.only.iter().any(|f| SHOTS[n].name.contains(f.as_str()))
+                if only
+                    .as_deref()
+                    .is_some_and(|only| !only.iter().any(|f| SHOTS[n].name.contains(f.as_str())))
                 {
                     self.stage = Stage::ShotWorld(n + 1);
                     return self.frame(desk, ui, None);
@@ -3881,18 +3893,18 @@ pub fn run(args: &Showcase) -> u8 {
         eprintln!("ev-view: cannot create {}: {error}", dir.display());
         return 2;
     }
-    if let Some(dir) = &args.layout
-        && let Err(error) = std::fs::create_dir_all(dir)
+    if let Some(dir) = std::env::var_os("EV_DESK_LAYOUT")
+        && let Err(error) = std::fs::create_dir_all(&dir)
     {
-        eprintln!("ev-view: cannot create {dir}: {error}");
+        eprintln!("ev-view: cannot create {}: {error}", dir.to_string_lossy());
         return 2;
     }
-    if args.layout.is_some() || args.guides.is_some() {
+    if std::env::var_os("EV_DESK_LAYOUT").is_some() || std::env::var_os("EV_DESK_GUIDES").is_some()
+    {
         // the rows of the lists are built from now on with their shapes kept
         ev_draw::chunk::set_trace(true);
     }
     let (mut setup, _) = showcase::setup(STILL.params(), STILL.follows);
-    setup.window_size = args.window;
     // the Settings poses read and show files: scratch ones, in the
     // screenshots' directory, never the account's
     if let Some(dir) = &shots {
@@ -3909,7 +3921,7 @@ pub fn run(args: &Showcase) -> u8 {
             }
         })
     });
-    crate::window::run(setup, Some(Box::new(Auto::new(shots, args))), sink)
+    crate::window::run(setup, Some(Box::new(Auto::new(shots))), sink)
 }
 
 /// What `--auto-real` sends through the composer.

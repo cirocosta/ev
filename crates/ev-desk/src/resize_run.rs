@@ -10,7 +10,7 @@ use ev_ui::selection_measure::{self, DRAIN_TIMER, Report};
 use ev_ui::{EventCx, Ui};
 
 use crate::app::Desk;
-use crate::cli::{ResizeMeasure, Showcase};
+use crate::cli::Showcase;
 use crate::meter::{FrameSample, Script};
 use crate::selection_run::metrics;
 
@@ -21,10 +21,13 @@ const MAX_DRAIN: Duration = Duration::from_secs(2);
 const FRAME_LIMIT: usize = 8192;
 const MIN_RESIZE_FRAMES: usize = 3;
 
-pub fn run(args: &Showcase, measure: ResizeMeasure) -> ! {
-    if measure.continuous && !measure.trace {
-        fail("continuous resize needs --trace");
-    }
+pub fn run(args: &Showcase, capture: bool) -> ! {
+    let continuous = match std::env::var("EV_DESK_RESIZE_TRIAL").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("settled") => false,
+        Ok("continuous") if capture => true,
+        Ok("continuous") => fail("continuous resize needs EV_DESK_RESIZE_MEASURE=on"),
+        _ => fail("EV_DESK_RESIZE_TRIAL expects settled or continuous"),
+    };
     let mut params = crate::showcase::params(args);
     params.sessions = 1;
     params.replay_events = 20_000;
@@ -33,11 +36,11 @@ pub fn run(args: &Showcase, measure: ResizeMeasure) -> ! {
     let (setup, hose) = crate::showcase::setup(params, 1);
     let setup = crate::app::Setup {
         browser_url: args.browser.then(|| ev_host::BROWSER_BLANK_URL.to_owned()),
-        window_size: args.window,
         ..setup
     };
     let script = ResizeRun {
-        measure,
+        capture,
+        continuous,
         hose,
         stage: Stage::Waiting,
         resize_frames: 0,
@@ -58,7 +61,8 @@ enum Stage {
 }
 
 struct ResizeRun {
-    measure: ResizeMeasure,
+    capture: bool,
+    continuous: bool,
     hose: Arc<Firehose>,
     stage: Stage,
     resize_frames: usize,
@@ -151,7 +155,7 @@ impl Script for ResizeRun {
             if frame.tail.is_none() || !frame.following || !frame.normal() {
                 return;
             }
-            if self.measure.trace {
+            if self.capture {
                 selection_measure::start_draws(cx.window());
             }
             self.stage = Stage::Watching;
@@ -169,7 +173,7 @@ impl Script for ResizeRun {
             frame.geometry = previous.is_some_and(|p| p.size != frame.size);
             self.resize_frames += usize::from(frame.geometry);
             self.live_geometry += usize::from(frame.geometry && frame.live);
-            let enough = if self.measure.continuous {
+            let enough = if self.continuous {
                 self.live_geometry >= MIN_RESIZE_FRAMES
             } else {
                 self.resize_frames >= MIN_RESIZE_FRAMES
@@ -211,13 +215,13 @@ impl Script for ResizeRun {
             return;
         }
         let trace = selection_measure::stop();
-        report(&self.frames, trace.as_ref(), self.measure.continuous);
+        report(&self.frames, trace.as_ref(), self.continuous);
         println!("quiet before report (ns)={}", quiet.as_nanos());
         if quiet < QUIET {
             fail("live output did not settle before the report");
         }
         self.stage = Stage::Finished;
-        if !self.measure.stay {
+        if std::env::var_os("EV_DESK_RESIZE_MEASURE_STAY").is_none() {
             cx.host().quit();
         }
     }

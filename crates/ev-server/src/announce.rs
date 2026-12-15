@@ -86,7 +86,7 @@ async fn run(
         }
         let Some(interface) = interface_for(local) else {
             static MISSING_INTERFACE: Once = Once::new();
-            warn_once(
+            debug_once(
                 &MISSING_INTERFACE,
                 format_args!("no interface found for {local}"),
             );
@@ -113,10 +113,12 @@ fn interface_for(ip: IpAddr) -> Option<String> {
     })
 }
 
-/// Reports an announcement failure once per process: rounds repeat every
-/// period, and the cause rarely changes between them.
-fn warn_once(once: &Once, message: std::fmt::Arguments<'_>) {
-    once.call_once(|| eprintln!("ev: tailnet announcements: {message}"));
+fn debug_once(once: &Once, message: std::fmt::Arguments<'_>) {
+    once.call_once(|| {
+        if std::env::var("EV_TAILSCALE_DEBUG").is_ok_and(|value| value == "1") {
+            eprintln!("ev: debug: tailnet announcements: {message}");
+        }
+    });
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -126,7 +128,7 @@ fn bound_socket(local: IpAddr, interface: &str) -> io::Result<TcpSocket> {
     // do not let a vanished tailnet route fall back to the default interface.
     bind_interface(&socket, interface, local).inspect_err(|error| {
         static BIND_FAILED: Once = Once::new();
-        warn_once(
+        debug_once(
             &BIND_FAILED,
             format_args!("could not bind to {interface}: {error}"),
         );

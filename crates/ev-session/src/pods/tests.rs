@@ -1652,9 +1652,11 @@ impl Fixture {
     }
 }
 
-/// `docker` on [`docker_context`], as the server runs it.
+/// `docker` on [`docker_context`], or the program in `EV_DOCKER`, as the
+/// server runs it.
 fn docker_command(args: &[&str]) -> std::process::Command {
-    let mut command = std::process::Command::new("docker");
+    let program = std::env::var_os("EV_DOCKER").unwrap_or_else(|| "docker".into());
+    let mut command = std::process::Command::new(program);
     command.args(["--context", &docker_context()]).args(args);
     command
 }
@@ -1844,16 +1846,20 @@ fn live_docker_pods_let_the_images_own_user_run_git() {
 }
 
 /// The SSH host live tests use: `EV_SSH_TEST_HOST`, an alias that the
-/// server's ssh resolves.
+/// server's ssh, or the program in `EV_SSH`, resolves.
 fn ssh_host() -> String {
     std::env::var("EV_SSH_TEST_HOST").expect("set EV_SSH_TEST_HOST to an SSH alias")
+}
+
+fn ssh_program() -> std::ffi::OsString {
+    std::env::var_os("EV_SSH").unwrap_or_else(|| "ssh".into())
 }
 
 /// Run `script` with `sh` on the live host: whether it succeeded, and what
 /// it printed.
 fn on_host(script: &str) -> (bool, String) {
     let quoted = ev_remote::ssh::shell_quote(script);
-    let output = std::process::Command::new("ssh")
+    let output = std::process::Command::new(ssh_program())
         .args(["-o", "BatchMode=yes", "-n", "--", &ssh_host(), "sh", "-c"])
         .arg(quoted)
         .output()
@@ -2002,7 +2008,10 @@ fn live_ssh_refuses_a_host_whose_key_is_not_known() {
     let stranger = fixture.root.join("stranger-ssh");
     fs::write(
         &stranger,
-        "#!/bin/sh\nexec ssh -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null \"$@\"\n",
+        format!(
+            "#!/bin/sh\nexec '{}' -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null \"$@\"\n",
+            Path::new(&ssh_program()).display()
+        ),
     )
     .unwrap();
     fs::set_permissions(&stranger, fs::Permissions::from_mode(0o700)).unwrap();

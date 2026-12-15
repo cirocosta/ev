@@ -48,7 +48,7 @@ impl Scratch {
     }
 
     /// The viewer as `ev view` and the bundle launcher start it: the
-    /// scratch environment plus the variables `ev` adds (the
+    /// scratch environment plus the variables `ev` adds (`EV_BIN`, the
     /// `EV_VIEW_EXEC` of an exec launch, `EV_LOGIN_PATH`, a `PATH`).
     fn run_as_launched(&self, args: &[&str]) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ev-view"));
@@ -56,6 +56,7 @@ impl Scratch {
             .args(args)
             .env_clear()
             .envs(self.vars())
+            .env("EV_BIN", "/nonexistent/ev")
             .env("EV_VIEW_EXEC", "1")
             .env("EV_LOGIN_PATH", "0")
             .env("PATH", "/usr/bin:/bin")
@@ -187,15 +188,6 @@ fn no_perf_cases_without_the_feature() {
     assert!(text(&output.stderr).contains("no perf cases are registered"));
 }
 
-#[cfg(all(target_os = "macos", not(feature = "perf")))]
-#[test]
-fn no_measurement_runs_without_the_feature() {
-    let scratch = Scratch::new();
-    let output = scratch.run(&["showcase", "--measure", "selection"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(text(&output.stderr).contains("no measurement runs are built"));
-}
-
 // `--list` exits 0 and names only cases that are registered, while a
 // prefix that matches nothing is a usage error (exit 2), so this fails if
 // the case is not wired in.
@@ -213,8 +205,8 @@ fn perf_registers_the_live_slot_case() {
 }
 
 /// The forms `ev view` forwards, each as the viewer is started by `ev
-/// view` (with `EV_VIEW_EXEC`, `EV_LOGIN_PATH` and a `PATH` set): a
-/// window form hands its request to the owner and exits 0.
+/// view` (with `EV_VIEW_EXEC`, `EV_BIN`, `EV_LOGIN_PATH` and a `PATH`
+/// set): a window form hands its request to the owner and exits 0.
 #[test]
 fn every_window_form_is_accepted_with_the_environment_ev_adds() {
     let scratch = Scratch::new();

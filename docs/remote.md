@@ -215,9 +215,10 @@ other users, and does not fall back to a non-tailnet interface.
 
 To keep the Tailscale listener but stop announcements, use
 `ev serve --tailscale-announce=false` or set `"tailscale_announce": false`
-in `~/.ev/settings.json` and restart the server. The server logs a
-missing interface or an interface binding failure once. Refused or
-timed-out connections stay silent.
+in `~/.ev/settings.json` and restart the server. For troubleshooting,
+start the server with `EV_TAILSCALE_DEBUG=1` to log a missing interface
+or interface binding failure once. Refused or timed-out connections
+stay silent.
 
 ### SSH workers
 
@@ -338,7 +339,8 @@ The server drives each provider through a program on its own machine:
 `kubectl`, `docker`, or `ssh`. It places a static Linux `ev`, the worker,
 in the instance and talks to it over that program's exec channel. Nothing
 is published on the network, and any image with `sh` and the usual core
-utilities works. The server finds each program on its `PATH`.
+utilities works. To use another program, set `EV_KUBECTL`, `EV_DOCKER`, or
+`EV_SSH` in the server's environment.
 
 | Provider | Instance | Isolation that ev sets |
 | --- | --- | --- |

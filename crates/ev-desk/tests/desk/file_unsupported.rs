@@ -40,13 +40,13 @@ fn the_size_hint_shows_for_binary_and_oversized_files_only() {
         Unsupported::BinaryOrOversized,
     ] {
         let rig = refused(kind, "the server's words");
-        assert!(says(&rig, "UTF-8 text of at most 1 MB"), "{kind:?}");
+        assert!(says(&rig, "the server's file size limit"), "{kind:?}");
     }
     let rig = refused(
         Unsupported::Other,
         "file has unsupported special permissions",
     );
     assert!(says(&rig, "unsupported special permissions"));
-    assert!(!says(&rig, "UTF-8 text of at most 1 MB"));
+    assert!(!says(&rig, "the server's file size limit"));
     assert!(!says(&rig, "Retry"), "nothing to retry");
 }

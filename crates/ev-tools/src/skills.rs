@@ -25,6 +25,23 @@ pub struct Discovery {
     pub warnings: Vec<String>,
 }
 
+/// The name at the start of the text after a '$', or empty if none.
+/// The composer must only suggest names the session will recognize.
+pub fn mention_name(text: &str) -> &str {
+    if !text
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+    {
+        return "";
+    }
+    let end = text
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        .count();
+    &text[..end]
+}
+
 pub fn discover(cwd: &Path, home: &Path, config: &Path, managed: bool) -> Discovery {
     let mut found = Discovery::default();
     let cwd = match fs::canonicalize(cwd) {

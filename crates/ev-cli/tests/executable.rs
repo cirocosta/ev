@@ -1397,7 +1397,11 @@ fn scratch_cli_starts_server_runs_streamed_turn_and_stops_without_losing_session
         let server = guard(root);
         let client = &server.0;
         let mut ask = command(root);
-        ask.stdin(Stdio::null()).args(input);
+        ask.env_remove("EV_PROVIDER")
+            .env_remove("EV_MODEL")
+            .env_remove("EV_EFFORT")
+            .stdin(Stdio::null())
+            .args(input);
         let answer = checked(bounded(ask));
         assert_eq!(
             String::from_utf8(answer.stdout).unwrap().trim(),
@@ -1527,7 +1531,7 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
     let provider = fixture_provider(root, "fixture answer", 2);
     checked(bounded({
         let mut c = command(root);
-        c.args([
+        c.env("EV_ROUTINES", "off").args([
             "ask",
             "--provider",
             "fixture",
@@ -3789,6 +3793,9 @@ fn show_reads_a_closed_session() {
     assert_eq!(listed(&server.0, &id).status, "closed");
     let before = journal(root, &id);
 
+    // show can start a missing server to read history.
+    checked(run(root, &["stop"]));
+    assert!(server.0.info().is_err());
     let shown = checked(show(root, &[&id]));
     assert_eq!(shown.stdout, asked.stdout);
     assert_eq!(String::from_utf8_lossy(&shown.stderr), "");
@@ -4175,8 +4182,11 @@ fn replaying_server(
     session: &str,
     status: &'static str,
     events: String,
+    api: u32,
 ) -> Arc<Mutex<Vec<String>>> {
-    let (listener, info, sessions) = fixture_server(root, session);
+    let (listener, _, sessions) = fixture_server(root, session);
+    // Reading history must leave a different build serving its clients.
+    let info = json!({"api":api, "build":"other-build"}).to_string();
     let exact = format!("GET /v1/sessions/{session}");
     let row = serde_json::from_str::<Vec<Value>>(&sessions)
         .unwrap()
@@ -4194,6 +4204,7 @@ fn replaying_server(
             let request = request.trim_end().trim_end_matches(" HTTP/1.1");
             let (status, body) = match request {
                 "GET /v1/info" => ("200 OK", info.as_str()),
+                "GET /v1/machines" => ("200 OK", r#"[{"name":"here","self":true}]"#),
                 "GET /v1/sessions" => ("200 OK", sessions.as_str()),
                 request if request == exact => ("200 OK", row.as_str()),
                 request if request.starts_with(&route) => (status, events.as_str()),
@@ -4214,6 +4225,29 @@ fn replaying_server(
     asked
 }
 
+#[test]
+fn session_listing_reuses_a_compatible_server_without_testing_for_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned(), ev_protocol::API);
+    let output = checked(run(root, &["sessions"]));
+    assert!(String::from_utf8_lossy(&output.stdout).contains(id));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "GET /v1/info",
+            "GET /v1/info",
+            "GET /v1/machines",
+            "GET /v1/sessions"
+        ]
+    );
+    asked.lock().unwrap().clear();
+    checked(run(root, &["sessions", "--remote", "local"]));
+    assert_eq!(*asked.lock().unwrap(), ["GET /v1/info", "GET /v1/sessions"]);
+}
+
 /// Showing a session asks the server for its events and nothing more: no
 /// command claims the session or sends it input.
 #[test]
@@ -4222,7 +4256,13 @@ fn show_only_reads_the_events() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
-    let asked = replaying_server(root, &id, "200 OK", format!("{journal}{LIVE}\n"));
+    let asked = replaying_server(
+        root,
+        &id,
+        "200 OK",
+        format!("{journal}{LIVE}\n"),
+        ev_protocol::API,
+    );
     let shown = checked(show(root, &[&id]));
     assert_eq!(String::from_utf8_lossy(&shown.stdout), "fixture answer\n");
     assert_eq!(
@@ -4233,17 +4273,51 @@ fn show_only_reads_the_events() {
             format!("GET /v1/sessions/{id}/events?after=0"),
         ]
     );
+    asked.lock().unwrap().clear();
+    let shown = checked(show(
+        root,
+        &["--remote", "here", "--transcript", "--last", "5", &id],
+    ));
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("fixture answer"));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "GET /v1/info".to_owned(),
+            "GET /v1/machines".to_owned(),
+            format!("GET /v1/sessions/{id}"),
+            format!("GET /v1/sessions/{id}/events?after=0"),
+        ]
+    );
 }
 
 #[test]
-fn show_rejects_invalid_turn_limits_before_contacting_the_server() {
+fn show_refuses_an_incompatible_server_without_replacing_it() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
     let id = "0123456789abcdef0123456789abcdef";
-    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned());
+    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned(), ev_protocol::API + 1);
+    let shown = show(root, &["--transcript", "--last", "5", id]);
+    assert_eq!(shown.status.code(), Some(1));
+    assert_eq!(shown.stdout, b"");
+    assert!(String::from_utf8_lossy(&shown.stderr).contains("local server speaks API"));
+    assert_eq!(*asked.lock().unwrap(), ["GET /v1/info"]);
+}
+
+#[test]
+fn show_rejects_invalid_views_and_turn_limits_before_contacting_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned(), ev_protocol::API);
     for (args, expected) in [
         (&[id, "--last", "1"][..], "--last requires --transcript"),
+        (&[id, "--plain"], "--plain requires --transcript"),
+        (
+            &[id, "--transcript", "--plain", "--json"],
+            "--plain and --json",
+        ),
         (
             &[id, "--answer", "--last=2"],
             "--last requires --transcript",
@@ -4316,7 +4390,7 @@ fn show_fails_when_the_events_do_not_come_whole() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         local_home(root);
-        let asked = replaying_server(root, &id, status, events);
+        let asked = replaying_server(root, &id, status, events, ev_protocol::API);
         for flags in [&[][..], &["--transcript", "--last", "1"]] {
             let shown = show(root, &[flags, &[&id]].concat());
             let stderr = String::from_utf8_lossy(&shown.stderr);
@@ -4589,7 +4663,9 @@ fn show_fails_as_the_ask_of_a_failed_turn_did() {
 /// A server on the socket of the state under `root` whose timing route
 /// answers with `readings` in turn, starting again after the last.
 fn timing_server(root: &Path, readings: Vec<String>) {
-    let (listener, info, _) = fixture_server(root, "unused");
+    let (listener, _, _) = fixture_server(root, "unused");
+    // a monitor must leave the compatible server whose counters it reads in place.
+    let info = json!({"api":ev_protocol::API,"build":"other-build"}).to_string();
     std::thread::spawn(move || {
         let mut next = 0;
         for socket in listener.incoming() {

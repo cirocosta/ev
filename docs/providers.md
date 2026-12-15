@@ -136,8 +136,9 @@ background hourly budget is exhausted; try again later or raise its budget
 ```
 
 To turn the role off, disable **Background** under **Settings >
-Defaults**, or set `defaults.background.enabled` to `false` with `PUT
-/v1/providers/defaults`. To raise the budget, change
+Defaults**, set `defaults.background.enabled` to `false` with `PUT
+/v1/providers/defaults`, or start the server with `EV_ROUTINES=off`,
+which also disables `decisions`. To raise the budget, change
 `defaults.background.budget`.
 
 The same thread can ask Jev about ordinary finished turns using the
@@ -410,10 +411,17 @@ connection. It is not a complete file:
 }
 ```
 
-### Environment
+### Environment overrides
+
+These variables, set in the server's environment, apply over the saved
+assignments without changing `providers.json`.
 
 | Variable | Effect |
 | --- | --- |
+| `EV_PROVIDER` | Sets the `work` connection. If it differs from the saved one, the `work` model becomes that connection's first model. |
+| `EV_MODEL` | Sets the `work` model |
+| `EV_EFFORT` | Sets the `work` effort |
+| `EV_ROUTINES=off` | Disables the `background` and `decisions` roles |
 | `EV_HOME` | Moves the configuration directory |
 | `CODEX_HOME` | Moves the directory that holds the Codex CLI login |
 

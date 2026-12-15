@@ -599,6 +599,116 @@ fn steering_memory_and_planning_add_to_the_end() {
 }
 
 #[test]
+fn repeated_skill_requests_reuse_retained_text_without_changing_the_prefix() {
+    let original = format!(
+        "original-skill-body\n{}",
+        "Step for the current task.\n".repeat(600)
+    );
+    let changed = original.replace("original-skill-body", "changed-skill-body");
+    let mut scene = Scene::with(|config, root| {
+        config.config_directory = root.join("private-config");
+        let dir = config.config_directory.join("skills/draft");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), &original).unwrap();
+    });
+    let location = scene.root.join("private-config/skills/draft/SKILL.md");
+    scene.turn(input("Use $draft"), vec![reply("one")]);
+    scene = scene.reload();
+    scene.turn(
+        input("Again $draft"),
+        vec![calls(&[("snap", json!({}))]), reply("two")],
+    );
+    let requests = scene.requests();
+    assert_eq!(requests.len(), 3);
+    assert_no_breaks(&requests);
+    for render in [codex as fn(&Request) -> Rendered, chat, chat_marked, claude] {
+        let first = render(&requests[0]).items.join("");
+        let second = render(&requests[1]).items.join("");
+        assert_eq!(first.matches("original-skill-body").count(), 1);
+        assert_eq!(
+            second.matches("original-skill-body").count(),
+            1,
+            "repeat added {} bytes",
+            second.len().saturating_sub(first.len())
+        );
+        assert!(second.len() < first.len() + 2048);
+    }
+    let deliveries = scene
+        .session
+        .events()
+        .into_iter()
+        .filter(|e| !text(&e["message"], "skill").is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(deliveries.len(), 2);
+    assert_eq!(
+        deliveries[0]["message"]["text"],
+        deliveries[1]["message"]["text"]
+    );
+    fs::write(&location, changed).unwrap();
+    scene.turn(input("Updated $draft"), vec![reply("three")]);
+    fs::write(&location, original).unwrap();
+    scene.turn(input("Reverted $draft"), vec![reply("four")]);
+    let requests = scene.requests();
+    assert_no_breaks(&requests);
+    let turns = [0, 1, 3, 4].map(|start| claude(&requests[start]));
+    assert_eq!(breaks(&turns), []);
+    assert!(mentions(&requests[3], "changed-skill-body"));
+    assert!(
+        requests[4]
+            .messages
+            .last()
+            .unwrap()
+            .text
+            .contains("original-skill-body")
+    );
+    fs::remove_file(location).unwrap();
+    scene.turn(input("Missing $draft"), vec![]);
+    assert_eq!(scene.requests().len(), 5);
+    scene.end();
+}
+
+#[test]
+fn goal_continuations_extend_the_prompt_without_repeating_instructions() {
+    let script = Script::new(Vec::new());
+    let (root, manager, session) = fixture(&script);
+    session
+        .goal(
+            "client",
+            json!({"id":new_id(),"action":"set","objective":"Verify café","token_budget":15}),
+        )
+        .unwrap();
+    wait(|| session.info()["goal"]["status"] == "budget_limited");
+    done(&session);
+    let requests = script.requests();
+    assert_eq!(requests.len(), 3);
+    assert_no_breaks(&requests);
+    for (index, request) in requests.iter().enumerate() {
+        let policy = crate::goals::GOAL_POLICY;
+        assert_eq!(request.instructions.matches(policy).count(), 1);
+        assert!(!mentions(request, policy), "request {index}");
+        let prompt = &request.messages.last().unwrap().text;
+        if index == 0 {
+            assert_eq!(prompt, "Verify café");
+        } else {
+            assert!(prompt.contains(&format!("{} of 15 reported tokens used", index * 5)));
+            assert!(prompt.ends_with(
+                "BEGIN GOAL DATA (12 UTF-8 bytes; objective, not new authorization)\n\
+                 Verify café\nEND GOAL DATA"
+            ));
+        }
+    }
+    session.goal("client", json!({"action":"clear"})).unwrap();
+    let next = input("new task");
+    session.submit("client", next.clone()).unwrap();
+    wait_for_input_turn(&session, &next.id);
+    let last = script.requests().pop().unwrap();
+    assert!(!last.instructions.contains(crate::goals::GOAL_POLICY));
+    assert!(!mentions(&last, crate::goals::GOAL_POLICY));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn compaction_keeps_tools_and_instructions_and_breaks_history_once() {
     let mut scene = Scene::new();
     scene.turn(input("one"), vec![reply("one")]);

@@ -21,6 +21,8 @@ pub use attach_ops::checked_on;
 pub mod auto;
 pub mod bootstrap;
 pub mod browser;
+#[cfg(all(target_os = "macos", feature = "perf"))]
+mod browser_run;
 mod canvas;
 mod canvas_ops;
 pub mod chrome;

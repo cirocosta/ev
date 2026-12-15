@@ -10,8 +10,8 @@ Use the same visible display and window size for both runs.
 
 ```sh
 cargo build --release -p ev-desk --features perf
-target/release/ev-view showcase --measure selection
-target/release/ev-view showcase --measure selection --trace
+EV_DESK_SELECTION_MEASURE=off target/release/ev-view showcase
+EV_DESK_SELECTION_MEASURE=on target/release/ev-view showcase
 ```
 
 The fixture drags across history while a second visible pane follows its
@@ -21,10 +21,10 @@ its earliest reported Metal presentation. It counts effective inputs that
 never produced a new paint separately from missing drawable reports. The
 timing starts on the synthetic input producer and ends at Metal's drawable
 timestamp. It omits hardware input, window-server input delivery and scanout
-measurement. Add `--stay` to leave the window open after the report for a
-visual check.
+measurement. Set `EV_DESK_SELECTION_MEASURE_STAY=1` to leave the window open
+after the report for a visual check.
 
-Add `--edge top` to both runs to start lower in the feed,
+Set `EV_DESK_SELECTION_EDGE=top` in both runs to start lower in the feed,
 then hold the pointer above the viewport until the selection reaches the
 top. This run checks the final scroll position and exact selected text.
 The trace separately reports display gaps and application-to-display
@@ -36,13 +36,14 @@ lock is part of atlas time. For a resize transaction, the wait for scheduling
 is measured separately. Commit entry to reported display includes GPU
 execution and display scheduling.
 
-To measure a file completion during the same drag, add `--mail hold` for
-the control or `--mail deliver` for the pressure run. Both stage the same
+To measure a file completion during the same drag, set
+`EV_DESK_SELECTION_MAIL=hold` for the control or
+`EV_DESK_SELECTION_MAIL=deliver` for the pressure run. Both stage the same
 hidden text tab. The pressure run releases a synthetic 1 MB file through the
 usual Desk inbox halfway through input. The report verifies the version, byte
 count, and adoption during the drag, and shows costs for the adopting frame.
 
-From the checkout, add `--persist hold` or `--persist write` for a
+From the checkout, set `EV_DESK_SELECTION_PERSIST=hold` or `write` to add a
 private seeded workbench. Both modes use fresh records under
 `.agi.local/selection-persist`. The write case changes a hidden draft twice and
 verifies successful background enqueues during the drag. The report checks
@@ -56,24 +57,26 @@ window with a streaming feed, then drag its native window edge after
 the command prints `ready`.
 
 ```sh
-target/release/ev-view showcase --window 1000x650 --measure resize --trace
+EV_DESK_WINDOW=1000x650 EV_DESK_RESIZE_MEASURE=on target/release/ev-view showcase
 ```
 
 The default trial checks the settled size after at least three geometry
 frames. A short gesture can end before the first frame draws its new size.
 Repeat the gesture if the command asks for another resize.
 
-For continuous tracking, add `--trial continuous` and keep `--trace`.
-Drag an edge slowly, pause with the button held while output advances,
-then release. The trial requires at least
+For continuous tracking, add `EV_DESK_RESIZE_TRIAL=continuous` and keep
+`EV_DESK_RESIZE_MEASURE=on`. Drag an edge slowly, pause with the button
+held while output advances, then release. The trial requires at least
 three geometry frames from one native gesture with Metal presentation
 timestamps before release, and feed progress at a held size. It reports
 tracking presentation gaps separately from the settled presentation.
 
-Leave out `--trace` for frame timing without the detailed draw trace, and
-add `--stay` to inspect the final window.
+Use `EV_DESK_RESIZE_MEASURE=off` for frame timing without the detailed
+draw trace, and `EV_DESK_RESIZE_MEASURE_STAY=1` to inspect the final window.
 
 ## Native covered capture and reveal
+
+Run this in the [toolkit repository](https://github.com/cirocosta/ev-ui).
 
 ```sh
 cargo run --locked --release -p ev-ui --features perf --example covered_capture
@@ -95,7 +98,7 @@ presentation or provide native screenshots. Use a visible Mac for those:
 
 ```sh
 cargo build --locked --release -p ev-desk --features perf
-target/release/ev-view showcase --window 1500x780 \
+EV_DESK_WINDOW=1500x780 target/release/ev-view showcase \
   --sessions 40 --follows 2 --replay 300 --events 50 --summary-changes 0
 ```
 
@@ -132,17 +135,15 @@ boundary rather than assuming identical font metrics.
 
 Spacing is declared in `theme.rs`, `chrome/metrics.rs` and the padding,
 gap and inset calls across `ev-desk`. The [component gallery](component-gallery.md)
-compares real widgets. These options of `showcase --auto` work on any
-pose and cost nothing when off.
+compares real widgets. These showcase options work on any pose and cost
+nothing when off.
 
-- `--only NAME[,NAME]` takes only the poses whose names contain one of
-  the fragments, and skips the measured phases.
-- `--layout DIR` writes `DIR/<pose>.json` for each pose: the laid-out
+- `EV_DESK_LAYOUT=DIR` writes `DIR/<pose>.json` for each pose: the laid-out
   tree after the pose settled. Per node: index, parent, kind, label,
   rectangle in window points, padding, gap, direction, flags (`hit`,
   `focus`, `clip`, `scroll`, `float`), and for text its content (cut to
   80 characters), first baseline, font size, line height and line count.
-  The format is in `crates/ev-ui/src/dump.rs`.
+  The toolkit documents the format in `crates/ev-ui/src/dump.rs`.
   Virtual lists (the feed, the sidebar's session list) draw retained
   rows, not nodes. While a pose is dumped or guided, each list reports
   what it showed, and the dump lists it after the table's nodes. Such a
@@ -154,7 +155,7 @@ pose and cost nothing when off.
   `image`. Children of a row are sorted from top to bottom, and only what
   reaches the list's viewport is listed. The tab strip, the palette and
   the other lists made of nodes need none of this.
-- `--guides boxes,padding,gaps,baselines,grid,lefts` (or `1` for all)
+- `EV_DESK_GUIDES=boxes,padding,gaps,baselines,grid,lefts` (or `1` for all)
   paints guides over the pose: container outlines, padding as a green
   tint, the space between siblings as an orange tint, text baselines as
   red hairlines, blue ticks at the left edge of each text line inside a
@@ -163,8 +164,8 @@ pose and cost nothing when off.
   under the other, so the ruler is 7 points wide). List one name to see one thing at a time.
 
 ```sh
-cargo run --release -p ev-desk -- showcase --auto --screenshot /tmp/shots \
-  --only dense-feed --layout /tmp/dumps --guides 1
+EV_DESK_SHOTS=dense-feed EV_DESK_LAYOUT=/tmp/dumps EV_DESK_GUIDES=1 \
+  cargo run --release -p ev-desk -- showcase --auto --screenshot /tmp/shots
 ```
 
 `scripts/desk-layout.py` (standard library; run it with `python3 -I`)

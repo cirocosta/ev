@@ -269,9 +269,10 @@ Mermaid block out on a worker with the viewer's fonts and rasterizes it
 in tiles, only those near the view. A diagram that does not parse shows
 its source with the reason. [svg.rs](../crates/ev-raster/src/svg.rs)
 validates and rasterizes an SVG block on a worker, and the result shows at
-most 600 logical pixels tall. Two behaviors of the previous viewer are not
-built yet: scaling a wide diagram to 75 percent before it scrolls
-sideways, and switching a block between the drawing and its source.
+most 600 logical pixels tall. In file previews, Mermaid and SVG use the
+pane width with a small gutter. Mermaid scales down to no less than 75
+percent before it needs sideways scrolling. **Source** shows the fence's
+text; **Diagram** switches back.
 
 ## Related
 

@@ -145,8 +145,8 @@ impl Harness {
 
     fn pump(&mut self) {
         for _ in 0..400 {
-            self.script.wake_pending();
             self.pool.run_pending(usize::MAX);
+            self.script.wake_pending();
             if !self.script.frame(self.window) {
                 return;
             }
@@ -173,7 +173,7 @@ impl Harness {
     }
 
     fn probe(&mut self, n: usize) -> ProbeResult {
-        let mut auto = Auto::new(None, &crate::cli::Showcase::default());
+        let mut auto = Auto::new(None);
         auto.stage = Stage::Shot {
             n,
             ready: 20,

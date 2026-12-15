@@ -14,8 +14,7 @@ use ev_protocol::FileContent;
 
 use crate::request::{RequestError, client_error_text};
 
-/// The most bytes of text the server reads or saves.
-pub const MAX_FILE_BYTES: usize = 1 << 20;
+pub use ev_protocol::MAX_FILE_BYTES;
 
 /// Why the server does not serve a file as text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +114,7 @@ pub(crate) fn read_error(error: &Error) -> FileReadError {
                 Unsupported::BinaryOrOversized
             } else if message.contains("UTF-8") {
                 Unsupported::Binary
-            } else if message.contains("at most 1 MB") {
+            } else if message.contains("at most 1 MB") || message.contains("at most 2.5 MiB") {
                 Unsupported::Oversized
             } else {
                 Unsupported::Other
@@ -165,19 +164,23 @@ mod tests {
 
     #[test]
     fn the_servers_words_become_kinds() {
-        let kind = |text| match read_error(&refused("invalid", text)) {
+        let kind = |text: &str| match read_error(&refused("invalid", text)) {
             FileReadError::Unsupported { kind, .. } => kind,
             other => panic!("{other:?}"),
         };
         assert_eq!(kind("file must contain UTF-8 text"), Unsupported::Binary);
-        assert_eq!(
-            kind("file must be UTF-8 text of at most 1 MB"),
-            Unsupported::BinaryOrOversized
-        );
-        assert_eq!(
-            kind("file must be a regular text file of at most 1 MB"),
-            Unsupported::Oversized
-        );
+        for limit in ["1 MB", "2.5 MiB"] {
+            assert_eq!(
+                kind(&format!("file must be UTF-8 text of at most {limit}")),
+                Unsupported::BinaryOrOversized
+            );
+            assert_eq!(
+                kind(&format!(
+                    "file must be a regular text file of at most {limit}"
+                )),
+                Unsupported::Oversized
+            );
+        }
         assert_eq!(
             kind("file has unsupported special permissions"),
             Unsupported::Other

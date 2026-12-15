@@ -218,6 +218,8 @@ pub struct Providers {
     pub audit: String,
     /// "Model: ..." for the realtime role.
     pub realtime_model: String,
+    /// "Environment overrides: ...".
+    pub overrides: String,
     asked: bool,
     ticket: u64,
     recovery: Option<Recovery>,
@@ -627,6 +629,14 @@ impl Providers {
             String::new()
         } else {
             format!("Model: {model}")
+        };
+        self.overrides = if snap.overrides.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "Environment overrides: {}. Saved defaults below may differ from effective settings.",
+                snap.overrides.join(", ")
+            )
         };
     }
 

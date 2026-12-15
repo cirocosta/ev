@@ -61,7 +61,7 @@ create_bundle() {
 }
 
 main() {
-    local root target bundle=
+    local root target profile bundle=
     root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
     cd "$root"
     [ "$#" = 0 ] || die 2 'usage: scripts/install.sh'
@@ -73,6 +73,7 @@ main() {
 
     bin=${BINDIR:-"$HOME/.cargo/bin"}
     target=${CARGO_TARGET_DIR:-target}
+    profile=${CLI_PROFILE:-release}
     mkdir -p "$bin"
     bin=$(CDPATH= cd -- "$bin" && pwd)
     trap cleanup EXIT
@@ -84,9 +85,11 @@ main() {
         auto_artifacts=$artifacts
     fi
     if [ -n "$artifacts" ]; then bundle=$(create_bundle); fi
-    EV_WORKER_BUNDLE_ID="$bundle" cargo build --release -p ev-cli
+    EV_WORKER_BUNDLE_ID="$bundle" cargo build --profile "$profile" -p ev-cli
+    # Cargo uses debug/ for both built-in development profiles.
+    case "$profile" in dev | test) profile=debug ;; esac
     stage=$(mktemp "$bin/.ev-install.XXXXXX")
-    install -m 0755 "$target/release/ev" "$stage"
+    install -m 0755 "$target/$profile/ev" "$stage"
     mv -f "$stage" "$bin/ev"
     # only an installed ev may retire the bundles before its own.
     if [ -n "$bundle" ]; then worker_bundle --prune "$bin" "$bundle"; fi

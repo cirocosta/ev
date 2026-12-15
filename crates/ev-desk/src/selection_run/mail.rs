@@ -110,14 +110,13 @@ pub(super) struct Trial {
 }
 
 impl Trial {
-    /// The trial `--mail` asks for: `Some(true)` delivers the file during
-    /// the drag, `Some(false)` holds it, `None` stages nothing.
-    pub(super) fn configure(
-        setup: &mut Setup,
-        firehose: &Arc<Firehose>,
-        deliver: Option<bool>,
-    ) -> Option<Self> {
-        let deliver = deliver?;
+    pub(super) fn configure(setup: &mut Setup, firehose: &Arc<Firehose>) -> Option<Self> {
+        let deliver = match std::env::var("EV_DESK_SELECTION_MAIL").as_deref() {
+            Err(std::env::VarError::NotPresent) => return None,
+            Ok("hold") => false,
+            Ok("deliver") => true,
+            _ => fail("EV_DESK_SELECTION_MAIL expects hold or deliver"),
+        };
         let session = firehose.key(0).expect("left fixture session").clone();
         let (reply, receive) = oneshot::channel();
         let mut content = LINE.repeat(LINES);

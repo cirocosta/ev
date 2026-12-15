@@ -66,8 +66,8 @@ and listings are seeded locally; this is an appearance specimen, not OS input
 or recursive discovery.
 
 ```sh
-cargo run -p ev-desk -- showcase --auto --screenshot target/explorer-find \
-  --only 393-explorer-find-light,394-explorer-find-dark
+EV_DESK_SHOTS=393-explorer-find-light,394-explorer-find-dark \
+  cargo run -p ev-desk -- showcase --auto --screenshot target/explorer-find
 ```
 
 For captures without a foreground window on macOS, the explicit test uses
@@ -88,10 +88,10 @@ draft and the real Details editor. The failure is seeded locally and
 persists across redraws. The poses send no save request.
 
 ```sh
-cargo run -p ev-desk -- showcase --auto --screenshot target/ev-details \
-  --only 391-details-title-edit-dark,392-details-title-error-light
+EV_DESK_SHOTS=391-details-title-edit-dark,392-details-title-error-light \
+  cargo run -p ev-desk -- showcase --auto --screenshot target/ev-details
 ```
 
-Add `64-details-idle-light,65-details-idle-dark` to `--only` for the
+Add `64-details-idle-light,65-details-idle-dark` to the filter for the
 idle page and `68-details-goal-light,69-details-goal-dark` for the page
 with a goal.

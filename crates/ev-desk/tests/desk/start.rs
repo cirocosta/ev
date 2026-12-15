@@ -703,8 +703,10 @@ fn source_only_start_opens_without_waiting_on_or_sending_a_saved_draft() {
     rig.type_text("@https://acme.atlassian.net/browse/APP-42 ");
     nothing_created(&ledger);
     rig.click_label("Start");
-    rig.settle("source-only setup is pending", |desk| {
+    // the pending row can paint before the worker records the request.
+    rig.settle("source-only setup is pending and submitted", |desk| {
         desk.pending_setup_shown("Preparing workspace")
+            && !ledger.volumes.lock().unwrap().is_empty()
     });
     assert!(created(&ledger).is_empty());
     let id = {

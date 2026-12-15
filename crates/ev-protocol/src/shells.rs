@@ -35,6 +35,8 @@ pub struct ShellObservation {
     pub output: Option<ShellOutput>,
     pub running: Option<bool>,
     pub exit_code: Option<i64>,
+    /// The shell flagged failure-like text despite reporting exit zero.
+    pub output_warning: bool,
     pub truncated: bool,
 }
 
@@ -56,6 +58,8 @@ struct Parsed<'a> {
     id: Cow<'a, str>,
     #[serde(borrow)]
     output: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    warning: Option<&'a serde_json::value::RawValue>,
     running: Option<bool>,
     exit_code: Option<i64>,
     #[serde(default)]
@@ -64,6 +68,7 @@ struct Parsed<'a> {
 
 struct Observation {
     output: ShellOutput,
+    output_warning: bool,
     running: Option<bool>,
     exit_code: Option<i64>,
     truncated: bool,
@@ -72,6 +77,19 @@ struct Observation {
 impl Shells {
     pub fn process(&self, at: ShellLocation) -> Option<&ShellProcess> {
         self.processes.get(self.locations.get(&at)?)
+    }
+
+    /// A reader that only needs process metadata can drop the output just
+    /// indexed. This is local to the reader and leaves revisions unchanged.
+    pub fn release_output(&mut self, at: ShellLocation, seq: u64) {
+        if let Some(origin) = self.locations.get(&at)
+            && let Some(process) = self.processes.get_mut(origin)
+            && let Some(last) = process.observations.last_mut()
+            && last.at == at
+            && last.seq == seq
+        {
+            last.output = None;
+        }
     }
 
     /// Processes observed running at least once, including those later completed.
@@ -203,6 +221,7 @@ fn decode(
         Some((
             Parsed {
                 id,
+                warning,
                 running,
                 exit_code,
                 truncated,
@@ -213,6 +232,12 @@ fn decode(
             Some(id),
             output.map(|output| Observation {
                 output,
+                // Read only the presence of a nonempty string, without
+                // retaining advice or rejecting an unknown warning shape.
+                output_warning: running == Some(false)
+                    && exit_code == Some(0)
+                    && warning
+                        .is_some_and(|raw| matches!(raw.get().as_bytes(), [b'"', _, .., b'"'])),
                 running,
                 exit_code,
                 truncated,
@@ -266,6 +291,9 @@ fn decode(
             seq,
             running,
             exit_code,
+            output_warning: running == Some(false)
+                && exit_code == Some(0)
+                && json.as_ref().is_some_and(|j| j.output_warning),
             truncated,
             output: json.map(|j| j.output),
         },
@@ -278,8 +306,8 @@ mod tests {
 
     use serde::Deserialize;
 
-    use super::{ShellObservation, decode};
-    use crate::{Facts, ShellFacts, ToolResult};
+    use super::{ShellObservation, Shells, decode};
+    use crate::{Facts, ShellFacts, ToolCall, ToolResult};
 
     // the two-pass decoding that the single pass replaced, kept to show
     // both accept and refuse the same results with the same observation.
@@ -292,6 +320,7 @@ mod tests {
         #[derive(Deserialize)]
         struct Observation {
             output: String,
+            warning: Option<serde_json::Value>,
             running: Option<bool>,
             exit_code: Option<i64>,
             #[serde(default)]
@@ -341,6 +370,16 @@ mod tests {
                 seq: 1,
                 running,
                 exit_code,
+                output_warning: running == Some(false)
+                    && exit_code == Some(0)
+                    && json.as_ref().is_some_and(|j| {
+                        j.running == Some(false)
+                            && j.exit_code == Some(0)
+                            && j.warning
+                                .as_ref()
+                                .and_then(serde_json::Value::as_str)
+                                .is_some_and(|s| !s.is_empty())
+                    }),
                 truncated,
                 output: json.map(|j| j.output.into()),
             },
@@ -367,9 +406,47 @@ mod tests {
     }
 
     #[test]
+    fn only_the_latest_matching_observation_loses_its_output() {
+        let mut shells = Shells::default();
+        let run = ToolCall {
+            name: "shell".into(),
+            arguments: serde_json::json!({"command":"cargo test"}),
+            ..Default::default()
+        };
+        let poll = ToolCall {
+            name: "shell".into(),
+            arguments: serde_json::json!({"action":"poll","id":"sh1"}),
+            ..Default::default()
+        };
+        let first = result(
+            r#"{"id":"sh1","running":true,"output":"start"}"#,
+            None,
+            false,
+        );
+        let last = result(r#"{"id":"sh1","exit_code":7,"output":"end"}"#, None, false);
+        shells.register((1, 0), &run);
+        shells.result((1, 0), 4, &run, &first);
+        shells.register((1, 1), &poll);
+        shells.result((1, 1), 6, &poll, &last);
+        let mut expected = shells.clone();
+        shells.release_output((1, 0), 4);
+        shells.release_output((1, 0), 6);
+        shells.release_output((1, 1), 4);
+        assert_eq!(shells, expected);
+        shells.release_output((1, 1), 6);
+        expected.processes.get_mut(&(1, 0)).unwrap().observations[1].output = None;
+        assert_eq!(shells, expected);
+    }
+
+    #[test]
     fn single_pass_matches_two_pass_decoding() {
         let texts = [
             r#"{"id":"sh1","running":false,"exit_code":0,"output":"a\nb"}"#,
+            r#"{"id":"sh1","running":false,"exit_code":0,"output":"a","warning":"check"}"#,
+            r#"{"id":"sh1","running":false,"exit_code":0,"output":"a","warning":""}"#,
+            r#"{"id":"sh1","running":false,"exit_code":0,"output":"a","warning":{}}"#,
+            r#"{"id":"sh1","running":true,"exit_code":0,"output":"a","warning":"check"}"#,
+            r#"{"id":"sh1","running":false,"exit_code":1,"output":"a","warning":"check"}"#,
             r#"{"exit_code":0,"id":"sh1","output":"x","running":true,"truncated":true}"#,
             r#"{"id":"sh1","output":null,"exit_code":1}"#,
             r#"{"id":"sh1","exit_code":1}"#,
@@ -394,6 +471,11 @@ mod tests {
             Some(ShellFacts {
                 id: "sh1".into(),
                 exit_code: Some(0),
+                ..ShellFacts::default()
+            }),
+            Some(ShellFacts {
+                id: "sh1".into(),
+                exit_code: Some(1),
                 ..ShellFacts::default()
             }),
             Some(ShellFacts {

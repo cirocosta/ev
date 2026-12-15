@@ -1481,6 +1481,8 @@ pub struct Session {
     subscriber_walk: session_perf::SubscriberWalk,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
+    /// Optional decoder help, used only after releasing the owner lock.
+    skill_matches: Mutex<ev_protocol::authority::SkillMatches>,
     blob_lock: Mutex<()>,
     memory_edits: Mutex<()>,
     lifecycle: Mutex<()>,
@@ -1739,6 +1741,7 @@ impl Session {
             subscriber_walk: session_perf::SubscriberWalk::default(),
             config: manager.config.clone(),
             tools: OnceLock::new(),
+            skill_matches: Mutex::default(),
             blob_lock: Mutex::new(()),
             checkpoint: Mutex::new(()),
             pod_pending: AtomicBool::new(false),

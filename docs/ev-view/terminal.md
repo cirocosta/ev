@@ -52,6 +52,7 @@ The server starts `$SHELL -l` (a login shell), or `/bin/sh -l` when
 | `COLORTERM` | `truecolor` |
 | `TERM_PROGRAM` | `ev` |
 | `TERM_PROGRAM_VERSION` | The server's version |
+| `EV_TERM` | `1` |
 | `EV_SESSION` | The session ID |
 
 ## Open and close

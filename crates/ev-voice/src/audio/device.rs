@@ -184,7 +184,7 @@ impl Device {
         {
             drop(capture_tx);
             let _ = cancel;
-            Err("voice audio devices are supported only on macOS".into())
+            Err("voice audio devices are supported only on macOS; use a WAV input and --voice-output=none on this machine".into())
         }
         #[cfg(target_os = "macos")]
         {

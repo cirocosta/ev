@@ -176,7 +176,7 @@ impl Service {
     pub async fn control(&self, client: &str, control: Control) -> Result<VoiceState, ServerError> {
         if control.action == "start" {
             let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-            let config = self.remote_config().await?;
+            let mut config = self.remote_config().await?;
             let mut current = self.current.lock().await;
             if self.generation.load(Ordering::Acquire) != generation {
                 return Err(ServerError::conflict(
@@ -203,6 +203,15 @@ impl Service {
                     "voice start was superseded by another control",
                 ));
             }
+            config.audio = ev_voice::audio::device::Config {
+                input: std::env::var_os("EV_VOICE_INPUT")
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from),
+                output: std::env::var_os("EV_VOICE_OUTPUT")
+                    .filter(|s| !s.is_empty() && s != "none")
+                    .map(PathBuf::from),
+                discard_output: std::env::var_os("EV_VOICE_OUTPUT").is_some_and(|s| s == "none"),
+            };
             let owner = Arc::new(VoiceOwner::new(config));
             let receiver = owner.subscribe();
             let sender = self.frames.clone();

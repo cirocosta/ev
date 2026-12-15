@@ -113,8 +113,8 @@ impl Window {
     pub fn draw(&mut self) {
         self.script.send(self.id, Event::Visibility(true));
         for _ in 0..64 {
-            self.script.wake_pending();
             self.script.handler().app().cx.pool.run_pending(usize::MAX);
+            self.script.wake_pending();
             if !self.script.frame(self.id) {
                 break;
             }

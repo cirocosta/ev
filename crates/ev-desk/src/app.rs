@@ -80,9 +80,6 @@ pub struct Setup {
     pub owner: Option<Owner>,
     /// Pin the appearance for synthetic runs; ordinary windows follow the system.
     pub forced_dark: Option<bool>,
-    /// The content size at start in logical pixels, for synthetic runs;
-    /// ordinary windows open at `window::SIZE`.
-    pub window_size: Option<(f32, f32)>,
     /// Show the frame counters in the status bar.
     pub trace: bool,
     /// The clock of ages.
@@ -123,7 +120,6 @@ impl Setup {
             restored: Restored::empty(),
             owner: None,
             forced_dark: None,
-            window_size: None,
             trace: false,
             clock: system_clock(),
             firehose: None,
@@ -417,8 +413,7 @@ pub struct Desk {
     pub(crate) labels_mail_remaining: u8,
     #[cfg(feature = "probe")]
     pub(crate) labels_mail_pumps: crate::timeline::labels::probe::Pumps,
-    /// The check of `App::wake` that last asked for a frame, for the
-    /// trace line.
+    /// The app check that asked for this frame, or the driver itself.
     pub(crate) woke: &'static str,
     /// What opens a link: the system's opener, or a test's recorder.
     pub(crate) opener: Box<dyn FnMut(&str) + Send>,
@@ -722,8 +717,6 @@ impl Desk {
             restored,
             mut owner,
             forced_dark,
-            // the window opened at it before the desk
-            window_size: _,
             trace,
             clock,
             firehose,
@@ -890,7 +883,7 @@ impl Desk {
             labels_mail_remaining: 32,
             #[cfg(feature = "probe")]
             labels_mail_pumps: crate::timeline::labels::probe::Pumps::default(),
-            woke: "",
+            woke: "driver",
             opener: Box::new(open_url),
             focus_feed: false,
             restore_focus: false,
@@ -2292,11 +2285,6 @@ impl App for Desk {
             if let Some(why) = self.session_wake(tab) {
                 note(true, why);
             }
-        }
-        // results from the pool for rows in view: the layout the view
-        // asked for says whether this window shows them
-        if why.is_none() {
-            why = self.surfaces_need_frame();
         }
         if let Some(why) = why {
             self.woke = why;

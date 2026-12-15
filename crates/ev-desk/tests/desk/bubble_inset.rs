@@ -49,9 +49,10 @@ fn a_wrapped_prompt_has_the_bleed_before_the_bubbles_right_edge() {
     };
     let row = list.get(0).expect("the prompt");
     let prepared = prepare.prepare(&row, &mut cx);
-    let bubble = heap
-        .read(prepared.chunk.back())
-        .into_iter()
+    let bubble = prepared
+        .chunk
+        .back_ranges()
+        .flat_map(|range| heap.read(range))
         .map(|i| i.rect())
         .find(|r| r.w > 400.0)
         .expect("the bubble");

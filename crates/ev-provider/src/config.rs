@@ -53,7 +53,7 @@ pub struct Row {
 pub struct Info {
     /// The work role's settings, with a blank model resolved.
     pub defaults: ev_protocol::Settings,
-    /// The saved role assignments.
+    /// The role assignments after environment overrides.
     pub effective: Defaults,
     pub providers: Vec<Row>,
     /// Whether the default work adapter carries ev goal tools.
@@ -145,26 +145,39 @@ impl Store {
         validate(&config)?;
         Ok((config, format!("{:x}", Sha256::digest(bytes))))
     }
-    /// The saved configuration, validated when it was read.
     pub fn effective(&self) -> Result<Config, Error> {
-        Ok(self.config()?.0)
+        let (mut c, _) = self.config()?;
+        // config already validated the file; only overrides can invalidate it.
+        if !self.overrides(&mut c).is_empty() {
+            validate(&c)?;
+        }
+        Ok(c)
     }
-    /// Whether the decisions role is on. Listings ask on every request, so
-    /// the kept settings are read in place rather than copied.
+    /// Whether the decisions role is on, as [`Self::effective`] says it.
+    /// Listings ask on every request, so while no override applies the
+    /// kept settings are read in place rather than copied.
     pub fn decisions_enabled(&self) -> bool {
-        let path = self.home.join("providers.json");
-        let kept = match private_stamp(&path) {
-            Ok(stamp) => peek(&path, stamp, |c| c.defaults.decisions.enabled),
-            // no file: the built-in settings apply.
-            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Self::seeded_kept()
-                .ok()
-                .map(|(c, _)| c.defaults.decisions.enabled),
-            Err(_) => None,
-        };
-        kept.unwrap_or_else(|| {
-            self.effective()
-                .is_ok_and(|config| config.defaults.decisions.enabled)
-        })
+        let overridden = ["EV_PROVIDER", "EV_MODEL", "EV_EFFORT", "EV_ROUTINES"]
+            .iter()
+            .any(|name| self.environment.get(*name).is_some_and(|v| !v.is_empty()));
+        if !overridden {
+            let path = self.home.join("providers.json");
+            let kept = match private_stamp(&path) {
+                Ok(stamp) => peek(&path, stamp, |c| c.defaults.decisions.enabled),
+                // no file: the built-in settings apply.
+                Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Self::seeded_kept()
+                        .ok()
+                        .map(|(c, _)| c.defaults.decisions.enabled)
+                }
+                Err(_) => None,
+            };
+            if let Some(enabled) = kept {
+                return enabled;
+            }
+        }
+        self.effective()
+            .is_ok_and(|config| config.defaults.decisions.enabled)
     }
     pub fn connection(&self, id: &str) -> Result<Connection, Error> {
         self.config()?
@@ -227,7 +240,9 @@ impl Store {
             // existing sessions use saved connections, not machine assignments.
             // retain picker model ordering for provider-only commands, but do
             // not require the unrelated default assignments to be runnable.
-            self.config()?.0
+            let (mut config, _) = self.config()?;
+            self.overrides(&mut config);
+            config
         } else {
             self.effective()?
         };
@@ -289,11 +304,16 @@ impl Store {
     }
     pub fn read(&self) -> Result<Value, Error> {
         let (c, revision) = self.config()?;
-        Ok(self.snapshot(&c, &revision))
+        self.snapshot(&c, &revision)
     }
-    fn snapshot(&self, config: &Config, revision: &str) -> Value {
+    fn snapshot(&self, config: &Config, revision: &str) -> Result<Value, Error> {
+        let mut effective = config.clone();
+        let overrides = self.overrides(&mut effective);
+        validate(&effective)?;
         let providers: Vec<_> = config.connections.iter().map(|c| self.row(c)).collect();
-        json!({"revision":revision,"config":config,"effective":config.defaults,"providers":providers,"adapters":adapters(),"codex_realtime_model":CODEX_REALTIME_MODEL})
+        Ok(
+            json!({"revision":revision,"config":config,"effective":effective.defaults,"providers":providers,"adapters":adapters(),"overrides":overrides,"codex_realtime_model":CODEX_REALTIME_MODEL}),
+        )
     }
     fn row(&self, c: &Connection) -> Row {
         let (auth_source, problem, auth_configured) = match self.credentials(c) {
@@ -349,7 +369,7 @@ impl Store {
                 "provider settings exceed size limit".into(),
             ));
         }
-        let snapshot = self.snapshot(&config, &format!("{:x}", Sha256::digest(&bytes)));
+        let snapshot = self.snapshot(&config, &format!("{:x}", Sha256::digest(&bytes)))?;
         replace(&self.home.join("providers.json"), &bytes)?;
         Ok(snapshot)
     }
@@ -478,6 +498,37 @@ impl Store {
             connection: c.id.clone(),
             variable,
         })
+    }
+    fn overrides(&self, c: &mut Config) -> Vec<String> {
+        let mut names = Vec::new();
+        for name in ["EV_PROVIDER", "EV_MODEL", "EV_EFFORT", "EV_ROUTINES"] {
+            let Some(value) = self.environment.get(name).filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            match name {
+                "EV_PROVIDER" => {
+                    if c.defaults.work.connection != *value {
+                        c.defaults.work.connection.clone_from(value);
+                        c.defaults.work.model = c
+                            .connections
+                            .iter()
+                            .find(|x| x.id == *value)
+                            .and_then(|x| x.models.first())
+                            .cloned()
+                            .unwrap_or_default();
+                    }
+                }
+                "EV_MODEL" => c.defaults.work.model.clone_from(value),
+                "EV_EFFORT" => c.defaults.work.effort.clone_from(value),
+                "EV_ROUTINES" if value == "off" => {
+                    c.defaults.background.enabled = false;
+                    c.defaults.decisions.enabled = false;
+                }
+                _ => continue,
+            }
+            names.push(name.into());
+        }
+        names
     }
 }
 fn read_auth(path: &std::path::Path) -> Result<AuthRecord, Error> {
@@ -1337,5 +1388,22 @@ mod tests {
         c.defaults.work.connection = "custom".into();
         c.defaults.work.model.clear();
         assert!(validate(&c).is_err());
+    }
+    #[test]
+    fn routines_off_disables_background_and_decisions() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(
+            temp.path().to_path_buf(),
+            temp.path().join("codex"),
+            BTreeMap::from([("EV_ROUTINES".into(), "off".into())]),
+        );
+        let (mut config, revision) = store.config().unwrap();
+        config.defaults.background.enabled = true;
+        config.defaults.decisions.enabled = true;
+        store.save_defaults(&revision, config.defaults).unwrap();
+
+        let c = store.effective().unwrap();
+        assert!(!c.defaults.background.enabled);
+        assert!(!c.defaults.decisions.enabled);
     }
 }

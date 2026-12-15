@@ -15,7 +15,7 @@
 
 #![allow(clippy::cast_possible_truncation)]
 // line numbers and piece counts of one document fit in 32 bits: a
-// previewed document is at most 256 KiB.
+// previewed document is at most 2.5 MiB.
 
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -491,17 +491,27 @@ fn line_starts(src: &str) -> Vec<usize> {
 
 /// The document of the Markdown text `src`.
 pub fn derive(src: &str) -> Document {
-    derive_body(src, None)
+    derive_body(src, None, false)
 }
 
 /// Derives a file preview with the product's document, container and
 /// Mermaid budgets, checking bytes, lines and indentation before parsing.
 pub fn derive_with_limits(src: &str, limits: Limits) -> Result<Document, String> {
-    limits::check(src, limits)?;
-    Ok(derive_body(src, Some(limits)))
+    limits::check(src, limits, limits::Budget::FILE)?;
+    Ok(derive_body(src, Some(limits), true))
 }
 
-fn derive_body(src: &str, limits: Option<Limits>) -> Document {
+/// Derives one review body with the tighter budgets for non-virtualized prose.
+pub fn derive_review_body(src: &str) -> Result<Document, String> {
+    let limits = Limits {
+        max_mermaid_diagrams: 50,
+        ..Limits::default()
+    };
+    limits::check(src, limits, limits::Budget::REVIEW)?;
+    Ok(derive_body(src, Some(limits), false))
+}
+
+fn derive_body(src: &str, limits: Option<Limits>, bound_fields: bool) -> Document {
     let mut build = Build::default();
     let starts = line_starts(src);
     let line_of = |offset: usize| (starts.partition_point(|&s| s <= offset) - 1) as u32;
@@ -509,7 +519,12 @@ fn derive_body(src: &str, limits: Option<Limits>) -> Document {
     if let Some((front, body)) = split_front(src) {
         body_at = body;
         // the front matter's first line is the one after the opening `---`
-        if let Some(list) = fields(front) {
+        if let Some(list) = fields(front).filter(|list| {
+            !bound_fields
+                || list
+                    .iter()
+                    .all(|(field, _)| field.key.len() + field.value.len() <= limits::MAX_ROW)
+        }) {
             for (field, line) in list {
                 build.field(field, line + 1);
             }
@@ -540,9 +555,10 @@ fn derive_body(src: &str, limits: Option<Limits>) -> Document {
             let line = if let BlockKind::Code { first_line: n, .. } = block.kind {
                 first_line + n
             } else {
-                let k = (at - top.first) as u32;
-                let span = end_line.saturating_sub(first_line);
-                first_line + k * span / (count.max(1) as u32)
+                // many inline images can emit more rows than source lines
+                let k = (at - top.first) as u64;
+                let span = u64::from(end_line.saturating_sub(first_line));
+                first_line + (k * span / count.max(1) as u64) as u32
             };
             let line = line.min(end_line.max(first_line));
             if let Some(reason) = limits.and_then(|limits| {

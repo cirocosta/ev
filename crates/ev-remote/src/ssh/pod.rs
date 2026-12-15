@@ -230,7 +230,7 @@ const CHECK: &str = r#"for c in setsid nohup tr flock grep; do command -v "$c" >
 printf '\nev os %s\n' "$(uname -s)"
 "#;
 
-/// The `ssh` that reaches machines.
+/// The `ssh` that reaches machines; `EV_SSH` selects another program.
 #[derive(Debug, Clone)]
 pub struct Ssh {
     program: PathBuf,
@@ -239,7 +239,7 @@ pub struct Ssh {
 impl Default for Ssh {
     fn default() -> Self {
         Self {
-            program: "ssh".into(),
+            program: std::env::var_os("EV_SSH").map_or_else(|| "ssh".into(), PathBuf::from),
         }
     }
 }
