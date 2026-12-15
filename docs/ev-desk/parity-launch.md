@@ -13,7 +13,7 @@ runs the native capsule on macOS. `sound-test` still exits 2 with
 `the window is not built yet`.
 Records are in [workspace](parity-workspace.md); shortcuts are in
 [commands](parity-commands.md). `ev view` and the packaging scripts start the binary `ev-view`, which
-the crate `ev-desk` builds on this branch.
+the crate `ev-desk` builds.
 
 ## Command line
 

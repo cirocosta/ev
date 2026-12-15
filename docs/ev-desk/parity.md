@@ -1,8 +1,8 @@
 # ev-desk parity matrix
 
-ev-desk replaces the desktop viewer `ev-view`. The old viewer is deleted
-only when the new one reaches agreed feature and visual parity. This
-matrix lists every behavior the old viewer's docs define, and says for
+ev-desk replaced the desktop viewer `ev-view`. This matrix tracks the
+remaining feature and visual differences after the old viewer was removed.
+It lists behaviors the old viewer's docs define, and says for
 each one what the new viewer has: nothing, data, work on a branch, or
 code in the tree, and whether a test and a visual capture back it. It
 exists so that nobody mistakes partial work for parity.
@@ -148,8 +148,13 @@ The old viewer was deleted before the matrix was complete: its owner
 chose one codebase over keeping two until full parity. The matrix did
 not gate that deletion and does not gate anything. It stays as the
 record of what the product does at the [reference](reference) commit
-and of what the new viewer does today, row by row; [Transition](transition.md)
-lists the workflows that are missing as a whole.
+and of what the new viewer does today, row by row.
+
+Connection recovery has socket-to-window checks for cursor resume,
+refused-cursor replay, typed-event decode continuation, and interrupted
+closed replay. Missing grace still needs its transport-to-window proof;
+malformed JSON framing is outside the typed-event proof. Chrome loss labels
+were checked for nonempty glyph ink, not decoded glyph strings.
 
 Three checks from the earlier plan are still wanted and not done:
 

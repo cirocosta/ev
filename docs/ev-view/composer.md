@@ -328,17 +328,24 @@ the session, under the feed. Drag the divider to resize it.
 
 ## Voice
 
-Voice is a spoken conversation with one session: you talk, and the
-replies are spoken back. Start it with `/voice`; it has no default key.
-A bar above the field shows **Connecting**, **Listening**, **Speaking**,
-**Muted**, or **Voice stopped**. `/voice mute`, `/voice unmute`, and
-`/voice off` control it. You can still type and send messages while
-voice is on.
+Open a session and click the microphone above its message box, or enter
+`/voice`. You can also bind **Start or End Voice** in Settings > Shortcuts.
+On the first start in a viewer run, confirm the session and machine. The Mac
+running the viewer supplies the microphone and plays the reply. The selected
+ev server relays audio to Codex and saves the final voice lines in that session.
+If macOS asks for microphone access, allow it to join the conversation.
 
-The local ev server runs the voice conversation, so the microphone is
-the one on the machine that runs that server. If macOS denies access,
-the viewer tells you to allow it in System Settings > Privacy & Security
-> Microphone.
+You can type while listening or speaking. **Mute** closes your microphone
+input and **Unmute** opens it again. **Cut In** stops the current spoken
+reply. **End** leaves the room. The corresponding slash commands are
+`/voice on`, `/voice mute`, `/voice unmute`, and `/voice off`.
+
+Switching tabs, hiding the window, or using another app keeps the call
+in its original session. Open ev's menu bar item to show that session,
+mute, unmute, or end the call. It shares the dictation menu and works when
+dictation is disabled. Starting voice in another session asks you to confirm
+the move and waits for the first room to release. Closing the owning session
+tab ends the call. If the call is interrupted, use **Rejoin** to try again.
 
 Voice is separate from [Dictation](dictation.md), which types what you
 say into any app.

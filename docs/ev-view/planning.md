@@ -236,18 +236,14 @@ blocked, budget-limited, or cleared. Legacy verification has its own label.
   `present_plan`, the readiness checks, and `implement_plan`, the
   single-entry handoff.
 - [goals.rs](../../crates/ev-session/src/goals.rs): `Session::goal` for
-  set, edit, pause, resume, and clear, and `after_turn`, which runs the
-  audit and queues the next turn.
+  set, edit, pause, resume, and clear. `after_turn` queues a continuation
+  when the working goal and pending work permit it.
 - [goal.rs](../../crates/ev-protocol/src/goal.rs): `Goal`, its statuses,
-  verdicts, and `DEFAULT_GOAL_BUDGET`.
+  optional token budget, and historical audit verdicts.
 - [state.rs](../../crates/ev-protocol/src/state.rs):
   `planning_switch_ready`, and the events that clear a presented plan.
 - [context.rs](../../crates/ev-session/src/context.rs): the planning
   instructions the model receives.
-- [session/planning.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/planning.rs)
-  (ev-view): the Plan line, the recheck, and the implement request.
-- [inspector.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/inspector.rs) and
-  [judging.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/judging.rs):
-  the goal controls and verdicts in the feed.
-- The Decisions role resolves to the judge in `ev-provider`; start from
-  `goals_available` in [goals.rs](../../crates/ev-session/src/goals.rs).
+- [plan_ops.rs](../../crates/ev-desk/src/plan_ops.rs) and
+  [plan.rs](../../crates/ev-desk/src/chrome/plan.rs): the viewer's Plan
+  actions and presentation.

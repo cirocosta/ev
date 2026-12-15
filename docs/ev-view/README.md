@@ -6,9 +6,11 @@ happens, and lets you send messages, answer approvals and questions, and
 start new sessions. A session is one unit of agent work; the ev server owns
 it, so closing a tab or quitting the viewer does not stop it.
 
-The viewer was rewritten. Some workflows that this documentation
-describes are not built yet; [transition](../ev-desk/transition.md) lists
-them and [parity](../ev-desk/parity.md) gives the detail.
+See [the compatibility matrix](../ev-desk/parity.md#area-pages) for
+differences from earlier versions, including the available
+[mentions](../ev-desk/parity-composer.md#mentions-in-a-new-session),
+[image tools](../ev-desk/parity-canvas.md#canvas) and
+[archive actions](../ev-desk/parity-panels.md#archiving-archives-deleting-review).
 
 The smallest working example, after `make install` on macOS:
 
@@ -21,9 +23,8 @@ window, and, for contributors, the crates that make it up.
 
 ## Install
 
-On this branch the viewer is the crate `ev-desk`, which builds the binary
-`ev-view` (see [ev-desk](../ev-desk/README.md)); the install paths and
-commands below are unchanged. The previous implementation is deleted.
+The viewer is the crate `ev-desk`, which builds the binary `ev-view`
+(see [ev-desk](../ev-desk/README.md)).
 
 On macOS, `make install` builds the release `ev` command-line interface
 (CLI) and the viewer, and installs three things:
@@ -67,7 +68,7 @@ Finder or the Dock. Both paths run the same code.
 | `ev view open ID` | Opens the session with that ID, or the first listed session whose ID starts with `ID`, on any machine. |
 | `ev view DIR` | Creates a session on the local server with `DIR` as its working directory, then opens it. |
 | `ev view DIR --resume ID` | Opens an existing local session that works in `DIR` instead of creating one. |
-| `ev view settings` | Opens the Settings page (a placeholder on this branch). |
+| `ev view settings` | Opens the Settings page. |
 | `ev view sessions` | Prints the sessions of every machine and exits. No window. |
 | `ev view dump [--full] FILE` | Prints a file of session events (one JSON event per line) as text and exits. |
 | `ev view dump [--full] --live ID` | Prints a session as its server has it now and exits. |
@@ -238,5 +239,5 @@ writes the app bundle and the `ev-view` wrapper.
 ## Related
 
 - [ev-desk architecture](../ev-desk/README.md): how the viewer is built, and how to build, test, and measure it.
-- [Parity](../ev-desk/parity.md) and [transition](../ev-desk/transition.md): what the new viewer has not built yet.
+- [Parity](../ev-desk/parity.md): differences from the old viewer and remaining gaps.
 - [Getting started](../getting-started.md): the server and a first session.

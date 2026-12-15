@@ -1,17 +1,28 @@
 # ev-desk architecture
 
-ev-desk is ev's desktop viewer and the UI stack under it. It replaced
-the old viewer (`ev-view` and its four libraries) and the old framework
-(`ev-gui` and its two crates), which were deleted from the tree; it
-shares no code with them. The crate `ev-desk` builds the binary
-`ev-view`, which `ev view`, the app bundle and the `ev-view` wrapper
-start. [Transition](transition.md) says what was removed, what does not
-work yet, and how to go back.
+The `ev-desk` crate builds the `ev-view` binary used by `ev view`, the app
+bundle and the command-line wrapper. It owns the desktop window, interaction
+policy and presentation. [Crate boundaries](#crates) separate the application
+from the data plane, editor and UI toolkit. See [work grouping](activity-grouping.md)
+for how Desk and iOS present the same session.
 
-This page states the design rules, the crates, the threads, and how a
-change is measured. Read it before you add code to any `ev-desk` crate.
-[Status](#status) lists what exists today; the rest of the page is the
-contract that the code is built to. See [work grouping](activity-grouping.md) for Desk's feed projection and its differences from iOS.
+## Pane ownership and persistence
+
+The pane arrangement holds stable pane and resource identities, placement,
+selection and command focus. Moving a tab preserves the object that owns
+its session, file or terminal. Deferred
+pane actions carry their originating identities, so a stale origin is rejected
+instead of redirecting an action to the current focus. See
+[panes.rs](../../crates/ev-desk/src/panes.rs) and
+[pane_drag.rs](../../crates/ev-desk/src/pane_drag.rs).
+
+Visibility and keyboard focus are separate. The workbench clips visible
+pane content to its viewport, while focused offscreen content or a drag
+source may still be declared to retain input ownership. The workbench
+record stores a split tree. The viewer restores a flat row if the tree is
+absent or invalid. It preserves unknown tabs and fields on rewrite and
+backs up an unusable record before replacing it. See [workspace parity](parity-workspace.md#tabs-and-columns)
+and [persistence](../../crates/ev-desk/src/persist.rs).
 
 ## The goal
 
@@ -436,21 +447,22 @@ For native timing and layout dumps, see [Measuring ev-desk](measure.md).
 
 ## Status
 
-| Part | State |
-| --- | --- |
-| `ev-gauge` | Present; no instruction counts on Linux |
-| `ev-draw` | Present: the headless core, the CoreText backend, the Metal renderer, and the image store. Right-to-left text is not laid out correctly |
-| `ev-fonts` | Present: IBM Plex Sans and Mono, registered per process for the windows and the editor |
-| `ev-host` | Present: AppKit host and scripted host. Input-method composition with a real input method, file drops, and how a live resize looks were not exercised by a person |
-| `ev-live` | Present: slots, the row tree, the directory (nested and filtered by the hub, with a child session under its parent), follows, the hub, the firehose, the `ev-client` source with requests (commands and their outcomes by request id, blobs, models), and a row model with merged shell surfaces, attachments, tables and typed links |
-| `ev-ui` | Present: the toolkit, surfaces, the prepare pool, the gallery window, and `App::paint_float` for what a floating layer draws itself |
-| `ev-desk` | Present: the window frame (the sidebar and per-pane 36-point tab strips with view menus, drag-to-edge splitting in both orientations, dividers, two-axis overflow and native workbench restore), tabs, the sidebar from the hub's rows, the feed with painters for every row of the model (merged shell surfaces, attachments with image loading and a preview, Mermaid and SVG pictures, typed links, search, approvals and questions answered on their own rows), the composer (send, steer and queue, stop, control, drafts, a closed session's line, some slash commands, and the model and effort pickers), the command palette (all, sessions, actions, commands, machines and files scopes, ranked off the UI thread), the Files, Details and Prompt views in the strip, records, and the `showcase` and `perf` commands. The feed's looks were matched element by element to the old viewer on the paired captures `dense-answer`, `dense-feed`, `composer-empty` and `recorded-multiturn`: type scale, spacing by the kind of the row above, prompt bubbles, code, tool rows and groups, results and diffs, the turn header and end, the closing note, the jump control. The showcase takes numbered poses (`showcase --auto`). The file editor (`ev-edit`) and Markdown preview, Settings, Archives, Changes, Machine host/Refresh/memory, and Timeline Chart are built; their area matrices track limits. Monitoring windows read one pull request per app instance; see [Monitoring windows](monitoring.md). Not built: comments, mentions, the slash commands that say "is not built yet" (new, fold, fork and others), the remaining Machine inventories/activity, Timeline Graph, image sources, and feed/SVG diagram expansion. Ready Mermaid diagrams expand in file previews; synthetic native poses cover both themes. Known gaps: a table sits 4.5 points above the old one on `dense-answer`, and the other panels of the old inspector are not built |
+Use [the viewer guide](../ev-view/README.md) for supported workflows and
+[the parity matrix](parity.md#area-pages) for scenario-level differences,
+test names and captures. For example, the [composer](parity-composer.md#mentions-in-a-new-session)
+supports repository and directory mentions. [Canvas](parity-canvas.md#canvas)
+opens from `/draw` and from image annotations.
+
+Compare the same poses with `cargo run -p ev-desk -- showcase --auto`.
+[Measuring layout](measure.md#measuring-layout) explains how to capture a pose
+and inspect spacing. Scripted poses cannot verify real input-method
+composition or native display timing. Right-to-left layout remains incomplete.
 
 ## Related
 
-- [Viewer overview](../ev-view/README.md): the viewer ev-desk replaces.
+- [Viewer overview](../ev-view/README.md): install and use the viewer.
 - [Monitoring windows](monitoring.md): one pull request in its own app instance.
-- [Parity](parity.md): what must match the old viewer before it goes.
+- [Parity](parity.md): tracked differences from the old viewer.
 - [Architecture](../architecture.md): the server side of the events.
 - [Smoke test and state round trip](smoke.md): `scripts/desk-smoke.sh` and
   `scripts/desk-state-roundtrip.sh`.

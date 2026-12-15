@@ -263,7 +263,7 @@ session.
 | File | Holds |
 | --- | --- |
 | `view-layout.json` | Sidebar and inspector widths and visibility. |
-| `view-workbench/workbench.json` | Columns, their widths and tabs, the focused tab, and for each open session its scroll position, folds, pending attachments, and unsent draft. It also stores the viewer-wide [Compact](feed.md#activity-groups) preference. Group folds from a previous bulk setting are dropped on restore. |
+| `view-workbench/workbench.json` | The split tree, columns, their widths and tabs, the focused tab, and for each open session its scroll position, folds, pending attachments, and unsent draft. It also stores the viewer-wide [Compact](feed.md#activity-groups) preference. Group folds from a previous bulk setting are dropped on restore. |
 | `view-workbench/draft-payloads/` | New composer drafts, stored separately as private UTF-8 files. |
 | `view-seen.json` | What you last saw of each session, for unread marks. |
 | `view-placement.json` | The machine you last chose for each project. |
@@ -289,3 +289,6 @@ Desk can still read inline and legacy recovery drafts. Viewers without
 support for draft payload references cannot read new workbench files.
 Desk retains older payloads; it does not automatically delete them. An
 unreadable workbench is moved aside before the next successful replacement.
+
+When using a historical viewer, keep a separate state directory. Older
+viewers may not understand newer workbench records.
