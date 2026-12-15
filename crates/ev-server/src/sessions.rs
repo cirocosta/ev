@@ -276,7 +276,10 @@ pub(crate) fn command(call: &Call) -> Reply {
                 ..Accepted::default()
             }));
         }
-        Command::GoalSet(goal) => session.goal(client, goal_change("set", &goal)?)?,
+        Command::GoalSet(mut goal) => {
+            let expected = goal.expected_incarnation.take();
+            session.goal_guarded(client, goal_change("set", &goal)?, expected.as_deref())?;
+        }
         Command::GoalEdit(goal) => session.goal(client, goal_change("edit", &goal)?)?,
         Command::GoalPause(_) => session.goal(client, json!({"action":"pause"}))?,
         Command::GoalResume(_) => session.goal(client, json!({"action":"resume"}))?,

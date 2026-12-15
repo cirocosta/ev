@@ -201,6 +201,7 @@ fn goal_command(arguments: &str) -> std::result::Result<Command, &'static str> {
                 objective: objective.trim().to_owned(),
                 token_budget: Some(tokens),
                 expect: None,
+                expected_incarnation: None,
             })
         }
         ("--", "") => return Err("usage: /goal -- OBJECTIVE"),
@@ -209,6 +210,7 @@ fn goal_command(arguments: &str) -> std::result::Result<Command, &'static str> {
             objective: if verb == "--" { rest } else { arguments }.to_owned(),
             token_budget: None,
             expect: None,
+            expected_incarnation: None,
         }),
     })
 }
@@ -1224,7 +1226,16 @@ impl Ui<'_> {
                 .as_ref()
                 .map(|target| target.expect.clone());
             match &mut command {
-                Command::GoalSet(set) => set.expect = expect,
+                Command::GoalSet(set) => {
+                    set.expect = expect;
+                    set.expected_incarnation = match self.input_guard(None) {
+                        Ok(incarnation) => Some(incarnation),
+                        Err(error) => {
+                            return self
+                                .print(&format!("ev: {error}. Goal not started; draft kept"));
+                        }
+                    };
+                }
                 Command::GoalEdit(edit) => edit.expect = expect,
                 _ => {}
             }

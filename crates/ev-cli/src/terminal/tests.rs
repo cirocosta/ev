@@ -2703,6 +2703,45 @@ fn goal_start_and_budget_history_keep_the_seen_target() {
 }
 
 #[test]
+fn goal_start_sends_the_selected_incarnation() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("goal.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let app = test_app();
+    let (sender, received) = mpsc::sync_channel(16);
+    let mut ui = Ui::new(
+        &app,
+        Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+        test_session(),
+        Args::default(),
+        String::new(),
+        sender,
+    );
+    ui.live = true;
+    ui.send_line("/goal first".into(), "queue").unwrap();
+    let mut request = crate::test_http::accept(&listener, "POST /v1/sessions/abc/commands");
+    let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut request)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(body["type"], "goal.set");
+    assert_eq!(body["expected_incarnation"], "fixture");
+    assert_eq!(body["expect"], serde_json::json!({"kind":"absent"}));
+    let reply = r#"{"seq":1}"#;
+    write!(
+        request.get_mut(),
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+        reply.len()
+    )
+    .unwrap();
+    drop(request);
+    ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
+        .unwrap();
+}
+
+#[test]
 fn goal_edit_prefills_multiline_text_and_preserves_it_if_the_goal_changes() {
     let app = test_app();
     let mut ui = test_ui(&app);

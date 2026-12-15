@@ -342,6 +342,12 @@ pub struct Planning {
 pub struct GoalSet {
     pub id: String,
     pub objective: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_incarnation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_budget: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

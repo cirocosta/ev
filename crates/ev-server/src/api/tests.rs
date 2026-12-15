@@ -6791,6 +6791,67 @@ async fn retired_goal_turn_budget_requests_do_not_change_state() {
 }
 
 #[tokio::test]
+async fn goal_set_checks_incarnation_before_acceptance_or_retry() {
+    let (root, app) = fixture(true);
+    let id = "d".repeat(32);
+    let session = app.sessions.create_raw(json!({"id":id,"cwd":root.path(),"settings":{"provider":"unconfigured-goal-test","permissions":"read-only"}}), Vec::new()).unwrap();
+    let commands = format!("/v1/sessions/{id}/commands");
+    let incarnation = session.info()["incarnation"].clone();
+    let mut body = json!({"type":"goal.set","id":"a".repeat(32),"objective":"first","expect":{"kind":"absent"},"expected_incarnation":"wrong"});
+    let before = session.events();
+    let rejected = request(app.clone(), "POST", &commands, &body.to_string()).await;
+    assert_eq!(rejected.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        value(rejected).await["reason"],
+        "session_incarnation_mismatch"
+    );
+    assert_eq!(session.events(), before);
+    for invalid in [json!(null), json!(""), json!(42)] {
+        body["expected_incarnation"] = invalid;
+        assert_eq!(
+            request(app.clone(), "POST", &commands, &body.to_string())
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(session.events(), before);
+    }
+    body["expected_incarnation"] = incarnation;
+    let accepted = request(app.clone(), "POST", &commands, &body.to_string()).await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    assert!(value(accepted).await["seq"].as_u64().is_some());
+    assert_eq!(
+        request(app.clone(), "POST", &commands, &body.to_string())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let goals: Vec<_> = session
+        .events()
+        .into_iter()
+        .filter(|event| event["type"] == "goal" && event["goal"]["action"] == "set")
+        .collect();
+    assert_eq!(goals.len(), 1);
+    assert!(goals[0]["goal"].get("expected_incarnation").is_none());
+    body["expected_incarnation"] = json!("wrong");
+    let rejected = request(app.clone(), "POST", &commands, &body.to_string()).await;
+    assert_eq!(rejected.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        value(rejected).await["reason"],
+        "session_incarnation_mismatch"
+    );
+    assert_eq!(
+        session
+            .events()
+            .iter()
+            .filter(|event| event["type"] == "goal" && event["goal"]["action"] == "set")
+            .count(),
+        1
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn goal_start_checks_absence_over_http_and_accepts_an_exact_retry() {
     let (root, app) = fixture(true);
     let id = "d".repeat(32);

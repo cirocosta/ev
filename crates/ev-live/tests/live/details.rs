@@ -29,11 +29,12 @@ fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
 
 fn rig() -> (FakeServer, Hub, SessionKey) {
     let server = FakeServer::start("local");
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     server.set_journal(
         "s1",
         vec![
             json!({"seq": 1, "time": "2026-10-18T10:00:00Z", "type": "session",
-                "session": {"id": "s1", "cwd": "/w"}})
+                "session": {"id": "s1", "cwd": "/w", "incarnation": "first"}})
             .to_string(),
         ],
     );
@@ -174,8 +175,9 @@ fn every_goal_change_is_its_own_command() {
         panic!("a new goal");
     };
     assert_ne!(goal_id, "");
+    let id = hub.request_submit(&key, Command::Goal(set), hub.submit_binding(&key));
+    assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
     let changes = [
-        set,
         GoalCommand::Edit {
             objective: "ship it now".into(),
         },
@@ -190,7 +192,7 @@ fn every_goal_change_is_its_own_command() {
     assert_eq!(
         server.commands("s1"),
         [
-            json!({"type": "goal.set", "id": goal_id, "objective": "ship it"}),
+            json!({"type": "goal.set", "id": goal_id, "objective": "ship it", "expected_incarnation": "first"}),
             json!({"type": "goal.edit", "objective": "ship it now"}),
             json!({"type": "goal.pause"}),
             json!({"type": "goal.resume"}),

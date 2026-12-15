@@ -122,6 +122,7 @@ pub(super) async fn run_submit(
             | Command::Claim
             | Command::Configure { .. }
             | Command::Planning { .. }
+            | Command::Goal(GoalCommand::Set { .. })
     ) {
         return Err(RequestError::new(
             "This binding is only for an input or its setup.",
@@ -343,7 +344,7 @@ async fn send(
                 .map_err(failed);
         }
         Command::Goal(goal) => transport
-            .command(session, &goal_command(goal))
+            .command(session, &goal_command(goal, expected))
             .await
             .map(drop),
         Command::Planning { enabled } => planning(transport, session, enabled, expected)
@@ -477,11 +478,12 @@ async fn planning(
 }
 
 /// The wire form of a goal change.
-fn goal_command(goal: GoalCommand) -> Wire {
+fn goal_command(goal: GoalCommand, expected: Option<&str>) -> Wire {
     match goal {
         GoalCommand::Set { id, objective } => Wire::GoalSet(command::GoalSet {
             id,
             objective,
+            expected_incarnation: expected.map(str::to_owned),
             token_budget: None,
             expect: None,
         }),
