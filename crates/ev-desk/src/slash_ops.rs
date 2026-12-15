@@ -153,7 +153,10 @@ impl Desk {
         let hub = self.wiring.hub();
         let key = tab.key.clone();
         let stop_binding = (command == Command::Stop)
-            .then(|| tab.data.presented_binding(hub, false))
+            .then(|| {
+                tab.data
+                    .presented_binding(hub, crate::feed::view::PresentedAction::Turn)
+            })
             .flatten();
         let (running, busy, turn) = {
             let snap = tab.data.facts();

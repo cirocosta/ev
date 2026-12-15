@@ -568,9 +568,6 @@ fn escape_keeps_the_observed_turn_when_a_replacement_starts() {
 
 #[test]
 fn stale_presented_turn_never_targets_its_replacement() {
-    use ev_desk::keys::{Action, PaneAction};
-    use serde_json::json;
-
     let journal = head("idle", 4).replace(
         r#""cwd":"/w""#,
         r#""cwd":"/w","incarnation":"fixture-life""#,
@@ -585,44 +582,10 @@ fn stale_presented_turn_never_targets_its_replacement() {
             rig.desk().feed().unwrap().snapshot().open_turn.as_deref(),
             Some("t1")
         );
-        rig.desk().set_settings_open(true);
-        rig.nudge();
-        // Force a background row build, then surface t2's facts through Files.
-        bus.append_replacement_turn();
-        let rows = ev_desk::feed::view::CATCH_UP_ROWS + 1;
-        let messages = (0..rows)
-            .map(|n| {
-                json!({
-                    "seq": n + 7, "time":"2026-10-18T10:00:04Z", "type":"message",
-                    "message":{"role":"assistant", "text":format!("new row {n}")}
-                })
-                .to_string()
-            })
-            .collect::<Vec<_>>();
-        bus.append(&messages.join("\n"));
-        rig.settle("replacement published while covered", |desk| {
-            desk.feed().unwrap().slot().load().seq == rows as u64 + 6
-        });
-        let gate = rig.desk().feed().unwrap().catch_gate();
-        gate.hold();
-        rig.desk().set_settings_open(false);
-        rig.nudge();
-        assert!(rig.desk().feed().unwrap().catching());
-        rig.desk().open_files_view();
-        rig.desk().run(Action::Pane(PaneAction::Merge));
-        rig.nudge();
-        rig.settle("replacement owner facts", |desk| {
-            desk.feed()
-                .is_some_and(|f| f.facts().open_turn.as_deref() == Some("t2"))
-        });
-        rig.desk().activate_tab(0);
-        rig.nudge();
-        {
-            let feed = rig.desk().feed().unwrap();
-            assert!(feed.catching());
-            assert_eq!(feed.snapshot().open_turn.as_deref(), Some("t1"));
-            assert_eq!(feed.facts().open_turn.as_deref(), Some("t2"));
-        }
+        let gate = hold_stale_feed(&mut rig, &bus, 7, Bus::append_replacement_turn);
+        let feed = rig.desk().feed().unwrap();
+        assert_eq!(feed.snapshot().open_turn.as_deref(), Some("t1"));
+        assert_eq!(feed.facts().open_turn.as_deref(), Some("t2"));
         rig.cmd('l', code::L);
         if draft.is_empty() {
             rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
@@ -630,20 +593,152 @@ fn stale_presented_turn_never_targets_its_replacement() {
             rig.enter(false);
         }
 
-        // The marker follows any command dispatched by the action on the same
-        // session worker, including when the action sends nothing.
-        let key = rig.desk().feed().unwrap().key().clone();
-        let marker = Command::Configure {
-            provider: String::new(),
-            model: String::new(),
-            effort: "barrier".into(),
-        };
-        rig.desk().hub().request(&key, marker.clone());
-        rig.settle("command barrier", |_| bus.sent().contains(&marker));
+        assert_no_dispatch(&mut rig, &bus, draft);
         gate.release();
-        assert_eq!(bus.sent(), [marker], "stale input with draft {draft:?}");
-        assert_eq!(composer_text(&mut rig), draft);
     }
+}
+
+// Keep the old feed on screen while the slot receives new facts.
+fn hold_stale_feed(
+    rig: &mut Rig,
+    bus: &Bus,
+    first_row: u64,
+    publish: impl FnOnce(&Bus),
+) -> ev_desk::feed::view::CatchGate {
+    use ev_desk::keys::{Action, PaneAction};
+    use serde_json::json;
+
+    rig.desk().set_settings_open(true);
+    rig.nudge();
+    publish(bus);
+    let rows = ev_desk::feed::view::CATCH_UP_ROWS + 1;
+    let messages = (0..rows)
+        .map(|n| {
+            json!({
+                "seq": first_row + n as u64, "time":"2026-10-18T10:00:04Z", "type":"message",
+                "message":{"role":"assistant", "text":format!("new row {n}")}
+            })
+            .to_string()
+        })
+        .collect::<Vec<_>>();
+    bus.append(&messages.join("\n"));
+    rig.settle("new rows published", |desk| {
+        desk.feed().unwrap().slot().load().seq == first_row + rows as u64 - 1
+    });
+    let gate = rig.desk().feed().unwrap().catch_gate();
+    gate.hold();
+    rig.desk().set_settings_open(false);
+    rig.nudge();
+    assert!(rig.desk().feed().unwrap().catching());
+    rig.desk().open_files_view();
+    rig.desk().run(Action::Pane(PaneAction::Merge));
+    rig.nudge();
+    rig.desk().activate_tab(0);
+    rig.nudge();
+    assert!(rig.desk().feed().unwrap().catching());
+    gate
+}
+
+// The marker follows any prior action on the same session worker.
+fn assert_no_dispatch(rig: &mut Rig, bus: &Bus, draft: &str) {
+    let key = rig.desk().feed().unwrap().key().clone();
+    let marker = Command::Configure {
+        provider: String::new(),
+        model: String::new(),
+        effort: "barrier".into(),
+    };
+    rig.desk().hub().request(&key, marker.clone());
+    rig.settle("command barrier", |_| bus.sent().contains(&marker));
+    assert_eq!(bus.sent(), [marker], "stale input with draft {draft:?}");
+    assert_eq!(composer_text(rig), draft);
+}
+
+#[test]
+fn explicit_queue_and_shell_keep_draft_when_the_presented_owner_changes() {
+    let journal = calm_session().replace(
+        r#""cwd":"/w""#,
+        r#""cwd":"/w","incarnation":"fixture-life""#,
+    );
+    for (draft, queue) in [("queue this", true), ("!pwd", false)] {
+        let (mut rig, bus) = Rig::with_bus(&journal);
+        rig.cmd('l', code::L);
+        rig.type_text(draft);
+        let old = rig.desk().feed().unwrap().snapshot().clone();
+        let gate = hold_stale_feed(&mut rig, &bus, 11, Bus::replace_follow_owner);
+        let feed = rig.desk().feed().unwrap();
+        assert!(!old.same_source(&feed.slot().load()));
+        assert!(old.same_source(feed.snapshot()));
+        rig.cmd('l', code::L);
+        if queue {
+            rig.key(Key::Enter, Modifiers::META, code::RETURN);
+        } else {
+            rig.enter(false);
+        }
+        assert_no_dispatch(&mut rig, &bus, draft);
+        gate.release();
+    }
+}
+
+#[test]
+fn explicit_queue_and_shell_keep_draft_when_plan_changes_unseen() {
+    let journal = calm_session().replace(
+        r#""cwd":"/w""#,
+        r#""cwd":"/w","incarnation":"fixture-life""#,
+    );
+    for (draft, queue) in [("queue this", true), ("!pwd", false)] {
+        let (mut rig, bus) = Rig::with_bus(&journal);
+        rig.cmd('l', code::L);
+        rig.type_text(draft);
+        let event = r#"{"seq":11,"time":"2026-10-18T10:00:33Z","type":"planning","planning":{"enabled":true}}"#;
+        let gate = hold_stale_feed(&mut rig, &bus, 12, |bus| bus.append(event));
+        let feed = rig.desk().feed().unwrap();
+        assert!(
+            !feed
+                .snapshot()
+                .facts
+                .planning
+                .as_ref()
+                .is_some_and(|p| p.enabled)
+        );
+        assert!(
+            feed.slot()
+                .load()
+                .facts
+                .planning
+                .as_ref()
+                .is_some_and(|p| p.enabled)
+        );
+        rig.cmd('l', code::L);
+        if queue {
+            rig.key(Key::Enter, Modifiers::META, code::RETURN);
+        } else {
+            rig.enter(false);
+        }
+        assert_no_dispatch(&mut rig, &bus, draft);
+        gate.release();
+    }
+}
+
+#[test]
+fn explicit_queue_survives_a_turn_change_on_the_same_owner_and_plan() {
+    let journal = head("idle", 4).replace(
+        r#""cwd":"/w""#,
+        r#""cwd":"/w","incarnation":"fixture-life""#,
+    );
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    rig.cmd('l', code::L);
+    rig.type_text("later");
+    let gate = hold_stale_feed(&mut rig, &bus, 7, Bus::append_replacement_turn);
+    let feed = rig.desk().feed().unwrap();
+    assert_eq!(feed.snapshot().open_turn.as_deref(), Some("t1"));
+    assert_eq!(feed.slot().load().open_turn.as_deref(), Some("t2"));
+    rig.cmd('l', code::L);
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        matches!(&bus.sent()[..], [Command::PlanQueue { text, expected_planning: false, .. }] if text == "later")
+    );
+    gate.release();
 }
 
 #[test]

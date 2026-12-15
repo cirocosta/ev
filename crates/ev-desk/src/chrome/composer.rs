@@ -991,6 +991,7 @@ impl Composer {
         session: &SessionKey,
         blocked: Option<&str>,
         pasted_image: bool,
+        binding: SubmitBinding,
     ) -> bool {
         self.cancel_initial();
         if self.has_uncertain_input_retry() {
@@ -1034,7 +1035,7 @@ impl Composer {
             session,
             (Send::Queue, self.field.text().to_owned(), Vec::new()),
             true,
-            hub.submit_binding(session),
+            binding,
         );
         true
     }
@@ -1429,6 +1430,20 @@ impl Composer {
     pub(crate) fn clear_presented_confirmation(&mut self) {
         self.clear_stop_confirmation();
         self.confirm = None;
+        self.shell_confirm = None;
+    }
+
+    pub(crate) fn clear_turn_confirmation(&mut self) {
+        self.clear_stop_confirmation();
+        if matches!(self.confirm, Some(Send::Steer(_))) {
+            self.confirm = None;
+        }
+    }
+
+    pub(crate) fn clear_shell_confirmation(&mut self) {
+        if self.shell_confirm.take().is_some() {
+            self.confirm = None;
+        }
     }
 
     /// Records a command's request: its text stays in the box until the
@@ -1840,14 +1855,21 @@ impl Composer {
 
     /// Freeze the observed selection and journal for an ordinary queued message.
     pub(crate) fn queue_mode(&self, snap: &ev_live::SessionSnap) -> Option<Send> {
-        let Some(lineage) = snap
+        let (lineage, selected) = self.queue_target(snap)?;
+        Some(Send::GuardedQueue {
+            lineage: lineage.to_owned(),
+            expected_planning: selected,
+        })
+    }
+
+    pub(crate) fn queue_target<'a>(
+        &self,
+        snap: &'a ev_live::SessionSnap,
+    ) -> Option<(&'a str, bool)> {
+        let lineage = snap
             .lineage
             .as_deref()
-            .filter(|lineage| !lineage.is_empty())
-            .filter(|_| snap.status == ev_live::Status::Live)
-        else {
-            return None;
-        };
+            .filter(|lineage| !lineage.is_empty() && snap.status == ev_live::Status::Live)?;
         let selected = self
             .planning_receipt
             .as_ref()
@@ -1863,10 +1885,7 @@ impl Composer {
                 },
                 |(_, expected)| *expected,
             );
-        Some(Send::GuardedQueue {
-            lineage: lineage.to_owned(),
-            expected_planning: selected,
-        })
+        Some((lineage, selected))
     }
 
     fn observe_slash(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {

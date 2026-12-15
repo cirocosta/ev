@@ -380,13 +380,20 @@ impl Desk {
         };
         let hub = self.wiring.hub();
         let snap = std::sync::Arc::clone(tab.data.facts());
-        let presented =
-            (out.escape || out.action.is_some() || out.steer.is_some() || out.submitted.is_some())
-                .then(|| {
-                    tab.data
-                        .presented_binding(hub, out.submitted == Some(false))
-                })
-                .flatten();
+        use crate::feed::view::PresentedAction;
+        let action = if out.shell.is_some() {
+            Some(PresentedAction::Shell)
+        } else if out.submitted == Some(true) {
+            Some(PresentedAction::Queue)
+        } else if out.submitted == Some(false) {
+            Some(PresentedAction::Send)
+        } else {
+            None
+        };
+        let presented = action.and_then(|action| tab.data.presented_binding(hub, action));
+        let turn_presented = (out.escape || out.action.is_some() || out.steer.is_some())
+            .then(|| tab.data.presented_binding(hub, PresentedAction::Turn))
+            .flatten();
         let key = tab.key.clone();
         // a question that waits comes first; a card's reply panel only
         // while none does
@@ -401,26 +408,34 @@ impl Desk {
         let mut goal = None;
         let mut start_uploads = None;
         let sent = if let Some((revision, queue)) = out.shell {
-            let blocked = if queue {
-                Some("Shell commands are not queued. Press Enter to run.")
-            } else if snap.closed {
-                Some(composer::CLOSED)
-            } else if snap
-                .facts
-                .planning
-                .as_ref()
-                .is_some_and(|plan| plan.enabled)
-            {
-                Some("Turn off Plan mode before running a shell command.")
-            } else if snap.facts.permissions.as_ref() == "read-only" {
-                Some("This session has read-only permissions.")
-            } else if snap.running || !snap.pending.is_empty() {
-                Some("Wait for this session to be idle before running a shell command.")
+            if revision != composer.field.revision() {
+                false
+            } else if queue {
+                composer.say("Shell commands are not queued. Press Enter to run.");
+                false
+            } else if let Some(binding) = &presented {
+                let blocked = if snap.closed {
+                    Some(composer::CLOSED)
+                } else if snap
+                    .facts
+                    .planning
+                    .as_ref()
+                    .is_some_and(|plan| plan.enabled)
+                {
+                    Some("Turn off Plan mode before running a shell command.")
+                } else if snap.facts.permissions.as_ref() == "read-only" {
+                    Some("This session has read-only permissions.")
+                } else if snap.running || !snap.pending.is_empty() {
+                    Some("Wait for this session to be idle before running a shell command.")
+                } else {
+                    None
+                };
+                composer.submit_shell(hub, &key, blocked, pasted, binding.clone())
             } else {
-                None
-            };
-            revision == composer.field.revision()
-                && composer.submit_shell(hub, &key, blocked, pasted)
+                composer.clear_presented_confirmation();
+                composer.say("Wait for the displayed session to catch up; your draft is kept.");
+                false
+            }
         } else if out.aim == Some(composer::Aim::Plan) && out.submitted.is_some() {
             // stage only if the Plan request below is admitted.
             false
@@ -439,7 +454,7 @@ impl Desk {
             if snap.running
                 && snap.open_turn.as_ref() == Some(turn)
                 && let Some(mode) = steer_turn(Some(turn))
-                && let Some(binding) = &presented
+                && let Some(binding) = &turn_presented
             {
                 composer.submit(hub, &key, (mode, snap.closed), Some(binding.clone()))
             } else {
@@ -466,7 +481,7 @@ impl Desk {
                             .say("Wait for the shell command to finish, or queue this message.");
                         return false;
                     }
-                    if !queue && presented.is_none() {
+                    if presented.is_none() {
                         composer.clear_presented_confirmation();
                         composer
                             .say("Wait for the displayed session to catch up; your draft is kept.");
@@ -568,7 +583,7 @@ impl Desk {
             }
         }
         if let Some(Action::Stop) = action {
-            if let Some(binding) = presented
+            if let Some(binding) = turn_presented
                 && let Some(turn) = snap
                     .open_turn
                     .as_deref()

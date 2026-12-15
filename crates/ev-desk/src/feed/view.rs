@@ -84,18 +84,35 @@ pub struct Restore {
 
 /// Ignore streamed rows and counters. Only changes that affect what a
 /// keystroke does should invalidate input between frames.
-fn same_target(a: &SessionSnap, b: &SessionSnap) -> bool {
-    a.same_source(b)
-        && a.open_turn == b.open_turn
+fn same_owner(a: &SessionSnap, b: &SessionSnap) -> bool {
+    a.same_source(b) && a.controller == b.controller
+}
+
+fn same_turn(a: &SessionSnap, b: &SessionSnap) -> bool {
+    a.open_turn == b.open_turn
         && a.running == b.running
-        && a.controller == b.controller
         && a.human_shell_running == b.human_shell_running
+}
+
+fn same_shell_state(a: &SessionSnap, b: &SessionSnap) -> bool {
+    a.closed == b.closed
+        && a.running == b.running
+        && a.pending.is_empty() == b.pending.is_empty()
+        && a.facts.permissions == b.facts.permissions
 }
 
 fn same_plan(a: &SessionSnap, b: &SessionSnap) -> bool {
     a.facts.planning_pending == b.facts.planning_pending
         && a.facts.planning.as_ref().is_some_and(|plan| plan.enabled)
             == b.facts.planning.as_ref().is_some_and(|plan| plan.enabled)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PresentedAction {
+    Turn,
+    Send,
+    Queue,
+    Shell,
 }
 
 /// One session open in a tab.
@@ -417,12 +434,22 @@ impl FeedTab {
     pub(crate) fn presented_binding(
         &self,
         hub: &Hub,
-        implicit_send: bool,
+        action: PresentedAction,
     ) -> Option<ev_live::SubmitBinding> {
         let shown = self.presented.as_ref()?;
         let binding = hub.submit_binding(&self.key);
         let agrees = |snap: &SessionSnap| {
-            same_target(shown, snap) && (!implicit_send || same_plan(shown, snap))
+            same_owner(shown, snap)
+                && match action {
+                    PresentedAction::Turn => same_turn(shown, snap),
+                    PresentedAction::Send => same_turn(shown, snap) && same_plan(shown, snap),
+                    PresentedAction::Queue => {
+                        self.composer.queue_target(shown) == self.composer.queue_target(snap)
+                    }
+                    PresentedAction::Shell => {
+                        same_plan(shown, snap) && same_shell_state(shown, snap)
+                    }
+                }
         };
         (binding.observed(shown) && agrees(self.facts()) && agrees(&self.slot.load()))
             .then_some(binding)
@@ -714,12 +741,17 @@ impl FeedTab {
     /// view, and the end of `Tail` (see the module's note). Returns
     /// whether the first changed, which the pill "Jump to latest" shows.
     pub fn after_paint(&mut self, view: ev_draw::geom::Rect, scale: ev_draw::geom::Scale) -> bool {
-        if self
-            .presented
-            .as_ref()
-            .is_some_and(|old| !same_target(old, &self.snap))
-        {
-            self.composer.clear_presented_confirmation();
+        if let Some(old) = &self.presented {
+            if !same_owner(old, &self.snap) || !same_plan(old, &self.snap) {
+                self.composer.clear_presented_confirmation();
+            } else {
+                if !same_turn(old, &self.snap) {
+                    self.composer.clear_turn_confirmation();
+                }
+                if !same_shell_state(old, &self.snap) {
+                    self.composer.clear_shell_confirmation();
+                }
+            }
         }
         self.presented = Some(Arc::clone(&self.snap));
         let below = self

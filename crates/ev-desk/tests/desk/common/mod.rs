@@ -615,7 +615,7 @@ pub struct Fixture {
     /// commands do not: an unrelated command that stays pending.
     pub stall: Arc<std::sync::atomic::AtomicBool>,
     /// Events the server records after the replay: `Bus::append` fills it.
-    pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
+    pub later: Arc<std::sync::Mutex<Vec<ev_live::Signal>>>,
     /// The blobs the session keeps, by reference; a blob not in it yet is
     /// waited for.
     pub blobs: Blobs,
@@ -871,11 +871,7 @@ impl ev_live::Source for Fixture {
                 }
                 let more: Vec<_> = std::mem::take(&mut *later.lock().expect("later"));
                 if !more.is_empty() {
-                    let signals = more
-                        .into_iter()
-                        .map(|e| ev_live::Signal::Event(Box::new(e)))
-                        .collect();
-                    let _ = out.send(ev_live::Batch::now(signals)).await;
+                    let _ = out.send(ev_live::Batch::now(more)).await;
                 }
             }
         })
@@ -1260,7 +1256,7 @@ pub struct Bus {
     title_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::TitleEdit>>>,
     plan_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::Accepted>>>,
     plan_queue_error: Arc<std::sync::Mutex<Option<ev_live::RequestError>>>,
-    pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
+    pub later: Arc<std::sync::Mutex<Vec<ev_live::Signal>>>,
     pub blobs: Blobs,
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
     pub dirs: Dirs,
@@ -1460,10 +1456,26 @@ impl Bus {
 
     /// Has the server record `lines` (one event of JSON each) now.
     pub fn append(&self, lines: &str) {
-        let events = lines
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("an event"));
+        let events = lines.lines().map(|line| {
+            ev_live::Signal::Event(Box::new(serde_json::from_str(line).expect("an event")))
+        });
         self.later.lock().expect("later").extend(events);
+    }
+
+    /// Publish a new live route for the same listed session.
+    pub fn replace_follow_owner(&self) {
+        let (origin, retire) = ev_live::DirectoryRoute::staged();
+        let previous = self.retire_follow.lock().unwrap().take();
+        *self.retire_follow.lock().unwrap() = Some(Box::new(move || {
+            if let Some(previous) = &previous {
+                previous();
+            }
+            retire();
+        }));
+        self.later
+            .lock()
+            .expect("later")
+            .push(ev_live::Signal::FollowOrigin(Arc::new(origin)));
     }
 
     /// Advance the running four-event `idle` fixture from t1 to t2.
