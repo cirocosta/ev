@@ -1,6 +1,6 @@
 # Commands
 
-The viewer has three ways to run a command without the mouse. An action is
+The viewer has shortcuts, a palette, and slash commands. An action is
 a named operation of the app, such as Close Tab, that a key binding or a
 menu item runs. The palette (Cmd-K) searches sessions, actions, commands,
 machines, and files in one list. A slash command is a line that starts
@@ -17,7 +17,7 @@ Cmd-Shift-C. Alt is the Option key.
 
 You can change every binding in this table; see
 [Change a shortcut](#change-a-shortcut). The ID is the key of the binding
-in the shortcuts file. These bindings work wherever the focus is.
+in the shortcuts file. Open Changes yields to copy in a terminal.
 
 | Action | Default | ID |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ in the shortcuts file. These bindings work wherever the focus is.
 | Next Session Needing You | Cmd-J | `app.next` |
 | Close Tab | Cmd-W | `app.close_tab` |
 | Reopen Closed Tab | Cmd-Shift-T | `app.reopen_tab` |
-| Recovery Drafts | Cmd-Alt-Shift-R | `app.recovery_drafts` |
+| Recovery Drafts (not built yet) | Cmd-Alt-Shift-R | `app.recovery_drafts` |
 | Minimize | Cmd-M | `app.minimize` |
 | Toggle Sidebar | Cmd-B | `app.sidebar` |
 | Toggle Details | Cmd-R | `app.inspector` |
@@ -53,27 +53,21 @@ in the shortcuts file. These bindings work wherever the focus is.
 | Merge Pane | Cmd-Alt-Down | `app.collapse_auxiliary` |
 | Merge Pane (Keep Tabs) | Cmd-Alt-W | `app.close_column` |
 | Start or End Voice | none | `app.voice` |
+| Toggle Compact | none | `app.compact` |
+| Toggle Timeline | none | `app.timeline` |
 | Focus Message Box | none | `app.focus_composer` |
 | Show Turn Prompt | none | `app.turn_prompt` |
 
-These toggles act on the session in focus:
+**Toggle Files** opens the session's Files view, or returns to the
+conversation when that view is showing. **Open Changes** opens Git review.
+**Open Preview** opens a Markdown preview tab or returns to its editor.
+The palette can run unbound actions, including Voice and Focus Message Box.
+Cmd-L also focuses the message box unless a configured binding takes it.
+The menu bar offers File, View, and Window actions; it does not list every
+action in the catalog.
 
-- **Toggle Files** opens the workspace tree to the right of the
-  conversation. **Toggle Details** opens the session's Details there.
-  Each shortcut returns focus to the conversation when its view already
-  has focus.
-- **Open Changes** opens or focuses Git review for the session's
-  workspace. `/changes` does the same. While a terminal has focus,
-  Cmd-Shift-C copies.
-- **Open Preview** opens or focuses the separate preview tab for a Markdown
-  editor. From the preview, the shortcut returns to the editor. For any
-  other file it does nothing.
-
-[Workspace](workspace.md) explains the tab and pane actions,
-[Panels](panels.md) the inspector and Changes, and
-[Documents](documents.md) the file tab. **Start or End Voice** and
-**Focus Message Box** have no default key; run them from the **View** and
-**Go** menus, from the palette, or give them a key.
+[Workspace](workspace.md) explains tab and pane actions, and
+[Documents](documents.md) explains file editing and preview.
 
 ## Message box shortcuts
 
@@ -105,7 +99,7 @@ assign them to an action above.
 | Cmd-[ | Back |
 | Cmd-] | Forward |
 | Cmd-F | Search the conversation |
-| Cmd-S | Save, in an editable file preview |
+| Cmd-S | Save an editable file |
 | Ctrl-W | Close Tab, except in a terminal, where the shell receives it |
 
 Text boxes share one set of editing keys:
@@ -139,9 +133,6 @@ Some surfaces add keys of their own while they have focus:
 Every other key in a terminal goes to the shell. The file editor has its
 own key set; see [Documents](documents.md).
 
-The **Go** menu also has **Home**, which opens the new session page and
-has no key.
-
 ## Change a shortcut
 
 1. Open Settings (Cmd-,) and choose **Shortcuts**.
@@ -150,8 +141,8 @@ has no key.
    discards the recording.
 
 **Clear** leaves an action with no key. **Reset** restores its default.
-A changed row reads `Modified`. Changes apply at once to every window and
-to the menu bar.
+A changed row reads `Modified`. Changes apply at once to shortcuts and
+the menu bar.
 
 A shortcut is one keystroke; the viewer has no chords. These rules apply:
 
@@ -201,8 +192,11 @@ Esc, or click outside the panel to close it.
 | Sessions | Every listed session, most recently used tabs first. | Opens the session. |
 | Commands | The slash commands, when a session is open. | Writes the command into the message box. It does not run it. |
 | Actions | Every action in the application shortcuts table except Open Palette, with its current key. | Runs the action. |
-| Machines | Each machine. | Opens the machine's page. |
+| Machines | Each machine. | Reports that machine pages are not built yet. |
 | Files | The files of the open session's workspace. | Opens the file. |
+
+Files are collected folder by folder, up to 400 folders per opening;
+the list may be incomplete while folders load or after that limit.
 
 **All** searches every scope except Files. To change scope, click a scope
 name, press Ctrl-1 to Ctrl-6 (All, Sessions, Commands, Actions, Machines,
@@ -234,39 +228,37 @@ the box. A click on a suggestion takes it too.
 
 | Command | Effect |
 | --- | --- |
-| `/new` | Start a session in this directory. |
+| `/new` | Not built yet. |
 | `/model NAME` | Switch the model from the next message. |
 | `/effort LEVEL` | Switch the reasoning effort. |
 | `/stop` | Stop the running turn. Without one, the viewer reports `No turn is running`. |
+| `/draw` | Open the drawing canvas to make an attachment. |
 | `/goal` | Followed by a space, or picked from its chip, turn the box into Goal mode: Enter sets its text as the objective, and the session works toward it until Jev verifies it. Backspace in the empty box leaves Goal mode. Pause, resume, edit, and clear a goal in Details. |
 | `/plan` | Followed by a space, or picked from its chip, turn the box into Plan mode at once; the words after it stay as your next message. Backspace in the empty box leaves Plan mode; the Plan line implements a ready plan. See [Planning](planning.md). |
-| `/compact` | Compact earlier messages to free the model's context, once and without a model answer. It waits for a running turn. See [Context](../context.md#compact-on-demand). |
+| `/compact` | Not built yet. |
 | `/voice`, `/voice on`, `/voice off`, `/voice mute`, `/voice unmute` | Talk to this session. `/voice` alone is `/voice on`. See [Composer](composer.md). |
-| `/fold`, `/unfold` | Fold or unfold every turn. |
-| `/timeline` | Show or hide the timeline. |
+| `/fold`, `/unfold` | Not built yet. |
+| `/timeline` | Open the session's Timeline tab, or return to the conversation. |
 | `/changes` | Open Changes in a tab, or focus it. |
 | `/files` | Browse the workspace files. |
 | `/search` | Search this chat. |
 | `/fork [PROMPT]` | Open the fork composer from the last message. See [Forks](forks.md). |
 | `/rename` | Rename this session. |
-| `/archive` | Archive this session at once, without a confirmation, and remove its managed workspace if it has one. See [Panels](panels.md). |
+| `/archive` | [Archive the session](panels.md#archive-a-session). Unsaved edits or a pending save block the request. Archive cleanup can remove clean managed workspaces. |
 | `/help` | List the commands: it writes `/` into the message box. |
 
-`/model` and `/effort` suggest the values the session's provider offers
-and mark the one in use. `/voice` offers only what applies now. The
-row shows at most 12 suggestions.
+`/model` suggests models across providers; `/effort` suggests the selected
+provider's values. Both mark the one in use. `/voice` offers only what
+applies now. The row shows at most 12 suggestions.
 
 A command runs only from a suggestion. If nothing matches, Enter shows
 `No command matches; Esc to clear the box`. A line that adds text to a
 command that takes none, such as `/new later`, is not a command, and Enter
 sends it as an ordinary message.
 
-`/stop`, `/goal`, `/plan`, and starting voice need control of the session.
-Typing `/plan` takes control at once. For the others, when another client
-has control, the first Enter only arms the command and
-the viewer shows a notice that ends with, for example, `Press Enter again
-to take control and stop the turn.` A second Enter takes control and runs
-the command.
+`/stop` and `/goal` ask for a second Enter when another client has
+control. Typing `/plan` takes control at once. A refused archive can be
+requested again to take control.
 
 Starting or resuming a goal needs a server that supports goals. Otherwise
 the server refuses the objective and says why. See
@@ -274,14 +266,5 @@ the server refuses the objective and says why. See
 
 ## Source
 
-- [model.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/shortcuts/model.rs): the shortcut
-  catalog, the fixed keys, and validation.
-- [store.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/shortcuts/store.rs): the shortcuts
-  file.
-- [editor.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-ui/src/editor.rs): text editing keys.
-- [palette.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/palette.rs) and
-  [search.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/palette/search.rs): the
-  palette and its ranking.
-- [commands.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/commands.rs): slash commands.
-- [window_keys.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/window_keys.rs): what
-  each window action runs.
+The current implementation is in `crates/ev-desk/src/shortcuts/`,
+`keys.rs`, `palette_ops.rs`, `slash.rs`, and `slash_ops.rs`.

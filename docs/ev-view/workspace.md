@@ -10,17 +10,9 @@ open it in a tab, and press Cmd-N to start a new one. A session is one
 unit of agent work that lives on an ev server. Tabs only show sessions:
 closing a tab, or quitting the viewer, does not stop or archive one.
 
-```text
-+-----------+--------------------------+----------------+-----------+
-| Sidebar   | Column 1                 | Column 2       | Inspector |
-|           | [tab A] [tab B]          | [tab C]        |           |
-| Sessions  |                          |                |           |
-| filters   | conversation of tab A    | conversation   | details   |
-| rows      | message box              | of tab C       |           |
-+-----------+--------------------------+----------------+-----------+
-```
-
-The sketch above is an illustration of the layout, not a screenshot.
+The sidebar sits beside a workbench of panes. Each pane has a tab strip
+and shows one tab at a time. Panes can sit side by side or stack vertically.
+Files, Details, and Prompt open as views rather than a separate inspector.
 
 This page names keys by their defaults. [Commands](commands.md) has the
 complete table and explains how to change them.
@@ -37,8 +29,8 @@ Rows sort by what they need from you, then by recency:
 
 1. Sessions where an approval or a question waits.
 2. Sessions with a running turn.
-3. Sessions with an unread finished turn or a failed last turn.
-4. Everything else.
+3. Idle and closed sessions, including those with an unread result or a
+   failed last turn.
 
 Within a group, the most recent session comes first. While the pointer is
 over the sidebar, or the sidebar has keyboard focus, the order holds still
@@ -103,35 +95,20 @@ Click a row to open the session. With the sidebar focused, Up and Down
 move through rows, Enter opens the row, and Esc returns focus to the
 window.
 
-Rest the pointer on a row to see its hover card. The card shows what
-waits, with buttons to approve, deny, or answer without opening the
-session. Right-click a row, or a tab, for the context menu:
+Right-click a session row or tab for its context menu:
 
-| Item | Shown when |
+| Item | Availability |
 | --- | --- |
-| Open, Rename, Copy Session ID | Always. |
-| Copy Session Directory | The session is listed; dimmed if its directory is unavailable. |
-| Approve, Deny | An approval waits. |
-| Answer "..." | One single-choice question waits. |
-| Stop | A turn is active. |
-| Mark as Read, Mark as Unread | The session is not a subagent and has an unread or finished turn. |
-| Archive | The session is not closed. A closed session whose workspace cleanup is unfinished shows **Retry archive cleanup**. |
-| Move to project... | The session can move to another project. |
-| Open Beside, Move Tab Beside | Always; the label depends on whether a tab is open. |
-| Merge Pane (Keep Tabs), Swap Panes | The session has an open tab. |
-| Next Needing You | Always. |
-| Delete... | The session is closed. |
+| Open | Opens the session. |
+| Open Beside, Move Tab Beside | Opens or moves the tab beside the current pane when a destination is available. |
+| Rename | Opens the title editor when the session can be opened. |
+| Copy Session ID, Copy Session Directory | Copy the ID or working directory; the directory is disabled if unavailable. |
+| Mark as Read, Mark as Unread | Available for a non-subagent with an unread or finished turn. |
+| Archive, Retry archive cleanup | Available according to the session's archive state. |
 
-An action that takes control from another client asks for a second click
-first: the item reads `click again to take control`. **Delete...** removes
-a closed session for good, after a confirmation.
-
-**Copy Session Directory** copies the absolute working directory unchanged,
-using the pod workspace for sessions that have one. The path belongs to the
-session's machine, which can differ from the viewer's. Copying an ID or
-directory does not take control. An unlisted restored tab's session actions
-are limited to **Copy Session ID**; its directory can still be copied from
-Details when recorded in its transcript.
+The copied directory is on the session's machine, which can differ from
+the viewer's. Use the conversation to answer approvals and questions or
+stop a turn. See [Panels](panels.md) for archive actions.
 
 ## Projects
 
@@ -141,20 +118,16 @@ through an explicit association. Its subagents inherit that grouping;
 sessions without an effective association appear under
 **Unassigned** in the project filter.
 
-- **More > Manage projects...** opens the project catalog.
-- **Move to project...** in a row's context menu changes a session's
-  project.
-- **More > Archive selected project...** appears while the project filter
-  selects a project.
+The project filter and search use the server's project catalog. Manage
+projects in the server or CLI; **Manage projects...** in the More menu is
+not active in this viewer.
 
 ## Machines
 
 The viewer talks to the local ev server and to every machine that server
 knows about. It lists sessions every 5 seconds and looks for machines
-every 60 seconds. **More** has one **Machine: NAME** entry per machine,
-which opens that machine's page in the middle area, and **Connect
-machine...**, which sets up a machine over SSH. See
-[Remote work](../remote.md).
+every 60 seconds. **Connect machine...** in the More menu is not active;
+see [Remote work](../remote.md) to connect machines.
 
 ## Open and create sessions
 
@@ -172,7 +145,6 @@ To create a session:
 | --- | --- |
 | Cmd-N, **New**, or **Go > Home** | The new session page: a message box that asks "What would you like to do?". Type `@` to add a project, a directory, or working copies. Use [Sources](session-sources.md) for named Git, GitHub PR, or Jira inputs. `/plan` or `/goal` and a space turn the box into that mode, as in a session. Opening the page creates nothing on a server; choose **Start** or send a message to create a session. |
 | Cmd-Shift-N, or **More > New in directory...** | The new directory session page. Choose the machine, then **Start without a project** (the session gets its own persistent folder on that machine) or enter an absolute path, or one under `~`, and choose **Start in directory**. |
-| `/new` in a session's message box | A session in the same directory as the current one. |
 | `ev view DIR` in a terminal | A session on the local server in `DIR`. |
 
 **New** carries the current project and machine filters into the new
@@ -187,19 +159,12 @@ names another. The server creates it with mode `0700`. ev never removes
 it: the folder and its files stay after you archive and after you delete
 the session, so remove it yourself when you no longer need them.
 
-Pages such as a machine page or the project catalog replace the
-conversation in the middle area. Esc closes the page and returns to the
-conversation you used last.
-
 ## Tabs
 
-Every open conversation has a tab. New Files, Details, and
-[Terminal](terminal.md) tabs open in the column to the right of their
-conversation. The viewer creates that column when needed. Opening an
-existing tab focuses it in its current column.
-
-[File](documents.md) and [Changes](panels.md#changes) tabs open in the
-focused column. Changes stays open when you close the conversation.
+Every open conversation has a tab. The workbench also holds file,
+terminal, Changes, Home, and Settings tabs. Opening an existing tab focuses
+it. See [Documents](documents.md), [Terminal](terminal.md), and
+[Panels](panels.md) for the views available from a session.
 
 | Action | Default key |
 | --- | --- |
@@ -218,40 +183,33 @@ that terminal. The viewer remembers the last 12 tabs you closed for
 
 At most 12 conversations stay open. When you open a 13th, the viewer
 closes the one used longest ago that is not visible in a column and holds
-no local work, such as an unsent draft.
+no local work, such as an unsent draft. If every candidate is busy, the
+limit gives way and the viewer keeps them open.
 
 Back (Cmd-[) and Forward (Cmd-]) step through the sessions and pages you
 visited; the viewer keeps up to 32 earlier visits.
 
 ## Columns
 
-A column shows one of its tabs at a time, so several columns show several
-sessions side by side. Columns are between 400 and 1600 points wide; a new
-column starts at 560. When the columns do not fit, the middle area scrolls
-sideways.
+A pane shows one tab at a time. Panes can sit side by side or stack.
+When the layout cannot fit its minimum pane sizes, scroll horizontally or
+vertically to reach the rest.
 
-| Action | Default key | Effect |
-| --- | --- | --- |
-| Move Session Beside | Cmd-Alt-Right | Moves the focused tab to the next column, and creates that column if the tab is in the last one. |
-| Move Tab Beside | Cmd-Alt-Up | Same effect as Move Session Beside. |
-| Move Tab to Next or Previous Column | Cmd-Ctrl-Alt-Right, Cmd-Ctrl-Alt-Left | Moves the focused tab one column over, wrapping at the ends. With one column, creates a second. |
-| Focus Next or Previous Pane | Cmd-Alt-] and Cmd-Alt-[ | Moves focus to the neighboring column. |
-| Widen or Narrow Pane | Cmd-Alt-= and Cmd-Alt-- | Changes the focused column's width by 40 points. |
-| Swap Panes | Cmd-Alt-S | Swaps the focused column with the next one. |
-| Merge Pane, Merge Pane (Keep Tabs) | Cmd-Alt-Down, Cmd-Alt-W | Removes the focused column and moves all its tabs into the neighboring column. |
+Drag a tab onto a pane's center to append it, or near an edge to split the
+pane in that direction. A pane cannot split its only tab from itself.
+Press Esc to cancel a drag. Drag a divider to resize its two neighboring
+panes. Keyboard pane navigation visits each row from left to right and
+stacks from top to bottom, including offscreen panes.
 
-You can also drag. Drop a tab on the middle third of a column to move it
-into that column. Drop it on the left or right third to give it a new
-column on that side, half as wide as the column you dropped it on. Drag
-the edge between two columns to resize them.
+The pane commands also move and reorder tabs, focus neighboring panes,
+resize, swap, and merge panes. See [Commands](commands.md) for shortcuts.
 
 ## Sidebar and inspector widths
 
-Drag the sidebar's edge to resize it between 200 and 480 points (272 by
-default). Drag the inspector's edge to resize it between 220 and 640
-points (280 by default). Dragging either below 150 points hides it; it
-returns at its earlier width. Cmd-B toggles the sidebar and Cmd-R toggles
-the inspector. [Panels](panels.md) describes the inspector.
+Drag the sidebar's edge to resize it between 200 and 480 points. Drag it
+below 150 points to hide it; reopening restores its previous width. Cmd-B
+toggles the sidebar. Details and other secondary views use tabs instead of
+a resizable inspector.
 
 ## What persists
 
@@ -262,7 +220,7 @@ session.
 
 | File | Holds |
 | --- | --- |
-| `view-layout.json` | Sidebar and inspector widths and visibility. |
+| `view-layout.json` | Sidebar width and visibility. |
 | `view-workbench/workbench.json` | The split tree, columns, their widths and tabs, the focused tab, and for each open session its scroll position, folds, pending attachments, and unsent draft. It also stores the viewer-wide [Compact](feed.md#activity-groups) preference. Group folds from a previous bulk setting are dropped on restore. |
 | `view-workbench/draft-payloads/` | New composer drafts, stored separately as private UTF-8 files. |
 | `view-seen.json` | What you last saw of each session, for unread marks. |
@@ -288,7 +246,8 @@ waits synchronously even though the file work runs off the UI thread.
 Desk can still read inline and legacy recovery drafts. Viewers without
 support for draft payload references cannot read new workbench files.
 Desk retains older payloads; it does not automatically delete them. An
-unreadable workbench is moved aside before the next successful replacement.
+unreadable workbench starts without saved tabs and reports the error on
+standard error. It is moved aside before the next successful replacement.
 
 When using a historical viewer, keep a separate state directory. Older
 viewers may not understand newer workbench records.

@@ -4,9 +4,10 @@ A terminal tab is an interactive shell that opens next to a session in the
 ev viewer. Use it to look at the session's directory yourself: run a build,
 check `git status`, or try a command before you ask the agent to run it.
 
-With a session open, press `` ctrl-` ``. A new terminal tab opens to the
-right of the conversation and takes the keyboard. Its shell starts in the
-session's working directory. Type `exit` to end the shell and close the tab.
+With a session open, press `` ctrl-` `` to focus its live terminal or
+start one. The terminal opens beside the conversation and takes the
+keyboard. Its shell starts in the session's working directory. Type `exit`
+to end the shell and close the tab.
 
 **The shell runs with the full access of the account that runs the ev
 server. It is not sandboxed, and it is not bound by the session's
@@ -127,8 +128,8 @@ is refused.
 ## Light and dark colors
 
 The terminal uses the viewer's appearance: light colors when the viewer
-is light, dark colors when it is dark. When the system appearance changes, each terminal that this viewer controls
-changes its colors at once. The shell does not restart, and the
+is light, dark colors when it is dark. When the system appearance changes,
+each terminal that this viewer controls changes its colors. The shell does not restart, and the
 scrollback, selection, and scroll position stay the same. A tab that
 shows an error or an ended shell keeps its colors until it attaches
 again.
@@ -168,44 +169,30 @@ again. A server that is older than the viewer always uses dark colors.
 | Grid size | 2 to 500 columns, 1 to 200 rows, at most 50,000 cells |
 | Starting size, before the tab measures itself | 80 x 24 |
 | One paste or text input | 64 KiB |
-| One input-method composition | 64 KiB |
 
 At the terminal limit the server reports `terminal resource limit
 reached`. A terminal whose shell already exited gives up its place to a
 new one. The grid follows the size of the tab: the viewer tells the shell
 each time the number of columns or rows changes.
 
-Input errors appear in red on the status line. `Terminal not ready or
+Input errors appear in red below the grid. `Terminal not ready or
 disconnected; input was not sent. Wait for attachment or reconnect.` means
 the viewer has no live connection yet; nothing you typed reached the
 shell.
 
 ## For contributors
 
-- [lib.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-terminal/src/lib.rs): the `Terminal`
-  entity. It turns keys, text, pastes, and resizes into `Intent` values
-  and holds the local selection and scroll position.
-- [screen.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-terminal/src/screen.rs): the viewer's
-  replica of the server's screen, built from row updates.
-- [element.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-terminal/src/element.rs): painting
-  and mouse handling.
-- [actions.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-terminal/src/actions.rs): the copy and
-  paste bindings of the `Terminal` key context.
-- [root/terminal.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/terminal.rs): how the
-  viewer creates, attaches, restores, and closes terminals, and the tab
-  body with its status line.
-- [terminal.rs](../../crates/ev-protocol/src/terminal.rs): the wire types
-  and limits shared by viewer and server.
+- [term_ops.rs](../../crates/ev-desk/src/term_ops.rs) and
+  [term_tabs.rs](../../crates/ev-desk/src/term_tabs.rs) open, restore,
+  close, and display terminal tabs.
+- [terminal](../../crates/ev-live/src/terminal/) attaches to the server,
+  maintains a screen replica, and sends input.
+- [terminal.rs](../../crates/ev-protocol/src/terminal.rs) defines the wire
+  types and limits.
 - [terminal.rs](../../crates/ev-server/src/terminal.rs),
   [owner.rs](../../crates/ev-server/src/terminal/owner.rs), and
-  [pty.rs](../../crates/ev-server/src/terminal/pty.rs): the server's
-  registry, the thread that owns one PTY, and the shell process.
-- [projection.rs](../../crates/ev-server/src/terminal/projection.rs):
-  the rows and palette the server sends, and the light and dark default
-  colors. The light colors repeat roles of the viewer's light theme in
-  [theme.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-ui/src/theme.rs); the server cannot
-  depend on that crate, so change both together.
+  [pty.rs](../../crates/ev-server/src/terminal/pty.rs) own the server
+  registry, terminal state, and shell process.
 
-The session feed also shows the agent's own shell commands as cards. Those
-are a different component,
-[terminal.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/terminal.rs); see [Feed](feed.md).
+The feed also shows the agent's shell commands as read-only cards; see
+[Shell output](feed.md#shell-output).

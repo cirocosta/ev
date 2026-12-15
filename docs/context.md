@@ -250,21 +250,19 @@ turn fails with the provider's error.
 
 ### Compact on demand
 
-`/compact`, in the viewer and in the terminal client, compacts the
-conversation now, whatever the estimate. It waits for a running turn to
-end. Then it runs a turn that compacts once and asks the model nothing:
-the feed shows the compaction rows below, and the turn ends `done`.
-Messages sent meanwhile wait for the next turn.
+In the terminal client, `/compact` requests compaction regardless of
+the current token estimate. It waits for a running turn to end. Then it
+runs a turn that compacts once without asking for a reply. On success the
+turn ends `done`. Messages sent meanwhile wait for the next turn.
 
-The request is refused at once, and the viewer keeps your draft, when
-the conversation has fewer than 4 messages, when a compaction is
-already queued or running, or when the session uses the `claude` adapter.
+The server refuses the request immediately if there are fewer than four
+messages, if a compaction is already queued or running, or if the session
+uses the `claude` adapter.
 
 Otherwise only the hard limits still apply. Fewer than 4 messages left
 since the last compaction, a newest tool exchange that reaches the
 first message, or a provider failure ends that turn with the status
-`error`, and the viewer shows **Compaction failed** with the reason
-(a missing API key ends as [Turns](ev-view/feed.md#turns) describes).
+`error`. For a missing API key, see [Turns](ev-view/feed.md#turns).
 A failed request does not pause the session, but like any failed turn
 it pauses a running [goal](goals.md). Over HTTP, `/compact` is
 `input.submit` with `compact`; see
@@ -355,21 +353,13 @@ other input is waiting, the session pauses: it starts no turn by itself,
 not even for a subagent result, because the next request would be too
 large again.
 
-The viewer shows **Compaction paused** with the reason, the line "Your
-history is preserved. Resume to try again, send a new message, or use
-/compact to retry the compaction alone.", and a **Resume** button. The
-pause survives a server restart. You have three ways out:
+The pause survives a server restart. You can clear it in three ways.
 
-- **Resume** sends the input `Continue from where you stopped.` for the
-  paused turn. Over HTTP this is an `input` command with the `resume`
-  field; see [Session commands](http-api-commands.md).
-- Any new message clears the pause and starts a turn, which tries the
-  compaction again.
-- `/compact` clears the pause and tries the compaction alone, without a
-  message the model must answer. If it fails, the session does not
-  pause again.
-
-The terminal client has no **Resume**; it uses the other two.
+- Send a message. The next turn tries compaction again.
+- In the terminal, use `/compact` to retry compaction alone. If it fails,
+  the session does not pause again.
+- Over HTTP, submit an [input](http-api-commands.md#inputsubmit) with the
+  paused turn's ID in `resume`. The server rejects a stale turn ID.
 
 Two reasons do not go away by waiting: `the conversation is too long to
 compact further` (fewer than 4 messages are left to work with) and `the
