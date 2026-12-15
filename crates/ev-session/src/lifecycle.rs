@@ -787,6 +787,11 @@ impl Manager {
                 Err(_) if !self.path(id).exists() => return Ok(()),
                 Err(error) => return Err(error),
             };
+            // The earlier lookup saw a tombstone. A later archive with
+            // the same ID is a different session, even if already closed.
+            if state.delete.is_none() || text(&state.session, "id") != id {
+                return Err(SessionError::conflict("session changed while deleting"));
+            }
             let session = Session::new(self, journal, Vec::new());
             lock(&session.inner).state = state;
             session
@@ -804,18 +809,33 @@ impl Manager {
         // closed sessions use a fresh bounded coordination flag: their
         // observer flag was cancelled by close. Do this before the exclusive
         // manager fence, since reconciliation can load the root or a parent.
-        // a deleted session never loads again with the environment it had.
-        lock(&self.environments).remove(id);
         session.preflight_subagent_delete()?;
         drain(&session);
         let operation = self.operation();
-        if lifecycle.is_some()
-            && !self
+        if lifecycle.is_some() {
+            if !self
                 .loaded(id)
                 .is_some_and(|current| Arc::ptr_eq(&current, &session))
-        {
-            return Ok(());
+            {
+                return Ok(());
+            }
+        } else {
+            // a recovered tombstone has no map entry to identify its owner.
+            // another delete may have released its ID before this fence.
+            let file = lock(&session.inner).journal.file;
+            match fs::symlink_metadata(self.path(id)) {
+                Ok(metadata) if (metadata.dev(), metadata.ino()) == file => {}
+                Ok(_) => {
+                    return Err(SessionError::conflict(
+                        "session changed while deleting; refresh before retrying",
+                    ));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error.into()),
+            }
         }
+        // a deleted session never loads again with the environment it had.
+        lock(&self.environments).remove(id);
         self.check_dependents(id, &description, false)?;
         {
             let mut owner = lock(&session.inner);
@@ -3631,6 +3651,51 @@ mod tests {
         }
         parent.close("owner").unwrap();
         fixture.manager.delete(&parent_id).unwrap();
+    }
+
+    #[test]
+    fn recovered_delete_checks_its_tombstone_under_the_fence() {
+        for replace in [false, true] {
+            let fixture = Fixture::new();
+            let original = fixture.session();
+            let id = original.id();
+            original.close("owner").unwrap();
+            record(&original, "delete", "delete", json!({}));
+            fixture.manager.shutdown().unwrap();
+            let mut config = (*fixture.manager.config).clone();
+            config.bugs = None;
+            let manager = Manager::open(config.clone()).unwrap();
+            let result = manager.delete_with(&id, |stale| {
+                // Model another delete finishing after this one opened the
+                // tombstone but before it acquired the manager fence.
+                lock(&stale.inner).journal.close().unwrap();
+                manager.delete(&id).unwrap();
+                if replace {
+                    manager
+                        .create(
+                            &id,
+                            fixture.root.to_str().unwrap(),
+                            vec![],
+                            settings(),
+                            None,
+                        )
+                        .unwrap();
+                }
+            });
+            if replace {
+                assert_eq!(result.unwrap_err().code, ErrorCode::Conflict);
+            } else {
+                result.unwrap();
+            }
+            manager.shutdown().unwrap();
+            let reopened = Manager::open(config).unwrap();
+            if replace {
+                assert!(!reopened.get(&id).unwrap().is_closed());
+            } else {
+                assert!(!reopened.path(&id).exists());
+            }
+            reopened.shutdown().unwrap();
+        }
     }
 
     #[test]
