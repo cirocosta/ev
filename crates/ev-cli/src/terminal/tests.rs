@@ -3,6 +3,7 @@ mod queue_edit;
 mod resume_search;
 mod shell;
 
+use super::commands::Delivery;
 use super::composer::stream_preview;
 use super::*;
 use ev_protocol::TYPE_SESSION;
@@ -681,13 +682,13 @@ fn a_message_over_the_input_limit_stays_in_the_draft_unsent() {
     for held in [over.as_str(), ""] {
         let mut ui = test_ui(&app);
         ui.draft.set(held);
-        ui.submit(&over, "queue").unwrap();
+        ui.submit(&over, Delivery::Queue).unwrap();
         assert!(*ui.draft == *over, "the text must stay in the draft");
         assert!(ui.history.is_empty());
     }
     let mut ui = test_ui(&app);
     ui.draft.set(&at_limit);
-    ui.submit(&at_limit, "queue").unwrap();
+    ui.submit(&at_limit, Delivery::Queue).unwrap();
     assert!(ui.draft.is_empty(), "the limit itself is accepted");
 }
 
@@ -2983,7 +2984,7 @@ fn accepted_input_after_failure_clears_only_the_unchanged_recovered_draft() {
     for edited in [false, true] {
         let app = test_app();
         let mut ui = test_ui(&app);
-        ui.submit("sent", "queue").unwrap();
+        ui.submit("sent", Delivery::Queue).unwrap();
         let id = ui.unconfirmed[0].0.clone();
         ui.failed(
             &Error::Message("response lost".into()),
@@ -3009,7 +3010,7 @@ fn a_delayed_input_record_preserves_independently_typed_and_recalled_text() {
     for scenario in ["typed before failure", "edited back", "parked", "untouched"] {
         let mut ui = test_ui(&app);
         ui.live = true;
-        ui.submit("//quit", "steer").unwrap();
+        ui.submit("//quit", Delivery::Queue).unwrap();
         let id = ui.unconfirmed[0].0.clone();
         if scenario == "typed before failure" {
             ui.paste("//quit");
@@ -3019,7 +3020,7 @@ fn a_delayed_input_record_preserves_independently_typed_and_recalled_text() {
             Failure::Input(Box::new(Input {
                 id: id.clone(),
                 text: "/quit".into(),
-                mode: "steer".into(),
+                mode: "queue".into(),
                 ..Input::default()
             })),
         )
@@ -3055,7 +3056,7 @@ fn settling_an_input_preserves_the_selected_search_match() {
     ui.live = true;
     ui.remember("needle oldest");
     ui.remember("needle newest");
-    ui.submit("other", "queue").unwrap();
+    ui.submit("other", Delivery::Queue).unwrap();
     let id = ui.unconfirmed[0].0.clone();
     ui.failed(
         &Error::Message("response lost".into()),
@@ -3085,7 +3086,7 @@ fn an_enter_read_for_a_cleared_search_hit_cannot_accept_its_replacement() {
     ui.live = true;
     ui.remember("needle earlier");
     ui.remember("saved row");
-    ui.submit("needle recovery", "queue").unwrap();
+    ui.submit("needle recovery", Delivery::Queue).unwrap();
     let id = ui.unconfirmed[0].0.clone();
     ui.recall(1);
     ui.draft.clear();
@@ -3139,7 +3140,7 @@ fn a_full_replay_never_restores_a_previous_journals_discard() {
         ui.session.incarnation = Some("a".repeat(32));
         ui.event(session("a")).unwrap();
         ui.go_live(None).unwrap();
-        ui.submit("local input", "queue").unwrap();
+        ui.submit("local input", Delivery::Queue).unwrap();
         let id = ui.unconfirmed[0].0.clone();
         accepted_input_with_id(&mut ui, &id, "local input");
         ui.update(Update::Follow(Signal::Reset)).unwrap();
@@ -3180,7 +3181,7 @@ fn an_uncertain_input_keeps_its_id_across_a_full_reset() {
         let (reports, _finished) = mpsc::sync_channel(4);
         ui.requests = Requests::new(reports, ui.current_generation.clone());
         ui.live = true;
-        ui.submit("notes", "queue").unwrap();
+        ui.submit("notes", Delivery::Queue).unwrap();
         let id = ui.unconfirmed[0].0.clone();
         ui.failed(
             &Error::Message("response lost".into()),
@@ -3201,7 +3202,7 @@ fn an_uncertain_input_keeps_its_id_across_a_full_reset() {
         assert_eq!(&*ui.draft, "notes");
         assert!(ui.queued_here.is_empty());
         assert_eq!(ui.retry_input.as_ref().unwrap().id, id);
-        ui.submit("notes", "steer").unwrap();
+        ui.submit("notes", Delivery::Steer).unwrap();
         if recorded {
             assert!(ui.retry_input.is_none());
             assert_eq!(ui.unconfirmed, Vec::<(String, String)>::new());
@@ -3210,7 +3211,7 @@ fn an_uncertain_input_keeps_its_id_across_a_full_reset() {
             assert_eq!(ui.unconfirmed, vec![(id.clone(), "notes".into())]);
             assert!(!ui.queued_here.contains(&id));
             assert_eq!(&*ui.draft, "notes");
-            ui.submit("notes", "queue").unwrap();
+            ui.submit("notes", Delivery::Queue).unwrap();
             assert!(ui.queued_here.contains(&id));
         }
         assert_eq!(&*ui.draft, if recorded { "notes" } else { "" });
@@ -3227,7 +3228,7 @@ fn missed_discards_wait_for_the_reconnected_controller() {
     ] {
         let mut ui = test_ui(&app);
         ui.live = true;
-        ui.submit("recover me", "queue").unwrap();
+        ui.submit("recover me", Delivery::Queue).unwrap();
         let id = ui.unconfirmed[0].0.clone();
         accepted_input_with_id(&mut ui, &id, "recover me");
         ui.update(Update::Follow(Signal::Lost("fixture".into())))
@@ -3254,7 +3255,7 @@ fn only_recorded_input_events_change_local_recovery() {
     let app = test_app();
     let mut ui = test_ui(&app);
     ui.live = true;
-    ui.submit("my words", "queue").unwrap();
+    ui.submit("my words", Delivery::Queue).unwrap();
     let id = ui.unconfirmed[0].0.clone();
     let frame = |value| serde_json::from_value(value).unwrap();
     ui.apply_history(&frame(serde_json::json!({
@@ -3314,7 +3315,7 @@ fn a_discarded_draft_accepts_only_keys_read_after_its_repaint() {
         let (reports, _finished) = mpsc::sync_channel(4);
         ui.requests = Requests::new(reports, ui.current_generation.clone());
         // An initial prompt is submitted literally, even when it starts with '/'.
-        ui.queue_message(text, "queue").unwrap();
+        ui.queue_message(text, Delivery::Queue).unwrap();
         let id = ui.unconfirmed[0].0.clone();
         accepted_input_with_id(&mut ui, &id, text);
         let empty = ui.paint_prompt();
@@ -3357,7 +3358,7 @@ fn a_discarded_input_is_said_and_only_its_sender_gets_it_back() {
         let mut ui = test_ui(&app);
         ui.live = live;
         let id = if sent {
-            ui.submit("words", "queue").unwrap();
+            ui.submit("words", Delivery::Queue).unwrap();
             ui.unconfirmed[0].0.clone()
         } else {
             "other".into()
@@ -5078,7 +5079,7 @@ fn guarded_input_retries_the_selected_incarnation_and_keeps_the_draft() {
         Args::default(), String::new(), sender,
     );
     ui.draft.set("keep me");
-    ui.submit("keep me", "queue").unwrap();
+    ui.submit("keep me", Delivery::Queue).unwrap();
     let (mut first, body) = request_json(&listener, "POST /v1/sessions/abc/commands");
     assert_eq!(body["expected_incarnation"], "old");
     let reply =
@@ -5089,7 +5090,7 @@ fn guarded_input_retries_the_selected_incarnation_and_keeps_the_draft() {
         .unwrap();
     assert_eq!(&*ui.draft, "keep me");
     ui.session.incarnation = Some("replacement".into());
-    ui.submit("keep me", "queue").unwrap();
+    ui.submit("keep me", Delivery::Queue).unwrap();
     let (mut second, retried) = request_json(&listener, "POST /v1/sessions/abc/commands");
     assert_eq!(retried, body);
     respond(&mut second, "409 Conflict", reply);
@@ -5105,11 +5106,11 @@ fn a_session_without_an_incarnation_cannot_borrow_one_from_replay() {
     let mut ui = test_ui(&app);
     ui.session.incarnation = None;
     ui.draft.set("my draft");
-    ui.submit("my draft", "queue").unwrap();
+    ui.submit("my draft", Delivery::Queue).unwrap();
     assert_eq!(&*ui.draft, "my draft");
     assert_eq!(ui.unconfirmed, []);
     ui.draft.clear();
-    assert!(!ui.queue_message("initial prompt", "queue").unwrap());
+    assert!(!ui.queue_message("initial prompt", Delivery::Queue).unwrap());
     assert_eq!(&*ui.draft, "initial prompt");
     ui.state.session.incarnation = Some("replayed".into());
     assert!(ui.input_guard(None).is_err());
@@ -5425,8 +5426,8 @@ fn newer_plan_selection_cannot_release_draft_on_older_receipt() {
 #[test]
 fn uncertain_input_never_changes_intent_under_a_fresh_id() {
     for (original_mode, turn, requested) in [
-        ("queue", None, "bound-steer"),
-        ("steer", Some("turn-a"), "queue"),
+        ("queue", None, Delivery::Steer),
+        ("steer", Some("turn-a"), Delivery::Queue),
     ] {
         let app = test_app();
         let mut ui = test_ui(&app);
@@ -5448,15 +5449,15 @@ fn uncertain_input_never_changes_intent_under_a_fresh_id() {
         )
         .unwrap();
         assert!(
-            !ui.queue_message("draft", requested).unwrap(),
+            !ui.queue_message("draft", requested.clone()).unwrap(),
             "cross-intent send must be held"
         );
         assert_eq!(ui.retry_input.as_ref(), Some(&original));
         assert_eq!(ui.unconfirmed.len(), 1);
         let retry_mode = if turn.is_some() {
-            "bound-steer"
+            Delivery::Steer
         } else {
-            "queue"
+            Delivery::Queue
         };
         assert!(ui.queue_message("draft", retry_mode).unwrap());
         let Update::Finished(Completion {
@@ -5482,7 +5483,7 @@ fn uncertain_input_never_changes_intent_under_a_fresh_id() {
             1,
             "a later refusal cannot settle an earlier lost reply"
         );
-        assert!(!ui.queue_message("draft", requested).unwrap());
+        assert!(!ui.queue_message("draft", requested.clone()).unwrap());
         assert_eq!(ui.retry_input.as_ref(), Some(&original));
         drop(ui);
         drop(updates);
@@ -5491,7 +5492,7 @@ fn uncertain_input_never_changes_intent_under_a_fresh_id() {
     }
 }
 
-fn definitive_refusal_permits_new_intent(app: &App, original: &Input, requested: &str) {
+fn definitive_refusal_permits_new_intent(app: &App, original: &Input, requested: Delivery) {
     let mut ui = test_ui(app);
     let (reports, updates) = mpsc::sync_channel(8);
     ui.requests = Requests::new(reports, ui.current_generation.clone());
@@ -5509,7 +5510,7 @@ fn definitive_refusal_permits_new_intent(app: &App, original: &Input, requested:
     )
     .unwrap();
     assert!(
-        ui.queue_message("draft", requested).unwrap(),
+        ui.queue_message("draft", requested.clone()).unwrap(),
         "a definitive refusal permits a new intent"
     );
     let Update::Finished(Completion {
@@ -5522,7 +5523,7 @@ fn definitive_refusal_permits_new_intent(app: &App, original: &Input, requested:
     assert_ne!(input.id, original.id);
     assert_eq!(
         input.mode,
-        if requested == "queue" {
+        if matches!(requested, Delivery::Queue) {
             "queue"
         } else {
             "steer"
@@ -5558,7 +5559,7 @@ fn first_definitive_plan_queue_refusal_drops_guard() {
     assert!(ui.retry_input.is_none());
     assert!(ui.retry_plan_input.is_none());
     assert_eq!(ui.unconfirmed, []);
-    assert!(ui.queue_message("draft", "queue").unwrap());
+    assert!(ui.queue_message("draft", Delivery::Queue).unwrap());
     let Update::Finished(Completion {
         failure: Failure::Input(input),
         ..
@@ -5615,8 +5616,14 @@ fn staged_plan_submission_keeps_incarnation_lineage_and_selection() {
             String::new(),
             sender,
         );
-        ui.submit_with_plan("draft", "plan-queue", Some(("journal".into(), selected)))
-            .unwrap();
+        ui.submit(
+            "draft",
+            Delivery::PlanQueue {
+                lineage: "journal".into(),
+                expected_planning: selected,
+            },
+        )
+        .unwrap();
         let id = accept_plan_input(&listener, selected, 1);
         let Update::Finished(Completion {
             result,
@@ -5650,8 +5657,14 @@ fn uncertain_ordinary_input_is_not_retried_as_a_plan_selection() {
     )
     .unwrap();
     ui.recover_draft("draft");
-    ui.submit_with_plan("draft", "plan-queue", Some(("journal".into(), true)))
-        .unwrap();
+    ui.submit(
+        "draft",
+        Delivery::PlanQueue {
+            lineage: "journal".into(),
+            expected_planning: true,
+        },
+    )
+    .unwrap();
     assert_eq!(&*ui.draft, "draft");
     assert_eq!(ui.retry_input.as_ref(), Some(&input));
     assert_eq!(ui.unconfirmed.len(), 1);

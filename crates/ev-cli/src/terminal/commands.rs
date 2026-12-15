@@ -388,39 +388,31 @@ fn settled(change: &command::Configure, models: &ev_client::Models, provider: &s
     format!("{applies}; the catalog lists {names}{more}, so that turn may fail")
 }
 
-impl Ui<'_> {
-    pub(super) fn submit(&mut self, spelling: &str, mode: &str) -> Result<()> {
-        self.submit_with_plan(spelling, mode, None)
-    }
+#[derive(Clone)]
+pub(super) enum Delivery {
+    Queue,
+    Steer,
+    PlanQueue {
+        lineage: String,
+        expected_planning: bool,
+    },
+}
 
-    pub(super) fn submit_with_plan(
-        &mut self,
-        spelling: &str,
-        mode: &str,
-        plan: Option<(String, bool)>,
-    ) -> Result<()> {
+impl Ui<'_> {
+    pub(super) fn submit(&mut self, spelling: &str, delivery: Delivery) -> Result<()> {
         let text = if spelling.starts_with("//") {
             &spelling[1..]
         } else {
             spelling
         };
-        if self.queue_message_in(text, mode, plan)? {
+        if self.queue_message(text, delivery)? {
             self.draft.clear();
             self.remember(spelling);
         }
         Ok(())
     }
 
-    pub(super) fn queue_message(&mut self, text: &str, mode: &str) -> Result<bool> {
-        self.queue_message_in(text, mode, None)
-    }
-
-    pub(super) fn queue_message_in(
-        &mut self,
-        text: &str,
-        mode: &str,
-        plan: Option<(String, bool)>,
-    ) -> Result<bool> {
+    pub(super) fn queue_message(&mut self, text: &str, delivery: Delivery) -> Result<bool> {
         // far enough over this, the server's answer is lost to a transport error.
         if text.len() > ev_protocol::MAX_INPUT_TEXT {
             if self.draft.is_empty() {
@@ -439,20 +431,21 @@ impl Ui<'_> {
             return Ok(false);
         }
         self.prune_input_guards();
-        let turn = (mode == "bound-steer").then(|| {
-            self.retry_input
-                .as_ref()
-                .filter(|retry| retry.text == text)
-                .and_then(|retry| retry.turn.as_deref())
-                .unwrap_or(self.turn.as_str())
-        });
-        let plan_queue = mode == "plan-queue";
-        let mode = if plan_queue {
-            "queue"
-        } else if turn.is_some() {
-            "steer"
-        } else {
-            mode
+        let (mode, turn, plan) = match delivery {
+            Delivery::Queue => ("queue", None, None),
+            Delivery::Steer => {
+                let turn = self
+                    .retry_input
+                    .as_ref()
+                    .filter(|retry| retry.text == text)
+                    .and_then(|retry| retry.turn.as_deref())
+                    .unwrap_or(self.turn.as_str());
+                ("steer", Some(turn), None)
+            }
+            Delivery::PlanQueue {
+                lineage,
+                expected_planning,
+            } => ("queue", None, Some((lineage, expected_planning))),
         };
         if let Some(retry) = self
             .retry_input
@@ -843,16 +836,20 @@ impl Ui<'_> {
             let Some(lineage) = lineage else {
                 return self.print("ev: Plan selection is not confirmed; draft kept");
             };
-            return self.submit_with_plan(&text, "plan-queue", Some((lineage, selected)));
+            return self.submit(
+                &text,
+                Delivery::PlanQueue {
+                    lineage,
+                    expected_planning: selected,
+                },
+            );
         }
-        let mode = if mode == "steer" && !self.turn.is_empty() {
-            "bound-steer"
-        } else if self.turn.is_empty() {
-            "queue"
+        let delivery = if mode == "steer" && !self.turn.is_empty() {
+            Delivery::Steer
         } else {
-            mode
+            Delivery::Queue
         };
-        self.submit(&text, mode)
+        self.submit(&text, delivery)
     }
 
     /// Takes `text` as the decision on the pending approval.
@@ -1558,7 +1555,7 @@ impl Ui<'_> {
         if self.turn.is_empty() {
             return self.print("ev: no model turn to steer; draft kept");
         }
-        if self.queue_message(text["/steer".len()..].trim_start(), "bound-steer")? {
+        if self.queue_message(text["/steer".len()..].trim_start(), Delivery::Steer)? {
             self.draft.clear();
             self.remember(text);
         }

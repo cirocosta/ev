@@ -483,9 +483,11 @@ impl<'a> Ui<'a> {
     ) -> Self {
         let current_generation = Arc::new(AtomicU64::new(0));
         let passive = args.flag("observe");
-        let controller = passive
-            .then(|| session.controller.clone())
-            .unwrap_or_else(|| client.id().to_owned());
+        let controller = if passive {
+            session.controller.clone()
+        } else {
+            client.id().to_owned()
+        };
         let tty = io::stdout().is_terminal();
         let compact = !args.has("compact") || args.flag("compact");
         let initial = (!prompt.trim().is_empty()).then_some(prompt);
@@ -1530,10 +1532,12 @@ impl<'a> Ui<'a> {
                 && self.state.session.id == self.session.id
                 && self.controls();
             let sent = if let (true, Some(lineage)) = (ready, lineage) {
-                self.queue_message_in(
+                self.queue_message(
                     &prompt,
-                    "plan-queue",
-                    Some((lineage, self.state.planning_selected())),
+                    commands::Delivery::PlanQueue {
+                        lineage,
+                        expected_planning: self.state.planning_selected(),
+                    },
                 )?
             } else {
                 false
@@ -1690,7 +1694,13 @@ impl<'a> Ui<'a> {
             && self.question.is_none()
             && *self.draft == text
         {
-            self.submit_with_plan(&text, "plan-queue", Some((lineage, *enabled)))?;
+            self.submit(
+                &text,
+                commands::Delivery::PlanQueue {
+                    lineage,
+                    expected_planning: *enabled,
+                },
+            )?;
         }
         self.settle_planning_receipt();
         Ok(())
