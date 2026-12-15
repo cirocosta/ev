@@ -243,6 +243,8 @@ pub struct Turn {
 /// An assistant message as a step of its turn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Response {
+    /// Journal sequence, including for responses with no rows.
+    pub seq: u64,
     pub time: Time,
     /// The item of its text or first tool call; `None` when it added none.
     pub item: Option<usize>,
@@ -335,6 +337,8 @@ pub enum Item {
         time: Time,
         text: String,
         interrupted: bool,
+        /// A complete, model-authored progress note.
+        commentary: bool,
         /// Its refs and file links, empty unless the journal recorded
         /// annotations.
         marks: Vec<Mark>,
@@ -373,6 +377,8 @@ pub enum Item {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCallItem {
+    /// The model message that emitted this call, or zero for other calls.
+    pub message_seq: u64,
     pub time: Time,
     pub call: ToolCall,
     pub result: Option<ToolResult>,
@@ -1423,6 +1429,7 @@ impl Transcript {
         let item = turn.items.len();
         self.shells.register((entry, item), &c.call);
         turn.items.push(Item::Tool(ToolCallItem {
+            message_seq: 0,
             time,
             call: c.call.clone(),
             result: None,
@@ -1450,15 +1457,10 @@ impl Transcript {
             attachments: r.attachments.clone(),
             ..Message::default()
         };
-        let Some(item) = attach_result(turn, seq, time, message) else {
+        let Some(item) = attach_result(turn, entry, &mut self.shells, seq, time, message) else {
             return;
         };
         self.changes.mark(entry, Some(item));
-        if let Item::Tool(tool) = &turn.items[item]
-            && let Some(result) = &tool.result
-        {
-            self.shells.result((entry, item), seq, &tool.call, result);
-        }
         self.set_source(seq, (entry, item));
     }
 
@@ -1636,19 +1638,15 @@ impl Transcript {
                 self.changes.mark(entry, Some(turn.items.len() - 1));
             }
             ROLE_TOOL => {
-                source_item = attach_result(turn, seq, time, m);
+                source_item = attach_result(turn, entry, &mut self.shells, seq, time, m);
                 if let Some(item) = source_item {
                     self.changes.mark(entry, Some(item));
-                    if let Item::Tool(tool) = &turn.items[item]
-                        && let Some(result) = &tool.result
-                    {
-                        self.shells.result((entry, item), seq, &tool.call, result);
-                    }
                 }
             }
             ROLE_ASSISTANT => {
                 if !m.human_shell {
                     turn.calls.push(Response {
+                        seq,
                         time,
                         item: source_item,
                         call: m.call,
@@ -1661,6 +1659,7 @@ impl Transcript {
                         time,
                         text: m.text,
                         interrupted: m.interrupted,
+                        commentary: m.phase == "commentary" && !m.interrupted && !m.human_shell,
                         marks: m.marks,
                     });
                     self.changes.mark(entry, Some(turn.items.len() - 1));
@@ -1675,6 +1674,7 @@ impl Transcript {
                     }
                     self.shells.register((entry, turn.items.len()), &call);
                     turn.items.push(Item::Tool(ToolCallItem {
+                        message_seq: if m.human_shell { 0 } else { seq },
                         time,
                         child: child(parent, &call),
                         call,
@@ -1869,6 +1869,24 @@ impl Transcript {
         };
         let entry = self.entries.len().wrapping_sub(1);
         if let Some(turn) = open_turn(&mut self.entries) {
+            // a card can supersede a tool result that viewers already show
+            if let Some((at, tool)) =
+                turn.items
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(at, item)| match item {
+                        Item::Tool(tool) if tool.call.id == question.call_id => Some((at, tool)),
+                        _ => None,
+                    })
+                && tool.call.name == "ask"
+                && tool
+                    .result
+                    .as_ref()
+                    .is_some_and(|r| r.failed || r.skipped || r.interrupted)
+            {
+                self.changes.mark(entry, Some(at));
+            }
             turn.items.push(Item::Question {
                 time: e.time,
                 question,
@@ -2033,7 +2051,14 @@ fn has_own_prompt(turn: &Turn, prompts: &[(u64, Time, std::sync::Arc<crate::Prom
         .is_some_and(|(_, _, prompt)| prompt.turn == turn.id)
 }
 
-fn attach_result(turn: &mut Turn, seq: u64, time: Time, m: Message) -> Option<usize> {
+fn attach_result(
+    turn: &mut Turn,
+    entry: usize,
+    shells: &mut crate::Shells,
+    seq: u64,
+    time: Time,
+    m: Message,
+) -> Option<usize> {
     let result = ToolResult {
         seq,
         time,
@@ -2050,6 +2075,7 @@ fn attach_result(turn: &mut Turn, seq: u64, time: Time, m: Message) -> Option<us
             && tool.call.id == m.tool_call_id
             && tool.result.is_none()
         {
+            shells.result((entry, index), seq, &tool.call, &result);
             tool.result = Some(result);
             return Some(index);
         }

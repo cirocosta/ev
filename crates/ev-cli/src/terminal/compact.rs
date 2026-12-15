@@ -1,6 +1,10 @@
 //! Compact tool rows are a bounded projection of recorded calls and results.
-use super::feed;
+mod proposal;
+mod recorded;
+mod test_run;
+use super::{feed, output};
 use ev_protocol::{Facts, Run, ToolCall};
+pub(super) use recorded::{recorded_row, refusals};
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use unicode_segmentation::UnicodeSegmentation;
@@ -15,8 +19,13 @@ struct Call {
     name: String,
     hint: String,
     action: String,
+    shell: Option<output::Source>,
+    test_runner: Option<&'static str>,
     calls: usize,
     failed: usize,
+    unique: bool,
+    declined: bool,
+    proposal: Option<proposal::Proposal>,
 }
 
 impl Call {
@@ -46,6 +55,8 @@ pub(super) struct Outcome<'a> {
     pub skipped: bool,
     pub facts: Option<&'a Facts>,
     pub run: Option<&'a Run>,
+    // A direct preview can name a lookup only after Recent accepts the observation.
+    pub lookup: Option<&'a str>,
     pub parsed: std::cell::OnceCell<Option<serde_json::Value>>,
 }
 
@@ -73,14 +84,12 @@ impl Outcome<'_> {
             .filter(|tests| !self.skipped && !self.interrupted && tests.totals.failed > 0)
     }
 
-    fn failed_test(&self) -> Option<String> {
+    fn failed_case(&self) -> Option<&ev_protocol::TestCase> {
         self.failed_tests()?
             .files
             .iter()
             .flat_map(|file| &file.cases)
-            .filter(|case| case.failed())
-            .map(|case| one_line(&case.name))
-            .find(|name| !name.is_empty())
+            .find(|case| case.failed() && !case.name.trim().is_empty())
     }
 }
 
@@ -99,15 +108,35 @@ impl Tools {
     }
 
     pub fn start(&mut self, parent: &str, call: &ToolCall, width: usize) -> String {
+        let recorded = !call.id.is_empty() && call.id.len() <= FIELD && parent.len() <= FIELD;
+        if recorded {
+            self.record(parent, call);
+        }
         if !self.compact {
             self.expanded.record(call);
             return feed::action_at(call, width);
         }
-        if call.id.is_empty() || call.id.len() > FIELD || parent.len() > FIELD {
-            return String::new();
+        // scrollback only appends, so a program's row opens above its children.
+        if recorded && parent.is_empty() && call.name == ev_protocol::CODEMODE_TOOL {
+            "λ program".into()
+        } else {
+            String::new()
         }
-        self.pending
-            .retain(|pending| pending.parent != parent || pending.id != call.id);
+    }
+
+    fn record(&mut self, parent: &str, call: &ToolCall) {
+        // approvals have a call id but no parent id. never guess between
+        // direct and nested calls, even after one of them has finished.
+        let mut unique = true;
+        self.pending.retain_mut(|pending| {
+            if pending.id != call.id {
+                return true;
+            }
+            unique = false;
+            pending.unique = false;
+            pending.proposal = None;
+            pending.parent != parent
+        });
         if self.pending.len() == PENDING {
             self.pending.pop_front();
         }
@@ -117,18 +146,27 @@ impl Tools {
             name: one_line(&call.name),
             hint: hint(call),
             action: one_line(call.arguments["action"].as_str().unwrap_or("run")),
+            shell: output::Source::new(call),
+            test_runner: test_run::runner(call),
             calls: 0,
             failed: 0,
+            unique,
+            declined: false,
+            proposal: unique
+                .then(|| proposal::Proposal::from_call(call))
+                .flatten(),
         });
         if let Some(program) = self.program(parent) {
             program.calls += 1;
         }
-        // scrollback only appends, so a program's row opens above its children.
-        if parent.is_empty() && call.name == ev_protocol::CODEMODE_TOOL {
-            "λ program".into()
-        } else {
-            String::new()
-        }
+    }
+
+    pub(super) fn shell_source(&self, parent: &str, id: &str) -> Option<&output::Source> {
+        self.pending
+            .iter()
+            .find(|call| call.parent == parent && call.id == id)?
+            .shell
+            .as_ref()
     }
 
     /// The call at work; a row prints only once its call finishes, which for
@@ -136,6 +174,9 @@ impl Tools {
     /// is the oldest direct call. A program already has its opening row, so
     /// for one it is the newest open child, if any.
     pub fn running(&self) -> Option<String> {
+        if !self.compact {
+            return None;
+        }
         let direct = self.pending.iter().find(|call| call.parent.is_empty())?;
         let call = if direct.name == ev_protocol::CODEMODE_TOOL {
             self.pending
@@ -173,22 +214,39 @@ impl Tools {
         width: usize,
         human_shell: bool,
     ) -> String {
-        if !self.compact {
-            return self.expanded.render_outcome(result, width);
-        }
         let call = self
             .pending
             .iter()
             .position(|call| call.parent == parent && call.id == result.id)
             .and_then(|index| self.pending.remove(index));
+        if !self.compact {
+            return self.expanded.render_outcome(result, width);
+        }
+        if human_shell
+            && parent.is_empty()
+            && let Some(call) = &call
+            && let Some(row) = test_run::render(call, result, width)
+        {
+            return row;
+        }
         let name = call.as_ref().map_or("tool", |call| call.name.as_str());
         let detail = call
             .as_ref()
             .map_or_else(|| one_line(result.id), Call::detail);
         let action = call.as_ref().map_or("", |call| call.action.as_str());
         let mut summary = Summary::new(result, detail);
+        let declined = call.as_ref().is_some_and(|call| call.declined)
+            && result.failed
+            && !result.interrupted
+            && !result.skipped
+            && result.facts.is_none();
         let shell = name == "shell" || result.facts.is_some_and(|facts| facts.shell.is_some());
-        let output = if shell {
+        let output = if declined {
+            // the tool's refusal text gives the model guidance on alternatives.
+            summary.status = "declined".into();
+            summary.attention = false;
+            None
+        } else if shell {
             let preview_width =
                 (human_shell && name == "shell" && matches!(action, "run" | "poll"))
                     .then_some(width);
@@ -197,7 +255,16 @@ impl Tools {
             None
         };
         if let Some(facts) = result.facts {
-            summary.facts(facts, result);
+            let runner = call
+                .as_ref()
+                .filter(|call| {
+                    !human_shell
+                        && call.unique
+                        && result.lookup.is_some()
+                        && matches!(call.shell, Some(output::Source::Run))
+                })
+                .and_then(|call| call.test_runner);
+            summary.facts(facts, result, runner);
         }
         if summary.failed
             && let Some(program) = self.program(parent)
@@ -208,16 +275,26 @@ impl Tools {
             return String::new();
         }
         if result.failed
+            && !declined
             && output.is_none()
             && summary.reason.is_empty()
             && (!shell || result.failed_tests().is_none())
         {
             summary.reason = first_line(result.text);
         }
-        let mut rendered = row(verb(name, action), &summary, width);
-        if let Some(output) = output.filter(|text| !text.is_empty()) {
-            rendered.push('\n');
-            rendered.push_str(&feed::output(&output, false));
+        let label = verb(name, action);
+        let Some(output) = output.filter(|text| !text.is_empty()) else {
+            return row(label, &summary, width);
+        };
+        // A diagnostic may come from much later in the log. Keep it outside
+        // the output gutter so the preview still reads in command order.
+        let note = std::mem::take(&mut summary.reason);
+        let mut rendered = row(label, &summary, width);
+        rendered.push('\n');
+        rendered.push_str(&feed::output(&output, false));
+        if !note.is_empty() {
+            let note = format!("diagnostic  {note}");
+            rendered.push_str(&wrapped_reason(&note, width.saturating_sub(3), "  "));
         }
         rendered
     }
@@ -247,23 +324,16 @@ impl Summary {
                 ""
             }
             .into(),
-            reason: result.failed_test().unwrap_or_default(),
+            reason: result
+                .failed_case()
+                .map(|case| one_line(&case.name))
+                .unwrap_or_default(),
             duration: result.run.map(|run| run.duration_ms).filter(|ms| *ms >= 0),
             // a skip is what steering does, whatever failure it records.
             attention: !result.skipped && (result.failed || result.interrupted),
             suppressed: false,
             failed: result.failed && !result.skipped,
         }
-    }
-
-    fn fit_detail(&self, cells: usize) -> String {
-        if self.reason.is_empty() {
-            return fit(&self.detail, cells);
-        }
-        if self.detail.is_empty() || self.reason.width() + 4 > cells {
-            return fit(&self.reason, cells);
-        }
-        fit(&format!("{} | {}", self.reason, self.detail), cells)
     }
 
     fn shell(
@@ -296,14 +366,26 @@ impl Summary {
             .unwrap_or_default();
         let truncated = shell.is_some_and(|shell| shell.truncated)
             || value.is_some_and(|value| value["truncated"] == true);
-        // a stop's own signal is the outcome it asked for.
-        let stopped = action == "stop" && !result.failed && exit.is_some_and(|exit| exit < 0);
+        // The request precedes signaling. A signal exit does not identify its sender.
+        let stop_signal = action == "stop" && !result.failed && exit.is_some_and(|exit| exit < 0);
+        let warning = matches!(action, "" | "run" | "poll")
+            && !result.failed
+            && !result.skipped
+            && !result.interrupted
+            && exit == Some(0)
+            && !running
+            && error.is_empty()
+            && value.is_some_and(|v| {
+                v["running"] == false
+                    && v["exit_code"] == 0
+                    && v["warning"].as_str().is_some_and(|s| !s.is_empty())
+            });
         if !result.skipped && !result.interrupted {
-            if stopped {
-                self.status = "stopped".into();
-            } else if let Some(exit) = exit {
-                if exit != 0 || result.failed {
+            if let Some(exit) = exit {
+                if exit != 0 || result.failed || action == "stop" {
                     self.status = format!("exit {exit}");
+                }
+                if exit != 0 && !stop_signal || result.failed {
                     self.attention = true;
                     self.failed = true;
                 }
@@ -318,6 +400,8 @@ impl Summary {
                 self.attention = true;
                 self.failed = true;
                 self.reason = one_line(error);
+            } else if warning {
+                self.output_warning();
             }
         }
         if truncated {
@@ -326,34 +410,25 @@ impl Summary {
         }
         let id = one_line(id);
         if !id.is_empty() {
-            if self.status.is_empty() {
-                if self.detail != id {
-                    append(&mut self.detail, &id);
-                }
-            } else {
-                // keep correlation in the protected suffix when details clip.
-                if self.detail == id {
-                    self.detail.clear();
-                }
-                append(&mut self.status, &id);
+            // keep the lookup id in the protected suffix when details clip.
+            if self.detail == id {
+                self.detail.clear();
             }
+            append(&mut self.status, &id);
         }
         if let Some(shell) =
             shell.filter(|shell| shell.exit_code.is_some() && shell.duration_ms >= 0)
         {
             self.duration = Some(shell.duration_ms);
         }
-        let output = preview_width.and_then(|width| feed::compact_shell_preview(value?, width));
-        if output.is_none()
-            && self.reason.is_empty()
-            && (result.failed
-                || !stopped && exit.is_some_and(|e| e != 0)
-                || result.failed_tests().is_some())
-        {
-            let output = value.map_or(result.text, |value| {
-                value["output"].as_str().unwrap_or_default()
-            });
-            self.reason = first_line(output);
+        let output = preview_width
+            .and_then(|width| feed::compact_shell_preview(value?, width, result.lookup));
+        if self.reason.is_empty() && !result.skipped && !result.interrupted && !stop_signal {
+            let failed = self.failed || result.failed_tests().is_some();
+            if failed || warning && output.is_some() {
+                let body = value.map_or(result.text, |v| v["output"].as_str().unwrap_or_default());
+                self.reason = shell_diagnostic(body, output.as_deref());
+            }
         }
         self.suppressed = action == "poll"
             && running
@@ -367,12 +442,32 @@ impl Summary {
         output
     }
 
-    fn facts(&mut self, facts: &Facts, result: &Outcome<'_>) {
+    fn output_warning(&mut self) {
+        // A fixture or an expected panic can trigger the same advisory.
+        self.status = "exit 0 | check output".into();
+        self.attention = true;
+    }
+
+    fn work_facts(&mut self, facts: &Facts, result: &Outcome<'_>, runner: Option<&str>) {
         if let Some(tests) = &facts.tests {
             self.suppressed = false;
             let totals = &tests.totals;
             let noun = if totals.tests == 1 { "test" } else { "tests" };
-            let mut counts = format!("{} {noun}", totals.tests);
+            let mut counts = if !self.attention
+                && !result.skipped
+                && !result.interrupted
+                && runner == Some(tests.runner.as_str())
+                && facts
+                    .shell
+                    .as_ref()
+                    .is_some_and(|s| !s.background && !s.truncated && s.exit_code == Some(0))
+                && totals.failed == 0
+                && test_run::consistent(*totals)
+            {
+                format!("{} passed", totals.passed)
+            } else {
+                format!("{} {noun}", totals.tests)
+            };
             if totals.failed > 0 {
                 let _ = write!(counts, ", {} failed", totals.failed);
             }
@@ -411,13 +506,34 @@ impl Summary {
             append(
                 &mut self.detail,
                 &format!(
-                    "{} matches in {} files{}",
+                    "{} {} in {} {}{}",
                     search.matches,
+                    if search.matches == 1 {
+                        "match"
+                    } else {
+                        "matches"
+                    },
                     search.files,
+                    if search.files == 1 { "file" } else { "files" },
                     if search.limited { ", limited" } else { "" }
                 ),
             );
         }
+        if let Some(plan) = &facts.plan
+            && !plan.steps.is_empty()
+            && !result.failed
+            && !result.skipped
+            && !result.interrupted
+        {
+            append(
+                &mut self.status,
+                &format!("{}/{} done", plan.done(), plan.steps.len()),
+            );
+        }
+    }
+
+    fn facts(&mut self, facts: &Facts, result: &Outcome<'_>, runner: Option<&str>) {
+        self.work_facts(facts, result, runner);
         if let Some(child) = &facts.subagent {
             append(&mut self.detail, &one_line(&child.child));
             if !child.machine.is_empty() {
@@ -430,14 +546,12 @@ impl Summary {
         }
         if let Some(plan) = &facts.plan {
             self.detail = one_line(&plan.title);
-            if !result.failed && !result.skipped && !result.interrupted && !plan.steps.is_empty() {
-                if let Some(step) = plan.current() {
-                    append(&mut self.detail, &one_line(&step.text));
-                }
-                append(
-                    &mut self.status,
-                    &format!("{}/{} done", plan.done(), plan.steps.len()),
-                );
+            if !result.failed
+                && !result.skipped
+                && !result.interrupted
+                && let Some(step) = plan.current()
+            {
+                append(&mut self.detail, &one_line(&step.text));
             }
         }
     }
@@ -498,6 +612,52 @@ fn first_line(text: &str) -> String {
             .find(|line| !line.trim().is_empty())
             .unwrap_or_default(),
     )
+}
+
+// A final poll may have no test facts. Prefer a failure near either end of
+// the output over the runner banner, without scanning an entire build log.
+fn shell_diagnostic(text: &str, preview: Option<&str>) -> String {
+    const EDGE: usize = 32 << 10;
+    let (head, tail) = if text.len() > 2 * EDGE {
+        let head = &text[..text.floor_char_boundary(EDGE)];
+        let tail = &text[text.ceil_char_boundary(text.len() - EDGE)..];
+        (head, tail.split_once('\n').map_or("", |(_, rest)| rest))
+    } else {
+        (text, "")
+    };
+    for line in head.lines().chain(tail.lines()).map(str::trim) {
+        let diagnostic = if let Some(case) = line
+            .strip_prefix("test ")
+            .and_then(|s| s.strip_suffix(" ... FAILED"))
+        {
+            case
+        } else if [
+            "error[",
+            "error:",
+            "fatal:",
+            "--- FAIL:",
+            "FAILED ",
+            "test result: FAILED",
+            "Traceback (most recent call last)",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+            || line.starts_with("thread '") && line.contains("panicked at")
+        {
+            line
+        } else {
+            continue;
+        };
+        if preview.is_some_and(|shown| shown.lines().any(|row| row.trim() == line)) {
+            return String::new();
+        }
+        return one_line(diagnostic);
+    }
+    if preview.is_some() {
+        String::new()
+    } else {
+        first_line(head)
+    }
 }
 
 fn one_line(text: &str) -> String {
@@ -597,6 +757,72 @@ fn narrow_status(prefix: &str, status: &str, limit: usize) -> String {
     line
 }
 
+// Keep the first diagnostic attached to its command even when both cannot
+// fit on one row. A full-width test name is more useful than a gutter.
+fn diagnostic(reason: &str, limit: usize) -> String {
+    let width = limit.saturating_sub(4);
+    if reason.width() > width && reason.width() <= limit {
+        let indent = " ".repeat((limit - reason.width()).min(2));
+        return format!("\n{indent}{reason}");
+    }
+    if width < 8 {
+        return format!("\n{}", fit(reason, limit.max(2)));
+    }
+    if reason.contains("::") && !reason.contains(' ') {
+        return format!("\n  │ {}", fit(reason, width));
+    }
+    wrapped_reason(reason, width, "  │ ")
+}
+
+fn wrapped_reason(reason: &str, width: usize, gutter: &str) -> String {
+    let rows = feed::wrap(reason, width);
+    let mut text = String::new();
+    for (i, range) in rows.iter().take(3).enumerate() {
+        text.push('\n');
+        text.push_str(gutter);
+        if i == 2 && rows.len() > 3 {
+            text.push_str(&fit(&reason[range.start..], width));
+        } else {
+            text.push_str(&reason[range.clone()]);
+        }
+    }
+    text
+}
+
+fn row_prefix(label: &str, summary: &Summary, room: usize, detail: usize) -> String {
+    let mark = if summary.attention { "!" } else { "·" };
+    let compact = format!("{mark} {label}");
+    let Some(ms) = summary.duration else {
+        return compact;
+    };
+    // A diagnostic that needs another line even without timing should
+    // not move the command out of alignment with adjacent commands.
+    let detail = if summary.attention && compact.width() + 2 + detail > room {
+        summary.detail.width()
+    } else {
+        detail
+    };
+    let timing = duration(ms);
+    let aligned = format!(
+        "{compact}{} {timing:>6}",
+        " ".repeat(8_usize.saturating_sub(label.width()))
+    );
+    let needed = if detail == 0 { 0 } else { detail + 2 };
+    if aligned.width() + needed <= room {
+        return aligned;
+    }
+    // In a split pane spend padding, then timing, before clipping the action.
+    // Failure diagnostics can already continue on their own line.
+    let timed = format!("{compact} {timing}");
+    if timed.width() + needed <= room
+        || summary.attention && compact.width() + needed > room && timed.width() <= room
+    {
+        timed
+    } else {
+        compact
+    }
+}
+
 fn row(name: &str, summary: &Summary, width: usize) -> String {
     let ms = summary.duration;
     let status = &summary.status;
@@ -612,44 +838,57 @@ fn row(name: &str, summary: &Summary, width: usize) -> String {
     } else {
         String::new()
     };
-    let timing = ms.map_or(String::new(), duration);
-    let prefix = format!(
-        "{} {label}{} {timing:>6}",
-        if exceptional { "!" } else { "·" },
-        " ".repeat(8_usize.saturating_sub(label.width()))
-    );
     let suffix = if status.is_empty() {
         String::new()
     } else {
         format!(" [{status}]")
     };
     let limit = width.saturating_sub(1);
-    // give the first diagnostic the space occupied by empty alignment columns.
-    let first = if summary.reason.is_empty() {
-        &summary.detail
-    } else {
-        &summary.reason
+    let combined = match (summary.reason.as_str(), summary.detail.as_str()) {
+        ("", detail) => detail.to_owned(),
+        (reason, "") => reason.to_owned(),
+        (reason, detail) => format!("{reason} | {detail}"),
     };
-    let first_width = first.width();
-    let prefix = if exceptional && prefix.width() + suffix.width() + 2 + first_width > limit {
-        prefix.split_whitespace().collect::<Vec<_>>().join(" ")
-    } else {
-        prefix
-    };
+    let prefix = row_prefix(
+        label,
+        summary,
+        limit.saturating_sub(suffix.width()),
+        combined.width(),
+    );
     let available = limit.saturating_sub(prefix.width() + suffix.width() + 2);
-    let (detail, continuation) = if exceptional && available < first_width.min(limit.max(2)) {
-        (
-            String::new(),
-            format!("\n{}", summary.fit_detail(limit.max(2))),
-        )
+    let mut continuation = String::new();
+    // If a protected status crowds out even the command name, carry the
+    // action onto a second line instead of leaving a bare ellipsis.
+    let crowded = !status.is_empty()
+        && summary
+            .detail
+            .split_whitespace()
+            .next()
+            .is_some_and(|word| word.width() >= available);
+    let detail = if (exceptional || crowded) && combined.width() > available {
+        let detail = if summary.detail.width().min(12) > available {
+            let indent = limit.saturating_sub(2).min(2);
+            continuation = format!(
+                "\n{:indent$}{}",
+                "",
+                fit(&summary.detail, limit.max(2) - indent)
+            );
+            String::new()
+        } else {
+            fit(&summary.detail, available)
+        };
+        if !summary.reason.is_empty() {
+            continuation.push_str(&diagnostic(&summary.reason, limit));
+        }
+        detail
     } else {
-        (summary.fit_detail(available), String::new())
+        fit(&combined, available)
     };
     // a long name's second row exists only to carry what follows it.
     let bare = ms.is_none() && detail.is_empty() && suffix.is_empty() && continuation.is_empty();
     let line = if !heading.is_empty() && bare {
         heading.trim_end().to_owned()
-    } else if exceptional && !status.is_empty() && prefix.width() + suffix.width() > limit {
+    } else if !status.is_empty() && prefix.width() + suffix.width() > limit {
         format!(
             "{heading}{}{continuation}",
             narrow_status(&prefix, status, limit)

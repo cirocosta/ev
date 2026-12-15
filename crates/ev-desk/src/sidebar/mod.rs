@@ -535,8 +535,6 @@ impl Sidebar {
     }
 }
 
-/// Refreshes facts for a held row without changing its membership or place.
-/// Walking its hidden members belongs on the worker, not on the UI thread.
 /// A single label changed; additions, removals and bulk edits use the full update.
 fn single_project_rename<'a>(old: &'a ProjectNames, new: &ProjectNames) -> Option<&'a str> {
     if old.len() != new.len() {
@@ -573,6 +571,8 @@ fn project_rows(list: &SidebarList, project: &str) -> Option<Range<usize>> {
     Some(affected.unwrap_or(0..0))
 }
 
+/// Refreshes facts for a held row without changing its membership or place.
+/// Walking its hidden members belongs on the worker, not on the UI thread.
 fn fresher(row: &ev_live::SidebarRow, next: &DirectorySnap) -> Option<HeldFacts> {
     let SidebarBody::Session { summary, .. } = &row.body else {
         return None;

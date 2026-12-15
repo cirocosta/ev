@@ -4,6 +4,7 @@ use crate::journal::AppendClass;
 use crate::{
     Arc, BTreeMap, Path, Result, Session, SessionError, Value, fs, json, lock, new_id, text,
 };
+use ev_protocol::MAX_FILE_BYTES as MAX_FILE;
 use rustix::fs::{AtFlags, Mode, OFlags, open, openat, renameat, unlinkat};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -11,8 +12,6 @@ use std::{
     io::{Read, Write},
     os::fd::OwnedFd,
 };
-
-const MAX_FILE: usize = 1 << 20;
 
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
@@ -119,7 +118,7 @@ impl OpenFile {
             .read_to_end(&mut bytes)?;
         if bytes.len() > MAX_FILE || bytes.contains(&0) {
             return Err(SessionError::invalid(
-                "file must be UTF-8 text of at most 1 MB",
+                "file must be UTF-8 text of at most 2.5 MiB",
             ));
         }
         let content = String::from_utf8(bytes)
@@ -147,7 +146,7 @@ fn components(path: &str) -> Result<Vec<&str>> {
 fn check_metadata(metadata: &Metadata) -> Result<()> {
     if !metadata.is_file() || metadata.len() > MAX_FILE as u64 {
         return Err(SessionError::invalid(
-            "file must be a regular text file of at most 1 MB",
+            "file must be a regular text file of at most 2.5 MiB",
         ));
     }
     #[cfg(unix)]
@@ -342,7 +341,7 @@ impl Session {
         } = serde_json::from_value(request)?;
         if content.len() > MAX_FILE || content.contains('\0') {
             return Err(SessionError::invalid(
-                "file content must be UTF-8 text of at most 1 MB",
+                "file content must be UTF-8 text of at most 2.5 MiB",
             ));
         }
         if root.is_some() {

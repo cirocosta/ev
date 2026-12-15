@@ -25,6 +25,71 @@ exit status before accepting a baseline update: `--write-baseline` can write
 results from a failing run. Do not raise budgets to accept a regression.
 Benchmark setup now fails if its readiness predicate times out.
 
+### Reading desk frame notes
+
+The round with the lowest p95 supplies the notes. Phase times, `draw_calls`,
+`instances` and `allocs_per_frame` are means over the sampled frames in that
+round. A frame that reuses the previous image counts as zero draws and
+does not increment `submitted_frames`. An unsuccessful draw fails the run.
+Single-frame cases with frame notes wait for offscreen Metal completion
+outside the timer. Each submitted Metal frame must advance the serial
+exactly once and return a positive GPU time. Otherwise the run fails.
+`gpu_us` averages those times. On Metal, `gpu_frames` must equal
+`submitted_frames`. The null renderer has no GPU timings. Reports with
+zero `gpu_frames` omit `gpu_us`. Older reports used
+the last frame's draw counts and a GPU time that could belong to an earlier
+frame.
+
+`desk.idle` times each check for a pending wake. `wakes_delivered` counts
+checks that found one. The case checks for requested frames outside the
+timer and requires `frames_drawn` to stay zero. `desk.palette_keystroke`
+times the first input frame through adoption of the requested ranked rows
+and reports `frames_per_keystroke`. The empty-query reset waits for its own
+rows outside the sample. Both waits require a result over all 50,000
+sessions, including sessions omitted from suggestions or filtered out by
+the query. A closed palette or a five-second timeout fails the case.
+Both cases use per-sample timing and allocation counts and omit frame notes.
+
+The changing `desk.palette_all_*`, `desk.palette_query_*` and
+`desk.palette_files_*` cases service scripted wakes during each 10 ms
+pause, including warmup. Each sample still times one frame. The separate
+`wakes_delivered` count includes callbacks during the pause and just before
+the frame. `wake_us_per_frame`, `wake_allocs_per_frame` and
+`wake_instructions_per_frame` average that callback work over all sampled
+frames. They exclude the wait and the inline pool. The item build counts
+cover the entire interval, including wake callbacks.
+
+The changing All and query cases give the first rank five seconds to
+finish on a fixed directory snapshot. Before sampling and after every
+frame, both cases and `desk.palette_steady` require the requested query,
+a selection and a full page of results over the full listing. `ranked_sessions`
+counts sessions in the displayed corpus before filtering. Files searches
+build no session rows. `generations` counts frames where the sidebar
+generation changed and `ranked_generations` counts frames where the
+displayed corpus changed. A frame can retain an older complete result
+while its replacement is pending. Several updates can count as one.
+Every changing round must see a new sidebar generation. All and query
+must adopt a new ranked corpus and stay below 50 directory advances
+without an adoption (a quarter of the 200 samples). Each advance counts
+once. Idle ticks neither increase nor reset the gap. An adoption resets
+the gap, even on a tick without a directory change. The runner prints
+`longest_rank_gap` for each timed All and query round on stderr. The JSON
+notes describe the best round. The checks apply to warmup too.
+
+`desk.machine_page` waits for the completed poll outside the sample.
+It requests a frame explicitly and verifies that the timed frame adopted
+the report. The earlier poll-start notification cannot start the timer.
+
+The preview expansion fixture sends each requested readiness frame to the
+renderer, including an unchanged scene. Metal reports image draws across
+the entire frame, including inline content. Its preflight checks the fitted
+tile keys in the image store separately. The null renderer tests verify the
+exact keys drawn inside the modal clip, including a repeated observation.
+`desk.preview_expand_open` includes those submissions in its timing.
+`desk.preview_expand_resize` times one resize frame and verifies the
+resulting scene afterward. Neither case schedules extra observation frames
+to obtain render counters.
+
 ### Git review stack adoption
 
 Run `target/release/ev-view perf desk.review_stack --rounds=5` with the

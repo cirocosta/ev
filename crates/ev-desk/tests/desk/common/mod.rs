@@ -14,6 +14,7 @@ pub mod events;
 pub mod feed_mcp;
 pub mod feed_wait_states;
 pub mod held_catalog;
+pub mod image_queue;
 pub mod ink;
 pub mod listed;
 pub mod machine;
@@ -455,6 +456,18 @@ impl Rig {
             .center_of(label)
             .unwrap_or_else(|| panic!("no node labelled {label:?}"));
         self.click(p.x, p.y);
+    }
+
+    /// Sample the scripted clipboard now, leaving the frame to the caller.
+    pub fn queue_paste(&mut self, text: Option<&str>, image: Option<Vec<u8>>) {
+        let host = self.script.host_mut();
+        host.clipboard = text.map(str::to_owned);
+        host.clipboard_image = image;
+        self.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char('v'))
+                .with_modifiers(Modifiers::META)
+                .with_code(code::V),
+        ));
     }
 
     pub fn key(&mut self, key: Key, modifiers: Modifiers, hardware: u16) {

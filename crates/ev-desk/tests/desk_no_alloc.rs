@@ -24,6 +24,30 @@ use ev_host::Event;
 #[global_allocator]
 static ALLOC: Counting = Counting;
 
+#[test]
+fn distinct_palette_scores_do_not_allocate_per_match() {
+    use ev_desk::palette::{Item, Palette, Scope};
+
+    // 256 entries rank on this thread. each title puts z at a new offset.
+    let items = (0..256)
+        .map(|i| {
+            Item::session(
+                "x".repeat(i + 1) + " z",
+                String::new(),
+                String::new(),
+                ev_live::SessionKey::new("desk", &i.to_string()),
+            )
+        })
+        .collect();
+    let mut palette = Palette::new(items, Scope::Sessions);
+    let before = thread_counts().0;
+    palette.filter("z");
+    let made = thread_counts().0 - before;
+    assert!(palette.current());
+    assert_eq!(palette.len(), 256);
+    assert!(made < 32, "{made} allocations for 256 distinct scores");
+}
+
 /// The label of the feed's jump control.
 const PILL: &str = "Jump to latest";
 
@@ -413,7 +437,8 @@ fn a_scroll_frame_with_a_lost_card_reply_allocates_nothing() {
 
 #[test]
 fn a_scroll_frame_in_a_long_markdown_preview_allocates_nothing() {
-    let mut rig = md_preview_open(3500);
+    let mut rig = md_preview_open(39_990);
+    assert_eq!(rig.desk().shown_preview().unwrap().failed(), None);
     let window = rig.window;
     let scroll = |rig: &mut Rig, dy: f32| {
         rig.desk()
@@ -1563,7 +1588,7 @@ states! {
     the_settings_providers_tab_with_a_typed_key_allocates_nothing => settings_providers_with_a_key();
     the_archives_page_allocates_nothing => archives_page();
     an_idle_markdown_preview_allocates_nothing => md_preview_open(200);
-    a_refused_markdown_preview_allocates_nothing => md_preview_text(&"- item\n".repeat(129));
+    a_refused_markdown_preview_allocates_nothing => md_preview_text(&"- item\n".repeat(1281));
     a_diagram_source_fallback_allocates_nothing => md_preview_text(&format!("```mermaid\n{}\n```\n\nAfter.\n", "A-->B;".repeat(300)));
     an_idle_timeline_tab_with_a_span_picked_allocates_nothing => timeline_open();
 }

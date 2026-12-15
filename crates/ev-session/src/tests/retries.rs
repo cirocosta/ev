@@ -254,6 +254,21 @@ fn matching_takeover_retries_leave_mixed_pending_decisions_fenced() {
         let failure = decide().unwrap_err();
         let pending = lock(&session.inner).journal.pending_first().unwrap();
         assert_eq!(pending["type"], record);
+        let seq = session.last_seq();
+        let archive = ev_protocol::ArchiveRequest {
+            expected_turn: Some("turn".into()),
+            ..Default::default()
+        };
+        manager
+            .archive_loaded(&session, "desk", archive, |_| {
+                panic!("archive must not replay a user receipt")
+            })
+            .unwrap_err();
+        assert_eq!(session.last_seq(), seq);
+        assert_eq!(
+            lock(&session.inner).journal.pending_first(),
+            Some(pending.clone())
+        );
         let before = session.info();
         assert_eq!(before["question"]["id"], "q");
         assert_eq!(before["approval"]["id"], "a");
