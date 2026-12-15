@@ -225,6 +225,7 @@ final class SessionModel {
         // on every way out: an early return is this follower's end too,
         // and a newer follower's is left to it.
         defer { endFollowing(mine) }
+        var keptSincePause = 0
         for await element in client.follow(id, after: transcript.cursor, lineage: lineage) {
             // the view came back and follows anew: what this follower
             // still holds of its stream, the new one asked for too.
@@ -233,7 +234,8 @@ final class SessionModel {
                 receive(element)
                 continue
             }
-            guard await fold(kept: kept, as: mine) else { return }
+            guard await fold(kept: kept, as: mine, reconnect: reconnect, sincePause: &keptSincePause)
+            else { return }
         }
     }
 
