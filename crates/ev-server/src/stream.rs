@@ -135,6 +135,7 @@ impl Matchers {
 
 /// Build a new piece only when a record changes. The logged bytes of
 /// unaffected records, including their field order and escaping, pass through.
+#[cfg(test)]
 fn project_lines(
     piece: &[u8],
     view: EventView,

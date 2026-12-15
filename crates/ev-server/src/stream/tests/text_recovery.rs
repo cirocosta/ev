@@ -63,6 +63,7 @@ impl Provider for Script {
 
 struct Viewer {
     body: Body,
+    line: Vec<u8>,
     streamed: Streamed,
     events: Vec<Event>,
 }
@@ -71,6 +72,7 @@ impl Viewer {
     fn new(body: Body) -> Self {
         Self {
             body,
+            line: Vec::new(),
             streamed: Streamed::default(),
             events: Vec::new(),
         }
@@ -81,8 +83,14 @@ impl Viewer {
             while !ready(self) {
                 let frame = self.body.frame().await.expect("body still open").unwrap();
                 if let Ok(data) = frame.into_data() {
-                    for line in data.split_inclusive(|byte| *byte == b'\n') {
-                        let event = serde_json::from_slice(line).unwrap();
+                    // HTTP chunks can split a record, including inside a UTF-8 character.
+                    for part in data.split_inclusive(|byte| *byte == b'\n') {
+                        self.line.extend_from_slice(part);
+                        if !part.ends_with(b"\n") {
+                            continue;
+                        }
+                        let event = serde_json::from_slice(&self.line).unwrap();
+                        self.line.clear();
                         self.streamed.apply(&event);
                         self.events.push(event);
                     }
