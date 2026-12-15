@@ -113,17 +113,26 @@ actor PendingStarts {
     #endif
 
     private let directory: URL
+    private let removeRecord: @Sendable (URL) throws -> Void
     /// Where the starts' shared photos are.
     nonisolated let inbox: ShareInbox?
 
-    init(directory: URL, inbox: ShareInbox? = ShareInbox()) {
+    init(
+        directory: URL, inbox: ShareInbox? = ShareInbox(),
+        removeRecord: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
+    ) {
         self.directory = directory
         self.inbox = inbox
+        self.removeRecord = removeRecord
     }
 
     /// On disk when it returns.
     func save(_ start: PendingStart) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // A receipt belongs to the previous record at this key. Do not hide a new start behind it.
+        guard try readIfPresent(file(start.server, start.session, Self.receipt)) == nil else {
+            throw CocoaError(.fileWriteFileExists)
+        }
         try JSONEncoder().encode(start).write(to: file(start.server, start.session), options: .atomic)
     }
 
@@ -146,8 +155,10 @@ actor PendingStarts {
     /// own record of the input, or the two would disagree after a
     /// relaunch and the start be offered again (#1893).
     func settle(server: URL, session: String, input: String) -> Bool {
-        guard let head = head(server, session), head.firstInput == input else { return true }
-        return retire(head) != nil
+        do {
+            guard let head = try head(server, session), head.firstInput == input else { return true }
+            return retire(head) != nil
+        } catch { return false }
     }
 
     /// What a start's retirement keeps until its shared photos are safe
@@ -158,6 +169,8 @@ actor PendingStarts {
         let server: URL
         let session: String
         var sources: [String]
+        var firstInput: String?
+        var fingerprint: String?
     }
 
     /// The start's first message was handed off, and its shared photos
@@ -170,29 +183,55 @@ actor PendingStarts {
     /// not be written, and the start is left as it was.
     @discardableResult
     func retire(server: URL, session: String, input: String? = nil, pairing: String? = nil) -> [URL]? {
-        guard let head = head(server, session) else { return [] }
-        guard (input == nil || head.firstInput == input), (pairing == nil || head.pairing == pairing) else { return nil }
-        return retire(head)
+        do {
+            guard let head = try head(server, session) else { return [] }
+            guard input == nil || head.firstInput == input,
+                  pairing == nil || head.pairing == pairing else { return nil }
+            return retire(head)
+        } catch { return nil }
     }
 
     private func retire(_ head: Head) -> [URL]? {
-        let names = head.sources.compactMap(\.self)
-        guard let inbox, !names.isEmpty else {
-            try? FileManager.default.removeItem(at: file(head.server, head.session))
-            return []
-        }
-        let retired = Retired(server: head.server, session: head.session, sources: names)
-        guard (try? write(retired)) != nil else { return nil }
-        try? FileManager.default.removeItem(at: file(head.server, head.session))
-        return mark(retired, in: inbox)
+        let retired: Retired
+        do {
+            if let data = try readIfPresent(file(head.server, head.session, Self.receipt)) {
+                let existing = try JSONDecoder().decode(Retired.self, from: data)
+                guard existing.server == head.server, existing.session == head.session,
+                      existing.firstInput == head.firstInput,
+                      existing.fingerprint == head.fingerprint else { return nil }
+                retired = existing
+            } else {
+                retired = Retired(
+                    server: head.server, session: head.session, sources: head.sources.compactMap(\.self),
+                    firstInput: head.firstInput, fingerprint: head.fingerprint
+                )
+                try write(retired)
+            }
+        } catch { return nil }
+        // The actor has not suspended since reading this head.
+        return finish(retired, recordGone: removeVerified(head.server, head.session))
     }
 
-    /// Marks a retired start's photos, and drops its receipt once all
-    /// are marked or gone; gives their files.
-    private func mark(_ retired: Retired, in inbox: ShareInbox) -> [URL] {
-        let files = retired.sources.map(inbox.file(named:))
-        let unmarked = inbox.mark(files).compactMap(inbox.name(of:))
-        if unmarked.isEmpty {
+    /// Remove only a record already verified by this actor, and check that it went.
+    private func removeVerified(_ server: URL, _ session: String) -> Bool {
+        do {
+            try removeRecord(file(server, session))
+            return try recordIsAbsent(server, session)
+        } catch { return false }
+    }
+
+    /// Keep the receipt until the old record is confirmed gone and all shares are marked.
+    private func finish(_ retired: Retired, recordGone: Bool) -> [URL] {
+        let files: [URL]
+        let unmarked: [String]
+        if let inbox {
+            files = retired.sources.map(inbox.file(named:))
+            unmarked = inbox.mark(files).compactMap(inbox.name(of:))
+        } else {
+            files = []
+            unmarked = retired.sources
+        }
+        if unmarked.isEmpty, recordGone {
             try? FileManager.default.removeItem(at: file(retired.server, retired.session, Self.receipt))
         } else if unmarked.count < retired.sources.count {
             var left = retired
@@ -202,7 +241,7 @@ actor PendingStarts {
         return files
     }
 
-    /// The retired starts whose photos are not all marked yet.
+    /// Receipts still waiting for record removal or shared photo cleanup.
     func retired() -> [Retired] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
         return names.filter { $0.hasSuffix(Self.receipt) }.compactMap { name in
@@ -214,7 +253,21 @@ actor PendingStarts {
     /// Marks again the photos of a start retired earlier: gives their
     /// files, for a caller that also claims and unlinks them.
     func retry(_ retired: Retired) -> [URL] {
-        inbox.map { mark(retired, in: $0) } ?? []
+        do {
+            guard let data = try readIfPresent(file(retired.server, retired.session, Self.receipt)),
+                  try JSONDecoder().decode(Retired.self, from: data) == retired else { return [] }
+            let gone = try removeSurvivingRecord(retired)
+            return finish(retired, recordGone: gone)
+        } catch { return [] }
+    }
+
+    private func removeSurvivingRecord(_ retired: Retired) throws -> Bool {
+        guard let head = try head(retired.server, retired.session) else { return true }
+        // A legacy receipt cannot identify a surviving record.
+        guard let input = retired.firstInput, let fingerprint = retired.fingerprint else { return false }
+        // The old record is gone if a newer draft replaced it at the same path.
+        guard head.firstInput == input, head.fingerprint == fingerprint else { return true }
+        return removeVerified(retired.server, retired.session)
     }
 
     /// Of a start's record, only what retiring it needs: its photo bytes
@@ -225,10 +278,42 @@ actor PendingStarts {
         let firstInput: String
         let pairing: String?
         let sources: [String?]
+        var fingerprint = ""
+
+        enum CodingKeys: String, CodingKey { case server, session, firstInput, pairing, sources }
     }
 
-    private func head(_ server: URL, _ session: String) -> Head? {
-        (try? Data(contentsOf: file(server, session))).flatMap { try? JSONDecoder().decode(Head.self, from: $0) }
+    private func readIfPresent(_ url: URL) throws -> Data? {
+        do { return try Data(contentsOf: url) } catch {
+            let error = error as NSError
+            if error.domain == NSCocoaErrorDomain, error.code == NSFileReadNoSuchFileError { return nil }
+            throw error
+        }
+    }
+
+    private func head(_ server: URL, _ session: String) throws -> Head? {
+        guard let data = try readIfPresent(file(server, session)) else { return nil }
+        var head = try JSONDecoder().decode(Head.self, from: data)
+        head.fingerprint = SHA256.hash(data: data).withUnsafeBytes(Hex.encode)
+        guard head.server == server, head.session == session else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return head
+    }
+
+    private func recordIsAbsent(_ server: URL, _ session: String) throws -> Bool {
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: file(server, session).path(percentEncoded: false))
+            return false
+        } catch {
+            let error = error as NSError
+            if error.domain == NSCocoaErrorDomain,
+               error.code == NSFileReadNoSuchFileError || error.code == NSFileNoSuchFileError
+            {
+                return true
+            }
+            throw error
+        }
     }
 
     private func write(_ retired: Retired) throws {
