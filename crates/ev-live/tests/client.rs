@@ -2230,6 +2230,134 @@ fn a_submit_binding_cannot_be_reused_for_another_session() {
 }
 
 #[test]
+fn bound_plan_commands_keep_receipt_and_both_input_guards() {
+    let server = FakeServer::start("alpha");
+    server.set_journal(&id(1), idle_journal("original"));
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    let rig = rig(config(&server));
+    let key = key("alpha", &id(1));
+    live(&rig.hub.open(key.clone()));
+    let binding = rig.hub.submit_binding(&key);
+    let settle = |command, binding| {
+        let request = rig.hub.request_submit(&key, command, binding);
+        wait_for("bound command settles", WAIT, || {
+            rig.hub
+                .requests()
+                .load()
+                .outcome(&key, request)
+                .is_some_and(|outcome| !matches!(outcome, ev_live::Outcome::Pending))
+        });
+        rig.hub
+            .requests()
+            .load()
+            .outcome(&key, request)
+            .cloned()
+            .unwrap()
+    };
+    assert!(matches!(
+        settle(Command::Planning { enabled: true }, binding.clone()),
+        ev_live::Outcome::PlanningSaved(receipt)
+            if receipt.seq > 0 && receipt.lineage.as_deref() == Some("fake-lineage")
+    ));
+    assert_eq!(
+        settle(
+            Command::Steer {
+                id: "a".repeat(32),
+                text: "steer".into(),
+                turn: "turn-a".into(),
+                attachments: vec![],
+            },
+            binding
+        ),
+        ev_live::Outcome::Accepted
+    );
+    let queue_binding = rig.hub.submit_binding(&key);
+    let queue = Command::PlanQueue {
+        id: "b".repeat(32),
+        text: "queue".into(),
+        lineage: "journal".into(),
+        expected_planning: false,
+        attachments: vec![],
+    };
+    assert_eq!(
+        settle(queue.clone(), queue_binding.clone()),
+        ev_live::Outcome::Accepted
+    );
+    let bodies = server.commands(&id(1));
+    assert_eq!(bodies.len(), 3);
+    assert_eq!(bodies[0]["expected_incarnation"], "original");
+    assert_eq!(bodies[1]["expected_incarnation"], "original");
+    assert_eq!(bodies[1]["turn"], "turn-a");
+    assert_eq!(bodies[2]["type"], "input.submit_plan");
+    assert_eq!(bodies[2]["lineage"], "journal");
+    assert_eq!(bodies[2]["expected_planning"], false);
+    assert_eq!(bodies[2]["input"]["expected_incarnation"], "original");
+    server.set_journal(&id(1), idle_journal("replacement"));
+    assert!(matches!(
+        settle(queue, queue_binding),
+        ev_live::Outcome::Failed(_)
+    ));
+    let bodies = server.commands(&id(1));
+    assert_eq!(bodies[3]["input"]["expected_incarnation"], "original");
+    rig.hub.shutdown();
+}
+
+#[test]
+fn lost_bound_plan_queue_remains_uncertain_after_a_refused_retry() {
+    let server = FakeServer::start("alpha");
+    server.set_journal(&id(1), idle_journal("original"));
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    let rig = rig(config(&server));
+    let key = key("alpha", &id(1));
+    let slot = rig.hub.open(key.clone());
+    live(&slot);
+    let binding = rig.hub.submit_binding(&key);
+    let input = "c".repeat(32);
+    let command = Command::PlanQueue {
+        id: input.clone(),
+        text: "draft".into(),
+        lineage: "journal".into(),
+        expected_planning: true,
+        attachments: vec![],
+    };
+    let settle = |command| {
+        let request = rig.hub.request_submit(&key, command, binding.clone());
+        wait_for("plan queue settles", WAIT, || {
+            rig.hub
+                .requests()
+                .load()
+                .outcome(&key, request)
+                .is_some_and(|outcome| !matches!(outcome, ev_live::Outcome::Pending))
+        });
+        rig.hub
+            .requests()
+            .load()
+            .outcome(&key, request)
+            .cloned()
+            .unwrap()
+    };
+    server.fault([Fault::Drop, Fault::Drop, Fault::Drop]);
+    assert!(
+        matches!(settle(command.clone()), ev_live::Outcome::Failed(error) if error.is_uncertain())
+    );
+    wait_for("uncertain plan input", WAIT, || {
+        slot.load()
+            .pending
+            .iter()
+            .any(|row| &*row.id == input && row.uncertain)
+    });
+    server.fault([Fault::Refuse(409, "conflict")]);
+    assert!(matches!(settle(command), ev_live::Outcome::Failed(error) if error.is_uncertain()));
+    let bodies = server.commands(&id(1));
+    assert_eq!(bodies.len(), 4);
+    assert!(bodies.iter().all(|body| body["input"]["id"] == input
+        && body["input"]["expected_incarnation"] == "original"
+        && body["lineage"] == "journal"
+        && body["expected_planning"] == true));
+    rig.hub.shutdown();
+}
+
+#[test]
 fn bound_setup_fences_the_observed_session_without_marking_input_accepted() {
     let server = FakeServer::start("alpha");
     server.set_journal(&id(1), idle_journal("original"));

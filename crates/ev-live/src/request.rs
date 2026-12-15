@@ -92,6 +92,21 @@ pub enum Command {
         mode: SubmitMode,
         attachments: Vec<ev_protocol::Attachment>,
     },
+    /// Queues a staged draft only in the journal and mode it was sent for.
+    PlanQueue {
+        id: String,
+        text: String,
+        lineage: String,
+        expected_planning: bool,
+        attachments: Vec<ev_protocol::Attachment>,
+    },
+    /// Steers only the named turn; never starts another turn.
+    Steer {
+        id: String,
+        text: String,
+        turn: String,
+        attachments: Vec<ev_protocol::Attachment>,
+    },
     /// Runs a command in the selected session, without a model turn.
     Shell { id: String, command: String },
     /// Decides the approval that waits.
@@ -176,7 +191,13 @@ pub enum Command {
 
 impl Command {
     pub(crate) fn is_input(&self) -> bool {
-        matches!(self, Self::Submit { .. } | Self::ImplementPlan { .. })
+        matches!(
+            self,
+            Self::Submit { .. }
+                | Self::Steer { .. }
+                | Self::PlanQueue { .. }
+                | Self::ImplementPlan { .. }
+        )
     }
 
     pub(crate) fn guarded_title(&self) -> bool {
@@ -198,7 +219,9 @@ impl Command {
             || matches!(
                 self,
                 Self::Submit { .. }
+                    | Self::Steer { .. }
                     | Self::Planning { .. }
+                    | Self::PlanQueue { .. }
                     | Self::ImplementPlan { .. }
                     | Self::Shell { .. }
                     | Self::Goal(_)
@@ -213,7 +236,10 @@ impl Command {
         self.guarded_title()
             || matches!(
                 self,
-                Self::Planning { .. }
+                Self::Submit { .. }
+                    | Self::Steer { .. }
+                    | Self::Planning { .. }
+                    | Self::PlanQueue { .. }
                     | Self::ImplementPlan { .. }
                     | Self::Shell { .. }
                     | Self::QuestionOperation(_)
@@ -521,6 +547,8 @@ pub enum Outcome {
     Accepted,
     /// A guarded title save was accepted and wrote this exact version.
     TitleSaved(Arc<TitleEdit>),
+    /// The selection was accepted at this journal cursor.
+    PlanningSaved(Arc<ev_protocol::command::Accepted>),
     /// It failed, or was refused, with this error.
     Failed(RequestError),
 }
@@ -687,7 +715,9 @@ impl Requests {
     /// answers [`Fate::Unknown`].
     pub fn fate(&self, session: &SessionKey, id: RequestId) -> Fate<'_> {
         match self.outcome(session, id) {
-            Some(Outcome::Accepted | Outcome::TitleSaved(_)) => Fate::Accepted,
+            Some(Outcome::Accepted | Outcome::TitleSaved(_) | Outcome::PlanningSaved(_)) => {
+                Fate::Accepted
+            }
             Some(Outcome::Failed(error)) => Fate::Failed(error),
             None if self.evicted(session, id) => Fate::Unknown,
             // pending, or not published yet: both wait
@@ -818,9 +848,10 @@ fn forget_old_errors(state: &mut FxHashMap<SessionKey, SessionRequests>) {
 /// the removal of a discard.
 pub(crate) fn undo(command: &Command) -> Option<Local> {
     match command {
-        Command::Submit { id, .. } | Command::ImplementPlan { id, .. } => {
-            Some(Local::Unsent(id.clone()))
-        }
+        Command::Submit { id, .. }
+        | Command::Steer { id, .. }
+        | Command::PlanQueue { id, .. }
+        | Command::ImplementPlan { id, .. } => Some(Local::Unsent(id.clone())),
         Command::Discard { input } => Some(Local::Kept(input.clone())),
         _ => None,
     }
@@ -878,20 +909,43 @@ pub(crate) async fn worker(
                 source
                     .request_submit(session.clone(), command, binding)
                     .await
-                    .map(|()| None)
+                    .map(|receipt| {
+                        receipt.map_or(Outcome::Accepted, |receipt| {
+                            Outcome::PlanningSaved(Arc::new(receipt))
+                        })
+                    })
+            } else if let Command::Planning { enabled } = command {
+                source
+                    .request_planning(session.clone(), enabled)
+                    .await
+                    .map(|receipt| {
+                        receipt.map_or(Outcome::Accepted, |receipt| {
+                            Outcome::PlanningSaved(Arc::new(receipt))
+                        })
+                    })
             } else if let Some(route) = route {
                 source
                     .request_on_route(session.clone(), command, route)
                     .await
+                    .map(|title| {
+                        title.map_or(Outcome::Accepted, |title| {
+                            Outcome::TitleSaved(Arc::new(title))
+                        })
+                    })
             } else if command.guarded_title() {
                 source
                     .request_with_title_receipt(session.clone(), command)
                     .await
+                    .map(|title| {
+                        title.map_or(Outcome::Accepted, |title| {
+                            Outcome::TitleSaved(Arc::new(title))
+                        })
+                    })
             } else {
                 source
                     .request(session.clone(), command)
                     .await
-                    .map(|()| None)
+                    .map(|()| Outcome::Accepted)
             }
         };
         let mut outcome = tokio::select! {
@@ -916,12 +970,7 @@ pub(crate) async fn worker(
             }
         }
         let note = match outcome {
-            Ok(title) => {
-                let outcome = title.map_or(Outcome::Accepted, |title| {
-                    Outcome::TitleSaved(Arc::new(title))
-                });
-                Note::Done(session.clone(), id, outcome)
-            }
+            Ok(outcome) => Note::Done(session.clone(), id, outcome),
             Err(error) => Note::Failed {
                 session: session.clone(),
                 id,

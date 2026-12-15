@@ -14,7 +14,7 @@ impl Session {
         input: Input,
         expected_incarnation: Option<&str>,
     ) -> Result<Option<Admission>> {
-        self.submit_input(client, input, None, expected_incarnation)
+        self.submit_input(client, input, None, expected_incarnation, None)
     }
 
     /// Admit ordinary input only in the Plan mode journal the caller observed.
@@ -24,7 +24,11 @@ impl Session {
         input: Input,
         lineage: &str,
         expected_incarnation: Option<&str>,
+        expected_planning: Option<bool>,
     ) -> Result<Option<Admission>> {
+        if expected_planning.is_some() && input.mode != ev_protocol::QUEUE {
+            return Err(SessionError::invalid("a staged Plan draft must be queued"));
+        }
         if input.implementation.is_some()
             || input.plan_revision.is_some()
             || input.review.is_some()
@@ -37,7 +41,13 @@ impl Session {
                 "Plan input requires ordinary nonempty input",
             ));
         }
-        self.submit_input(client, input, Some(lineage), expected_incarnation)
+        self.submit_input(
+            client,
+            input,
+            Some(lineage),
+            expected_incarnation,
+            expected_planning,
+        )
     }
 
     pub fn submit(self: &Arc<Self>, client: &str, input: Input) -> Result<()> {
@@ -49,8 +59,9 @@ impl Session {
         client: &str,
         input: Input,
         lineage: &str,
+        expected_planning: Option<bool>,
     ) -> Result<()> {
-        self.submit_plan_receipt(client, input, lineage, None)
+        self.submit_plan_receipt(client, input, lineage, None, expected_planning)
             .map(drop)
     }
 
@@ -90,6 +101,7 @@ impl Session {
         mut input: Input,
         lineage: Option<&str>,
         expected_incarnation: Option<&str>,
+        expected_planning: Option<bool>,
     ) -> Result<Option<Admission>> {
         validate_id(&input.id)?;
         input.check_plan_revision().map_err(SessionError::invalid)?;
@@ -153,14 +165,14 @@ impl Session {
                 return Ok(Some(receipt));
             }
         }
-        if lineage.is_some()
-            && !owner
-                .state
-                .view
-                .planning
-                .as_ref()
-                .is_some_and(|mode| mode.enabled)
-        {
+        // recover a recorded input above before checking the current selection.
+        if let Some(expected) = expected_planning {
+            if owner.state.view.planning_selected() != expected {
+                return Err(SessionError::conflict(
+                    "Plan selection changed before the draft was queued",
+                ));
+            }
+        } else if lineage.is_some() && !owner.state.view.planning_enabled() {
             return Err(SessionError::conflict("Plan mode is no longer on"));
         }
         // any input clears a pause, so a resume may find its turn no longer

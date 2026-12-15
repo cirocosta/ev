@@ -65,7 +65,7 @@ pub(super) async fn run_submit(
     session: SessionKey,
     command: Command,
     binding: crate::SubmitBinding,
-) -> Result<(), RequestError> {
+) -> Result<Option<command::Accepted>, RequestError> {
     let binding = &binding.0;
     let origin = binding.origin.as_deref().ok_or_else(|| {
         RequestError::new("The original session connection is unavailable; nothing was sent.")
@@ -82,6 +82,8 @@ pub(super) async fn run_submit(
     if !matches!(
         command,
         Command::Submit { .. }
+            | Command::Steer { .. }
+            | Command::PlanQueue { .. }
             | Command::ImplementPlan { .. }
             | Command::Claim
             | Command::Configure { .. }
@@ -107,11 +109,37 @@ pub(super) async fn run_submit(
     if !Arc::ptr_eq(&verified, &route()?.1) {
         return Err(RequestError::new(crate::source::START_ROUTE_LOST));
     }
-    let result = send(&transport, &session.id, command, Some(expected))
-        .await
-        .map(drop);
+    let result = if let Command::Planning { enabled } = command {
+        planning(&transport, &session.id, enabled, Some(expected))
+            .await
+            .map(Some)
+            .map_err(|error| command_failure(&error, true, true))
+    } else {
+        send(&transport, &session.id, command, Some(expected))
+            .await
+            .map(|_| None)
+    };
     inner.wake_listings();
     result
+}
+
+pub(super) async fn run_planning(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    enabled: bool,
+) -> Result<Option<command::Accepted>, RequestError> {
+    let transport = transport_of(&inner, &session.machine).await?;
+    let result = planning(&transport, &session.id, enabled, None).await;
+    inner.wake_listings();
+    result.map(Some).map_err(|error| {
+        if error.code() == Some("not_controller") {
+            RequestError::NotController {
+                controller: "".into(),
+            }
+        } else {
+            failure(&error, true, true)
+        }
+    })
 }
 
 /// The typed failure of `error`. For a mode switch, a plan handoff or a
@@ -182,7 +210,63 @@ async fn send(
                     attachments,
                     ..Input::default()
                 },
-                expected,
+                ev_client::SubmitOptions {
+                    expected_incarnation: expected,
+                    plan_lineage: None,
+                    expected_planning: None,
+                },
+                failed,
+            )
+            .await;
+        }
+        Command::PlanQueue {
+            id,
+            text,
+            lineage,
+            expected_planning,
+            attachments,
+        } => {
+            return submit(
+                transport,
+                session,
+                Input {
+                    id,
+                    text,
+                    mode: ev_protocol::QUEUE.into(),
+                    attachments,
+                    ..Input::default()
+                },
+                ev_client::SubmitOptions {
+                    expected_incarnation: expected,
+                    plan_lineage: Some(&lineage),
+                    expected_planning: Some(expected_planning),
+                },
+                failed,
+            )
+            .await;
+        }
+        Command::Steer {
+            id,
+            text,
+            turn,
+            attachments,
+        } => {
+            return submit(
+                transport,
+                session,
+                Input {
+                    id,
+                    text,
+                    turn: Some(turn.into()),
+                    attachments,
+                    mode: ev_protocol::STEER.into(),
+                    ..Input::default()
+                },
+                ev_client::SubmitOptions {
+                    expected_incarnation: expected,
+                    plan_lineage: None,
+                    expected_planning: None,
+                },
                 failed,
             )
             .await;
@@ -241,9 +325,22 @@ async fn send(
             .command(session, &goal_command(goal))
             .await
             .map(drop),
-        Command::Planning { enabled } => planning(transport, session, enabled, expected).await,
+        Command::Planning { enabled } => planning(transport, session, enabled, expected)
+            .await
+            .map(drop),
         Command::ImplementPlan { id, plan } => {
-            return submit(transport, session, plan_input(id, &plan), expected, failed).await;
+            return submit(
+                transport,
+                session,
+                plan_input(id, &plan),
+                ev_client::SubmitOptions {
+                    expected_incarnation: expected,
+                    plan_lineage: None,
+                    expected_planning: None,
+                },
+                failed,
+            )
+            .await;
         }
     }
     .map(|()| None)
@@ -255,11 +352,11 @@ async fn submit(
     transport: &Transport,
     session: &str,
     input: Input,
-    expected: Option<&str>,
+    options: ev_client::SubmitOptions<'_>,
     failed: impl FnOnce(Error) -> RequestError,
 ) -> Result<Option<command::TitleEdit>, RequestError> {
     transport
-        .submit_with_outcome(session, &input, expected)
+        .submit_with_outcome(session, &input, options)
         .await
         .map(|_| None)
         .map_err(|attempt| {
@@ -346,7 +443,7 @@ async fn planning(
     session: &str,
     enabled: bool,
     expected: Option<&str>,
-) -> Result<(), Error> {
+) -> Result<command::Accepted, Error> {
     transport
         .command(
             session,
@@ -356,7 +453,6 @@ async fn planning(
             }),
         )
         .await
-        .map(drop)
 }
 
 /// The wire form of a goal change.
@@ -366,10 +462,11 @@ fn goal_command(goal: GoalCommand) -> Wire {
             id,
             objective,
             token_budget: None,
+            expect: None,
         }),
         GoalCommand::Edit { objective } => Wire::GoalEdit(command::GoalEdit {
             objective,
-            token_budget: None,
+            ..Default::default()
         }),
         GoalCommand::Pause => Wire::GoalPause(command::Empty {}),
         GoalCommand::Resume => Wire::GoalResume(command::Empty {}),

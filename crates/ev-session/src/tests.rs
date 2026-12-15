@@ -17,6 +17,7 @@ mod read_only;
 mod reasoning_effort;
 mod requests;
 mod retries;
+mod save_attachment;
 mod shell_lifecycle;
 mod turn_notices;
 mod unload;

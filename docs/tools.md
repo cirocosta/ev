@@ -46,12 +46,39 @@ accept absolute paths and `..`, and can reach any file that account can.
 | `computer` | Controls native desktop windows | Not in a pod |
 | `record` | Records a region of the main display to a video file (macOS only) | Not in a pod |
 | `view_artifact` | Shows the model a PNG, JPEG, or GIF from the workspace or this session's attachments | Not in a pod |
+| `save_attachment` | Copies a delivered chat attachment to a new workspace file | Not in runner-backed sessions |
 | `mcp_search`, `mcp_select_tool` | Find and enable tools from external servers | Not in a pod |
 | `decide`, `verify_claim`, `rank_evidence` | Ask the Decisions model for a typed second opinion; see [ev decide](decide.md) | Not in a pod, and only when a Decisions provider with a key is configured |
 | `report_bug` | Queues an investigation of a suspected ev defect | Not in a pod |
 
 The `computer` tool has its own guide, [Computer control](computer.md).
 The Model Context Protocol (MCP) tools are covered in [MCP servers](mcp.md).
+
+To use an uploaded image in a document, find its `ref` in
+`session_context` with `section: "messages"`, then call `save_attachment`
+with the ref and a workspace-relative path. The parent must exist on the
+executing server. The tool sets the extension from the stored MIME type,
+which may differ from the display name, and reports the actual path. It
+saves the stored bytes, not necessarily the original clipboard image, and
+refuses symlinks and existing entries. A known ref still works after
+compaction. Pasting or submitting an image alone never creates workspace
+files. In Markdown, link to the saved file relative to the document.
+The tool rechecks the workspace and destination directory before publishing.
+It rejects replacement symlinks, but those checks do not lock the directory
+hierarchy. A concurrent rename can move the destination directory, even
+outside the workspace, after the check or during publication.
+
+On macOS, the destination must be on the same volume as the server state
+directory, and that volume must support file cloning (for example, APFS).
+The server stages the file in its private state directory, not in the
+destination directory. As with journals and blobs, this does not protect
+against processes that can modify server state.
+
+On Linux, the destination filesystem must support linkable `O_TMPFILE`
+files. If the server cannot link directly from the file descriptor, it
+needs access to `/proc/self/fd` to link from that same descriptor. On both
+platforms, the save fails if the required support is unavailable. It does
+not fall back to publishing from a named temporary file.
 
 Two things change the set.
 
@@ -105,6 +132,7 @@ flowchart TD
 | `shell` or `experiment` that runs a command | `run COMMAND in DIRECTORY` |
 | `shell` with `action: "stop"` | `stop ID` |
 | `write_file` | `write PATH` |
+| `save_attachment` | `create workspace attachment PATH from REF` |
 | `edit_file` | `edit PATH`, plus `(a link to TARGET)` when the path is a symbolic link |
 | `browser` actions that act on a page | `browser ACTION URL SELECTOR TAB` |
 | A selected MCP tool | `call MCP tool TOOL on SERVER` |
@@ -150,7 +178,7 @@ Other refused calls name the mode in their result.
 | Refused | Still works |
 | --- | --- |
 | `shell` and `experiment` that run a command; `shell` with `stop` | `shell` with `poll` or `list` |
-| `write_file`, `edit_file` | `read_file`, `glob_files`, `grep_files`, `skill`, `view_artifact` |
+| `write_file`, `edit_file`, `save_attachment` | `read_file`, `glob_files`, `grep_files`, `skill`, `view_artifact` |
 | The same calls inside a `codemode` program | A `codemode` program that only reads |
 | `memory` with `add`, `update`, or `forget` | `memory` with `search` |
 | `session_send` | The other session tools |

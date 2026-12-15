@@ -32,11 +32,13 @@ async fn replaced_lineage_resets_before_connected_or_replay() {
         shown(&batches),
         [
             "Connected",
+            "Lineage(\"old\")",
             "1:session",
             "2:input",
             "Lost",
             "Reset",
             "Connected",
+            "Lineage(\"new\")",
             "1:session",
             "2:input",
             "3:message",
@@ -252,9 +254,11 @@ async fn retained_cursor_checks_lineage_after_terminal_error() {
         shown(&batches),
         [
             "Connected",
+            "Lineage(\"old\")",
             "1:session",
             "Reset",
             "Connected",
+            "Lineage(\"new\")",
             "1:session",
             "2:input",
             "3:message",
@@ -308,7 +312,14 @@ async fn cancelled_delivery_does_not_advance_retained_cursor() {
         .unwrap();
     assert_eq!(
         shown(&batches),
-        ["Connected", "1:session", "2:input", "3:message", "4:close"]
+        [
+            "Connected",
+            "Lineage(\"same\")",
+            "1:session",
+            "2:input",
+            "3:message",
+            "4:close"
+        ]
     );
     for _ in 0..2 {
         assert!(seen.recv().await.unwrap().head.contains("after=0 "));

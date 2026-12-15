@@ -1,11 +1,13 @@
 //! Submitted lines: approvals, answers, input, and slash commands.
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use ev_client::{Client, Create, SessionInfo};
-use ev_protocol::command::{self, Command};
+use ev_protocol::command::{self, Command, ExpectGoal};
 use ev_protocol::{Answer, Decision, Input, Question};
 
+use super::history::{Entry, GoalTarget};
 use super::requests::{Failure, Lane, PendingReply, no_session};
 use super::{Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replies, submit_input};
 use crate::app::{claim, require_session_inputs, session_incarnation};
@@ -88,12 +90,12 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
                 "Lists edited files or shows a patch. Shows up to eight files with edit counts and available net line changes. Use --all for the full list. With --file, paste a listed path to read its recorded net patch. Use --all --file for up to 1,024 retained rows that wrap.",
             ),
             (
-                "/plan [on|off|implement]",
-                "Toggles plan mode. Use on or off to set it explicitly, or implement to start a presented plan.",
+                "/plan [on|off|show|implement]",
+                "Toggles plan mode. Use on or off to set it, show to review the saved plan, or implement to start a presented plan as a goal. Repeat /plan implement forget to abandon an unconfirmed retry.",
             ),
             (
-                "/goal OBJECTIVE|pause|resume|clear",
-                "Starts or manages a goal. Give an objective to start one, or pause, resume or clear the current goal.",
+                "/goal [OBJECTIVE|pause|resume|clear]",
+                "Shows or manages the current goal. Give an objective to start a goal, or pause, resume or clear it. Replacing unfinished work asks for confirmation. Use /goal edit to load the current objective into the composer, or /goal edit OBJECTIVE to change it directly. Use /goal --budget TOKENS OBJECTIVE to set a cap before the first turn, or /goal budget TOKENS to change it. Use /goal budget off to remove the cap. Use /goal -- OBJECTIVE for objectives that begin with a goal command.",
             ),
             (
                 "/compact",
@@ -141,14 +143,74 @@ fn entries() -> impl Iterator<Item = HelpEntry> {
     COMMANDS.iter().flat_map(|(_, group)| group.iter().copied())
 }
 
-fn token_count(count: i64) -> String {
+fn token_count(count: impl ToString + Copy) -> String {
     let mut number = count.to_string();
     let mut at = number.len();
-    while at > 3 + usize::from(count < 0) {
+    while at > 3 + usize::from(number.starts_with('-')) {
         at -= 3;
         number.insert(at, ',');
     }
     number
+}
+
+pub(super) fn goal_status_label(status: &str) -> &str {
+    match status {
+        ev_protocol::GOAL_BUDGET_LIMITED => "budget reached",
+        other => other,
+    }
+}
+
+fn goal_field(report: &mut String, value: &str) {
+    for line in value.lines() {
+        let _ = write!(report, "\n  {line}");
+    }
+}
+
+fn goal_command(arguments: &str) -> std::result::Result<Command, &'static str> {
+    let (verb, rest) = arguments
+        .split_once(char::is_whitespace)
+        .map_or((arguments, ""), |(verb, rest)| (verb, rest.trim()));
+    Ok(match (verb, rest) {
+        ("pause", "") => Command::GoalPause(command::Empty {}),
+        ("resume", "") => Command::GoalResume(command::Empty {}),
+        ("clear", "") => Command::GoalClear(command::Empty {}),
+        ("edit", "") => return Err("usage: /goal edit OBJECTIVE"),
+        ("edit", objective) => Command::GoalEdit(command::GoalEdit {
+            objective: objective.to_owned(),
+            ..Default::default()
+        }),
+        ("budget", value) => {
+            let tokens = if value == "off" {
+                0
+            } else {
+                value
+                    .parse::<u64>()
+                    .map_err(|_| "usage: /goal budget TOKENS|off")?
+            };
+            Command::GoalEdit(command::GoalEdit {
+                token_budget: Some(tokens),
+                ..Default::default()
+            })
+        }
+        ("--budget", rest) => {
+            const USAGE: &str = "usage: /goal --budget TOKENS OBJECTIVE";
+            let (budget, objective) = rest.split_once(char::is_whitespace).ok_or(USAGE)?;
+            let tokens = budget.parse::<u64>().ok().filter(|n| *n > 0).ok_or(USAGE)?;
+            Command::GoalSet(command::GoalSet {
+                id: ev_client::new_input_id(),
+                objective: objective.trim().to_owned(),
+                token_budget: Some(tokens),
+                expect: None,
+            })
+        }
+        ("--", "") => return Err("usage: /goal -- OBJECTIVE"),
+        _ => Command::GoalSet(command::GoalSet {
+            id: ev_client::new_input_id(),
+            objective: if verb == "--" { rest } else { arguments }.to_owned(),
+            token_budget: None,
+            expect: None,
+        }),
+    })
 }
 
 fn name(syntax: &str) -> &str {
@@ -326,12 +388,21 @@ fn settled(change: &command::Configure, models: &ev_client::Models, provider: &s
 
 impl Ui<'_> {
     pub(super) fn submit(&mut self, spelling: &str, mode: &str) -> Result<()> {
+        self.submit_with_plan(spelling, mode, None)
+    }
+
+    pub(super) fn submit_with_plan(
+        &mut self,
+        spelling: &str,
+        mode: &str,
+        plan: Option<(String, bool)>,
+    ) -> Result<()> {
         let text = if spelling.starts_with("//") {
             &spelling[1..]
         } else {
             spelling
         };
-        if self.queue_message(text, mode)? {
+        if self.queue_message_in(text, mode, plan)? {
             self.draft.clear();
             self.remember(spelling);
         }
@@ -339,6 +410,15 @@ impl Ui<'_> {
     }
 
     pub(super) fn queue_message(&mut self, text: &str, mode: &str) -> Result<bool> {
+        self.queue_message_in(text, mode, None)
+    }
+
+    fn queue_message_in(
+        &mut self,
+        text: &str,
+        mode: &str,
+        plan: Option<(String, bool)>,
+    ) -> Result<bool> {
         // far enough over this, the server's answer is lost to a transport error.
         if text.len() > ev_protocol::MAX_INPUT_TEXT {
             if self.draft.is_empty() {
@@ -357,21 +437,49 @@ impl Ui<'_> {
             return Ok(false);
         }
         self.prune_input_guards();
-        let input = match self
+        let turn = (mode == "bound-steer").then(|| {
+            self.retry_input
+                .as_ref()
+                .filter(|retry| retry.text == text)
+                .and_then(|retry| retry.turn.as_deref())
+                .unwrap_or(self.turn.as_str())
+        });
+        let plan_queue = mode == "plan-queue";
+        let mode = if plan_queue {
+            "queue"
+        } else if turn.is_some() {
+            "steer"
+        } else {
+            mode
+        };
+        if let Some(retry) = self
             .retry_input
             .as_ref()
             .filter(|retry| retry.implementation.is_none() && retry.text == text)
         {
-            Some(retry) if self.input_seen(&retry.id) => {
+            if self.input_seen(&retry.id) {
                 self.retry_input = None;
+                self.retry_input_uncertain = false;
                 self.prune_input_guards();
                 self.print("ev: that input ID is already recorded; check the feed before sending this draft again")?;
                 return Ok(false);
             }
+            if self.retry_input_uncertain && (retry.mode != mode || retry.turn.as_deref() != turn) {
+                self.print("ev: this draft may already have been accepted; retry it in its original mode, or edit the draft to send something else")?;
+                return Ok(false);
+            }
+        }
+        let input = match self.retry_input.as_ref().filter(|retry| {
+            retry.implementation.is_none()
+                && retry.text == text
+                && retry.mode == mode
+                && retry.turn.as_deref() == turn
+        }) {
             Some(retry) => retry.clone(),
             None => Input {
                 id: ev_client::new_input_id(),
                 mode: mode.into(),
+                turn: turn.map(Into::into),
                 text: text.to_owned(),
                 ..Input::default()
             },
@@ -389,11 +497,38 @@ impl Ui<'_> {
         self.input_guards.insert(input.id.clone(), guard.clone());
         let request = input.clone();
         let sent = input.id.clone();
-        let failure = Failure::Input(Box::new(input));
+        let retrying = self
+            .retry_input
+            .as_ref()
+            .is_some_and(|retry| retry.id == sent);
+        let previous_plan = self
+            .retry_plan_input
+            .as_ref()
+            .filter(|(id, _, _)| *id == sent)
+            .map(|(_, lineage, expected)| (lineage.clone(), *expected));
+        if retrying && previous_plan.is_none() && plan.is_some() {
+            self.print("ev: this draft may already have been accepted without a Plan selection; retry its original request or check the feed")?;
+            return Ok(false);
+        }
+        let guarded = if retrying { previous_plan } else { plan };
+        let failure = match &guarded {
+            Some((lineage, expected)) => {
+                Failure::PlanInput(Box::new(input), lineage.clone(), *expected)
+            }
+            None => Failure::Input(Box::new(input)),
+        };
         let fence = self.setup_fence();
         if let Err(failure) = self.schedule(Lane::Normal, failure, move |client, id| {
             fence.check()?;
-            submit_input(&client, &id, &request, &guard)
+            submit_input(
+                &client,
+                &id,
+                &request,
+                &guard,
+                guarded
+                    .as_ref()
+                    .map(|(lineage, expected)| (lineage.as_str(), *expected)),
+            )
         }) {
             self.queue_full("request queue is full; draft kept", failure)?;
             return Ok(false);
@@ -405,7 +540,35 @@ impl Ui<'_> {
         Ok(true)
     }
 
+    fn forget_implementation(&mut self) -> Result<()> {
+        if self.implementation_pending {
+            return self.print(
+                "ev: wait for the pending implementation request before forgetting its retry",
+            );
+        }
+        if self
+            .retry_input
+            .as_ref()
+            .is_none_or(|input| input.implementation.is_none())
+        {
+            self.implementation_forget_confirm = false;
+            return self.print("ev: no unconfirmed implementation retry");
+        }
+        if !self.implementation_forget_confirm {
+            self.implementation_forget_confirm = true;
+            return self.print("ev: the earlier implementation may have been accepted. Run /plan implement forget again to abandon its retry");
+        }
+        self.retry_input = None;
+        self.retry_input_uncertain = false;
+        self.prune_input_guards();
+        self.implementation_forget_confirm = false;
+        self.print(
+            "ev: implementation retry forgotten; the earlier request may still have been accepted",
+        )
+    }
+
     fn implement_plan(&mut self) -> Result<()> {
+        self.implementation_forget_confirm = false;
         if self.implementation_pending {
             return self.print(
                 "ev: implementation request is pending; wait for confirmation or reconnect",
@@ -419,6 +582,7 @@ impl Ui<'_> {
         if retry.is_none() {
             if let Some(earlier) = self.retry_input.take() {
                 self.prune_input_guards();
+                self.retry_input_uncertain = false;
                 // a full queue keeps the text in the draft, out of history.
                 let place = if !earlier.text.is_empty()
                     && *self.draft == *message_spelling(&earlier.text)
@@ -480,7 +644,7 @@ impl Ui<'_> {
                     Box::new(input.clone()),
                     guard.clone(),
                 ));
-                submit_input(&client, &id, &input, &guard)
+                submit_input(&client, &id, &input, &guard, None)
             })
         {
             self.implementation_pending = false;
@@ -488,6 +652,43 @@ impl Ui<'_> {
                 "request queue is full; implementation was not submitted",
                 failure,
             )?;
+        }
+        Ok(())
+    }
+
+    fn show_plan(&mut self) -> Result<()> {
+        if self.reconnect != Reconnect::None {
+            return self.print("ev: reconnecting; /plan show needs the saved file. Draft kept.");
+        }
+        let Some(planning) = &self.state.planning else {
+            return self.print("ev: no plan yet. Use /plan on to start planning.");
+        };
+        if self.plan_preview.strong_count() != 0 {
+            return self.print("ev: plan preview is already loading");
+        }
+        let path = planning.path.clone();
+        let client = self.client.clone();
+        let id = self.session.id.clone();
+        let report = self.reporter();
+        // keep one preview per terminal even across session switches. the
+        // generation-tagged reporter discards output for a detached session.
+        let in_flight = std::sync::Arc::new(());
+        self.plan_preview = std::sync::Arc::downgrade(&in_flight);
+        if let Err(error) = std::thread::Builder::new()
+            .name("ev-plan-preview".into())
+            .spawn(move || {
+                let update = match client.file_working(&id, &path) {
+                    Ok(working) => Update::PlanPreview(working.file),
+                    Err(error) if error.code() == Some("not_found") => Update::Print(
+                        "ev: no saved plan at this path yet. Ask the model to draft a plan.".into(),
+                    ),
+                    Err(error) => Update::Print(format!("ev: {error}")),
+                };
+                report(update);
+                drop(in_flight);
+            })
+        {
+            self.print(&format!("ev: could not load plan preview: {error}"))?;
         }
         Ok(())
     }
@@ -520,12 +721,18 @@ impl Ui<'_> {
         } else {
             Vec::new()
         };
+        if words.as_slice() != ["/plan", "implement", "forget"] {
+            self.implementation_forget_confirm = false;
+        }
         // A local read must not retry a pending decision or claim control.
         if words.first() == Some(&"/output") {
             return self.show_output(&text);
         }
         if !self.live {
             return self.loading_command(&text, &words);
+        }
+        if matches!(words.as_slice(), ["/goal"] | ["/plan", "show"]) {
+            return self.command(&text);
         }
         let local_command = matches!(
             words.as_slice(),
@@ -597,7 +804,23 @@ impl Ui<'_> {
         if slash && !text.starts_with("//") {
             self.command(&text)
         } else {
-            self.submit(&text, if self.turn.is_empty() { "queue" } else { mode })
+            if self.planning_waiting && mode == "steer" {
+                self.planning_send = Some(text);
+                return self.print("ev: will queue this draft after Plan mode is confirmed");
+            }
+            self.planning_send = None;
+            if self.planning_unconfirmed && mode == "steer" {
+                return self
+                    .print("ev: Plan mode is not confirmed; draft kept. Tab explicitly queues it");
+            }
+            let mode = if self.planning_receipt.is_some() || self.state.planning_pending.is_some() {
+                "plan-queue"
+            } else if self.turn.is_empty() {
+                "queue"
+            } else {
+                mode
+            };
+            self.submit(&text, mode)
         }
     }
 
@@ -849,21 +1072,177 @@ impl Ui<'_> {
         });
     }
 
-    fn change_goal(&self, text: &str) {
-        let objective = text.trim_start_matches("/goal").trim();
-        let command = match objective {
-            "pause" => Command::GoalPause(command::Empty {}),
-            "resume" => Command::GoalResume(command::Empty {}),
-            "clear" => Command::GoalClear(command::Empty {}),
-            _ => Command::GoalSet(command::GoalSet {
-                id: ev_client::new_input_id(),
-                objective: objective.to_owned(),
-                token_budget: None,
-            }),
+    fn current_goal(&self) -> Option<&ev_protocol::Goal> {
+        self.state
+            .goal
+            .as_ref()
+            .filter(|g| g.status != ev_protocol::GOAL_CLEARED)
+    }
+
+    pub(super) fn goal_status(&self) -> String {
+        let mut report = if self.reconnect == Reconnect::None {
+            String::new()
+        } else {
+            String::from("ev: last known goal\n")
         };
-        self.action(Lane::Normal, move |client, id| {
-            no_session(client.command(&id, &command).map(drop))
-        });
+        let Some(goal) = self.current_goal() else {
+            report.push_str("No goal set. Use /goal OBJECTIVE to start one.");
+            return report;
+        };
+        let _ = write!(
+            report,
+            "Goal  {}\nObjective",
+            goal_status_label(&goal.status)
+        );
+        goal_field(&mut report, &goal.objective);
+        report.push_str("\nTokens  ");
+        report.push_str(&token_count(goal.tokens_used));
+        if let Some(budget) = goal.token_budget {
+            let _ = write!(report, " / {}", token_count(budget));
+        } else {
+            report.push_str(" used");
+        }
+        if !goal.reason.is_empty() {
+            report.push_str("\nReason");
+            goal_field(&mut report, &goal.reason);
+        }
+        if !goal.milestone.is_empty() {
+            let _ = write!(report, "\nLatest milestone ({})", goal.milestones);
+            goal_field(&mut report, &goal.milestone);
+        }
+        if self.controls()
+            && self.reconnect == Reconnect::None
+            && matches!(
+                goal.status.as_str(),
+                ev_protocol::GOAL_PAUSED
+                    | ev_protocol::GOAL_BLOCKED
+                    | ev_protocol::GOAL_BUDGET_LIMITED
+            )
+        {
+            let next = if goal.token_budget.is_some_and(|cap| goal.tokens_used >= cap) {
+                "Raise the cap with /goal budget TOKENS, then /goal resume"
+            } else {
+                "/goal resume"
+            };
+            let _ = write!(report, "\nNext  {next}");
+        }
+        report
+    }
+
+    fn goal_target(&self, expect: ExpectGoal) -> Arc<GoalTarget> {
+        Arc::new(GoalTarget {
+            generation: self.generation,
+            expect,
+        })
+    }
+
+    fn prefill_goal(&mut self, text: &str, target: ExpectGoal, hint: &str) -> Result<()> {
+        self.recover_draft(text);
+        self.draft.goal_target = Some(self.goal_target(target));
+        self.print(hint)
+    }
+
+    fn change_goal(&mut self, text: &str) -> Result<()> {
+        let arguments = text["/goal".len()..].trim();
+        let goal = self.current_goal();
+        if arguments == "edit" {
+            if let Some(goal) = goal {
+                return self.prefill_goal(
+                    &format!("/goal edit {}", goal.objective),
+                    goal.into(),
+                    "ev: edit the objective and press Enter to save",
+                );
+            }
+            return self.print("ev: no goal to edit. Use /goal OBJECTIVE to start one.");
+        }
+        let mut parts = arguments.splitn(2, char::is_whitespace);
+        let replace = parts.next() == Some("replace");
+        let body = if replace {
+            let Some(body) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                return self.print("ev: usage: /goal replace OBJECTIVE; draft kept");
+            };
+            body
+        } else {
+            arguments
+        };
+        let mut command = match goal_command(body) {
+            Ok(command) => command,
+            Err(usage) => return self.print(&format!("ev: {usage}. Draft kept.")),
+        };
+        let sets_goal = matches!(command, Command::GoalSet(_));
+        if replace && !sets_goal {
+            return self.print("ev: /goal replace needs a new objective; use /goal replace -- OBJECTIVE for literal text");
+        }
+        let edits_objective =
+            matches!(&command, Command::GoalEdit(edit) if !edit.objective.is_empty());
+        if (sets_goal || matches!(command, Command::GoalEdit(_)))
+            && let Some(target) = &self.draft.goal_target
+            && (target.generation != self.generation || !target.expect.matches(goal))
+        {
+            return self.print("ev: the goal changed while you were editing; draft kept. Check /goal before retrying.");
+        }
+        if sets_goal
+            && !replace
+            && let Some(goal) = goal
+            && !matches!(
+                goal.status.as_str(),
+                ev_protocol::GOAL_COMPLETED | ev_protocol::GOAL_VERIFIED
+            )
+        {
+            return self.prefill_goal(
+                &format!("/goal replace {arguments}"),
+                goal.into(),
+                "ev: replace the unfinished goal? Enter confirms · Ctrl-C cancels",
+            );
+        }
+        let goal_target = if sets_goal || matches!(command, Command::GoalEdit(_)) {
+            if let Some(target) = &self.draft.goal_target {
+                Some(Arc::clone(target))
+            } else if let Some(goal) = goal {
+                Some(self.goal_target(goal.into()))
+            } else if sets_goal && !replace {
+                Some(self.goal_target(ExpectGoal::Absent {}))
+            } else {
+                return self
+                    .print("ev: no goal to change; draft kept. Use /goal OBJECTIVE to start one.");
+            }
+        } else {
+            None
+        };
+        let entry = Entry {
+            text: text.to_owned(),
+            goal_target,
+        };
+        if let Command::GoalEdit(edit) = &command
+            && edits_objective
+            && goal.is_some_and(|g| g.objective == edit.objective)
+        {
+            self.print("ev: goal unchanged")?;
+        } else {
+            let expect = entry
+                .goal_target
+                .as_ref()
+                .map(|target| target.expect.clone());
+            match &mut command {
+                Command::GoalSet(set) => set.expect = expect,
+                Command::GoalEdit(edit) => edit.expect = expect,
+                _ => {}
+            }
+            if self
+                .schedule(
+                    Lane::Normal,
+                    Failure::Goal(entry.clone()),
+                    move |client, id| no_session(client.command(&id, &command).map(drop)),
+                )
+                .is_err()
+            {
+                self.draft.goal_target = entry.goal_target;
+                return self.print("ev: request queue is full; draft kept");
+            }
+        }
+        self.draft.clear();
+        self.remember_entry(entry);
+        Ok(())
     }
 
     pub(super) fn navigate(
@@ -946,7 +1325,7 @@ impl Ui<'_> {
                 claim(&client, &fork.id, saved)?;
                 if !attempt.input.text.is_empty() {
                     fence.check()?;
-                    submit_input(&client, &fork.id, &attempt.input, saved)?;
+                    submit_input(&client, &fork.id, &attempt.input, saved, None)?;
                 }
                 Ok(Some(fork))
             })
@@ -1005,12 +1384,22 @@ impl Ui<'_> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
             ["/help"] if self.passive => self.report(
-                "Observing this session.\n/status   /queue   /files TEXT   /skills   /edits   /output   /voice status\n/model    /provider   /effort   /resume [ID]\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
+                "Observing this session.\n/status   /goal   /plan show   /queue   /skills   /edits   /output\n/files TEXT   /model   /provider   /effort   /resume [ID]   /voice status\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
             )?,
             ["/help", topics @ ..] => match help(topics, self.columns()) {
                 Ok(text) => self.report(&text)?,
                 Err(reason) => return self.print(&reason),
             },
+            ["/steer", _, ..] => {
+                if self.turn.is_empty() {
+                    return self.print("ev: no model turn to steer; draft kept");
+                }
+                if self.queue_message(text["/steer".len()..].trim_start(), "bound-steer")? {
+                    self.draft.clear();
+                    self.remember(text);
+                }
+                return Ok(());
+            }
             ["/skills", ..] => self.report(&super::skills::report(
                 &self.state.session.skills,
                 text["/skills".len()..].trim(),
@@ -1061,21 +1450,18 @@ impl Ui<'_> {
                     return Ok(());
                 }
             }
+            ["/plan", "implement", "forget"] => {
+                self.forget_implementation()?;
+            }
+            ["/plan", "show"] if self.reconnect != Reconnect::None => return self.show_plan(),
+            ["/plan", "show"] => self.show_plan()?,
             ["/plan", "implement"] | ["/plan", "implement", "goal"] => {
                 self.implement_plan()?;
             }
             ["/plan"] | ["/plan", "on" | "off"] => {
-                let enabled = words.get(1).map_or(!self.planning, |word| *word == "on");
-                let guard = match self.input_guard(None) {
-                    Ok(guard) => guard,
-                    Err(error) => return self.print(&format!("ev: {error}; draft kept")),
-                };
-                let fence = self.setup_fence();
-                self.action(Lane::Normal, move |client, id| {
-                    fence.check()?;
-                    client.command(&id, &Command::Planning(command::Planning { enabled, expected_incarnation: Some(guard) }))?;
-                    Ok(None)
-                });
+                if !self.select_planning(&words)? {
+                    return Ok(());
+                }
             }
             ["/fork", ..] => {
                 self.fork(text)?;
@@ -1084,7 +1470,8 @@ impl Ui<'_> {
                     return Ok(());
                 }
             }
-            ["/goal", ..] if words.len() > 1 => self.change_goal(text),
+            ["/goal"] => self.report(&self.goal_status())?,
+            ["/goal", ..] => return self.change_goal(text),
             ["/compact"] => match self.input_guard(None) {
                 Ok(guard) => self.compact(guard),
                 Err(error) => return self.print(&format!("ev: {error}; draft kept")),
@@ -1099,6 +1486,45 @@ impl Ui<'_> {
         Ok(())
     }
 
+    fn select_planning(&mut self, words: &[&str]) -> Result<bool> {
+        if self.planning_waiting || (words.len() == 1 && self.planning_receipt.is_some()) {
+            self.print("ev: wait for the selected Plan mode in the feed, or use /plan on or /plan off; draft kept")?;
+            return Ok(false);
+        }
+        let enabled = words
+            .get(1)
+            .map_or(!self.state.planning_selected(), |word| *word == "on");
+        let guard = match self.input_guard(None) {
+            Ok(guard) => guard,
+            Err(error) => {
+                self.print(&format!("ev: {error}; draft kept"))?;
+                return Ok(false);
+            }
+        };
+        let fence = self.setup_fence();
+        let report = self.reporter();
+        self.planning_waiting = true;
+        if let Err(failure) = self.schedule(Lane::Normal, Failure::Planning, move |client, id| {
+            fence.check()?;
+            let receipt = client.command(
+                &id,
+                &command::Command::Planning(command::Planning {
+                    enabled,
+                    expected_incarnation: Some(guard),
+                }),
+            )?;
+            report(Update::PlanningAccepted(receipt, enabled));
+            Ok(None)
+        }) {
+            self.planning_waiting = false;
+            self.queue_full("request queue is full; draft kept", failure)?;
+            return Ok(false);
+        }
+        self.planning_receipt = None;
+        self.planning_send = None;
+        Ok(true)
+    }
+
     /// Asks the session to compact its conversation once. The request
     /// waits behind a running turn; its refusal is printed.
     fn compact(&self, guard: String) {
@@ -1111,7 +1537,7 @@ impl Ui<'_> {
         let fence = self.setup_fence();
         self.action(Lane::Normal, move |client, id| {
             fence.check()?;
-            submit_input(&client, &id, &input, &guard)
+            submit_input(&client, &id, &input, &guard, None)
         });
     }
 
@@ -1218,5 +1644,35 @@ mod tests {
         let warning = settled(&change, &models, "");
         assert!(warning.contains("model-7 and 392 more"), "{warning}");
         assert!(!warning.contains("model-8"), "{warning}");
+    }
+    #[test]
+    fn goal_edits_preserve_the_objective_or_budget_that_was_not_supplied() {
+        let Command::GoalEdit(edit) = goal_command("edit  First line\nSecond line").unwrap() else {
+            panic!("expected an edit");
+        };
+        assert_eq!(edit.objective, "First line\nSecond line");
+        assert_eq!(edit.token_budget, None);
+        for (arg, expected) in [("5000", 5000), ("off", 0)] {
+            let Command::GoalEdit(edit) = goal_command(&format!("budget {arg}")).unwrap() else {
+                panic!("expected a budget edit");
+            };
+            assert_eq!(edit.objective, "");
+            assert_eq!(edit.token_budget, Some(expected));
+        }
+        for invalid in ["edit", "budget", "budget -1", "budget 42 extra", "--"] {
+            assert!(goal_command(invalid).is_err(), "{invalid}");
+        }
+        let Command::GoalSet(set) = goal_command("-- edit the report").unwrap() else {
+            panic!("expected a new goal");
+        };
+        assert_eq!(set.objective, "edit the report");
+        let Command::GoalSet(set) = goal_command("--budget 5000  Check\nthen report").unwrap()
+        else {
+            panic!("expected a new goal");
+        };
+        assert_eq!(set.token_budget, Some(5000));
+        assert_eq!(set.objective, "Check\nthen report");
+        assert!(goal_command("--budget 0 Check").is_err());
+        assert!(goal_command("--budget 5000").is_err());
     }
 }

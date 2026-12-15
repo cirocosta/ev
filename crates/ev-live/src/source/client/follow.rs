@@ -119,7 +119,7 @@ pub(super) async fn run(
                         .registry
                         .reset_submit_support(&session.machine, generation);
                 }
-                if matches!(batch.signals.as_slice(), [Signal::Connected])
+                if matches!(batch.signals.first(), Some(Signal::Connected))
                     && let Some(origin) = &origin
                 {
                     batch.signals.push(Signal::FollowOrigin(Arc::clone(origin)));

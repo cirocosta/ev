@@ -14,7 +14,7 @@ use crossterm::{
 };
 
 use super::requests::{Lane, no_session};
-use super::{Ui, display_text, editor, feed};
+use super::{Ui, display_text, editor, feed, history};
 use crate::Result;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -320,19 +320,19 @@ impl Ui<'_> {
                             .is_some_and(|p| p.proposal.is_some())
                         && self.state.planning_switch_ready().is_ok()
                     {
-                        "plan ready: /plan implement".into()
+                        "plan presented: /plan show".into()
                     } else {
                         "planning".into()
                     },
                 );
             }
-            if let Some(goal) = &self.state.goal {
-                let status = if goal.status == "budget_limited" {
-                    "budget reached"
-                } else {
-                    &goal.status
-                };
-                parts.push(format!("goal {status}"));
+            if let Some(goal) = self.state.goal.as_ref()
+                && goal.status != ev_protocol::GOAL_CLEARED
+            {
+                parts.push(format!(
+                    "goal {}",
+                    super::commands::goal_status_label(&goal.status)
+                ));
             }
             // these can run past the width, which must clip nothing shorter.
             if !self.activity.is_empty() && !self.turn.is_empty() {
@@ -564,9 +564,13 @@ impl Ui<'_> {
                 if token < painted.escape_since || painted.interrupt_turn.as_deref() != turn {
                     return Ok(());
                 }
-            } else if (!self.draft.shell_painted || token < painted.shell_since)
-                && super::shell::command(&self.draft).is_some()
-                && matches!(painted.prompt, Prompt::Message | Prompt::Observing)
+            } else if (self.draft.split_whitespace().next() == Some("/steer")
+                && self.draft.starts_with('/')
+                && (token < painted.escape_since
+                    || painted.interrupt_turn.as_deref() != self.interrupt_target()))
+                || (!self.draft.shell_painted || token < painted.shell_since)
+                    && super::shell::command(&self.draft).is_some()
+                    && matches!(painted.prompt, Prompt::Message | Prompt::Observing)
                 || token < painted.send_since
                 || token < painted.queue_since
                     && self.draft.starts_with("/queue")
@@ -761,14 +765,19 @@ impl Ui<'_> {
             self.draft = draft;
             self.draft.shell_painted = false;
         } else if let Some(line) = self.history.get(target) {
-            self.draft.set(line);
+            self.draft.set(&line.text);
+            self.draft.goal_target.clone_from(&line.goal_target);
         }
     }
 
     pub(super) fn remember(&mut self, text: &str) {
+        self.remember_entry(history::Entry::plain(text.to_owned()));
+    }
+
+    pub(super) fn remember_entry(&mut self, entry: history::Entry) {
         self.search = None;
-        if !text.is_empty() && self.history.last().is_none_or(|last| last != text) {
-            self.history.push(text.to_owned());
+        if !entry.text.is_empty() && self.history.last() != Some(&entry) {
+            self.history.push(entry);
             if self.history.len() > 100 {
                 self.history.remove(0);
             }

@@ -653,6 +653,98 @@ fn a_missing_viewer_is_named_however_it_would_start() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn local_open_hands_off_without_starting_a_server() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    local_home(dir.path());
+    fs::create_dir(dir.path().join("state")).unwrap();
+    let listener =
+        std::os::unix::net::UnixListener::bind(dir.path().join("state/ev.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let bin = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let ev = bin.path().join("ev");
+    fs::hard_link(env!("CARGO_BIN_EXE_ev"), &ev).unwrap();
+    let viewer = bin.path().join("ev-view");
+    fs::write(&viewer, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n").unwrap();
+    fs::set_permissions(&viewer, fs::Permissions::from_mode(0o755)).unwrap();
+    let file = dir.path().join("file with spaces.txt");
+    fs::write(&file, "fixture").unwrap();
+    symlink(&file, dir.path().join("alias")).unwrap();
+    let capture = dir.path().join("capture");
+    let output = Command::new(&ev)
+        .args(["open", "alias"])
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("EV_STATE", dir.path().join("state"))
+        .env("EV_HOME", dir.path().join("home"))
+        .env("CODEX_HOME", dir.path().join("codex"))
+        .env("CAPTURE", &capture)
+        .output()
+        .unwrap();
+    checked(output);
+    let got = fs::read_to_string(capture).unwrap();
+    assert_eq!(
+        got.lines().collect::<Vec<_>>(),
+        [
+            "__handoff",
+            "__local",
+            "file",
+            file.canonicalize().unwrap().to_str().unwrap()
+        ]
+    );
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    assert!(!dir.path().join("state/sessions").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn local_open_starts_the_viewer_when_no_owner_exists() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    local_home(dir.path());
+    let bin = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let ev = bin.path().join("ev");
+    fs::hard_link(env!("CARGO_BIN_EXE_ev"), &ev).unwrap();
+    let viewer = bin.path().join("ev-view");
+    fs::write(
+        &viewer,
+        "#!/bin/sh\n[ \"$1\" != __handoff ] || exit 3\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&viewer, fs::Permissions::from_mode(0o755)).unwrap();
+    let capture = dir.path().join("capture");
+    checked(
+        Command::new(&ev)
+            .args(["open", "."])
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("EV_STATE", dir.path().join("state"))
+            .env("EV_HOME", dir.path().join("home"))
+            .env("CODEX_HOME", dir.path().join("codex"))
+            .env("CAPTURE", &capture)
+            .output()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !capture.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let got = fs::read_to_string(capture).unwrap();
+    assert_eq!(
+        got.lines().collect::<Vec<_>>(),
+        [
+            "__local",
+            "directory",
+            dir.path().canonicalize().unwrap().to_str().unwrap()
+        ]
+    );
+    assert!(!dir.path().join("state/ev.sock").exists());
+}
+
 /// The installed app's viewer runs `ev __app-server` at launch: it starts
 /// an absent local server and leaves a running one alone, so a relaunch
 /// never restarts the server the sessions run on.

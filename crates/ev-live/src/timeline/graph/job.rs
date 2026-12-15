@@ -5,7 +5,9 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::{GraphChild, GraphFrame, SessionKey, SessionTimeline, Walk, aggregate_walk};
+use super::{GraphChild, Grouping, SessionKey, SessionTimeline, Walk, profile_walk};
+
+use super::flame::Flame;
 
 /// Only the Graph inputs consumed by numeric aggregation. None selects Chart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +15,7 @@ pub struct GraphQuery {
     pub ticket: u64,
     pub range: Option<(i64, i64)>,
     pub as_of: i64,
+    pub grouping: Grouping,
 }
 
 /// A receipt-checked answer; the aggregate is built off the UI thread.
@@ -26,13 +29,15 @@ pub struct GraphSnapshot {
     pub qualified: bool,
     /// Root and every demanded child have completed their current replay.
     pub ready: bool,
+    /// Root journal has an open turn at this receipt.
+    pub running: bool,
     /// Demanded children, then those with current receipts and complete replays.
     pub children: usize,
     pub qualified_children: usize,
     pub replayed_children: usize,
     pub aggregate_ms: i64,
     pub inclusive_ms: i64,
-    pub frame: Option<Arc<GraphFrame>>,
+    pub flame: Option<Arc<Flame>>,
     #[cfg(feature = "probe")]
     dropped: Option<super::probe::SnapshotDrop>,
 }
@@ -71,10 +76,17 @@ struct Key {
     ready: bool,
 }
 
+struct Answer {
+    running: bool,
+    aggregate_ms: i64,
+    inclusive_ms: i64,
+    flame: Arc<Flame>,
+}
+
 struct Running {
     key: Key,
     cancel: CancellationToken,
-    join: JoinHandle<Option<GraphFrame>>,
+    join: JoinHandle<Option<Answer>>,
 }
 
 impl Drop for Running {
@@ -95,8 +107,8 @@ pub(crate) struct Numeric {
     revision: u64,
     wanted: Option<Key>,
     job: Option<Running>,
-    completed: Option<(Key, Option<GraphFrame>)>,
-    current: Option<(Key, Arc<GraphFrame>)>,
+    completed: Option<(Key, Option<Answer>)>,
+    current: Option<(Key, Answer)>,
     published: Publication,
     generation: u64,
     epoch: u64,
@@ -164,7 +176,7 @@ impl Numeric {
             && Some(key) == self.wanted
             && let Some(frame) = frame
         {
-            self.current = Some((key, Arc::new(frame)));
+            self.current = Some((key, frame));
             #[cfg(feature = "probe")]
             self.probe.update(|work| work.retained = true);
         }
@@ -251,7 +263,8 @@ impl Numeric {
                 snap.aggregate_ms = frame.aggregate_ms;
                 snap.inclusive_ms = frame.inclusive_ms;
                 snap.ready = key.ready;
-                snap.frame = Some(Arc::clone(frame));
+                snap.running = frame.running;
+                snap.flame = Some(Arc::clone(&frame.flame));
             }
         }
         snap.generation = self.generation + 1;
@@ -294,7 +307,7 @@ fn run(
     query: GraphQuery,
     cancel: &CancellationToken,
     #[cfg(feature = "probe")] probe: &super::GraphProbe,
-) -> Option<GraphFrame> {
+) -> Option<Answer> {
     let (root_key, root) = inputs.0.first().expect("qualified root input");
     let mut walk = Walk::new(Some(cancel));
     #[cfg(feature = "probe")]
@@ -306,14 +319,24 @@ fn run(
         walk.visit().ok()?;
         children.push(GraphChild { key, timeline });
     }
-    let result = aggregate_walk(
+    let result = profile_walk(
         root_key,
         root,
         &children,
         query.range,
         query.as_of.max(root.at),
+        query.grouping,
         &mut walk,
     )
+    .and_then(|(frame, window)| {
+        let flame = Flame::build(&frame, window, &mut walk)?;
+        Ok(Answer {
+            running: root.running,
+            aggregate_ms: frame.aggregate_ms,
+            inclusive_ms: frame.inclusive_ms,
+            flame: Arc::new(flame),
+        })
+    })
     .ok();
     #[cfg(feature = "probe")]
     probe.section(super::GraphPhase::Result, cancel);

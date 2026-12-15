@@ -21,9 +21,12 @@ pub(super) enum Failure {
     Shell(std::sync::Weak<()>),
     QueueEdit(std::sync::Weak<str>),
     Implementation,
+    Planning,
     Transition,
+    Goal(super::history::Entry),
     Decision(ev_protocol::Decision),
     Input(Box<Input>),
+    PlanInput(Box<Input>, String, bool),
     Reply(Arc<Answer>),
     /// A fork attempt; set when the server refused the fork itself, so
     /// no fork has the attempt's identity.

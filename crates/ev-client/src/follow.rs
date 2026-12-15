@@ -60,6 +60,12 @@ pub(crate) enum Lineage {
 }
 
 impl Lineage {
+    pub(crate) fn name(&self) -> Option<&str> {
+        match self {
+            Self::Named(name) => Some(name),
+            Self::Unpinned | Self::Legacy => None,
+        }
+    }
     pub(crate) fn accept(&mut self, after: u64, name: Option<String>) -> bool {
         let next = name.map_or(Self::Legacy, Self::Named);
         if after > 0 && *self != Self::Unpinned && *self != next {
@@ -81,6 +87,8 @@ pub(crate) fn response_lineage(
 pub enum Signal {
     /// A connection came up; the replay of missed events follows.
     Connected,
+    /// Journal lineage of the new connection, before replay records.
+    Lineage(String),
     /// The connection dropped; the follow reconnects after a delay.
     Lost(String),
     /// The cursor or lineage changed; the handler must drop what it has,
@@ -213,7 +221,11 @@ impl Client {
             return Ok(End::Reset);
         }
         backoff.reset();
-        if handle(Signal::Connected).is_break() {
+        if handle(Signal::Connected).is_break()
+            || lineage
+                .name()
+                .is_some_and(|id| handle(Signal::Lineage(id.to_owned())).is_break())
+        {
             return Ok(End::Stop);
         }
         if read_events(response.body, after, handle)? {

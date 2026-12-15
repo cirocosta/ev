@@ -885,7 +885,17 @@ impl Desk {
     /// or with none while a key is being recorded, so that the menu does
     /// not claim the key the reader presses to bind.
     fn push_menus(&mut self, ui: &mut Ui) {
-        let mut menus = self.keys.menus();
+        ui.set_menus(self.menu_items());
+    }
+
+    pub(crate) fn menu_items(&self) -> Vec<ev_host::Menu> {
+        let mut menus = self.local.as_ref().map_or_else(
+            || self.keys.menus(),
+            |workspace| {
+                self.keys
+                    .local_menus(workspace.target.kind == crate::local::Kind::Directory)
+            },
+        );
         if self.menus_plain {
             for item in menus.iter_mut().flat_map(|menu| &mut menu.items) {
                 if let ev_host::MenuItem::Item { shortcut, .. } = item {
@@ -893,7 +903,7 @@ impl Desk {
                 }
             }
         }
-        ui.set_menus(menus);
+        menus
     }
 
     /// Keeps the host's menus in step with the recording: a page that is

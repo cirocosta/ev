@@ -22,6 +22,7 @@ pub struct FileAdapter {
     session: SessionKey,
     path: String,
     pub(crate) shared_root: Option<Arc<str>>,
+    pub(crate) local: bool,
     // Claims from retired routes still need their original outcomes acknowledged.
     claims: Vec<(SessionKey, RequestId, Port)>,
 }
@@ -39,6 +40,7 @@ impl FileAdapter {
             session,
             path: path.to_owned(),
             shared_root,
+            local: false,
             claims: Vec::new(),
         }
     }
@@ -120,6 +122,21 @@ impl Adapter for FileAdapter {
         self.files.save_file(&self.session, file, move |answer| {
             port.send(Answer::Saved(saved(answer)));
         });
+    }
+
+    fn actions(&self) -> crate::document::Actions {
+        crate::document::Actions {
+            reload: true,
+            claim: !self.local,
+        }
+    }
+
+    fn conflict_notice(&self) -> &str {
+        if self.local {
+            "The file changed on disk. Your draft is kept. Copy it before reloading and reconciling the changes."
+        } else {
+            crate::document::CONFLICT_NOTICE
+        }
     }
 
     fn claim(&mut self, port: Port) {

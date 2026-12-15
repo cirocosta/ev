@@ -213,12 +213,15 @@ pub struct SessionSnap {
     pub status: Status,
     pub(crate) follow_origin: Option<Arc<crate::DirectoryRoute>>,
     pub(crate) incarnation: Option<Arc<str>>,
+    pub lineage: Option<Arc<str>>,
     /// The session's journal holds a `close`; separate from `status`.
     pub closed: bool,
     /// The last persisted sequence folded.
     pub seq: u64,
     pub(crate) fork_seq: Option<u64>,
     pub running: bool,
+    /// Open turn from the authoritative fold, not retained replay rows.
+    pub open_turn: Option<Arc<str>>,
     /// The running turn executes a shell command, not a model.
     pub human_shell_running: bool,
     pub title: Arc<str>,
@@ -362,10 +365,12 @@ impl SessionSnap {
             status: Status::Connecting,
             follow_origin: None,
             incarnation: None,
+            lineage: None,
             closed: false,
             seq: 0,
             fork_seq: None,
             running: false,
+            open_turn: None,
             human_shell_running: false,
             title: Arc::clone(&empty),
             events: 0,
@@ -431,6 +436,7 @@ pub struct Folder {
     index: EntryIndex,
     status: Status,
     follow_origin: Option<Arc<crate::DirectoryRoute>>,
+    lineage: Option<Arc<str>>,
     closed: bool,
     seq: u64,
     fork_seq: Option<u64>,
@@ -527,6 +533,7 @@ impl Folder {
             index: EntryIndex::default(),
             status: Status::Connecting,
             follow_origin: None,
+            lineage: None,
             closed: false,
             seq: 0,
             fork_seq: None,
@@ -601,8 +608,13 @@ impl Folder {
             match signal {
                 Signal::Connected => {
                     self.follow_origin = None;
+                    self.lineage = None;
                     self.replay_complete = false;
                     self.set_status(Status::Replaying, false);
+                }
+                Signal::Lineage(id) => {
+                    self.lineage = Some(id);
+                    self.pending.news = true;
                 }
                 Signal::FollowOrigin(origin) => self.follow_origin = Some(origin),
                 Signal::Lost(why) => self.set_status(Status::Lost(why), true),
@@ -667,6 +679,7 @@ impl Folder {
         self.replay_complete = false;
         self.closed = false;
         self.seq = 0;
+        self.lineage = None;
         self.fork_seq = None;
         self.events = 0;
         self.title = None;
@@ -732,6 +745,9 @@ impl Folder {
             self.pending.news = true;
             self.pending.rows = true;
             let event = self.transcript.fold_owned(event);
+            if event.kind == ev_protocol::TYPE_SHELL_LIFECYCLE {
+                self.timeline.process_changed();
+            }
             // cut at chat items, not at activity or generated context.
             if event.kind == ev_protocol::TYPE_MESSAGE
                 && self
@@ -1251,10 +1267,12 @@ impl Folder {
             status: self.status.clone(),
             follow_origin: self.follow_origin.clone(),
             incarnation: state.session.incarnation.as_deref().map(Arc::from),
+            lineage: self.lineage.clone(),
             closed: self.closed,
             seq: self.seq,
             fork_seq: self.fork_seq,
             running,
+            open_turn: state.turn.as_deref().map(Arc::from),
             human_shell_running: running
                 && self
                     .transcript

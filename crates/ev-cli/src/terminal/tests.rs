@@ -6,6 +6,16 @@ mod shell;
 use super::composer::stream_preview;
 use super::*;
 use ev_protocol::TYPE_SESSION;
+
+impl Ui<'_> {
+    fn history_lines(&self) -> Vec<&str> {
+        self.history
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect()
+    }
+}
+
 fn test_ui(app: &App) -> Ui<'_> {
     test_ui_with_prompt(app, "")
 }
@@ -18,6 +28,13 @@ fn test_session() -> SessionInfo {
 }
 fn test_ui_with_prompt<'a>(app: &'a App, prompt: &str) -> Ui<'a> {
     let (sender, _receiver) = mpsc::sync_channel(64);
+    test_ui_with_sender(app, prompt, sender)
+}
+fn test_ui_with_sender<'a>(
+    app: &'a App,
+    prompt: &str,
+    sender: mpsc::SyncSender<Envelope>,
+) -> Ui<'a> {
     Ui::new(
         app,
         Client::new(
@@ -374,7 +391,7 @@ fn literal_slash_drafts_round_trip_through_recall_and_the_wire_limit() {
     let mut ui = test_ui_with_prompt(&app, "/quit");
     let (reports, _finished) = mpsc::sync_channel(8);
     ui.requests = Requests::new(reports, ui.current_generation.clone());
-    assert_eq!(ui.history, ["//quit"]);
+    assert_eq!(ui.history_lines(), ["//quit"]);
     ui.go_live(None).unwrap();
     assert_eq!(ui.unconfirmed[0].1, "/quit");
     for (spelling, raw) in [
@@ -384,7 +401,7 @@ fn literal_slash_drafts_round_trip_through_recall_and_the_wire_limit() {
     ] {
         ui.draft.set(spelling);
         ui.send_line(spelling.into(), "queue").unwrap();
-        assert_eq!(ui.history.last().unwrap(), spelling);
+        assert_eq!(ui.history.last().unwrap().text, spelling);
         assert_eq!(ui.unconfirmed.last().unwrap().1, raw);
     }
     let limit = ev_protocol::MAX_INPUT_TEXT;
@@ -465,7 +482,7 @@ fn an_observer_reads_locally_whatever_is_pending() {
             ui.draft.set(text);
             ui.send_line(text.into(), "queue").unwrap();
             assert_eq!(&*ui.draft, "", "{text} at {pending}");
-            assert_eq!(ui.history, vec![text], "{text} at {pending}");
+            assert_eq!(ui.history_lines(), vec![text], "{text} at {pending}");
             assert_eq!(ui.controller, "other");
         }
     }
@@ -480,7 +497,7 @@ fn an_observer_can_look_up_close_without_claiming_or_closing() {
     ui.draft.set("/help close");
     ui.send_line("/help close".into(), "steer").unwrap();
     assert!(ui.draft.is_empty(), "the help request was handled locally");
-    assert_eq!(ui.history, vec!["/help close"]);
+    assert_eq!(ui.history_lines(), vec!["/help close"]);
     assert_eq!(ui.controller, "other");
     assert!(!ui.done);
     assert!(!ui.transition);
@@ -496,7 +513,7 @@ fn malformed_help_stays_in_the_draft_and_a_leading_space_sends_it_literally() {
         ui.draft.set(text);
         ui.send_line(text.into(), "queue").unwrap();
         assert_eq!(&*ui.draft, text);
-        assert_eq!(ui.history, Vec::<String>::new());
+        assert!(ui.history.is_empty());
         assert!(!ui.done);
     }
     let mut ui = test_ui(&app);
@@ -598,7 +615,7 @@ fn a_message_over_the_input_limit_stays_in_the_draft_unsent() {
         ui.draft.set(held);
         ui.submit(&over, "queue").unwrap();
         assert!(*ui.draft == *over, "the text must stay in the draft");
-        assert_eq!(ui.history, Vec::<String>::new());
+        assert!(ui.history.is_empty());
     }
     let mut ui = test_ui(&app);
     ui.draft.set(&at_limit);
@@ -697,7 +714,7 @@ fn completion_keeps_word_motion_attention_and_history_edits_local() {
     ui.planning = false;
     ui.key(KeyCode::Right.into()).unwrap();
     assert_eq!(&*ui.draft, "/resume");
-    assert_eq!(ui.history, ["/resu"]);
+    assert_eq!(ui.history_lines(), ["/resu"]);
     ui.key(KeyCode::Down.into()).unwrap();
     assert_eq!(ui.draft.display(40), unsent);
     ui.key(KeyCode::Up.into()).unwrap();
@@ -820,8 +837,11 @@ fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
             "/",
             "/help lists commands  /status  /model  /resume  /edits  /shell  /plan",
         ),
-        ("/p", "/provider [NAME [MODEL]]  /plan [on|off|implement]"),
-        ("/plan ", "/plan [on|off|implement]"),
+        (
+            "/p",
+            "/provider [NAME [MODEL]]  /plan [on|off|show|implement]",
+        ),
+        ("/plan ", "/plan [on|off|show|implement]"),
         ("/plan on", ""),
         ("/quit", "/quit  ·  Detaches this terminal."),
         (" /plan", ""),
@@ -1035,7 +1055,7 @@ fn history_search_traverses_edited_inputs_and_keeps_a_recovered_draft() {
     ui.key(plain(KeyCode::Up)).unwrap();
     ui.key(plain(KeyCode::Enter)).unwrap();
     assert_eq!(&*ui.draft, "first\ncheck π edited");
-    assert_eq!(ui.history[0], "first original");
+    assert_eq!(ui.history[0].text, "first original");
     assert_eq!(ui.unconfirmed, Vec::<(String, String)>::new());
 
     ui.key(ctrl_r).unwrap();
@@ -1423,7 +1443,7 @@ fn a_pending_approval_explains_how_to_keep_an_unrelated_multiline_draft() {
     ui.draft.clear();
     ui.key(ctrl('y')).unwrap();
     assert_eq!(&*ui.draft, draft);
-    assert_eq!(ui.history, Vec::<String>::new());
+    assert!(ui.history.is_empty());
 }
 
 #[test]
@@ -1634,6 +1654,157 @@ fn idle_escape_with_a_running_child_never_sends_an_unconditional_interrupt() {
 }
 
 #[test]
+fn planning_receipt_orders_normal_send_and_explicit_steer() {
+    let app = test_app();
+    for (ack_first, next_open, explicit, staged) in [
+        (true, false, false, false),
+        (false, false, false, false),
+        (false, true, false, false),
+        (true, false, true, false),
+        (true, false, false, true),
+        (false, true, false, true),
+    ] {
+        let mut ui = test_ui(&app);
+        let (reports, finished) = mpsc::sync_channel(8);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        let mut event = |seq, kind: &str, payload| {
+            let mut frame =
+                serde_json::json!({"seq":seq,"time":"2026-10-23T00:00:00Z","type":kind});
+            frame[kind.replace('.', "_")] = payload;
+            ui.event(serde_json::from_value(frame).unwrap()).unwrap();
+        };
+        event(1, "session", serde_json::json!({"id":"abc","cwd":"/tmp"}));
+        event(2, "turn.start", serde_json::json!({"id":"turn-a"}));
+        ui.live = true;
+        ui.lineage = Some("journal".into());
+        let receipt = Update::PlanningAccepted(
+            ev_protocol::command::Accepted {
+                seq: 3,
+                lineage: Some("journal".into()),
+                ..Default::default()
+            },
+            true,
+        );
+        if staged {
+            ui.planning_waiting = true;
+            ui.recover_draft("draft");
+            ui.send_line("draft".into(), "steer").unwrap();
+            assert!(finished.try_recv().is_err());
+            assert_eq!(&*ui.draft, "draft");
+        }
+        if ack_first {
+            ui.update(receipt).unwrap();
+        } else {
+            ui.event(serde_json::from_str(r#"{"seq":3,"time":"2026-10-23T00:00:00Z","type":"planning","planning":{"enabled":true}}"#).unwrap()).unwrap();
+            if next_open {
+                ui.event(serde_json::from_str(r#"{"seq":4,"time":"2026-10-23T00:00:00Z","type":"turn.end","turn_end":{"id":"turn-a","status":"done"}}"#).unwrap()).unwrap();
+                ui.event(serde_json::from_str(r#"{"seq":5,"time":"2026-10-23T00:00:00Z","type":"turn.start","turn_start":{"id":"turn-b"}}"#).unwrap()).unwrap();
+            }
+            ui.update(receipt).unwrap();
+        }
+        if !staged {
+            ui.send_line(
+                if explicit { "/steer draft" } else { "draft" }.into(),
+                "steer",
+            )
+            .unwrap();
+        }
+        let Update::Finished(Completion { failure, .. }) = finished
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .update
+        else {
+            panic!("expected input submission");
+        };
+        let input = match failure {
+            Failure::Input(input) if !staged => input,
+            Failure::PlanInput(input, lineage, true) if staged => {
+                assert_eq!(lineage, "journal");
+                input
+            }
+            _ => panic!("wrong input guard"),
+        };
+        assert_eq!(
+            input.mode,
+            if explicit || (next_open && !staged) {
+                "steer"
+            } else {
+                "queue"
+            }
+        );
+        assert_eq!(input.turn.as_deref(), explicit.then_some("turn-a"));
+        assert_eq!(input.text, "draft");
+    }
+}
+
+#[test]
+fn staged_plan_send_keeps_its_guard_after_a_lost_reply() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.lineage = Some("journal".into());
+    let (reports, finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    let next = || match finished
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .update
+    {
+        Update::Finished(Completion { failure, .. }) => failure,
+        _ => panic!("expected input submission"),
+    };
+    ui.planning_waiting = true;
+    ui.recover_draft("draft");
+    ui.send_line("draft".into(), "steer").unwrap();
+    assert!(finished.try_recv().is_err());
+    ui.update(Update::PlanningAccepted(
+        ev_protocol::command::Accepted {
+            seq: 0,
+            lineage: Some("journal".into()),
+            ..Default::default()
+        },
+        false,
+    ))
+    .unwrap();
+    let first = next();
+    let Failure::PlanInput(ref input, ref lineage, false) = first else {
+        panic!("expected the Go selection, independent of the feed");
+    };
+    assert_eq!(lineage, "journal");
+    let id = input.id.clone();
+    ui.failed(&Error::Message("response lost".into()), first)
+        .unwrap();
+    assert_eq!(&*ui.draft, "draft");
+    ui.turn = "turn-a".into();
+    ui.send_line("/steer draft".into(), "steer").unwrap();
+    assert!(
+        finished.try_recv().is_err(),
+        "explicit steer must not replace an uncertain staged queue"
+    );
+    assert_eq!(&*ui.draft, "draft");
+    ui.send_line("draft".into(), "queue").unwrap();
+    let retry = next();
+    assert!(
+        matches!(&retry, Failure::PlanInput(input, lineage, false) if input.id == id && lineage == "journal")
+    );
+    ui.failed(
+        &Error::Client(ev_client::Error::Refused {
+            status: 409,
+            code: "conflict".into(),
+            text: "Plan selection changed".into(),
+            reason: None,
+        }),
+        retry,
+    )
+    .unwrap();
+    assert_eq!(&*ui.draft, "draft");
+    ui.send_line("draft".into(), "queue").unwrap();
+    assert!(
+        matches!(next(), Failure::PlanInput(input, lineage, false) if input.id == id && lineage == "journal")
+    );
+}
+
+#[test]
 fn escape_keeps_the_turn_it_saw_without_holding_message_input() {
     use crossterm::event::KeyCode;
     let app = test_app();
@@ -1805,7 +1976,7 @@ fn the_last_cut_can_be_inserted_in_a_recalled_draft_at_its_caret() {
     ui.key(KeyCode::Down.into()).unwrap();
     ui.key(ctrl('y')).unwrap();
     assert_eq!(&*ui.draft, "cut 橋e\u{301}");
-    assert_eq!(ui.history, ["left right"]);
+    assert_eq!(ui.history_lines(), ["left right"]);
     assert_eq!(ui.unconfirmed, Vec::<(String, String)>::new());
 }
 
@@ -1922,7 +2093,7 @@ fn observer_exit_commands_detach_locally() {
         ui.send_line(text.into(), "queue").unwrap();
         assert!(ui.done, "{text} must detach locally");
         assert_eq!(&*ui.draft, "");
-        assert_eq!(ui.history, vec![text]);
+        assert_eq!(ui.history_lines(), vec![text]);
         assert_eq!(ui.controller, "other");
         assert!(!ui.transition);
     }
@@ -1961,7 +2132,7 @@ fn local_commands_preserve_replay_transition_and_attention_precedence() {
                 if guard == "replay" && matches!(text, "/help" | "/help close" | "/quit" | "/exit")
                 {
                     assert_eq!(&*ui.draft, "");
-                    assert_eq!(ui.history, vec![text]);
+                    assert_eq!(ui.history_lines(), vec![text]);
                     assert_eq!(ui.done, matches!(text, "/quit" | "/exit"));
                     continue;
                 }
@@ -2041,7 +2212,7 @@ fn observing_keeps_prompts_and_mutating_commands_on_the_control_path() {
         ui.draft.set(text);
         ui.send_line(text.into(), "queue").unwrap();
         assert_eq!(&*ui.draft, text);
-        assert_eq!(ui.history, Vec::<String>::new());
+        assert!(ui.history.is_empty());
         assert_eq!(ui.controller, "other");
         assert!(!ui.done);
     }
@@ -2057,7 +2228,10 @@ fn an_observer_can_read_the_recorded_input_queue() {
         ui.draft.set(command);
         ui.send_line(command.into(), "queue").unwrap();
         assert_eq!(&*ui.draft, "");
-        assert_eq!(ui.history.last().map(String::as_str), Some(command));
+        assert_eq!(
+            ui.history.last().map(|entry| entry.text.as_str()),
+            Some(command)
+        );
         assert_eq!(ui.controller, "other");
     }
 }
@@ -2088,7 +2262,7 @@ fn workspace_reads_refused_by_the_normal_lane_keep_the_draft_and_caret() {
             ui.key(KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
         }
         assert_eq!(&*ui.draft, command);
-        assert_eq!(ui.history, Vec::<String>::new());
+        assert!(ui.history.is_empty());
         ui.draft.insert("!");
         assert_eq!(&*ui.draft, format!("{}! ", command.trim_end()));
     }
@@ -2233,7 +2407,10 @@ fn workspace_read_response(
         &format!("GET /v1/sessions/remote-session/{route}"),
     );
     assert!(ui.draft.is_empty());
-    assert_eq!(ui.history.last().map(String::as_str), Some(command));
+    assert_eq!(
+        ui.history.last().map(|entry| entry.text.as_str()),
+        Some(command)
+    );
     let generation = ui.generation;
     if switch {
         let mut next = ui.session.clone();
@@ -2321,7 +2498,10 @@ fn an_observer_lists_all_sessions_without_switching() {
             "listing sessions must keep the current session"
         );
         assert_eq!(ui.controller, "other");
-        assert_eq!(ui.history.last().map(String::as_str), Some(command));
+        assert_eq!(
+            ui.history.last().map(|entry| entry.text.as_str()),
+            Some(command)
+        );
     }
 }
 
@@ -2405,7 +2585,7 @@ fn exit_commands_with_extra_arguments_keep_controller_validation() {
         ui.send_line(text.into(), "queue").unwrap();
         assert!(!ui.done);
         assert_eq!(&*ui.draft, text);
-        assert_eq!(ui.history, Vec::<String>::new());
+        assert!(ui.history.is_empty());
     }
 }
 
@@ -2417,7 +2597,7 @@ fn a_line_that_runs_no_command_stays_in_the_draft() {
         "/tmp/foo.rs has a bug",
         "/nosuch",
         "/files   ",
-        "/goal",
+        "/plan typo",
         "/fork a thing",
         "/model is wrong here",
     ] {
@@ -2426,8 +2606,154 @@ fn a_line_that_runs_no_command_stays_in_the_draft() {
         ui.draft.set(text);
         ui.send_line(text.into(), "queue").unwrap();
         assert_eq!(&*ui.draft, text);
-        assert_eq!(ui.history, Vec::<String>::new());
+        assert!(ui.history.is_empty());
     }
+}
+
+#[test]
+fn bare_goal_is_a_local_read_for_an_observer() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.passive = true;
+    assert!(ui.goal_status().starts_with("No goal set."));
+    ui.state.goal = Some(ev_protocol::Goal {
+        status: ev_protocol::GOAL_BUDGET_LIMITED.into(),
+        objective: "First line\nSecond line".into(),
+        tokens_used: 2501,
+        token_budget: Some(2500),
+        reason: "Token budget reached".into(),
+        milestones: 1,
+        milestone: "First phase done".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        ui.goal_status(),
+        "Goal  budget reached\nObjective\n  First line\n  Second line\nTokens  2,501 / 2,500\nReason\n  Token budget reached\nLatest milestone (1)\n  First phase done"
+    );
+    ui.draft.set("/goal");
+    ui.send_line("/goal".into(), "queue").unwrap();
+    assert!(ui.draft.is_empty());
+    assert_eq!(ui.history_lines(), ["/goal"]);
+    ui.state.goal.as_mut().unwrap().status = ev_protocol::GOAL_CLEARED.into();
+    assert!(ui.goal_status().starts_with("No goal set."));
+}
+
+#[test]
+fn goal_start_and_budget_history_keep_the_seen_target() {
+    use ev_protocol::command::ExpectGoal;
+    let app = test_app();
+    // Keep the worker's receiver alive while this test schedules commands.
+    let (sender, _updates) = mpsc::sync_channel(64);
+    let mut ui = test_ui_with_sender(&app, "", sender);
+    let assert_target = |ui: &Ui<'_>, text: &str, expected: ExpectGoal| {
+        let entry = ui.history.last().unwrap();
+        assert_eq!(entry.text, text);
+        assert_eq!(entry.goal_target.as_ref().unwrap().expect, expected);
+    };
+    ui.live = true;
+    ui.draft.set("/goal first");
+    ui.send_line("/goal first".into(), "queue").unwrap();
+    assert_target(&ui, "/goal first", ExpectGoal::Absent {});
+    // Both submissions retain absence until a journal event arrives.
+    ui.draft.set("/goal second");
+    ui.send_line("/goal second".into(), "queue").unwrap();
+    assert_target(&ui, "/goal second", ExpectGoal::Absent {});
+    let goal = ev_protocol::Goal {
+        id: "first".into(),
+        objective: "done".into(),
+        status: ev_protocol::GOAL_COMPLETED.into(),
+        ..Default::default()
+    };
+    ui.state.goal = Some(goal.clone());
+    ui.draft.set("/goal next");
+    ui.send_line("/goal next".into(), "queue").unwrap();
+    assert_target(&ui, "/goal next", ExpectGoal::from(&goal));
+    ui.draft.set("/goal budget off");
+    ui.send_line("/goal budget off".into(), "queue").unwrap();
+    assert_target(&ui, "/goal budget off", ExpectGoal::from(&goal));
+    // A recalled start stays bound to absence when another goal arrives.
+    ui.draft.set("/goal first");
+    ui.draft.goal_target = ui.history[0].goal_target.clone();
+    let count = ui.history.len();
+    ui.send_line("/goal first".into(), "queue").unwrap();
+    assert_eq!(ui.history.len(), count);
+    assert_eq!(&*ui.draft, "/goal first");
+    // A goal seen finished cannot silently become the target of a new start
+    // after the same goal resumes.
+    let target = ui.history[2].goal_target.clone();
+    ui.draft.set("/goal next");
+    ui.draft.goal_target = target;
+    ui.state.goal.as_mut().unwrap().status = ev_protocol::GOAL_WORKING.into();
+    ui.send_line("/goal next".into(), "queue").unwrap();
+    assert_eq!(ui.history.len(), count);
+    assert_eq!(&*ui.draft, "/goal next");
+}
+
+#[test]
+fn goal_edit_prefills_multiline_text_and_preserves_it_if_the_goal_changes() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.state.goal = Some(ev_protocol::Goal {
+        id: "first".into(),
+        objective: "Check the build\nReport the result".into(),
+        status: ev_protocol::GOAL_PAUSED.into(),
+        ..Default::default()
+    });
+    ui.draft.set("/goal edit");
+    ui.send_line("/goal edit".into(), "queue").unwrap();
+    assert_eq!(&*ui.draft, "/goal edit Check the build\nReport the result");
+    assert!(ui.history.is_empty());
+    assert!(ui.goal_status().contains("Next  /goal resume"));
+
+    let goal = ui.state.goal.as_mut().unwrap();
+    goal.token_budget = Some(1000);
+    goal.tokens_used = 1234;
+    assert!(ui.goal_status().contains("Next  Raise the cap"));
+
+    ui.state.goal.as_mut().unwrap().id = "replacement".into();
+    ui.draft.insert(" briefly");
+    let proposed = ui.draft.to_string();
+    ui.send_line(proposed.clone(), "queue").unwrap();
+    assert_eq!(&*ui.draft, proposed);
+    assert!(ui.history.is_empty());
+}
+
+#[test]
+fn replacing_an_unfinished_goal_requires_a_second_submission() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.state.goal = Some(ev_protocol::Goal {
+        id: "first".into(),
+        objective: "Keep working".into(),
+        status: ev_protocol::GOAL_WORKING.into(),
+        ..Default::default()
+    });
+    let command = "/goal --budget 5000 Finish a different job";
+    ui.draft.set(command);
+    let visible = ui.paint_prompt();
+    ui.key_read(KeyCode::Enter.into(), visible).unwrap();
+    let confirmation = "/goal replace --budget 5000 Finish a different job";
+    assert_eq!(&*ui.draft, confirmation);
+    ui.key_read(KeyCode::Enter.into(), visible).unwrap();
+    assert!(ui.history.is_empty());
+    let visible = ui.paint_prompt();
+    ui.key_read(KeyCode::Enter.into(), visible).unwrap();
+    assert_eq!(ui.history_lines(), [confirmation]);
+
+    // identical goal data in another session does not transfer consent.
+    let same_goal = ui.state.goal.take();
+    let mut next = ui.session.clone();
+    next.id = "next".into();
+    ui.switch(next).unwrap();
+    ui.state.goal = same_goal;
+    ui.live = true;
+    ui.key(KeyCode::Up.into()).unwrap();
+    ui.key(KeyCode::Enter.into()).unwrap();
+    assert_eq!(&*ui.draft, confirmation);
 }
 
 #[test]
@@ -2701,6 +3027,9 @@ fn an_uncertain_input_keeps_its_id_across_a_full_reset() {
             assert!(ui.queued_here.is_empty());
         } else {
             assert_eq!(ui.unconfirmed, vec![(id.clone(), "notes".into())]);
+            assert!(!ui.queued_here.contains(&id));
+            assert_eq!(&*ui.draft, "notes");
+            ui.submit("notes", "queue").unwrap();
             assert!(ui.queued_here.contains(&id));
         }
         assert_eq!(&*ui.draft, if recorded { "notes" } else { "" });
@@ -2827,7 +3156,7 @@ fn a_discarded_draft_accepts_only_keys_read_after_its_repaint() {
         assert_eq!(ui.unconfirmed.len(), 1);
         assert_ne!(ui.unconfirmed[0].0, id);
         assert_eq!(ui.unconfirmed[0].1, text);
-        assert_eq!(ui.history.last().unwrap(), spelling);
+        assert_eq!(ui.history.last().unwrap().text, spelling);
     }
 }
 
@@ -2877,7 +3206,7 @@ fn pending_navigation_keeps_the_next_draft_out_of_the_old_session_queue() {
     ui.draft.set("next session input");
     ui.send_line("next session input".into(), "queue").unwrap();
     assert_eq!(&*ui.draft, "next session input");
-    assert_eq!(ui.history, Vec::<String>::new());
+    assert!(ui.history.is_empty());
     ui.failed(
         &Error::Message("create refused".into()),
         Failure::Transition,
@@ -3146,7 +3475,7 @@ fn a_withdrawn_question_keeps_free_text_and_retires_its_option_spelling() {
             serde_json::json!({"reason":"the turn ended before an answer"}),
         );
         assert_eq!(&*ui.draft, expected);
-        assert_eq!(ui.history, ["1", typed]);
+        assert_eq!(ui.history_lines(), ["1", typed]);
     }
 }
 
@@ -3423,6 +3752,8 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
         ("mail", feed::Kind::Context),
         ("skill", feed::Kind::Context),
         ("planning", feed::Kind::Context),
+        ("goal", feed::Kind::Context),
+        ("plan input", feed::Kind::Context),
         ("voice", feed::Kind::Context),
         ("delegation", feed::Kind::Context),
     ] {
@@ -3432,6 +3763,8 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
             "mail" => message.mail = "mail".into(),
             "skill" => message.skill = "/x/skills/draft/SKILL.md".into(),
             "planning" => message.planning = true,
+            "goal" => message.from = ev_protocol::WorkInput::Goal,
+            "plan input" => message.from = ev_protocol::WorkInput::Plan,
             "voice" => message.voice = true,
             "delegation" => message.delegation = "child".into(),
             _ => {}
@@ -3445,6 +3778,10 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
             match field {
                 "skill" if compact => assert_eq!(blocks[0].text, "· skill: draft"),
                 "planning" if compact => assert_eq!(blocks[0].text, "· plan mode context"),
+                "goal" if compact => assert_eq!(blocks[0].text, "· goal continuation"),
+                "plan input" if compact => {
+                    assert_eq!(blocks[0].text, "· implement the accepted plan");
+                }
                 _ => {
                     assert!(blocks[0].text.contains("[ev memory] fake prefix"));
                     assert!(blocks[0].text.ends_with("    keep indentation  "));
@@ -4138,15 +4475,41 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
             ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
                 .unwrap();
         }
-        assert!(
-            ui.retry_input.is_none(),
-            "a definitive refusal must permit a newly presented revision"
+        assert_eq!(
+            ui.retry_input.as_ref(),
+            Some(&attempted),
+            "a later refusal cannot resolve an earlier lost reply"
         );
+        assert_implementation_forget(&mut ui, &attempted);
         assert_eq!(
             worker.join().unwrap().implementation.unwrap().content,
             "# Accepted"
         );
     }
+}
+
+fn assert_implementation_forget(ui: &mut Ui<'_>, attempted: &Input) {
+    ui.send_line("/plan implement forget".into(), "steer")
+        .unwrap();
+    assert_eq!(
+        ui.retry_input.as_ref(),
+        Some(attempted),
+        "first forget warns before abandoning"
+    );
+    ui.send_line("/status".into(), "steer").unwrap();
+    ui.send_line("/plan implement forget".into(), "steer")
+        .unwrap();
+    assert_eq!(
+        ui.retry_input.as_ref(),
+        Some(attempted),
+        "another action cancels confirmation"
+    );
+    ui.send_line("/plan implement forget".into(), "steer")
+        .unwrap();
+    assert!(
+        ui.retry_input.is_none(),
+        "second forget deliberately abandons the retry"
+    );
 }
 
 /// A server that answers one command and optionally a catalog lookup.
@@ -4866,4 +5229,328 @@ fn queued_setup_does_not_run_after_connection_loss() {
         listener.accept().unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
+}
+
+#[test]
+fn newer_plan_selection_cannot_release_draft_on_older_receipt() {
+    for outcome in ["refused", "lost", "accepted"] {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        let (reports, updates) = mpsc::sync_channel(8);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        for (seq, kind, payload) in [
+            (1, "session", serde_json::json!({"id":"abc","cwd":"/tmp"})),
+            (2, "turn.start", serde_json::json!({"id":"turn-a"})),
+        ] {
+            let mut event =
+                serde_json::json!({"seq":seq,"time":"2026-10-23T00:00:00Z","type":kind});
+            event[kind.replace('.', "_")] = payload;
+            ui.event(serde_json::from_value(event).unwrap()).unwrap();
+        }
+        ui.live = true;
+        ui.lineage = Some("journal".into());
+        ui.update(Update::PlanningAccepted(
+            ev_protocol::command::Accepted {
+                seq: 3,
+                lineage: Some("journal".into()),
+                ..Default::default()
+            },
+            true,
+        ))
+        .unwrap();
+        assert!(ui.planning_receipt.is_some());
+        ui.send_line("/plan off".into(), "steer").unwrap();
+        assert!(ui.planning_waiting);
+        ui.recover_draft("draft");
+        ui.send_line("draft".into(), "steer").unwrap();
+        ui.update(Update::Follow(Signal::Event(Box::new(serde_json::from_str(r#"{"seq":3,"time":"2026-10-23T00:00:00Z","type":"planning","planning":{"enabled":true}}"#).unwrap())))).unwrap();
+        assert!(
+            ui.unconfirmed.is_empty(),
+            "older receipt must not release the draft"
+        );
+        assert_eq!(&*ui.draft, "draft");
+        if outcome == "accepted" {
+            ui.update(Update::PlanningAccepted(
+                ev_protocol::command::Accepted {
+                    seq: 4,
+                    lineage: Some("journal".into()),
+                    ..Default::default()
+                },
+                false,
+            ))
+            .unwrap();
+            assert_eq!(ui.unconfirmed.len(), 1);
+            assert_eq!(&*ui.draft, "");
+        } else {
+            let error = if outcome == "refused" {
+                Error::Client(ev_client::Error::Refused {
+                    status: 409,
+                    code: "conflict".into(),
+                    text: "refused".into(),
+                    reason: None,
+                })
+            } else {
+                Error::Message("reply lost".into())
+            };
+            ui.failed(&error, Failure::Planning).unwrap();
+            assert_eq!(ui.unconfirmed, []);
+            assert_eq!(&*ui.draft, "draft");
+        }
+        drop(ui);
+        drop(updates);
+    }
+}
+
+#[test]
+fn uncertain_input_never_changes_intent_under_a_fresh_id() {
+    for (original_mode, turn, requested) in [
+        ("queue", None, "bound-steer"),
+        ("steer", Some("turn-a"), "queue"),
+    ] {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        let (reports, updates) = mpsc::sync_channel(8);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        ui.turn = "turn-a".into();
+        let original = Input {
+            id: "old-id".into(),
+            text: "draft".into(),
+            mode: original_mode.into(),
+            turn: turn.map(Into::into),
+            ..Default::default()
+        };
+        ui.unconfirmed
+            .push((original.id.clone(), original.text.clone()));
+        ui.failed(
+            &Error::Message("reply lost".into()),
+            Failure::Input(Box::new(original.clone())),
+        )
+        .unwrap();
+        assert!(
+            !ui.queue_message("draft", requested).unwrap(),
+            "cross-intent send must be held"
+        );
+        assert_eq!(ui.retry_input.as_ref(), Some(&original));
+        assert_eq!(ui.unconfirmed.len(), 1);
+        let retry_mode = if turn.is_some() {
+            "bound-steer"
+        } else {
+            "queue"
+        };
+        assert!(ui.queue_message("draft", retry_mode).unwrap());
+        let Update::Finished(Completion {
+            failure: Failure::Input(input),
+            ..
+        }) = updates.recv_timeout(Duration::from_secs(5)).unwrap().update
+        else {
+            panic!("expected original input retry");
+        };
+        assert_eq!(*input, original);
+        ui.failed(
+            &Error::Client(ev_client::Error::Refused {
+                status: 409,
+                code: "conflict".into(),
+                text: "later refusal".into(),
+                reason: None,
+            }),
+            Failure::Input(input),
+        )
+        .unwrap();
+        assert_eq!(
+            ui.unconfirmed.len(),
+            1,
+            "a later refusal cannot settle an earlier lost reply"
+        );
+        assert!(!ui.queue_message("draft", requested).unwrap());
+        assert_eq!(ui.retry_input.as_ref(), Some(&original));
+        drop(ui);
+        drop(updates);
+
+        let mut ui = test_ui(&app);
+        let (reports, updates) = mpsc::sync_channel(8);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        ui.turn = "turn-a".into();
+        ui.unconfirmed
+            .push((original.id.clone(), original.text.clone()));
+        ui.failed(
+            &Error::Client(ev_client::Error::Refused {
+                status: 409,
+                code: "conflict".into(),
+                text: "refused".into(),
+                reason: None,
+            }),
+            Failure::Input(Box::new(original.clone())),
+        )
+        .unwrap();
+        assert!(
+            ui.queue_message("draft", requested).unwrap(),
+            "a definitive refusal permits a new intent"
+        );
+        let Update::Finished(Completion {
+            failure: Failure::Input(input),
+            ..
+        }) = updates.recv_timeout(Duration::from_secs(5)).unwrap().update
+        else {
+            panic!("expected fresh input");
+        };
+        assert_ne!(input.id, original.id);
+        assert_eq!(
+            input.mode,
+            if requested == "queue" {
+                "queue"
+            } else {
+                "steer"
+            }
+        );
+        drop(ui);
+        drop(updates);
+    }
+}
+
+#[test]
+fn first_definitive_plan_queue_refusal_drops_guard() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let (reports, updates) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    let input = Input {
+        id: "old-id".into(),
+        text: "draft".into(),
+        mode: "queue".into(),
+        ..Default::default()
+    };
+    ui.unconfirmed.push((input.id.clone(), input.text.clone()));
+    ui.failed(
+        &Error::Client(ev_client::Error::Refused {
+            status: 409,
+            code: "conflict".into(),
+            text: "refused".into(),
+            reason: None,
+        }),
+        Failure::PlanInput(Box::new(input), "journal".into(), true),
+    )
+    .unwrap();
+    assert!(ui.retry_input.is_none());
+    assert!(ui.retry_plan_input.is_none());
+    assert_eq!(ui.unconfirmed, []);
+    assert!(ui.queue_message("draft", "queue").unwrap());
+    let Update::Finished(Completion {
+        failure: Failure::Input(input),
+        ..
+    }) = updates.recv_timeout(Duration::from_secs(5)).unwrap().update
+    else {
+        panic!("expected new ordinary input");
+    };
+    assert_ne!(input.id, "old-id");
+    drop(ui);
+    drop(updates);
+}
+
+#[test]
+fn first_definitive_implementation_refusal_releases_retry() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.implementation_pending = true;
+    ui.retry_input = Some(Input {
+        id: "plan-id".into(),
+        text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+        mode: "steer".into(),
+        implementation: Some(ev_protocol::PlanImplementation {
+            version: "v1".into(),
+            content: "plan".into(),
+            goal: true,
+        }),
+        ..Default::default()
+    });
+    ui.failed(
+        &Error::Client(ev_client::Error::Refused {
+            status: 409,
+            code: "conflict".into(),
+            text: "refused".into(),
+            reason: None,
+        }),
+        Failure::Implementation,
+    )
+    .unwrap();
+    assert!(ui.retry_input.is_none());
+    assert!(!ui.retry_input_uncertain);
+}
+
+#[test]
+fn staged_plan_submission_keeps_incarnation_lineage_and_selection() {
+    use std::io::Write as _;
+    for selected in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("plan.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let app = test_app();
+        let (sender, updates) = mpsc::sync_channel(8);
+        let mut ui = Ui::new(
+            &app,
+            Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+            test_session(),
+            Args::default(),
+            String::new(),
+            sender,
+        );
+        ui.submit_with_plan("draft", "plan-queue", Some(("journal".into(), selected)))
+            .unwrap();
+        let mut request = crate::test_http::accept(&listener, "POST /v1/sessions/abc/commands");
+        let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut request)
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(body["type"], "input.submit_plan");
+        assert_eq!(body["lineage"], "journal");
+        assert_eq!(body["expected_planning"], selected);
+        assert_eq!(body["input"]["expected_incarnation"], "fixture");
+        assert_eq!(body["input"]["mode"], "queue");
+        let id = body["input"]["id"].as_str().unwrap();
+        let reply = format!(r#"{{"seq":1,"lineage":"journal","input":{{"id":"{id}","seq":1}}}}"#);
+        write!(
+            request.get_mut(),
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            reply.len(),
+            reply
+        )
+        .unwrap();
+        let Update::Finished(Completion {
+            result,
+            failure: Failure::PlanInput(input, lineage, expected),
+            ..
+        }) = updates.recv_timeout(Duration::from_secs(5)).unwrap().update
+        else {
+            panic!("expected guarded Plan input")
+        };
+        result.unwrap();
+        assert_eq!(input.id, id);
+        assert_eq!(lineage, "journal");
+        assert_eq!(expected, selected);
+    }
+}
+
+#[test]
+fn uncertain_ordinary_input_is_not_retried_as_a_plan_selection() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let input = Input {
+        id: "old-id".into(),
+        text: "draft".into(),
+        mode: "queue".into(),
+        ..Default::default()
+    };
+    ui.unconfirmed.push((input.id.clone(), input.text.clone()));
+    ui.failed(
+        &Error::Message("reply lost".into()),
+        Failure::Input(Box::new(input.clone())),
+    )
+    .unwrap();
+    ui.recover_draft("draft");
+    ui.submit_with_plan("draft", "plan-queue", Some(("journal".into(), true)))
+        .unwrap();
+    assert_eq!(&*ui.draft, "draft");
+    assert_eq!(ui.retry_input.as_ref(), Some(&input));
+    assert_eq!(ui.unconfirmed.len(), 1);
 }

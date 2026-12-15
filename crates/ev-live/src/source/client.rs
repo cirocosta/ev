@@ -221,12 +221,24 @@ impl Source for ClientSource {
         session: SessionKey,
         command: Command,
         binding: crate::SubmitBinding,
-    ) -> BoxFuture<'static, Result<(), RequestError>> {
+    ) -> BoxFuture<'static, Result<Option<ev_protocol::command::Accepted>, RequestError>> {
         Box::pin(requests::run_submit(
             Arc::clone(&self.inner),
             session,
             command,
             binding,
+        ))
+    }
+
+    fn request_planning(
+        &self,
+        session: SessionKey,
+        enabled: bool,
+    ) -> BoxFuture<'static, Result<Option<ev_protocol::command::Accepted>, RequestError>> {
+        Box::pin(requests::run_planning(
+            Arc::clone(&self.inner),
+            session,
+            enabled,
         ))
     }
 

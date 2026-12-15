@@ -66,7 +66,7 @@ fn bounds(d: &Diagram) {
 #[test]
 fn pele_documentation_corpus() {
     let corpus: Vec<String> =
-        serde_json::from_str(include_str!("pele/eventmodeling-docs.json")).unwrap();
+        serde_json::from_str(include_str!("../pele/eventmodeling-docs.json")).unwrap();
     assert_eq!(corpus.len(), 12);
     for example in corpus {
         bounds(&parse(&example));

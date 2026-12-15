@@ -75,9 +75,18 @@ fn submit_input(
     session: &str,
     input: &Input,
     guard: &str,
+    plan: Option<(&str, bool)>,
 ) -> Result<Option<SessionInfo>> {
     client
-        .submit_with_outcome(session, input, Some(guard))
+        .submit_with_outcome(
+            session,
+            input,
+            ev_client::SubmitOptions {
+                expected_incarnation: Some(guard),
+                plan_lineage: plan.map(|(lineage, _)| lineage),
+                expected_planning: plan.map(|(_, expected)| expected),
+            },
+        )
         .map(|_| None)
         .map_err(|failure| {
             if failure.uncertain {
@@ -110,10 +119,12 @@ enum Update {
     Terminal(TerminalEvent, u64),
     ReadFailed(io::Error),
     Follow(Signal),
+    PlanningAccepted(ev_protocol::command::Accepted, bool),
     Finished(Completion),
     Located(Box<Located>),
     Print(String),
     Patch(String),
+    PlanPreview(ev_protocol::FileContent),
     Sessions(sessions::Listing),
     FileMatches(std::sync::Weak<()>, Result<files::FileMatches>),
     SettingsAccepted {
@@ -244,7 +255,7 @@ struct Ui<'a> {
     args: Args,
     draft: Draft,
     last_cut: String,
-    history: Vec<String>,
+    history: Vec<history::Entry>,
     search: Option<history::Search>,
     file_picker: Option<file_picker::Picker>,
     recalled: usize,
@@ -255,6 +266,12 @@ struct Ui<'a> {
     replies: Vec<Reply>,
     turn: String,
     planning: bool,
+    lineage: Option<String>,
+    planning_waiting: bool,
+    planning_unconfirmed: bool,
+    planning_send: Option<String>,
+    retry_plan_input: Option<(String, String, bool)>,
+    planning_receipt: Option<(ev_protocol::command::Accepted, bool)>,
     // a /provider not yet back as an event: the /model after it goes with it.
     sent_provider: Option<String>,
     // command replies can arrive ahead of the records they acknowledge.
@@ -273,6 +290,7 @@ struct Ui<'a> {
     stream: stream::Stream,
     sender: mpsc::SyncSender<Envelope>,
     requests: Requests,
+    plan_preview: std::sync::Weak<()>,
     current_generation: Arc<AtomicU64>,
     passive: bool,
     passive_hint_shown: bool,
@@ -282,6 +300,7 @@ struct Ui<'a> {
     input_capability_ready: bool,
     input_capability_epoch: Arc<AtomicU64>,
     input_guards: HashMap<String, String>,
+    retry_input_uncertain: bool,
     shell: Option<shell::Attempt>,
     recorded_output: output::Output,
     recent_output: output::Recent,
@@ -295,6 +314,7 @@ struct Ui<'a> {
     withdrawn_edit: Option<(String, String)>,
     recover_after_replay: Option<String>,
     implementation_pending: bool,
+    implementation_forget_confirm: bool,
     transition: bool,
     deciding: Option<String>,
     decision_attempt: u64,
@@ -335,6 +355,9 @@ fn context_receipt(
     message: &ev_protocol::Message,
     catalog: &[ev_protocol::Skill],
 ) -> Option<String> {
+    if let Some(label) = generated_work_input(message.from) {
+        return Some(label.into());
+    }
     if let Some(recall) = &message.memory {
         let mut receipt = format!("memory: {} recalled", recall.facts.len());
         if !recall.forgotten.is_empty() {
@@ -358,6 +381,14 @@ fn context_receipt(
     let name = message.skill.rsplit('/').nth(1);
     let name = name.filter(|name| !name.is_empty());
     Some(format!("skill: {}", name.unwrap_or(&message.skill)))
+}
+
+fn generated_work_input(from: ev_protocol::WorkInput) -> Option<&'static str> {
+    match from {
+        ev_protocol::WorkInput::Goal => Some("goal continuation"),
+        ev_protocol::WorkInput::Plan => Some("implement the accepted plan"),
+        ev_protocol::WorkInput::Other => None,
+    }
 }
 
 /// Where a session works: its directory, or for a pod session the pod,
@@ -462,7 +493,7 @@ impl<'a> Ui<'a> {
         let initial = (!prompt.trim().is_empty()).then_some(prompt);
         let history: Vec<_> = initial
             .iter()
-            .map(|text| commands::message_spelling(text).into_owned())
+            .map(|text| history::Entry::plain(commands::message_spelling(text).into_owned()))
             .collect();
         Self {
             app,
@@ -481,6 +512,12 @@ impl<'a> Ui<'a> {
             question: None,
             replies: Vec::new(),
             planning: false,
+            lineage: None,
+            planning_waiting: false,
+            planning_unconfirmed: false,
+            planning_send: None,
+            retry_plan_input: None,
+            planning_receipt: None,
             sent_provider: None,
             settings_notices: VecDeque::new(),
             settings_history: 0,
@@ -497,6 +534,7 @@ impl<'a> Ui<'a> {
             stream,
             sender,
             requests,
+            plan_preview: std::sync::Weak::new(),
             current_generation,
             passive,
             passive_hint_shown: false,
@@ -506,6 +544,7 @@ impl<'a> Ui<'a> {
             input_capability_ready: !passive,
             input_capability_epoch: Arc::default(),
             input_guards: HashMap::new(),
+            retry_input_uncertain: false,
             shell: None,
             recorded_output: output::Output::default(),
             recent_output: output::Recent::default(),
@@ -516,6 +555,7 @@ impl<'a> Ui<'a> {
             withdrawn_edit: None,
             recover_after_replay: None,
             implementation_pending: false,
+            implementation_forget_confirm: false,
             transition: false,
             deciding: None,
             decision_attempt: 0,
@@ -616,7 +656,7 @@ impl<'a> Ui<'a> {
                 } else {
                     self.edits.get(&line)?
                 };
-                let sent = self.history.get(line).is_some_and(|sent| sent == text);
+                let sent = self.history.get(line).is_some_and(|sent| sent.text == text);
                 (!sent && !text.trim().is_empty()).then_some(text)
             }))
             .collect()
@@ -735,6 +775,7 @@ impl<'a> Ui<'a> {
             Ok(None) => Ok(()),
             Err(error) => match completion.failure {
                 Failure::QueueEdit(ticket) => self.queue_edit_failed(&ticket, &error),
+                Failure::Goal(entry) => self.goal_failed(entry, &error),
                 other => self.failed(&error, other),
             },
         }
@@ -782,7 +823,18 @@ impl<'a> Ui<'a> {
         if matches!(&error,Error::Client(error) if error.code()==Some("not_controller")) {
             self.observe_controller("");
         }
+        let (failure, plan) = match failure {
+            Failure::PlanInput(input, lineage, expected) => {
+                (Failure::Input(input), Some((lineage, expected)))
+            }
+            failure => (failure, None),
+        };
         match failure {
+            Failure::Planning => {
+                self.planning_waiting = false;
+                self.planning_unconfirmed |= !definitive_refusal(error);
+                self.planning_send = None;
+            }
             Failure::Implementation => {
                 if !std::mem::replace(&mut self.implementation_pending, false)
                     && self.retry_input.is_none()
@@ -796,13 +848,14 @@ impl<'a> Ui<'a> {
                     .is_none_or(|input| input.implementation.is_none())
                 {
                     self.print("ev: implementation was not submitted; review the saved plan before /plan implement")?;
-                } else if definitive_refusal(error) {
+                } else if definitive_refusal(error) && !self.retry_input_uncertain {
                     if let Some(input) = self.retry_input.take() {
                         self.input_guards.remove(&input.id);
                     }
                     self.print("ev: implementation refused; review the saved plan and present it again before retrying")?;
                 } else {
-                    self.print("ev: implementation was not confirmed; /plan implement retries the exact attempted snapshot")?;
+                    self.retry_input_uncertain = true;
+                    self.print("ev: implementation is unconfirmed; /plan implement retries the exact snapshot. /plan implement forget asks to abandon that retry")?;
                 }
             }
             Failure::Transition => self.transition = false,
@@ -815,7 +868,7 @@ impl<'a> Ui<'a> {
                 }
             }
             Failure::Input(input) if !self.input_seen(&input.id) => {
-                self.recover_input(*input, error)?;
+                self.input_failed(*input, plan.as_ref(), error)?;
             }
             Failure::Reply(answer) => {
                 if let Some(draft) = self.pending_reply.as_mut().and_then(|p| p.draft.take()) {
@@ -832,13 +885,36 @@ impl<'a> Ui<'a> {
         Ok(())
     }
 
-    fn recover_input(&mut self, input: Input, error: &Error) -> Result<()> {
-        // a refusal is final and already said: the line did not arrive.
-        if definitive_refusal(error) {
+    fn input_failed(
+        &mut self,
+        input: Input,
+        plan: Option<&(String, bool)>,
+        error: &Error,
+    ) -> Result<()> {
+        let prior_uncertain = self.retry_input_uncertain
+            && self
+                .retry_input
+                .as_ref()
+                .is_some_and(|retry| retry.id == input.id);
+        let refused = definitive_refusal(error) && !prior_uncertain;
+        let uncertain = prior_uncertain
+            || (!definitive_refusal(error)
+                && self.unconfirmed.iter().any(|(id, _)| *id == input.id));
+        if prior_uncertain && definitive_refusal(error) {
+            self.print(
+                "ev: the earlier input is still unconfirmed; retry the original or check the feed",
+            )?;
+        }
+        // a first definitive refusal says the line did not arrive.
+        if refused {
             self.unconfirmed.retain(|(id, _)| *id != input.id);
             self.queued_here.remove(&input.id);
         }
-        let spelling = commands::message_spelling(&input.text);
+        let spelling = if input.turn.is_some() {
+            std::borrow::Cow::Owned(format!("/steer {}", input.text))
+        } else {
+            commands::message_spelling(&input.text)
+        };
         if self.draft.is_empty() {
             self.recover_draft(&spelling);
             self.draft.recovery = Some(Recovery::Input(input.id.clone()));
@@ -853,7 +929,12 @@ impl<'a> Ui<'a> {
                 &format!("ev: not confirmed, and Up recalls it: {text:?}{more}"),
             ))?;
         }
-        self.retry_input = Some(input);
+        self.retry_input_uncertain = uncertain;
+        self.retry_plan_input = plan
+            .as_ref()
+            .filter(|_| !refused)
+            .map(|(lineage, expected)| (input.id.clone(), lineage.clone(), *expected));
+        self.retry_input = (plan.is_none() || !refused).then_some(input);
         self.prune_input_guards();
         Ok(())
     }
@@ -884,6 +965,27 @@ impl<'a> Ui<'a> {
         }
     }
 
+    fn voice_signal(&mut self, signal: ev_client::VoiceSignal) -> Result<()> {
+        match signal {
+            ev_client::VoiceSignal::Frame(frame) => {
+                self.voice_disconnected = false;
+                if let Some(line) = self.voice.apply(frame, &self.session.id, self.passive) {
+                    self.print(&format!("ev: {line}"))?;
+                }
+            }
+            // the same server's loss is said once already; voice has
+            // more to add only for someone using it here.
+            ev_client::VoiceSignal::Lost(error) => {
+                if self.voice.here(&self.session.id)
+                    && !std::mem::replace(&mut self.voice_disconnected, true)
+                {
+                    self.print(&format!("ev: voice reconnecting: {error}"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn update(&mut self, update: Update) -> Result<Paint> {
         match update {
             Update::Terminal(TerminalEvent::Key(key), token)
@@ -908,17 +1010,11 @@ impl<'a> Ui<'a> {
             Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
             Update::Patch(text) => self.print_block(&feed::Block::new(feed::Kind::Patch, text))?,
+            Update::PlanPreview(file) => self.print_plan(&file)?,
             Update::FileMatches(ticket, result) => self.file_matches(&ticket, result),
             Update::Sessions(listing) => self.print(&listing.render(self.columns()))?,
             Update::SettingsAccepted { history, notice } => {
-                if history != self.settings_history || notice.seq == 0 {
-                    self.print(
-                        "ev: settings change accepted; check the current settings after replay",
-                    )?;
-                } else {
-                    self.settings_notices.push_back(notice);
-                    self.acknowledge_settings()?;
-                }
+                self.settings_accepted(history, notice)?;
             }
             Update::Closed => {
                 self.closed = true;
@@ -926,24 +1022,13 @@ impl<'a> Ui<'a> {
             }
             Update::WatchVoice(client) => self.watch_voice(client),
             Update::VoiceEnded => self.voice_following = false,
-            Update::Voice(signal) => match *signal {
-                ev_client::VoiceSignal::Frame(frame) => {
-                    self.voice_disconnected = false;
-                    if let Some(line) = self.voice.apply(frame, &self.session.id, self.passive) {
-                        self.print(&format!("ev: {line}"))?;
-                    }
-                }
-                // the same server's loss is said once already; voice has
-                // more to add only for someone using it here.
-                ev_client::VoiceSignal::Lost(error) => {
-                    if self.voice.here(&self.session.id)
-                        && !std::mem::replace(&mut self.voice_disconnected, true)
-                    {
-                        self.print(&format!("ev: voice reconnecting: {error}"))?;
-                    }
-                }
-            },
+            Update::Voice(signal) => self.voice_signal(*signal)?,
             Update::Finished(completion) => self.finish_request(completion)?,
+            Update::PlanningAccepted(receipt, enabled) => {
+                self.planning_waiting = false;
+                self.planning_unconfirmed = false;
+                self.planning_receipt = Some((receipt, enabled));
+            }
             Update::Located(target) => {
                 let (client, session, machine) = *target;
                 self.input_capability_ready = !self.passive;
@@ -970,6 +1055,7 @@ impl<'a> Ui<'a> {
                 }
             }
         }
+        self.release_planning_send()?;
         if self.file_picker.is_some() && self.search_blocked().is_some() {
             self.cancel_file_picker();
         }
@@ -986,6 +1072,10 @@ impl<'a> Ui<'a> {
                 self.print("ev: reconnected")?;
             }
             Signal::Connected | Signal::KeepAlive => return Ok(Paint::Unchanged),
+            Signal::Lineage(id) => {
+                self.lineage = Some(id);
+                self.settle_planning_receipt();
+            }
             Signal::Event(event) => {
                 self.event(*event)?;
                 self.acknowledge_settings()?;
@@ -1035,6 +1125,28 @@ impl<'a> Ui<'a> {
         Ok(())
     }
 
+    fn settings_accepted(&mut self, history: u64, notice: SettingsNotice) -> Result<()> {
+        if history != self.settings_history || notice.seq == 0 {
+            self.print("ev: settings change accepted; check the current settings after replay")
+        } else {
+            self.settings_notices.push_back(notice);
+            self.acknowledge_settings()
+        }
+    }
+
+    fn goal_failed(&mut self, entry: history::Entry, error: &Error) -> Result<()> {
+        self.failed(error, Failure::Report)?;
+        if definitive_refusal(error) {
+            if self.draft.is_empty() {
+                self.recover_draft(&entry.text);
+                self.draft.goal_target = entry.goal_target;
+            }
+            Ok(())
+        } else {
+            self.print("ev: goal change unconfirmed; check /goal before retrying")
+        }
+    }
+
     fn invalidate_settings_notices(&mut self) -> Result<()> {
         self.settings_history += 1;
         if !self.settings_notices.is_empty() {
@@ -1072,6 +1184,7 @@ impl<'a> Ui<'a> {
         self.replay = replay::Replay::default();
         self.grouping.replace(feed::Grouping::default());
         self.state = ev_protocol::State::default();
+        self.lineage = None;
         self.sent_provider = None;
         self.approval = None;
         self.question = None;
@@ -1087,6 +1200,11 @@ impl<'a> Ui<'a> {
             self.fork_attempt = None;
         }
         self.transition = false;
+        self.planning_waiting = false;
+        self.planning_unconfirmed = false;
+        self.planning_receipt = None;
+        self.planning_send = None;
+        self.retry_plan_input = None;
         self.search = None;
         self.reconnect = Reconnect::None;
         self.deciding = None;
@@ -1109,7 +1227,9 @@ impl<'a> Ui<'a> {
         self.shell_control(true);
         self.retry_input = None;
         self.input_guards.clear();
+        self.retry_input_uncertain = false;
         self.implementation_pending = false;
+        self.implementation_forget_confirm = false;
         self.controller = if self.passive {
             session.controller.clone()
         } else {
@@ -1180,9 +1300,11 @@ impl<'a> Ui<'a> {
             return;
         }
         self.input_guards.remove(&input.id);
+        self.retry_plan_input.take_if(|(id, _, _)| id == &input.id);
         self.unconfirmed.retain(|(id, _)| id != &input.id);
         if input.implementation.is_some() {
             self.implementation_pending = false;
+            self.implementation_forget_confirm = false;
         } else if self.queued_here.contains(&input.id) {
             self.painted_prompt.queue_changed();
         } else {
@@ -1190,6 +1312,9 @@ impl<'a> Ui<'a> {
             return;
         }
         let retry = self.retry_input.take_if(|retry| retry.id == input.id);
+        if retry.is_some() {
+            self.retry_input_uncertain = false;
+        }
         if input.implementation.is_some() {
             if retry.is_some_and(|retry| retry.implementation.is_some())
                 && matches!(&*self.draft, "/plan implement" | "/plan implement goal")
@@ -1228,7 +1353,8 @@ impl<'a> Ui<'a> {
             self.shell_event(event);
             self.recorded_output.record(event);
         }
-        self.planning = self.state.planning.as_ref().is_some_and(|p| p.enabled);
+        self.planning = self.state.planning_enabled();
+        self.settle_planning_receipt();
         match event.kind.as_str() {
             ev_protocol::TYPE_INPUT if event.persisted() => {
                 if let Some(input) = &event.input {
@@ -1380,6 +1506,8 @@ impl<'a> Ui<'a> {
     }
 
     fn apply_event(&mut self, event: Event) -> Result<()> {
+        let previous_planning = self.planning;
+        let previous_pending = self.state.planning_pending;
         self.apply_history(&event)?;
         match event.kind.as_str() {
             ev_protocol::TYPE_WORKSPACE_READY if event.persisted() => {
@@ -1389,6 +1517,9 @@ impl<'a> Ui<'a> {
             }
             TYPE_SETTINGS => {
                 self.sent_provider = None;
+            }
+            ev_protocol::TYPE_GOAL if self.live && event.persisted() => {
+                self.goal_changed(event.goal.as_deref())?;
             }
             TYPE_LIVE => self.go_live(event.live.as_deref())?,
             TYPE_TURN_START => {
@@ -1443,27 +1574,11 @@ impl<'a> Ui<'a> {
                 }
             }
             ev_protocol::TYPE_CHILD_ACTIVITY => {
-                if self.live
-                    && let Some(activity) = event.child_activity
-                {
-                    if activity.failed {
-                        self.print_block(&feed::Block::new(
-                            feed::Kind::Detail,
-                            feed::block("!", &replay::child_activity(&activity)),
-                        ))?;
-                    } else {
-                        self.activity = replay::child_activity(&activity);
-                    }
-                }
+                self.child_event(event.child_activity.map(|activity| *activity))?;
             }
             "status" => {
                 if let Some(status) = event.status {
                     self.activity = status.activity;
-                }
-            }
-            "planning" => {
-                if let Some(planning) = event.planning {
-                    self.planning_changed(planning.enabled)?;
                 }
             }
             "close" => {
@@ -1476,7 +1591,80 @@ impl<'a> Ui<'a> {
             }
             _ => {}
         }
+        if self.live && previous_planning != self.planning {
+            self.print(if self.planning {
+                "ev: plan mode on"
+            } else {
+                "ev: plan mode off"
+            })?;
+        } else if self.live && previous_pending != self.state.planning_pending {
+            self.print(match self.state.planning_pending {
+                Some(true) => "ev: Plan mode starts next turn",
+                Some(false) => "ev: Plan mode ends after this turn",
+                None => "ev: pending Plan mode change cancelled",
+            })?;
+        }
         Ok(())
+    }
+
+    fn child_event(&mut self, activity: Option<ev_protocol::ChildActivity>) -> Result<()> {
+        if self.live
+            && let Some(activity) = activity
+        {
+            if activity.failed {
+                self.print_block(&feed::Block::new(
+                    feed::Kind::Detail,
+                    feed::block("!", &replay::child_activity(&activity)),
+                ))?;
+            } else {
+                self.activity = replay::child_activity(&activity);
+            }
+        }
+        Ok(())
+    }
+
+    fn release_planning_send(&mut self) -> Result<()> {
+        self.settle_planning_receipt();
+        if self.live
+            && self.reconnect == Reconnect::None
+            && !self.planning_waiting
+            && let Some((receipt, enabled)) = &self.planning_receipt
+            && let Some(text) = self.planning_send.take()
+            && let Some(lineage) = receipt
+                .lineage
+                .clone()
+                .filter(|id| self.lineage.as_ref() == Some(id))
+            && self.controls()
+            && !self.transition
+            && self.approval.is_none()
+            && self.question.is_none()
+            && *self.draft == text
+        {
+            self.submit_with_plan(&text, "plan-queue", Some((lineage, *enabled)))?;
+        }
+        self.settle_planning_receipt();
+        Ok(())
+    }
+
+    fn settle_planning_receipt(&mut self) {
+        if self
+            .planning_receipt
+            .as_ref()
+            .is_some_and(|(receipt, _)| self.lineage.is_some() && receipt.lineage != self.lineage)
+        {
+            self.planning_receipt = None;
+            self.planning_unconfirmed = true;
+            self.planning_send = None;
+        }
+        if self.planning_send.is_none()
+            && self.planning_receipt.as_ref().is_some_and(|(receipt, _)| {
+                self.lineage.is_some()
+                    && receipt.lineage == self.lineage
+                    && self.state.last_seq >= receipt.seq
+            })
+        {
+            self.planning_receipt = None;
+        }
     }
 
     fn can_restore_input(&self) -> bool {
@@ -1517,17 +1705,48 @@ impl<'a> Ui<'a> {
         Ok(())
     }
 
-    /// A bare /plan toggles, and only this line says which way.
-    fn planning_changed(&mut self, enabled: bool) -> Result<()> {
-        self.planning = enabled;
-        if !self.live {
-            return Ok(());
+    fn print_plan(&self, file: &ev_protocol::FileContent) -> Result<()> {
+        let status = match self.state.planning.as_ref().filter(|p| p.enabled) {
+            _ if file.content.len() > ev_protocol::MAX_GOAL_OBJECTIVE_BYTES => {
+                "Plan preview shortened · shorten the saved plan to 16 KiB and present it again"
+            }
+            Some(plan) => match plan.proposal.as_ref() {
+                Some(proposal) if proposal.version == file.version => {
+                    "Presented plan · /plan implement"
+                }
+                Some(_) => "Plan changed since presentation · ask the model to present it again",
+                None => "Draft plan · ask the model to present it when ready",
+            },
+            None => "Saved plan (Plan mode off)",
+        };
+        let path = crate::selection::single_line(&file.path);
+        self.print_block(&feed::Block::new(
+            feed::Kind::Report,
+            format!("Plan file\n  {path}"),
+        ))?;
+        let (kind, body) = feed::assistant(&file.content, false);
+        if body.is_empty() {
+            return self.print("ev: the saved plan is empty");
         }
-        self.print(if enabled {
-            "ev: plan mode on"
-        } else {
-            "ev: plan mode off"
-        })
+        self.print_block(&feed::Block::new(kind, body))?;
+        // leave the saved revision's state visible after longer previews.
+        self.print(status)
+    }
+
+    fn goal_changed(&self, change: Option<&ev_protocol::GoalChange>) -> Result<()> {
+        let notice = match change.map(|change| change.action.as_str()) {
+            Some(ev_protocol::GOAL_SET) => "goal started",
+            Some(ev_protocol::GOAL_EDIT) => "goal updated",
+            Some(ev_protocol::GOAL_PAUSE) => "goal paused",
+            Some(ev_protocol::GOAL_RESUME) => "goal resumed",
+            Some(ev_protocol::GOAL_CLEAR) => "goal cleared",
+            Some(ev_protocol::GOAL_COMPLETE) => "goal complete",
+            Some(ev_protocol::GOAL_BLOCK) => "goal blocked",
+            Some(ev_protocol::GOAL_LIMIT) => "goal budget reached",
+            Some(ev_protocol::GOAL_MILESTONE) => "goal milestone recorded",
+            _ => return Ok(()),
+        };
+        self.print(&format!("ev: {notice}"))
     }
 
     fn pending_question(&mut self, question: Option<Question>) -> Result<()> {
@@ -1685,6 +1904,7 @@ impl<'a> Ui<'a> {
                     || !message.skill.is_empty()
                     || message.planning
                     || message.voice
+                    || generated_work_input(message.from).is_some()
                     || !message.delegation.is_empty();
                 let (kind, symbol) = match message.role.as_str() {
                     "user" if generated => (

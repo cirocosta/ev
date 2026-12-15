@@ -99,7 +99,7 @@ pub enum PaneAction {
 }
 
 /// Menu command numbers: the action's index in this list plus one.
-const MENU: [Action; 16] = [
+const MENU: [Action; 18] = [
     Action::Quit,
     Action::ToggleSidebar,
     Action::CloseTab,
@@ -116,6 +116,8 @@ const MENU: [Action; 16] = [
     Action::Forward,
     Action::NewSession,
     Action::NewDirectory,
+    Action::Files,
+    Action::ToggleFilePreview,
 ];
 
 impl Action {
@@ -387,11 +389,7 @@ impl Keys {
     /// host adds its own application menu (Hide, and a Quit with no key
     /// of its own) before them.
     pub fn menus(&self) -> Vec<Menu> {
-        let item = |title: &str, action: Action| MenuItem::Item {
-            title: title.to_owned(),
-            command: action.menu_id(),
-            shortcut: self.shortcut(action),
-        };
+        let item = |title, action| self.menu_item(title, action);
         vec![
             Menu {
                 title: "File".to_owned(),
@@ -426,6 +424,44 @@ impl Keys {
                 ],
             },
         ]
+    }
+
+    pub(crate) fn local_menus(&self, directory: bool) -> Vec<Menu> {
+        let item = |title, action| self.menu_item(title, action);
+        let mut view = vec![item("Open Markdown Preview", Action::ToggleFilePreview)];
+        if directory {
+            view.insert(0, item("Toggle File Tree", Action::ToggleSidebar));
+        }
+        vec![
+            Menu {
+                title: "File".into(),
+                items: vec![
+                    item("Open File", Action::Files),
+                    MenuItem::Separator,
+                    item("Close Tab", Action::CloseTab),
+                    item("Quit", Action::Quit),
+                ],
+            },
+            Menu {
+                title: "View".into(),
+                items: view,
+            },
+            Menu {
+                title: "Window".into(),
+                items: vec![
+                    item("Next Tab", Action::NextTab),
+                    item("Previous Tab", Action::PreviousTab),
+                ],
+            },
+        ]
+    }
+
+    fn menu_item(&self, title: &str, action: Action) -> MenuItem {
+        MenuItem::Item {
+            title: title.to_owned(),
+            command: action.menu_id(),
+            shortcut: self.shortcut(action),
+        }
     }
 
     /// The menu key equivalent of an action.

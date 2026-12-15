@@ -713,7 +713,7 @@ fn a_full_worker_lane_preserves_the_shell_draft_and_caret() {
     assert_eq!(&*ui.draft, "/shell pwd");
     ui.paste("x");
     assert_eq!(&*ui.draft, "/shell pwxd");
-    assert_eq!(ui.history, Vec::<String>::new());
+    assert!(ui.history.is_empty());
     release.send(()).unwrap();
     for _ in 0..=waiting {
         completed(&mut ui, &updates);

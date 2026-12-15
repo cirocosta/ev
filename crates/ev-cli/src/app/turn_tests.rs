@@ -56,8 +56,10 @@ fn recorded(
                     let kind = body["type"].as_str()?;
                     if kind == "input.submit_plan" {
                         Some(format!(
-                            "{kind} {} {}",
-                            body["lineage"], body["input"]["expected_incarnation"]
+                            "{kind} {} {} {}",
+                            body["lineage"],
+                            body["input"]["expected_incarnation"],
+                            body["expected_planning"]
                         ))
                     } else if kind == "input.submit" || body.get("expected_incarnation").is_some() {
                         Some(format!("{kind} {}", body["expected_incarnation"]))
@@ -755,7 +757,7 @@ fn plan_submit_requires_the_lineage_from_planning_set() {
         requests.try_iter().collect::<Vec<_>>(),
         [
             "planning.set \"inc\"",
-            "input.submit_plan \"journal\" \"inc\""
+            "input.submit_plan \"journal\" \"inc\" true"
         ]
     );
 }
@@ -831,7 +833,7 @@ fn plan_status_must_match_both_incarnation_and_lineage() {
         assert!(
             asked[..3]
                 .iter()
-                .all(|request| request == "input.submit_plan \"journal\" \"inc\"")
+                .all(|request| request == "input.submit_plan \"journal\" \"inc\" true")
         );
     }
 }

@@ -251,6 +251,7 @@ fn replaced_lineage_resets_before_replay() {
             |signal| {
                 signals.push(match signal {
                     Signal::Connected => "connected",
+                    Signal::Lineage(_) => "lineage",
                     Signal::Lost(_) => "lost",
                     Signal::Reset => "reset",
                     Signal::Event(_) => "event",
@@ -269,10 +270,12 @@ fn replaced_lineage_resets_before_replay() {
         signals,
         [
             "connected",
+            "lineage",
             "event",
             "lost",
             "reset",
             "connected",
+            "lineage",
             "event",
             "event"
         ]

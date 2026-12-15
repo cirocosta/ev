@@ -200,7 +200,11 @@ impl Transport {
             return Ok(Step::Reset);
         }
         backoff.reset();
-        if handle(vec![Signal::Connected]).await.is_break() {
+        let mut connected = vec![Signal::Connected];
+        if let Some(id) = lineage.name() {
+            connected.push(Signal::Lineage(id.to_owned()));
+        }
+        if handle(connected).await.is_break() {
             return Ok(Step::Done);
         }
         // the replay may start at or before `after`, as a reconnect's

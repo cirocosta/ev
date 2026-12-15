@@ -35,6 +35,7 @@ mod prompts;
 mod questions;
 mod read_budget;
 mod runtime;
+mod save_attachment;
 mod session_update;
 pub(crate) use read_budget::ReadBudget;
 mod summaries;
@@ -744,6 +745,20 @@ impl Manager {
         lock(&self.marks).note(id);
     }
     fn insert_loaded(&self, id: &str, session: &Arc<Session>) {
+        // pin plain local directories before the session can run a turn.
+        // managed roots may not exist yet; pin those after workspace verification.
+        let cwd = {
+            let owner = lock(&session.inner);
+            let description = &owner.state.session;
+            (!managed(description)
+                && !description["discovery"].is_object()
+                && !description["pod"].is_object()
+                && !owner.state.closed)
+                .then(|| PathBuf::from(text(description, "cwd")))
+        };
+        if let Some(cwd) = cwd {
+            let _ = save_attachment::WorkspaceRoot::pinned(&session.attachment_root, &cwd);
+        }
         lock(&self.stamped).loaded.insert(id.to_owned());
         lock(&self.sessions).insert(id.to_owned(), session.clone());
         // a listing between the two lines above stamps anew and lists the
@@ -1457,6 +1472,7 @@ pub struct Session {
     subscriber_walk: session_perf::SubscriberWalk,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
+    attachment_root: OnceLock<save_attachment::WorkspaceRoot>,
     /// Optional decoder help, used only after releasing the owner lock.
     skill_matches: Mutex<ev_protocol::authority::SkillMatches>,
     blob_lock: Mutex<()>,
@@ -1716,6 +1732,7 @@ impl Session {
             subscriber_walk: session_perf::SubscriberWalk::default(),
             config: manager.config.clone(),
             tools: OnceLock::new(),
+            attachment_root: OnceLock::new(),
             skill_matches: Mutex::default(),
             blob_lock: Mutex::new(()),
             checkpoint: Mutex::new(()),
@@ -2414,23 +2431,27 @@ impl Session {
         let mut owner = lock(&self.inner);
         input::check_incarnation(&owner, expected, "session_incarnation_mismatch")?;
         self.action(&owner, client)?;
-        owner
+        check_loaded(&owner)?;
+        if let Some(why) = owner.state.view.planning_selection_blocker() {
+            return Err(SessionError::conflict(why));
+        }
+        // An accepted implementation must open before a mode change can affect it.
+        if owner
             .state
-            .view
-            .planning_switch_ready()
-            .map_err(SessionError::conflict)?;
+            .queue()
+            .iter()
+            .any(|input| input.implementation.is_some())
+        {
+            return Err(SessionError::conflict(
+                "wait for the accepted implementation to start",
+            ));
+        }
         if owner.saving {
             return Err(SessionError::conflict(
                 "wait for the file save before changing Plan mode",
             ));
         }
-        if owner
-            .state
-            .view
-            .planning
-            .as_ref()
-            .is_some_and(|mode| mode.enabled == enabled)
-        {
+        if owner.state.view.planning_selected() == enabled {
             return Ok((owner.state.last_seq, owner.journal.lineage.clone()));
         }
         self.append(

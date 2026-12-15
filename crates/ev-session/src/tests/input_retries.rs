@@ -289,7 +289,7 @@ fn input_id_binds_command_kind_across_restart() {
         .unwrap();
     wait_for_input_turn(&session, &ordinary.id);
     let plan_receipt = session
-        .submit_plan_receipt("client", plan.clone(), &lineage, None)
+        .submit_plan_receipt("client", plan.clone(), &lineage, None, None)
         .unwrap()
         .unwrap();
     wait_for_input_turn(&session, &plan.id);
@@ -308,7 +308,7 @@ fn input_id_binds_command_kind_across_restart() {
         );
         assert_eq!(
             session
-                .submit_plan_receipt("client", plan.clone(), &lineage, None)
+                .submit_plan_receipt("client", plan.clone(), &lineage, None, None)
                 .unwrap()
                 .unwrap()
                 .seq,
@@ -319,7 +319,7 @@ fn input_id_binds_command_kind_across_restart() {
                 .submit_receipt("client", plan.clone(), None)
                 .unwrap_err(),
             session
-                .submit_plan_receipt("client", ordinary.clone(), &lineage, None)
+                .submit_plan_receipt("client", ordinary.clone(), &lineage, None, None)
                 .unwrap_err(),
             session
                 .submit_receipt(
@@ -340,6 +340,7 @@ fn input_id_binds_command_kind_across_restart() {
                     },
                     &lineage,
                     None,
+                    None,
                 )
                 .unwrap_err(),
         ] {
@@ -347,7 +348,7 @@ fn input_id_binds_command_kind_across_restart() {
             assert_eq!(error.reason, Some("input_id_conflict"));
         }
         let wrong_lineage = session
-            .submit_plan_receipt("client", plan.clone(), "other", None)
+            .submit_plan_receipt("client", plan.clone(), "other", None, None)
             .unwrap_err();
         assert_eq!(wrong_lineage.code, ErrorCode::Conflict);
         assert_ne!(wrong_lineage.reason, Some("input_id_conflict"));
@@ -377,7 +378,7 @@ fn pending_input_id_binds_command_kind() {
         let sent = input("pending");
         lock(&session.inner).journal.fail_next_sync();
         let failed = if plan_only {
-            session.submit_plan_receipt("client", sent.clone(), &lineage, None)
+            session.submit_plan_receipt("client", sent.clone(), &lineage, None, None)
         } else {
             session.submit_receipt("client", sent.clone(), None)
         };
@@ -385,7 +386,7 @@ fn pending_input_id_binds_command_kind() {
         let mismatch = if plan_only {
             session.submit_receipt("client", sent.clone(), None)
         } else {
-            session.submit_plan_receipt("client", sent.clone(), &lineage, None)
+            session.submit_plan_receipt("client", sent.clone(), &lineage, None, None)
         }
         .unwrap_err();
         assert_eq!(mismatch.code, ErrorCode::Conflict);
@@ -393,12 +394,12 @@ fn pending_input_id_binds_command_kind() {
         assert!(lock(&session.inner).journal.pending());
         let repaired = if plan_only {
             let error = session
-                .submit_plan_receipt("client", sent.clone(), &lineage, None)
+                .submit_plan_receipt("client", sent.clone(), &lineage, None, None)
                 .unwrap_err();
             assert_eq!(error.code, ErrorCode::Conflict);
             assert_ne!(error.reason, Some("input_id_conflict"));
             let current = lock(&session.inner).journal.lineage.clone();
-            session.submit_plan_receipt("client", sent.clone(), &current, None)
+            session.submit_plan_receipt("client", sent.clone(), &current, None, None)
         } else {
             session.submit_receipt("client", sent.clone(), None)
         };

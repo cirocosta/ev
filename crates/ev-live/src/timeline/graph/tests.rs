@@ -708,3 +708,129 @@ fn turn_attribution_counts_overlap_once_and_retains_untimed_turns() {
         (0, 0, 10_000)
     );
 }
+
+#[test]
+fn profiler_splits_observations_without_inventing_missing_process_or_model_phases() {
+    let mut model = node(Kind::Model, "provider", 0, 20, 1);
+    model.graph = GraphMeta::FirstOutput(12);
+    let mut shell = node(Kind::Shell, "cargo test", 20, 100, 1);
+    shell.graph = GraphMeta::Command(
+        "cargo test".into(),
+        "call-1".into(),
+        Some("cargo test".into()),
+    );
+    let mut history = session(vec![node(Kind::Turn, "debug", 0, 100, 0), model, shell]);
+    history.measured_shells = Arc::new([("call-1".into(), Some((30, 75)))].into_iter().collect());
+    let root = built(&history, Some((5, 88)), 100);
+    let turn = child(&root, "debug");
+    let model = child(turn, "provider");
+    assert_eq!(child(model, "Before first output").inclusive_ms, 7);
+    assert_eq!(child(model, "After first output").inclusive_ms, 8);
+    let call = child(child(turn, "command"), "cargo test");
+    assert_eq!(child(call, "Before process start").inclusive_ms, 10);
+    assert_eq!(child(call, "Process lifetime").inclusive_ms, 45);
+    assert_eq!(child(call, "After measured exit").inclusive_ms, 13);
+    assert_eq!(call.inclusive_ms, 68);
+    assert_eq!(call.aggregate_ms, 68);
+
+    for proof in [None, Some((10, 75)), Some((30, 110))] {
+        history.measured_shells = Arc::new([("call-1".into(), proof)].into_iter().collect());
+        let next = built(&history, Some((5, 88)), 100);
+        let call = child(child(child(&next, "debug"), "command"), "cargo test");
+        assert!(call.children.is_empty());
+        assert_eq!(call.inclusive_ms, 68);
+    }
+}
+
+#[test]
+fn hot_paths_coalesce_repeated_operations_without_folding_the_idle_gap_into_work() {
+    let mut timeline = session(vec![
+        node(Kind::Turn, "one", 0, 100, 0),
+        node(Kind::Model, "provider", 10, 40, 1),
+        node(Kind::Model, "provider", 20, 60, 1),
+    ]);
+    timeline.turns.push(Arc::new(TurnSpans {
+        entry: 1,
+        finished: true,
+        nodes: vec![
+            node(Kind::Turn, "two", 110, 140, 0),
+            node(Kind::Model, "provider", 120, 140, 1),
+        ]
+        .into_boxed_slice(),
+        busy: Busy::default(),
+        bounds: Box::new([]),
+    }));
+    let key = SessionKey::new("m", "root");
+    let profile =
+        |group| profile_walk(&key, &timeline, &[], None, 140, group, &mut Walk::new(None)).unwrap();
+    let (hot, w) = profile(Grouping::HotPaths);
+    assert_eq!(w, 140);
+    assert_eq!(hot.children.len(), 2);
+    assert_eq!(child(&hot, "provider").inclusive_ms, 90);
+    assert_eq!(child(&hot, "Unattributed within turns").inclusive_ms, 60);
+    let (turns, wt) = profile(Grouping::Turns);
+    assert_eq!(wt, w);
+    for view in [hot, turns] {
+        let rendered = flame::Flame::build(&view, w, &mut Walk::new(None)).unwrap();
+        assert_eq!(rendered.root().unwrap().weight(), 150);
+    }
+}
+
+#[test]
+fn a_grouped_frame_never_jumps_to_an_arbitrary_occurrence() {
+    let mut one = node(Kind::Tool, "first", 0, 10, 1);
+    let mut two = node(Kind::Tool, "second", 10, 20, 1);
+    one.span.target = Some(RowId(1));
+    two.span.target = Some(RowId(2));
+    let timeline = session(vec![node(Kind::Turn, "turn", 0, 20, 0), one, two]);
+    let clipped = built(&timeline, Some((0, 10)), 20);
+    assert_eq!(
+        child(child(&clipped, "turn"), "tools").target,
+        Some(RowId(1))
+    );
+    let whole = built(&timeline, None, 20);
+    assert_eq!(child(child(&whole, "turn"), "tools").target, None);
+}
+
+#[test]
+fn shell_runs_with_matching_previews_keep_exact_identity() {
+    let timeline = shell_history(&[
+        "set -e\ncargo test",
+        "set -e\ncargo test",
+        "set -e\ncargo build",
+    ]);
+    let (graph, window) = profile_walk(
+        &SessionKey::new("m", "root"),
+        &timeline,
+        &[],
+        None,
+        timeline.at,
+        Grouping::HotPaths,
+        &mut Walk::new(None),
+    )
+    .unwrap();
+    let operations = &child(&graph, "command").children;
+    assert_eq!(operations.len(), 2);
+    assert_eq!(
+        operations.iter().map(|f| f.aggregate_ms).sum::<i64>(),
+        3_000
+    );
+    assert!(
+        operations
+            .iter()
+            .any(|f| f.aggregate_ms == 2_000 && f.target.is_none())
+    );
+    assert!(
+        operations
+            .iter()
+            .any(|f| f.aggregate_ms == 1_000 && f.target.is_some())
+    );
+    let flame = flame::Flame::build(&graph, window, &mut Walk::new(None)).unwrap();
+    let mut bars = Vec::new();
+    flame.visible(2, 0..flame.root().unwrap().end, 1, |_, bar| {
+        bars.push((bar.id, bar.label.clone()))
+    });
+    assert_eq!(bars.len(), 2);
+    assert_ne!(bars[0].0, bars[1].0);
+    assert_ne!(bars[0].1, bars[1].1);
+}

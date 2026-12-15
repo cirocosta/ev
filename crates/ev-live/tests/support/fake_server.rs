@@ -1338,15 +1338,19 @@ async fn command(
         let mut state = shared.state.lock();
         if !state.sessions.contains_key(id) || state.sessions[id].hidden {
             Err((404, "not_found", "no such session"))
-        } else if body.get("expected_incarnation").is_some_and(|expected| {
-            state.sessions[id]
-                .lines
-                .first()
-                .and_then(|line| serde_json::from_str::<Value>(line).ok())
-                .and_then(|event| event["session"]["incarnation"].as_str().map(str::to_owned))
-                .as_deref()
-                != expected.as_str()
-        }) {
+        } else if body
+            .get("expected_incarnation")
+            .or_else(|| body["input"].get("expected_incarnation"))
+            .is_some_and(|expected| {
+                state.sessions[id]
+                    .lines
+                    .first()
+                    .and_then(|line| serde_json::from_str::<Value>(line).ok())
+                    .and_then(|event| event["session"]["incarnation"].as_str().map(str::to_owned))
+                    .as_deref()
+                    != expected.as_str()
+            })
+        {
             Err((409, "conflict", "session incarnation changed"))
         } else if let Some(fault) = state.faults.pop_front() {
             match fault {
@@ -1372,9 +1376,11 @@ async fn command(
     };
     match outcome {
         Ok(seq) => {
-            let answer = if body["type"] == "input.submit"
-                && body.get("expected_incarnation").is_some()
-            {
+            let answer = if body["type"] == "planning.set" {
+                json!({"seq": seq, "lineage": "fake-lineage"})
+            } else if body["type"] == "input.submit_plan" {
+                json!({"seq": seq, "input": {"id": body["input"]["id"], "seq": seq}, "lineage": body["lineage"]})
+            } else if body["type"] == "input.submit" && body.get("expected_incarnation").is_some() {
                 json!({"seq": seq, "input": {"id": body["id"], "seq": seq}, "lineage": "fake-lineage"})
             } else {
                 json!({"seq": seq})

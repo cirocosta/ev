@@ -180,6 +180,59 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn replay_requires_the_same_submitted_span_and_incarnation() {
+        let records = [
+            r#"{"seq":1,"time":"2026-10-31T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/","incarnation":"original"}}"#,
+            r#"{"seq":2,"time":"2026-10-31T00:00:01Z","type":"input","input":{"id":"mine","mode":"queue","text":"Fix issue"}}"#,
+            r#"{"seq":3,"time":"2026-10-31T00:00:02Z","type":"turn.start","turn_start":{"id":"turn"}}"#,
+            r#"{"seq":4,"time":"2026-10-31T00:00:03Z","type":"message","message":{"role":"user","input":"mine","text":"Fix issue"}}"#,
+        ];
+        let live: Event =
+            serde_json::from_str(r#"{"type":"live","time":"2026-10-31T00:00:00Z"}"#).unwrap();
+        for variant in ["same", "changed", "replacement", "short"] {
+            let mut history = History::default();
+            let mut state = ev_protocol::State::default();
+            for (index, raw) in records.iter().enumerate() {
+                let event: Event = serde_json::from_str(raw).unwrap();
+                state.apply(&event).unwrap();
+                assert!(!history.replaying(&event, &state, "mine").unwrap());
+                if index == 0 {
+                    history.submitted("original", state.last_seq);
+                }
+            }
+            assert!(history.restart(state.last_seq));
+            state = ev_protocol::State::default();
+            let mut rejected = false;
+            for (index, raw) in records.iter().enumerate() {
+                if variant == "short" && index == 3 {
+                    break;
+                }
+                let raw = match (variant, index) {
+                    ("changed", 3) => raw.replace("Fix issue", "changed"),
+                    ("replacement", 0) => raw.replace("original", "replacement"),
+                    _ => raw.to_string(),
+                };
+                let event: Event = serde_json::from_str(&raw).unwrap();
+                state.apply(&event).unwrap();
+                match history.replaying(&event, &state, "mine") {
+                    Ok(true) => {}
+                    Ok(false) => panic!("record was not suppressed: {variant}"),
+                    Err(_) => {
+                        rejected = true;
+                        break;
+                    }
+                }
+            }
+            if !rejected {
+                rejected = history.replaying(&live, &state, "mine").is_err();
+            }
+            assert_eq!(rejected, variant != "same", "{variant}");
+        }
+        let mut unsubmitted = History::default();
+        assert!(!unsubmitted.restart(1));
+    }
+
     fn event(kind: &str, field: &str, body: &Value) -> Event {
         serde_json::from_value(json!({
             "time": "2026-11-13T00:00:00Z", "type": kind, field: body,

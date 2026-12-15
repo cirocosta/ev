@@ -233,6 +233,8 @@ pub enum Signal {
     /// A connection came up; the replay of missed events follows and ends
     /// with a `live` frame.
     Connected,
+    /// Journal lineage for the preceding connection.
+    Lineage(Arc<str>),
     /// The endpoint that accepted the preceding connection, when the source
     /// can identify it. The folder publishes it with the replayed session.
     FollowOrigin(Arc<DirectoryRoute>),
@@ -258,6 +260,7 @@ impl From<ev_client::Signal> for Signal {
     fn from(signal: ev_client::Signal) -> Self {
         match signal {
             ev_client::Signal::Connected => Self::Connected,
+            ev_client::Signal::Lineage(id) => Self::Lineage(id.into()),
             ev_client::Signal::Lost(why) => Self::Lost(why.into()),
             ev_client::Signal::Reset => Self::Reset,
             ev_client::Signal::Event(event) => Self::Event(event),
@@ -310,13 +313,28 @@ pub trait Source: Send + Sync + 'static {
     }
 
     /// Sends an input or its setup under the original session binding.
+    /// A Plan mode selection returns its journal receipt when available.
     fn request_submit(
         &self,
         session: SessionKey,
         command: Command,
         _binding: crate::SubmitBinding,
-    ) -> BoxFuture<'static, Result<(), RequestError>> {
-        self.request(session, command)
+    ) -> BoxFuture<'static, Result<Option<ev_protocol::command::Accepted>, RequestError>> {
+        if let Command::Planning { enabled } = command {
+            return self.request_planning(session, enabled);
+        }
+        let answer = self.request(session, command);
+        Box::pin(async move { answer.await.map(|()| None) })
+    }
+
+    /// Selects Plan mode and returns its journal receipt when available.
+    fn request_planning(
+        &self,
+        session: SessionKey,
+        enabled: bool,
+    ) -> BoxFuture<'static, Result<Option<ev_protocol::command::Accepted>, RequestError>> {
+        let answer = self.request(session, Command::Planning { enabled });
+        Box::pin(async move { answer.await.map(|()| None) })
     }
 
     /// Sends a guarded title command and returns the exact edit when the

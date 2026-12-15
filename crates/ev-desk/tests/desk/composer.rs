@@ -1766,6 +1766,13 @@ fn an_uncertain_retry_keeps_the_original_input_mode() {
         desk.feed().is_some_and(|f| f.composer.error().is_some())
     });
     rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    rig.pump();
+    assert_eq!(
+        bus.sent().len(),
+        1,
+        "a changed mode cannot retry an uncertain input"
+    );
+    rig.click_label("Retry steer");
     settle_sent(&mut rig, &bus, 2);
     let sent = bus.sent();
     let (
@@ -1790,12 +1797,32 @@ fn an_uncertain_retry_keeps_the_original_input_mode() {
 
 #[test]
 fn failed_setup_after_an_uncertain_input_keeps_the_frozen_retry() {
-    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    use std::sync::atomic::Ordering;
+    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+    rig.settle("control observed", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    bus.hold(true);
+    type_and_send(&mut rig, "important");
+    rig.enter(false);
+    bus.await_entered(1);
+    bus.hold(false);
+    let started = std::time::Instant::now();
+    while bus.sent().is_empty() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(bus.sent(), [Command::Claim]);
+    bus.hold(true);
     bus.fail(ev_live::RequestError::Uncertain(
         "input response lost".into(),
     ));
-    type_and_send(&mut rig, "important");
-    settle_sent(&mut rig, &bus, 1);
+    rig.settle("submit waiting", |_| {
+        bus.entered.load(Ordering::SeqCst) >= 2
+    });
+    bus.hold(false);
+    settle_sent(&mut rig, &bus, 2);
     rig.settle("input uncertain", |desk| {
         desk.feed().is_some_and(|f| f.composer.retry_id().is_some())
     });
@@ -1808,24 +1835,26 @@ fn failed_setup_after_an_uncertain_input_keeps_the_frozen_retry() {
         .unwrap()
         .to_owned();
     rig.desk().feed().unwrap().composer.staged.effort = "high".into();
-    bus.refuse("settings refused");
-    rig.enter(false);
-    settle_sent(&mut rig, &bus, 2);
+    bus.refuse("claim refused");
+    rig.click_label("Retry queue");
+    rig.click_label("Retry queue");
+    settle_sent(&mut rig, &bus, 3);
     rig.settle("setup failed", |desk| {
         desk.feed().is_some_and(|f| {
-            f.composer
-                .error()
-                .is_some_and(|e| e.contains("settings refused"))
+            !f.composer.sending() && f.composer.error().is_some_and(|e| e.contains("unknown"))
         })
     });
     let feed = rig.desk().feed().unwrap();
     assert_eq!(feed.composer.retry_id(), Some(first.as_str()));
     assert_eq!(feed.composer.field.text(), "important");
-    assert_eq!(bus.sent().len(), 2, "setup failure does not resend input");
-    rig.enter(false);
-    settle_sent(&mut rig, &bus, 4);
+    assert_eq!(feed.composer.staged.effort, "high");
+    assert_eq!(bus.sent().len(), 3, "setup failure does not resend input");
+    assert_eq!(bus.sent()[2], Command::Claim);
+    rig.click_label("Retry queue");
+    rig.click_label("Retry queue");
+    settle_sent(&mut rig, &bus, 5);
     let sent = bus.sent();
-    assert!(matches!(&sent[3], Command::Submit { id, .. } if id == &first));
+    assert!(matches!(&sent[4], Command::Submit { id, .. } if id == &first));
 }
 
 #[test]
@@ -1851,4 +1880,51 @@ fn a_failed_claim_does_not_start_the_guarded_input() {
     let feed = rig.desk().feed().unwrap();
     assert_eq!(feed.composer.field.text(), "keep this message");
     assert!(feed.composer.retry_id().is_some());
+}
+
+#[test]
+fn uncertain_input_mode_changes_never_create_a_new_request() {
+    for (first_queue, accepted) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+        bus.fail(ev_live::RequestError::Uncertain("reply lost".into()));
+        rig.cmd('l', code::L);
+        rig.type_text("draft");
+        if first_queue {
+            rig.key(Key::Enter, Modifiers::META, code::RETURN);
+        } else {
+            rig.enter(false);
+        }
+        settle_sent(&mut rig, &bus, 1);
+        rig.answers_consumed();
+        let first = bus.sent()[0].clone();
+        if accepted {
+            let Command::Submit { id, .. } = &first else {
+                panic!("expected ordinary input");
+            };
+            let mode = if first_queue { "queue" } else { "steer" };
+            bus.append(&format!(r#"{{"seq":5,"time":"2026-10-18T10:00:01Z","type":"input","input":{{"id":"{id}","mode":"{mode}","text":"draft"}}}}"#));
+            rig.settle("input recorded", |desk| {
+                desk.feed().unwrap().facts().seq >= 5
+            });
+        }
+        if first_queue {
+            rig.enter(false);
+        } else {
+            rig.key(Key::Enter, Modifiers::META, code::RETURN);
+        }
+        rig.pump();
+        assert_eq!(
+            bus.sent().len(),
+            1,
+            "a different send mode must not replace an uncertain input"
+        );
+        rig.click_label(if first_queue {
+            "Retry queue"
+        } else {
+            "Retry steer"
+        });
+        rig.pump();
+        settle_sent(&mut rig, &bus, 2);
+        assert_eq!(bus.sent()[1], first);
+    }
 }

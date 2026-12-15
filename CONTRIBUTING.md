@@ -107,6 +107,12 @@ Install the prerequisites in the [README](README.md#build-and-install). The root
 A C compiler and CMake build bundled audio dependencies. The viewer runs on macOS.
 Linux supports headless tests and an [experimental X11 viewer](perf/linux-desk/README.md).
 
+For local iteration, `cargo build` builds `target/debug/ev`, and
+`cargo build -p ev-desk` builds `target/debug/ev-view` on macOS. Run those
+binaries with private scratch state to check a change without rebuilding an
+installed release. The release and packaging profiles remain available for
+checks of the artifacts people run.
+
 Use private scratch paths for branch builds. Do not replace an installation or
 state directory used by a running personal or shared server.
 
@@ -176,6 +182,11 @@ after warmup, including misses where the phase check did not see the walk.
 cargo test --release -p ev-session --features perf --lib -- \
   --ignored --nocapture --exact session_perf::bench_subscriber_drop
 ```
+
+The `ev-protocol` and `ev-mermaid` integration tests also use one binary per
+crate. Add a module under `tests/protocol/` or `tests/mermaid/`, and register
+it in that directory's `main.rs`. Select a module with, for example,
+`cargo test -p ev-protocol --test protocol goals::`.
 
 A new integration test of `ev-desk` is a new module of the combined binary:
 `crates/ev-desk/tests/desk/<name>.rs` plus one `mod <name>;` line in

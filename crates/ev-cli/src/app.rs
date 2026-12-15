@@ -28,6 +28,7 @@ const COMMANDS: &[&str] = &[
     "help",
     "machines",
     "mcp",
+    "open",
     "pair",
     "pod",
     "questions",
@@ -103,6 +104,7 @@ pub fn run(input: &[String]) -> Result<()> {
         }
         "remote" => App::remote(rest),
         "pair" => crate::pair::run(rest),
+        "open" => App::open(rest),
         "view" => App::view(rest),
         crate::view::APP_SERVER => App::app_server(rest),
         crate::login_path::REFRESH => Ok(crate::login_path::refresh(
@@ -1017,9 +1019,53 @@ impl App {
         terminal::run(&app, client, session, args, prompt)
     }
 
+    fn open(input: &[String]) -> Result<()> {
+        let args = Args::plain(input, &[], &[])?;
+        let [path] = args.words.as_slice() else {
+            return if args.words.is_empty() {
+                Self::view(&[])
+            } else {
+                Err(Error::Usage("use ev open [PATH]".into()))
+            };
+        };
+        let forwarded = local_open_target(path)?;
+        let app = Self::find()?;
+        #[cfg(target_os = "macos")]
+        {
+            let executable = std::env::current_exe()?;
+            let beside = executable
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("ev-view");
+            let viewer = if beside.is_file() {
+                beside
+            } else {
+                PathBuf::from("ev-view")
+            };
+            let mut command = Command::new(viewer);
+            app.paths.export(&mut command);
+            let status = command
+                .env("EV_VIEW_EXEC", "1")
+                .arg("__handoff")
+                .args(&forwarded)
+                .status()?;
+            if status.code() != Some(3) {
+                return crate::pod::exited(status);
+            }
+        }
+        app.start_viewer(&forwarded, false)
+    }
+
     fn view(input: &[String]) -> Result<()> {
         let replace = input.first().is_some_and(|word| word == "--exec");
         let input = if replace { &input[1..] } else { input };
+        if input.first().is_some_and(|word| word == "__local") {
+            let mut app = Self::find()?;
+            if replace {
+                app.paths.path = crate::login_path::launch(&app.paths.state);
+            }
+            return app.start_viewer(input, replace);
+        }
         let preview = crate::view::linux_preview(input);
         let launch = if preview {
             None
@@ -1125,6 +1171,28 @@ impl App {
         }
         crate::pod::exited(command.status().map_err(unstarted)?)
     }
+}
+
+fn local_open_target(path: &str) -> Result<Vec<String>> {
+    let resolved = std::fs::canonicalize(path).map_err(|error| Error::at(path, error))?;
+    let metadata = resolved
+        .metadata()
+        .map_err(|error| Error::at(resolved.display(), error))?;
+    let kind = if metadata.is_file() {
+        "file"
+    } else if metadata.is_dir() {
+        "directory"
+    } else {
+        return Err(Error::Message(format!(
+            "{}: expected a file or directory",
+            resolved.display()
+        )));
+    };
+    Ok(vec![
+        "__local".into(),
+        kind.into(),
+        crate::utf8_path(&resolved)?,
+    ])
 }
 
 /// The `.app` bundle that contains `executable`, when it is the bundle's own
@@ -1723,6 +1791,7 @@ fn submit_until(
     let options = ev_client::SubmitOptions {
         expected_incarnation: Some(expected),
         plan_lineage,
+        expected_planning: plan_lineage.map(|_| true),
     };
     let bound = bound.unwrap_or(REMOTE_SUBMIT_BOUND);
     let mut lost = None;
@@ -1844,19 +1913,7 @@ fn follow_turn(
             return Ok(false);
         }
         let owned = delivered;
-        match delivered_input(&event) {
-            "" => {}
-            id if id == input.id => {
-                delivered = true;
-                UNDELIVERED.store(false, Ordering::Release);
-            }
-            // its turn and answer are not for this script's stdout.
-            _ if delivered => {
-                let why = format!("another input reached the session; {resume} shows it");
-                return Err(Error::Turn("superseded".into(), why));
-            }
-            _ => {}
-        }
+        mark_delivered(&event, &input.id, &mut delivered, resume)?;
         match event.kind.as_str() {
             ev_protocol::TYPE_CHILD_ACTIVITY => {
                 if let Some(activity) = &event.child_activity {
@@ -1979,7 +2036,7 @@ fn follow_signal(
     resume: &str,
 ) -> Result<Option<Box<ev_protocol::Event>>> {
     match signal {
-        Signal::Connected => {}
+        Signal::Connected | Signal::Lineage(_) => {}
         Signal::Lost(reason) => {
             *outage = true;
             server_lost(lost, &reason, bound, resume)
@@ -2035,6 +2092,28 @@ fn with_outcome(error: Error, submitted: bool, resume: &str) -> Error {
         Error::Turn(status, message) => Error::Turn(status, format!("{message}; {context}")),
         error => Error::Turn("failed".into(), format!("{error}; {context}")),
     }
+}
+
+fn mark_delivered(
+    event: &ev_protocol::Event,
+    input: &str,
+    delivered: &mut bool,
+    resume: &str,
+) -> Result<()> {
+    match delivered_input(event) {
+        "" => {}
+        id if id == input => {
+            *delivered = true;
+            UNDELIVERED.store(false, Ordering::Release);
+        }
+        // its turn and answer are not for this script's stdout.
+        _ if *delivered => {
+            let why = format!("another input reached the session; {resume} shows it");
+            return Err(Error::Turn("superseded".into(), why));
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Enters Plan mode, with `plan`, and then submits `input`. Plan mode is
@@ -2485,6 +2564,23 @@ mod prompt_tests {
 #[cfg(test)]
 mod environment_tests {
     use super::*;
+
+    #[test]
+    fn local_open_resolves_aliases_and_rejects_missing_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("file with spaces.txt");
+        std::fs::write(&file, "test").unwrap();
+        let alias = temp.path().join("alias");
+        std::os::unix::fs::symlink(&file, &alias).unwrap();
+        let forwarded = local_open_target(alias.to_str().unwrap()).unwrap();
+        assert_eq!(&forwarded[..2], ["__local", "file"]);
+        assert_eq!(Path::new(&forwarded[2]), file.canonicalize().unwrap());
+        assert!(local_open_target(temp.path().join("missing").to_str().unwrap()).is_err());
+        assert_eq!(
+            local_open_target(temp.path().to_str().unwrap()).unwrap()[1],
+            "directory"
+        );
+    }
 
     #[test]
     fn return_commands_preserve_the_remote_as_one_shell_argument() {

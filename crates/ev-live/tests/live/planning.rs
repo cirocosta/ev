@@ -27,11 +27,12 @@ fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
 
 fn rig() -> (FakeServer, Hub, SessionKey) {
     let server = FakeServer::start("local");
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     server.set_journal(
         "s1",
         vec![
             json!({"seq": 1, "time": "2026-10-18T10:00:00Z", "type": "session",
-                "session": {"id": "s1", "cwd": "/w"}})
+                "session": {"id": "s1", "cwd": "/w", "incarnation": "first"}})
             .to_string(),
         ],
     );
@@ -78,15 +79,21 @@ fn implement(id: &str) -> Command {
 }
 
 #[test]
-fn the_mode_switch_and_the_handoff_go_out_as_theservers_commands() {
+fn planning_and_handoff_use_the_server_commands() {
     let (server, hub, key) = rig();
     for command in [
         Command::Planning { enabled: true },
         Command::Planning { enabled: false },
         implement("in-1"),
     ] {
+        let selecting = matches!(command, Command::Planning { .. });
         let id = hub.request(&key, command);
-        assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
+        let outcome = outcome(&hub, &key, id);
+        if selecting {
+            assert!(matches!(outcome, Outcome::PlanningSaved(receipt) if receipt.seq == 1));
+        } else {
+            assert_eq!(outcome, Outcome::Accepted);
+        }
     }
     let bodies = server.commands("s1");
     assert_eq!(bodies[0], json!({"type": "planning.set", "enabled": true}));
@@ -100,6 +107,75 @@ fn the_mode_switch_and_the_handoff_go_out_as_theservers_commands() {
         handoff["implementation"],
         json!({"version": "v7", "content": "# Plan\nDo it.", "goal": true})
     );
+    hub.shutdown();
+}
+
+#[test]
+fn an_unresolved_staged_queue_can_retry_the_exact_guarded_input() {
+    for (fault, expected_planning) in [
+        (Fault::Drop, true),
+        (Fault::Refuse(503, "unavailable"), false),
+    ] {
+        let (server, hub, key) = rig();
+        let command = Command::PlanQueue {
+            id: "staged".into(),
+            text: "draft".into(),
+            lineage: "journal".into(),
+            expected_planning,
+            attachments: Vec::new(),
+        };
+        let body = json!({
+            "type": "input.submit_plan",
+            "lineage": "journal",
+            "expected_planning": expected_planning,
+            "input": {"id": "staged", "text": "draft", "mode": "queue"},
+        });
+
+        server.fault([fault.clone(), fault.clone(), fault]);
+        let id = hub.request(&key, command.clone());
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("expected an uncertain outcome");
+        };
+        assert!(error.is_uncertain(), "expected uncertain: {error}");
+        assert_eq!(
+            server.commands("s1"),
+            [body.clone(), body.clone(), body.clone()]
+        );
+
+        // an older server rejects the unknown field; never send an unguarded fallback.
+        server.fault([Fault::Refuse(400, "invalid")]);
+        let id = hub.request(&key, command);
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("expected a definite refusal");
+        };
+        assert!(
+            !error.is_uncertain(),
+            "expected a definite refusal: {error}"
+        );
+        assert_eq!(
+            server.commands("s1"),
+            [body.clone(), body.clone(), body.clone(), body]
+        );
+        hub.shutdown();
+    }
+}
+
+#[test]
+fn explicit_steer_names_the_turn_on_the_wire() {
+    let (server, hub, key) = rig();
+    let id = hub.request(
+        &key,
+        Command::Steer {
+            id: "steer-1".into(),
+            text: "adjust the current turn".into(),
+            turn: "turn-a".into(),
+            attachments: Vec::new(),
+        },
+    );
+    assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
+    let bodies = server.commands("s1");
+    assert_eq!(bodies[0]["mode"], "steer");
+    assert_eq!(bodies[0]["turn"], "turn-a");
     hub.shutdown();
 }
 
@@ -123,16 +199,18 @@ fn the_servers_unresolved_outcome_is_uncertain_not_a_refusal() {
     // `implement_plan` answers 503 `unavailable` when it cannot tell
     // whether the input was recorded: "retry the exact input"
     let (server, hub, key) = rig();
-    // a submit is sent up to three times through a 503, as a proxy's
+    // only a guarded handoff can retry across a lost response.
     for (command, tries) in [
         (Command::Planning { enabled: true }, 1),
         (implement("in-4"), 3),
     ] {
         server.fault((0..tries).map(|_| Fault::Refuse(503, "unavailable")));
-        let id = hub.request(&key, command);
+        let before = server.commands("s1").len();
+        let id = hub.request_submit(&key, command, hub.submit_binding(&key));
         let Outcome::Failed(error) = outcome(&hub, &key, id) else {
             panic!("failed");
         };
+        assert_eq!(server.commands("s1").len() - before, tries);
         assert!(error.is_uncertain(), "{error}");
     }
     hub.shutdown();
@@ -144,7 +222,7 @@ fn a_cut_handoff_keeps_its_pending_row_and_a_refused_one_loses_it() {
     let slot = hub.open(key.clone());
     // sent three times through a cut, then uncertain: the row stays
     server.fault((0..3).map(|_| Fault::Drop));
-    let id = hub.request(&key, implement("in-5"));
+    let id = hub.request_submit(&key, implement("in-5"), hub.submit_binding(&key));
     let Outcome::Failed(error) = outcome(&hub, &key, id) else {
         panic!("failed");
     };
@@ -160,7 +238,7 @@ fn a_cut_handoff_keeps_its_pending_row_and_a_refused_one_loses_it() {
     assert!(rows[0].uncertain && !rows[0].recorded, "{rows:?}");
     // a refusal means the server holds nothing: the row goes
     server.fault([Fault::Refuse(409, "conflict")]);
-    let id = hub.request(&key, implement("in-6"));
+    let id = hub.request_submit(&key, implement("in-6"), hub.submit_binding(&key));
     assert!(matches!(outcome(&hub, &key, id), Outcome::Failed(_)));
     wait_for("the refused row to go", || {
         slot.load().pending.iter().all(|row| &*row.id != "in-6")
@@ -212,7 +290,7 @@ fn a_cut_after_a_goal_change_or_a_stop_is_uncertain_too() {
 }
 
 #[test]
-fn a_proxys_answer_without_theservers_code_is_uncertain_too() {
+fn a_proxy_answer_without_a_server_code_is_uncertain() {
     let (server, hub, key) = rig();
     server.fault([Fault::Refuse(502, "")]);
     let id = hub.request(&key, Command::Planning { enabled: false });
@@ -227,18 +305,13 @@ fn a_proxys_answer_without_theservers_code_is_uncertain_too() {
 fn the_handoff_is_sent_again_with_its_input_id_after_a_cut() {
     let (server, hub, key) = rig();
     server.fault([Fault::Drop]);
-    let id = hub.request(&key, implement("in-3"));
+    let id = hub.request_submit(&key, implement("in-3"), hub.submit_binding(&key));
     assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
-    let ids: Vec<Value> = server
-        .commands("s1")
-        .iter()
-        .map(|b| b["id"].clone())
-        .collect();
-    assert_eq!(
-        ids,
-        ["in-3", "in-3"],
-        "the same input id, so the server records one"
-    );
+    let commands = server.commands("s1");
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0]["id"], "in-3");
+    assert_eq!(commands[0]["expected_incarnation"], "first");
+    assert_eq!(commands[1], commands[0]);
     hub.shutdown();
 }
 
@@ -281,8 +354,65 @@ fn the_snapshot_names_the_mode_the_path_and_what_would_refuse_a_switch() {
         event(4, "turn.start", &json!({"id": "t1"})),
     ]);
     let busy = snap(&mut folder);
+    assert_eq!(busy.facts.planning_selection_blocker, None);
     assert_eq!(
         busy.facts.planning_busy,
         Some("Plan mode requires an idle, open session; stop or finish pending work first")
     );
+    let select = |seq, enabled| event(seq, "planning", &json!({"enabled":enabled}));
+    folder.apply([select(5, false)]);
+    let pending = snap(&mut folder);
+    assert_eq!(pending.facts.planning_pending, Some(false));
+    assert!(pending.facts.planning.as_ref().unwrap().enabled);
+    folder.apply([select(6, true)]);
+    assert_eq!(snap(&mut folder).facts.planning_pending, None);
+    folder.apply([
+        select(7, false),
+        event(8, "turn.end", &json!({"id":"t1","status":"done"})),
+        event(9, "turn.start", &json!({"id":"t2"})),
+    ]);
+    let next = snap(&mut folder);
+    assert_eq!(next.facts.planning_pending, None);
+    assert!(!next.facts.planning.as_ref().unwrap().enabled);
+}
+
+#[test]
+fn a_cut_ordinary_input_stays_uncertain_without_an_automatic_resend() {
+    for command in [
+        Command::Submit {
+            id: "queue".into(),
+            text: "draft".into(),
+            mode: ev_live::SubmitMode::Queue,
+            attachments: Vec::new(),
+        },
+        Command::Steer {
+            id: "steer".into(),
+            text: "draft".into(),
+            turn: "t1".into(),
+            attachments: Vec::new(),
+        },
+    ] {
+        let (server, hub, key) = rig();
+        server.fault([Fault::Drop]);
+        let id = hub.request(&key, command.clone());
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("expected uncertain outcome");
+        };
+        assert!(error.is_uncertain(), "{error}");
+        assert_eq!(server.commands("s1").len(), 1);
+        hub.shutdown();
+
+        let (server, hub, key) = rig();
+        server.fault([Fault::Refuse(409, "not_controller")]);
+        let id = hub.request(&key, command);
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("expected refusal");
+        };
+        assert!(
+            error.is_not_controller() && !error.is_uncertain(),
+            "{error}"
+        );
+        assert_eq!(server.commands("s1").len(), 1);
+        hub.shutdown();
+    }
 }

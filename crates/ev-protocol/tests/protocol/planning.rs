@@ -60,7 +60,41 @@ fn planning_fold_requires_payload_but_not_command_readiness() {
     state
         .apply(&event(4, "planning", json!({"enabled":false})))
         .unwrap();
-    assert!(!state.planning.as_ref().unwrap().enabled);
+    assert!(state.planning_enabled());
+    assert_eq!(state.planning_pending, Some(false));
+}
+
+#[test]
+fn planning_activation_follows_the_closed_turn_in_both_transcript_folds() {
+    use ev_protocol::{Entry, ModeTransition, Note};
+
+    let events = [
+        event(1, "session", json!({"id":"abc","cwd":"/work"})),
+        event(2, "turn.start", json!({"id":"running"})),
+        event(3, "planning", json!({"enabled":true})),
+        event(4, "planning", json!({"enabled":false})),
+        event(5, "planning", json!({"enabled":true})),
+        event(6, "turn.end", json!({"id":"running","status":"done"})),
+    ];
+    for owned in [false, true] {
+        let mut transcript = Transcript::default();
+        for event in &events {
+            if owned {
+                transcript.push_owned(Box::new(event.clone()));
+            } else {
+                transcript.push(event);
+            }
+            assert_eq!(transcript.state.planning_enabled(), event.seq == 6);
+        }
+        assert_eq!(transcript.state.planning_pending, None);
+        assert!(matches!(
+            transcript.entries.last(),
+            Some(Entry::Note(Note::ModeTransition {
+                transition: ModeTransition::PlanEntered,
+                ..
+            }))
+        ));
+    }
 }
 
 #[test]
@@ -233,7 +267,6 @@ fn proposal_requires_correlated_success_and_is_invalidated_conservatively() {
     }
     for invalidation in [
         event(5, "input", json!({"id":"new","text":"revise","mode":"steer"})),
-        event(5, "planning", json!({"enabled":true})),
         serde_json::from_value(json!({"seq":5,"time":"2026-10-18T12:00:00Z","type":"file.edit","file_edit":{"client":"human","edit":{"path":"/work/.ev.local/plans/abc.md","before_hash":"a".repeat(16),"after_hash":"b".repeat(16)}}})).unwrap(),
     ] {
         let mut state = planning_turn();

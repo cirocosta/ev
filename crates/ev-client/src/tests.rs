@@ -1483,6 +1483,11 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
     let goal = Command::GoalEdit(command::GoalEdit {
         objective: "ship it".into(),
         token_budget: Some(3000),
+        expect: Some(command::ExpectGoal::Matching {
+            id: "goal".into(),
+            objective: "previous wording".into(),
+            finished: false,
+        }),
     });
     let s = "a/b c";
 
@@ -1521,7 +1526,8 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
     );
     assert_eq!(
         asynchronous[1].1,
-        serde_json::json!({"type":"goal.edit","objective":"ship it","token_budget":3000})
+        serde_json::json!({"type":"goal.edit","objective":"ship it","token_budget":3000,
+            "expect":{"kind":"matching","id":"goal","objective":"previous wording"}})
     );
     assert_eq!(asynchronous[2].1, serde_json::Value::Null, "no body");
     assert_eq!((accepted_async.seq, accepted.seq), (5, 5));
@@ -2329,15 +2335,71 @@ fn guarded_input_retries_frozen_body_and_rejects_malformed_success() {
 }
 
 #[test]
+fn expected_planning_requires_a_lineage_and_queued_input() {
+    let mut input = Input {
+        id: "input".into(),
+        text: "draft".into(),
+        mode: "queue".into(),
+        ..Default::default()
+    };
+    for expected in [Some(true), Some(false), None] {
+        let options = SubmitOptions {
+            expected_incarnation: Some("inc"),
+            plan_lineage: Some("journal"),
+            expected_planning: expected,
+        };
+        let command = crate::inputs::submit(&input, options).unwrap();
+        let wire = serde_json::to_value(command).unwrap();
+        assert_eq!(wire["type"], "input.submit_plan");
+        assert_eq!(wire["lineage"], "journal");
+        assert_eq!(wire["input"]["expected_incarnation"], "inc");
+        assert_eq!(
+            wire.get("expected_planning")
+                .and_then(serde_json::Value::as_bool),
+            expected
+        );
+    }
+    for lineage in [None, Some(""), Some("   ")] {
+        let options = SubmitOptions {
+            plan_lineage: lineage,
+            expected_planning: Some(false),
+            ..Default::default()
+        };
+        assert!(
+            !crate::inputs::submit(&input, options)
+                .unwrap_err()
+                .uncertain
+        );
+    }
+    let options = SubmitOptions {
+        plan_lineage: Some("journal"),
+        expected_planning: Some(true),
+        ..Default::default()
+    };
+    for mode in ["steer", ""] {
+        input.mode = mode.into();
+        assert!(
+            !crate::inputs::submit(&input, options)
+                .unwrap_err()
+                .uncertain
+        );
+    }
+    let legacy: SubmitOptions<'_> = Some("inc").into();
+    assert_eq!(legacy.expected_planning, None);
+}
+
+#[test]
 fn plan_submit_freezes_both_fences_and_requires_a_receipt() {
     let input = Input {
         id: "input".into(),
         text: "draft".into(),
+        mode: "queue".into(),
         ..Default::default()
     };
     let options = SubmitOptions {
         expected_incarnation: Some("inc"),
         plan_lineage: Some("journal"),
+        expected_planning: Some(true),
     };
     let receipt = r#"{"seq":3,"input":{"id":"input","seq":3},"lineage":"journal"}"#;
     let (client, server) = raw_server(vec![
@@ -2354,6 +2416,7 @@ fn plan_submit_freezes_both_fences_and_requires_a_receipt() {
     let body: serde_json::Value = serde_json::from_slice(&seen[0].2).unwrap();
     assert_eq!(body["type"], "input.submit_plan");
     assert_eq!(body["lineage"], "journal");
+    assert_eq!(body["expected_planning"], true);
     assert_eq!(body["input"]["expected_incarnation"], "inc");
     let invalid = SubmitOptions {
         plan_lineage: Some(""),
@@ -2377,6 +2440,7 @@ fn plan_lineage_alone_permits_safe_retry_on_both_transports() {
     let options = SubmitOptions {
         expected_incarnation: None,
         plan_lineage: Some("journal"),
+        expected_planning: None,
     };
     let receipt = r#"{"seq":1,"input":{"id":"input","seq":1},"lineage":"journal"}"#;
     let (client, server) = raw_server(vec![
@@ -2417,6 +2481,7 @@ fn command_validates_receipts_for_input_and_plan_input_on_both_transports() {
     let plan = Command::PlanInput(command::PlanInputCommand {
         input,
         lineage: "journal".into(),
+        expected_planning: None,
     });
     let transport = client.transport().unwrap();
     assert!(matches!(
@@ -2446,6 +2511,7 @@ fn strict_input_rejects_partial_modern_receipts_but_accepts_legacy() {
     let plan = Command::PlanInput(command::PlanInputCommand {
         input,
         lineage: "journal".into(),
+        expected_planning: None,
     });
     for command in [&ordinary, &plan] {
         assert!(crate::inputs::accepted(br#"{"seq":4}"#, command, false).is_ok());

@@ -380,7 +380,7 @@ fn input_status_replays_real_journal() {
     let mut state = State::default();
     let mut authority = AuthoritativeState::default();
     let mut inputs = Vec::new();
-    for line in include_str!("fixtures/multiturn.jsonl").lines() {
+    for line in include_str!("../fixtures/multiturn.jsonl").lines() {
         let event: Event = serde_json::from_str(line).unwrap();
         if let Some(input) = &event.input {
             inputs.push(input.id.clone());

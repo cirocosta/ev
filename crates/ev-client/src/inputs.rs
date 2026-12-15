@@ -40,6 +40,8 @@ pub struct SubmitOptions<'a> {
     pub expected_incarnation: Option<&'a str>,
     /// Submit only in Plan mode on the journal that accepted planning.set.
     pub plan_lineage: Option<&'a str>,
+    /// Require the selected Plan mode for a queued input on that journal.
+    pub expected_planning: Option<bool>,
 }
 
 impl SubmitOptions<'_> {
@@ -54,6 +56,7 @@ impl<'a> From<Option<&'a str>> for SubmitOptions<'a> {
         Self {
             expected_incarnation,
             plan_lineage: None,
+            expected_planning: None,
         }
     }
 }
@@ -244,6 +247,21 @@ pub(crate) fn submit(
             "empty expected incarnation".into(),
         )));
     }
+    if options.expected_planning.is_some() {
+        if options
+            .plan_lineage
+            .is_none_or(|lineage| lineage.trim().is_empty())
+        {
+            return Err(SubmitError::rejected(Error::Invalid(
+                "expected planning needs a plan lineage".into(),
+            )));
+        }
+        if input.mode != "queue" {
+            return Err(SubmitError::rejected(Error::Invalid(
+                "expected planning requires queued input".into(),
+            )));
+        }
+    }
     let mut input = command::InputCommand::from(input);
     input.expected_incarnation = options.expected_incarnation.map(str::to_owned);
     match options.plan_lineage {
@@ -253,6 +271,7 @@ pub(crate) fn submit(
         ))),
         Some(lineage) => Ok(Command::PlanInput(command::PlanInputCommand {
             lineage: lineage.to_owned(),
+            expected_planning: options.expected_planning,
             input,
         })),
     }

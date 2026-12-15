@@ -81,11 +81,11 @@ pub struct SessionFacts {
     pub instruction_sources: u32,
     pub skills: Arc<SkillCatalog>,
     pub planning: Option<Arc<PlanningState>>,
-    /// Why the server would refuse to switch Plan mode or to implement a
-    /// plan now (a running turn, queued input, unfinished children, a
-    /// closed session, a working goal), in its words; `None` when it
-    /// would not. This is the rule of `planning_switch_ready`, kept so
-    /// that the viewer says it before sending.
+    /// Mode selected for after the open turn, if different from its mode.
+    pub planning_pending: Option<bool>,
+    /// Why the server would refuse to select a mode.
+    pub planning_selection_blocker: Option<&'static str>,
+    /// Why the server would refuse to implement a presented plan now.
     pub planning_busy: Option<&'static str>,
     /// What the state line shows of a waiting approval or question: the
     /// call in one line, the tool's name, or the first question.
@@ -161,6 +161,8 @@ impl SessionFacts {
                 state.planning.as_ref(),
                 prev.and_then(|p| p.planning.as_ref()),
             ),
+            planning_pending: state.planning_pending,
+            planning_selection_blocker: state.planning_selection_blocker(),
             planning_busy: state.planning_switch_blocker(),
             waiting: shared_str(&waiting(transcript), prev.map(|p| &p.waiting)),
             started: last

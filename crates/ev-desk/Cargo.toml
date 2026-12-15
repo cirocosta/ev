@@ -9,8 +9,7 @@ default-run = "ev-view"
 [lib]
 doctest = false
 
-# `ev view`, the app bundle and the ev-view wrapper start a binary named
-# ev-view; the crate keeps its name.
+# the app bundle keeps the private ev-view binary.
 [[bin]]
 name = "ev-view"
 path = "src/main.rs"
@@ -53,7 +52,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "png-format"] }
 # the staged worlds of the screenshots implement `ev_live::Source`.
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 tokio-util = "0.7"
 unicode-segmentation.workspace = true
 url = "2"
@@ -61,6 +60,7 @@ url = "2"
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3"
 ev-dictation = { path = "../ev-dictation" }
+libc = "0.2"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }

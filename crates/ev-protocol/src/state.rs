@@ -78,6 +78,8 @@ pub struct State {
     pub goal: Option<crate::Goal>,
     last_goal_change: u64,
     pub planning: Option<crate::PlanningState>,
+    /// Selected mode to apply when the open turn ends.
+    pub planning_pending: Option<bool>,
     /// Changed only by `apply` and `skip`.
     pub last_seq: u64,
 
@@ -565,16 +567,42 @@ impl State {
 
     fn apply_planning(&mut self, e: &Event) -> Result<(), String> {
         let change = e.planning.as_ref().ok_or("missing planning")?;
-        self.clear_proposal();
-        self.planning = Some(crate::PlanningState {
-            enabled: change.enabled,
-            proposal: None,
-            path: format!(".ev.local/plans/{}.md", self.session.id),
-        });
+        if self.turn.is_some() {
+            self.planning_pending =
+                (change.enabled != self.planning_enabled()).then_some(change.enabled);
+        } else if change.enabled != self.planning_enabled() {
+            self.set_planning(change.enabled);
+        }
         Ok(())
     }
 
-    /// A mode switch cannot race work that will start another turn.
+    fn set_planning(&mut self, enabled: bool) {
+        self.clear_proposal();
+        self.planning = Some(crate::PlanningState {
+            enabled,
+            proposal: None,
+            path: format!(".ev.local/plans/{}.md", self.session.id),
+        });
+    }
+
+    pub fn planning_enabled(&self) -> bool {
+        self.planning.as_ref().is_some_and(|plan| plan.enabled)
+    }
+
+    pub fn planning_selected(&self) -> bool {
+        self.planning_pending
+            .unwrap_or_else(|| self.planning_enabled())
+    }
+
+    pub fn planning_selection_blocker(&self) -> Option<&'static str> {
+        if self.closed {
+            Some("Plan mode requires an open session")
+        } else {
+            self.planning_goal_blocker()
+        }
+    }
+
+    /// Implementation cannot race work that will start another turn.
     pub fn planning_switch_ready(&self) -> Result<(), String> {
         self.planning_switch_blocker()
             .map_or(Ok(()), |why| Err(why.to_owned()))
@@ -596,6 +624,10 @@ impl State {
                 "Plan mode requires an idle, open session; stop or finish pending work first",
             );
         }
+        self.planning_goal_blocker()
+    }
+
+    fn planning_goal_blocker(&self) -> Option<&'static str> {
         if self
             .goal
             .as_ref()
@@ -908,6 +940,9 @@ impl State {
         }
         self.thinking = None;
         self.turn = None;
+        if let Some(enabled) = self.planning_pending.take() {
+            self.set_planning(enabled);
+        }
         if self
             .approval
             .as_ref()

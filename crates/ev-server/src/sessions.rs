@@ -208,9 +208,15 @@ pub(crate) fn command(call: &Call) -> Reply {
         Command::Claim(claim) => {
             session.claim_guarded(client, claim.expected_incarnation.as_deref())?
         }
-        Command::Input(input) => return submit(&session, client, input, None),
+        Command::Input(input) => return submit(&session, client, input, None, None),
         Command::PlanInput(plan) => {
-            return submit(&session, client, plan.input, Some(&plan.lineage));
+            return submit(
+                &session,
+                client,
+                plan.input,
+                Some(&plan.lineage),
+                plan.expected_planning,
+            );
         }
         Command::Shell(shell) => session.submit_shell(client, shell)?,
         Command::Discard(discard) => session.discard(client, &discard.input)?,
@@ -303,13 +309,18 @@ fn submit(
     client: &str,
     mut input: InputCommand,
     plan_lineage: Option<&str>,
+    expected_planning: Option<bool>,
 ) -> Reply {
     let expected = input.expected_incarnation.take();
     let id = input.id.clone();
     let admission = match plan_lineage {
-        Some(lineage) => {
-            session.submit_plan_receipt(client, input.into(), lineage, expected.as_deref())?
-        }
+        Some(lineage) => session.submit_plan_receipt(
+            client,
+            input.into(),
+            lineage,
+            expected.as_deref(),
+            expected_planning,
+        )?,
         None => session.submit_receipt(client, input.into(), expected.as_deref())?,
     };
     let mut answer = Accepted {

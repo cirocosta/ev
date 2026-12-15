@@ -354,16 +354,15 @@ After an uncertain response, resend the exact request.
 | --- | --- | --- |
 | `enabled` | Yes | `true` to enter Plan mode, `false` to leave it. |
 
-Requires an idle session: no running turn, an empty input queue, and no
-child session whose result is still pending. Otherwise the server
-answers `409` with
-`Plan mode requires an idle, open session; stop or finish pending work first`.
-A working goal answers `409` with
-`Pause or clear the goal before changing Plan mode`. The session's
-workspace must exist. Repeating the current value returns `200` without appending.
+Requires an open session and an existing workspace. The current turn
+keeps its mode. The next turn uses the latest selection, even for queued
+input or a child result. Selecting a mode starts no turn. Repeating
+the selection appends nothing. Reselecting the current mode cancels a pending switch.
+A working goal returns `409` with `Pause or clear the goal before changing Plan mode`.
+Implementing a [presented plan](ev-view/planning.md) still requires an idle session.
 
-The response is `{seq, lineage}`. `seq` is a high-water mark; `lineage` identifies
-the owner journal and guards the next [`input.submit_plan`](http-api-plan.md).
+The response includes a high-water mark (`seq`) and the owner journal's
+`lineage` for [`input.submit_plan`](http-api-plan.md).
 
 ### `project.move`
 
@@ -394,23 +393,24 @@ that adapter. Decisions credentials do not affect goals.
 
 | `type` | Fields | Preconditions |
 | --- | --- | --- |
-| `goal.set` | `id` (required, 32 lowercase hex), `objective` (required, 1 to 16384 bytes), `token_budget` (optional) | Plan mode is off. |
-| `goal.edit` | `objective`, `token_budget` (both optional) | The session has a goal. |
+| `goal.set` | `id` (required, 32 lowercase hex), `objective` (required, 1 to 16384 bytes), `token_budget` and `expect` (optional) | Plan mode is off. |
+| `goal.edit` | `objective`, `token_budget`, `expect` (all optional) | The session has a goal. |
 | `goal.pause` | None | The session has a goal. |
 | `goal.resume` | None | The session has a goal; Plan mode is off. |
 | `goal.clear` | None | None. |
 
-`goal.set` appends a `goal` record and queues the objective as an input.
-`goal.resume` queues a continuation when no work is queued or running.
-Omitting `token_budget` on set or giving `0` means no token limit.
-Omitting it on edit leaves the cap unchanged. Editing does not reset
-usage or start a continuation. Resume answers `409` at or above the
-cap; edit it above recorded usage or set it to `0`, then resume.
-`budget` is not an accepted field.
+`goal.set` records the goal and queues its objective. `goal.resume`
+queues a continuation when no work is queued or running. A token budget
+of `0` removes the cap. Omission starts without a cap on set and leaves
+it unchanged on edit. Editing preserves usage. Resume answers `409` at or above the cap.
+
+`goal.set` accepts `"expect":{"kind":"absent"}`. Both commands accept `"expect":{"kind":"matching","id":"...","objective":"..."}`. Add `"finished":true` to require a finished goal.
+A mismatch returns `409` before changing the goal or queue. Budget changes alone preserve a match.
+The check is optional. The server does not journal `expect`.
 
 Without a goal, `goal.edit`, `goal.pause`, and `goal.resume` answer `409`
-with `the session has no goal to change; set one first`. With Plan mode
-on, `goal.set` and `goal.resume` answer `409` with
+with `the session has no goal to change; set one first`. With Plan mode on,
+`goal.set` and `goal.resume` answer `409` with
 `leave planning mode before starting a goal`.
 
 Repeats: `goal.set` with a recorded `id` and the same objective and
