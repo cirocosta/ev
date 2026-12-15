@@ -22,6 +22,20 @@ pub const CONDITIONAL_FILE_READ_CAPABILITY: &str = "conditional-file-read-v1";
 /// Largest small recent-session count clients request as an owner-side listing hint.
 pub const MAX_SESSION_LIST_LAST: usize = 64;
 
+/// `POST /v1/sessions/{id}/forks`: copy through a recorded message.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForkSession {
+    pub id: String,
+    pub seq: u64,
+    #[serde(
+        default,
+        deserialize_with = "present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_incarnation: Option<String>,
+}
+
 /// `POST /v1/sessions`: empty settings take the server's defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]

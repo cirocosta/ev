@@ -3,9 +3,8 @@
 use std::sync::Arc;
 
 use ev_protocol::command::{Accepted, Command, Configure, InputCommand, InputReceipt};
-use ev_protocol::{ArchiveRequest, Change, CreateSession, MetaChange};
+use ev_protocol::{ArchiveRequest, Change, CreateSession, ForkSession, MetaChange};
 use ev_session::{Session, SessionError, SkillRoot};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::ServerError;
@@ -410,11 +409,16 @@ pub(crate) fn delete(call: &Call) -> Reply {
 }
 pub(crate) fn fork(call: &Call) -> Reply {
     // a matching target can confirm the request even after the source is deleted.
-    let request: Fork = call.json()?;
+    let request: ForkSession = call.json()?;
     Ok(json_response(
         call.app
             .sessions
-            .fork(call.param(0), &request.id, request.seq)?
+            .fork_checked(
+                call.param(0),
+                &request.id,
+                request.seq,
+                request.expected_incarnation.as_deref(),
+            )?
             .info(),
     ))
 }
@@ -565,12 +569,6 @@ pub(crate) fn skill_image(call: &Call) -> Reply {
     Ok(bytes_response(data, mime, "no-store"))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Fork {
-    id: String,
-    seq: u64,
-}
 pub(crate) fn expand_home(path: &str) -> Result<String, ServerError> {
     if path != "~" && !path.starts_with("~/") {
         return Ok(path.into());

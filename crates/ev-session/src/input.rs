@@ -287,14 +287,24 @@ pub(crate) fn check_incarnation(
     expected: Option<&str>,
     reason: &'static str,
 ) -> Result<()> {
-    if expected == Some("") {
+    check_expected_incarnation(
+        owner.state.view.session.incarnation.as_deref(),
+        expected,
+        reason,
+    )
+}
+
+pub(crate) fn check_expected_incarnation(
+    actual: Option<&str>,
+    expected: Option<&str>,
+    reason: &'static str,
+) -> Result<()> {
+    if expected.is_some_and(|value| value.trim().is_empty()) {
         return Err(SessionError::invalid(
             "expected incarnation must be nonempty",
         ));
     }
-    if expected
-        .is_some_and(|expected| owner.state.view.session.incarnation.as_deref() != Some(expected))
-    {
+    if expected.is_some() && actual != expected {
         return Err(SessionError {
             reason: Some(reason),
             ..SessionError::conflict("the command belongs to another session incarnation")

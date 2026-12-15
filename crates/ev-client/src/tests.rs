@@ -1056,6 +1056,35 @@ fn fork_posts_exact_boundary_without_claiming_control() {
 }
 
 #[test]
+fn guarded_fork_posts_source_incarnation_once() {
+    let reply = r#"{"id":"target","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#;
+    let (client, task) = server(vec![reply.into()]);
+    assert_eq!(
+        client
+            .fork_guarded("source/1", "target", 42, "source-inc")
+            .unwrap()
+            .id,
+        "target"
+    );
+    let requests = task.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]
+            .0
+            .starts_with("POST /v1/sessions/source%2F1/forks ")
+    );
+    assert_eq!(
+        requests[0].1,
+        serde_json::json!({"id":"target", "seq":42, "expected_incarnation":"source-inc"})
+    );
+    let offline = Client::new(Endpoint::Socket("/nonexistent".into()), "test");
+    assert!(matches!(
+        offline.fork_guarded("source", "target", 42, " "),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
 fn delete_session_sends_a_bare_delete_without_claiming_control() {
     let (client, task) = server(vec![String::new()]);
     client.delete_session("session-1").unwrap();

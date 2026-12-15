@@ -382,6 +382,88 @@ async fn fork_first_input_retry_after_a_lost_response() {
 }
 
 #[tokio::test]
+async fn guarded_fork_retry_rejects_reused_source_without_receipt() {
+    let (root, app) = fixture(true);
+    let source = "a".repeat(32);
+    let target = "b".repeat(32);
+    let seq = fork_source(&app, root.path(), &source).await;
+    let session_path = format!("/v1/sessions/{source}");
+    let path = format!("{session_path}/forks");
+    let incarnation = app.sessions.get(&source).unwrap().info()["incarnation"].clone();
+    let body = json!({"id":target,"seq":seq,"expected_incarnation":incarnation}).to_string();
+    assert_eq!(
+        request(app.clone(), "POST", &path, &body).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "PUT", &format!("{session_path}/archive"), "")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "DELETE", &session_path, "")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "POST", &path, &body).await.status(),
+        StatusCode::OK
+    );
+
+    fork_source(&app, root.path(), &source).await;
+    let replacement = app.sessions.get(&source).unwrap();
+    assert_ne!(replacement.info()["incarnation"], incarnation);
+    let new_target =
+        json!({"id":"d".repeat(32),"seq":seq,"expected_incarnation":incarnation}).to_string();
+    let refused = request(app.clone(), "POST", &path, &new_target).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        value(refused).await["reason"],
+        "session_incarnation_mismatch"
+    );
+    assert_eq!(
+        request(app.clone(), "POST", &path, &body).await.status(),
+        StatusCode::OK
+    );
+    let unguarded = json!({"id":target,"seq":seq}).to_string();
+    assert_eq!(
+        request(app.clone(), "POST", &path, &unguarded)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert!(
+        !replacement
+            .events()
+            .iter()
+            .any(|event| event["type"] == "fork.created")
+    );
+    let wrong_target =
+        json!({"id":target,"seq":seq,"expected_incarnation":replacement.info()["incarnation"]})
+            .to_string();
+    assert_eq!(
+        request(app.clone(), "POST", &path, &wrong_target)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    for invalid in [
+        json!({"seq":seq}),
+        json!({"id":"bad","seq":seq}),
+        json!({"id":target,"seq":0}),
+        json!({"id":target,"seq":seq,"expected_incarnation":"  "}),
+        json!({"id":target,"seq":seq,"expected_incarnation":null}),
+        json!({"id":target,"seq":seq,"expected_incarnation":3}),
+    ] {
+        let response = request(app.clone(), "POST", &path, &invalid.to_string()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn fork_retry_after_source_deletion_still_requires_admission() {
     let (root, app) = fixture(true);
     let source = "a".repeat(32);

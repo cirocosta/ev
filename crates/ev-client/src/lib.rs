@@ -483,14 +483,37 @@ impl Client {
 
     /// Copies history through an exact persisted message without claiming control.
     pub fn fork(&self, source: &str, id: &str, seq: u64) -> Result<SessionInfo, Error> {
-        #[derive(Serialize)]
-        struct Body<'a> {
-            id: &'a str,
-            seq: u64,
+        self.fork_with(source, id, seq, None)
+    }
+
+    /// Copies history only from the selected source incarnation.
+    pub fn fork_guarded(
+        &self,
+        source: &str,
+        id: &str,
+        seq: u64,
+        expected: &str,
+    ) -> Result<SessionInfo, Error> {
+        if expected.trim().is_empty() {
+            return Err(Error::Invalid("empty expected incarnation".into()));
         }
+        self.fork_with(source, id, seq, Some(expected))
+    }
+
+    fn fork_with(
+        &self,
+        source: &str,
+        id: &str,
+        seq: u64,
+        expected: Option<&str>,
+    ) -> Result<SessionInfo, Error> {
         let info = self.send(
             &format!("/v1/sessions/{}/forks", escape(source)),
-            &Body { id, seq },
+            &ev_protocol::ForkSession {
+                id: id.into(),
+                seq,
+                expected_incarnation: expected.map(str::to_owned),
+            },
         )?;
         check_session_id(id, &info)?;
         Ok(info)

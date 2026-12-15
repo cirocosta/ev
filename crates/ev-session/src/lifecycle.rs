@@ -310,6 +310,22 @@ impl Manager {
     }
 
     pub fn fork(&self, source: &str, target: &str, seq: u64) -> Result<Arc<Session>> {
+        self.fork_checked(source, target, seq, None)
+    }
+
+    /// Require the source incarnation if supplied, including on a target retry.
+    pub fn fork_checked(
+        &self,
+        source: &str,
+        target: &str,
+        seq: u64,
+        expected: Option<&str>,
+    ) -> Result<Arc<Session>> {
+        if expected.is_some_and(|value| value.trim().is_empty()) {
+            return Err(SessionError::invalid(
+                "expected incarnation must be nonempty",
+            ));
+        }
         if !valid_id(source) || !valid_id(target) || source == target || seq == 0 {
             return Err(SessionError::invalid(
                 "invalid fork source, target or sequence",
@@ -320,17 +336,30 @@ impl Manager {
             return Err(SessionError::closed());
         }
         if let Some(existing) = self.existing_lifecycle(target)? {
-            let header = lock(&existing.inner).state.session.clone();
-            if header["fork"] != json!({"session":source,"seq":seq}) {
-                return Err(SessionError::conflict(
-                    "target belongs to a different request",
-                ));
+            {
+                let owner = lock(&existing.inner);
+                let header = &owner.state.session;
+                if header["fork"] != json!({"session":source,"seq":seq}) {
+                    return Err(SessionError::conflict(
+                        "target belongs to a different request",
+                    ));
+                }
+                crate::input::check_expected_incarnation(
+                    header["fork_source_incarnation"].as_str(),
+                    expected,
+                    "session_incarnation_mismatch",
+                )?;
             }
-            self.record_fork_created(source, target, &existing)?;
+            self.record_fork_created(source, target, &existing, false)?;
             return Ok(existing);
         }
         let source_events = self.capture_lifecycle(source)?;
         let header = &source_events.first().ok_or_else(SessionError::not_found)?["session"];
+        crate::input::check_expected_incarnation(
+            header["incarnation"].as_str(),
+            expected,
+            "session_incarnation_mismatch",
+        )?;
         let source_state = validate_history(&source_events)?;
         if source_state.delete.is_some() {
             return Err(SessionError::closed());
@@ -351,40 +380,7 @@ impl Manager {
         } else if let Some(header) = events[0]["session"].as_object_mut() {
             header.remove("project_id");
         }
-        let origin_title = source_state
-            .view
-            .meta
-            .title
-            .as_ref()
-            .map(|title| title.text.as_str())
-            .or_else(|| {
-                source_state
-                    .view
-                    .label
-                    .as_ref()
-                    .map(|label| label.title.as_str())
-            })
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or(&source_state.view.title)
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .trim();
-        let origin_title = if origin_title.is_empty() {
-            "Untitled session"
-        } else {
-            origin_title
-        };
-        let origin_title: String = origin_title.chars().take(200).collect();
-        let origin = ev_protocol::ForkOrigin {
-            session: source.into(),
-            seq,
-            fork_title: format!("Fork of {origin_title}")
-                .chars()
-                .take(200)
-                .collect(),
-            title: origin_title,
-        };
+        let origin = fork_origin(&source_state, source, seq);
         let mut branch = validate_history(&events)?;
         let time = json!(now());
         branch_event(
@@ -407,7 +403,7 @@ impl Manager {
         // publishing removed its stage from the sessions directory.
         self.directory_changed();
         let fork = self.load_locked(target)?;
-        self.record_fork_created(source, target, &fork)?;
+        self.record_fork_created(source, target, &fork, true)?;
         Ok(fork)
     }
 
@@ -442,10 +438,22 @@ impl Manager {
         }
     }
 
-    fn record_fork_created(&self, source: &str, target: &str, fork: &Session) -> Result<()> {
-        let origin = lock(&fork.inner).state.view.fork_origin.clone();
-        let origin =
-            origin.ok_or_else(|| SessionError::conflict("fork target has no recorded origin"))?;
+    fn record_fork_created(
+        &self,
+        source: &str,
+        target: &str,
+        fork: &Session,
+        fresh: bool,
+    ) -> Result<()> {
+        let fork_owner = lock(&fork.inner);
+        let origin = fork_owner
+            .state
+            .view
+            .fork_origin
+            .clone()
+            .ok_or_else(|| SessionError::conflict("fork target has no recorded origin"))?;
+        let incarnation = text(&fork_owner.state.session, "fork_source_incarnation").to_owned();
+        drop(fork_owner);
         let session = match self.existing_lifecycle(source) {
             Ok(session) => session,
             Err(error)
@@ -464,6 +472,11 @@ impl Manager {
             title: origin.fork_title,
         };
         let mut owner = lock(&session.inner);
+        if (incarnation.is_empty() && !fresh)
+            || (!incarnation.is_empty() && text(&owner.state.session, "incarnation") != incarnation)
+        {
+            return Ok(());
+        }
         if owner.broken.is_some() {
             session.repair_storage(&mut owner)?;
         }
@@ -2044,6 +2057,47 @@ fn finish_fork(events: &mut Vec<Value>, time: &Value) -> Result<()> {
     Ok(())
 }
 
+fn fork_origin(
+    source_state: &AuthoritativeState,
+    source: &str,
+    seq: u64,
+) -> ev_protocol::ForkOrigin {
+    let origin_title = source_state
+        .view
+        .meta
+        .title
+        .as_ref()
+        .map(|title| title.text.as_str())
+        .or_else(|| {
+            source_state
+                .view
+                .label
+                .as_ref()
+                .map(|label| label.title.as_str())
+        })
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or(&source_state.view.title)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let origin_title = if origin_title.is_empty() {
+        "Untitled session"
+    } else {
+        origin_title
+    };
+    let origin_title: String = origin_title.chars().take(200).collect();
+    ev_protocol::ForkOrigin {
+        session: source.into(),
+        seq,
+        fork_title: format!("Fork of {origin_title}")
+            .chars()
+            .take(200)
+            .collect(),
+        title: origin_title,
+    }
+}
+
 fn rewrite_fork_header(
     event: &mut Value,
     original: &AuthoritativeState,
@@ -2066,6 +2120,13 @@ fn rewrite_fork_header(
         }),
     );
     object.insert("fork".into(), json!({"session":source_id,"seq":seq}));
+    object.remove("fork_source_incarnation");
+    if let Some(incarnation) = original.session["incarnation"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+    {
+        object.insert("fork_source_incarnation".into(), json!(incarnation));
+    }
     for field in ["instructions", "instruction_sources", "skills"] {
         if let Some(value) = original.session.get(field) {
             object.insert(field.into(), value.clone());
@@ -2456,6 +2517,68 @@ mod tests {
     }
 
     #[test]
+    fn legacy_fork_has_no_guard_proof_but_records_fresh_receipt() {
+        let fixture = Fixture::new();
+        let source = fixture.session();
+        let boundary = transcript(&source);
+        let id = text(&source.info(), "id").to_owned();
+        drop(source);
+        lock(&fixture.manager.sessions).remove(&id);
+        let path = fixture.manager.path(&id);
+        let contents = fs::read_to_string(&path).unwrap();
+        let mut lines = contents.lines();
+        let mut header: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        header["session"]
+            .as_object_mut()
+            .unwrap()
+            .remove("incarnation");
+        let rewritten = std::iter::once(header.to_string())
+            .chain(lines.map(str::to_owned))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&path, rewritten).unwrap();
+
+        let target = new_id();
+        assert!(
+            fixture
+                .manager
+                .fork_checked(&id, &target, boundary, Some("missing-proof"))
+                .is_err()
+        );
+        let fork = fixture.manager.fork(&id, &target, boundary).unwrap();
+        assert!(
+            fork.events()[0]["session"]
+                .get("fork_source_incarnation")
+                .is_none()
+        );
+        let source = fixture.manager.get(&id).unwrap();
+        assert_eq!(
+            source
+                .events()
+                .iter()
+                .filter(|event| event["type"] == "fork.created")
+                .count(),
+            1
+        );
+        assert!(
+            fixture
+                .manager
+                .fork_checked(&id, &target, boundary, Some("missing-proof"))
+                .is_err()
+        );
+        fixture.manager.fork(&id, &target, boundary).unwrap();
+        assert_eq!(
+            source
+                .events()
+                .iter()
+                .filter(|event| event["type"] == "fork.created")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn fork_keeps_project_association_at_boundary_after_source_moves() {
         let fixture = Fixture::new();
         let source = fixture.session();
@@ -2624,7 +2747,7 @@ mod tests {
     #[test]
     fn fork_retry_repairs_a_published_boundary_or_refuses_a_missing_origin() {
         let fixture = Fixture::new();
-        for provenance in [false, true] {
+        for (provenance, proof) in [(false, true), (true, true), (true, false)] {
             let source = fixture.session();
             let boundary = transcript(&source);
             let id = text(&source.info(), "id").to_owned();
@@ -2637,6 +2760,12 @@ mod tests {
                     "session":id,"seq":boundary,"title":"Original title","fork_title":"Fork of original title"
                 })).unwrap();
             }
+            if !proof {
+                events[0]["session"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("fork_source_incarnation");
+            }
             fixture
                 .manager
                 .publish_branch(&id, &target, &events)
@@ -2644,6 +2773,18 @@ mod tests {
             if !provenance {
                 let error = fixture.manager.fork(&id, &target, boundary).err().unwrap();
                 assert_eq!(error.code, ErrorCode::Conflict);
+                assert_eq!(source.events(), original);
+                continue;
+            }
+            if !proof {
+                let expected = source.info()["incarnation"].as_str().unwrap().to_owned();
+                assert!(
+                    fixture
+                        .manager
+                        .fork_checked(&id, &target, boundary, Some(&expected))
+                        .is_err()
+                );
+                fixture.manager.fork(&id, &target, boundary).unwrap();
                 assert_eq!(source.events(), original);
                 continue;
             }
