@@ -425,7 +425,11 @@ impl ToolSet {
     /// Whether the session must order this local mutation with human saves
     /// through publication of its result. Runner-backed files live elsewhere.
     pub fn local_file_mutation(&self, call: &ToolCall) -> bool {
-        self.runner.is_none() && matches!(call.name.as_str(), "write_file" | "edit_file")
+        self.runner.is_none()
+            && matches!(
+                call.name.as_str(),
+                "write_file" | "edit_file" | "save_attachment"
+            )
     }
 
     /// Whether this tool's failed result proves it left no file content changed:
