@@ -28,10 +28,30 @@ fn recorded(
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
     let (asked, requests) = std::sync::mpsc::channel();
     let server = std::thread::spawn(move || {
         for response in responses {
-            let (socket, _) = listener.accept().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("expected scripted request: {error}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut reader = BufReader::new(socket);
             let mut length = 0;
             let mut head = String::new();
@@ -451,6 +471,7 @@ fn follow_plan(client: &Client, plan: bool) -> Result<()> {
     let bound = Some(Duration::from_millis(300));
     let input = Input {
         id: "mine".into(),
+        mode: "queue".into(),
         text: "Fix issue".into(),
         ..Input::default()
     };
@@ -730,6 +751,7 @@ fn a_refused_plan_mode_sends_no_input() {
 fn plan_submit_requires_the_lineage_from_planning_set() {
     let input = Input {
         id: "mine".into(),
+        mode: "queue".into(),
         text: "draft".into(),
         ..Default::default()
     };
@@ -740,18 +762,17 @@ fn plan_submit_requires_the_lineage_from_planning_set() {
             r#"{"code":"conflict","error":"Plan mode is off"}"#,
         ),
     ]);
-    assert!(
-        plan_and_submit(
-            &client,
-            "abc",
-            &input,
-            true,
-            "inc",
-            Some(Duration::from_secs(1)),
-            "resume"
-        )
-        .is_err()
-    );
+    let error = plan_and_submit(
+        &client,
+        "abc",
+        &input,
+        true,
+        "inc",
+        Some(Duration::from_secs(1)),
+        "resume",
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Plan mode is off"), "{error}");
     server.join().unwrap();
     assert_eq!(
         requests.try_iter().collect::<Vec<_>>(),
@@ -766,6 +787,7 @@ fn plan_submit_requires_the_lineage_from_planning_set() {
 fn plan_mode_without_lineage_does_not_send_input() {
     let input = Input {
         id: "mine".into(),
+        mode: "queue".into(),
         text: "draft".into(),
         ..Default::default()
     };
@@ -795,6 +817,7 @@ fn plan_status_must_match_both_incarnation_and_lineage() {
     let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let input = Input {
         id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        mode: "queue".into(),
         text: "draft".into(),
         ..Default::default()
     };
