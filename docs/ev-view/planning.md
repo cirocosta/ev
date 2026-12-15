@@ -39,6 +39,9 @@ In the terminal, use `/plan on` and send a planning prompt. Read the
 saved Markdown with `/plan show`. When the saved revision is presented,
 `/plan implement` starts a goal to carry it out. If the file changed
 after presentation, ask the model to present it again before implementing.
+If the implementation reply is lost, `/plan implement` retries the same
+revision. To abandon an unconfirmed retry, run `/plan implement forget`
+twice. The first command warns that the earlier request may have succeeded.
 
 **Plan mode is guidance for the model. It is not a sandbox and grants no
 permissions: the session's permission mode and approvals apply as
@@ -85,11 +88,15 @@ material risks or assumptions.
 
 ## Before you start
 
-- Turning Plan mode on or off, and implementing a plan, need an idle,
-  open session: no running turn, no queued input, and no child session
-  that is unfinished or whose result is undelivered. Otherwise the
-  request is refused with `Plan mode requires an idle, open session;
-  stop or finish pending work first`.
+- You can turn Plan mode on or off while a turn is running. The current
+  turn keeps its mode, and the switch applies when it ends. The next
+  turn can come from queued input or a child result. While a switch is
+  pending, Enter queues your message instead of steering the running turn.
+  To address that turn directly, choose **Steer current turn** in the
+  viewer or use `/steer TEXT` in the terminal. If that turn has ended,
+  ev refuses the steer rather than delivering it to the next turn.
+- Implementing a plan still requires an idle, open session: no running
+  turn, no queued input, and no unfinished or undelivered child work.
 - You cannot change Plan mode while a goal is working:
   `Pause or clear the goal before changing Plan mode`. You cannot start
   or resume a goal while Plan mode is on.

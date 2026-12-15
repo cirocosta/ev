@@ -479,6 +479,71 @@ mod tests {
     }
 
     #[test]
+    fn planning_switch_during_turn_keeps_presentation_until_end() {
+        let f = Fixture::new();
+        let call = f.call(json!({}));
+        f.session.planning("human", false).unwrap();
+        f.session
+            .present_plan(&call, &AtomicBool::new(false))
+            .unwrap();
+        {
+            let owner = lock(&f.session.inner);
+            let plan = owner.state.view.planning.as_ref().unwrap();
+            assert!(plan.enabled && plan.proposal.is_some());
+        }
+        f.append(
+            "turn.end",
+            "turn_end",
+            json!({"id":"planning","status":"done"}),
+        );
+        let owner = lock(&f.session.inner);
+        let plan = owner.state.view.planning.as_ref().unwrap();
+        assert!(!plan.enabled && plan.proposal.is_none());
+        assert!(owner.state.turn.is_none());
+    }
+
+    #[test]
+    fn a_pending_plan_entry_excludes_goal_admission_and_survives_an_interrupted_turn() {
+        let f = Fixture::new();
+        f.session.planning("human", false).unwrap();
+        let goal = new_id();
+        f.append(
+            "goal",
+            "goal",
+            json!({"action":"set","id":goal,"objective":"existing goal"}),
+        );
+        f.append("goal", "goal", json!({"action":"pause","id":goal}));
+        f.append("turn.start", "turn_start", json!({"id":"running"}));
+        f.session.planning("human", true).unwrap();
+        let error = f
+            .session
+            .goal(
+                "human",
+                json!({"action":"set","id":new_id(),"objective":"new goal"}),
+            )
+            .unwrap_err();
+        assert_eq!(error.message, "leave planning mode before starting a goal");
+        assert_eq!(
+            f.session
+                .goal("human", json!({"action":"resume"}))
+                .unwrap_err()
+                .message,
+            error.message
+        );
+        f.append(
+            "turn.end",
+            "turn_end",
+            json!({"id":"running","status":ev_protocol::TURN_INTERRUPTED}),
+        );
+        let owner = lock(&f.session.inner);
+        assert!(owner.state.view.planning_enabled());
+        assert_eq!(owner.state.view.planning_pending, None);
+        assert!(owner.state.turn.is_none());
+        assert!(owner.state.queue().is_empty());
+        assert_eq!(owner.state.view.goal.as_ref().unwrap().status, "paused");
+    }
+
+    #[test]
     fn plan_feedback_retries_exactly_but_cannot_follow_a_replaced_proposal() {
         let f = Fixture::new();
         f.present();
@@ -561,6 +626,12 @@ mod tests {
             let before = lock(&f.session.inner).state.last_seq;
             f.session.submit("human", input.clone()).unwrap();
             assert_eq!(lock(&f.session.inner).state.last_seq, before + 1);
+            let blocked = f.session.planning("human", true).unwrap_err();
+            assert_eq!(
+                blocked.message,
+                "wait for the accepted implementation to start"
+            );
+            assert!(!lock(&f.session.inner).state.view.planning_selected());
             std::fs::remove_file(f.root.join(&f.path)).unwrap();
             f.session.submit("other-controller", input).unwrap();
             assert!(lock(&f.session.inner).state.view.goal.is_none());
@@ -961,7 +1032,7 @@ mod tests {
 
     #[test]
     fn planning_late_presentation_cannot_restore_readiness_after_intervening_work() {
-        for mutation in ["steer", "save", "cancel", "mode"] {
+        for mutation in ["steer", "save", "cancel"] {
             let f = Fixture::new();
             let call = f.call(json!({}));
             let session = f.session.clone();
@@ -982,15 +1053,6 @@ mod tests {
                         .unwrap(),
                     "save" => lock(&session.inner).saving = true,
                     "cancel" => stop.store(true, Ordering::Release),
-                    "mode" => session
-                        .append(
-                            &mut lock(&session.inner),
-                            "planning",
-                            "planning",
-                            json!({"enabled":false}),
-                            AppendClass::Normal,
-                        )
-                        .unwrap(),
                     _ => unreachable!(),
                 }));
             });
@@ -1111,6 +1173,47 @@ mod tests {
     }
 
     #[test]
+    fn planning_pending_is_not_inherited_by_a_fork_and_activates_on_restart() {
+        let f = Fixture::new();
+        f.session.planning("human", false).unwrap();
+        f.append("turn.start", "turn_start", json!({"id":"running"}));
+        let (boundary, _) = f.session.planning_receipt("human", true).unwrap();
+        f.session
+            .record(json!({"role":"assistant","text":"current turn"}))
+            .unwrap();
+        let (id, cut) = {
+            let owner = lock(&f.session.inner);
+            (owner.state.view.session.id.clone(), owner.state.last_seq)
+        };
+        let fork = f.manager.fork(&id, &new_id(), cut).unwrap();
+        {
+            let owner = lock(&fork.inner);
+            assert!(!owner.state.view.planning_enabled());
+            assert_eq!(owner.state.view.planning_pending, None);
+            assert!(owner.state.turn.is_none());
+        }
+        f.manager.shutdown().unwrap();
+        let manager = Manager::open(Config::new(f.root.join("sessions"))).unwrap();
+        let session = manager.get(&id).unwrap();
+        {
+            let owner = lock(&session.inner);
+            assert!(owner.state.view.planning_enabled());
+            assert_eq!(owner.state.view.planning_pending, None);
+            assert!(owner.state.turn.is_none());
+            assert_eq!(
+                owner
+                    .journal
+                    .records(0)
+                    .filter(|event| event["type"] == "turn.end"
+                        && event["seq"].as_u64().is_some_and(|seq| seq > boundary))
+                    .count(),
+                1
+            );
+        }
+        manager.shutdown().unwrap();
+    }
+
+    #[test]
     fn planning_fork_after_implementation_keeps_snapshot_but_not_live_readiness() {
         let f = Fixture::new();
         f.present();
@@ -1199,6 +1302,40 @@ mod tests {
                 .journal
                 .records(0)
                 .filter(|record| record["input"]["id"] == input.id)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn planning_noop_cannot_acknowledge_unresolved_storage() {
+        let f = Fixture::new();
+        f.session.planning("human", false).unwrap();
+        f.append("turn.start", "turn_start", json!({"id":"running"}));
+        lock(&f.session.inner).journal.fail_next_sync();
+        assert_eq!(
+            f.session.planning("human", true).unwrap_err().code,
+            crate::ErrorCode::Unavailable
+        );
+        assert_eq!(
+            f.session.planning("human", false).unwrap_err().code,
+            crate::ErrorCode::Unavailable
+        );
+        f.session
+            .memory_add(
+                "human",
+                json!({"level":"session","text":"repair the journal"}),
+            )
+            .unwrap();
+        let owner = lock(&f.session.inner);
+        assert!(owner.state.view.planning_enabled());
+        assert_eq!(owner.state.view.planning_pending, None);
+        assert!(owner.state.turn.is_none());
+        assert_eq!(
+            owner
+                .journal
+                .records(0)
+                .filter(|event| event["type"] == "turn.end")
                 .count(),
             1
         );

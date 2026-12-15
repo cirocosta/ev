@@ -3073,6 +3073,30 @@ fn request_in(inner: &Arc<Inner>, session: &SessionKey, command: Command) -> Req
                 mode: *mode,
             });
         }
+        Command::PlanQueue {
+            id,
+            text,
+            attachments,
+            ..
+        } => {
+            let _ = locals.send(Local::Sent {
+                id: id.clone(),
+                text: shown_text(text, attachments.len()),
+                mode: SubmitMode::Queue,
+            });
+        }
+        Command::Steer {
+            id,
+            text,
+            attachments,
+            ..
+        } => {
+            let _ = locals.send(Local::Sent {
+                id: id.clone(),
+                text: shown_text(text, attachments.len()),
+                mode: SubmitMode::Steer,
+            });
+        }
         Command::ImplementPlan { id, .. } => {
             let _ = locals.send(Local::Sent {
                 id: id.clone(),

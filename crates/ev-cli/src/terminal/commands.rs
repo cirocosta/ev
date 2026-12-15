@@ -90,7 +90,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
             ),
             (
                 "/plan [on|off|show|implement]",
-                "Toggles plan mode. Use on or off to set it explicitly, show to review the saved plan, or implement to start a presented plan as a goal.",
+                "Toggles plan mode. Use on or off to set it, show to review the saved plan, or implement to start a presented plan as a goal. Repeat /plan implement forget to abandon an unconfirmed retry.",
             ),
             (
                 "/goal [OBJECTIVE|pause|resume|clear]",
@@ -387,12 +387,21 @@ fn settled(change: &command::Configure, models: &ev_client::Models, provider: &s
 
 impl Ui<'_> {
     pub(super) fn submit(&mut self, spelling: &str, mode: &str) -> Result<()> {
+        self.submit_with_plan(spelling, mode, None)
+    }
+
+    pub(super) fn submit_with_plan(
+        &mut self,
+        spelling: &str,
+        mode: &str,
+        plan: Option<(String, bool)>,
+    ) -> Result<()> {
         let text = if spelling.starts_with("//") {
             &spelling[1..]
         } else {
             spelling
         };
-        if self.queue_message(text, mode)? {
+        if self.queue_message_in(text, mode, plan)? {
             self.draft.clear();
             self.remember(spelling);
         }
@@ -400,6 +409,15 @@ impl Ui<'_> {
     }
 
     pub(super) fn queue_message(&mut self, text: &str, mode: &str) -> Result<bool> {
+        self.queue_message_in(text, mode, None)
+    }
+
+    fn queue_message_in(
+        &mut self,
+        text: &str,
+        mode: &str,
+        plan: Option<(String, bool)>,
+    ) -> Result<bool> {
         // far enough over this, the server's answer is lost to a transport error.
         if text.len() > ev_protocol::MAX_INPUT_TEXT {
             if self.draft.is_empty() {
@@ -417,29 +435,79 @@ impl Ui<'_> {
             self.print("ev: resolve the implementation request with /plan implement before sending another message; draft kept")?;
             return Ok(false);
         }
-        let input = match self
+        let turn = (mode == "bound-steer").then(|| {
+            self.retry_input
+                .as_ref()
+                .filter(|retry| retry.text == text)
+                .and_then(|retry| retry.turn.as_deref())
+                .unwrap_or(self.turn.as_str())
+        });
+        let plan_queue = mode == "plan-queue";
+        let mode = if plan_queue {
+            "queue"
+        } else if turn.is_some() {
+            "steer"
+        } else {
+            mode
+        };
+        if let Some(retry) = self
             .retry_input
             .as_ref()
             .filter(|retry| retry.implementation.is_none() && retry.text == text)
         {
-            Some(retry) if self.state.seen(&retry.id) => {
+            if self.state.seen(&retry.id) {
                 self.retry_input = None;
+                self.retry_input_uncertain = false;
                 self.print("ev: that input ID is already recorded; check the feed before sending this draft again")?;
                 return Ok(false);
             }
+            if self.retry_input_uncertain && (retry.mode != mode || retry.turn.as_deref() != turn) {
+                self.print("ev: this draft may already have been accepted; retry it in its original mode, or edit the draft to send something else")?;
+                return Ok(false);
+            }
+        }
+        let input = match self.retry_input.as_ref().filter(|retry| {
+            retry.implementation.is_none()
+                && retry.text == text
+                && retry.mode == mode
+                && retry.turn.as_deref() == turn
+        }) {
             Some(retry) => retry.clone(),
             None => Input {
                 id: ev_client::new_input_id(),
                 mode: mode.into(),
+                turn: turn.map(Into::into),
                 text: text.to_owned(),
                 ..Input::default()
             },
         };
         let request = input.clone();
         let sent = input.id.clone();
-        let failure = Failure::Input(Box::new(input));
+        let guarded = self
+            .retry_plan_input
+            .as_ref()
+            .filter(|(id, _, _)| *id == sent)
+            .map(|(_, lineage, expected)| (lineage.clone(), *expected))
+            .or(plan);
+        let failure = match &guarded {
+            Some((lineage, expected)) => {
+                Failure::PlanInput(Box::new(input), lineage.clone(), *expected)
+            }
+            None => Failure::Input(Box::new(input)),
+        };
         if let Err(failure) = self.schedule(Lane::Normal, failure, move |client, id| {
-            no_session(client.submit(&id, &request))
+            if let Some((lineage, expected_planning)) = guarded {
+                no_session(client.command(
+                    &id,
+                    &command::Command::PlanInput(command::PlanInputCommand {
+                        lineage,
+                        expected_planning: Some(expected_planning),
+                        input: (&request).into(),
+                    }),
+                ))
+            } else {
+                no_session(client.submit_once(&id, &request))
+            }
         }) {
             self.queue_full("request queue is full; draft kept", failure)?;
             return Ok(false);
@@ -451,7 +519,34 @@ impl Ui<'_> {
         Ok(true)
     }
 
+    fn forget_implementation(&mut self) -> Result<()> {
+        if self.implementation_pending {
+            return self.print(
+                "ev: wait for the pending implementation request before forgetting its retry",
+            );
+        }
+        if self
+            .retry_input
+            .as_ref()
+            .is_none_or(|input| input.implementation.is_none())
+        {
+            self.implementation_forget_confirm = false;
+            return self.print("ev: no unconfirmed implementation retry");
+        }
+        if !self.implementation_forget_confirm {
+            self.implementation_forget_confirm = true;
+            return self.print("ev: the earlier implementation may have been accepted. Run /plan implement forget again to abandon its retry");
+        }
+        self.retry_input = None;
+        self.retry_input_uncertain = false;
+        self.implementation_forget_confirm = false;
+        self.print(
+            "ev: implementation retry forgotten; the earlier request may still have been accepted",
+        )
+    }
+
     fn implement_plan(&mut self) -> Result<()> {
+        self.implementation_forget_confirm = false;
         if self.implementation_pending {
             return self.print(
                 "ev: implementation request is pending; wait for confirmation or reconnect",
@@ -464,6 +559,7 @@ impl Ui<'_> {
             .cloned();
         if retry.is_none() {
             if let Some(earlier) = self.retry_input.take() {
+                self.retry_input_uncertain = false;
                 // a full queue keeps the text in the draft, out of history.
                 let place = if !earlier.text.is_empty()
                     && *self.draft == *message_spelling(&earlier.text)
@@ -516,7 +612,7 @@ impl Ui<'_> {
                 };
                 input.check_implementation().map_err(Error::Message)?;
                 report(Update::ImplementationAttempt(Box::new(input.clone())));
-                no_session(client.submit(&id, &input))
+                no_session(client.submit_once(&id, &input))
             })
         {
             self.implementation_pending = false;
@@ -593,6 +689,9 @@ impl Ui<'_> {
         } else {
             Vec::new()
         };
+        if words.as_slice() != ["/plan", "implement", "forget"] {
+            self.implementation_forget_confirm = false;
+        }
         // A local read must not retry a pending decision or claim control.
         if words.first() == Some(&"/output") {
             return self.show_output(&text);
@@ -666,7 +765,23 @@ impl Ui<'_> {
         if slash && !text.starts_with("//") {
             self.command(&text)
         } else {
-            self.submit(&text, if self.turn.is_empty() { "queue" } else { mode })
+            if self.planning_waiting && mode == "steer" {
+                self.planning_send = Some(text);
+                return self.print("ev: will queue this draft after Plan mode is confirmed");
+            }
+            self.planning_send = None;
+            if self.planning_unconfirmed && mode == "steer" {
+                return self
+                    .print("ev: Plan mode is not confirmed; draft kept. Tab explicitly queues it");
+            }
+            let mode = if self.planning_receipt.is_some() || self.state.planning_pending.is_some() {
+                "plan-queue"
+            } else if self.turn.is_empty() {
+                "queue"
+            } else {
+                mode
+            };
+            self.submit(&text, mode)
         }
     }
 
@@ -1137,7 +1252,7 @@ impl Ui<'_> {
                     })?;
                 if !attempt.input.text.is_empty() {
                     client.claim(&fork.id)?;
-                    client.submit(&fork.id, &attempt.input)?;
+                    client.submit_once(&fork.id, &attempt.input)?;
                 }
                 Ok(Some(fork))
             })
@@ -1181,6 +1296,16 @@ impl Ui<'_> {
                 Ok(text) => self.report(&text)?,
                 Err(reason) => return self.print(&reason),
             },
+            ["/steer", _, ..] => {
+                if self.turn.is_empty() {
+                    return self.print("ev: no model turn to steer; draft kept");
+                }
+                if self.queue_message(text["/steer".len()..].trim_start(), "bound-steer")? {
+                    self.draft.clear();
+                    self.remember(text);
+                }
+                return Ok(());
+            }
             ["/skills", ..] => self.report(&super::skills::report(
                 &self.state.session.skills,
                 text["/skills".len()..].trim(),
@@ -1220,24 +1345,14 @@ impl Ui<'_> {
                     Err(reason) => return self.print(&reason),
                 }
             }
-            ["/resume", prefix] => {
-                let app = self.app.clone();
-                let args = self.args.clone();
-                let prefix = (*prefix).to_owned();
-                let report = self.reporter();
-                self.navigate(move |_, _| {
-                    let (client, session, machine) = app.locate_reusing_server(&args, &prefix)?;
-                    if !args.flag("observe") {
-                        client.claim(&session.id)?;
-                    }
-                    report(Update::Located(Box::new((client, session, machine))));
-                    Ok(None)
-                })?;
-            }
+            ["/resume", prefix] => self.resume(prefix)?,
             ["/model" | "/effort" | "/provider", ..] => {
                 if !self.configure(&words)? {
                     return Ok(());
                 }
+            }
+            ["/plan", "implement", "forget"] => {
+                self.forget_implementation()?;
             }
             ["/plan", "show"] if self.reconnect != Reconnect::None => return self.show_plan(),
             ["/plan", "show"] => self.show_plan()?,
@@ -1245,10 +1360,9 @@ impl Ui<'_> {
                 self.implement_plan()?;
             }
             ["/plan"] | ["/plan", "on" | "off"] => {
-                let enabled = words.get(1).map_or(!self.planning, |word| *word == "on");
-                self.action(Lane::Normal, move |client, id| {
-                    no_session(client.set_planning(&id, enabled))
-                });
+                if !self.select_planning(&words)? {
+                    return Ok(());
+                }
             }
             ["/fork", ..] => {
                 self.fork(text)?;
@@ -1270,6 +1384,48 @@ impl Ui<'_> {
         Ok(())
     }
 
+    fn resume(&mut self, prefix: &str) -> Result<()> {
+        let app = self.app.clone();
+        let args = self.args.clone();
+        let prefix = prefix.to_owned();
+        let report = self.reporter();
+        self.navigate(move |_, _| {
+            let (client, session, machine) = app.locate_reusing_server(&args, &prefix)?;
+            if !args.flag("observe") {
+                client.claim(&session.id)?;
+            }
+            report(Update::Located(Box::new((client, session, machine))));
+            Ok(None)
+        })
+    }
+
+    fn select_planning(&mut self, words: &[&str]) -> Result<bool> {
+        if self.planning_waiting || (words.len() == 1 && self.planning_receipt.is_some()) {
+            self.print("ev: wait for the selected Plan mode in the feed, or use /plan on or /plan off; draft kept")?;
+            return Ok(false);
+        }
+        let enabled = words
+            .get(1)
+            .map_or(!self.state.planning_selected(), |word| *word == "on");
+        let report = self.reporter();
+        self.planning_waiting = true;
+        if let Err(failure) = self.schedule(Lane::Normal, Failure::Planning, move |client, id| {
+            let receipt = client.command(
+                &id,
+                &command::Command::Planning(command::Planning { enabled }),
+            )?;
+            report(Update::PlanningAccepted(receipt, enabled));
+            Ok(None)
+        }) {
+            self.planning_waiting = false;
+            self.queue_full("request queue is full; draft kept", failure)?;
+            return Ok(false);
+        }
+        self.planning_receipt = None;
+        self.planning_send = None;
+        Ok(true)
+    }
+
     /// Asks the session to compact its conversation once. The request
     /// waits behind a running turn; its refusal is printed.
     fn compact(&self) {
@@ -1280,7 +1436,7 @@ impl Ui<'_> {
             ..Input::default()
         };
         self.action(Lane::Normal, move |client, id| {
-            no_session(client.submit(&id, &input))
+            no_session(client.submit_once(&id, &input))
         });
     }
 

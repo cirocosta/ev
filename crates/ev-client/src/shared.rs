@@ -465,6 +465,12 @@ impl Transport {
         }
     }
 
+    /// Sends input once, so a lost reply remains visible to the caller.
+    pub async fn submit_once(&self, session: &str, input: &Input) -> Result<(), Error> {
+        self.post(session, encode(&Command::Input(input.into()))?.into())
+            .await
+    }
+
     /// Sends input. The server accepts an input id once, so a request that
     /// failed in transit is sent again with the same id, up to three
     /// times, as [`Client::submit`] does.

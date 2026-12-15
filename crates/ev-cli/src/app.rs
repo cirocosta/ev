@@ -1338,7 +1338,14 @@ fn run_turn(
     };
     watch_signals(client, args, session);
     let bound = app.local_client(client).then_some(LOST_SERVER_BOUND);
-    let result = follow_turn(client, session, &input, plan, &resume, bound, observe);
+    let result = follow_turn(
+        client,
+        session,
+        (&input, plan, &SUBMIT),
+        &resume,
+        bound,
+        observe,
+    );
     // the signal's watcher owns the exit; this bound outlives only its death.
     if STOPPING.load(Ordering::Acquire) {
         std::thread::sleep(2 * STOP_WAIT);
@@ -1742,18 +1749,19 @@ fn submit_until(
 fn follow_turn(
     client: &Client,
     session: &str,
-    input: &Input,
-    plan: bool,
+    submission: (&Input, bool, &Once),
     resume: &str,
     bound: Option<Duration>,
     mut observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
 ) -> Result<()> {
+    let (input, plan, guard) = submission;
     client.claim(session)?;
     let mut submitted = false;
     let mut delivered = false;
     let mut lost = None;
     let mut outage = false;
     let mut state = ev_protocol::State::default();
+    let mut history = crate::turn::History::default();
     // whether the wait is over, as what ends it may be a failure.
     let mut step = |signal| -> Result<bool> {
         let event = match signal {
@@ -1767,34 +1775,32 @@ fn follow_turn(
                 outage = true;
                 return server_lost(&mut lost, &reason, bound, resume).map(|()| false);
             }
-            // a rewound log: its replay would pass for this input's own events.
+            Signal::Reset if history.restart(state.last_seq) => {
+                state = ev_protocol::State::default();
+                return Ok(false);
+            }
+            // without a proven prefix, replay could pass for this input.
             Signal::Reset => {
                 let why =
                     format!("the session's history was reset; {resume} continues the session");
                 return Err(Error::Turn("reset".into(), why));
             }
+            Signal::Unreadable(seq, reason) => {
+                return Err(Error::Turn(
+                    "unreadable".into(),
+                    format!(
+                        "cannot read event {seq}: {reason}; {resume} shows the session; check the outcome before retrying"
+                    ),
+                ));
+            }
             Signal::Event(event) => event,
             _ => return Ok(false),
         };
-        if event.persisted() {
-            state
-                .apply(&event)
-                .map_err(|error| Error::Message(format!("cannot fold session history: {error}")))?;
+        if follow_history(&mut state, &mut history, &event, &input.id, resume)? {
+            return Ok(false);
         }
         let owned = delivered;
-        match delivered_input(&event) {
-            "" => {}
-            id if id == input.id => {
-                delivered = true;
-                UNDELIVERED.store(false, Ordering::Release);
-            }
-            // its turn and answer are not for this script's stdout.
-            _ if delivered => {
-                let why = format!("another input reached the session; {resume} shows it");
-                return Err(Error::Turn("superseded".into(), why));
-            }
-            _ => {}
-        }
+        mark_delivered(&event, &input.id, &mut delivered, resume)?;
         match event.kind.as_str() {
             TYPE_LIVE if !submitted => {
                 submitted = true;
@@ -1807,10 +1813,11 @@ fn follow_turn(
                     return Err(Error::Turn("busy".into(), why));
                 }
                 let mut sent = Ok(());
-                SUBMIT.call_once(|| {
+                guard.call_once(|| {
                     sent = plan_and_submit(client, session, input, plan, bound, resume);
                 });
                 sent?;
+                history.submitted(state.session.incarnation.as_deref());
             }
             ev_protocol::TYPE_CHILD_ACTIVITY => {
                 if let Some(activity) = &event.child_activity {
@@ -1851,6 +1858,52 @@ fn follow_turn(
         }
     })?;
     ended
+}
+
+fn mark_delivered(
+    event: &ev_protocol::Event,
+    input: &str,
+    delivered: &mut bool,
+    resume: &str,
+) -> Result<()> {
+    match delivered_input(event) {
+        "" => {}
+        id if id == input => {
+            *delivered = true;
+            UNDELIVERED.store(false, Ordering::Release);
+        }
+        // its turn and answer are not for this script's stdout.
+        _ if *delivered => {
+            let why = format!("another input reached the session; {resume} shows it");
+            return Err(Error::Turn("superseded".into(), why));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Folds and recognizes replay before attributing events to the submitted input.
+fn follow_history(
+    state: &mut ev_protocol::State,
+    history: &mut crate::turn::History,
+    event: &ev_protocol::Event,
+    input: &str,
+    resume: &str,
+) -> Result<bool> {
+    if event.persisted() {
+        state
+            .apply(event)
+            .map_err(|error| Error::Message(format!("cannot fold session history: {error}")))?;
+    }
+    if history.replaying(event, state, input).map_err(|reason| {
+        Error::Turn(
+            "reset".into(),
+            format!("{reason}; {resume} shows the session; check the outcome before retrying"),
+        )
+    })? {
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Enters Plan mode, with `plan`, and then submits `input`. Plan mode is
@@ -2471,9 +2524,14 @@ mod turn_tests {
             text: "Fix issue".into(),
             ..Input::default()
         };
-        follow_turn(client, "abc", &input, plan, "ev resume abc", bound, |_| {
-            Ok(())
-        })
+        follow_turn(
+            client,
+            "abc",
+            (&input, plan, &Once::new()),
+            "ev resume abc",
+            bound,
+            |_| Ok(()),
+        )
     }
 
     /// A replay of an idle session, or of one whose turn got in first,
@@ -2529,6 +2587,69 @@ mod turn_tests {
                 "control.claim",
                 "GET /v1/sessions/abc/events?after=0",
                 "planning.set"
+            ]
+        );
+    }
+
+    #[test]
+    fn restart_emits_each_answer_once() {
+        let header = "{\"seq\":1,\"time\":\"2026-10-31T00:00:00Z\",\"type\":\"session\",\"session\":{\"id\":\"abc\",\"cwd\":\"/\",\"incarnation\":\"original\"}}\n";
+        let body = r#"{"seq":2,"time":"2026-10-31T00:00:01Z","type":"input","input":{"id":"mine","mode":"queue","text":"Fix issue"}}
+    {"seq":3,"time":"2026-10-31T00:00:02Z","type":"turn.start","turn_start":{"id":"turn"}}
+    {"seq":4,"time":"2026-10-31T00:00:03Z","type":"message","message":{"role":"user","input":"mine","text":"Fix issue"}}
+    {"seq":5,"time":"2026-10-31T00:00:04Z","type":"message","message":{"role":"assistant","text":"first"}}
+    "#;
+        let end = r#"{"seq":6,"time":"2026-10-31T00:00:05Z","type":"message","message":{"role":"assistant","text":"second"}}
+    {"seq":7,"time":"2026-10-31T00:00:06Z","type":"turn.end","turn_end":{"id":"turn","status":"done"}}
+    "#;
+        let live = "{\"type\":\"live\",\"time\":\"2026-10-31T00:00:00Z\"}\n";
+        let stream = |lineage: &str, body: &str| {
+            reply("200 OK", body).replacen(
+                "Content-Length:",
+                &format!("X-Ev-Lineage: {lineage}\r\nContent-Length:"),
+                1,
+            )
+        };
+        let original = format!("{header}{body}");
+        let (client, requests, server) = recorded(vec![
+            reply("200 OK", "{}"),
+            stream("old", &format!("{header}{live}{body}")),
+            reply(
+                "200 OK",
+                r#"{"seq":2,"input":{"id":"mine","seq":2},"lineage":"old"}"#,
+            ),
+            stream("new", ""),
+            stream("new", &format!("{original}{end}")),
+        ]);
+        let mut answers = vec![];
+        let input = Input {
+            id: "mine".into(),
+            text: "Fix issue".into(),
+            mode: "queue".into(),
+            ..Default::default()
+        };
+        let result = follow_turn(
+            &client,
+            "abc",
+            (&input, false, &Once::new()),
+            "resume",
+            Some(Duration::from_secs(3)),
+            |event| {
+                if let Some(text) = crate::turn::final_text(event) {
+                    answers.push(text.into_owned());
+                }
+                Ok(())
+            },
+        );
+        result.unwrap();
+        assert_eq!(answers, ["first", "second"]);
+        server.join().unwrap();
+        let requests: Vec<_> = requests.try_iter().collect();
+        assert_eq!(
+            requests[3..],
+            [
+                "GET /v1/sessions/abc/events?after=5",
+                "GET /v1/sessions/abc/events?after=0"
             ]
         );
     }

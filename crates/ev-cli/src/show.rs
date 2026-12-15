@@ -280,7 +280,9 @@ impl History {
         let mut failed = None;
         client.follow(session, 0, |signal| {
             let pushed = match signal {
-                Signal::Connected | Signal::KeepAlive => return ControlFlow::Continue(()),
+                Signal::Connected | Signal::KeepAlive | Signal::Lineage(_) => {
+                    return ControlFlow::Continue(());
+                }
                 Signal::Event(event) if event.kind == TYPE_LIVE => return ControlFlow::Break(()),
                 Signal::Event(event) => history.push(event),
                 Signal::Lost(why) => Err(format!("lost the session's events: {why}")),

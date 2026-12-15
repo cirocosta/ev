@@ -7061,6 +7061,18 @@ async fn planning_guarded_post_checks_journal_mode_and_input_identity() {
     let owner = app.sessions.get(id).unwrap();
     let before = owner.last_seq();
     assert_eq!(held.await.status(), StatusCode::CONFLICT);
+    let bypass = json!({"type":"input.submit_plan","lineage":receipt["lineage"],"allow_plan_off":true,"input":input}).to_string();
+    assert_eq!(
+        request(app.clone(), "POST", &path, &bypass).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let staged_on = json!({"type":"input.submit_plan","lineage":receipt["lineage"],"expected_planning":true,"input":input}).to_string();
+    assert_eq!(
+        request(app.clone(), "POST", &path, &staged_on)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
     assert_eq!(owner.last_seq(), before);
     assert_eq!(
         request(app.clone(), "POST", &path, on).await.status(),
@@ -7072,7 +7084,9 @@ async fn planning_guarded_post_checks_journal_mode_and_input_identity() {
         StatusCode::CONFLICT
     );
     assert_eq!(
-        request(app.clone(), "POST", &path, &guarded).await.status(),
+        request(app.clone(), "POST", &path, &staged_on)
+            .await
+            .status(),
         StatusCode::OK
     );
     // The fixture has no model, so withdraw the queued input before switching.
@@ -7094,13 +7108,67 @@ async fn planning_guarded_post_checks_journal_mode_and_input_identity() {
         request(app.clone(), "POST", &path, off).await.status(),
         StatusCode::OK
     );
+    let before = owner.last_seq();
     assert_eq!(
-        request(app.clone(), "POST", &path, &guarded).await.status(),
+        request(app.clone(), "POST", &path, &staged_on)
+            .await
+            .status(),
         StatusCode::OK
     );
+    let altered = staged_on.replace("\"draft\"", "\"different draft\"");
+    assert_eq!(
+        request(app.clone(), "POST", &path, &altered).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(owner.last_seq(), before);
     assert_eq!(
         request(app.clone(), "POST", &path, &wrong).await.status(),
         StatusCode::CONFLICT
+    );
+    let staged = json!({"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","text":"staged after leaving Plan","mode":"queue"});
+    let post = |lineage: &Value| {
+        json!({"type":"input.submit_plan","lineage":lineage,"expected_planning":false,"input":staged})
+            .to_string()
+    };
+    let before = owner.last_seq();
+    assert_eq!(
+        request(app.clone(), "POST", &path, &post(&json!("replacement")))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(owner.last_seq(), before);
+    let staged = post(&receipt["lineage"]);
+    // The client staged this draft for Go, but Plan was reselected before admission.
+    assert_eq!(
+        request(app.clone(), "POST", &path, on).await.status(),
+        StatusCode::OK
+    );
+    let before = owner.last_seq();
+    assert_eq!(
+        request(app.clone(), "POST", &path, &staged).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(owner.last_seq(), before);
+    assert_eq!(
+        request(app.clone(), "POST", &path, off).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "POST", &path, &staged).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "POST", &path, &staged).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        owner
+            .events()
+            .iter()
+            .filter(|event| event["input"]["id"] == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+            .count(),
+        1
     );
     let mut ordinary = input.clone();
     ordinary["id"] = json!("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");

@@ -41,12 +41,12 @@ fn change_planning(
 ) -> bool {
     if let Some(why) = busy {
         composer.say(why);
-    } else if composer.sending() || saving {
+    } else if composer.sending() || composer.planning_request_waiting() || saving {
         composer.say("Wait for pending saves and messages before changing Plan mode");
     } else {
         composer.claim_if_needed(hub, key);
         let id = hub.request(key, Cmd::Planning { enabled });
-        composer.aim_request(id, "change Plan mode", Aim::Plan);
+        composer.planning_request(id, enabled);
         return true;
     }
     false
@@ -91,8 +91,22 @@ fn what(command: Command) -> &'static str {
 impl Desk {
     /// Runs `command` (with `value`, the choice that came with its chip)
     /// for the open session.
-    #[allow(clippy::too_many_lines)] // one arm for every command
     pub(crate) fn run_slash_at(&mut self, tab_index: usize, command: Command, value: Option<&str>) {
+        self.run_slash(tab_index, command, value, false);
+    }
+
+    pub(crate) fn run_slash_staging_plan_at(&mut self, tab_index: usize) {
+        self.run_slash(tab_index, Command::Plan, None, true);
+    }
+
+    #[allow(clippy::too_many_lines)] // one arm for every command
+    fn run_slash(
+        &mut self,
+        tab_index: usize,
+        command: Command,
+        value: Option<&str>,
+        stage_plan: bool,
+    ) {
         if command == Command::Voice {
             self.slash_voice(tab_index, value);
             return;
@@ -139,9 +153,14 @@ impl Desk {
         let key = tab.key.clone();
         let (running, busy) = {
             let snap = tab.data.facts();
-            (snap.running, snap.facts.planning_busy)
+            (snap.running, snap.facts.planning_selection_blocker)
         };
         let composer = &mut tab.data.composer;
+        if command == Command::Goal && composer.planning_request_waiting() {
+            composer.say("Wait for Plan mode confirmation before changing the goal");
+            self.again = true;
+            return;
+        }
         // another client's control: the first Enter arms, the second runs;
         // typing `/plan` is the ask itself, and takes control at once
         if command.needs_control()
@@ -188,7 +207,11 @@ impl Desk {
                             turn: String::new(),
                         },
                     );
-                    composer.slash_request(id, "stop the turn");
+                    if composer.planning_request_waiting() {
+                        composer.stop_sent(id);
+                    } else {
+                        composer.slash_request(id, "stop the turn");
+                    }
                 }
                 (Command::Goal, Some(objective)) => {
                     composer.claim_if_needed(hub, &key);
@@ -198,7 +221,11 @@ impl Desk {
                 // `/plan` enters Plan mode; the Plan line's Leave sends "off"
                 (Command::Plan, value) => {
                     let enabled = value != Some("off");
-                    if !change_planning(composer, hub, &key, busy, saving, enabled) {
+                    if change_planning(composer, hub, &key, busy, saving, enabled) {
+                        if stage_plan {
+                            composer.stage_planning_send();
+                        }
+                    } else {
                         composer.set_aim(None);
                     }
                 }

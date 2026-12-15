@@ -51,6 +51,41 @@ fn test_app() -> App {
         client_id: "test-client".into(),
     }
 }
+
+#[test]
+fn reset_rebuilds_history_and_keeps_new_or_changed_display() {
+    let app = test_app();
+    let session = serde_json::json!({"seq":1,"time":"2026-10-23T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/tmp","settings":{}}});
+    let turn = serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"turn.start","turn_start":{"id":"turn"}});
+    let message = |seq, text| serde_json::json!({"seq":seq,"time":"2026-10-23T00:00:00Z","type":"message","message":{"role":"user","text":text}});
+    for changed in [false, true] {
+        let mut ui = test_ui(&app);
+        ui.event(serde_json::from_value(session.clone()).unwrap())
+            .unwrap();
+        ui.live = true;
+        ui.event(serde_json::from_value(turn.clone()).unwrap())
+            .unwrap();
+        ui.event(serde_json::from_value(message(3, "original")).unwrap())
+            .unwrap();
+        ui.update(Update::Follow(Signal::Reset)).unwrap();
+        ui.event(serde_json::from_value(session.clone()).unwrap())
+            .unwrap();
+        ui.event(serde_json::from_value(turn.clone()).unwrap())
+            .unwrap();
+        ui.event(
+            serde_json::from_value(message(3, if changed { "replacement" } else { "original" }))
+                .unwrap(),
+        )
+        .unwrap();
+        ui.event(serde_json::from_value(message(4, "new output")).unwrap())
+            .unwrap();
+        let replay = ui.replay.take_text("abc").join("\n");
+        assert!(replay.contains("new output"), "{replay}");
+        assert_eq!(replay.contains("replacement"), changed, "{replay}");
+        assert!(!replay.contains("original"), "{replay}");
+        assert_eq!(ui.state.last_seq, 4);
+    }
+}
 // Each marker runs after all earlier jobs on its own FIFO. Any extra request
 // must reach the listener before its lane can finish.
 fn drained(
@@ -1609,6 +1644,156 @@ fn idle_escape_with_a_running_child_never_sends_an_unconditional_interrupt() {
 }
 
 #[test]
+fn planning_receipt_orders_normal_send_and_explicit_steer() {
+    let app = test_app();
+    for (ack_first, next_open, explicit, staged) in [
+        (true, false, false, false),
+        (false, false, false, false),
+        (false, true, false, false),
+        (true, false, true, false),
+        (true, false, false, true),
+        (false, true, false, true),
+    ] {
+        let mut ui = test_ui(&app);
+        let (reports, finished) = mpsc::sync_channel(8);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        let mut event = |seq, kind: &str, payload| {
+            let mut frame =
+                serde_json::json!({"seq":seq,"time":"2026-10-23T00:00:00Z","type":kind});
+            frame[kind.replace('.', "_")] = payload;
+            ui.event(serde_json::from_value(frame).unwrap()).unwrap();
+        };
+        event(1, "session", serde_json::json!({"id":"abc","cwd":"/tmp"}));
+        event(2, "turn.start", serde_json::json!({"id":"turn-a"}));
+        ui.live = true;
+        ui.lineage = Some("journal".into());
+        let receipt = Update::PlanningAccepted(
+            ev_protocol::command::Accepted {
+                seq: 3,
+                lineage: Some("journal".into()),
+                ..Default::default()
+            },
+            true,
+        );
+        if staged {
+            ui.planning_waiting = true;
+            ui.recover_draft("draft");
+            ui.send_line("draft".into(), "steer").unwrap();
+            assert!(finished.try_recv().is_err());
+            assert_eq!(&*ui.draft, "draft");
+        }
+        if ack_first {
+            ui.update(receipt).unwrap();
+        } else {
+            ui.event(serde_json::from_str(r#"{"seq":3,"time":"2026-10-23T00:00:00Z","type":"planning","planning":{"enabled":true}}"#).unwrap()).unwrap();
+            if next_open {
+                ui.event(serde_json::from_str(r#"{"seq":4,"time":"2026-10-23T00:00:00Z","type":"turn.end","turn_end":{"id":"turn-a","status":"done"}}"#).unwrap()).unwrap();
+                ui.event(serde_json::from_str(r#"{"seq":5,"time":"2026-10-23T00:00:00Z","type":"turn.start","turn_start":{"id":"turn-b"}}"#).unwrap()).unwrap();
+            }
+            ui.update(receipt).unwrap();
+        }
+        if !staged {
+            ui.send_line(
+                if explicit { "/steer draft" } else { "draft" }.into(),
+                "steer",
+            )
+            .unwrap();
+        }
+        let Update::Finished(Completion { failure, .. }) = finished
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .update
+        else {
+            panic!("expected input submission");
+        };
+        let input = match failure {
+            Failure::Input(input) if !staged => input,
+            Failure::PlanInput(input, lineage, true) if staged => {
+                assert_eq!(lineage, "journal");
+                input
+            }
+            _ => panic!("wrong input guard"),
+        };
+        assert_eq!(
+            input.mode,
+            if explicit || (next_open && !staged) {
+                "steer"
+            } else {
+                "queue"
+            }
+        );
+        assert_eq!(input.turn.as_deref(), explicit.then_some("turn-a"));
+        assert_eq!(input.text, "draft");
+    }
+}
+
+#[test]
+fn staged_plan_send_keeps_its_guard_after_a_lost_reply() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.lineage = Some("journal".into());
+    let (reports, finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    let next = || match finished
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .update
+    {
+        Update::Finished(Completion { failure, .. }) => failure,
+        _ => panic!("expected input submission"),
+    };
+    ui.planning_waiting = true;
+    ui.recover_draft("draft");
+    ui.send_line("draft".into(), "steer").unwrap();
+    assert!(finished.try_recv().is_err());
+    ui.update(Update::PlanningAccepted(
+        ev_protocol::command::Accepted {
+            seq: 0,
+            lineage: Some("journal".into()),
+            ..Default::default()
+        },
+        false,
+    ))
+    .unwrap();
+    let first = next();
+    let Failure::PlanInput(ref input, ref lineage, false) = first else {
+        panic!("expected the Go selection, independent of the feed");
+    };
+    assert_eq!(lineage, "journal");
+    let id = input.id.clone();
+    ui.failed(&Error::Message("response lost".into()), first)
+        .unwrap();
+    assert_eq!(&*ui.draft, "draft");
+    ui.turn = "turn-a".into();
+    ui.send_line("/steer draft".into(), "steer").unwrap();
+    assert!(
+        finished.try_recv().is_err(),
+        "explicit steer must not replace an uncertain staged queue"
+    );
+    assert_eq!(&*ui.draft, "draft");
+    ui.send_line("draft".into(), "queue").unwrap();
+    let retry = next();
+    assert!(
+        matches!(&retry, Failure::PlanInput(input, lineage, false) if input.id == id && lineage == "journal")
+    );
+    ui.failed(
+        &Error::Client(ev_client::Error::Refused {
+            status: 409,
+            code: "conflict".into(),
+            text: "Plan selection changed".into(),
+        }),
+        retry,
+    )
+    .unwrap();
+    assert_eq!(&*ui.draft, "draft");
+    ui.send_line("draft".into(), "queue").unwrap();
+    assert!(
+        matches!(next(), Failure::PlanInput(input, lineage, false) if input.id == id && lineage == "journal")
+    );
+}
+
+#[test]
 fn escape_keeps_the_turn_it_saw_without_holding_message_input() {
     use crossterm::event::KeyCode;
     let app = test_app();
@@ -2828,6 +3013,9 @@ fn an_uncertain_input_keeps_its_id_across_a_full_reset() {
             assert!(ui.queued_here.is_empty());
         } else {
             assert_eq!(ui.unconfirmed, vec![(id.clone(), "notes".into())]);
+            assert!(!ui.queued_here.contains(&id));
+            assert_eq!(&*ui.draft, "notes");
+            ui.submit("notes", "queue").unwrap();
             assert!(ui.queued_here.contains(&id));
         }
         assert_eq!(&*ui.draft, if recorded { "notes" } else { "" });
@@ -4123,7 +4311,7 @@ fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {
     );
     let worker = std::thread::spawn(move || {
         let mut posts = Vec::new();
-        while posts.len() < 7 {
+        while posts.len() < 3 {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -4153,14 +4341,12 @@ fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {
             } else {
                 assert!(head.starts_with("POST /v1/sessions/abc/commands "));
                 posts.push(body);
-                // the client retries the 503 twice before the terminal
-                // sees it.
                 match posts.len() {
-                    4..=6 => Some((
+                    2 => Some((
                         "503 Service Unavailable",
                         r#"{"code":"unavailable","error":"storage outcome unresolved"}"#,
                     )),
-                    7 => Some((
+                    3 => Some((
                         "409 Conflict",
                         r#"{"code":"conflict","error":"review again"}"#,
                     )),
@@ -4265,15 +4451,41 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
             ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
                 .unwrap();
         }
-        assert!(
-            ui.retry_input.is_none(),
-            "a definitive refusal must permit a newly presented revision"
+        assert_eq!(
+            ui.retry_input.as_ref(),
+            Some(&attempted),
+            "a later refusal cannot resolve an earlier lost reply"
         );
+        assert_implementation_forget(&mut ui, &attempted);
         assert_eq!(
             worker.join().unwrap().implementation.unwrap().content,
             "# Accepted"
         );
     }
+}
+
+fn assert_implementation_forget(ui: &mut Ui<'_>, attempted: &Input) {
+    ui.send_line("/plan implement forget".into(), "steer")
+        .unwrap();
+    assert_eq!(
+        ui.retry_input.as_ref(),
+        Some(attempted),
+        "first forget warns before abandoning"
+    );
+    ui.send_line("/status".into(), "steer").unwrap();
+    ui.send_line("/plan implement forget".into(), "steer")
+        .unwrap();
+    assert_eq!(
+        ui.retry_input.as_ref(),
+        Some(attempted),
+        "another action cancels confirmation"
+    );
+    ui.send_line("/plan implement forget".into(), "steer")
+        .unwrap();
+    assert!(
+        ui.retry_input.is_none(),
+        "second forget deliberately abandons the retry"
+    );
 }
 
 /// A server that answers one command and optionally a catalog lookup.
@@ -4635,4 +4847,244 @@ fn an_unstarted_human_shell_and_an_ordinary_discard_remain_visible() {
             "{shown}"
         );
     }
+}
+
+#[test]
+fn newer_plan_selection_cannot_release_draft_on_older_receipt() {
+    for outcome in ["refused", "lost", "accepted"] {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        let (reports, updates) = mpsc::sync_channel(8);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        for (seq, kind, payload) in [
+            (1, "session", serde_json::json!({"id":"abc","cwd":"/tmp"})),
+            (2, "turn.start", serde_json::json!({"id":"turn-a"})),
+        ] {
+            let mut event =
+                serde_json::json!({"seq":seq,"time":"2026-10-23T00:00:00Z","type":kind});
+            event[kind.replace('.', "_")] = payload;
+            ui.event(serde_json::from_value(event).unwrap()).unwrap();
+        }
+        ui.live = true;
+        ui.lineage = Some("journal".into());
+        ui.update(Update::PlanningAccepted(
+            ev_protocol::command::Accepted {
+                seq: 3,
+                lineage: Some("journal".into()),
+                ..Default::default()
+            },
+            true,
+        ))
+        .unwrap();
+        assert!(ui.planning_receipt.is_some());
+        ui.send_line("/plan off".into(), "steer").unwrap();
+        assert!(ui.planning_waiting);
+        ui.recover_draft("draft");
+        ui.send_line("draft".into(), "steer").unwrap();
+        ui.update(Update::Follow(Signal::Event(Box::new(serde_json::from_str(r#"{"seq":3,"time":"2026-10-23T00:00:00Z","type":"planning","planning":{"enabled":true}}"#).unwrap())))).unwrap();
+        assert!(
+            ui.unconfirmed.is_empty(),
+            "older receipt must not release the draft"
+        );
+        assert_eq!(&*ui.draft, "draft");
+        if outcome == "accepted" {
+            ui.update(Update::PlanningAccepted(
+                ev_protocol::command::Accepted {
+                    seq: 4,
+                    lineage: Some("journal".into()),
+                    ..Default::default()
+                },
+                false,
+            ))
+            .unwrap();
+            assert_eq!(ui.unconfirmed.len(), 1);
+            assert_eq!(&*ui.draft, "");
+        } else {
+            let error = if outcome == "refused" {
+                Error::Client(ev_client::Error::Refused {
+                    status: 409,
+                    code: "conflict".into(),
+                    text: "refused".into(),
+                })
+            } else {
+                Error::Message("reply lost".into())
+            };
+            ui.failed(&error, Failure::Planning).unwrap();
+            assert_eq!(ui.unconfirmed, []);
+            assert_eq!(&*ui.draft, "draft");
+        }
+        drop(ui);
+        drop(updates);
+    }
+}
+
+#[test]
+fn uncertain_input_never_changes_intent_under_a_fresh_id() {
+    for (original_mode, turn, requested) in [
+        ("queue", None, "bound-steer"),
+        ("steer", Some("turn-a"), "queue"),
+    ] {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        let (reports, updates) = mpsc::sync_channel(8);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        ui.turn = "turn-a".into();
+        let original = Input {
+            id: "old-id".into(),
+            text: "draft".into(),
+            mode: original_mode.into(),
+            turn: turn.map(Into::into),
+            ..Default::default()
+        };
+        ui.unconfirmed
+            .push((original.id.clone(), original.text.clone()));
+        ui.failed(
+            &Error::Message("reply lost".into()),
+            Failure::Input(Box::new(original.clone())),
+        )
+        .unwrap();
+        assert!(
+            !ui.queue_message("draft", requested).unwrap(),
+            "cross-intent send must be held"
+        );
+        assert_eq!(ui.retry_input.as_ref(), Some(&original));
+        assert_eq!(ui.unconfirmed.len(), 1);
+        let retry_mode = if turn.is_some() {
+            "bound-steer"
+        } else {
+            "queue"
+        };
+        assert!(ui.queue_message("draft", retry_mode).unwrap());
+        let Update::Finished(Completion {
+            failure: Failure::Input(input),
+            ..
+        }) = updates.recv_timeout(Duration::from_secs(5)).unwrap().update
+        else {
+            panic!("expected original input retry");
+        };
+        assert_eq!(*input, original);
+        ui.failed(
+            &Error::Client(ev_client::Error::Refused {
+                status: 409,
+                code: "conflict".into(),
+                text: "later refusal".into(),
+            }),
+            Failure::Input(input),
+        )
+        .unwrap();
+        assert_eq!(
+            ui.unconfirmed.len(),
+            1,
+            "a later refusal cannot settle an earlier lost reply"
+        );
+        assert!(!ui.queue_message("draft", requested).unwrap());
+        assert_eq!(ui.retry_input.as_ref(), Some(&original));
+        drop(ui);
+        drop(updates);
+
+        let mut ui = test_ui(&app);
+        let (reports, updates) = mpsc::sync_channel(8);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        ui.turn = "turn-a".into();
+        ui.unconfirmed
+            .push((original.id.clone(), original.text.clone()));
+        ui.failed(
+            &Error::Client(ev_client::Error::Refused {
+                status: 409,
+                code: "conflict".into(),
+                text: "refused".into(),
+            }),
+            Failure::Input(Box::new(original.clone())),
+        )
+        .unwrap();
+        assert!(
+            ui.queue_message("draft", requested).unwrap(),
+            "a definitive refusal permits a new intent"
+        );
+        let Update::Finished(Completion {
+            failure: Failure::Input(input),
+            ..
+        }) = updates.recv_timeout(Duration::from_secs(5)).unwrap().update
+        else {
+            panic!("expected fresh input");
+        };
+        assert_ne!(input.id, original.id);
+        assert_eq!(
+            input.mode,
+            if requested == "queue" {
+                "queue"
+            } else {
+                "steer"
+            }
+        );
+        drop(ui);
+        drop(updates);
+    }
+}
+
+#[test]
+fn first_definitive_plan_queue_refusal_drops_guard() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let (reports, updates) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    let input = Input {
+        id: "old-id".into(),
+        text: "draft".into(),
+        mode: "queue".into(),
+        ..Default::default()
+    };
+    ui.unconfirmed.push((input.id.clone(), input.text.clone()));
+    ui.failed(
+        &Error::Client(ev_client::Error::Refused {
+            status: 409,
+            code: "conflict".into(),
+            text: "refused".into(),
+        }),
+        Failure::PlanInput(Box::new(input), "journal".into(), true),
+    )
+    .unwrap();
+    assert!(ui.retry_input.is_none());
+    assert!(ui.retry_plan_input.is_none());
+    assert_eq!(ui.unconfirmed, []);
+    assert!(ui.queue_message("draft", "queue").unwrap());
+    let Update::Finished(Completion {
+        failure: Failure::Input(input),
+        ..
+    }) = updates.recv_timeout(Duration::from_secs(5)).unwrap().update
+    else {
+        panic!("expected new ordinary input");
+    };
+    assert_ne!(input.id, "old-id");
+    drop(ui);
+    drop(updates);
+}
+
+#[test]
+fn first_definitive_implementation_refusal_releases_retry() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.implementation_pending = true;
+    ui.retry_input = Some(Input {
+        id: "plan-id".into(),
+        text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+        mode: "steer".into(),
+        implementation: Some(ev_protocol::PlanImplementation {
+            version: "v1".into(),
+            content: "plan".into(),
+            goal: true,
+        }),
+        ..Default::default()
+    });
+    ui.failed(
+        &Error::Client(ev_client::Error::Refused {
+            status: 409,
+            code: "conflict".into(),
+            text: "refused".into(),
+        }),
+        Failure::Implementation,
+    )
+    .unwrap();
+    assert!(ui.retry_input.is_none());
+    assert!(!ui.retry_input_uncertain);
 }

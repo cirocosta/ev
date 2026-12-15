@@ -864,6 +864,14 @@ impl Desk {
         tab.data
             .composer
             .set_settings(&snap.facts.provider, &snap.model, &snap.effort);
+        tab.data.composer.reconcile_planning(&snap);
+        if tab
+            .data
+            .composer
+            .resume_planning_send(self.wiring.hub(), &tab.key, &snap)
+        {
+            tab.data.follow_latest();
+        }
         // what answering the approval on the feed's row asks of the reader
         let note = ui.state::<composer::decision::Note>(Id::new("approval-note"));
         let note = note.text(
@@ -880,7 +888,10 @@ impl Desk {
             revision: 0,
         };
         tab.data.set_waits(waits);
-        let planning = snap.facts.planning.as_ref().is_some_and(|p| p.enabled);
+        let planning = snap
+            .facts
+            .planning_pending
+            .unwrap_or_else(|| snap.facts.planning.as_ref().is_some_and(|p| p.enabled));
         let stand = snap
             .facts
             .goal
@@ -899,6 +910,11 @@ impl Desk {
             waiting: &snap.pending,
             keys: &self.keys,
             plan: crate::plan_ops::line(&snap, self.plans.get(&tab.key)),
+            planning_pending: snap.facts.planning_pending,
+            open_turn: snap
+                .open_turn
+                .as_ref()
+                .filter(|_| !snap.human_shell_running),
             voice: cfg!(target_os = "macos") && !crate::voice_ops::live_here(&state, &tab.key),
         };
         let mut voice_act = None;

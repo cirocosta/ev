@@ -114,6 +114,9 @@ pub struct InputCommand {
 #[serde(deny_unknown_fields)]
 pub struct PlanInputCommand {
     pub lineage: String,
+    /// A staged queue must still see this selected mode (including a pending selection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_planning: Option<bool>,
     pub input: InputCommand,
 }
 

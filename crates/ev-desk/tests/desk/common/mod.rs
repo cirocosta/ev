@@ -602,6 +602,8 @@ pub struct Fixture {
     /// Errors for the next commands, front first; empty: accept.
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<ev_live::RequestError>>>,
     title_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::TitleEdit>>>,
+    plan_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::Accepted>>>,
+    plan_queue_error: Arc<std::sync::Mutex<Option<ev_live::RequestError>>>,
     /// The client that controls the session, as the live frame says.
     pub controller: String,
     /// While set, commands wait before they are answered.
@@ -687,6 +689,8 @@ impl Fixture {
             entered: Arc::default(),
             refusals: Arc::default(),
             title_receipt: Arc::default(),
+            plan_receipt: Arc::default(),
+            plan_queue_error: Arc::default(),
             controller: String::new(),
             hold: Arc::default(),
             stall: Arc::default(),
@@ -757,7 +761,10 @@ impl ev_live::Source for Fixture {
         let controller = self.controller.clone();
         let later = Arc::clone(&self.later);
         Box::pin(async move {
-            let mut signals = vec![ev_live::Signal::Connected];
+            let mut signals = vec![
+                ev_live::Signal::Connected,
+                ev_live::Signal::Lineage("fixture".into()),
+            ];
             signals.extend(
                 events
                     .into_iter()
@@ -795,6 +802,7 @@ impl ev_live::Source for Fixture {
         let (commands, refusals) = (Arc::clone(&self.commands), Arc::clone(&self.refusals));
         let (hold, stall) = (Arc::clone(&self.hold), Arc::clone(&self.stall));
         let entered = Arc::clone(&self.entered);
+        let plan_queue_error = Arc::clone(&self.plan_queue_error);
         Box::pin(async move {
             entered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let stalls = |command: &ev_live::Command| {
@@ -804,11 +812,33 @@ impl ev_live::Source for Fixture {
             while hold.load(std::sync::atomic::Ordering::SeqCst) || stalls(&command) {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
+            let plan_queue = matches!(command, ev_live::Command::PlanQueue { .. });
             commands.lock().expect("commands").push(command);
+            if plan_queue
+                && let Some(error) = plan_queue_error.lock().expect("plan queue error").take()
+            {
+                return Err(error);
+            }
             match refusals.lock().expect("refusals").pop_front() {
                 Some(error) => Err(error),
                 None => Ok(()),
             }
+        })
+    }
+
+    fn request_planning(
+        &self,
+        session: SessionKey,
+        enabled: bool,
+    ) -> ev_live::BoxFuture<
+        'static,
+        Result<Option<ev_protocol::command::Accepted>, ev_live::RequestError>,
+    > {
+        let receipt = Arc::clone(&self.plan_receipt);
+        let answer = self.request(session, ev_live::Command::Planning { enabled });
+        Box::pin(async move {
+            answer.await?;
+            Ok(receipt.lock().expect("plan receipt").take())
         })
     }
 
@@ -1137,6 +1167,8 @@ pub struct Bus {
     pub entered: Arc<std::sync::atomic::AtomicUsize>,
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<ev_live::RequestError>>>,
     title_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::TitleEdit>>>,
+    plan_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::Accepted>>>,
+    plan_queue_error: Arc<std::sync::Mutex<Option<ev_live::RequestError>>>,
     pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
     pub blobs: Blobs,
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
@@ -1369,6 +1401,18 @@ impl Bus {
         self.fail(ev_live::RequestError::new(why));
     }
 
+    pub fn fail_plan_queue(&self, error: ev_live::RequestError) {
+        *self.plan_queue_error.lock().expect("plan queue error") = Some(error);
+    }
+
+    pub fn plan_receipt(&self, seq: u64, lineage: &str) {
+        *self.plan_receipt.lock().expect("plan receipt") = Some(ev_protocol::command::Accepted {
+            seq,
+            lineage: Some(lineage.into()),
+            ..Default::default()
+        });
+    }
+
     pub fn title_receipt(&self, title: ev_protocol::command::TitleEdit) {
         *self.title_receipt.lock().expect("title receipt") = Some(title);
     }
@@ -1551,6 +1595,8 @@ impl Rig {
             entered: Arc::clone(&fixture.entered),
             refusals: Arc::clone(&fixture.refusals),
             title_receipt: Arc::clone(&fixture.title_receipt),
+            plan_receipt: Arc::clone(&fixture.plan_receipt),
+            plan_queue_error: Arc::clone(&fixture.plan_queue_error),
             later: Arc::clone(&fixture.later),
             blobs: Arc::clone(&fixture.blobs),
             facts: Arc::clone(&fixture.facts),

@@ -108,12 +108,7 @@ impl Session {
             )));
         }
         if matches!(action, "set" | "resume")
-            && owner
-                .state
-                .view
-                .planning
-                .as_ref()
-                .is_some_and(|p| p.enabled)
+            && (owner.state.view.planning_enabled() || owner.state.view.planning_selected())
         {
             return Err(SessionError::conflict(
                 "leave planning mode before starting a goal",

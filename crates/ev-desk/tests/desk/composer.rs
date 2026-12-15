@@ -1731,3 +1731,50 @@ fn a_loose_id_the_hub_has_not_published_yet_is_acknowledged_once() {
         None,
     );
 }
+
+#[test]
+fn uncertain_input_mode_changes_never_create_a_new_request() {
+    for (first_queue, accepted) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+        bus.fail(ev_live::RequestError::Uncertain("reply lost".into()));
+        rig.cmd('l', code::L);
+        rig.type_text("draft");
+        if first_queue {
+            rig.key(Key::Enter, Modifiers::META, code::RETURN);
+        } else {
+            rig.enter(false);
+        }
+        settle_sent(&mut rig, &bus, 1);
+        rig.answers_consumed();
+        let first = bus.sent()[0].clone();
+        if accepted {
+            let Command::Submit { id, .. } = &first else {
+                panic!("expected ordinary input");
+            };
+            let mode = if first_queue { "queue" } else { "steer" };
+            bus.append(&format!(r#"{{"seq":5,"time":"2026-10-18T10:00:01Z","type":"input","input":{{"id":"{id}","mode":"{mode}","text":"draft"}}}}"#));
+            rig.settle("input recorded", |desk| {
+                desk.feed().unwrap().facts().seq >= 5
+            });
+        }
+        if first_queue {
+            rig.enter(false);
+        } else {
+            rig.key(Key::Enter, Modifiers::META, code::RETURN);
+        }
+        rig.pump();
+        assert_eq!(
+            bus.sent().len(),
+            1,
+            "a different send mode must not replace an uncertain input"
+        );
+        rig.click_label(if first_queue {
+            "Retry queue"
+        } else {
+            "Retry steer"
+        });
+        rig.pump();
+        settle_sent(&mut rig, &bus, 2);
+        assert_eq!(bus.sent()[1], first);
+    }
+}

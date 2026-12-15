@@ -379,6 +379,8 @@ impl Journal {
                 self.emit_now(out);
             }
             Command::Submit { text, id, mode, .. } => self.submit(id, text, mode, out),
+            Command::PlanQueue { text, id, .. } => self.submit(id, text, SubmitMode::Queue, out),
+            Command::Steer { text, id, .. } => self.submit(id, text, SubmitMode::Steer, out),
             Command::Shell { .. } => {
                 return Err("the demonstration cannot run shell commands".into());
             }
@@ -469,9 +471,7 @@ impl Journal {
         Ok(())
     }
 
-    /// A switch of Plan mode, as the server records it (refused while a
-    /// turn is open or an input waits), or the handoff of a plan, which
-    /// reads as the input it is.
+    /// A Plan mode selection, or the idle handoff of a plan as input.
     fn planning(
         &mut self,
         command: Command,
@@ -481,20 +481,17 @@ impl Journal {
         let enabled = match command {
             Command::Planning { enabled } => enabled,
             Command::ImplementPlan { id, .. } => {
+                if !matches!(self.step, Step::Session | Step::Input | Step::TurnStart)
+                    || !self.queued.is_empty()
+                {
+                    return Err("Plan mode requires an idle, open session; stop or finish pending work first".into());
+                }
                 let text = ev_protocol::IMPLEMENT_PLAN_TEXT.into();
                 self.submit(id, text, SubmitMode::Steer, out);
                 return Ok(());
             }
             _ => return Ok(()),
         };
-        if !matches!(self.step, Step::Session | Step::Input | Step::TurnStart)
-            || !self.queued.is_empty()
-        {
-            return Err(
-                "Plan mode requires an idle, open session; stop or finish pending work first"
-                    .into(),
-            );
-        }
         let mut event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
             "type": "planning", "planning": {"enabled": enabled, "client": client}}));
         self.seq += 1;

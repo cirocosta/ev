@@ -182,7 +182,12 @@ pub(crate) fn command(call: &Call) -> Reply {
         Command::Claim(_) => session.claim(client)?,
         Command::Input(input) => session.submit(client, input.into())?,
         Command::PlanInput(plan) => {
-            session.submit_plan_input(client, plan.input.into(), &plan.lineage)?;
+            session.submit_plan_input(
+                client,
+                plan.input.into(),
+                &plan.lineage,
+                plan.expected_planning,
+            )?;
         }
         Command::Shell(shell) => session.submit_shell(client, shell)?,
         Command::Discard(discard) => session.discard(client, &discard.input)?,
