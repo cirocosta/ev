@@ -320,13 +320,13 @@ pub(crate) fn recorded(
 }
 
 fn check_resubmitted_input(recorded: &Value, input: &Input, plan_only: bool) -> Result<()> {
-    if plan_only && recorded["plan_only"] != true {
-        return Err(SessionError::conflict(
+    if (recorded["plan_only"] == true) != plan_only {
+        return Err(input_id_conflict(
             "this input id belongs to a different Plan input request",
         ));
     }
     if text(recorded, "id") != input.id {
-        return Err(SessionError::conflict(
+        return Err(input_id_conflict(
             "this input id already names a different request",
         ));
     }
@@ -336,7 +336,7 @@ fn check_resubmitted_input(recorded: &Value, input: &Input, plan_only: bool) -> 
         recorded.text.clone_from(&input.text);
     }
     if recorded.from == ev_protocol::INPUT_FROM_HUMAN_SHELL {
-        return Err(SessionError::conflict(
+        return Err(input_id_conflict(
             "this input id already names a shell command",
         ));
     }
@@ -349,9 +349,16 @@ fn check_resubmitted_input(recorded: &Value, input: &Input, plan_only: bool) -> 
         saved.height = sent.height;
     }
     if recorded != *input {
-        return Err(SessionError::conflict(
+        return Err(input_id_conflict(
             "this input id was already submitted with other content; use a new id",
         ));
     }
     Ok(())
+}
+
+fn input_id_conflict(message: &str) -> SessionError {
+    SessionError {
+        reason: Some("input_id_conflict"),
+        ..SessionError::conflict(message)
+    }
 }
