@@ -19,12 +19,15 @@ struct FirstInput: Codable, Hashable {
     /// the moment the session exists, so an app ended before the upload
     /// still has them to offer.
     var photos: [StagedPhoto] = []
+    /// The life this input was first submitted to, if guarded.
+    var expectedIncarnation: String?
 
-    init(id: String, text: String, attachments: [Attachment] = [], photos: [StagedPhoto] = []) {
+    init(id: String, text: String, attachments: [Attachment] = [], photos: [StagedPhoto] = [], expectedIncarnation: String? = nil) {
         self.id = id
         self.text = text
         self.attachments = attachments
         self.photos = photos
+        self.expectedIncarnation = expectedIncarnation
     }
 
     /// A file kept before images could be attached has none.
@@ -34,6 +37,7 @@ struct FirstInput: Codable, Hashable {
         text = try c.decode(String.self, forKey: .text)
         attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
         photos = try c.decodeIfPresent([StagedPhoto].self, forKey: .photos) ?? []
+        expectedIncarnation = try c.decodeIfPresent(String.self, forKey: .expectedIncarnation)
     }
 
     /// Nothing to send: no words, and no image either way.
@@ -138,14 +142,29 @@ actor FirstInputs {
     /// file still holds that input, not a newer start's.
     func attach(_ attachments: [Attachment], to id: String, at ref: SessionRef) throws {
         guard let kept = stored(ref), kept.input.id == id else { return }
-        let input = FirstInput(id: id, text: kept.input.text, attachments: attachments)
+        let input = FirstInput(id: id, text: kept.input.text, attachments: attachments, expectedIncarnation: kept.input.expectedIncarnation)
         try keep(input, for: ref, now: kept.at, pairing: kept.pairing)
+    }
+
+    /// Persist the guard before the first request can leave the phone.
+    func pin(_ incarnation: String, input id: String, at ref: SessionRef, pairing: String) throws {
+        guard var kept = stored(ref), kept.pairing == pairing, kept.input.id == id,
+              kept.input.expectedIncarnation == nil || kept.input.expectedIncarnation == incarnation
+        else { throw EvError(status: 0, code: "first_input_changed", message: "Could not keep the first message's session identity") }
+        var input = kept.input
+        input.expectedIncarnation = incarnation
+        kept = Kept(server: kept.server, session: kept.session, input: input, at: kept.at, pairing: kept.pairing)
+        try keep(kept.input, for: ref, now: kept.at, pairing: kept.pairing)
     }
 
     /// The input `id` of the session at `ref` needs keeping no more: the
     /// server has it, refused it, or the person has it back. Its file
     /// goes only if it still holds that input, not a newer start's.
-    func settle(_ id: String, at ref: SessionRef) async {
+    func settle(_ id: String, at ref: SessionRef, expectedIncarnation: String? = nil) async {
+        if let expectedIncarnation {
+            guard let kept = stored(ref), kept.input.id == id,
+                  kept.input.expectedIncarnation == expectedIncarnation else { return }
+        }
         // a photo start handed off as this input is done with as well:
         // after a relaunch it is not offered again under the same id.
         // a start that could not be retired keeps this input on disk as
@@ -154,7 +173,8 @@ actor FirstInputs {
             return
         }
         guard let data = try? Data(contentsOf: file(for: ref)),
-              let kept = try? JSONDecoder().decode(Kept.self, from: data), kept.input.id == id
+              let kept = try? JSONDecoder().decode(Kept.self, from: data), kept.input.id == id,
+              expectedIncarnation.map({ kept.input.expectedIncarnation == $0 }) ?? true
         else { return }
         try? FileManager.default.removeItem(at: file(for: ref))
     }

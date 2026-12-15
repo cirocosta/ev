@@ -6,10 +6,14 @@ import Foundation
 public enum Command: Encodable, Sendable {
 
     case claimControl
+    case claimControlGuarded(expectedIncarnation: String)
     /// `turn` names the running turn a steering input is for; the server
     /// refuses it with `409` once that turn has ended.
     case submit(id: String, text: String, mode: InputMode, attachments: [Attachment] = [], turn: String? = nil)
     case submitPlan(id: String, text: String, mode: InputMode, attachments: [Attachment], turn: String?, lineage: String)
+    /// Use only with a server advertising `session-inputs-v1`.
+    case submitGuarded(id: String, text: String, mode: InputMode, attachments: [Attachment] = [], turn: String? = nil, expectedIncarnation: String)
+    case submitPlanGuarded(id: String, text: String, mode: InputMode, attachments: [Attachment], turn: String?, lineage: String, expectedIncarnation: String)
     case discard(input: String)
     /// `takeControl` takes control only if `turn` still runs, with the
     /// interrupt, under one lock.
@@ -28,8 +32,10 @@ public enum Command: Encodable, Sendable {
     /// Accepts the plan as presented and starts its implementation as a
     /// goal: the exact revision and text that were reviewed.
     case implementPlan(id: String, version: String, content: String)
+    case implementPlanGuarded(id: String, version: String, content: String, expectedIncarnation: String)
     /// Queues feedback only if the same saved proposal still stands.
     case revisePlan(id: String, revision: String, text: String)
+    case revisePlanGuarded(id: String, revision: String, text: String, expectedIncarnation: String)
     /// Sets the session's title; empty resets it to the automatic one.
     /// `revision` is the title revision this client last saw, which the
     /// server checks so one rename does not overwrite another. `request`
@@ -51,6 +57,7 @@ public enum Command: Encodable, Sendable {
         case request = "request_id"
         case planRevision = "plan_revision"
         case takeControl = "take_control"
+        case expectedIncarnation = "expected_incarnation"
     }
 
     private struct SentAttachment: Encodable {
@@ -63,26 +70,25 @@ public enum Command: Encodable, Sendable {
         switch self {
         case .claimControl:
             try c.encode("control.claim", forKey: .type)
+        case let .claimControlGuarded(incarnation):
+            try c.encode("control.claim", forKey: .type)
+            try c.encode(incarnation, forKey: .expectedIncarnation)
         case let .submit(id, text, mode, attachments, turn):
             try c.encode("input.submit", forKey: .type)
-            try c.encode(id, forKey: .id)
-            try c.encode(text, forKey: .text)
-            try c.encode(mode, forKey: .mode)
-            try c.encodeUnlessEmpty(mode == .steer ? turn : nil, forKey: .turn)
-            // the server fills in every field but the name.
-            try c.encodeUnlessEmpty(
-                attachments.map { SentAttachment(ref: $0.ref, name: $0.name) },
-                forKey: .attachments
-            )
+            try Self.encodeInput(&c, id, text, mode, attachments, turn, nil)
         case let .submitPlan(id, text, mode, attachments, turn, lineage):
             try c.encode("input.submit_plan", forKey: .type)
             try c.encode(lineage, forKey: .lineage)
             var input = c.nestedContainer(keyedBy: Keys.self, forKey: .input)
-            try input.encode(id, forKey: .id)
-            try input.encode(text, forKey: .text)
-            try input.encode(mode, forKey: .mode)
-            try input.encodeUnlessEmpty(mode == .steer ? turn : nil, forKey: .turn)
-            try input.encodeUnlessEmpty(attachments.map { SentAttachment(ref: $0.ref, name: $0.name) }, forKey: .attachments)
+            try Self.encodeInput(&input, id, text, mode, attachments, turn, nil)
+        case let .submitGuarded(id, text, mode, attachments, turn, incarnation):
+            try c.encode("input.submit", forKey: .type)
+            try Self.encodeInput(&c, id, text, mode, attachments, turn, incarnation)
+        case let .submitPlanGuarded(id, text, mode, attachments, turn, lineage, incarnation):
+            try c.encode("input.submit_plan", forKey: .type)
+            try c.encode(lineage, forKey: .lineage)
+            var input = c.nestedContainer(keyedBy: Keys.self, forKey: .input)
+            try Self.encodeInput(&input, id, text, mode, attachments, turn, incarnation)
         case let .discard(input):
             try c.encode("input.discard", forKey: .type)
             try c.encode(input, forKey: .input)
@@ -112,9 +118,21 @@ public enum Command: Encodable, Sendable {
         case let .setPlanning(enabled):
             try c.encode("planning.set", forKey: .type)
             try c.encode(enabled, forKey: .enabled)
-        case .setGoal, .pauseGoal, .resumeGoal, .clearGoal, .implementPlan, .revisePlan, .changeTitle:
+        case .setGoal, .pauseGoal, .resumeGoal, .clearGoal, .implementPlan, .implementPlanGuarded, .revisePlan, .revisePlanGuarded, .changeTitle:
             try encodeWork(into: &c)
         }
+    }
+
+    private static func encodeInput(
+        _ c: inout KeyedEncodingContainer<Keys>, _ id: String, _ text: String, _ mode: InputMode,
+        _ attachments: [Attachment], _ turn: String?, _ incarnation: String?
+    ) throws {
+        try c.encode(id, forKey: .id)
+        try c.encode(text, forKey: .text)
+        try c.encode(mode, forKey: .mode)
+        try c.encodeUnlessEmpty(mode == .steer ? turn : nil, forKey: .turn)
+        try c.encodeUnlessEmpty(attachments.map { SentAttachment(ref: $0.ref, name: $0.name) }, forKey: .attachments)
+        try c.encodeIfPresent(incarnation, forKey: .expectedIncarnation)
     }
 }
 
@@ -131,21 +149,22 @@ extension Command {
         case .resumeGoal: try c.encode("goal.resume", forKey: .type)
         case .clearGoal: try c.encode("goal.clear", forKey: .type)
         case let .implementPlan(id, version, content):
-            // the server takes exactly this: a steer with fixed words.
-            try c.encode("input.submit", forKey: .type)
-            try c.encode(id, forKey: .id)
-            try c.encode("steer", forKey: .mode)
-            try c.encode("Implement the saved plan.", forKey: .text)
-            var plan = c.nestedContainer(keyedBy: Keys.self, forKey: .implementation)
-            try plan.encode(version, forKey: .version)
-            try plan.encode(content, forKey: .content)
-            try plan.encode(true, forKey: .goal)
+            try Self.encodeImplementation(&c, id, version, content, nil)
+        case let .implementPlanGuarded(id, version, content, incarnation):
+            try Self.encodeImplementation(&c, id, version, content, incarnation)
         case let .revisePlan(id, revision, text):
             try c.encode("input.submit", forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode("queue", forKey: .mode)
             try c.encode(text, forKey: .text)
             try c.encode(revision, forKey: .planRevision)
+        case let .revisePlanGuarded(id, revision, text, incarnation):
+            try c.encode("input.submit", forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode("queue", forKey: .mode)
+            try c.encode(text, forKey: .text)
+            try c.encode(revision, forKey: .planRevision)
+            try c.encode(incarnation, forKey: .expectedIncarnation)
         case let .changeTitle(title, revision, request):
             try c.encode("meta.change", forKey: .type)
             // an empty title is sent: it is how the title is reset.
@@ -156,6 +175,17 @@ extension Command {
             try c.encode(["title_revision": revision], forKey: .expect)
         default: break
         }
+    }
+
+    private static func encodeImplementation(
+        _ c: inout KeyedEncodingContainer<Keys>, _ id: String, _ version: String, _ content: String, _ incarnation: String?
+    ) throws {
+        try c.encode("input.submit", forKey: .type)
+        try encodeInput(&c, id, "Implement the saved plan.", .steer, [], nil, incarnation)
+        var plan = c.nestedContainer(keyedBy: Keys.self, forKey: .implementation)
+        try plan.encode(version, forKey: .version)
+        try plan.encode(content, forKey: .content)
+        try plan.encode(true, forKey: .goal)
     }
 }
 
@@ -200,9 +230,18 @@ extension Command {
         }
     }
 
+    var claimIncarnation: String? {
+        switch self {
+        case let .submitGuarded(_, _, _, _, _, incarnation),
+             let .revisePlanGuarded(_, _, _, incarnation): incarnation
+        default: nil
+        }
+    }
+
     /// Already sent to take control with itself: never followed by a claim.
     var takesControl: Bool {
         switch self {
+        case .claimControlGuarded: true
         case let .interrupt(_, takeControl): takeControl
         case let .decide(_, _, _, takeControl): takeControl
         case let .answer(_, _, _, takeControl): takeControl
@@ -216,6 +255,40 @@ extension KeyedEncodingContainer {
     mutating func encodeIfTrue(_ value: Bool, forKey key: Key) throws {
         if value {
             try encode(true, forKey: key)
+        }
+    }
+}
+
+extension Command {
+    struct InputDetails {
+        let id: String
+        let nonblank: Bool
+        let guarded: Bool
+        var lineage: String? = nil
+    }
+
+    var inputDetails: InputDetails? {
+        func nonblank(_ text: String, _ attachments: [Attachment] = []) -> Bool {
+            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        }
+        return switch self {
+        case let .submit(id, text, _, attachments, _):
+            InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: false)
+        case let .submitGuarded(id, text, _, attachments, _, _):
+            InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: true)
+        case let .submitPlan(id, text, _, attachments, _, lineage):
+            InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: false, lineage: lineage)
+        case let .submitPlanGuarded(id, text, _, attachments, _, lineage, _):
+            InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: true, lineage: lineage)
+        case let .revisePlan(id, _, text):
+            InputDetails(id: id, nonblank: nonblank(text), guarded: false)
+        case let .revisePlanGuarded(id, _, text, _):
+            InputDetails(id: id, nonblank: nonblank(text), guarded: true)
+        case let .implementPlan(id, _, _):
+            InputDetails(id: id, nonblank: true, guarded: false)
+        case let .implementPlanGuarded(id, _, _, _):
+            InputDetails(id: id, nonblank: true, guarded: true)
+        default: nil
         }
     }
 }

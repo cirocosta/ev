@@ -57,6 +57,11 @@ struct SessionView: View {
         _anchor = State(initialValue: model.sent?.id)
     }
 
+    private var supportsSessionInputs: Bool? {
+        sessions?.machines.first { $0.id == model.client.endpoint.baseURL }?.info?
+            .capabilities.contains("session-inputs-v1")
+    }
+
     var body: some View {
         _ = HangWatch.note(
             "body anchor=\(anchor ?? "-") at=\(anchorAt.map { "\($0.y)" } ?? "-") visible=\(visible) "
@@ -141,7 +146,14 @@ struct SessionView: View {
         .environment(\.readWhole) { reading = $0 }
         .environment(\.sessionServer, model.client.endpoint.baseURL)
         .background { Announcer(model: model) }
-        .task(id: model.planningReconnect) { await model.follow() }
+        .task(id: model.planningReconnect) {
+            if let supportsSessionInputs { model.supportsSessionInputs = supportsSessionInputs }
+            await model.resolveSessionInputs()
+            await model.follow()
+        }
+        .onChange(of: supportsSessionInputs) { _, supported in
+            if let supported { model.supportsSessionInputs = supported }
+        }
         // for the title's menu, which is built before it is opened.
         .task { await model.loadCatalog() }
         .onAppear {

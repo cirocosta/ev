@@ -9,6 +9,8 @@ public struct PlanHandoff: Equatable, Sendable {
     public let id: String
     public let version: String
     public let content: String
+    public let expectedIncarnation: String?
+    public let requiresIncarnation: Bool
     public private(set) var phase: Phase = .sending
     /// An attempt ended without the server's word. From then on a refusal
     /// proves nothing: the server checks who asks before it looks for the
@@ -39,19 +41,25 @@ public struct PlanHandoff: Equatable, Sendable {
     /// goes again as it is, whatever is read now: it is never given a new
     /// id, a newer plan's revision or its text. Otherwise a new one.
     public static func attempt(
-        after last: PlanHandoff?, version: String, content: String, id: () -> String = EvID.make
+        after last: PlanHandoff?, version: String, content: String, expectedIncarnation: String? = nil, requiresIncarnation: Bool = false, id: () -> String = EvID.make
     ) -> PlanHandoff {
         if var pending = last, pending.isPending {
             pending.phase = .sending
             pending.refusal = nil
             return pending
         }
-        return PlanHandoff(id: id(), version: version, content: content)
+        return PlanHandoff(
+            id: id(), version: version, content: content, expectedIncarnation: expectedIncarnation,
+            requiresIncarnation: requiresIncarnation || expectedIncarnation != nil
+        )
     }
 
     /// Exactly what the server takes, the same for each send of it.
     public var command: Command {
-        .implementPlan(id: id, version: version, content: content)
+        if let expectedIncarnation {
+            return .implementPlanGuarded(id: id, version: version, content: content, expectedIncarnation: expectedIncarnation)
+        }
+        return .implementPlan(id: id, version: version, content: content)
     }
 
     /// The request for input `input` ended, well or with `error`. Only a

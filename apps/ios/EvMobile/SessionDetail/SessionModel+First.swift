@@ -19,7 +19,8 @@ extension SessionModel {
         let recorded = transcript.items.contains {
             if case let .user(user) = $0.kind { user.input.id == id } else { false }
         }
-        if recorded {
+        let sameLife = kept.input.expectedIncarnation.map { $0 == transcript.incarnation && !$0.isEmpty } ?? true
+        if recorded && sameLife {
             await firsts.settle(id, at: ref)
         } else {
             recovered = kept.input
@@ -31,6 +32,14 @@ extension SessionModel {
     func sendRecovered() {
         guard let input = recovered else { return }
         guard input.photos.isEmpty else {
+            if supportsSessionInputs == nil || (supportsSessionInputs == true && input.expectedIncarnation == nil)
+                || (input.expectedIncarnation != nil && supportsSessionInputs != true)
+                || (input.expectedIncarnation != nil && !transcript.incarnation.isEmpty
+                    && transcript.incarnation != input.expectedIncarnation)
+            {
+                error = ErrorText(summary: "The original session is unavailable. The message was not sent.")
+                return
+            }
             Task { await uploadRecovered(input) }
             return
         }
@@ -59,7 +68,7 @@ extension SessionModel {
         }
         guard recovered?.id == input.id else { return }
         recovered = nil
-        adopt(FirstInput(id: input.id, text: input.text, attachments: attachments))
+        adopt(FirstInput(id: input.id, text: input.text, attachments: attachments, expectedIncarnation: input.expectedIncarnation))
     }
 
     /// The person does not want the offered message: it is forgotten.
@@ -75,13 +84,12 @@ extension SessionModel {
 
     /// The server has the kept message, by its receipt, a refusal or its
     /// journal record: an offer of it goes too.
-    func settleFirst(_ id: String) async {
+    func settleFirst(_ id: String, incarnation: String? = nil) async {
         guard id == tracked || id == recovered?.id else { return }
-        tracked = nil
-        if recovered?.id == id {
-            recovered = nil
-        }
-        await firsts.settle(id, at: ref)
+        await firsts.settle(id, at: ref, expectedIncarnation: incarnation)
+        if let incarnation, !transcript.incarnation.isEmpty, transcript.incarnation != incarnation { return }
+        if tracked == id { tracked = nil }
+        if recovered?.id == id { recovered = nil }
     }
 
     /// A test's stop for the first message, `send` before it goes or

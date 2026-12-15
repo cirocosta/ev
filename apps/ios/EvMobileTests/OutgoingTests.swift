@@ -12,6 +12,7 @@ final class Receipts {
     private(set) var posted: [String] = []
     private(set) var turns: [String?] = []
     private(set) var planRevisions: [String?] = []
+    private(set) var incarnations: [String?] = []
     private(set) var texts: [String] = []
     private(set) var images: [[EvKit.Attachment]] = []
     private var waiting: [String: CheckedContinuation<Void, Error>] = [:]
@@ -23,12 +24,22 @@ final class Receipts {
             id = sent
             turns.append(turn)
             planRevisions.append(nil)
+            incarnations.append(nil)
+            texts.append(text)
+            images.append(attached)
+        case let .submitGuarded(sent, text, _, attached, turn, life),
+             let .submitPlanGuarded(sent, text, _, attached, turn, _, life):
+            id = sent
+            turns.append(turn)
+            planRevisions.append(nil)
+            incarnations.append(life)
             texts.append(text)
             images.append(attached)
         case let .revisePlan(sent, revision, text):
             id = sent
             turns.append(nil)
             planRevisions.append(revision)
+            incarnations.append(nil)
             texts.append(text)
             images.append([])
         default:

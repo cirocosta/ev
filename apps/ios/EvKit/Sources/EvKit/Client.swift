@@ -320,12 +320,56 @@ public final class EvClient: Sendable {
     public struct CommandReceipt: Decodable, Sendable {
         public let seq: UInt64?
         public let lineage: String?
+        public let input: InputReceipt?
+        let hasLineage: Bool
+
+        enum CodingKeys: String, CodingKey { case seq, lineage, input }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            seq = try c.decodeIfPresent(UInt64.self, forKey: .seq)
+            lineage = try c.decodeIfPresent(String.self, forKey: .lineage)
+            hasLineage = c.contains(.lineage)
+            if c.contains(.input) {
+                input = try c.decode(InputReceipt.self, forKey: .input)
+            } else {
+                input = nil
+            }
+        }
     }
 
-    func commandReceipt(_ session: String, _ command: Command) async throws -> CommandReceipt {
+    public struct InputReceipt: Decodable, Sendable {
+        public let id: String
+        public let seq: UInt64
+    }
+
+    public func commandReceipt(_ session: String, _ command: Command) async throws -> CommandReceipt {
         let data = try JSONEncoder().encode(command)
         let r = request("/v1/sessions/\(session)/commands", method: "POST", body: data)
-        return try await send(r, as: CommandReceipt.self)
+        let receipt = try await send(r, as: CommandReceipt.self)
+        let details = command.inputDetails
+        if details?.nonblank == true, receipt.hasLineage,
+           receipt.lineage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+        {
+            throw EvError(status: 502, code: "invalid_result", message: "The server omitted the lineage")
+        }
+        if details?.nonblank == true, let expected = details?.lineage,
+           let lineage = receipt.lineage, lineage != expected
+        {
+            throw EvError(status: 502, code: "invalid_result", message: "The server answered with another lineage")
+        }
+        if let input = receipt.input {
+            guard input.id == details?.id, input.seq > 0,
+                  let seq = receipt.seq, input.seq <= seq,
+                  let lineage = receipt.lineage, !lineage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  details?.lineage.map({ $0 == lineage }) ?? true
+            else {
+                throw EvError(status: 502, code: "invalid_result", message: "The server answered with an invalid input receipt")
+            }
+        } else if details?.nonblank == true && (details?.guarded == true || receipt.hasLineage) {
+            throw EvError(status: 502, code: "invalid_result", message: "The server omitted the input receipt")
+        }
+        return receipt
     }
 
     /// Takes control first when another client holds it, then runs the
@@ -352,7 +396,11 @@ public final class EvClient: Sendable {
             if let guarded = command.takingControl {
                 return try await commandReceipt(session, guarded)
             }
-            try await self.command(session, .claimControl)
+            if let incarnation = command.claimIncarnation {
+                try await self.command(session, .claimControlGuarded(expectedIncarnation: incarnation))
+            } else {
+                try await self.command(session, .claimControl)
+            }
             return try await commandReceipt(session, command)
         }
     }

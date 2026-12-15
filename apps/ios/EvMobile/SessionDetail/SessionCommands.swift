@@ -3,8 +3,14 @@ import Foundation
 
 extension SessionModel.Outgoing {
     var command: Command {
+        if let planRevision, let expectedIncarnation {
+            return .revisePlanGuarded(id: id, revision: planRevision, text: text, expectedIncarnation: expectedIncarnation)
+        }
         if let planRevision {
             return .revisePlan(id: id, revision: planRevision, text: text)
+        }
+        if let expectedIncarnation {
+            return .submitGuarded(id: id, text: text, mode: mode, attachments: attachments, turn: turn, expectedIncarnation: expectedIncarnation)
         }
         return .submit(id: id, text: text, mode: mode, attachments: attachments, turn: turn)
     }
