@@ -2118,14 +2118,41 @@ async fn a_follow_of_an_unknown_machine_says_so_after_ten_seconds_and_keeps_wait
     follow.await.unwrap();
 }
 
-#[test]
-fn guarded_submit_keeps_its_original_incarnation_when_retried() {
+fn guarded_rig() -> (FakeServer, Rig, SessionKey) {
     let server = FakeServer::start("alpha");
     server.set_journal(&id(1), idle_journal("original"));
     server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
     live(&rig.hub.open(key.clone()));
+    (server, rig, key)
+}
+
+fn settle_bound(
+    rig: &Rig,
+    key: &SessionKey,
+    command: Command,
+    binding: ev_live::SubmitBinding,
+) -> ev_live::Outcome {
+    let request = rig.hub.request_submit(key, command, binding);
+    wait_for("bound command settles", WAIT, || {
+        rig.hub
+            .requests()
+            .load()
+            .outcome(key, request)
+            .is_some_and(|outcome| !matches!(outcome, ev_live::Outcome::Pending))
+    });
+    rig.hub
+        .requests()
+        .load()
+        .outcome(key, request)
+        .cloned()
+        .unwrap()
+}
+
+#[test]
+fn guarded_submit_keeps_its_original_incarnation_when_retried() {
+    let (server, rig, key) = guarded_rig();
     let binding = rig.hub.submit_binding(&key);
     let input = "fedcba9876543210fedcba9876543210";
     server.fault([Fault::Drop, Fault::Drop, Fault::Drop]);
@@ -2478,12 +2505,7 @@ fn failed_capability_discovery_does_not_send_the_input() {
 
 #[test]
 fn guarded_plan_handoff_uses_the_frozen_incarnation() {
-    let server = FakeServer::start("alpha");
-    server.set_journal(&id(1), idle_journal("original"));
-    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
-    let rig = rig(config(&server));
-    let key = key("alpha", &id(1));
-    live(&rig.hub.open(key.clone()));
+    let (server, rig, key) = guarded_rig();
     let binding = rig.hub.submit_binding(&key);
     server.fault([Fault::Drop, Fault::Drop, Fault::Drop]);
     let plan = ev_protocol::FileContent {
@@ -2585,29 +2607,9 @@ fn a_submit_binding_cannot_be_reused_for_another_session() {
 
 #[test]
 fn bound_plan_commands_keep_receipt_and_both_input_guards() {
-    let server = FakeServer::start("alpha");
-    server.set_journal(&id(1), idle_journal("original"));
-    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
-    let rig = rig(config(&server));
-    let key = key("alpha", &id(1));
-    live(&rig.hub.open(key.clone()));
+    let (server, rig, key) = guarded_rig();
     let binding = rig.hub.submit_binding(&key);
-    let settle = |command, binding| {
-        let request = rig.hub.request_submit(&key, command, binding);
-        wait_for("bound command settles", WAIT, || {
-            rig.hub
-                .requests()
-                .load()
-                .outcome(&key, request)
-                .is_some_and(|outcome| !matches!(outcome, ev_live::Outcome::Pending))
-        });
-        rig.hub
-            .requests()
-            .load()
-            .outcome(&key, request)
-            .cloned()
-            .unwrap()
-    };
+    let settle = |command, binding| settle_bound(&rig, &key, command, binding);
     assert!(matches!(
         settle(Command::Planning { enabled: true }, binding.clone()),
         ev_live::Outcome::PlanningSaved(receipt)
@@ -2674,22 +2676,7 @@ fn lost_bound_plan_queue_remains_uncertain_after_a_refused_retry() {
         expected_planning: true,
         attachments: vec![],
     };
-    let settle = |command| {
-        let request = rig.hub.request_submit(&key, command, binding.clone());
-        wait_for("plan queue settles", WAIT, || {
-            rig.hub
-                .requests()
-                .load()
-                .outcome(&key, request)
-                .is_some_and(|outcome| !matches!(outcome, ev_live::Outcome::Pending))
-        });
-        rig.hub
-            .requests()
-            .load()
-            .outcome(&key, request)
-            .cloned()
-            .unwrap()
-    };
+    let settle = |command| settle_bound(&rig, &key, command, binding.clone());
     server.fault([Fault::Drop, Fault::Drop, Fault::Drop]);
     assert!(
         matches!(settle(command.clone()), ev_live::Outcome::Failed(error) if error.is_uncertain())
@@ -2698,7 +2685,7 @@ fn lost_bound_plan_queue_remains_uncertain_after_a_refused_retry() {
         slot.load()
             .pending
             .iter()
-            .any(|row| &*row.id == input && row.uncertain)
+            .any(|row| *row.id == input && row.uncertain)
     });
     server.fault([Fault::Refuse(409, "conflict")]);
     assert!(matches!(settle(command), ev_live::Outcome::Failed(error) if error.is_uncertain()));
@@ -2713,29 +2700,9 @@ fn lost_bound_plan_queue_remains_uncertain_after_a_refused_retry() {
 
 #[test]
 fn bound_setup_fences_the_observed_session_without_marking_input_accepted() {
-    let server = FakeServer::start("alpha");
-    server.set_journal(&id(1), idle_journal("original"));
-    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
-    let rig = rig(config(&server));
-    let key = key("alpha", &id(1));
-    live(&rig.hub.open(key.clone()));
+    let (server, rig, key) = guarded_rig();
     let binding = rig.hub.submit_binding(&key);
-    let settle = |command, binding| {
-        let request = rig.hub.request_submit(&key, command, binding);
-        wait_for("setup settled", WAIT, || {
-            rig.hub
-                .requests()
-                .load()
-                .outcome(&key, request)
-                .is_some_and(|o| !matches!(o, ev_live::Outcome::Pending))
-        });
-        rig.hub
-            .requests()
-            .load()
-            .outcome(&key, request)
-            .cloned()
-            .unwrap()
-    };
+    let settle = |command, binding| settle_bound(&rig, &key, command, binding);
     assert_eq!(
         settle(Command::Claim, binding.clone()),
         ev_live::Outcome::Accepted
@@ -2812,29 +2779,9 @@ fn unsupported_server_refuses_bound_setup() {
 
 #[test]
 fn failed_setup_does_not_change_prior_input_uncertainty() {
-    let server = FakeServer::start("alpha");
-    server.set_journal(&id(1), idle_journal("original"));
-    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
-    let rig = rig(config(&server));
-    let key = key("alpha", &id(1));
-    live(&rig.hub.open(key.clone()));
+    let (server, rig, key) = guarded_rig();
     let binding = rig.hub.submit_binding(&key);
-    let settle = |command, binding| {
-        let request = rig.hub.request_submit(&key, command, binding);
-        wait_for("request settled", WAIT, || {
-            rig.hub
-                .requests()
-                .load()
-                .outcome(&key, request)
-                .is_some_and(|o| !matches!(o, ev_live::Outcome::Pending))
-        });
-        rig.hub
-            .requests()
-            .load()
-            .outcome(&key, request)
-            .cloned()
-            .unwrap()
-    };
+    let settle = |command, binding| settle_bound(&rig, &key, command, binding);
     let input = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     server.fault([Fault::Drop, Fault::Drop, Fault::Drop]);
     let ev_live::Outcome::Failed(error) = settle(submit("input", input), binding.clone()) else {

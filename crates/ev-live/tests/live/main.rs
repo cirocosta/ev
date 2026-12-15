@@ -48,6 +48,7 @@ mod file_requests;
 mod files;
 mod firehose;
 mod golden;
+mod guarded_fixture;
 mod inline;
 mod inline_hub;
 mod latest_user;

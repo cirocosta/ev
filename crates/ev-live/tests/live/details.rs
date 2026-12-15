@@ -4,69 +4,15 @@
 
 use crate::fake_server;
 
-use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use ev_live::{
-    ClientConfig, ClientSource, Command, Config, GoalCommand, Hub, Outcome, Refreshed,
-    RequestError, RequestId, SessionKey, Source, Status, Wakes,
-};
+use ev_live::{Command, GoalCommand, Hub, Outcome, Refreshed, RequestError, SessionKey};
 use ev_protocol::command::ExpectTitle;
-use fake_server::{FakeServer, Fault};
+use fake_server::Fault;
 use serde_json::{Value, json};
 
-fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !check() {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "timed out: {what}"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
-fn rig() -> (FakeServer, Hub, SessionKey) {
-    let server = FakeServer::start("local");
-    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
-    server.set_journal(
-        "s1",
-        vec![
-            json!({"seq": 1, "time": "2026-10-18T10:00:00Z", "type": "session",
-                "session": {"id": "s1", "cwd": "/w", "incarnation": "first"}})
-            .to_string(),
-        ],
-    );
-    let mut config = ClientConfig::new("test-client").socket(server.path());
-    config.list_interval = Duration::from_millis(40);
-    config.discover_interval = Duration::from_millis(200);
-    let hub = Hub::new(
-        Arc::new(ClientSource::new(config)) as Arc<dyn Source>,
-        Wakes::new(|| {}),
-        Config {
-            workers: 2,
-            client: "test-client".into(),
-            shutdown_grace: Duration::from_millis(500),
-            ..Config::default()
-        },
-    );
-    let key = SessionKey::new("local", "s1");
-    let slot = hub.open(key.clone());
-    wait_for("the session is live", || slot.load().status == Status::Live);
-    (server, hub, key)
-}
-
-fn outcome(hub: &Hub, key: &SessionKey, id: RequestId) -> Outcome {
-    let requests = hub.requests();
-    wait_for("an outcome", || {
-        requests
-            .load()
-            .outcome(key, id)
-            .is_some_and(|o| *o != Outcome::Pending)
-    });
-    requests.load().outcome(key, id).cloned().unwrap()
-}
+use super::guarded_fixture::{outcome, rig};
 
 #[test]
 fn a_title_and_a_description_go_out_as_a_meta_change() {
