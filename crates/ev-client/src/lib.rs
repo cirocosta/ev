@@ -585,14 +585,41 @@ impl Client {
         bytes: &[u8],
         progress: &mut dyn FnMut(usize),
     ) -> Result<ev_protocol::Attachment, Error> {
+        self.upload_path(
+            &format!("/v1/sessions/{session}/blobs"),
+            mime,
+            bytes,
+            progress,
+        )
+    }
+
+    /// Uploads only to the selected session incarnation; older servers reject this route.
+    pub fn upload_guarded(
+        &self,
+        session: &str,
+        incarnation: &str,
+        mime: &str,
+        bytes: &[u8],
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<ev_protocol::Attachment, Error> {
+        let path = guarded_upload_path(session, incarnation)?;
+        self.upload_path(&path, mime, bytes, progress)
+    }
+
+    fn upload_path(
+        &self,
+        path: &str,
+        mime: &str,
+        bytes: &[u8],
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<ev_protocol::Attachment, Error> {
         let body = http::Body {
             content_type: mime,
             source: http::Source::Bytes(bytes),
             progress,
         };
-        let path = format!("/v1/sessions/{session}/blobs");
-        let response = http::upload(&self.endpoint, &path, &self.id, body, HEAD_TIMEOUT)?;
-        decode(&path, &answer(response, &path)?)
+        let response = http::upload(&self.endpoint, path, &self.id, body, HEAD_TIMEOUT)?;
+        decode(path, &answer(response, path)?)
     }
 
     /// The bytes of an image a session keeps.
@@ -1036,6 +1063,17 @@ fn split_lines<T>(
 
 fn encode(value: &impl Serialize) -> Result<Vec<u8>, Error> {
     serde_json::to_vec(value).map_err(|err| Error::Decode(err.to_string()))
+}
+
+fn guarded_upload_path(session: &str, incarnation: &str) -> Result<String, Error> {
+    if incarnation.trim().is_empty() {
+        return Err(Error::Invalid("empty expected incarnation".into()));
+    }
+    Ok(format!(
+        "/v1/sessions/{}/incarnations/{}/blobs",
+        escape(session),
+        escape(incarnation)
+    ))
 }
 
 /// Percent-encodes a path segment or a query value, such as a file path

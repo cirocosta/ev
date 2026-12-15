@@ -20,8 +20,8 @@ use tokio::sync::Semaphore;
 use crate::raw_follow::network_error;
 use crate::{
     Client, Endpoint, Error, HEAD_TIMEOUT, Info, LABEL_TIMEOUT, Label, Listed, Machine, SESSIONS,
-    Server, SessionInfo, SubmitError, commands, decide, discovery, encode, escape, interrupt,
-    refusal,
+    Server, SessionInfo, SubmitError, commands, decide, discovery, encode, escape,
+    guarded_upload_path, interrupt, refusal,
 };
 
 /// The most a listing may hold; the blocking client's 16 MiB would refuse
@@ -316,8 +316,31 @@ impl Transport {
         bytes: Arc<[u8]>,
         progress: impl Fn(usize) + Send + Sync + 'static,
     ) -> Result<ev_protocol::Attachment, Error> {
-        const CHUNK: usize = 64 << 10;
         let path = format!("/v1/sessions/{session}/blobs");
+        self.upload_path(&path, mime, bytes, progress).await
+    }
+
+    /// Uploads only to the selected session incarnation; older servers reject this route.
+    pub async fn upload_guarded(
+        &self,
+        session: &str,
+        incarnation: &str,
+        mime: &str,
+        bytes: Arc<[u8]>,
+        progress: impl Fn(usize) + Send + Sync + 'static,
+    ) -> Result<ev_protocol::Attachment, Error> {
+        let path = guarded_upload_path(session, incarnation)?;
+        self.upload_path(&path, mime, bytes, progress).await
+    }
+
+    async fn upload_path(
+        &self,
+        path: &str,
+        mime: &str,
+        bytes: Arc<[u8]>,
+        progress: impl Fn(usize) + Send + Sync + 'static,
+    ) -> Result<ev_protocol::Attachment, Error> {
+        const CHUNK: usize = 64 << 10;
         // shared with the caller, not copied.
         let bytes = Bytes::from_owner(bytes);
         let length = bytes.len();
@@ -334,7 +357,7 @@ impl Transport {
             },
         )));
         let request = self
-            .request(reqwest::Method::POST, &path)
+            .request(reqwest::Method::POST, path)
             .header(reqwest::header::CONTENT_TYPE, mime)
             .header(reqwest::header::CONTENT_LENGTH, length)
             .body(body);
@@ -343,7 +366,7 @@ impl Transport {
         if reply.status != 200 {
             return Err(refusal(reply.status, &reply.body));
         }
-        crate::decode(&path, &reply.body)
+        crate::decode(path, &reply.body)
     }
 
     /// Regenerates the AI title and summary without changing personal

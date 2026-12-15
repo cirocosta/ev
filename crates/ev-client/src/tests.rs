@@ -1729,6 +1729,63 @@ fn the_async_upload_posts_what_the_blocking_upload_posts() {
 }
 
 #[test]
+fn guarded_uploads_use_the_distinct_route_and_never_fall_back() {
+    let reply = r#"{"ref":"abc123","name":"","mime":"image/png","size":1,"width":1,"height":1}"#;
+    let (client, task) = raw_server(vec![(200, reply.into())]);
+    client
+        .upload_guarded("s1", "life", "image/png", b"x", &mut |_| {})
+        .unwrap();
+    let blocking = task.join().unwrap();
+    let (client, task) = raw_server(vec![(200, reply.into())]);
+    let transport = client.transport().unwrap();
+    block_on(transport.upload_guarded(
+        "s1",
+        "life",
+        "image/png",
+        std::sync::Arc::from(&b"x"[..]),
+        |_| {},
+    ))
+    .unwrap();
+    let asynchronous = task.join().unwrap();
+    assert_eq!(
+        blocking[0].0,
+        "POST /v1/sessions/s1/incarnations/life/blobs HTTP/1.1"
+    );
+    assert_eq!(asynchronous[0].0, blocking[0].0);
+    assert_eq!(asynchronous[0].2, blocking[0].2);
+    assert!(matches!(
+        client.upload_guarded("s1", " ", "image/png", b"x", &mut |_| {}),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        block_on(transport.upload_guarded(
+            "s1",
+            "",
+            "image/png",
+            std::sync::Arc::from(&b"x"[..]),
+            |_| {}
+        )),
+        Err(Error::Invalid(_))
+    ));
+    for asynchronous in [false, true] {
+        let (client, task) = raw_server(vec![(404, "not found".into())]);
+        let result = if asynchronous {
+            block_on(client.transport().unwrap().upload_guarded(
+                "s1",
+                "life",
+                "image/png",
+                std::sync::Arc::from(&b"x"[..]),
+                |_| {},
+            ))
+        } else {
+            client.upload_guarded("s1", "life", "image/png", b"x", &mut |_| {})
+        };
+        assert!(matches!(result, Err(Error::Refused { status: 404, .. })));
+        assert_eq!(task.join().unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn a_refused_upload_fails_with_the_blocking_calls_error() {
     let body = r#"{"code":"too_large","error":"image exceeds 8 MiB"}"#;
     let (client, task) = raw_server(vec![(413, body.into())]);

@@ -960,6 +960,8 @@ impl Manager {
         session.shutdown()?;
         session.remove_bug_receipts()?;
         let retired = self.retire_session_volume(&description)?;
+        // Uploads check the tombstone under this lock before touching disk.
+        let _blobs = lock(&session.blob_lock);
         let blobs = self.config.directory.join(format!("{id}.blobs"));
         if fs::symlink_metadata(&blobs).is_ok() {
             fs::remove_dir_all(&blobs)?;
@@ -986,6 +988,7 @@ impl Manager {
         self.release_parked(id);
         lock(&session.inner).broken = Some(SessionError::closed());
         // removing a large volume's data must not hold up other sessions.
+        drop(_blobs);
         drop(operation);
         drop(lifecycle);
         self.delete_pod(&description);

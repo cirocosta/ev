@@ -445,6 +445,36 @@ fn artifact_viewer_does_not_keep_its_session_alive() {
 }
 
 #[test]
+fn deleting_waits_for_blob_uploads_before_releasing_the_id() {
+    let (root, manager, session) = fixture(&Script::new(Vec::new()));
+    let id = text(&session.info(), "id").to_owned();
+    session.close("owner").unwrap();
+    let upload = lock(&session.blob_lock);
+    thread::scope(|scope| {
+        let (finished, receive) = std::sync::mpsc::channel();
+        let manager = &manager;
+        let id = &id;
+        scope.spawn(move || {
+            let result = manager.delete(id);
+            finished.send(result).unwrap();
+        });
+        wait(|| lock(&session.inner).state.delete.is_some());
+        assert!(
+            receive.try_recv().is_err(),
+            "delete must wait for an upload"
+        );
+        drop(upload);
+        receive
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+    });
+    assert!(!manager.path(&id).exists());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_corrupt_stored_attachment_is_repaired_by_the_next_upload() {
     let (_root, _manager, session) = fixture(&Script::new(Vec::new()));
     // a 1x1 GIF.

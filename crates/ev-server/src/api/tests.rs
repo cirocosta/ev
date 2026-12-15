@@ -7011,19 +7011,108 @@ async fn both_file_listings_keep_the_row_cap_and_defer_git() {
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
+async fn guarded_blob_uploads_cannot_cross_session_incarnations() {
+    let (root, app) = fixture(true);
+    let id = "f".repeat(32);
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/sessions", &create)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let old_session = app.sessions.get(&id).unwrap();
+    let old = old_session.info()["incarnation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/v1/sessions/{id}");
+    assert_eq!(
+        request(app.clone(), "PUT", &format!("{path}/archive"), "")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "DELETE", &path, "").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/sessions", &create)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let replacement = app.sessions.get(&id).unwrap();
+    let current = replacement.info()["incarnation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(old, current);
+    let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    let upload = async |target: String| {
+        let request = Request::post(target)
+            .header("X-Ev-Client", "test")
+            .body(Body::from(gif.as_slice()))
+            .unwrap();
+        crate::router(app.clone()).oneshot(request).await.unwrap()
+    };
+    let stale = upload(format!("{path}/incarnations/{old}/blobs")).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(value(stale).await["reason"], "session_incarnation_mismatch");
+    assert_eq!(
+        upload(format!("{path}/incarnations/%20/blobs"))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(
+        !app.config
+            .state_dir
+            .join(format!("sessions/{id}.blobs"))
+            .exists()
+    );
+    assert!(old_session.put_blob_guarded(gif, &old).is_err());
+    assert!(old_session.put_blob(gif).is_err());
+    assert!(
+        !app.config
+            .state_dir
+            .join(format!("sessions/{id}.blobs"))
+            .exists()
+    );
+    let good = upload(format!("{path}/incarnations/{current}/blobs")).await;
+    assert_eq!(good.status(), StatusCode::OK);
+    let reference = value(good).await["ref"].as_str().unwrap().to_owned();
+    assert_eq!(replacement.blob(&reference).unwrap(), gif);
+    assert_eq!(
+        upload(format!("{path}/blobs")).await.status(),
+        StatusCode::OK
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn the_blob_body_limit_is_the_sessions_blob_cap() {
     let (root, app) = fixture(true);
     let id = "f".repeat(32);
     let create = json!({"id":id,"cwd":root.path()}).to_string();
     request(app.clone(), "POST", "/v1/sessions", &create).await;
-    let path = format!("/v1/sessions/{id}/blobs");
-    // a body at the cap reaches the session, which rejects its type.
-    for (size, status) in [
-        (ev_session::MAX_BLOB, StatusCode::BAD_REQUEST),
-        (ev_session::MAX_BLOB + 1, StatusCode::PAYLOAD_TOO_LARGE),
+    let incarnation = app.sessions.get(&id).unwrap().info()["incarnation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for path in [
+        format!("/v1/sessions/{id}/blobs"),
+        format!("/v1/sessions/{id}/incarnations/{incarnation}/blobs"),
     ] {
-        let response = request(app.clone(), "POST", &path, &"a".repeat(size)).await;
-        assert_eq!(response.status(), status, "{size}");
+        // a body at the cap reaches the session, which rejects its type.
+        for (size, status) in [
+            (ev_session::MAX_BLOB, StatusCode::BAD_REQUEST),
+            (ev_session::MAX_BLOB + 1, StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let response = request(app.clone(), "POST", &path, &"a".repeat(size)).await;
+            assert_eq!(response.status(), status, "{path}: {size}");
+        }
     }
     app.sessions.shutdown().unwrap();
 }
