@@ -87,11 +87,9 @@ pub struct AuthoritativeState {
     turn_settings: crate::Settings,
     pending_fork: Option<crate::ForkOrigin>,
     latest_turn_notice: Option<(usize, String)>,
-    /// Indices of the latest record with user input and the latest with
-    /// planning guidance, the deliveries per skill path, and every
-    /// record carrying memory facts or forgotten ids. These indices
-    /// follow `message_records` as the authority retains them.
-    last_input: Option<usize>,
+    /// Delivery indices into message_records. A compaction can end before
+    /// the most recent input, so keep the positions of earlier inputs too.
+    input_records: Vec<usize>,
     last_planning: Option<usize>,
     skill_records: BTreeMap<Arc<str>, Vec<usize>>,
     memory_records: Vec<usize>,
@@ -747,7 +745,9 @@ impl AuthoritativeState {
     /// uses its last opening record, which carries the delegated result.
     pub fn reasoning_boundary(&self) -> Option<usize> {
         self.turn.as_ref()?;
-        self.last_input
+        self.input_records
+            .last()
+            .copied()
             .filter(|&index| index >= self.turn_messages)
             .or_else(|| {
                 (self.message_records.len() > self.turn_messages)
@@ -770,7 +770,21 @@ impl AuthoritativeState {
 
     /// The latest retained record with user input.
     pub fn last_input(&self) -> Option<&MessageRecord> {
-        self.last_input.map(|index| &self.message_records[index])
+        self.input_records
+            .last()
+            .map(|&index| &self.message_records[index])
+    }
+
+    /// The last delivered input in this part of the original journal.
+    /// Other user-role messages can be harness context or memory updates.
+    pub fn last_input_in(&self, range: std::ops::Range<usize>) -> Option<usize> {
+        let end = self
+            .input_records
+            .partition_point(|&index| index < range.end);
+        self.input_records[..end]
+            .last()
+            .copied()
+            .filter(|&i| i >= range.start)
     }
 
     /// The latest retained record with planning guidance, when it is at
@@ -2002,7 +2016,7 @@ impl AuthoritativeState {
     fn index_message(&mut self, m: &Value, message: &MessageFields<'_>) {
         let index = self.message_records.len();
         if !message.input.is_empty() {
-            self.last_input = Some(index);
+            self.input_records.push(index);
         }
         if message.planning {
             self.last_planning = Some(index);

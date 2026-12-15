@@ -248,7 +248,12 @@ fn encode_checkpoints<'a>(
     Ok(checkpoint_records)
 }
 
-pub(super) fn request(prefix: &Request, checkpoints: usize, window: usize) -> Result<Request> {
+pub(super) fn request(
+    prefix: &Request,
+    checkpoints: usize,
+    latest_input: Option<usize>,
+    window: usize,
+) -> Result<Request> {
     // The provider's tokenizer and wire overhead vary. One token per UTF-8
     // byte is conservative for common tokenizers; reserve output and framing
     // separately rather than relying on the ordinary bytes/3 estimate.
@@ -277,7 +282,12 @@ pub(super) fn request(prefix: &Request, checkpoints: usize, window: usize) -> Re
         encode_checkpoints(&prefix.messages[..checkpoints], &mut remaining, reserve)?;
 
     let mut leading = leading_records(records, &mut remaining)?;
-    let mut recent = recent_records(&records[leading.len()..], &mut remaining, limit)?;
+    let mut recent = recent_records(
+        &records[leading.len()..],
+        latest_input.and_then(|i| i.checked_sub(leading.len())),
+        &mut remaining,
+        limit,
+    )?;
     let omitted = records.len() - leading.len() - recent.len();
     let transcript = finish(
         &mut leading,
@@ -292,13 +302,37 @@ pub(super) fn request(prefix: &Request, checkpoints: usize, window: usize) -> Re
 
 fn recent_records<'a>(
     records: &'a [Arc<Message>],
+    latest_input: Option<usize>,
     remaining: &mut usize,
     limit: usize,
 ) -> Result<Vec<Record<'a>>> {
+    // Reserve space before considering tool output, even when a complete
+    // exchange would fit. A delivery outranks synthetic user-role context.
     let mut recent = Vec::new();
+    let mut budget = *remaining / 2;
+    let newest = (0..records.len()).rev().take(limit);
+    for index in latest_input
+        .into_iter()
+        .chain(newest.filter(|i| Some(*i) != latest_input))
+    {
+        if budget < 256 {
+            break;
+        }
+        let message = &records[index];
+        if message.role == "user" {
+            let record = Record::fit(message, false, budget - 1)?;
+            budget -= record.bytes.len() + 1;
+            *remaining -= record.bytes.len() + 1;
+            recent.push((index, record));
+        }
+    }
+
     let mut pending_calls = BTreeSet::new();
-    let mut coherent = 0;
-    for message in records.iter().rev() {
+    let mut coherent = recent.len();
+    for (index, message) in records.iter().enumerate().rev().take(limit) {
+        if message.role == "user" {
+            continue;
+        }
         let (bytes, complete) = match encode_record(message, false, remaining.saturating_sub(1))? {
             Some(bytes) => (bytes, true),
             None => match fragment(message, remaining.saturating_sub(1) / 2) {
@@ -307,10 +341,13 @@ fn recent_records<'a>(
             },
         };
         *remaining -= bytes.len() + 1;
-        recent.push(Record {
-            bytes,
-            clipped: (!complete).then_some(&**message),
-        });
+        recent.push((
+            index,
+            Record {
+                bytes,
+                clipped: (!complete).then_some(&**message),
+            },
+        ));
         if message.role == "tool" {
             pending_calls.insert(message.tool_call_id.as_str());
         }
@@ -323,28 +360,13 @@ fn recent_records<'a>(
             coherent = recent.len();
         }
     }
-    // Keep the newest suffix whose calls account for all retained results.
-    // Reclaim the rest before looking for earlier instructions. A large call
-    // or tool id must not take an interleaved human correction with it.
-    for record in recent.drain(coherent..) {
+    // Drop incomplete exchanges and redistribute their bytes to clipped
+    // records. The retained instructions are independent of tool pairing.
+    for (_, record) in recent.drain(coherent..) {
         *remaining += record.bytes.len() + 1;
     }
-    let earlier = &records[..records.len() - recent.len()];
-    // Bound even the scan of a long run without a human message.
-    for message in earlier.iter().rev().take(limit) {
-        if *remaining < 256 {
-            break;
-        }
-        if message.role == "user"
-            && message.tool_calls.is_empty()
-            && message.tool_call_id.is_empty()
-        {
-            let record = Record::fit(message, false, *remaining - 1)?;
-            *remaining -= record.bytes.len() + 1;
-            recent.push(record);
-        }
-    }
-    Ok(recent)
+    recent.sort_unstable_by_key(|(index, _)| std::cmp::Reverse(*index));
+    Ok(recent.into_iter().map(|(_, record)| record).collect())
 }
 
 fn leading_records<'a>(
@@ -502,7 +524,7 @@ mod tests {
             messages,
             ..Request::default()
         };
-        let summary = request(&prefix, checkpoints, window).unwrap();
+        let summary = request(&prefix, checkpoints, None, window).unwrap();
         let text = &summary.messages[0].text;
         assert!(text.len() <= MAX_BYTES);
         let output = summary.max_output_tokens.unwrap() as usize;
@@ -625,6 +647,49 @@ mod tests {
         assert_eq!(records[3]["tool_call_id"], "new");
         assert_eq!(records[4]["text"], "latest");
         assert_eq!(value["omitted_records"], 3);
+    }
+
+    #[test]
+    fn newest_instruction_has_space_before_tool_results_and_assistant_text() {
+        for suffix in [
+            vec![call("c", json!({})), result("c", "x".repeat(524_025))],
+            vec![message("assistant", "x".repeat(600_000)); 12],
+        ] {
+            let mut messages = vec![
+                message("user", "original"),
+                message("assistant", "previous answer"),
+                message("user", "DO NOT PUBLISH"),
+            ];
+            messages.extend(suffix);
+            let value = transcript(messages, 0, LARGE);
+            let records = value["records"].as_array().unwrap();
+            let instructions: Vec<_> = records
+                .iter()
+                .filter(|item| item["role"] == "user")
+                .map(|item| item["text"].as_str().unwrap())
+                .collect();
+            assert_eq!(instructions, ["original", "DO NOT PUBLISH"]);
+        }
+    }
+
+    #[test]
+    fn synthetic_context_after_the_latest_delivery_cannot_crowd_it_out() {
+        let mut messages = vec![
+            message("user", "original"),
+            message("assistant", "previous answer"),
+            message("user", "DO NOT PUBLISH"),
+            message("user", "memory correction".repeat(20_000)),
+        ];
+        messages.extend(vec![message("assistant", "x".repeat(10_000)); 12]);
+        let prefix = Request {
+            messages,
+            ..Request::default()
+        };
+        let summary = request(&prefix, 0, Some(2), 6200).unwrap();
+        let records: Value = serde_json::from_str(&summary.messages[0].text).unwrap();
+        assert_eq!(records["records"][0]["text"], "original");
+        assert_eq!(records["records"][1]["text"], "DO NOT PUBLISH");
+        assert_eq!(records["records"][2]["truncated"], true);
     }
 
     #[test]
@@ -774,6 +839,6 @@ mod tests {
             messages: vec![checkpoint(&opaque)],
             ..Request::default()
         };
-        assert!(request(&prefix, 1, 128_000).is_err());
+        assert!(request(&prefix, 1, None, 128_000).is_err());
     }
 }

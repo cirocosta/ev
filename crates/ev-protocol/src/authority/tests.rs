@@ -1044,7 +1044,15 @@ impl Lined {
 fn check_indices(s: &AuthoritativeState) {
     let values: Vec<_> = s.message_records.iter().map(|r| r.value()).collect();
     let latest = |f: &dyn Fn(&Value) -> bool| values.iter().rposition(|v| f(v));
-    assert_eq!(s.last_input, latest(&|v| !text(v, "input").is_empty()));
+    for end in 0..=values.len() {
+        assert_eq!(
+            s.last_input_in(0..end),
+            values[..end]
+                .iter()
+                .rposition(|v| !text(v, "input").is_empty())
+        );
+        assert_eq!(s.last_input_in(end..end), None);
+    }
     assert_eq!(s.last_planning, latest(&|v| v["planning"] == true));
     let memory: Vec<_> = (0..values.len())
         .filter(|i| {
@@ -1132,7 +1140,11 @@ fn message_indices_match_a_scan_of_the_records() {
     j.user("plan off", json!({"planning":true}));
     let s = &j.s;
     assert_eq!(
-        (s.last_input, s.last_planning, s.memory_records.len()),
+        (
+            s.input_records.last().copied(),
+            s.last_planning,
+            s.memory_records.len()
+        ),
         (Some(7), Some(11), 3)
     );
     // a reload folds the same lines into the same indices.
@@ -1144,11 +1156,11 @@ fn message_indices_match_a_scan_of_the_records() {
     check_indices(&folded);
     assert_eq!(
         (
-            folded.last_input,
+            &folded.input_records,
             folded.last_planning,
             &folded.memory_records
         ),
-        (s.last_input, s.last_planning, &s.memory_records)
+        (&s.input_records, s.last_planning, &s.memory_records)
     );
 }
 

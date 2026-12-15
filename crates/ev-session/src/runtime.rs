@@ -1384,7 +1384,11 @@ impl Session {
                     return Err(SessionError::conflict("compaction cancelled"));
                 }
                 let checkpoints = request.messages.len() - records.len();
-                let summary = summary::request(&prefix, checkpoints, window)?;
+                let latest_input = lock(&self.inner)
+                    .state
+                    .last_input_in(records.start..start)
+                    .map(|index| index - records.start);
+                let summary = summary::request(&prefix, checkpoints, latest_input, window)?;
                 let mut response =
                     provider
                         .complete(&summary, cancel, &mut shown)
