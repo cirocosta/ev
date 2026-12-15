@@ -67,7 +67,7 @@ fn close(a: f64, b: f64) -> bool {
 #[test]
 fn lays_out_random_graphs_as_pele_does() {
     let fixture: Value =
-        serde_json::from_str(include_str!("pele/compound.json")).expect("fixture parses");
+        serde_json::from_str(include_str!("../pele/compound.json")).expect("fixture parses");
     let o = &fixture["options"];
     let opt = Options {
         node_sep: num(&o["nodeSep"]),
