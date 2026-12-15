@@ -1059,6 +1059,42 @@ async fn child_conflicts_include_ids_and_verification_in_the_wire_body() {
 }
 
 #[tokio::test]
+async fn queued_activity_does_not_hold_a_shared_worker() {
+    let (_root, mut app) = fixture(true);
+    app.shared_mut().handlers = Arc::new(tokio::sync::Semaphore::new(1));
+    let turn = app.activity_turn.clone().lock_owned().await;
+
+    let mut waiting = Box::pin(request(app.clone(), "GET", "/v1/activity", ""));
+    let polled = std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(std::future::Future::poll(waiting.as_mut(), cx))
+    })
+    .await;
+    assert!(polled.is_pending());
+    assert_eq!(app.handlers.available_permits(), 1);
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        request(app.clone(), "GET", "/v1/info", ""),
+    )
+    .await
+    .expect("an unrelated route can take the shared worker");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // the queued request owns the next turn, even before another poll.
+    drop(turn);
+    assert!(app.activity_turn.try_lock().is_err());
+    drop(waiting);
+    assert!(app.activity_turn.try_lock().is_ok());
+    assert_eq!(app.handlers.available_permits(), 1);
+    assert_eq!(
+        request(app.clone(), "GET", "/v1/activity", "")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn blocking_handlers_wait_for_a_free_worker_and_shutdown_does_not() {
     let (_root, app) = fixture(true);
     let all = u32::try_from(BLOCKING_HANDLERS).unwrap();
