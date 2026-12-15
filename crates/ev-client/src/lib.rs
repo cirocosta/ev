@@ -93,11 +93,12 @@ const SILENCE: Duration = Duration::from_secs(45);
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
-    /// The server refused the request with `{"error","code"}`.
+    /// The server refused the request with an error, code and optional reason.
     Refused {
         status: u16,
         code: String,
         text: String,
+        reason: Option<String>,
     },
     Decode(String),
     /// The request could not be made, such as for a server URL this
@@ -141,12 +142,20 @@ impl Error {
             _ => None,
         }
     }
+    /// The optional machine-readable reason for a refusal.
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Error::Refused { reason, .. } => reason.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
 struct ErrorBody {
     error: String,
     code: String,
+    reason: Option<serde_json::Value>,
 }
 
 /// A connection to one server on behalf of one client id.
@@ -1014,11 +1023,13 @@ fn refusal(status: u16, body: &[u8]) -> Error {
             status,
             code: e.code,
             text: e.error,
+            reason: e.reason.and_then(|value| value.as_str().map(str::to_owned)),
         },
         Err(_) => Error::Refused {
             status,
             code: String::new(),
             text: String::from_utf8_lossy(body).trim().to_string(),
+            reason: None,
         },
     }
 }

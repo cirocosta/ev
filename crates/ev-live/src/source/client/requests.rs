@@ -1326,6 +1326,7 @@ mod provider_tests {
             status: 502,
             code: code.into(),
             text: "bad gateway".into(),
+            reason: None,
         }
     }
 
@@ -1363,6 +1364,7 @@ mod provider_tests {
             status: 503,
             code: String::from(code),
             text: "source read failed".into(),
+            reason: None,
         };
         for code in ["source_unavailable", "invalid", "conflict", "busy"] {
             assert!(

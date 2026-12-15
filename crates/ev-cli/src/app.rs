@@ -400,6 +400,7 @@ impl App {
                     status: 400,
                     code,
                     text,
+                    ..
                 }) if code == "invalid" && text == "session journal must be a regular file" => true,
                 Err(error) => return Err(error.into()),
             }

@@ -188,6 +188,7 @@ mod tests {
                 status: 502,
                 code: String::new(),
                 text: text.into(),
+                reason: None,
             })
             .to_string()
         };

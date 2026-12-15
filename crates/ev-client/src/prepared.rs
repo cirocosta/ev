@@ -97,6 +97,7 @@ pub(crate) fn read_stream<T: serde::de::DeserializeOwned, R>(
                         status,
                         code,
                         text: message,
+                        reason: None,
                     }
                 });
             }

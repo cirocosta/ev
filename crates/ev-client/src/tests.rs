@@ -699,6 +699,20 @@ fn decodes_archive_with_missing_fields() {
 fn decodes_refusals() {
     let err = refusal(409, br#"{"error":"attach again","code":"cursor"}"#);
     assert_eq!(err.code(), Some("cursor"));
+    assert_eq!(err.reason(), None);
+    for (field, expected) in [
+        (r#", "reason":"future_reason""#, Some("future_reason")),
+        (r#", "reason":7"#, None),
+        (r#", "reason":null"#, None),
+        (r#", "reason":{}"#, None),
+    ] {
+        let body = format!(r#"{{"error":"attach again","code":"cursor"{field}}}"#);
+        let err = refusal(409, body.as_bytes());
+        assert_eq!(err.reason(), expected);
+        assert_eq!(err.code(), Some("cursor"));
+        assert_eq!(err.to_string(), "attach again (409)");
+    }
+    assert_eq!(Error::Invalid("bad".into()).reason(), None);
     assert_eq!(
         refusal(502, b"bad gateway\n").to_string(),
         "bad gateway (502)"
@@ -1548,6 +1562,21 @@ fn once(status: u16, body: String) -> (Client, std::thread::JoinHandle<()>) {
     });
     (client, task)
 }
+#[test]
+fn session_refusals_preserve_reason_in_blocking_and_async_calls() {
+    let body = r#"{"code":"conflict","error":"turn changed","reason":"steer_turn_mismatch"}"#;
+    let (client, task) = once(409, body.into());
+    let meta = command::Meta::default();
+    let blocking = client.set_meta("s", &meta).unwrap_err();
+    let asynchronous = block_on(client.transport().unwrap().set_meta("s", &meta)).unwrap_err();
+    task.join().unwrap();
+    for error in [blocking, asynchronous] {
+        assert_eq!(error.reason(), Some("steer_turn_mismatch"));
+        assert_eq!(error.code(), Some("conflict"));
+        assert_eq!(error.to_string(), "turn changed (409)");
+    }
+}
+
 #[test]
 fn the_async_session_calls_fail_with_the_blocking_calls_errors() {
     let refuse = |code: &str, text: &str| format!(r#"{{"code":"{code}","error":"{text}"}}"#);

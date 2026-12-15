@@ -338,6 +338,10 @@ pub(crate) async fn refusal(mut response: reqwest::Response) -> Result<Error, Er
     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     Ok(Error::Refused {
         status,
+        reason: body
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         code: body
             .get("code")
             .and_then(Value::as_str)
@@ -401,6 +405,31 @@ mod tests {
             rx,
             task,
         )
+    }
+    #[tokio::test]
+    async fn remote_stream_refusal_preserves_reason() {
+        let body = r#"{"code":"conflict","error":"turn changed","reason":"steer_turn_mismatch"}"#;
+        let reply = format!(
+            "HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (client, _requests, server) = scripted(vec![reply.into_bytes()]).await;
+        let error = client
+            .follow_frames(
+                "s",
+                0,
+                CancellationToken::new(),
+                raw_frame,
+                |_| std::future::ready(Ok(ControlFlow::Continue(()))),
+                |_| {},
+                pace(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.reason(), Some("steer_turn_mismatch"));
+        assert_eq!(error.code(), Some("conflict"));
+        assert_eq!(error.to_string(), "turn changed (409)");
+        server.await.unwrap();
     }
     #[tokio::test]
     async fn reconnect_resumes_after_last_admitted_event_without_partial_or_duplicate_replay() {

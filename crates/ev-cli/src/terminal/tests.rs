@@ -509,6 +509,7 @@ fn a_retried_or_refused_line_is_named_once_or_not_at_all() {
         status: 409,
         code: "conflict".into(),
         text: "no".into(),
+        reason: None,
     });
     ui.failed(&refused, Failure::Input(Box::new(input)))
         .unwrap();
@@ -1410,6 +1411,7 @@ fn retrying_a_refused_choice_keeps_the_newer_draft() {
         status: 409,
         code: "conflict".into(),
         text: "please retry".into(),
+        reason: None,
     };
     ui.failed(&refusal.into(), completion.failure).unwrap();
     let retry = ui.paint_prompt();
@@ -1467,6 +1469,7 @@ fn a_gone_session_or_an_authority_refusal_keeps_the_new_draft_without_a_retry() 
                 status,
                 code: code.into(),
                 text: code.into(),
+                reason: None,
             }
             .into(),
             Failure::Decision(ev_protocol::Decision {
@@ -2983,6 +2986,7 @@ fn matching_answer_before_a_worker_error_keeps_an_independent_draft() {
         status: 409,
         code: "not_controller".into(),
         text: "no longer in control".into(),
+        reason: None,
     }));
     ui.receive(failed).unwrap();
     assert_eq!(ui.controller, ui.client.id());

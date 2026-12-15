@@ -1303,6 +1303,7 @@ pub(crate) mod tests {
                 status: 409,
                 code: wire.into(),
                 text: "remote diagnostic".into(),
+                reason: None,
             };
             let error = remote_error(&incoming);
             assert_eq!(error.code, expected, "{wire}");

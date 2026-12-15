@@ -159,6 +159,7 @@ mod tests {
             status: 400,
             code: code.into(),
             text: text.into(),
+            reason: None,
         }
     }
 
@@ -197,6 +198,7 @@ mod tests {
             status: 504,
             code: String::new(),
             text: "gateway timeout".into(),
+            reason: None,
         };
         assert!(matches!(save_error(&cut), SaveError::Uncertain(_)));
         assert!(matches!(
@@ -241,6 +243,7 @@ mod tests {
                 status,
                 code: String::new(),
                 text: String::new(),
+                reason: None,
             };
             assert!(
                 matches!(save_error(&proxy), SaveError::Uncertain(_)),

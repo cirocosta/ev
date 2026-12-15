@@ -93,6 +93,7 @@ fn a_held_queue_edit_is_cancelled_on_handoff_or_full_replay() {
                 status: 403,
                 code: "not_controller".into(),
                 text: "outdated refusal".into(),
+                reason: None,
             })),
             failure: Failure::QueueEdit(ticket),
         }))
