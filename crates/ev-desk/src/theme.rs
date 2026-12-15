@@ -180,6 +180,10 @@ pub mod role {
     pub const CHART_1: u8 = slots::MODEL;
     /// The activity bar's tool stretches.
     pub const CHART_2: u8 = slots::TOOL;
+    /// Session profiler: provider, process and delegated activity bands.
+    pub const PROFILE_MODEL: u8 = slots::LINK;
+    pub const PROFILE_PROCESS: u8 = slots::GOAL;
+    pub const PROFILE_DELEGATION: u8 = slots::PLANNING;
     /// Plan mode: its line, its box and its footer. Violet for now;
     /// whether modes keep a hue of their own is a decision of the color
     /// pass.
