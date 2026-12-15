@@ -319,6 +319,25 @@ impl TimelineView {
         self.watch.probe()
     }
 
+    /// Graph publication and worker barriers for interaction tests.
+    #[cfg(feature = "probe")]
+    pub fn graph_probe(&self) -> ev_live::timeline::graph::GraphProbe {
+        self.watch.graph_probe()
+    }
+
+    /// The current graph publication, for interaction tests.
+    #[cfg(feature = "probe")]
+    pub fn graph_slot(&self) -> &ev_live::Slot<ev_live::timeline::graph::GraphSnapshot> {
+        self.watch.graph_slot()
+    }
+
+    /// The selected graph frame's owner-row target, for interaction tests.
+    #[cfg(feature = "probe")]
+    pub fn graph_selection_target(&self) -> Option<ev_live::RowId> {
+        let frame = self.breakdown.pick?;
+        self.breakdown.profile()?.frame(frame)?.target
+    }
+
     /// Desired watch revision, for a visibility completion barrier.
     #[cfg(feature = "probe")]
     pub fn watch_revision(&self) -> u64 {

@@ -355,3 +355,126 @@ fn overlapping_small_frames_can_be_inspected_without_time_slicing() {
     rig.click_label("Zoom out");
     assert!(rig.rect_of("Inspect small frames").is_some());
 }
+
+#[test]
+fn right_section_survives_graph_growth_and_jumps_to_the_selected_call() {
+    use crate::common::timeline::complete;
+    use ev_live::timeline::graph::GraphPhase;
+    use serde_json::json;
+    let calls: Vec<_> = (0..49).map(|i| json!({"id":format!("call-{i}"),"name":"shell","arguments":{"action":"run","command":format!("command {i}")}})).collect();
+    let mut records = vec![
+        (0, "session", json!({"id":"fixture","cwd":"/tmp"})),
+        (1, "turn.start", json!({"id":"turn"})),
+        (1, "message", json!({"role":"user","text":"run"})),
+        (1, "message", json!({"role":"assistant","tool_calls":calls})),
+    ];
+    for i in 0..49 {
+        records.push((2, "message", json!({"role":"tool","tool_call_id":format!("call-{i}"),"text":"done","run":{"start":chrono::DateTime::from_timestamp(1_800_000_001,0).unwrap().to_rfc3339(),"duration_ms":1000}})));
+    }
+    records.push((2, "turn.end", json!({"id":"turn","status":"done"})));
+    let make = |seq: usize, second: i64, kind: &str, payload: serde_json::Value| {
+        let mut event = json!({"seq":seq,"time":chrono::DateTime::from_timestamp(1_800_000_000+second,0).unwrap().to_rfc3339(),"type":kind});
+        event[kind.replace('.', "_")] = payload;
+        event.to_string()
+    };
+    let journal = records
+        .into_iter()
+        .enumerate()
+        .map(|(i, (second, kind, payload))| make(i + 1, second, kind, payload))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut rig = TimelineRig::new(&journal);
+    rig.desk().open_timeline_view();
+    rig.laid_out();
+    rig.click_label("Breakdown");
+    for _ in 0..200 {
+        rig.nudge();
+        if rig.rect_of("Inspect small frames").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rig.click_label("Inspect small frames");
+    rig.click_label("Next section");
+    assert!(rig.rect_of("command 48").is_some());
+    let old = rig
+        .desk()
+        .shown_timeline_mut()
+        .unwrap()
+        .graph_slot()
+        .load()
+        .flame
+        .as_ref()
+        .unwrap()
+        .root()
+        .unwrap()
+        .weight();
+    let gate = rig
+        .desk()
+        .shown_timeline_mut()
+        .unwrap()
+        .graph_probe()
+        .hold_next(GraphPhase::Result);
+    let base = 55;
+    let later = [
+        make(base,3,"turn.start",json!({"id":"next"})),
+        make(base+1,3,"message",json!({"role":"user","text":"grow"})),
+        make(base+2,3,"message",json!({"role":"assistant","tool_calls":[{"id":"growth","name":"shell","arguments":{"action":"run","command":"growth"}}]})),
+        make(base+3,25,"message",json!({"role":"tool","tool_call_id":"growth","text":"done","run":{"start":chrono::DateTime::from_timestamp(1_800_000_003,0).unwrap().to_rfc3339(),"duration_ms":22000}})),
+        make(base+4,25,"turn.end",json!({"id":"next","status":"done"})),
+    ].join("\n");
+    rig.append(&later);
+    complete("held graph update", gate.entered());
+    assert!(rig.rect_of("command 48").is_some());
+    gate.release();
+    rig.wait("grown graph published", |desk| {
+        desk.shown_timeline_mut().is_some_and(|v| {
+            v.graph_slot()
+                .load()
+                .flame
+                .as_ref()
+                .and_then(|f| f.root())
+                .is_some_and(|r| r.weight() > old)
+        })
+    });
+    rig.nudge();
+    rig.click_label("Previous section");
+    assert!(
+        rig.rect_of("command 0").is_some(),
+        "previous must show the new left half"
+    );
+    let target = rig
+        .desk()
+        .shown_timeline_mut()
+        .unwrap()
+        .snapshot()
+        .rows
+        .iter()
+        .flatten()
+        .find(|s| s.label.as_ref() == "shell command 0")
+        .and_then(|s| s.target)
+        .expect("command 0 target");
+    rig.click_label("command 0");
+    assert_eq!(
+        rig.desk()
+            .shown_timeline_mut()
+            .unwrap()
+            .graph_selection_target(),
+        Some(target)
+    );
+    rig.click_label("Show in transcript");
+    rig.wait("the selected command in the conversation", |desk| {
+        desk.conversation_shown()
+            && desk.feed().is_some_and(|feed| {
+                feed.snapshot()
+                    .rows
+                    .iter()
+                    .position(|row| row.id == target)
+                    .is_some_and(|index| {
+                        feed.view()
+                            .layout()
+                            .is_some_and(|layout| layout.rows_in_view.contains(&index))
+                    })
+            })
+    });
+}

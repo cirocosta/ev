@@ -121,6 +121,27 @@ impl Window {
         }
     }
 
+    /// Time each requested offscreen frame, including input and rendering.
+    pub fn measured_draw(&mut self, samples: &mut Vec<(u128, u64, usize)>) {
+        self.script.send(self.id, Event::Visibility(true));
+        for _ in 0..64 {
+            self.script.handler().app().cx.pool.run_pending(usize::MAX);
+            self.script.wake_pending();
+            let start = std::time::Instant::now();
+            if !self.script.frame(self.id) {
+                break;
+            }
+            let wall = start.elapsed().as_nanos();
+            let stats = self.script.handler().stats();
+            let p = &stats.phases;
+            samples.push((
+                wall,
+                p.input + p.build + p.layout + p.hash + p.paint,
+                self.script.handler().geometry().len(),
+            ));
+        }
+    }
+
     pub fn save(&mut self, directory: &Path, name: &str) {
         self.desk().set_script(Box::new(Capture(true)));
         self.draw();

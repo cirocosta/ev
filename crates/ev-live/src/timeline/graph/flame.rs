@@ -105,6 +105,25 @@ impl Flame {
         (to - from, clipped)
     }
 
+    /// The outer extent of work in bounds, without enumerating frames.
+    /// Gaps inside the extent can exist and are summarized by the caller.
+    pub fn coverage_extent(&self, depth: usize, bounds: Range<u64>) -> Option<Range<u64>> {
+        let level = self.levels.get(depth)?;
+        if bounds.is_empty() {
+            return None;
+        }
+        let from = level
+            .ordered
+            .partition_point(|&i| self.bars[i].end <= bounds.start);
+        let to = level
+            .ordered
+            .partition_point(|&i| self.bars[i].start < bounds.end);
+        (from < to).then(|| {
+            self.bars[level.ordered[from]].start.max(bounds.start)
+                ..self.bars[level.ordered[to - 1]].end.min(bounds.end)
+        })
+    }
+
     /// Visits only bins of potentially wide-enough frames and the intervals
     /// intersecting the horizontal view. No temporary allocation is needed.
     pub fn visible(
@@ -306,6 +325,28 @@ mod tests {
             target: None,
             children,
         }
+    }
+
+    #[test]
+    fn overview_extent_tracks_only_actual_work_with_clipping() {
+        let root = frame(
+            "root",
+            0,
+            vec![frame("first", 30, vec![]), frame("second", 70, vec![])],
+        );
+        let flame = Flame::build(&root, 1, &mut Walk::new(None)).unwrap();
+        assert_eq!(flame.coverage_extent(1, 10..40), Some(10..40));
+        assert_eq!(flame.coverage_extent(1, 80..120), Some(80..100));
+        assert_eq!(flame.coverage_extent(1, 100..120), None);
+        assert_eq!(flame.coverage_extent(2, 0..100), None);
+        let with_tail = frame(
+            "root",
+            0,
+            vec![frame("branch", 100, vec![frame("leaf", 15, vec![])])],
+        );
+        let flame = Flame::build(&with_tail, 1, &mut Walk::new(None)).unwrap();
+        assert_eq!(flame.coverage_extent(2, 0..100), Some(0..15));
+        assert_eq!(flame.coverage_extent(2, 15..100), None);
     }
 
     #[test]

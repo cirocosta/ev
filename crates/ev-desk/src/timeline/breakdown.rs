@@ -16,8 +16,8 @@ pub(crate) struct Breakdown {
     // The frame identifier follows the causal path, not its sorted rank.
     pub pick: Option<FrameId>,
     pub focus: Option<FrameId>,
-    /// Nested weight-space sections, independent of chronological Chart ranges.
-    pub sections: Vec<std::ops::Range<u64>>,
+    /// Nested weight-space choices: false is left, true is right.
+    pub sections: Vec<bool>,
     pub scratch: Vec<usize>,
     pub metrics: [String; 3],
     metric_values: Option<[u64; 3]>,

@@ -19,6 +19,8 @@ const BAR_GAP: f32 = 2.0;
 const MIN_BAR: f32 = 8.0;
 const MAX_BARS_PER_LEVEL: f32 = 48.0;
 const MAX_DEPTH: usize = 9;
+// Each depth summarizes at most this many cells, regardless of frame count.
+const OVERVIEW_CELLS: u64 = 64;
 
 pub(super) fn show(
     ui: &mut Ui,
@@ -39,12 +41,7 @@ pub(super) fn show(
     };
     let focus = nav.focus.and_then(|id| profile.frame(id)).unwrap_or(root);
     let full = focus.start..focus.end;
-    if nav.sections.iter().any(|section| {
-        section.start < full.start || section.end > full.end || section.start >= section.end
-    }) {
-        nav.sections.clear();
-    }
-    let bounds = nav.sections.last().cloned().unwrap_or_else(|| full.clone());
+    let bounds = section_bounds(full, &mut nav.sections);
     let selected = nav.pick.and_then(|id| profile.frame(id)).unwrap_or(focus);
     let picked = nav.pick.is_some();
     nav.set_metrics([selected.weight(), selected.observed_ms, selected.self_ms]);
@@ -152,22 +149,20 @@ pub(super) fn show(
                     ui, styles, None, Id::new("profile-inspect"),
                     Button::new(Kind::Ghost, "Inspect small frames"),
                 ) {
-                    nav.sections.push(bounds.start..bounds.start + (bounds.end - bounds.start) / 2);
+                    nav.sections.push(false);
                     nav.pick = None;
                     ui.request_frame();
                 }
-                if let Some(current) = nav.sections.last().cloned() {
-                    let parent = nav.sections.iter().rev().nth(1).cloned().unwrap_or_else(|| full.clone());
-                    let middle = parent.start + (parent.end - parent.start) / 2;
+                if let Some(&right) = nav.sections.last() {
                     if button(ui, styles, None, Id::new("profile-previous-section"),
-                        Button::new(Kind::Ghost, "Previous section").enabled(current.start >= middle)) {
-                        *nav.sections.last_mut().expect("section") = parent.start..middle;
+                        Button::new(Kind::Ghost, "Previous section").enabled(right)) {
+                        *nav.sections.last_mut().expect("section") = false;
                         nav.pick = None;
                         ui.request_frame();
                     }
                     if button(ui, styles, None, Id::new("profile-next-section"),
-                        Button::new(Kind::Ghost, "Next section").enabled(current.end <= middle)) {
-                        *nav.sections.last_mut().expect("section") = middle..parent.end;
+                        Button::new(Kind::Ghost, "Next section").enabled(!right)) {
+                        *nav.sections.last_mut().expect("section") = true;
                         nav.pick = None;
                         ui.request_frame();
                     }
@@ -249,6 +244,28 @@ pub(super) fn show(
     }
 }
 
+/// Resolve the saved left/right path against the current frame's weight.
+fn section_bounds(
+    mut bounds: std::ops::Range<u64>,
+    sections: &mut Vec<bool>,
+) -> std::ops::Range<u64> {
+    let mut valid = 0;
+    for &right in sections.iter() {
+        if bounds.end - bounds.start < 2 {
+            break;
+        }
+        let middle = bounds.start + (bounds.end - bounds.start) / 2;
+        bounds = if right {
+            middle..bounds.end
+        } else {
+            bounds.start..middle
+        };
+        valid += 1;
+    }
+    sections.truncate(valid);
+    bounds
+}
+
 #[allow(
     clippy::too_many_arguments,
     clippy::cast_precision_loss,
@@ -292,15 +309,19 @@ fn level(
     let text = typed(styles, Type::UI, role::TEXT);
     ui.container(Id::new("profile-depth").with(depth as u64), &row, |ui| {
         let at = |n: u64| ((n - bounds.start) as f64 * scale) as f32;
-        let mut left = 0.0;
+        let mut previous = bounds.start;
         for &index in scratch.iter() {
             let bar = profile.bar(index);
             let start = at(bar.start.max(bounds.start));
             let end = at(bar.end.min(bounds.end));
-            let gap = (start - left).max(0.0);
-            if gap > 0.25 {
-                ui.spacer(Sizing::Fixed(gap), Sizing::Fixed(1.0));
-            }
+            overview(
+                ui,
+                profile,
+                depth,
+                bounds,
+                previous..bar.start.max(bounds.start),
+                scale,
+            );
             let id = Id::new("profile-frame").with(bar.id.raw());
             let width = (end - start - BAR_GAP).max(0.0);
             let mut style = Style::row()
@@ -329,10 +350,73 @@ fn level(
             {
                 clicked = Some(bar.id);
             }
-            left = start + width;
+            ui.spacer(
+                Sizing::Fixed((end - start).min(BAR_GAP)),
+                Sizing::Fixed(1.0),
+            );
+            previous = bar.end.min(bounds.end);
         }
+        overview(ui, profile, depth, bounds, previous..bounds.end, scale);
     });
     clicked
+}
+
+/// Summarize covered portions of an otherwise empty gap in bounded cells.
+/// Adjacent work in one cell can include small gaps; this is an overview,
+/// while each selectable bar retains its exact interval.
+#[allow(clippy::cast_precision_loss)]
+fn overview(
+    ui: &mut Ui,
+    profile: &Flame,
+    depth: usize,
+    bounds: &std::ops::Range<u64>,
+    gap: std::ops::Range<u64>,
+    scale: f64,
+) {
+    if gap.is_empty() {
+        return;
+    }
+    let points = |n: u64| (n as f64 * scale) as f32;
+    if profile.coverage_extent(depth, gap.clone()).is_none() {
+        ui.spacer(
+            Sizing::Fixed(points(gap.end - gap.start)),
+            Sizing::Fixed(1.0),
+        );
+        return;
+    }
+    let cell = (bounds.end - bounds.start).div_ceil(OVERVIEW_CELLS);
+    let mut at = gap.start;
+    while at < gap.end {
+        let next = at
+            .saturating_add(cell - (at - bounds.start) % cell)
+            .min(gap.end);
+        let extent = profile.coverage_extent(depth, at..next);
+        let (start, end) = extent.map_or((next, next), |r| (r.start, r.end));
+        if start > at {
+            ui.spacer(Sizing::Fixed(points(start - at)), Sizing::Fixed(1.0));
+        }
+        if end > start {
+            let style = Style::row()
+                .size(
+                    Sizing::Fixed(points(end - start)),
+                    Sizing::Fixed(BAR_HEIGHT),
+                )
+                .radius(radius::SMALL)
+                .fill(Paint::Indexed {
+                    index: PaletteIndex(role::TEXT_3),
+                    alpha: 24,
+                });
+            ui.container(
+                Id::new("profile-overview").with(depth as u64).with(start),
+                &style,
+                |_| {},
+            );
+        }
+        if next > end {
+            ui.spacer(Sizing::Fixed(points(next - end)), Sizing::Fixed(1.0));
+        }
+        at = next;
+    }
 }
 
 fn fill(kind: Option<Activity>) -> Paint {
@@ -349,5 +433,23 @@ fn fill(kind: Option<Activity>) -> Paint {
         Some(Activity::Subagent) => alpha(role::PROFILE_DELEGATION, 90),
         Some(Activity::Approval | Activity::Queued) => alpha(role::ACCENT, 46),
         Some(kind) => crate::timeline::paint::fill(kind),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::section_bounds;
+
+    #[test]
+    fn section_choices_follow_resized_bounds_and_drop_impossible_depth() {
+        let mut path = vec![true];
+        assert_eq!(section_bounds(0..98, &mut path), 49..98);
+        assert_eq!(section_bounds(0..120, &mut path), 60..120);
+        path.push(false);
+        assert_eq!(section_bounds(0..120, &mut path), 60..90);
+        path[0] = false;
+        assert_eq!(section_bounds(0..120, &mut path), 0..30);
+        assert_eq!(section_bounds(0..1, &mut path), 0..1);
+        assert!(path.is_empty());
     }
 }
