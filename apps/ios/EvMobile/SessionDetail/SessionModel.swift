@@ -116,7 +116,6 @@ final class SessionModel {
         let attachments: [Attachment]
         let turn: String?
         var expectedIncarnation: String?
-        var requiresIncarnation = false
         var planRevision: String?
         var planningReceipt: PlanningReceipt?
         var failure: String?
@@ -172,17 +171,29 @@ final class SessionModel {
     private let submitWithoutClaim: Submit
     /// Updated from the server information the session list already fetched.
     var supportsSessionInputs: Bool?
+    private var capabilityGeneration = 0
 
-    func resolveSessionInputs() async {
-        guard supportsSessionInputs == nil, let info = try? await client.info() else { return }
-        if supportsSessionInputs == nil { supportsSessionInputs = info.capabilities.contains("session-inputs-v1") }
+    func setSessionInputs(_ supported: Bool) {
+        capabilityGeneration += 1
+        supportsSessionInputs = supported
+    }
+
+    func resolveSessionInputs(force: Bool = false) async {
+        guard force || supportsSessionInputs == nil else { return }
+        capabilityGeneration += 1
+        let generation = capabilityGeneration
+        supportsSessionInputs = nil
+        guard let info = try? await client.info(), generation == capabilityGeneration else { return }
+        supportsSessionInputs = info.capabilities.contains("session-inputs-v1")
     }
 
     var inputIncarnation: String? {
-        guard supportsSessionInputs == true else { return nil }
-        let life = transcript.cursor > 0 || replayed ? transcript.incarnation : (info?.incarnation ?? "")
+        let life = !transcript.incarnation.isEmpty || transcript.cursor > 0 || replayed
+            ? transcript.incarnation : (info?.incarnation ?? "")
         return life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : life
     }
+
+    private(set) var inputLifeGeneration = 0
 
     /// A first message waits here until the view follows the session:
     /// SwiftUI may build models it then discards, which must send nothing.
@@ -216,7 +227,7 @@ final class SessionModel {
         self.recovers = recovers
         self.firsts = firsts
         tracked = firstID
-        self.supportsSessionInputs = submit == nil ? nil : false
+        self.supportsSessionInputs = nil
         self.submit = submit ?? { try await client.commandClaiming(id, $0) }
         // Plan input must not silently claim and repost after the feed check.
         self.submitWithoutClaim = submit ?? { try await client.command(id, $0) }
@@ -225,7 +236,9 @@ final class SessionModel {
         let text = first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !text.isEmpty || !firstAttachments.isEmpty {
             let item = Outgoing(
-                id: firstID ?? EvID.make(), text: text, mode: .queue, attachments: firstAttachments, turn: nil
+                id: firstID ?? EvID.make(), text: text, mode: .queue, attachments: firstAttachments, turn: nil,
+                expectedIncarnation: info?.incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                    ? info?.incarnation : nil
             )
             self.first = item
             outgoing = [item]
@@ -244,10 +257,7 @@ final class SessionModel {
             {
                 first.expectedIncarnation = life
                 first.uncertain = true
-            } else {
-                first.expectedIncarnation = inputIncarnation
             }
-            first.requiresIncarnation = first.expectedIncarnation != nil || supportsSessionInputs == true
             if let i = outgoing.firstIndex(where: { $0.id == first.id }) { outgoing[i] = first }
             Task { await deliver(first) }
         }
@@ -271,7 +281,9 @@ final class SessionModel {
 
     private func apply(_ e: Event) {
         let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
+        let previousLife = transcript.incarnation
         let change = transcript.apply(e)
+        if previousLife != transcript.incarnation { inputLifeGeneration += 1 }
         updatePlanningReceipt()
         if case .live = e.payload {
             // the replay is in: its records become rows once, here. a row
@@ -317,7 +329,7 @@ final class SessionModel {
             }
             let life = outgoing.first(where: { $0.id == input.id })?.expectedIncarnation
                 ?? (input.id == recovered?.id ? recovered?.expectedIncarnation : nil)
-            let sameLife = life.map { !$0.isEmpty && $0 == transcript.incarnation } ?? true
+            let sameLife = life.map { !$0.isEmpty && $0 == transcript.incarnation } ?? false
             let awaitingGuarded = outgoing.contains {
                 $0.id == input.id && $0.expectedIncarnation != nil && $0.failure == nil && !$0.acknowledged
             }
@@ -452,7 +464,6 @@ final class SessionModel {
             attachments: attachments,
             turn: mode.turn,
             expectedIncarnation: inputIncarnation,
-            requiresIncarnation: supportsSessionInputs == true,
             planRevision: planRevision,
             planningReceipt: planningReceipt
         )
@@ -476,6 +487,7 @@ final class SessionModel {
         // message can shift the list first, and a message taken back
         // meanwhile is not sent.
         Task {
+            if supportsSessionInputs != true { await resolveSessionInputs(force: true) }
             guard let pending = outgoing.first(where: { $0.id == item.id }) else { return }
             await deliver(pending)
         }
@@ -484,23 +496,27 @@ final class SessionModel {
     /// Sends the first message an earlier launch kept, as it was kept.
     func adopt(_ input: FirstInput) {
         let item = Outgoing(id: input.id, text: input.text, mode: .queue, attachments: input.attachments, turn: nil,
-                            expectedIncarnation: input.expectedIncarnation, requiresIncarnation: input.expectedIncarnation != nil,
-                            uncertain: input.expectedIncarnation != nil)
+                            expectedIncarnation: input.expectedIncarnation, uncertain: true)
         (first, tracked) = (item, input.id)
         outgoing.append(item)
         Task { await deliver(item) }
     }
 
-    func inputAvailable(_ incarnation: String?, required: Bool) -> Bool {
-        guard let incarnation else { return !required && supportsSessionInputs == false }
-        guard !incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return supportsSessionInputs == true && (transcript.incarnation.isEmpty || transcript.incarnation == incarnation)
+    static let upgradeMessage = "Upgrade the server to send messages or change session controls."
+    static let missingInputIdentity = "The session identity was unavailable. Edit this message to send a new one."
+
+    func inputAvailable(_ incarnation: String?) -> Bool {
+        guard supportsSessionInputs == true, let incarnation,
+              !incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return inputIncarnation == incarnation
     }
 
-    func setupIncarnation() throws -> String? {
-        if supportsSessionInputs == false { return nil }
-        guard let incarnation = inputIncarnation, inputAvailable(incarnation, required: true) else {
-            throw EvError(status: 0, code: "incarnation_unavailable", message: "The original session is unavailable.")
+    func setupIncarnation() throws -> String {
+        if supportsSessionInputs == false {
+            throw EvError(status: 0, code: "upgrade_required", message: Self.upgradeMessage)
+        }
+        guard let incarnation = inputIncarnation, inputAvailable(incarnation) else {
+            throw EvError(status: 0, code: "incarnation_unavailable", message: "The session identity or server capability is unavailable. Reconnect and try again.")
         }
         return incarnation
     }
@@ -509,14 +525,16 @@ final class SessionModel {
         guard let i = outgoing.firstIndex(where: { $0.id == input }) else { return }
         outgoing[i].uncertain = outgoing[i].uncertain || attempted
         outgoing[i].rejected = !outgoing[i].uncertain
-        outgoing[i].failure = "The original session is unavailable. The message was not sent on this attempt."
+        outgoing[i].failure = supportsSessionInputs == false ? Self.upgradeMessage
+            : outgoing[i].expectedIncarnation == nil && !outgoing[i].uncertain ? Self.missingInputIdentity
+            : "The session identity or server capability is unavailable. Reconnect and retry; this attempt was not sent."
     }
 
     private func inputRecorded(_ input: String, incarnation: String?, lineage: String? = nil) async -> SessionInput? {
-        guard let incarnation, inputAvailable(incarnation, required: true),
+        guard let incarnation, inputAvailable(incarnation),
               let found = try? await client.input(id, id: input),
               found.incarnation == incarnation, lineage.map({ found.lineage == $0 }) ?? true,
-              inputAvailable(incarnation, required: true)
+              inputAvailable(incarnation)
         else { return nil }
         return found
     }
@@ -540,7 +558,7 @@ final class SessionModel {
             return true
         }
         await settleFirst(item.id, incarnation: incarnation)
-        guard inputAvailable(incarnation, required: true) else { return false }
+        guard inputAvailable(incarnation) else { return false }
         if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
             outgoing[i].disposition = found.status
             outgoing[i].acknowledged = true
@@ -568,17 +586,15 @@ final class SessionModel {
                 }
             }
             guard let i = outgoing.firstIndex(where: { $0.id == item.id }) else { return }
-            item.requiresIncarnation = item.requiresIncarnation || item.expectedIncarnation != nil
             outgoing[i].expectedIncarnation = item.expectedIncarnation
-            outgoing[i].requiresIncarnation = item.requiresIncarnation
             outgoing[i].uncertain = item.uncertain
         }
-        guard inputAvailable(item.expectedIncarnation, required: item.requiresIncarnation) else {
+        guard inputAvailable(item.expectedIncarnation) else {
             markUnavailable(item.id)
             return
         }
         if item.uncertain, await reconcileInput(item) { return }
-        guard inputAvailable(item.expectedIncarnation, required: item.requiresIncarnation) else {
+        guard inputAvailable(item.expectedIncarnation) else {
             markUnavailable(item.id)
             return
         }
@@ -590,37 +606,29 @@ final class SessionModel {
             return
         }
         do {
+            guard let incarnation = item.expectedIncarnation else { markUnavailable(item.id); return }
             if let receipt = item.planningReceipt {
-                let command: Command
-                if let incarnation = item.expectedIncarnation {
-                    command = .submitPlanGuarded(
-                        id: item.id, text: item.text, mode: item.mode, attachments: item.attachments,
-                        turn: item.turn, lineage: receipt.lineage, expectedIncarnation: incarnation
-                    )
-                } else {
-                    command = .submitPlan(
-                        id: item.id, text: item.text, mode: item.mode, attachments: item.attachments,
-                        turn: item.turn, lineage: receipt.lineage
-                    )
-                }
-                try await submitWithoutClaim(command)
+                try await submitWithoutClaim(.submitPlanGuarded(
+                    id: item.id, text: item.text, mode: item.mode, attachments: item.attachments,
+                    turn: item.turn, lineage: receipt.lineage, expectedIncarnation: incarnation
+                ))
             } else if item.uncertain {
                 // An earlier attempt may have succeeded; do not claim on retry.
-                try await submitWithoutClaim(item.command)
+                try await submitWithoutClaim(item.command(incarnation: incarnation))
             } else {
-                try await submit(item.command)
+                try await submit(item.command(incarnation: incarnation))
             }
-            guard inputAvailable(item.expectedIncarnation, required: item.requiresIncarnation) else {
+            guard inputAvailable(item.expectedIncarnation) else {
                 markUnavailable(item.id, attempted: true)
                 return
             }
             await holdFirst(item.id, at: "receipt")
-            guard inputAvailable(item.expectedIncarnation, required: item.requiresIncarnation) else {
+            guard inputAvailable(item.expectedIncarnation) else {
                 markUnavailable(item.id, attempted: true)
                 return
             }
             await settleFirst(item.id, incarnation: item.expectedIncarnation)
-            guard inputAvailable(item.expectedIncarnation, required: item.requiresIncarnation) else {
+            guard inputAvailable(item.expectedIncarnation) else {
                 markUnavailable(item.id, attempted: true)
                 return
             }
@@ -640,9 +648,6 @@ final class SessionModel {
                 let refused = (error as? EvError)?.isRefusal == true
                 outgoing[i].uncertain = outgoing[i].uncertain || !refused
                 outgoing[i].rejected = refused && !outgoing[i].uncertain
-                if outgoing[i].rejected {
-                    await settleFirst(item.id)
-                }
             }
         }
     }
@@ -688,9 +693,18 @@ extension SessionModel {
         case .connected:
             // open, but live only once caught up: a new connection replays what the last one missed.
             caughtUp = false
+            if connection == .reconnecting {
+                let generation = capabilityGeneration
+                Task {
+                    guard generation == capabilityGeneration else { return }
+                    await resolveSessionInputs(force: true)
+                }
+            }
         case .disconnected:
             connection = .reconnecting
             caughtUp = false
+            capabilityGeneration += 1
+            supportsSessionInputs = nil
         case let .named(named):
             if lineage != named { caughtUp = false }
             lineage = named // another life: the held draft and its banner go now (#1718).
@@ -699,6 +713,7 @@ extension SessionModel {
                 (questionDraft, draftLineage) = (nil, nil)
             }
         case .reset:
+            inputLifeGeneration += 1
             let held = holdForReplay()
             (transcript, lineage, spoken) = (Transcript(), nil, LiveRoom.Tail()) // its captions too (#1562).
             // the log starts over, and may lack what the last replay recorded: those sends stay until it does.
@@ -770,9 +785,7 @@ extension SessionModel {
     func takeBack(_ item: Outgoing, forEditing: Bool = true) -> Outgoing? {
         guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].rejected,
               !forEditing || outgoing[i].planRevision == nil else { return nil }
-        let taken = outgoing.remove(at: i)
-        if taken.discarded { Task { await settleFirst(taken.id, incarnation: taken.expectedIncarnation) } }
-        return taken
+        return outgoing.remove(at: i)
     }
 
     /// A room's voice finished `lines`: see `spoken`.
@@ -800,7 +813,7 @@ extension SessionModel {
         do {
             let incarnation = try setupIncarnation()
             try await submit(.changeSettings(provider: provider, model: model, effort: effort, expectedIncarnation: incarnation))
-            guard inputAvailable(incarnation, required: incarnation != nil) else {
+            guard inputAvailable(incarnation) else {
                 throw EvError(status: 0, code: "incarnation_unavailable", message: "The session changed.")
             }
             error = nil
@@ -824,12 +837,18 @@ extension SessionModel {
     /// earlier handoff is unresolved, that one is sent again in its place.
     func accept(plan file: FileContent) async {
         guard handoff?.phase != .sending else { return } // one request at a time.
+        let incarnation: String
+        do { incarnation = try setupIncarnation() } catch { self.error = ErrorText(error); return }
+        if let pending = handoff, pending.isPending, pending.expectedIncarnation == nil {
+            self.error = ErrorText(summary: "The original session identity is unavailable. Review the plan again.")
+            return
+        }
         let attempt = PlanHandoff.attempt(
-            after: handoff, version: file.version, content: file.content, expectedIncarnation: inputIncarnation,
-            requiresIncarnation: supportsSessionInputs == true
+            after: handoff, version: file.version, content: file.content, expectedIncarnation: incarnation,
+            requiresIncarnation: true
         )
         handoff = attempt
-        guard inputAvailable(attempt.expectedIncarnation, required: attempt.requiresIncarnation) else {
+        guard inputAvailable(attempt.expectedIncarnation) else {
             handoff?.answered(attempt.id, error: EvError(status: 0, code: "incarnation_unavailable", message: "The original session is unavailable."))
             return
         }
@@ -837,17 +856,13 @@ extension SessionModel {
             handoff?.observed(attempt.id, status: found.status)
             return
         }
-        guard inputAvailable(attempt.expectedIncarnation, required: attempt.requiresIncarnation) else {
+        guard inputAvailable(attempt.expectedIncarnation) else {
             handoff?.answered(attempt.id, error: EvError(status: 0, code: "incarnation_unavailable", message: "The original session is unavailable."))
             return
         }
         do {
-            if attempt.uncertain || attempt.expectedIncarnation != nil {
-                try await submitWithoutClaim(attempt.command)
-            } else {
-                try await submit(attempt.command)
-            }
-            guard inputAvailable(attempt.expectedIncarnation, required: attempt.requiresIncarnation) else {
+            try await submitWithoutClaim(attempt.command)
+            guard inputAvailable(attempt.expectedIncarnation) else {
                 handoff?.answered(attempt.id, error: EvError(status: 502, code: "invalid_result", message: "The session changed."))
                 return
             }

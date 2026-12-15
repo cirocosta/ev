@@ -656,6 +656,10 @@ struct UnsentRow: View {
                 Text(rejectedPlanComment ? item.failure ?? summary : summary)
                     .foregroundStyle(Theme.inkDim)
                     .lineLimit(rejectedPlanComment ? 3 : typeSize.isAccessibilitySize ? 2 : 1)
+                if item.failure == SessionModel.upgradeMessage || item.failure == SessionModel.missingInputIdentity {
+                    Text(item.failure ?? "")
+                        .foregroundStyle(Theme.inkDim)
+                }
                 // only what is known unsent is offered back to queue.
                 if missed {
                     Text("Edit it to send After This Turn.")
@@ -681,7 +685,7 @@ struct UnsentRow: View {
                     .contextMenu {
                         Button("Copy Feedback", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text }
                     }
-            } else if !item.discarded {
+            } else if !item.discarded && item.expectedIncarnation != nil {
                 Button(action: retry) { Text("Retry").hitTarget() }
                     .buttonStyle(.borderless)
                     .fontWeight(.semibold)
@@ -693,6 +697,8 @@ struct UnsentRow: View {
         if missed {
             return "\(title): \(summary). Edit it to send After This Turn."
         }
+        if item.failure == SessionModel.upgradeMessage { return "\(title): \(summary). \(SessionModel.upgradeMessage)" }
+        if item.failure == SessionModel.missingInputIdentity { return "\(title): \(summary). \(SessionModel.missingInputIdentity)" }
         return "\(title): \(rejectedPlanComment ? item.failure ?? summary : summary)"
     }
 

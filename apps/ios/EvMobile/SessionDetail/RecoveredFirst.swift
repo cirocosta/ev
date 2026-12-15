@@ -9,6 +9,7 @@ import SwiftUI
 struct RecoveredFirst: View {
     let input: FirstInput
     var discarded = false
+    var needsIdentity = false
     var canEdit = true
     /// Where its uploaded images are read from, for their previews.
     var source: (client: EvClient, session: String)?
@@ -39,7 +40,7 @@ struct RecoveredFirst: View {
         .padding(.horizontal, Space.block)
         .accessibilityIdentifier("recovered-review")
         .sheet(isPresented: $reviewing) {
-            RecoveredReview(input: input, discarded: discarded, canEdit: canEdit, source: source) {
+            RecoveredReview(input: input, discarded: discarded, needsIdentity: needsIdentity, canEdit: canEdit, source: source) {
                 reviewing = false
                 send()
             } discard: {
@@ -54,6 +55,7 @@ struct RecoveredFirst: View {
 private struct RecoveredReview: View {
     let input: FirstInput
     let discarded: Bool
+    let needsIdentity: Bool
     let canEdit: Bool
     let source: (client: EvClient, session: String)?
     let send: () -> Void
@@ -68,6 +70,11 @@ private struct RecoveredReview: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Space.block + 4)
                     .accessibilityIdentifier("recovered-text")
+                if needsIdentity {
+                    Text("The original message may already have arrived. Copy it to a new draft only if you want to send it again. The original stays saved until you discard it.")
+                        .foregroundStyle(Theme.inkDim)
+                        .padding(.horizontal, Space.block + 4)
+                }
                 // the photos Send will upload or send, each to see first.
                 RecoveredPhotos(input: input, source: source)
                     .padding(.horizontal, Space.block + 4)
@@ -77,8 +84,8 @@ private struct RecoveredReview: View {
                     Button("Discard", role: .destructive, action: discard)
                         .accessibilityIdentifier("recovered-discard")
                     Spacer()
-                    Button(discarded ? "Edit" : "Send", action: send)
-                        .disabled(discarded && !canEdit)
+                    Button(discarded || needsIdentity ? "Copy to draft" : "Send", action: send)
+                        .disabled((discarded || needsIdentity) && !canEdit)
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("recovered-send")
                 }

@@ -33,6 +33,8 @@ struct SessionView: View {
     @State private var justSent = false
     /// The height of the feed that shows between the bars.
     @State private var visible: CGFloat = 0
+    @State private var copyingRecovered = false
+    @State private var seededCapability = false
     /// A conversation by voice with this session, when one is on.
     @State private var live = LiveVoice()
     /// The session was started to talk to: its room starts as the page
@@ -90,14 +92,20 @@ struct SessionView: View {
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: Space.tight) {
                 if let input = model.recovered {
+                    let needsCopy = model.needsNewDraft(input)
                     RecoveredFirst(
-                        input: input, discarded: model.recoveredDiscarded,
-                        canEdit: draft.isEmpty && attachments.isEmpty, source: (model.client, model.id)
+                        input: input, discarded: model.recoveredDiscarded, needsIdentity: needsCopy,
+                        canEdit: draft.isEmpty && attachments.isEmpty && !copyingRecovered, source: (model.client, model.id)
                     ) {
-                        if model.recoveredDiscarded {
-                            draft = input.text
-                            attachments = input.attachments
-                            Task { await model.discardRecovered() }
+                        if model.recoveredDiscarded || needsCopy {
+                            copyingRecovered = true
+                            Task {
+                                defer { copyingRecovered = false }
+                                guard let copy = await model.copyRecoveredToDraft(input),
+                                      draft.isEmpty, attachments.isEmpty else { return }
+                                draft = copy.0
+                                attachments = copy.1
+                            }
                         } else {
                             model.sendRecovered()
                         }
@@ -158,12 +166,15 @@ struct SessionView: View {
         .environment(\.sessionServer, model.client.endpoint.baseURL)
         .background { Announcer(model: model) }
         .task(id: model.planningReconnect) {
-            if let supportsSessionInputs { model.supportsSessionInputs = supportsSessionInputs }
+            if !seededCapability {
+                seededCapability = true
+                if let supportsSessionInputs { model.setSessionInputs(supportsSessionInputs) }
+            }
             await model.resolveSessionInputs()
             await model.follow()
         }
         .onChange(of: supportsSessionInputs) { _, supported in
-            if let supported { model.supportsSessionInputs = supported }
+            if let supported { model.setSessionInputs(supported) }
         }
         // for the title's menu, which is built before it is opened.
         .task { await model.loadCatalog() }

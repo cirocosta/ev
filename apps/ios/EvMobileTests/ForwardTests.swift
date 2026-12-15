@@ -46,7 +46,7 @@ final class Mailbox {
     /// The ids and texts of the submissions, in order.
     var submissions: [String] {
         posted.compactMap {
-            if case let .submit(id, text, _, _, _) = $0 {
+            if case let .submitGuarded(id, text, _, _, _, _) = $0 {
                 "\(id) \(text)"
             } else {
                 nil
@@ -75,11 +75,11 @@ func anUnconfirmedForwardIsOnlySentAgainAsItself() async throws {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.answers = [.failure(URLError(.networkConnectionLost)), .success(())]
-    await forwards.send("note\n\nanswer", answer: answer("t1"), to: there, place: "there")?.value
+    await forwards.send("note\n\nanswer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
     let attempt = forwards.attempt(for: answer("t1"))
     #expect(try attempt?.state == .unconfirmed(#require(ErrorText(URLError(.networkConnectionLost)))))
     // the note was edited and the row tapped again: nothing new starts.
-    #expect(forwards.send("another note\n\nanswer", answer: answer("t1"), to: there, place: "there") == nil)
+    #expect(forwards.send("another note\n\nanswer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture") == nil)
     await forwards.retry(attempt?.id ?? "")?.value
     #expect(mailbox.submissions.count == 2)
     #expect(Set(mailbox.submissions).count == 1, "the same id and the same words")
@@ -95,7 +95,7 @@ func anOutcomeBelongsToItsAnswer() async {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.holds = true
-    let first = forwards.send("answer a", answer: answer("a"), to: there, place: "there")
+    let first = forwards.send("answer a", answer: answer("a"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")
     while mailbox.posted.isEmpty {
         await Task.yield()
     }
@@ -108,7 +108,7 @@ func anOutcomeBelongsToItsAnswer() async {
 
     // a refusal is its answer's too.
     mailbox.answers = [.failure(EvError(status: 400, code: "invalid", message: "too long"))]
-    await forwards.send("answer c", answer: answer("c"), to: there, place: "there")?.value
+    await forwards.send("answer c", answer: answer("c"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
     #expect(forwards.outcomes[answer("c")] == .refused(tooLong.of("Not sent to there")))
     #expect(forwards.outcomes[answer("b")] == nil)
     // shown once: the sheet says it has seen it.
@@ -124,7 +124,7 @@ func aForwardNeverTakesControlByItself() async {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.answers = [.failure(EvError(status: 409, code: "not_controller", message: "controlled elsewhere"))]
-    await forwards.send("answer", answer: answer("t1"), to: there, place: "there")?.value
+    await forwards.send("answer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
     #expect(forwards.attempt(for: answer("t1"))?.state == .needsControl)
     #expect(mailbox.posted.count == 1)
     #expect(mailbox.submissions.count == 1)
@@ -132,7 +132,7 @@ func aForwardNeverTakesControlByItself() async {
     let id = forwards.attempts[0].id
     await forwards.retry(id, claiming: true)?.value
     #expect(mailbox.posted.count == 3)
-    if case .claimControl = mailbox.posted[1] {} else {
+    if case .claimControlGuarded = mailbox.posted[1] {} else {
         Issue.record("control was not claimed before the second submit")
     }
     #expect(Set(mailbox.submissions).count == 1)
@@ -147,7 +147,7 @@ func aRefusedForwardIsDroppedAndAGatewayErrorIsNot() async {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.answers = [.failure(EvError(status: 400, code: "invalid", message: "too long"))]
-    await forwards.send("answer", answer: answer("t1"), to: there, place: "there")?.value
+    await forwards.send("answer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
     #expect(forwards.attempts.isEmpty)
     #expect(forwards.outcomes[answer("t1")] == .refused(tooLong.of("Not sent to there")))
 
@@ -155,7 +155,7 @@ func aRefusedForwardIsDroppedAndAGatewayErrorIsNot() async {
         .failure(EvError(status: 504, code: "", message: "Gateway Timeout")),
         .failure(EvError(status: 400, code: "invalid", message: "too long")),
     ]
-    await forwards.send("answer", answer: answer("t2"), to: there, place: "there")?.value
+    await forwards.send("answer", answer: answer("t2"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
     #expect(forwards.attempt(for: answer("t2"))?.state == .unconfirmed(gatewayTimeout))
     // refused on the second try: the first may still be the one recorded.
     await forwards.retry(forwards.attempts[0].id)?.value
@@ -170,12 +170,12 @@ func aForksAnswerIsNotItsOriginals() async {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.answers = [.failure(URLError(.networkConnectionLost)), .success(())]
-    await forwards.send("answer", answer: answer("t1"), to: there, place: "there")?.value
+    await forwards.send("answer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
     #expect(forwards.attempt(for: answer("t1")) != nil)
     // the fork's sheet for the inherited answer: nothing under way there.
     let fork = answer("t1", in: "fork")
     #expect(forwards.attempt(for: fork) == nil)
-    await forwards.send("answer", answer: fork, to: there, place: "there")?.value
+    await forwards.send("answer", answer: fork, to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
     #expect(forwards.outcomes[fork] == .delivered)
     #expect(forwards.outcomes[answer("t1")] == nil)
     #expect(forwards.attempt(for: answer("t1")) != nil, "the original's attempt still waits")
@@ -235,7 +235,7 @@ func aForkIsAskedOnceAndOpensOverItsOwnPage() {
 
 @MainActor @Test func aMissingForwardTargetWasNeverSent() async {
     let model = SessionsModel(clients: [])
-    await model.forwards.send("note", answer: answer("t1"), to: there, place: "there")?.value
+    await model.forwards.send("note", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
     #expect(model.forwards.attempts.isEmpty)
     #expect(model.forwards.outcomes[answer("t1")] == .refused("Not sent to there: Its machine is not connected."))
 }
@@ -262,4 +262,14 @@ func aForkIsAskedOnceAndOpensOverItsOwnPage() {
                         supportsSessionInputs: nil, incarnation: "life")?.value
     #expect(mailbox.posted.isEmpty)
     #expect(forwards.outcomes[answer("t1")] != nil)
+}
+
+@MainActor @Test func oldForwardDestinationRequiresUpgrade() async {
+    let mailbox = Mailbox()
+    let forwards = Forwards(submit: mailbox.submit)
+    await forwards.send("answer", answer: answer("t1"), to: there, place: "there",
+                        supportsSessionInputs: false, incarnation: "life")?.value
+    #expect(mailbox.posted.isEmpty)
+    guard case let .refused(error)? = forwards.outcomes[answer("t1")] else { Issue.record("no refusal"); return }
+    #expect(error.summary.localizedCaseInsensitiveContains("upgrade"))
 }

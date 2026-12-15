@@ -67,6 +67,11 @@ final class Forwards {
         }
     }
 
+    struct Unavailable: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
     struct Attempt: Identifiable, Equatable {
         /// The input id, made once.
         let id: String
@@ -75,7 +80,7 @@ final class Forwards {
         /// The session and its machine, in words.
         let place: String
         let text: String
-        let incarnation: String?
+        let incarnation: String
         var state: State
         /// An attempt ended without the server's word; a refusal after
         /// that proves nothing.
@@ -119,18 +124,20 @@ final class Forwards {
     @discardableResult
     func send(
         _ text: String, answer: AnswerRef, to: SessionRef, place: String,
-        supportsSessionInputs: Bool? = false, incarnation: String? = nil
+        supportsSessionInputs: Bool? = nil, incarnation: String? = nil
     ) -> Task<Void, Never>? {
         guard attempt(for: answer) == nil else { return nil }
-        guard let supportsSessionInputs,
-              !supportsSessionInputs || !(incarnation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard supportsSessionInputs == true, let incarnation,
+              !incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
-            outcomes[answer] = .refused(ErrorText(summary: "The destination's session identity is unavailable."))
+            let message = supportsSessionInputs == false ? SessionModel.upgradeMessage
+                : "The destination's session identity is unavailable."
+            outcomes[answer] = .refused(ErrorText(summary: message))
             return nil
         }
         outcomes[answer] = nil
         let attempt = Attempt(id: EvID.make(), answer: answer, to: to, place: place, text: text,
-                              incarnation: supportsSessionInputs ? incarnation : nil, state: .sending)
+                              incarnation: incarnation, state: .sending)
         attempts.append(attempt)
         return Task { await deliver(attempt.id, claiming: false) }
     }
@@ -159,19 +166,18 @@ final class Forwards {
         guard let attempt = attempts.first(where: { $0.id == id }) else { return }
         do {
             if claiming && !attempt.uncertain {
-                let claim: Command = attempt.incarnation.map { .claimControlGuarded(expectedIncarnation: $0) } ?? .claimControl
-                try await submit(attempt.to, claim)
+                try await submit(attempt.to, .claimControlGuarded(expectedIncarnation: attempt.incarnation))
             }
             // queued: it waits its turn when the session is at work.
-            let command: Command = attempt.incarnation.map {
-                .submitGuarded(id: attempt.id, text: attempt.text, mode: .queue, expectedIncarnation: $0)
-            } ?? .submit(id: attempt.id, text: attempt.text, mode: .queue)
+            let command = Command.submitGuarded(
+                id: attempt.id, text: attempt.text, mode: .queue, expectedIncarnation: attempt.incarnation
+            )
             try await submit(attempt.to, command)
             attempts.removeAll { $0.id == id }
             outcomes[attempt.answer] = .delivered
         } catch {
             guard let i = attempts.firstIndex(where: { $0.id == id }) else { return }
-            let unsent = error is Disconnected || (error as? EvError)?.isRefusal == true
+            let unsent = error is Disconnected || error is Unavailable || (error as? EvError)?.isRefusal == true
             let refused = unsent && !attempts[i].uncertain
             if refused, (error as? EvError)?.code == "not_controller" {
                 attempts[i].state = .needsControl

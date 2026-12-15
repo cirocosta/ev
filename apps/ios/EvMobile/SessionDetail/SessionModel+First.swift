@@ -3,9 +3,13 @@ import Foundation
 
 /// The first message of a session started here, kept on disk by
 /// `FirstInputs` until the server has it (#1566). Only that message
-/// touches the store: its receipt, a refusal, or its journal record
+/// touches the store: its receipt, journal record or explicit discard
 /// settles it, and no other send does any storage work.
 extension SessionModel {
+    func needsNewDraft(_ input: FirstInput) -> Bool {
+        input.expectedIncarnation == nil || (inputIncarnation.map { $0 != input.expectedIncarnation } ?? false)
+    }
+
     /// A session opened from the list, whose start the app may have ended
     /// before it sent its message, once its replay is in. A journal that
     /// holds the kept input settles it. Otherwise the message is offered,
@@ -20,7 +24,7 @@ extension SessionModel {
             if case let .user(user) = item.kind, user.input.id == id { return user }
             return nil
         }.first
-        let sameLife = kept.input.expectedIncarnation.map { $0 == transcript.incarnation && !$0.isEmpty } ?? true
+        let sameLife = kept.input.expectedIncarnation.map { $0 == transcript.incarnation && !$0.isEmpty } ?? false
         if let recorded, sameLife {
             if case .discarded = recorded.state {
                 recovered = kept.input
@@ -39,8 +43,9 @@ extension SessionModel {
     func sendRecovered() {
         guard let input = recovered, !recoveredDiscarded else { return }
         guard input.photos.isEmpty else {
-            guard inputAvailable(input.expectedIncarnation, required: input.expectedIncarnation != nil) else {
-                error = ErrorText(summary: "The original session is unavailable. The message was not sent.")
+            guard inputAvailable(input.expectedIncarnation) else {
+                error = ErrorText(summary: supportsSessionInputs == false ? Self.upgradeMessage
+                    : "The original session is unavailable. The message was not sent.")
                 return
             }
             Task { await uploadRecovered(input) }
@@ -50,28 +55,75 @@ extension SessionModel {
         adopt(input)
     }
 
+    /// Copy, never resend, an unpinned recovered message. Its original file
+    /// survives until the person explicitly discards it.
+    func copyRecoveredToDraft(_ input: FirstInput) async -> (String, [Attachment])? {
+        guard recovered == input, !uploadingRecovered else { return nil }
+        let life: String
+        do { life = try setupIncarnation() } catch {
+            self.error = ErrorText(error)
+            return nil
+        }
+        guard !input.photos.isEmpty else {
+            if !input.attachments.isEmpty && input.expectedIncarnation != life {
+                self.error = ErrorText(summary: "The saved photos are only available in the original session.")
+                return nil
+            }
+            return (input.text, input.attachments)
+        }
+        let generation = inputLifeGeneration
+        guard let saved = await prepareRecoveredPhotos(input, life: life, forDraft: true),
+              generation == inputLifeGeneration, inputAvailable(life), recovered == saved,
+              let copy = saved.draftCopy else { return nil }
+        return (saved.text, copy.attachments)
+    }
+
     /// Images the app ended before uploading go up now, as the person
-    /// sends them, and are kept by their refs before the message goes.
-    /// A failed upload leaves the message offered, photos and all.
+    /// sends them. Their bytes remain on disk until acceptance, because an
+    /// upload has no incarnation guard of its own.
     private func uploadRecovered(_ input: FirstInput) async {
-        guard !uploadingRecovered else { return }
+        guard let life = input.expectedIncarnation else { return }
+        let generation = inputLifeGeneration
+        guard let saved = await prepareRecoveredPhotos(input, life: life, forDraft: false),
+              generation == inputLifeGeneration, inputAvailable(life), recovered == saved else { return }
+        recovered = nil
+        adopt(saved)
+    }
+
+    /// Save the exact refs before sending the input or returning a draft.
+    private func prepareRecoveredPhotos(_ input: FirstInput, life: String, forDraft: Bool) async -> FirstInput? {
+        guard !uploadingRecovered, inputAvailable(life), recovered == input else { return nil }
+        let generation = inputLifeGeneration
+        let pairing = client.endpoint.pairing
         uploadingRecovered = true
         defer { uploadingRecovered = false }
         var attachments: [Attachment] = []
-        for (i, photo) in input.photos.enumerated() {
-            // `upload` says why it failed.
-            guard let attachment = await upload(photo.bytes, mime: photo.mime, name: "photo-\(i + 1)") else { return }
-            attachments.append(attachment)
+        if input.expectedIncarnation == life, input.attachments.count == input.photos.count {
+            attachments = input.attachments
+        } else if let copy = input.draftCopy, copy.incarnation == life, copy.attachments.count == input.photos.count {
+            attachments = copy.attachments
         }
+        if attachments.isEmpty {
+            for (i, photo) in input.photos.enumerated() {
+                guard generation == inputLifeGeneration, inputAvailable(life), recovered == input else { return nil }
+                guard let attachment = await upload(photo.bytes, mime: photo.mime, name: "photo-\(i + 1)") else { return nil }
+                guard generation == inputLifeGeneration, inputAvailable(life), recovered == input else { return nil }
+                attachments.append(attachment)
+            }
+        }
+        guard generation == inputLifeGeneration, inputAvailable(life), recovered == input else { return nil }
         do {
-            try await firsts.attach(attachments, to: input.id, at: ref)
+            let saved = try await firsts.keepRecoveredPhotos(
+                attachments, matching: input, life: life, forDraft: forDraft, at: ref, pairing: pairing
+            )
+            guard generation == inputLifeGeneration, inputAvailable(life), recovered == input,
+                  client.endpoint.pairing == pairing else { return nil }
+            recovered = saved
+            return saved
         } catch {
             self.error = ErrorText(error)
-            return
+            return nil
         }
-        guard recovered?.id == input.id else { return }
-        recovered = nil
-        adopt(FirstInput(id: input.id, text: input.text, attachments: attachments, expectedIncarnation: input.expectedIncarnation))
     }
 
     /// The person does not want the offered message: it is forgotten.
@@ -86,8 +138,8 @@ extension SessionModel {
         SessionRef(server: client.endpoint.baseURL, id: id)
     }
 
-    /// The server has the kept message, by its receipt, a refusal or its
-    /// journal record: an offer of it goes too.
+    /// The server has the kept message, by its receipt or its journal
+    /// record: an offer of it goes too.
     func settleFirst(_ id: String, incarnation: String? = nil) async {
         guard id == tracked || id == recovered?.id else { return }
         await firsts.settle(id, at: ref, expectedIncarnation: incarnation)

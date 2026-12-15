@@ -21,6 +21,13 @@ struct FirstInput: Codable, Hashable {
     var photos: [StagedPhoto] = []
     /// The life this input was first submitted to, if guarded.
     var expectedIncarnation: String?
+    /// Uploaded copies for a deliberate new draft; original bytes remain saved.
+    var draftCopy: DraftCopy?
+
+    struct DraftCopy: Codable, Hashable {
+        let incarnation: String
+        let attachments: [Attachment]
+    }
 
     init(id: String, text: String, attachments: [Attachment] = [], photos: [StagedPhoto] = [], expectedIncarnation: String? = nil) {
         self.id = id
@@ -38,6 +45,7 @@ struct FirstInput: Codable, Hashable {
         attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
         photos = try c.decodeIfPresent([StagedPhoto].self, forKey: .photos) ?? []
         expectedIncarnation = try c.decodeIfPresent(String.self, forKey: .expectedIncarnation)
+        draftCopy = try c.decodeIfPresent(DraftCopy.self, forKey: .draftCopy)
     }
 
     /// Nothing to send: no words, and no image either way.
@@ -137,13 +145,34 @@ actor FirstInputs {
         return kept
     }
 
-    /// The images of input `id` reached the session as `attachments`:
-    /// kept by their refs from now on, not their bytes. Only while the
-    /// file still holds that input, not a newer start's.
+    /// Keep uploaded refs while retaining the original bytes until acceptance.
+    /// Only while the file still holds that input, not a newer start's.
     func attach(_ attachments: [Attachment], to id: String, at ref: SessionRef) throws {
         guard let kept = stored(ref), kept.input.id == id else { return }
-        let input = FirstInput(id: id, text: kept.input.text, attachments: attachments, expectedIncarnation: kept.input.expectedIncarnation)
+        var input = kept.input
+        input.attachments = attachments
         try keep(input, for: ref, now: kept.at, pairing: kept.pairing)
+    }
+
+    func keepRecoveredPhotos(
+        _ attachments: [Attachment], matching original: FirstInput, life: String,
+        forDraft: Bool, at ref: SessionRef, pairing: String
+    ) throws -> FirstInput {
+        guard !life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let kept = stored(ref), kept.pairing == pairing, kept.input == original,
+              forDraft || kept.input.expectedIncarnation == life,
+              forDraft || kept.input.attachments.isEmpty || kept.input.attachments == attachments
+        else {
+            throw EvError(status: 0, code: "first_input_changed", message: "The saved message changed.")
+        }
+        var input = kept.input
+        if forDraft {
+            input.draftCopy = FirstInput.DraftCopy(incarnation: life, attachments: attachments)
+        } else {
+            input.attachments = attachments
+        }
+        try keep(input, for: ref, now: kept.at, pairing: kept.pairing)
+        return input
     }
 
     /// Persist the guard before the first request can leave the phone.
@@ -158,7 +187,7 @@ actor FirstInputs {
     }
 
     /// The input `id` of the session at `ref` needs keeping no more: the
-    /// server has it, refused it, or the person has it back. Its file
+    /// server has it or the person explicitly discards it. Its file
     /// goes only if it still holds that input, not a newer start's.
     func settle(_ id: String, at ref: SessionRef, expectedIncarnation: String? = nil) async {
         if let expectedIncarnation {

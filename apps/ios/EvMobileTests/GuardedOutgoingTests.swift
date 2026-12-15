@@ -3,6 +3,281 @@
 import Foundation
 import Testing
 
+private final class CapabilityAndPhotoStub: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var capability: [String: Bool] = [:]
+    private nonisolated(unsafe) static var counts: [String: Int] = [:]
+    private nonisolated(unsafe) static var uploads: [String: Int] = [:]
+    static func client() -> EvClient {
+        let name = UUID().uuidString
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Self.self]
+        return EvClient(endpoint: Endpoint(baseURL: URL(string: "http://fixture.test")!, token: ""), clientName: name, configuration: config)
+    }
+    static func set(_ value: Bool, for client: EvClient) { lock.withLock { capability[client.clientName] = value } }
+    static func infoCount(_ client: EvClient) -> Int { lock.withLock { counts[client.clientName, default: 0] } }
+    static func uploadCount(_ client: EvClient) -> Int { lock.withLock { uploads[client.clientName, default: 0] } }
+    override static func canInit(with _: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let name = request.value(forHTTPHeaderField: "X-Ev-Client") ?? ""
+        let photo = request.url!.path.hasSuffix("/blobs")
+        let (supported, number) = Self.lock.withLock { () -> (Bool, Int) in
+            if photo { Self.uploads[name, default: 0] += 1 } else { Self.counts[name, default: 0] += 1 }
+            return (Self.capability[name, default: false], Self.counts[name, default: 0])
+        }
+        let body = photo ? #"{"ref":"abc","mime":"image/png"}"#
+            : (supported ? #"{"api":9,"capabilities":["session-inputs-v1"]}"# : #"{"api":9,"capabilities":[]}"#)
+        DispatchQueue.global().asyncAfter(deadline: .now() + (number == 1 && !photo ? 0.2 : 0.01)) { [self] in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+    override func stopLoading() {}
+}
+
+private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var held: HeldPhotoStub?
+    static var started: Bool { lock.withLock { held != nil } }
+    static func release() {
+        let pending = lock.withLock { let value = held; held = nil; return value }
+        guard let pending else { return }
+        let response = HTTPURLResponse(url: pending.request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        pending.client?.urlProtocol(pending, didReceive: response, cacheStoragePolicy: .notAllowed)
+        pending.client?.urlProtocol(pending, didLoad: Data(#"{"ref":"abc","mime":"image/png"}"#.utf8))
+        pending.client?.urlProtocolDidFinishLoading(pending)
+    }
+    override static func canInit(with _: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { Self.lock.withLock { Self.held = self } }
+    override func stopLoading() {}
+}
+
+@MainActor @Test func recoveredUploadDoesNotLosePhotosWhenLifeChanges() async throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [HeldPhotoStub.self]
+    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://held.test")!, token: ""), clientName: "held-photo", configuration: config)
+    let ref = SessionRef(server: client.endpoint.baseURL, id: "s")
+    let firsts = FirstInputs(directory: FileManager.default.temporaryDirectory.appending(path: "held-photo-\(UUID())"))
+    let photo = StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")
+    try await firsts.keep(FirstInput(id: "old", text: "", photos: [photo], expectedIncarnation: "fixture"), for: ref)
+    let receipts = Receipts()
+    let model = SessionModel(client: client, id: "s", info: fixtureInfo(), recovers: true, firsts: firsts, submit: receipts.submit)
+    fixtureLife(model)
+    model.receive(liveFrame())
+    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    model.sendRecovered()
+    for _ in 0 ..< 1000 where !HeldPhotoStub.started { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(HeldPhotoStub.started)
+    model.receive(.reset)
+    fixtureLife(model, incarnation: "replacement")
+    model.receive(liveFrame())
+    HeldPhotoStub.release()
+    for _ in 0 ..< 1000 where model.uploadingRecovered { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(await firsts.pending(ref)?.input.photos == [photo])
+    #expect(model.recovered?.id == "old")
+    #expect(receipts.posted.isEmpty)
+    let reopened = SessionModel(client: client, id: "s", info: fixtureInfo(), recovers: true, firsts: firsts, submit: receipts.submit)
+    fixtureLife(reopened, incarnation: "replacement")
+    reopened.receive(liveFrame())
+    for _ in 0 ..< 1000 where reopened.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(reopened.recovered?.photos == [photo])
+}
+
+@MainActor @Test func recoveredPinnedPhotosReuseStoredRefsAndKeepBytesUntilReceipt() async throws {
+    let client = InputLookupStub.client(status: 404, incarnation: nil)
+    let ref = SessionRef(server: client.endpoint.baseURL, id: "s")
+    let firsts = FirstInputs(directory: FileManager.default.temporaryDirectory.appending(path: "stored-photo-\(UUID())"))
+    let photo = StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")
+    let attachment = Attachment(ref: "abc", name: "photo-1", mime: "image/png")
+    try await firsts.keep(FirstInput(id: "old", text: "", attachments: [attachment], photos: [photo], expectedIncarnation: "fixture"), for: ref)
+    let receipts = Receipts()
+    let model = SessionModel(client: client, id: "s", info: fixtureInfo(), recovers: true, firsts: firsts, submit: receipts.submit)
+    fixtureLife(model)
+    model.receive(liveFrame())
+    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    model.sendRecovered()
+    for _ in 0 ..< 1000 where receipts.posted.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(receipts.posted == ["old"])
+    #expect(receipts.images == [[attachment]])
+    #expect(InputLookupStub.postCount(client) == 0)
+    #expect(await firsts.pending(ref)?.input.photos == [photo])
+    receipts.deliver("old")
+    for _ in 0 ..< 1000 where await firsts.pending(ref) != nil { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(await firsts.pending(ref) == nil)
+}
+
+@MainActor @Test func lostRecoveredPhotoReceiptReusesExactSavedRefsAfterRelaunch() async throws {
+    let client = CapabilityAndPhotoStub.client()
+    let ref = SessionRef(server: client.endpoint.baseURL, id: "s")
+    let firsts = FirstInputs(directory: FileManager.default.temporaryDirectory.appending(path: "lost-photo-\(UUID())"))
+    let photo = StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")
+    let input = FirstInput(id: "old", text: "recover this", photos: [photo], expectedIncarnation: "fixture")
+    try await firsts.keep(input, for: ref)
+    let firstReceipt = Receipts()
+    let first = SessionModel(client: client, id: "s", info: fixtureInfo(), recovers: true, firsts: firsts, submit: firstReceipt.submit)
+    fixtureLife(first)
+    first.receive(liveFrame())
+    for _ in 0 ..< 1000 where first.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    first.sendRecovered()
+    for _ in 0 ..< 1000 where firstReceipt.posted.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(firstReceipt.posted == [input.id])
+    let sent = try #require(firstReceipt.images.first)
+    #expect(sent.count == 1 && CapabilityAndPhotoStub.uploadCount(client) == 1)
+    #expect(await firsts.pending(ref)?.input.attachments == sent)
+    #expect(await firsts.pending(ref)?.input.photos == [photo])
+    firstReceipt.lose(input.id)
+    for _ in 0 ..< 1000 where !first.failed(input.id) { try await Task.sleep(for: .milliseconds(1)) }
+
+    let secondReceipt = Receipts()
+    let reopened = SessionModel(client: client, id: "s", info: fixtureInfo(), recovers: true, firsts: firsts, submit: secondReceipt.submit)
+    fixtureLife(reopened)
+    reopened.receive(liveFrame())
+    for _ in 0 ..< 1000 where reopened.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    reopened.sendRecovered()
+    for _ in 0 ..< 1000 where secondReceipt.posted.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(secondReceipt.posted == [input.id])
+    #expect(secondReceipt.images == [sent])
+    #expect(secondReceipt.texts == [input.text] && secondReceipt.incarnations == ["fixture"])
+    #expect(CapabilityAndPhotoStub.uploadCount(client) == 1)
+    secondReceipt.deliver(input.id)
+}
+
+@MainActor @Test func reconnectRechecksCapabilityAndIgnoresOldResponse() async throws {
+    let client = CapabilityAndPhotoStub.client()
+    let model = SessionModel(client: client, id: "s", info: fixtureInfo(), submit: Receipts().submit)
+    CapabilityAndPhotoStub.set(false, for: client)
+    let stale = Task { await model.resolveSessionInputs(force: true) }
+    while CapabilityAndPhotoStub.infoCount(client) == 0 { await Task.yield() }
+    model.receive(.disconnected)
+    CapabilityAndPhotoStub.set(true, for: client)
+    model.receive(.connected)
+    for _ in 0 ..< 1000 where model.supportsSessionInputs != true { try await Task.sleep(for: .milliseconds(1)) }
+    await stale.value
+    #expect(model.supportsSessionInputs == true)
+    CapabilityAndPhotoStub.set(false, for: client)
+    model.receive(.disconnected)
+    model.receive(.connected)
+    for _ in 0 ..< 1000 where model.supportsSessionInputs != false { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(model.supportsSessionInputs == false)
+}
+
+@MainActor @Test func recoveredPhotoCopySurvivesRestartAndReusesUpload() async throws {
+    let client = CapabilityAndPhotoStub.client()
+    let ref = SessionRef(server: client.endpoint.baseURL, id: "s")
+    let firsts = FirstInputs(directory: FileManager.default.temporaryDirectory.appending(path: "photo-copy-\(UUID())"))
+    let photo = StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")
+    try await firsts.keep(FirstInput(id: "old", text: "", photos: [photo]), for: ref)
+    let model = SessionModel(client: client, id: "s", info: fixtureInfo(), recovers: true, firsts: firsts, submit: Receipts().submit)
+    fixtureLife(model)
+    model.receive(liveFrame())
+    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    let original = try #require(model.recovered)
+    model.supportsSessionInputs = nil
+    if await model.copyRecoveredToDraft(original) != nil { Issue.record("copied without a verified capability") }
+    #expect(await firsts.pending(ref)?.input.photos == [photo])
+    model.supportsSessionInputs = true
+    let copy = try #require(await model.copyRecoveredToDraft(original))
+    #expect(copy.0.isEmpty && copy.1.count == 1)
+    #expect(CapabilityAndPhotoStub.uploadCount(client) == 1)
+    let reopened = SessionModel(client: client, id: "s", info: fixtureInfo(), recovers: true, firsts: firsts, submit: Receipts().submit)
+    fixtureLife(reopened)
+    reopened.receive(liveFrame())
+    for _ in 0 ..< 1000 where reopened.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    let saved = try #require(reopened.recovered)
+    #expect(saved.photos == [photo] && saved.id == "old")
+    #expect(await reopened.copyRecoveredToDraft(saved)?.1 == copy.1)
+    #expect(CapabilityAndPhotoStub.uploadCount(client) == 1)
+}
+
+@MainActor @Test func replacedFirstPhotoCanBeCopiedForANewOwner() async throws {
+    let client = CapabilityAndPhotoStub.client()
+    let ref = SessionRef(server: client.endpoint.baseURL, id: "s")
+    let firsts = FirstInputs(directory: FileManager.default.temporaryDirectory.appending(path: "replaced-photo-\(UUID())"))
+    let photo = StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")
+    let input = FirstInput(id: "old", text: "keep this", photos: [photo], expectedIncarnation: "old-life")
+    try await firsts.keep(input, for: ref)
+    let receipts = Receipts()
+    let model = SessionModel(client: client, id: "s", info: fixtureInfo(), recovers: true, firsts: firsts, submit: receipts.submit)
+    fixtureLife(model, incarnation: "replacement")
+    model.receive(liveFrame())
+    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    let recovered = try #require(model.recovered)
+    #expect(model.needsNewDraft(recovered))
+    let copy = try #require(await model.copyRecoveredToDraft(recovered))
+    #expect(copy.0 == input.text && copy.1.count == 1)
+    #expect(await firsts.pending(ref)?.input.photos == [photo])
+    #expect(await firsts.pending(ref)?.input.attachments == input.attachments)
+    #expect(await firsts.pending(ref)?.input.expectedIncarnation == input.expectedIncarnation)
+    let newID = try #require(model.send(copy.0, mode: .queue, attachments: copy.1))
+    await receipts.settle(posts: 1)
+    #expect(newID != input.id && receipts.incarnations == ["replacement"])
+    #expect(await firsts.pending(ref)?.input.id == input.id)
+    receipts.deliver(newID)
+}
+
+@MainActor @Test func retryKeepsIdentityKnownBeforeCapability() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.supportsSessionInputs = nil
+    let id = try #require(model.send("hello", mode: .queue))
+    #expect(model.outgoing.first?.expectedIncarnation == "fixture")
+    for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+    #expect(receipts.posted.isEmpty)
+    model.supportsSessionInputs = true
+    model.retry(try #require(model.outgoing.first))
+    for _ in 0 ..< 1000 where receipts.posted.isEmpty { await Task.yield() }
+    #expect(receipts.posted == [id])
+    #expect(receipts.incarnations == ["fixture"])
+    receipts.deliver(id)
+}
+
+@MainActor @Test func retryNeverMovesAnUnsentInputToAReplacement() async throws {
+    let receipts = Receipts()
+    let client = CapabilityAndPhotoStub.client()
+    CapabilityAndPhotoStub.set(true, for: client)
+    let model = SessionModel(client: client, id: "s", info: fixtureInfo(), submit: receipts.submit)
+    fixtureLife(model)
+    model.receive(liveFrame())
+    let verification = Task { await model.resolveSessionInputs(force: true) }
+    while CapabilityAndPhotoStub.infoCount(client) == 0 { await Task.yield() }
+    let id = try #require(model.send("hello", mode: .queue))
+    for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+    model.receive(.reset)
+    fixtureLife(model, incarnation: "replacement")
+    model.receive(liveFrame())
+    await verification.value
+    model.retry(try #require(model.outgoing.first))
+    for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+    #expect(receipts.posted.isEmpty)
+    #expect(model.outgoing.first?.expectedIncarnation == "fixture")
+}
+
+@MainActor @Test func anInputCreatedWithoutIdentityCannotBindOnRetry() async throws {
+    let receipts = Receipts()
+    let client = CapabilityAndPhotoStub.client()
+    let model = SessionModel(client: client, id: "s", info: nil, submit: receipts.submit)
+    let id = try #require(model.send("hello", mode: .queue))
+    for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+    fixtureLife(model)
+    model.receive(liveFrame())
+    model.retry(try #require(model.outgoing.first))
+    for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+    #expect(receipts.posted.isEmpty)
+    #expect(model.outgoing.first?.expectedIncarnation == nil)
+    #expect(model.outgoing.first?.rejected == true)
+}
+
+@MainActor @Test func selectedMetadataMustMatchWhenTranscriptHasNoIdentity() {
+    let model = SessionModel(client: CapabilityAndPhotoStub.client(), id: "s", info: fixtureInfo(), submit: Receipts().submit)
+    model.supportsSessionInputs = true
+    #expect(model.inputAvailable("fixture"))
+    #expect(!model.inputAvailable("replacement"))
+}
+
 private final class InputLookupStub: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     private nonisolated(unsafe) static var replies: [String: (Int, String)] = [:]
@@ -39,7 +314,7 @@ private final class InputLookupStub: URLProtocol, @unchecked Sendable {
             return
         }
         let (status, life) = Self.lock.withLock { () -> (Int, String) in
-            Self.counts[name, default: 0] += 1
+            if request.url?.path != "/v1/info" { Self.counts[name, default: 0] += 1 }
             return Self.replies[name] ?? (500, "")
         }
         let id = request.url!.lastPathComponent
@@ -308,6 +583,12 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     #expect(model.recovered?.id == input)
     #expect(!model.uploadingRecovered)
     #expect(InputLookupStub.postCount(client) == 0)
+    fixtureLife(model)
+    if await model.copyRecoveredToDraft(try #require(model.recovered)) != nil {
+        Issue.record("a failed upload produced a draft")
+    }
+    #expect(await firsts.pending(ref)?.input.photos == [photo])
+    #expect(model.recovered?.id == input)
 }
 
 @MainActor @Test func planPromptLookupRequiresFrozenLineage() async throws {
@@ -477,4 +758,20 @@ private final class HeldDiscardLookup: URLProtocol, @unchecked Sendable {
     #expect(item.discarded && item.id == id && item.text == "recover this")
     #expect(await firsts.pending(ref)?.input.id == id)
     #expect(model.takeBack(item)?.text == "recover this")
+}
+
+@MainActor @Test func oldServerStaysReadableButRejectsGuardedActions() async throws {
+    let receipts = Receipts()
+    let client = InputLookupStub.client(status: 404, incarnation: nil)
+    let model = try guardedModel(client, receipts)
+    model.supportsSessionInputs = false
+    let id = try #require(model.send("hello", mode: .queue))
+    for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(model.failed(id))
+    #expect(model.outgoing.first?.failure?.localizedCaseInsensitiveContains("upgrade") == true)
+    #expect(receipts.posted.isEmpty)
+    #expect(await model.takeControl() != nil)
+    #expect(receipts.posted.isEmpty)
+    await model.change(model: "new")
+    #expect(receipts.posted.isEmpty)
 }

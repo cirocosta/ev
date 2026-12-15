@@ -484,6 +484,12 @@ private extension NewSessionView {
             guard model.client(for: attempt.machine) != nil else { throw URLError(.cannotFindHost) }
             throw StartRefusal(StartPairing.replaced)
         }
+        let server: ServerInfo?
+        if attempt.requiresGuardedInput {
+            server = try await attempt.requireGuardedServer(on: client, in: model)
+        } else {
+            server = nil
+        }
         try attempt.prepare(on: client)
         self.attempt = attempt
         let session: SessionInfo
@@ -500,7 +506,7 @@ private extension NewSessionView {
             throw error
         }
         do {
-            try await attempt.beginMode(on: client, in: model, session: session)
+            try await attempt.beginMode(on: client, in: model, session: session, server: server)
         } catch let refusal as EvError where attempt.refusedGoal(refusal) {
             let ref = SessionRef(server: attempt.machine, id: session.id)
             waiting = WaitingStart(session: Started(ref: ref, message: "", pairing: attempt.pairing))

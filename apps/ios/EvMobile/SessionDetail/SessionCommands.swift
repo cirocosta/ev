@@ -2,17 +2,11 @@ import EvKit
 import Foundation
 
 extension SessionModel.Outgoing {
-    var command: Command {
-        if let planRevision, let expectedIncarnation {
-            return .revisePlanGuarded(id: id, revision: planRevision, text: text, expectedIncarnation: expectedIncarnation)
-        }
+    func command(incarnation: String) -> Command {
         if let planRevision {
-            return .revisePlan(id: id, revision: planRevision, text: text)
+            return .revisePlanGuarded(id: id, revision: planRevision, text: text, expectedIncarnation: incarnation)
         }
-        if let expectedIncarnation {
-            return .submitGuarded(id: id, text: text, mode: mode, attachments: attachments, turn: turn, expectedIncarnation: expectedIncarnation)
-        }
-        return .submit(id: id, text: text, mode: mode, attachments: attachments, turn: turn)
+        return .submitGuarded(id: id, text: text, mode: mode, attachments: attachments, turn: turn, expectedIncarnation: incarnation)
     }
 }
 
@@ -48,9 +42,8 @@ extension SessionModel {
         defer { claiming = false }
         do {
             let incarnation = try setupIncarnation()
-            let command: Command = incarnation.map { .claimControlGuarded(expectedIncarnation: $0) } ?? .claimControl
-            try await submit(command)
-            guard inputAvailable(incarnation, required: incarnation != nil) else {
+            try await submit(.claimControlGuarded(expectedIncarnation: incarnation))
+            guard inputAvailable(incarnation) else {
                 throw EvError(status: 0, code: "incarnation_unavailable", message: "The session changed.")
             }
             error = nil
@@ -94,7 +87,7 @@ extension SessionModel {
             let receipt = try await client.commandReceiptClaiming(
                 id, .setPlanning(enabled, expectedIncarnation: incarnation)
             )
-            guard inputAvailable(incarnation, required: incarnation != nil), self.lineage == lineage,
+            guard inputAvailable(incarnation), self.lineage == lineage,
                   let sequence = receipt.seq, sequence > 0, receipt.lineage == lineage else { return .unknown }
             return .accepted(PlanningReceipt(lineage: lineage, sequence: sequence))
         } catch {

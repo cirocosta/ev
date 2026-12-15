@@ -9,7 +9,7 @@ import Testing
 /// once.
 @MainActor @Test func aLostTerminalFrameResumesTheSameTypedStart() async throws {
     let client = LostFrameStub.makeClient()
-    let info = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"name":"Owner"}"#.utf8))
+    let info = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"name":"Owner","capabilities":["session-inputs-v1"]}"#.utf8))
     let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: info) }
     await model.refresh()
     let issues = try [#require(EvClient.GitHubIssueInput(
@@ -91,7 +91,7 @@ private final class LostFrameStub: URLProtocol, @unchecked Sendable {
                 guard Self.bodies[name, default: []].count > 1 else { return (200, "") }
                 return (
                     200,
-                    #"{"type":"result","result":{"id":"s1","volume":{"inputs":[{"name":"issue-7"}]},"#
+                    #"{"type":"result","result":{"id":"s1","incarnation":"fixture","volume":{"inputs":[{"name":"issue-7"}]},"#
                         + #""provisioning":{"ready":true}}}"# + "\n"
                 )
             case ("POST", "/v1/sessions/s1/commands"): return (200, #"{"seq":7}"#)
@@ -239,4 +239,43 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
     let confirmed = try #require(PlanSetupStub.sent().last)
     let confirmation = try #require(JSONSerialization.jsonObject(with: confirmed) as? [String: Any])
     #expect(confirmation["expected_incarnation"] as? String == "created")
+}
+
+@MainActor @Test func oldServerCannotStartAGuardedInput() async throws {
+    PlanSetupStub.reset()
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [PlanSetupStub.self]
+    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://plan.test")!, token: ""), clientName: "legacy-start", configuration: config)
+    let old = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"capabilities":[]}"#.utf8))
+    let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: old) }
+    await model.refresh()
+    let attempt = Attempt(machine: client.endpoint.baseURL, id: "s", place: .ownFolder, prompt: Draft(text: "hello", revision: 1, mode: nil))
+    #expect(attempt.requiresGuardedInput)
+    do {
+        _ = try await attempt.requireGuardedServer(on: client, in: model)
+        Issue.record("legacy server was accepted for input")
+    } catch {
+        #expect(error.localizedDescription.localizedCaseInsensitiveContains("upgrade"))
+    }
+    #expect(PlanSetupStub.sent().isEmpty)
+}
+
+@MainActor @Test func forwardChecksCurrentServerCapabilitiesBeforePosting() async throws {
+    PlanSetupStub.reset()
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [PlanSetupStub.self]
+    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://plan.test")!, token: ""), clientName: "legacy-forward", configuration: config)
+    let old = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"capabilities":[]}"#.utf8))
+    let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: old) }
+    await model.refresh()
+    let destination = SessionRef(server: client.endpoint.baseURL, id: "destination")
+    let source = AnswerRef(session: SessionRef(server: client.endpoint.baseURL, id: "source"), turn: "t")
+    await model.forwards.send("answer", answer: source, to: destination, place: "destination",
+                              supportsSessionInputs: true, incarnation: "fixture")?.value
+    guard case let .refused(error) = model.forwards.outcomes[source] else {
+        Issue.record("forward was not refused")
+        return
+    }
+    #expect(error.summary.localizedCaseInsensitiveContains("upgrade"))
+    #expect(PlanSetupStub.sent().isEmpty)
 }

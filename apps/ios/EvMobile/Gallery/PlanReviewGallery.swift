@@ -18,8 +18,9 @@
 
         @MainActor private static func readyPlan(client: EvClient) -> SessionModel {
             let model = SessionModel(client: client, id: "gallery-plan", info: nil, submit: { _ in })
+            model.supportsSessionInputs = true
             let records = [
-                #"{"seq":1,"type":"session","session":{"id":"gallery-plan","cwd":"/gallery"}}"#,
+                #"{"seq":1,"type":"session","session":{"id":"gallery-plan","cwd":"/gallery","incarnation":"fixture"}}"#,
                 #"{"seq":2,"type":"planning","planning":{"enabled":true}}"#,
                 #"{"seq":3,"type":"message","message":{"role":"assistant","text":"","tool_calls":"#
                     + #"[{"id":"present","name":"present_plan","arguments":{}}]}}"#,

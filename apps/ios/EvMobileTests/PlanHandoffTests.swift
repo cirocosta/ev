@@ -43,6 +43,7 @@ private final class Handoffs {
 private func planning(_ handoffs: Handoffs) -> SessionModel {
     let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://127.0.0.1:9")!, token: ""))
     let model = SessionModel(client: client, id: "s", info: nil, submit: handoffs.submit)
+    fixtureLife(model)
     model.receive(liveFrame())
     return model
 }
@@ -200,13 +201,16 @@ private func until(_ model: SessionModel, _ phase: PlanHandoff.Phase) async {
 @MainActor @Test func modernPlanWithoutIncarnationCannotBeDowngraded() async throws {
     let handoffs = Handoffs()
     let model = planning(handoffs)
+    model.receive(.reset)
+    model.receive(liveFrame())
     model.supportsSessionInputs = true
     try await model.accept(plan: plan("v1", "plan"))
-    #expect(model.handoff?.phase == .unconfirmed)
+    #expect(model.handoff == nil)
     #expect(handoffs.bodies.isEmpty)
     model.supportsSessionInputs = false
     try await model.accept(plan: plan("v2", "other"))
-    #expect(model.handoff?.phase == .unconfirmed)
+    #expect(model.handoff == nil)
+    #expect(model.error?.summary.localizedCaseInsensitiveContains("upgrade") == true)
     #expect(handoffs.bodies.isEmpty)
 }
 

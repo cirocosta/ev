@@ -35,7 +35,7 @@ final class Receipts {
             incarnations.append(life)
             texts.append(text)
             images.append(attached)
-        case let .revisePlan(sent, revision, text):
+        case let .revisePlan(sent, revision, text), let .revisePlanGuarded(sent, revision, text, _):
             id = sent
             turns.append(nil)
             planRevisions.append(revision)
@@ -79,8 +79,21 @@ func session(_ receipts: Receipts) -> SessionModel {
     let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://127.0.0.1:9")!, token: ""))
     let model = SessionModel(client: client, id: "s", info: nil, submit: receipts.submit)
     // a session in use has replayed its log: rows follow each record.
+    fixtureLife(model)
     model.receive(liveFrame())
     return model
+}
+
+func fixtureInfo(id: String = "s") -> SessionInfo {
+    try! JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"\#(id)","incarnation":"fixture"}"#.utf8))
+}
+
+/// A capable server and the session life its feed names.
+@MainActor
+func fixtureLife(_ model: SessionModel, incarnation: String = "fixture") {
+    model.supportsSessionInputs = true
+    let line = #"{"type":"session","session":{"id":"s","incarnation":"\#(incarnation)"}}"#
+    model.receive(.event(try! JSONDecoder().decode(Event.self, from: Data(line.utf8))))
 }
 
 /// The frame a server sends once the replay of the log is in.
@@ -748,6 +761,8 @@ func aChangeThatCannotBeReadBackKeepsTheEntry() async throws {
     )
     var sent: [Command] = []
     let model = SessionModel(client: client, id: "s", info: entry, submit: { sent.append($0) })
+    fixtureLife(model)
+    model.receive(liveFrame())
     await model.change(provider: "codex", model: "gpt-6.2-sol")
     #expect(sent.count == 1)
     #expect(model.error == nil)

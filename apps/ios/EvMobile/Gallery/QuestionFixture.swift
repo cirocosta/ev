@@ -145,8 +145,10 @@
             func session() -> SessionModel {
                 let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://gallery.test:7448")!, token: ""))
                 let model = SessionModel(client: client, id: "fixture", info: nil) { [self] in try await take($0) }
+                model.supportsSessionInputs = true
                 self.model = model
                 model.receive(.named("fixture-life"))
+                record(#""type":"session","session":{"id":"fixture","incarnation":"fixture"}"#)
                 record(#""type":"turn.start","turn_start":{"id":"t1"}"#)
                 record(questionBody("Red or blue?", "Red", "Blue"))
                 receive(#"{"type":"live","live":{"text":"","controller":""}}"#)
@@ -211,7 +213,7 @@
                 // the server answers after a moment, as over a network.
                 try await Task.sleep(for: .milliseconds(300))
                 switch command {
-                case let .submit(id, text, mode, _, turn):
+                case let .submit(id, text, mode, _, turn), let .submitGuarded(id, text, mode, _, turn, _):
                     queued.append((id, text))
                     let steer = turn.map { #","turn":"\#($0)""# } ?? ""
                     record(

@@ -192,6 +192,9 @@ struct PlanSheet: View {
             let current = file.version == presented
             let unconfirmed = phase == .unconfirmed
             VStack(spacing: Space.close) {
+                if model.supportsSessionInputs == false {
+                    Text(SessionModel.upgradeMessage).font(.meta).foregroundStyle(Theme.failed)
+                }
                 PlanNotice(phase: phase, disposition: model.handoff?.disposition, refusal: model.handoff?.refusal, asked: asked, current: current)
                 Button {
                     accept(file)
@@ -210,7 +213,7 @@ struct PlanSheet: View {
                 .buttonStyle(.glassProminent)
                 // an unconfirmed handoff goes again as it was read, even
                 // when the draft has changed since.
-                .disabled(phase == .sending || !(current || unconfirmed))
+                .disabled(model.supportsSessionInputs == false || phase == .sending || !(current || unconfirmed))
                 Text("The request may wait in the queue before work starts.")
                     .font(.meta)
                     .foregroundStyle(Theme.inkDim)

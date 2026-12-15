@@ -85,10 +85,16 @@ final class SessionsModel {
             return forwarding
         }
         let made = Forwards { [unowned self] ref, command in
-            guard let client = client(for: ref.server) else {
+            guard let machine = machines.first(where: { $0.id == ref.server }) else {
                 throw Forwards.Disconnected()
             }
-            try await client.command(ref.id, command)
+            guard let info = machine.info else {
+                throw Forwards.Unavailable(message: "The destination server's capabilities are unavailable.")
+            }
+            guard info.capabilities.contains("session-inputs-v1") else {
+                throw Forwards.Unavailable(message: SessionModel.upgradeMessage)
+            }
+            try await machine.client.command(ref.id, command)
         }
         forwarding = made
         return made

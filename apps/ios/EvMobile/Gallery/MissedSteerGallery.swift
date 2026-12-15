@@ -45,7 +45,9 @@
                     )
                 }
             }
+            model.supportsSessionInputs = true
             for line in [
+                #"{"seq":0,"type":"session","session":{"id":"gallery","incarnation":"fixture"}}"#,
                 #"{"seq":1,"time":"2026-11-25T10:00:00Z","type":"turn.start","turn_start":{"id":"tB"}}"#,
                 #"{"type":"live","live":{"text":"","controller":""}}"#,
             ] {

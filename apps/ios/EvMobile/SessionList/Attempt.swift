@@ -357,23 +357,37 @@ extension Attempt {
             || (error.status == 409 && error.code == "conflict")
     }
 
+    var requiresGuardedInput: Bool {
+        guard !live, prompt?.mode != .goal else { return false }
+        return prompt?.mode == .plan || !(prompt?.message ?? "").isEmpty || !photos.isEmpty
+    }
+
     @MainActor
-    func beginMode(on client: EvClient, in model: SessionsModel, session: SessionInfo) async throws {
+    func requireGuardedServer(on client: EvClient, in model: SessionsModel) async throws -> ServerInfo {
+        guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
+        let known = model.machines.first { $0.client.cacheScope == client.cacheScope }?.info
+        let server: ServerInfo
+        if let known { server = known } else { server = try await client.info() }
+        guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
+        guard server.capabilities.contains("session-inputs-v1") else { throw StartRefusal(SessionModel.upgradeMessage) }
+        return server
+    }
+
+    @MainActor
+    func beginMode(on client: EvClient, in model: SessionsModel, session: SessionInfo, server: ServerInfo? = nil) async throws {
         guard var command = openingCommand else { return }
         guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
         if prompt?.mode == .plan {
-            let known = model.machines.first { $0.client.cacheScope == client.cacheScope }?.info
-            let server: ServerInfo
-            if let known { server = known } else { server = try await client.info() }
-            guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
-            if server.capabilities.contains("session-inputs-v1") {
-                guard !session.incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw StartRefusal("The session's identity is unavailable.")
-                }
-                command = .setPlanning(true, expectedIncarnation: session.incarnation)
+            if let server {
+                guard server.capabilities.contains("session-inputs-v1") else { throw StartRefusal(SessionModel.upgradeMessage) }
+            } else {
+                _ = try await requireGuardedServer(on: client, in: model)
             }
+            guard !session.incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw StartRefusal("The session's identity is unavailable.")
+            }
+            command = .setPlanning(true, expectedIncarnation: session.incarnation)
         }
-        // the next attempt uses this session and the same goal id.
         try await client.command(session.id, command)
     }
 

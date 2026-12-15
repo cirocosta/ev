@@ -60,6 +60,8 @@ import Testing
     let held = HeldCommands()
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let model = SessionModel(client: client, id: "s", info: nil, submit: held.submit)
+    fixtureLife(model)
+    model.receive(liveFrame())
     let first = Task { await model.takeControl() }
     while held.sent.isEmpty {
         await Task.yield()
