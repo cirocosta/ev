@@ -276,25 +276,37 @@ pub(super) fn request(prefix: &Request, checkpoints: usize, window: usize) -> Re
     let mut checkpoint_records =
         encode_checkpoints(&prefix.messages[..checkpoints], &mut remaining, reserve)?;
 
-    let (mut leading, leading_calls) = leading_records(records, &mut remaining)?;
+    let mut leading = leading_records(records, &mut remaining)?;
+    let mut recent = recent_records(&records[leading.len()..], &mut remaining, limit)?;
+    let omitted = records.len() - leading.len() - recent.len();
+    let transcript = finish(
+        &mut leading,
+        &mut checkpoint_records,
+        &mut recent,
+        remaining,
+        limit,
+        omitted,
+    )?;
+    Ok(prompt(prefix, transcript, output))
+}
+
+fn recent_records<'a>(
+    records: &'a [Arc<Message>],
+    remaining: &mut usize,
+    limit: usize,
+) -> Result<Vec<Record<'a>>> {
     let mut recent = Vec::new();
     let mut pending_calls = BTreeSet::new();
     let mut coherent = 0;
-    for message in records.iter().skip(leading.len()).rev() {
+    for message in records.iter().rev() {
         let (bytes, complete) = match encode_record(message, false, remaining.saturating_sub(1))? {
             Some(bytes) => (bytes, true),
             None => match fragment(message, remaining.saturating_sub(1) / 2) {
                 Ok(bytes) => (bytes, false),
-                Err(error)
-                    if message.role == "tool"
-                        && leading_calls.contains(message.tool_call_id.as_str()) =>
-                {
-                    return Err(error);
-                }
                 Err(_) => break,
             },
         };
-        remaining -= bytes.len() + 1;
+        *remaining -= bytes.len() + 1;
         recent.push(Record {
             bytes,
             clipped: (!complete).then_some(&**message),
@@ -311,32 +323,37 @@ pub(super) fn request(prefix: &Request, checkpoints: usize, window: usize) -> Re
             coherent = recent.len();
         }
     }
-    // An omitted call must not leave an orphaned tool result in the suffix.
-    if !pending_calls.is_subset(&leading_calls) {
-        for record in recent.drain(coherent..) {
-            remaining += record.bytes.len() + 1;
+    // Keep the newest suffix whose calls account for all retained results.
+    // Reclaim the rest before looking for earlier instructions. A large call
+    // or tool id must not take an interleaved human correction with it.
+    for record in recent.drain(coherent..) {
+        *remaining += record.bytes.len() + 1;
+    }
+    let earlier = &records[..records.len() - recent.len()];
+    // Bound even the scan of a long run without a human message.
+    for message in earlier.iter().rev().take(limit) {
+        if *remaining < 256 {
+            break;
+        }
+        if message.role == "user"
+            && message.tool_calls.is_empty()
+            && message.tool_call_id.is_empty()
+        {
+            let record = Record::fit(message, false, *remaining - 1)?;
+            *remaining -= record.bytes.len() + 1;
+            recent.push(record);
         }
     }
-    let omitted = records.len() - leading.len() - recent.len();
-    let transcript = finish(
-        &mut leading,
-        &mut checkpoint_records,
-        &mut recent,
-        remaining,
-        limit,
-        omitted,
-    )?;
-    Ok(prompt(prefix, transcript, output))
+    Ok(recent)
 }
 
 fn leading_records<'a>(
     records: &'a [Arc<Message>],
     remaining: &mut usize,
-) -> Result<(Vec<Record<'a>>, BTreeSet<&'a str>)> {
+) -> Result<Vec<Record<'a>>> {
     // Voice context can precede the human request. Keep their leading run
     // together while reserving space for the newest conversation.
     let mut leading = Vec::new();
-    let mut leading_calls = BTreeSet::new();
     let mut leading_budget = if records.len() > 1 {
         (remaining.saturating_sub(SLOT) / 2)
             .max(SLOT)
@@ -345,7 +362,7 @@ fn leading_records<'a>(
         remaining.saturating_sub(1)
     };
     while let Some(message) = records.get(leading.len()) {
-        if !leading.is_empty() && message.role != "user" {
+        if message.role != "user" {
             break;
         }
         if leading_budget < 256 {
@@ -357,14 +374,11 @@ fn leading_records<'a>(
         let reserve_next = if next_user { leading_budget / 2 } else { 0 };
         let budget = leading_budget.saturating_sub(reserve_next + 1);
         let record = Record::fit(message, false, budget)?;
-        if record.clipped.is_none() {
-            leading_calls.extend(message.tool_calls.iter().map(|call| call.id.as_str()));
-        }
         *remaining -= record.bytes.len() + 1;
         leading_budget -= record.bytes.len() + 1;
         leading.push(record);
     }
-    Ok((leading, leading_calls))
+    Ok(leading)
 }
 
 fn finish<'a>(
@@ -587,22 +601,129 @@ mod tests {
     }
 
     #[test]
-    fn omits_orphaned_results_even_with_interleaved_steering() {
+    fn keeps_a_coherent_newer_exchange_after_an_unrepresentable_one() {
+        let id = "x".repeat(10_000);
+        let value = transcript(
+            vec![
+                message("user", "initial"),
+                message("assistant", "working"),
+                message("user", "DO NOT PUBLISH"),
+                call(&id, json!({})),
+                result(&id, "result"),
+                call("new", json!({})),
+                result("new", "new result"),
+                message("user", "latest"),
+            ],
+            0,
+            6200,
+        );
+        let records = value["records"].as_array().unwrap();
+        assert_eq!(records.len(), 5);
+        assert_eq!(records[0]["text"], "initial");
+        assert_eq!(records[1]["text"], "DO NOT PUBLISH");
+        assert_eq!(records[2]["tool_calls"][0]["id"], "new");
+        assert_eq!(records[3]["tool_call_id"], "new");
+        assert_eq!(records[4]["text"], "latest");
+        assert_eq!(value["omitted_records"], 3);
+    }
+
+    #[test]
+    fn keeps_steering_when_its_tool_exchange_is_omitted() {
         let value = transcript(
             vec![
                 message("user", "original task"),
                 call("c", json!({"data":"x".repeat(600_000)})),
-                message("user", "steered while the call was pending"),
+                message("user", "DO NOT PUBLISH"),
                 result("c", "result"),
-                message("user", "later request"),
             ],
             0,
             LARGE,
         );
-        assert_eq!(value["omitted_records"], 3);
-        assert_eq!(value["records"][0]["text"], "original task");
-        assert_eq!(value["records"][1]["text"], "later request");
-        assert_eq!(value["records"].as_array().unwrap().len(), 2);
+        let records = value["records"].as_array().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0]["text"], "original task");
+        assert_eq!(records[1]["text"], "DO NOT PUBLISH");
+        assert_eq!(value["omitted_records"], 2);
+    }
+
+    #[test]
+    fn keeps_multiple_steers_in_order_across_discarded_calls() {
+        let value = transcript(
+            vec![
+                message("user", "original task"),
+                call("first", json!({"data":"x".repeat(600_000)})),
+                message("user", "first instruction"),
+                call("second", json!({})),
+                message("user", "second instruction"),
+                result("second", "second result"),
+                result("first", "first result"),
+                message("user", "latest"),
+            ],
+            0,
+            LARGE,
+        );
+        let records = value["records"].as_array().unwrap();
+        let texts: Vec<_> = records
+            .iter()
+            .map(|item| item["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "original task",
+                "first instruction",
+                "second instruction",
+                "latest"
+            ]
+        );
+        assert_eq!(value["omitted_records"], 4);
+    }
+
+    #[test]
+    fn leading_call_never_outlives_its_result() {
+        for arguments in [json!({}), json!({"text":"x".repeat(2000)})] {
+            let value = transcript(
+                vec![
+                    call("first", arguments),
+                    result("first", "x".repeat(20_000)),
+                    call("second", json!({"text":"x".repeat(20_000)})),
+                    message("user", "steering"),
+                    result("second", "x".repeat(20_000)),
+                    message("user", "latest"),
+                ],
+                0,
+                6200,
+            );
+            let records = value["records"].as_array().unwrap();
+            let call = records.iter().any(|item| {
+                item["tool_calls"]
+                    .as_array()
+                    .is_some_and(|calls| calls.iter().any(|call| call["id"] == "first"))
+            });
+            let result = records.iter().any(|item| item["tool_call_id"] == "first");
+            assert_eq!(call, result, "{value}");
+            assert_eq!(records.last().unwrap()["text"], "latest");
+        }
+    }
+
+    #[test]
+    fn keeps_a_fitting_leading_exchange_with_a_truncated_result() {
+        let value = transcript(
+            vec![
+                call("first", json!({})),
+                message("user", "steering"),
+                result("first", "x".repeat(20_000)),
+                message("user", "latest"),
+            ],
+            0,
+            6200,
+        );
+        let records = value["records"].as_array().unwrap();
+        assert_eq!(records[0]["tool_calls"][0]["id"], "first");
+        assert_eq!(records[1]["text"], "steering");
+        assert_eq!(records[2]["tool_call_id"], "first");
+        assert_eq!(records[2]["truncated"], true);
+        assert_eq!(records[3]["text"], "latest");
     }
 
     #[test]
