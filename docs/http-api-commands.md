@@ -79,7 +79,7 @@ The request body may be at most 2 MiB.
 | `input.submit_plan` | Submit ordinary input guarded by owner lineage and Plan selection | Yes, with the same lineage, `input.id`, and payload; see the [worked example](http-api-plan.md) |
 | `shell.run` | Run a shell command as session input without a model turn | Retry with the same `id`, `command`, and optional `expected_incarnation`. A recorded but unstarted command can return `409` |
 | `input.discard` | Withdraw a queued input | Yes |
-| `turn.interrupt` | Cancel the running turn | Yes; use `expect` to avoid cancelling a newer turn |
+| `turn.interrupt` | Cancel the running turn | Retry with the same `expect.turn` and `expected_incarnation` |
 | `approval.decide` | Approve or deny a waiting tool call | Yes, with the same decision |
 | `question.answer` | Answer or withdraw a waiting question | Yes, with the same answers |
 | `settings.change` | Switch provider, model, or effort | Same resulting settings; appends a record each time |
@@ -186,25 +186,25 @@ change. An id that the session never saw answers `400` with
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `expect.turn` | With `stop_children` or `take_control: true` | The id of the turn that the client saw running; with `stop_children`, `""` confirms an idle parent. |
+| `expect.turn` | With `expected_incarnation`, `stop_children` or `take_control: true` | The turn ID the client saw running. With `stop_children`, `""` confirms an idle parent. |
+| `expected_incarnation` | No | Require the observed session incarnation. Omit with `stop_children`, which has its own guard. |
 | `take_control` | No | When `true`, take control only if the named turn is still running and the interrupt is accepted. Defaults to `false`. |
 | `stop_children` | No | The confirmed parent incarnation and directly owned child ids, as for [conditional archive](http-api.md#conditional-archive). |
 
-Without `stop_children`, requests cancellation of the running turn. It appends nothing itself:
-the turn records its `turn.end` with status `interrupted` afterward.
-Without `expect`, it cancels whichever turn runs, or answers `200` and does
-nothing if the session is idle. With `expect`, a missing or different turn
-answers `409` with
-`the turn changed; reload before interrupting`, so a late interrupt
-cannot cancel a newer turn. An empty `expect.turn` answers `400` without
+An interrupt requests cancellation. The turn records `turn.end` with status
+`interrupted` afterward. Without `expect`, it cancels whichever turn runs
+and answers `200` even when idle. An empty `expect.turn` is valid only with
 `stop_children`.
 
-`take_control: true` requires a nonempty `expect.turn` and cannot be
-combined with `stop_children`; either violation answers `400`.
+With `session-inputs-v2`, send both the session incarnation and turn ID.
+The server checks them under the session lock before any control transfer
+or cancellation. A different incarnation returns `409` with reason
+`session_incarnation_mismatch`. Missing required fields and combining
+`stop_children` with `expected_incarnation` or `take_control: true` return `400`.
 If the named turn has ended or been replaced, the server answers `409`
 without changing the controller, publishing a `control` frame, or
-cancelling the replacement turn. A fresh request takes control and requests
-cancellation under the same session lock. If cancellation has already been
+cancelling the replacement turn. With `take_control: true`, it takes control
+only when first requesting cancellation. If cancellation has already been
 requested and the named turn is still settling, the server answers `200`
 without changing the controller or publishing a `control` frame. If the
 named turn is still recorded but can no longer be interrupted, the server

@@ -56,7 +56,7 @@ server can remain readable while guarded sends require an upgrade.
 For a journal without an incarnation, read or export it and start a new session
 before sending. Set `expected_incarnation` to the session entry's nonempty
 `incarnation` on `control.claim`, `settings.change`, `planning.set`, `shell.run`,
-goal commands, and input.
+`turn.interrupt` with a named turn, goal commands, and input.
 This protects each step if another session takes the same ID. Send each of
 these commands in order to `/v1/sessions/{id}/commands`.
 
@@ -69,7 +69,7 @@ these commands in order to `/v1/sessions/{id}/commands`.
 For `input.submit`, the guard is top-level. For `input.submit_plan`, put it
 inside `input`. A mismatch, including a missing incarnation, returns `409`
 with code `conflict` and reason `input_incarnation_mismatch` for input, or
-`session_incarnation_mismatch` for setup, shell, and goal commands. An empty
+`session_incarnation_mismatch` for setup, shell, interrupt, and goal commands. An empty
 or null guard is invalid. The guard is not recorded as input. The lower-level wire API
 accepts an omitted guard, which leaves the request unfenced. Modern clients
 require the capability and a nonempty incarnation.

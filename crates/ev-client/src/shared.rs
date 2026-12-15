@@ -21,7 +21,7 @@ use crate::raw_follow::network_error;
 use crate::{
     Client, Endpoint, Error, HEAD_TIMEOUT, Info, LABEL_TIMEOUT, Label, Listed, Machine, SESSIONS,
     Server, SessionInfo, SubmitError, commands, decide, discovery, encode, escape,
-    guarded_upload_path, interrupt, refusal,
+    guarded_interrupt, guarded_upload_path, interrupt, refusal,
 };
 
 /// The most a listing may hold; the blocking client's 16 MiB would refuse
@@ -888,6 +888,18 @@ impl Transport {
     /// Stops a turn (empty `turn`: whichever runs), once.
     pub async fn interrupt(&self, session: &str, turn: &str) -> Result<(), Error> {
         self.post(session, encode(&interrupt(turn))?.into()).await
+    }
+
+    /// Stops the named turn only in the selected session incarnation.
+    pub async fn interrupt_guarded(
+        &self,
+        session: &str,
+        turn: &str,
+        incarnation: &str,
+        take_control: bool,
+    ) -> Result<(), Error> {
+        let request = guarded_interrupt(turn, incarnation, take_control)?;
+        self.post(session, encode(&request)?.into()).await
     }
 
     /// The local server and the machines it knows, as [`crate::discover`]

@@ -2625,3 +2625,38 @@ fn unfenced_submit_stops_after_a_lost_response_on_both_transports() {
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[0].1, seen[1].1);
 }
+
+#[test]
+fn guarded_interrupt_validates_and_sends_the_same_body_on_both_transports() {
+    let (client, server) = raw_server(vec![(200, "{}".into()); 4]);
+    let transport = client.transport().unwrap();
+    for (turn, incarnation) in [("", "inc"), ("  ", "inc"), ("turn", ""), ("turn", "  ")] {
+        assert!(matches!(
+            client.interrupt_guarded("s", turn, incarnation, false),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            block_on(transport.interrupt_guarded("s", turn, incarnation, false)),
+            Err(Error::Invalid(_))
+        ));
+    }
+    for take_control in [false, true] {
+        client
+            .interrupt_guarded("s", "turn", "inc", take_control)
+            .unwrap();
+        block_on(transport.interrupt_guarded("s", "turn", "inc", take_control)).unwrap();
+    }
+    let requests = server.join().unwrap();
+    for (index, take_control) in [false, true].into_iter().enumerate() {
+        let blocking = &requests[index * 2];
+        let asynchronous = &requests[index * 2 + 1];
+        assert_eq!(blocking.0, "POST /v1/sessions/s/commands HTTP/1.1");
+        assert_eq!(blocking.2, asynchronous.2);
+        let body: serde_json::Value = serde_json::from_slice(&blocking.2).unwrap();
+        let mut expected = serde_json::json!({"type":"turn.interrupt", "expect":{"turn":"turn"}, "expected_incarnation":"inc"});
+        if take_control {
+            expected["take_control"] = true.into();
+        }
+        assert_eq!(body, expected);
+    }
+}

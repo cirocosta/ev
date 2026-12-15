@@ -2904,6 +2904,24 @@ async fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
     assert_ne!(a, b);
     let subscription = session.subscribe(0).unwrap();
 
+    let stale_incarnation = command(
+        "phone",
+        json!({
+            "type":"turn.interrupt", "expect":{"turn":b},
+            "expected_incarnation":"stale", "take_control":true
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stale_incarnation.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        value(stale_incarnation).await["reason"],
+        "session_incarnation_mismatch"
+    );
+    assert_eq!(session.info()["controller"], "desk");
+    assert_eq!(session.info()["turn"], b);
+    assert!(subscription.receiver.is_empty());
+
     let stale = stop("phone", &a, true).await.unwrap();
     let status = stale.status();
     let body = value(stale).await;
@@ -2917,7 +2935,15 @@ async fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
     let mut frames = subscription.receiver.try_iter();
     assert!(frames.all(|frame| frame["type"] != "control"));
 
-    let stopped = stop("phone", &b, true).await.unwrap();
+    let stopped = command(
+        "phone",
+        json!({
+            "type":"turn.interrupt", "expect":{"turn":b},
+            "expected_incarnation":session.info()["incarnation"], "take_control":true
+        }),
+    )
+    .await
+    .unwrap();
     assert_eq!(stopped.status(), StatusCode::OK);
     settled().await;
     assert_eq!(session.info()["controller"], "phone");
@@ -2945,6 +2971,11 @@ async fn commands_check_their_preconditions_after_the_session() {
     let response = request(app.clone(), "POST", &commands, &empty).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     for invalid in [
+        json!({"type":"turn.interrupt","expected_incarnation":"inc"}),
+        json!({"type":"turn.interrupt","expected_incarnation":"inc","expect":{"turn":""}}),
+        json!({"type":"turn.interrupt","expected_incarnation":null,"expect":{"turn":"A"}}),
+        json!({"type":"turn.interrupt","expected_incarnation":"inc","expect":{"turn":"A"},
+            "stop_children":{"incarnation":"inc","children":[]}}),
         json!({"type":"turn.interrupt","take_control":true}),
         json!({"type":"turn.interrupt","take_control":true,"expect":{"turn":""}}),
         json!({"type":"turn.interrupt","take_control":true,"expect":{"turn":"A"},

@@ -2155,16 +2155,66 @@ impl Session {
             AppendClass::Normal,
         )
     }
+    /// Validate the whole request before selecting a single-turn or cascade stop.
+    pub fn interrupt_command(
+        self: &Arc<Self>,
+        client: &str,
+        command: &ev_protocol::command::Interrupt,
+    ) -> Result<()> {
+        let turn = command.expect.as_ref().map(|expect| expect.turn.as_str());
+        if let Some(confirmation) = &command.stop_children {
+            if command.expected_incarnation.is_some() {
+                return Err(SessionError::invalid(
+                    "expected_incarnation cannot be combined with stop_children",
+                ));
+            }
+            if command.take_control {
+                return Err(SessionError::invalid(
+                    "take_control cannot be combined with stop_children",
+                ));
+            }
+            return self.interrupt_with_children(client, turn, confirmation);
+        }
+        if turn == Some("") {
+            return Err(SessionError::invalid(
+                "expect.turn names a turn; omit expect to interrupt whichever runs",
+            ));
+        }
+        self.interrupt_turn(
+            client,
+            turn.unwrap_or_default(),
+            command.take_control,
+            command.expected_incarnation.as_deref(),
+        )
+    }
+
     pub fn interrupt(&self, client: &str, turn: &str) -> Result<()> {
         self.interrupt_with_control(client, turn, false)
     }
+
     pub fn interrupt_with_control(
         &self,
         client: &str,
         turn: &str,
         take_control: bool,
     ) -> Result<()> {
+        self.interrupt_turn(client, turn, take_control, None)
+    }
+
+    fn interrupt_turn(
+        &self,
+        client: &str,
+        turn: &str,
+        take_control: bool,
+        expected_incarnation: Option<&str>,
+    ) -> Result<()> {
+        if expected_incarnation.is_some() && turn.trim().is_empty() {
+            return Err(SessionError::invalid(
+                "expected_incarnation requires expect.turn",
+            ));
+        }
         let mut owner = lock(&self.inner);
+        input::check_incarnation(&owner, expected_incarnation, "session_incarnation_mismatch")?;
         if take_control {
             if turn.is_empty() {
                 return Err(SessionError::invalid("take_control requires expect.turn"));

@@ -2831,6 +2831,20 @@ fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
     lock(&session.inner).cancel = Some(cancel.clone());
     let subscription = session.subscribe(0).unwrap();
 
+    let guarded = ev_protocol::command::Interrupt {
+        expected_incarnation: Some("stale".into()),
+        expect: Some(ev_protocol::command::ExpectTurn { turn: "B".into() }),
+        take_control: true,
+        ..Default::default()
+    };
+    let error = session.interrupt_command("phone", &guarded).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(error.reason, Some("session_incarnation_mismatch"));
+    assert_eq!(session.info()["controller"], "desk");
+    assert_eq!(session.info()["turn"], "B");
+    assert!(!cancel.load(Ordering::Acquire));
+    assert!(subscription.receiver.is_empty());
+
     let error = session
         .interrupt_with_control("phone", "A", true)
         .unwrap_err();

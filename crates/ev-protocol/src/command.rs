@@ -197,6 +197,13 @@ pub struct Discard {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Interrupt {
+    /// The session incarnation the client observed.
+    #[serde(
+        default,
+        deserialize_with = "crate::present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_incarnation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect: Option<ExpectTurn>,
     /// Take control only when interrupting the named turn, without `stop_children`.
@@ -584,32 +591,21 @@ mod tests {
     }
 
     #[test]
-    fn shell_incarnation_wire_is_optional() {
-        let legacy = r#"{"type":"shell.run","id":"i","command":"true"}"#;
-        let Command::Shell(shell) = decode(legacy).unwrap() else {
-            panic!("shell")
-        };
-        assert_eq!(shell.expected_incarnation, None);
-        assert!(
-            serde_json::to_value(&shell)
-                .unwrap()
-                .get("expected_incarnation")
-                .is_none()
-        );
-        let guarded =
-            r#"{"type":"shell.run","id":"i","command":"true","expected_incarnation":"inc"}"#;
-        let Command::Shell(shell) = decode(guarded).unwrap() else {
-            panic!("shell")
-        };
-        assert_eq!(shell.expected_incarnation.as_deref(), Some("inc"));
-        assert_eq!(
-            serde_json::to_value(shell).unwrap()["expected_incarnation"],
-            "inc"
-        );
-        assert!(
-            decode(r#"{"type":"shell.run","id":"i","command":"true","expected_incarnation":null}"#)
-                .is_err()
-        );
+    fn shell_and_interrupt_guards_round_trip_and_reject_null() {
+        for mut wire in [
+            serde_json::json!({"type":"shell.run","id":"i","command":"true"}),
+            serde_json::json!({"type":"turn.interrupt","expect":{"turn":"t"}}),
+        ] {
+            for guarded in [false, true] {
+                if guarded {
+                    wire["expected_incarnation"] = "inc".into();
+                }
+                let command: Command = serde_json::from_value(wire.clone()).unwrap();
+                assert_eq!(serde_json::to_value(command).unwrap(), wire);
+            }
+            wire["expected_incarnation"] = serde_json::Value::Null;
+            assert!(serde_json::from_value::<Command>(wire).is_err());
+        }
     }
 
     #[test]

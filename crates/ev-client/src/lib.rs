@@ -582,6 +582,18 @@ impl Client {
         self.accepted(session, &interrupt(turn))
     }
 
+    /// Stops the named turn only in the selected session incarnation.
+    pub fn interrupt_guarded(
+        &self,
+        session: &str,
+        turn: &str,
+        incarnation: &str,
+        take_control: bool,
+    ) -> Result<(), Error> {
+        let request = guarded_interrupt(turn, incarnation, take_control)?;
+        self.accepted(session, &request)
+    }
+
     /// Answers an approval, if it still waits.
     pub fn decide(&self, session: &str, decision: &Decision) -> Result<(), Error> {
         self.accepted(session, &decide(decision))
@@ -903,6 +915,20 @@ fn interrupt(turn: &str) -> Command {
         expect,
         ..command::Interrupt::default()
     })
+}
+
+fn guarded_interrupt(turn: &str, incarnation: &str, take_control: bool) -> Result<Command, Error> {
+    if turn.trim().is_empty() || incarnation.trim().is_empty() {
+        return Err(Error::Invalid(
+            "turn and incarnation must be nonempty".into(),
+        ));
+    }
+    Ok(Command::Interrupt(command::Interrupt {
+        expect: Some(command::ExpectTurn { turn: turn.into() }),
+        expected_incarnation: Some(incarnation.into()),
+        take_control,
+        ..Default::default()
+    }))
 }
 
 /// Check creation intent before dispatch.
