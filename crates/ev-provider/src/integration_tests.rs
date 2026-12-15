@@ -1669,7 +1669,7 @@ fn codex_compaction_discards_partial_checkpoint_and_accumulates_usage() {
     let failed = event(
         json!({"type":"response.output_item.done","output_index":0,"item":{"type":"compaction","encrypted_content":"discard"}}),
     ) + &event(
-        json!({"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"busy","headers":{"Retry-After":"0"}},"usage":{"input_tokens":20,"output_tokens":3}}}),
+        json!({"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"busy","headers":{"Retry-After":"0"}},"usage":{"input_tokens":20,"output_tokens":3,"input_tokens_details":{"cached_tokens":12,"cache_write_tokens":4}}}}),
     );
     let (address, handle, _) = server(vec![(200, failed), (200, checkpoint())]);
     let response = codex_fixture(&temp, &address)
@@ -1678,6 +1678,8 @@ fn codex_compaction_discards_partial_checkpoint_and_accumulates_usage() {
     assert_eq!(handle.join().unwrap().len(), 2);
     assert_eq!(response.usage.input_tokens, 30);
     assert_eq!(response.usage.output_tokens, 5);
+    assert_eq!(response.usage.cached_input_tokens, 12);
+    assert_eq!(response.usage.cache_write_tokens, 4);
     assert_eq!(
         response.message.replay.unwrap().items,
         vec![json!({"type":"compaction","encrypted_content":"checkpoint"})]
@@ -1974,6 +1976,41 @@ fn codex_completion_retries_after_output() {
     let requests = handle.join().unwrap();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0], requests[1]);
+}
+#[test]
+fn codex_error_usage_is_counted_once_across_a_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let failed = event(
+        json!({"type":"error","error":{"code":"server_error","message":"retry"},
+        "usage":{"input_tokens":17,"output_tokens":9,
+            "input_tokens_details":{"cached_tokens":4,"cache_write_tokens":2}}}),
+    );
+    let done = event(json!({"type":"response.completed","response":{
+        "usage":{"input_tokens":8,"output_tokens":1,"input_tokens_details":{"cached_tokens":0}},
+        "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}));
+    let (address, handle, _) = server(vec![(200, failed), (200, done)]);
+    let response = codex_fixture(&temp, &address)
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(handle.join().unwrap().len(), 2);
+    assert_eq!(
+        (response.usage.input_tokens, response.usage.output_tokens),
+        (25, 10)
+    );
+    assert_eq!(
+        (
+            response.usage.cached_input_tokens,
+            response.usage.cache_write_tokens
+        ),
+        (4, 2)
+    );
+    assert_eq!(
+        response.stats.cache.unwrap().reported,
+        CacheReported {
+            read: true,
+            write: false
+        }
+    );
 }
 #[test]
 fn codex_reports_the_cache_count_of_the_attempt_that_answered() {
