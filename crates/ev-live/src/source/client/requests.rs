@@ -54,8 +54,71 @@ pub(super) async fn run(
     route: Option<crate::DirectoryRoute>,
 ) -> Result<Option<command::TitleEdit>, RequestError> {
     let transport = session_transport(&inner, &session.machine, route.as_ref()).await?;
-    let result = send(&transport, &session.id, command).await;
+    let result = send(&transport, &session.id, command, None).await;
     // the command may have changed the session's summary.
+    inner.wake_listings();
+    result
+}
+
+/// Sends an input to the owner that supplied its snapshot.
+pub(super) async fn run_submit(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    command: Command,
+    binding: crate::SubmitBinding,
+) -> Result<(), RequestError> {
+    let binding = &binding.0;
+    let origin = binding.origin.as_deref().ok_or_else(|| {
+        RequestError::new("The original session connection is unavailable; nothing was sent.")
+    })?;
+    let (_, route) = inner
+        .registry
+        .voice_route(&session.machine, origin)
+        .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))?;
+    let selected = binding.start_route.as_ref().unwrap_or(&route);
+    let transport = inner
+        .registry
+        .transport_on_route(&session.machine, selected)
+        .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))?;
+    let guarded = *binding
+        .guarded
+        .get_or_try_init(|| async {
+            let info = transport
+                .info()
+                .await
+                .map_err(|e| RequestError::new(&client_error_text(&e)))?;
+            Ok::<bool, RequestError>(
+                info.capabilities
+                    .iter()
+                    .any(|c| c == ev_protocol::SESSION_INPUTS_CAPABILITY),
+            )
+        })
+        .await?;
+    let expected = if guarded {
+        Some(
+            binding
+                .incarnation
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    RequestError::new("The session incarnation is unavailable; nothing was sent.")
+                })?,
+        )
+    } else {
+        None
+    };
+    if !route.is_current() || !selected.is_current() {
+        return Err(RequestError::new(crate::source::START_ROUTE_LOST));
+    }
+    if !matches!(
+        command,
+        Command::Submit { .. } | Command::ImplementPlan { .. }
+    ) {
+        return Err(RequestError::new("This binding is only for an input."));
+    }
+    let result = send(&transport, &session.id, command, expected)
+        .await
+        .map(drop);
     inner.wake_listings();
     result
 }
@@ -106,6 +169,7 @@ async fn send(
     transport: &Transport,
     session: &str,
     command: Command,
+    expected: Option<&str>,
 ) -> Result<Option<command::TitleEdit>, RequestError> {
     let guarded_title = command.guarded_title();
     let (switch, unavailable) = (command.may_act_unseen(), command.unavailable_is_open());
@@ -121,7 +185,7 @@ async fn send(
     };
     let submit = async |input: Input| {
         transport
-            .submit_with_outcome(session, &input, None)
+            .submit_with_outcome(session, &input, expected)
             .await
             .map(|_| None)
             .map_err(|attempt| {

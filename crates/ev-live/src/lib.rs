@@ -70,7 +70,7 @@ pub use query::{PromptRevision, ShellTranscript, TurnPrompt};
 pub use request::{
     Command, Fate, ForkImage, ForkInput, ForkRequest, Forked, GoalCommand, Image, MemoryAnswer,
     MemoryEvent, MemoryRequest, OUTCOMES, Outcome, Refreshed, RequestError, RequestFailure,
-    RequestId, Requests, SessionRequests, SubmitMode, UploadError,
+    RequestId, Requests, SessionRequests, SubmitBinding, SubmitMode, UploadError,
 };
 pub use row::{Fold, Row, RowBody, RowId, ToolState, dump};
 pub use session::{ChildAction, Controller, Folder, PendingInput, SessionSnap, Status, Totals};

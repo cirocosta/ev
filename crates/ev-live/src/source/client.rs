@@ -216,6 +216,20 @@ impl Source for ClientSource {
         Box::pin(async move { requests::run(inner, session, command, None).await.map(drop) })
     }
 
+    fn request_submit(
+        &self,
+        session: SessionKey,
+        command: Command,
+        binding: crate::SubmitBinding,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        Box::pin(requests::run_submit(
+            Arc::clone(&self.inner),
+            session,
+            command,
+            binding,
+        ))
+    }
+
     fn request_with_title_receipt(
         &self,
         session: SessionKey,

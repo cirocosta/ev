@@ -212,6 +212,7 @@ pub struct SessionSnap {
     pub rows: Tree<Row>,
     pub status: Status,
     pub(crate) follow_origin: Option<Arc<crate::DirectoryRoute>>,
+    pub(crate) incarnation: Option<Arc<str>>,
     /// The session's journal holds a `close`; separate from `status`.
     pub closed: bool,
     /// The last persisted sequence folded.
@@ -360,6 +361,7 @@ impl SessionSnap {
             rows: Tree::new(),
             status: Status::Connecting,
             follow_origin: None,
+            incarnation: None,
             closed: false,
             seq: 0,
             fork_seq: None,
@@ -1248,6 +1250,7 @@ impl Folder {
             rows,
             status: self.status.clone(),
             follow_origin: self.follow_origin.clone(),
+            incarnation: state.session.incarnation.as_deref().map(Arc::from),
             closed: self.closed,
             seq: self.seq,
             fork_seq: self.fork_seq,

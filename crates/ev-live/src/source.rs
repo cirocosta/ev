@@ -309,6 +309,16 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source sends no commands")) })
     }
 
+    /// Sends a submit under its original session binding.
+    fn request_submit(
+        &self,
+        session: SessionKey,
+        command: Command,
+        _binding: crate::SubmitBinding,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        self.request(session, command)
+    }
+
     /// Sends a guarded title command and returns the exact edit when the
     /// source can report it. The follow still owns the session's facts.
     fn request_with_title_receipt(

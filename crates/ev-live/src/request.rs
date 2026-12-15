@@ -26,6 +26,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ev_protocol::Reply;
 use ev_protocol::command::{ExpectTitle, TitleEdit};
@@ -49,6 +50,35 @@ pub(crate) const QUEUE: usize = 64;
 pub const OUTCOMES: usize = 64;
 /// Sessions whose last error is kept once nothing of theirs waits.
 const KEPT_ERRORS: usize = 256;
+
+/// The observed owner and incarnation frozen with one input ID.
+#[derive(Clone, Debug)]
+pub struct SubmitBinding(pub(crate) Arc<SubmitContext>);
+
+#[derive(Debug)]
+pub(crate) struct SubmitContext {
+    pub(crate) session: SessionKey,
+    pub(crate) incarnation: Option<Arc<str>>,
+    pub(crate) origin: Option<Arc<crate::DirectoryRoute>>,
+    pub(crate) start_route: Option<crate::DirectoryRoute>,
+    pub(crate) guarded: tokio::sync::OnceCell<bool>,
+    pub(crate) may_be_accepted: AtomicBool,
+}
+
+impl SubmitBinding {
+    pub(crate) fn failed(&self, error: RequestError) -> RequestError {
+        if error.is_uncertain() {
+            self.0.may_be_accepted.store(true, Ordering::Release);
+            error
+        } else if self.0.may_be_accepted.load(Ordering::Acquire) {
+            RequestError::Uncertain(
+                format!("{error}; an earlier attempt may have been accepted").into(),
+            )
+        } else {
+            error
+        }
+    }
+}
 
 /// What the UI asks of a session.
 #[derive(Clone, Debug, PartialEq)]
@@ -691,6 +721,7 @@ pub(crate) struct Queued {
     pub(crate) id: RequestId,
     pub(crate) command: Command,
     pub(crate) route: Option<crate::DirectoryRoute>,
+    pub(crate) submit: Option<SubmitBinding>,
 }
 
 /// Owns the outcomes and publishes them: it takes every note that is
@@ -825,15 +856,27 @@ pub(crate) async fn worker(
             () = cancel.cancelled() => None,
             queued = queue.recv() => queued,
         };
-        let Some(Queued { id, command, route }) = queued else {
+        let Some(Queued {
+            id,
+            command,
+            route,
+            submit,
+        }) = queued
+        else {
             break;
         };
         let undo = undo(&command);
         // the cancelled follow ends a request that may have left: for a
         // command that acts without being seen, that is not a refusal
         let open = command.may_act_unseen();
+        let binding = submit.clone();
         let send = async {
-            if let Some(route) = route {
+            if let Some(binding) = submit {
+                source
+                    .request_submit(session.clone(), command, binding)
+                    .await
+                    .map(|()| None)
+            } else if let Some(route) = route {
                 source
                     .request_on_route(session.clone(), command, route)
                     .await
@@ -848,10 +891,16 @@ pub(crate) async fn worker(
                     .map(|()| None)
             }
         };
-        let outcome = tokio::select! {
+        let mut outcome = tokio::select! {
             () = cancel.cancelled() => Err(if open { cut() } else { closed() }),
             outcome = send => outcome,
         };
+        if let Some(binding) = binding {
+            outcome = outcome.map_err(|error| binding.failed(error));
+            if outcome.is_ok() {
+                binding.0.may_be_accepted.store(true, Ordering::Release);
+            }
+        }
         if let Err(error) = &outcome {
             // the follow shows no input that the server does not hold; an
             // input it may hold stays, marked, until the events say
@@ -881,14 +930,20 @@ pub(crate) async fn worker(
     }
     // what is still queued will never be sent.
     queue.close();
-    while let Ok(Queued { id, command, .. }) = queue.try_recv() {
+    while let Ok(Queued {
+        id,
+        command,
+        submit,
+        ..
+    }) = queue.try_recv()
+    {
         if let Some(local) = undo(&command) {
             let _ = locals.send(local);
         }
         let _ = notes.send(Note::Failed {
             session: session.clone(),
             id,
-            error: closed(),
+            error: submit.map_or_else(closed, |binding| binding.failed(closed())),
             counted: true,
         });
     }

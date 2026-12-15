@@ -1115,7 +1115,32 @@ impl Hub {
     /// (that changes when the server's event arrives). A session that is
     /// not open fails at once, and a full queue refuses the command.
     pub fn request(&self, session: &SessionKey, command: Command) -> RequestId {
-        request_in(&self.inner, session, command)
+        request_in(&self.inner, session, command, None)
+    }
+
+    /// Freezes the session identity currently shown for a new input.
+    pub fn submit_binding(&self, session: &SessionKey) -> crate::SubmitBinding {
+        let follows = self.inner.follows.lock();
+        let entry = follows.by_key.get(session);
+        let snap = entry.map(|entry| entry.slot.load());
+        crate::SubmitBinding(Arc::new(request::SubmitContext {
+            session: session.clone(),
+            incarnation: snap.as_ref().and_then(|snap| snap.incarnation.clone()),
+            origin: snap.as_ref().and_then(|snap| snap.follow_origin.clone()),
+            start_route: entry.and_then(|entry| entry.start_route.clone()),
+            guarded: tokio::sync::OnceCell::new(),
+            may_be_accepted: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+
+    /// Submits using the binding frozen with this input ID.
+    pub fn request_submit(
+        &self,
+        session: &SessionKey,
+        command: Command,
+        binding: crate::SubmitBinding,
+    ) -> RequestId {
+        request_in(&self.inner, session, command, Some(binding))
     }
 
     /// Loads the blob `reference` of `session` (the hex hash an
@@ -2507,7 +2532,7 @@ impl FileRequests {
     /// from [`Hub::requests`] by the returned id, and acknowledged with
     /// [`Hub::acknowledge`] once acted on.
     pub fn claim(&self, session: &SessionKey) -> RequestId {
-        request_in(&self.inner, session, Command::Claim)
+        request_in(&self.inner, session, Command::Claim, None)
     }
 }
 
@@ -3035,16 +3060,35 @@ async fn directory_task(
     }
 }
 
-fn request_in(inner: &Arc<Inner>, session: &SessionKey, command: Command) -> RequestId {
+fn request_in(
+    inner: &Arc<Inner>,
+    session: &SessionKey,
+    command: Command,
+    submit: Option<crate::SubmitBinding>,
+) -> RequestId {
     let id = RequestId(inner.next_request.fetch_add(1, Ordering::Relaxed) + 1);
+    let previous = submit.clone();
     let refuse = |counted: bool, why: &str| {
         let _ = inner.notes.send(Note::Failed {
             session: session.clone(),
             id,
-            error: RequestError::new(why),
+            error: previous.as_ref().map_or_else(
+                || RequestError::new(why),
+                |binding| binding.failed(RequestError::new(why)),
+            ),
             counted,
         });
     };
+    if submit
+        .as_ref()
+        .is_some_and(|binding| binding.0.session != *session)
+    {
+        refuse(
+            false,
+            "The input belongs to a different session; nothing was sent.",
+        );
+        return id;
+    }
     let mut follows = inner.follows.lock();
     let Some(entry) = follows.by_key.get_mut(session).filter(|e| e.opened > 0) else {
         drop(follows);
@@ -3109,7 +3153,12 @@ fn request_in(inner: &Arc<Inner>, session: &SessionKey, command: Command) -> Req
     });
     // counted first, so the publisher never sees an outcome before it.
     let _ = inner.notes.send(Note::Queued(session.clone(), id));
-    let sent = queue.try_send(Queued { id, command, route });
+    let sent = queue.try_send(Queued {
+        id,
+        command,
+        route,
+        submit,
+    });
     drop(follows);
     if let Err(error) = sent {
         // the follow shows no input that never left.

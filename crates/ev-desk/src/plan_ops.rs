@@ -47,6 +47,7 @@ pub(crate) struct Attempt {
     /// id for a plan the server already took.
     accepted: bool,
     id: String,
+    binding: ev_live::SubmitBinding,
     /// The draft the reader reviewed, shared with the read.
     plan: Arc<FileContent>,
 }
@@ -342,16 +343,18 @@ impl Desk {
                 request: None,
                 accepted: false,
                 id: ev_client::new_input_id(),
+                binding: hub.submit_binding(&key),
                 plan,
             }
         };
         composer.claim_if_needed(hub, &key);
-        let request = hub.request(
+        let request = hub.request_submit(
             &key,
             Cmd::ImplementPlan {
                 id: attempt.id.clone(),
                 plan: Arc::clone(&attempt.plan),
             },
+            attempt.binding.clone(),
         );
         composer.dismiss();
         check.attempt = Some(Attempt {

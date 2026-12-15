@@ -1755,3 +1755,35 @@ fn a_loose_id_the_hub_has_not_published_yet_is_acknowledged_once() {
         None,
     );
 }
+
+#[test]
+fn an_uncertain_retry_keeps_the_original_input_mode() {
+    let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    bus.fail(ev_live::RequestError::Uncertain("response lost".into()));
+    type_and_send(&mut rig, "important");
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("the uncertain result shows", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    settle_sent(&mut rig, &bus, 2);
+    let sent = bus.sent();
+    let (
+        Command::Submit {
+            id: first,
+            mode: first_mode,
+            ..
+        },
+        Command::Submit {
+            id: second,
+            mode: second_mode,
+            ..
+        },
+    ) = (&sent[0], &sent[1])
+    else {
+        panic!("submits")
+    };
+    assert_eq!(first, second);
+    assert_eq!(*first_mode, SubmitMode::Steer);
+    assert_eq!(first_mode, second_mode);
+}

@@ -109,6 +109,7 @@ struct Journal {
 
 struct State {
     api: u32,
+    capabilities: Vec<String>,
     name: String,
     machines: Vec<Value>,
     models: Value,
@@ -211,6 +212,7 @@ impl FakeServer {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 api: ev_protocol::API,
+                capabilities: Vec::new(),
                 name: name.into(),
                 machines: Vec::new(),
                 models: json!({"models": ["alpha", "beta"], "efforts": ["low", "high"]}),
@@ -376,6 +378,12 @@ impl FakeServer {
         let out = f(&mut self.shared.state.lock());
         self.change();
         out
+    }
+
+    /// The capabilities `/v1/info` reports.
+    pub fn set_capabilities(&self, capabilities: &[&str]) {
+        self.shared.state.lock().capabilities =
+            capabilities.iter().map(|s| (*s).to_owned()).collect();
     }
 
     /// The API version `/v1/info` reports.
@@ -1006,7 +1014,7 @@ async fn route(shared: &Arc<Shared>, stream: &mut dyn Wire, request: &Request) -
                 let state = shared.state.lock();
                 json!({"api": state.api, "name": state.name, "build": "fake",
                     "sessions_directory": state.sessions_directory,
-                    "defaults": state.defaults})
+                    "defaults": state.defaults, "capabilities": state.capabilities})
             };
             respond(stream, 200, &json_type, body.to_string().as_bytes()).await
         }
@@ -1330,6 +1338,16 @@ async fn command(
         let mut state = shared.state.lock();
         if !state.sessions.contains_key(id) || state.sessions[id].hidden {
             Err((404, "not_found", "no such session"))
+        } else if body.get("expected_incarnation").is_some_and(|expected| {
+            state.sessions[id]
+                .lines
+                .first()
+                .and_then(|line| serde_json::from_str::<Value>(line).ok())
+                .and_then(|event| event["session"]["incarnation"].as_str().map(str::to_owned))
+                .as_deref()
+                != expected.as_str()
+        }) {
+            Err((409, "conflict", "session incarnation changed"))
         } else if let Some(fault) = state.faults.pop_front() {
             match fault {
                 Fault::Drop => return Ok(()),

@@ -65,7 +65,7 @@ use ev_draw::text::TextStyle;
 use ev_host::{Event, Time};
 use ev_live::{
     Command, Fate, Hub, Models, PendingInput, RequestError, RequestId, Requests, SessionKey,
-    SubmitMode,
+    SubmitBinding, SubmitMode,
 };
 use ev_protocol::{Attachment, Question, Reply};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Submit, TextFieldState, TextFieldStyle, Ui};
@@ -172,21 +172,6 @@ fn remainder(now: &str, sent: &str) -> String {
     }
 }
 
-/// What a send carries, for telling a retry of it from a new message:
-/// the text and the images it names.
-fn fingerprint(text: &str, attachments: &[Attachment], shell: bool) -> String {
-    let mut print = if shell {
-        format!("shell\0{text}")
-    } else {
-        text.to_owned()
-    };
-    for attachment in attachments {
-        print.push('\u{0}');
-        print.push_str(&attachment.reference);
-    }
-    print
-}
-
 /// How a failed request reads to the composer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -229,20 +214,44 @@ fn failure_text(error: &RequestError) -> String {
     }
 }
 
-/// A send that waits for its outcome.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Sent {
-    request: RequestId,
+/// A retry reuses the input ID, owner, and original mode only while
+/// the entire submitted draft is unchanged.
+struct Draft {
     input: String,
-    /// The text the request carries: what an acceptance takes out of the
-    /// box, and a failure puts back.
+    binding: SubmitBinding,
     text: String,
-    /// The images it carries, and the chips they came from: an acceptance
-    /// takes those chips away, a failure leaves them.
     attachments: Vec<Attachment>,
-    chips: Vec<u64>,
     mode: Send,
     shell: bool,
+}
+
+impl Draft {
+    fn submit(&self, hub: &Hub, session: &SessionKey) -> RequestId {
+        if self.shell {
+            return hub.request(
+                session,
+                Command::Shell {
+                    id: self.input.clone(),
+                    command: shell_source(&self.text).expect("a shell draft").into(),
+                },
+            );
+        }
+        let command = command_with(
+            self.text.clone(),
+            self.input.clone(),
+            self.mode,
+            self.attachments.clone(),
+        );
+        hub.request_submit(session, command, self.binding.clone())
+    }
+}
+
+/// A send that waits for its outcome.
+struct Sent {
+    request: RequestId,
+    draft: Draft,
+    /// The attachment chips to remove only after acceptance.
+    chips: Vec<u64>,
     draft_revision: u64,
     /// The request is the `Configure` that comes before the submit: the
     /// submit goes when it is accepted, and never when it fails.
@@ -291,9 +300,7 @@ pub struct Composer {
     /// panel takes the box's place until it is sent or put away.
     pub replying: Option<Arc<Question>>,
     sent: Option<Sent>,
-    /// The input id of the last failed send, with what it carried (see
-    /// [`fingerprint`]).
-    retry: Option<(String, String)>,
+    retry: Option<Draft>,
     /// The draft handed off from Start, authorized to send once its images upload.
     initial_draft: Option<(u64, u64)>,
     /// The images above the box.
@@ -710,7 +717,7 @@ impl Composer {
     /// The input id the next send of the same text will carry: the one of
     /// the failed send, kept for the retry.
     pub fn retry_id(&self) -> Option<&str> {
-        self.retry.as_ref().map(|(id, _)| id.as_str())
+        self.retry.as_ref().map(|draft| draft.input.as_str())
     }
 
     /// The client that controls the session instead of this one.
@@ -925,13 +932,22 @@ impl Composer {
         (mode, text, attachments): (Send, String, Vec<Attachment>),
         shell: bool,
     ) {
-        // what a failed send carried goes out under its old id: the server
-        // knows whether it ever arrived; other text or other images are a
-        // new message
-        let print = fingerprint(&text, &attachments, shell);
-        let input = match self.retry.take() {
-            Some((id, was)) if was == print => id,
-            _ => ev_client::new_input_id(),
+        let draft = match self.retry.take() {
+            Some(draft)
+                if draft.text == text
+                    && draft.attachments == attachments
+                    && draft.shell == shell =>
+            {
+                draft
+            }
+            _ => Draft {
+                input: ev_client::new_input_id(),
+                binding: hub.submit_binding(session),
+                text,
+                attachments,
+                mode,
+                shell,
+            },
         };
         let chips = self.attach.ready_ids();
         if shell && self.other.is_none() && self.refused_by.is_some() {
@@ -939,7 +955,6 @@ impl Composer {
         } else {
             self.claim_if_needed(hub, session);
         }
-        let text_sent = text.clone();
         // a pick goes first, and the message only when it is accepted
         let configure = (!shell)
             .then(|| {
@@ -952,29 +967,16 @@ impl Composer {
             })
             .flatten();
         let configuring = configure.is_some();
-        let request = hub.request(
-            session,
-            configure.unwrap_or_else(|| {
-                if shell {
-                    Command::Shell {
-                        id: input.clone(),
-                        command: shell_source(&text).expect("a shell draft").into(),
-                    }
-                } else {
-                    command_with(text, input.clone(), mode, attachments.clone())
-                }
-            }),
-        );
+        let request = match configure {
+            Some(command) => hub.request(session, command),
+            None => draft.submit(hub, session),
+        };
         self.error = None;
         self.notice = None;
         self.sent = Some(Sent {
             request,
-            input,
-            text: text_sent,
-            attachments,
+            draft,
             chips,
-            mode,
-            shell,
             draft_revision: self.field.revision(),
             configuring,
             staged: self.staged.clone(),
@@ -1255,15 +1257,7 @@ impl Composer {
                     return;
                 };
                 hub.acknowledge(session, sent.request);
-                let request = hub.request(
-                    session,
-                    command_with(
-                        sent.text.clone(),
-                        sent.input.clone(),
-                        sent.mode,
-                        sent.attachments.clone(),
-                    ),
-                );
+                let request = sent.draft.submit(hub, session);
                 self.sent = Some(Sent {
                     request,
                     configuring: false,
@@ -1275,7 +1269,7 @@ impl Composer {
                     return;
                 };
                 if let RequestError::NotController { controller } = error {
-                    self.confirm = Some(sent.mode);
+                    self.confirm = Some(sent.draft.mode);
                     if !controller.is_empty() {
                         self.refused_by = Some(controller.to_string());
                     }
@@ -1406,7 +1400,7 @@ impl Composer {
                         return;
                     };
                     if let RequestError::NotController { controller } = error {
-                        if sent.shell {
+                        if sent.draft.shell {
                             self.refused_by = Some(if controller.is_empty() {
                                 "?".into()
                             } else {
@@ -1414,16 +1408,16 @@ impl Composer {
                             });
                             let same =
                                 self.shell_draft() && self.field.revision() == sent.draft_revision;
-                            self.confirm = same.then_some(sent.mode);
+                            self.confirm = same.then_some(sent.draft.mode);
                             self.shell_confirm = same.then_some(sent.draft_revision);
                         } else if !self.shell_draft() {
-                            self.confirm = Some(sent.mode);
+                            self.confirm = Some(sent.draft.mode);
                             if !controller.is_empty() {
                                 self.refused_by = Some(controller.to_string());
                             }
                         }
                     }
-                    self.error = Some(if sent.shell {
+                    self.error = Some(if sent.draft.shell {
                         match error {
                             RequestError::Uncertain(_) => format!("{error}. Check the feed; Enter with the same draft reuses this command's ID."),
                             RequestError::NotController { .. } => "Another client took control first; your command is still in the box.".into(),
@@ -1437,16 +1431,13 @@ impl Composer {
                     // the failed text is back in the box without losing
                     // what was typed since (the old viewer's
                     // `composer::stack`)
-                    if !sent.shell {
-                        let merged = stack(&sent.text, self.field.text());
+                    if !sent.draft.shell {
+                        let merged = stack(&sent.draft.text, self.field.text());
                         if merged != self.field.text() {
                             self.field.set_text(&merged);
                         }
                     }
-                    self.retry = Some((
-                        sent.input,
-                        fingerprint(&sent.text, &sent.attachments, sent.shell),
-                    ));
+                    self.retry = Some(sent.draft);
                     hub.acknowledge(session, sent.request);
                 }
                 Fate::Accepted => {
@@ -1456,13 +1447,14 @@ impl Composer {
                     // only the accepted text leaves the box: what was
                     // typed while the request was outstanding stays
                     let draft = self.field.text();
-                    if sent.shell {
-                        if self.field.revision() == sent.draft_revision && draft == sent.text {
+                    if sent.draft.shell {
+                        if self.field.revision() == sent.draft_revision && draft == sent.draft.text
+                        {
                             self.field.set_text("");
                         }
                         self.refused_by = None;
                     } else if !self.shell_draft() {
-                        let left = remainder(draft, &sent.text);
+                        let left = remainder(draft, &sent.draft.text);
                         if left != draft {
                             self.field.set_text(&left);
                         }
@@ -1470,7 +1462,7 @@ impl Composer {
                     self.attach.remove_sent(&sent.chips);
                     self.error = None;
                     self.retry = None;
-                    if !sent.shell && self.staged == sent.staged {
+                    if !sent.draft.shell && self.staged == sent.staged {
                         self.staged = Staged::default();
                     }
                     hub.acknowledge(session, sent.request);
@@ -1484,19 +1476,16 @@ impl Composer {
                     // is assumed: the text goes back in the box and the
                     // same input id stays for the retry, which the
                     // server records once when the text is the same
-                    self.error = Some(if sent.shell {
+                    self.error = Some(if sent.draft.shell {
                         "Shell command acceptance is unknown. Check the feed; Enter with the same draft reuses this command's ID.".into()
                     } else {
-                        let merged = stack(&sent.text, self.field.text());
+                        let merged = stack(&sent.draft.text, self.field.text());
                         if merged != self.field.text() {
                             self.field.set_text(&merged);
                         }
                         UNKNOWN.into()
                     });
-                    self.retry = Some((
-                        sent.input,
-                        fingerprint(&sent.text, &sent.attachments, sent.shell),
-                    ));
+                    self.retry = Some(sent.draft);
                 }
                 Fate::Waiting => {}
             }
@@ -1966,7 +1955,7 @@ pub(crate) fn show(
                 }
                 if view.pending > 0 && composer.sending() {
                     ui.container(Id::new("sending-box"), &line, |ui| {
-                        let text = if composer.sent.as_ref().is_some_and(|sent| sent.shell) {
+                        let text = if composer.sent.as_ref().is_some_and(|sent| sent.draft.shell) {
                             "Starting shell command…"
                         } else {
                             "Sending…"
