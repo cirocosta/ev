@@ -10,7 +10,7 @@ use ev_desk::persist::Persist;
 use ev_desk::record::Records;
 use ev_desk::showcase;
 use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, TextEvent, Time, code};
-use ev_live::{Command, SessionKey, SubmitMode};
+use ev_live::{Command, SessionKey};
 use ev_protocol::Reply;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
@@ -479,8 +479,8 @@ fn enter_steers_cmd_enter_queues_and_escape_stops_a_running_turn() {
     settle_sent(&mut rig, &bus, 3);
     let sent = bus.sent();
     assert!(
-        matches!(&sent[0], Command::Submit { text, mode, .. }
-            if text == "change course" && *mode == SubmitMode::Steer),
+        matches!(&sent[0], Command::Steer { text, turn, .. }
+            if text == "change course" && turn == "t1"),
         "Enter during a turn steers it: {:?}",
         sent[0]
     );
@@ -496,6 +496,50 @@ fn enter_steers_cmd_enter_queues_and_escape_stops_a_running_turn() {
             turn: String::new()
         }
     );
+}
+
+#[test]
+fn enter_keeps_the_draft_if_the_observed_turn_ends_before_admission() {
+    let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    bus.hold(true);
+    bus.refuse("the turn to steer has ended");
+    type_and_send(&mut rig, "change course");
+    bus.await_entered(1);
+    bus.append(concat!(
+        r#"{"seq":5,"time":"2026-10-18T10:00:02Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#, "\n",
+        r#"{"seq":6,"time":"2026-10-18T10:00:03Z","type":"turn.start","turn_start":{"id":"t2"}}"#
+    ));
+    rig.settle("replacement turn", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.facts().open_turn.as_deref() == Some("t2"))
+    });
+    bus.hold(false);
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("steer refusal", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    assert!(
+        matches!(&bus.sent()[0], Command::Steer { text, turn, .. } if text == "change course" && turn == "t1")
+    );
+    assert_eq!(composer_text(&mut rig), "change course");
+    assert_eq!(bus.sent().len(), 1);
+}
+
+#[test]
+fn enter_keeps_the_draft_if_the_running_turn_has_no_id() {
+    let journal =
+        head("idle", 3).replace(r#""turn_start":{"id":"t1"}"#, r#""turn_start":{"id":""}"#);
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    let snap = rig.desk().feed().unwrap().snapshot();
+    assert!(snap.running);
+    assert!(snap.open_turn.is_none());
+    type_and_send(&mut rig, "keep this");
+    assert_eq!(composer_text(&mut rig), "keep this");
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.notice(),
+        Some("The running turn is unavailable; your draft is kept.")
+    );
+    assert!(bus.sent().is_empty());
 }
 
 #[test]
@@ -1180,7 +1224,7 @@ fn a_successful_send_does_not_wait_for_an_unrelated_command_that_is_pending() {
         desk.feed().is_some_and(|f| f.composer.field.is_empty())
     });
     assert!(
-        matches!(bus.sent().as_slice(), [Command::Submit { .. }]),
+        matches!(bus.sent().as_slice(), [Command::Steer { .. }]),
         "the stop has not been answered: {:?}",
         bus.sent()
     );
@@ -1776,14 +1820,14 @@ fn an_uncertain_retry_keeps_the_original_input_mode() {
     settle_sent(&mut rig, &bus, 2);
     let sent = bus.sent();
     let (
-        Command::Submit {
+        Command::Steer {
             id: first,
-            mode: first_mode,
+            turn: first_turn,
             ..
         },
-        Command::Submit {
+        Command::Steer {
             id: second,
-            mode: second_mode,
+            turn: second_turn,
             ..
         },
     ) = (&sent[0], &sent[1])
@@ -1791,8 +1835,8 @@ fn an_uncertain_retry_keeps_the_original_input_mode() {
         panic!("submits")
     };
     assert_eq!(first, second);
-    assert_eq!(*first_mode, SubmitMode::Steer);
-    assert_eq!(first_mode, second_mode);
+    assert_eq!(first_turn, "t1");
+    assert_eq!(first_turn, second_turn);
 }
 
 #[test]
@@ -1899,7 +1943,7 @@ fn uncertain_input_mode_changes_never_create_a_new_request() {
         let first = bus.sent()[0].clone();
         if accepted {
             let id = match &first {
-                Command::Submit { id, .. } if !first_queue => id,
+                Command::Steer { id, .. } if !first_queue => id,
                 Command::PlanQueue {
                     id,
                     expected_planning: false,

@@ -23,9 +23,8 @@
 //! acknowledged when they finish.
 //!
 //! **Modes.** [`Send`] says what a send means: steer the running turn or
-//! queue for after it. [`command`] is the one place that maps it to the
-//! data plane's `SubmitMode`, which the client sends as the input's
-//! `mode`.
+//! queue for after it. A draft keeps that decision and the target turn
+//! across control changes and retries.
 //!
 //! **Control.** When another client controls the session, the first
 //! Enter asks to confirm and the second takes control (`Command::Claim`)
@@ -92,10 +91,8 @@ pub const MAX_LINES: u32 = 10;
 /// What a send means.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Send {
-    /// Enter during a turn: the model gets the message at its next step.
-    Steer,
     /// Steer only the turn shown when the reader chose this action.
-    SteerTurn(std::sync::Arc<str>),
+    Steer(Arc<str>),
     /// Enter with no turn, or Cmd-Enter: its own turn, after the one that
     /// runs.
     Queue,
@@ -109,50 +106,6 @@ pub enum Send {
         lineage: String,
         expected_planning: bool,
     },
-}
-
-/// The request that carries `text` as input `id` in `mode`.
-pub fn command(text: String, id: String, mode: Send) -> Command {
-    command_with(text, id, mode, Vec::new())
-}
-
-/// The request that carries `text` and the images the server holds as
-/// input `id` in `mode`.
-pub fn command_with(text: String, id: String, mode: Send, attachments: Vec<Attachment>) -> Command {
-    let mode = match mode {
-        Send::Steer => SubmitMode::Steer,
-        Send::SteerTurn(turn) => {
-            return Command::Steer {
-                id,
-                text,
-                turn: turn.to_string(),
-                attachments,
-            };
-        }
-        Send::Queue => SubmitMode::Queue,
-        Send::PlanQueue {
-            lineage,
-            expected_planning,
-        }
-        | Send::GuardedQueue {
-            lineage,
-            expected_planning,
-        } => {
-            return Command::PlanQueue {
-                id,
-                text,
-                lineage,
-                expected_planning,
-                attachments,
-            };
-        }
-    };
-    Command::Submit {
-        text,
-        id,
-        mode,
-        attachments,
-    }
 }
 
 /// How the product names a controlling client: by what it is, never by
@@ -313,23 +266,47 @@ impl Draft {
     }
 
     fn submit(&self, hub: &Hub, session: &SessionKey) -> RequestId {
+        hub.request_submit(session, self.command(), self.binding.clone())
+    }
+
+    fn command(&self) -> Command {
+        let id = self.input.clone();
         if self.shell {
-            return hub.request_submit(
-                session,
-                Command::Shell {
-                    id: self.input.clone(),
-                    command: shell_source(&self.text).expect("a shell draft").into(),
-                },
-                self.binding.clone(),
-            );
+            return Command::Shell {
+                id,
+                command: shell_source(&self.text).expect("a shell draft").into(),
+            };
         }
-        let command = command_with(
-            self.text.clone(),
-            self.input.clone(),
-            self.mode.clone(),
-            self.attachments.clone(),
-        );
-        hub.request_submit(session, command, self.binding.clone())
+        let text = self.text.clone();
+        let attachments = self.attachments.clone();
+        match &self.mode {
+            Send::Steer(turn) => Command::Steer {
+                id,
+                text,
+                turn: turn.to_string(),
+                attachments,
+            },
+            Send::Queue => Command::Submit {
+                id,
+                text,
+                mode: SubmitMode::Queue,
+                attachments,
+            },
+            Send::PlanQueue {
+                lineage,
+                expected_planning,
+            }
+            | Send::GuardedQueue {
+                lineage,
+                expected_planning,
+            } => Command::PlanQueue {
+                id,
+                text,
+                lineage: lineage.clone(),
+                expected_planning: *expected_planning,
+                attachments,
+            },
+        }
     }
 }
 
@@ -2337,9 +2314,10 @@ pub(crate) fn show(
                         Id::new("retry-plan-queue"),
                         Button::new(
                             Kind::Ghost,
-                            if composer.uncertain_input_retry().is_some_and(|mode| {
-                                matches!(mode, Send::Steer | Send::SteerTurn(_))
-                            }) {
+                            if composer
+                                .uncertain_input_retry()
+                                .is_some_and(|mode| matches!(mode, Send::Steer(_)))
+                            {
                                 "Retry steer"
                             } else {
                                 "Retry queue"
@@ -2359,9 +2337,10 @@ pub(crate) fn show(
                             Kind::Ghost,
                             match (
                                 composer.forget_input_confirm,
-                                composer.retry.as_ref().is_some_and(|draft| {
-                                    matches!(&draft.mode, Send::Steer | Send::SteerTurn(_))
-                                }),
+                                composer
+                                    .retry
+                                    .as_ref()
+                                    .is_some_and(|draft| matches!(&draft.mode, Send::Steer(_))),
                             ) {
                                 (true, true) => "Confirm forget steer retry",
                                 (false, true) => "Forget steer retry",
@@ -3150,23 +3129,5 @@ mod tests {
         assert_eq!(c.take_aim(), Some(Aim::Goal));
         assert_eq!(c.field.text(), "ab");
         assert_eq!(c.field.selection(), (1, 1));
-    }
-
-    #[test]
-    fn the_two_modes_map_to_the_two_submit_modes() {
-        for (mode, wire) in [
-            (Send::Steer, SubmitMode::Steer),
-            (Send::Queue, SubmitMode::Queue),
-        ] {
-            assert_eq!(
-                command("hi".into(), "id1".into(), mode),
-                Command::Submit {
-                    text: "hi".into(),
-                    id: "id1".into(),
-                    mode: wire,
-                    attachments: Vec::new(),
-                }
-            );
-        }
     }
 }

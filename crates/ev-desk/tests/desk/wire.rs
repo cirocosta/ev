@@ -84,4 +84,5 @@ fn enter_steers_and_queue_waits_for_a_lineage() {
     assert_eq!(bodies[0]["type"], "input.submit");
     assert_eq!(bodies[0]["text"], "change course");
     assert_eq!(bodies[0]["mode"], "steer", "Enter steers the running turn");
+    assert_eq!(bodies[0]["turn"], "t1", "steer targets the observed turn");
 }

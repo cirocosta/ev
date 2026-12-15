@@ -110,6 +110,9 @@ fn submits(bus: &Bus) -> Vec<(String, Vec<String>)> {
             Command::Submit {
                 text, attachments, ..
             }
+            | Command::Steer {
+                text, attachments, ..
+            }
             | Command::PlanQueue {
                 text, attachments, ..
             } => Some((text, attachments.into_iter().map(|a| a.reference).collect())),

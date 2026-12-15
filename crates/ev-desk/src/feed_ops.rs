@@ -388,17 +388,9 @@ impl Desk {
         let question = snap.question.as_deref().or(card);
         let mut card_reply = None;
         let composer = &mut tab.data.composer;
-        // Enter steers a running turn; Cmd-Enter queues; with no turn
-        // both start one
-        let planning_queues = composer.planning_queues(&snap);
-        let queue_mode = composer.queue_mode(&snap);
-        let mode = |queue: bool| {
-            if snap.running && !queue && !planning_queues {
-                Some(Send::Steer)
-            } else {
-                queue_mode.clone()
-            }
-        };
+        let plan_start_ready = out.aim != Some(composer::Aim::Plan)
+            || out.submitted.is_none()
+            || composer.queue_mode(&snap).is_some();
         let mut goal = None;
         let mut start_uploads = Vec::new();
         let sent = if let Some((revision, queue)) = out.shell {
@@ -437,7 +429,12 @@ impl Desk {
             composer.forget_input_retry();
             false
         } else if let Some(turn) = &out.steer {
-            composer.submit(hub, &key, (Send::SteerTurn(turn.clone()), snap.closed))
+            if let Some(mode) = steer_turn(Some(turn)) {
+                composer.submit(hub, &key, (mode, snap.closed))
+            } else {
+                composer.say("The running turn is unavailable; your draft is kept.");
+                false
+            }
         } else {
             !composer.shell_draft()
                 && out.submitted.is_some_and(|queue| {
@@ -457,10 +454,20 @@ impl Desk {
                             .say("Wait for the shell command to finish, or queue this message.");
                         return false;
                     }
-                    let Some(mode) = mode(queue) else {
-                        composer
-                            .say("Wait for the live session before queueing; your draft is kept.");
-                        return false;
+                    let mode = if snap.running && !queue && !composer.planning_queues(&snap) {
+                        let Some(mode) = steer_turn(snap.open_turn.as_ref()) else {
+                            composer.say("The running turn is unavailable; your draft is kept.");
+                            return false;
+                        };
+                        mode
+                    } else {
+                        let Some(mode) = composer.queue_mode(&snap) else {
+                            composer.say(
+                                "Wait for the live session before queueing; your draft is kept.",
+                            );
+                            return false;
+                        };
+                        mode
                     };
                     if composer
                         .attach
@@ -564,7 +571,7 @@ impl Desk {
             self.attach_start(&key, work);
         }
         if out.aim == Some(composer::Aim::Plan) {
-            if out.submitted.is_some() && queue_mode.is_none() {
+            if !plan_start_ready {
                 if let Some(tab) = self.tabs.get_mut(tab_index) {
                     tab.data.composer.set_aim(None);
                     tab.data.composer.say(
@@ -961,6 +968,12 @@ impl Desk {
         self.focus_feed = true;
         self.again = true;
     }
+}
+
+fn steer_turn(turn: Option<&Arc<str>>) -> Option<Send> {
+    turn.filter(|turn| !turn.trim().is_empty())
+        .cloned()
+        .map(Send::Steer)
 }
 
 /// The scheme of `url`, when it has one: the letters before a `:` that
