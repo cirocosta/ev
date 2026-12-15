@@ -210,16 +210,7 @@ impl Retry {
     }
 
     pub(crate) fn failure(&mut self, error: Error) -> Result<Option<Duration>, SubmitError> {
-        self.uncertain |= match &error {
-            Error::Io(_) | Error::Decode(_) => true,
-            Error::Refused { status, code, .. } => {
-                crate::follow::transient(*status)
-                    || *status >= 500
-                    || code.is_empty()
-                    || code == "unavailable"
-            }
-            Error::Invalid(_) => false,
-        };
+        self.uncertain |= error.write_may_have_succeeded() || error.code() == Some("unavailable");
         if self.tries < 2 && error.transient() && (self.allow_replay || !self.uncertain) {
             self.tries += 1;
             Ok(matches!(error, Error::Refused { .. })
@@ -272,5 +263,34 @@ pub(crate) fn submit(
             expected_planning: options.expected_planning,
             input,
         })),
+    }
+}
+
+#[cfg(test)]
+mod uncertainty_tests {
+    use super::*;
+
+    #[test]
+    fn coded_gateway_failure_keeps_unfenced_input_uncertain() {
+        let error = Error::Refused {
+            status: 504,
+            code: "conflict".into(),
+            text: "gateway timeout".into(),
+            reason: None,
+        };
+        let failure = Retry::new(false).failure(error).unwrap_err();
+        assert!(failure.uncertain);
+    }
+
+    #[test]
+    fn definitive_conflict_is_not_uncertain() {
+        let error = Error::Refused {
+            status: 409,
+            code: "conflict".into(),
+            text: "conflict".into(),
+            reason: None,
+        };
+        let failure = Retry::new(false).failure(error).unwrap_err();
+        assert!(!failure.uncertain);
     }
 }

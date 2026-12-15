@@ -141,6 +141,19 @@ impl Error {
             _ => false,
         }
     }
+
+    /// Whether a failed write may have reached its owner and taken effect.
+    /// A proxy can supply a code on a transient or server-error response.
+    pub fn write_may_have_succeeded(&self) -> bool {
+        match self {
+            Self::Io(_) | Self::Decode(_) => true,
+            Self::Refused { status, code, .. } => {
+                follow::transient(*status) || *status >= 500 || code.is_empty()
+            }
+            Self::Invalid(_) => false,
+        }
+    }
+
     /// The machine-readable code of a refusal, such as `not_found`.
     pub fn code(&self) -> Option<&str> {
         match self {

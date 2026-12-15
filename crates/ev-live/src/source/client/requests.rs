@@ -153,32 +153,16 @@ pub(super) async fn run_planning(
     let transport = transport_of(&inner, &session.machine).await?;
     let result = planning(&transport, &session.id, enabled, None).await;
     inner.wake_listings();
-    result.map(Some).map_err(|error| {
-        if error.code() == Some("not_controller") {
-            RequestError::NotController {
-                controller: "".into(),
-            }
-        } else {
-            failure(&error, true, true)
-        }
-    })
+    result
+        .map(Some)
+        .map_err(|error| command_failure(&error, true, true))
 }
 
-/// The typed failure of `error`. For a mode switch, a plan handoff or a
-/// create, everything that can arise after the request left is uncertain, never
-/// a refusal: the connection, a 200 whose body could not be read, and
-/// the answers a proxy gives during a cut, which carry no code of the
-/// server's. `unavailable` is the server's own word for "I cannot tell
-/// whether I recorded it" for the plan handoff, which asks to retry the
-/// exact input; the old viewer kept the attempt for any code but
-/// `conflict`, `invalid` and `not_controller`.
+/// A failed write that may have reached its owner is not a refusal.
 fn failure(error: &Error, switch: bool, unavailable: bool) -> RequestError {
     let text = client_error_text(error);
-    let after_send = match error {
-        Error::Io(_) | Error::Decode(_) => true,
-        Error::Refused { code, .. } => code.is_empty() || (unavailable && code == "unavailable"),
-        Error::Invalid(_) => false,
-    };
+    let after_send =
+        error.write_may_have_succeeded() || (unavailable && error.code() == Some("unavailable"));
     if switch && after_send {
         RequestError::Uncertain(format!("{text}; it may have been accepted").as_str().into())
     } else {
@@ -407,7 +391,7 @@ fn plan_input(id: String, plan: &ev_protocol::FileContent) -> Input {
 }
 
 fn command_failure(error: &Error, switch: bool, unavailable: bool) -> RequestError {
-    if error.code() == Some("not_controller") {
+    if error.code() == Some("not_controller") && !error.write_may_have_succeeded() {
         // the refusal does not name the client; the hub does.
         RequestError::NotController {
             controller: "".into(),
@@ -628,20 +612,11 @@ pub(super) async fn providers(
     })
 }
 
-/// What a failed provider call says. The rule is a file save's
-/// (`file.rs` `save_error`): what can fail after the request left may
-/// hide a change that was made: the connection, a body that decodes to
-/// nothing (the server answered 200), and a refusal that carries no code
-/// of the server's (a proxy during a cut). A read changes nothing.
+/// A provider write may have completed even when its answer was lost.
 fn provider_error(error: &Error, write: bool) -> ProviderError {
-    let uncertain = write
-        && match error {
-            Error::Io(_) | Error::Decode(_) => true,
-            Error::Refused { code, .. } => code.is_empty(),
-            Error::Invalid(_) => false,
-        };
+    let uncertain = write && error.write_may_have_succeeded();
     ProviderError {
-        conflict: error.code() == Some("conflict"),
+        conflict: !uncertain && error.code() == Some("conflict"),
         uncertain,
         code: error.code().unwrap_or_default().into(),
         message: client_error_text(error).as_ref().into(),
@@ -713,7 +688,7 @@ pub(super) async fn create_volume_session(
                 }
                 std::ops::ControlFlow::Continue(())
             })
-            .map_err(|error| failure(&error, true, true))
+            .map_err(|error| volume_failure(&error))
     })
     .await;
     // a missing result can still leave a ready session on the server.
@@ -735,6 +710,15 @@ pub(super) async fn create_volume_session(
         },
         incarnation: info.incarnation,
     })
+}
+
+fn volume_failure(error: &Error) -> RequestError {
+    // this code is reserved for failure before the volume journal.
+    if matches!(error, Error::Refused { status: 503, code, .. } if code == "source_unavailable") {
+        RequestError::new(&client_error_text(error))
+    } else {
+        failure(error, true, true)
+    }
 }
 
 /// Fork creation and input are independent mutations; neither is replayed here.
@@ -891,12 +875,12 @@ fn fork_input(
         .submit(target, &input, Some(incarnation))
         .map(|_| ())
         .map_err(|error| {
-            if error.error.code() == Some("not_controller") {
+            if error.uncertain {
+                RequestError::Uncertain(error.to_string().into())
+            } else if error.error.code() == Some("not_controller") {
                 RequestError::NotController {
                     controller: "".into(),
                 }
-            } else if error.uncertain {
-                RequestError::Uncertain(error.to_string().into())
             } else {
                 failure(&error.error, true, true)
             }
@@ -1710,16 +1694,16 @@ mod provider_tests {
 
     fn refused(code: &str) -> Error {
         Error::Refused {
-            status: 502,
+            status: 409,
             code: code.into(),
-            text: "bad gateway".into(),
+            text: "refused".into(),
             reason: None,
         }
     }
 
     /// A card operation lost after it left may have been admitted: the
     /// caller must send the same operation again, so it is never shown
-    /// as a refusal it could give up on. A refusal with a code is one.
+    /// as a refusal it could give up on. A conflict is a refusal.
     #[test]
     fn a_lost_question_operation_is_uncertain_and_a_refusal_is_not() {
         use ev_protocol::async_question::{Action, Request, Target};
@@ -1753,20 +1737,40 @@ mod provider_tests {
             text: "source read failed".into(),
             reason: None,
         };
-        for code in ["source_unavailable", "invalid", "conflict", "busy"] {
-            assert!(
-                !failure(&refusal(code), true, true).is_uncertain(),
-                "{code}"
-            );
+        assert!(!volume_failure(&refusal("source_unavailable")).is_uncertain());
+        for code in ["unavailable", "", "conflict", "not_controller"] {
+            assert!(volume_failure(&refusal(code)).is_uncertain(), "{code}");
         }
         for error in [
-            refusal("unavailable"),
-            refusal(""),
             Error::Io(std::io::Error::other("reset")),
             Error::Decode("missing result".into()),
         ] {
-            assert!(failure(&error, true, true).is_uncertain(), "{error}");
+            assert!(volume_failure(&error).is_uncertain(), "{error}");
         }
+    }
+
+    #[test]
+    fn coded_server_and_gateway_errors_keep_mutations_uncertain() {
+        for status in [408, 429, 500, 502, 503, 504] {
+            for code in ["conflict", "not_controller", "internal"] {
+                let error = Error::Refused {
+                    status,
+                    code: code.into(),
+                    text: "upstream failure".into(),
+                    reason: None,
+                };
+                assert!(failure(&error, true, false).is_uncertain());
+                assert!(command_failure(&error, true, true).is_uncertain());
+                let provider = provider_error(&error, true);
+                assert!(provider.uncertain && !provider.conflict);
+                assert!(!provider_error(&error, false).uncertain);
+            }
+        }
+        let refused = refused("not_controller");
+        assert!(matches!(
+            command_failure(&refused, true, true),
+            RequestError::NotController { .. }
+        ));
     }
 
     #[test]
