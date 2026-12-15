@@ -1294,6 +1294,7 @@ impl Desk {
         let reloads = self.handle_mail(ui, &mut completed_starts);
         self.apply_pane_drop(ui);
         self.prepare_workbench(ui);
+        self.sync_preview_disks();
         self.sync(ui);
         // after the snapshots moved: a session whose follow came back sends
         // its lost card replies again. no work while none is on its way.
@@ -2284,7 +2285,7 @@ impl App for Desk {
         note(self.details.values().any(|d| d.memory.stale()), "memory");
         note(self.file_wants_frame(), "file");
         note(self.views.terms_want_frame(), "terminal");
-        note(self.preview_search_ready(), "preview-search");
+        note(self.preview_ready(), "preview");
         note(self.timeline_wants_frame(), "timeline");
         note(self.draft_wants_frame(), "draft");
         for tab in self.tabs.iter() {

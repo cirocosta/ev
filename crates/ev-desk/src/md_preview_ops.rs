@@ -25,6 +25,7 @@ use crate::file_tabs::{FileMode, Identity};
 use crate::icons::Mark;
 use crate::md_preview::adopt::FileRevision;
 use crate::md_preview::{MdPreview, TOP, is_markdown};
+use crate::md_preview_disk::DiskFollow;
 #[cfg(feature = "probe")]
 use crate::theme::height;
 use crate::theme::{Styles, role, space};
@@ -33,10 +34,11 @@ use crate::{panes::Resource, views::Body};
 /// A companion keeps its surface and admitted image route when its editor closes.
 pub struct Companion {
     pub(crate) label: String,
-    identity: Identity,
+    pub(crate) identity: Identity,
     pub(crate) session: ev_live::SessionKey,
     shared_root: Option<Arc<str>>,
     pub(crate) source: Source,
+    pub(crate) disk: DiskFollow,
     reopen: Option<Reopen>,
     pub(crate) preview: Option<Box<MdPreview>>,
     line: u32,
@@ -335,15 +337,36 @@ impl Desk {
                     )
                 })
         };
-        self.set_saved_companion(serial, saved);
+        let files = &tab.host.editor().files;
+        self.set_saved_companion(
+            serial,
+            saved,
+            (source, files.generation),
+            files.version.clone(),
+            tab.host.saved_eol(),
+        );
     }
 
     fn set_saved_companion(
         &mut self,
         serial: u64,
         saved: Option<(ev_edit::buffer::Snapshot, FileRevision)>,
+        load: (u64, u64),
+        version: Option<String>,
+        eol: &'static str,
     ) {
-        let revision = saved.as_ref().map(|(_, revision)| *revision);
+        let tab = self.views.companion_mut(serial).expect("companion exists");
+        tab.source = Source::Saved(saved);
+        tab.disk.detach(self.wiring.hub(), load, version, eol);
+        if self.preview_disk(serial).is_some()
+            && self
+                .views
+                .preview(serial)
+                .is_some_and(|preview| preview.shown_disk_revision(serial).is_some())
+        {
+            return;
+        }
+        let revision = self.preview_revision(serial);
         if self
             .views
             .preview(serial)
@@ -352,7 +375,6 @@ impl Desk {
             self.dismiss_view_expansion(serial);
         }
         let tab = self.views.companion_mut(serial).expect("companion exists");
-        tab.source = Source::Saved(saved);
         if let Some(preview) = &mut tab.preview {
             preview.detach_source(revision);
         }
@@ -446,13 +468,17 @@ impl Desk {
                 number: *number,
             },
         ));
+        let files = &tab.host.editor().files;
+        let version = files.version.clone();
+        let load = (source, files.generation);
+        let eol = tab.host.saved_eol();
         if let Some(serial) = request.companion {
             if self.views.companion(serial).is_none() {
                 return; // explicitly closed while the save was pending
             }
             let shared_root = tab.host.adapter().shared_root.clone();
-            self.set_saved_companion(serial, saved);
             self.rebind_companion(serial, session, shared_root);
+            self.set_saved_companion(serial, saved, load, version, eol);
             if let Some(line) = request.line {
                 self.navigate_companion(serial, line);
             }
@@ -464,6 +490,7 @@ impl Desk {
             session: session.clone(),
             shared_root: tab.host.adapter().shared_root.clone(),
             source: Source::Saved(saved),
+            disk: DiskFollow::detached(version, eol),
             reopen: None,
             preview: None,
             line: request.line.unwrap_or(tab.preview_line),
@@ -519,6 +546,7 @@ impl Desk {
             session: tab.session().clone(),
             shared_root: tab.host.adapter().shared_root.clone(),
             source: Source::Editor(source),
+            disk: DiskFollow::default(),
             reopen: None,
             preview: None,
             line: tab.preview_line,
@@ -552,6 +580,7 @@ impl Desk {
             return;
         }
         companion.session = session.clone();
+        companion.disk.rebind(self.wiring.hub());
         if let Some(preview) = &mut companion.preview {
             preview.rebind_image_source(
                 session,
@@ -652,9 +681,11 @@ impl Desk {
         let Some(companion) = self.views.companion(serial) else {
             return;
         };
-        let Source::Saved(Some(_)) = companion.source else {
+        if !matches!(companion.source, Source::Saved(Some(_)))
+            && self.preview_disk(serial).is_none()
+        {
             return;
-        };
+        }
         let top = companion
             .preview
             .as_deref()
@@ -689,12 +720,12 @@ impl Desk {
 
     pub(crate) fn retire_companion(&mut self, serial: u64) {
         self.dismiss_view_expansion(serial);
-        if let Some(preview) = self
-            .views
-            .companion_mut(serial)
-            .and_then(|tab| tab.preview.take())
-        {
-            self.md_retirement.retire(self.wiring.hub(), preview);
+        if let Some(tab) = self.views.companion_mut(serial) {
+            let hub = self.wiring.hub();
+            tab.disk.retire(hub);
+            if let Some(preview) = tab.preview.take() {
+                self.md_retirement.retire(hub, preview);
+            }
         }
     }
 
@@ -716,8 +747,15 @@ impl Desk {
             self.return_to_preview_editor(serial);
         }
         let source = self.preview_source(serial);
-        let editor = source.or_else(|| Some(self.views.companion(serial)?.reopen.as_ref()?.editor));
+        let reopen = self
+            .views
+            .companion(serial)
+            .and_then(|tab| tab.reopen.as_ref());
+        let editor = reopen
+            .map(|reopen| reopen.editor)
+            .or_else(|| source.filter(|_| self.preview_disk(serial).is_none()));
         self.preview_source_status(ui, editor);
+        self.preview_disk_status(ui, serial);
         self.sync_companion_preview(serial);
         let focus = self.command_resource() == Some(Resource::View(serial))
             && std::mem::take(&mut self.focus_view);
@@ -860,7 +898,10 @@ impl Desk {
                     tab.next_mode = None;
                     tab.preview.take()
                 }
-                Body::Preview(tab) => tab.preview.take(),
+                Body::Preview(tab) => {
+                    tab.disk.retire(self.wiring.hub());
+                    tab.preview.take()
+                }
                 _ => None,
             };
             if let Some(preview) = preview {
@@ -1018,14 +1059,15 @@ impl Desk {
         true
     }
 
-    /// Whether the preview on screen has a finished scan to take.
-    pub(crate) fn preview_search_ready(&self) -> bool {
+    /// Whether a visible preview has a saved-file update or a finished scan.
+    pub(crate) fn preview_ready(&self) -> bool {
         self.views.iter().any(|view| {
             self.resource_visible(Resource::View(view.serial))
-                && self
-                    .views
-                    .preview(view.serial)
-                    .is_some_and(MdPreview::search_ready)
+                && (matches!(&view.body, Body::Preview(tab) if tab.disk.pending())
+                    || self
+                        .views
+                        .preview(view.serial)
+                        .is_some_and(MdPreview::search_ready))
         })
     }
 

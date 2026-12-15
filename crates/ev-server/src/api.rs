@@ -188,6 +188,7 @@ pub(crate) fn info(call: &Call) -> Reply {
     let mut capabilities = vec![
         ev_protocol::SESSION_INPUTS_CAPABILITY,
         ev_protocol::SESSION_PAGE_CAPABILITY,
+        ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY,
     ];
     if providers.goals {
         capabilities.push("goals-v2");

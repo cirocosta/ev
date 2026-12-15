@@ -13,11 +13,13 @@ file opens in a tab and is
 loaded and saved through the data plane. The text field in `ev-ui` is a plain editor with
 no Vim grammar. `ev-edit` holds the file editor (a rope buffer, the Vim
 grammar, find, tree-sitter colors, the save and close rules) and a
-read-only source preview. The file editor is hosted in file tabs. A
-Markdown file tab also shows a preview (`ev-desk/src/md_preview.rs`):
-the data plane's document of the editor's text
-(`ev-live/src/row/document.rs`), derived on the hub's runtime, shown
-on the feed's surface with the feed's painter. A ready Mermaid canvas
+read-only source preview. The file editor is hosted in file tabs.
+Markdown previews (`ev-desk/src/md_preview.rs`) use the data plane's
+Markdown document (`ev-live/src/row/document.rs`), derived on the hub's
+runtime and drawn with the feed's surface and painter. The in-tab
+preview draws the editor's text. A visible companion also checks the saved
+file through its session and can keep following after the editor closes.
+A ready Mermaid canvas
 in this file preview expands independently over the window, and pans,
 zooms and shows its quiet header like a feed diagram; feed diagrams
 and SVG pictures keep their existing inline behavior.
@@ -61,7 +63,8 @@ and SVG pictures keep their existing inline behavior.
 
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
-| The preview is a read-only rendering of the editor's text, unsaved edits included, for `.md` and `.markdown` only | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Edit, Split and Preview (`file_tabs.rs`, `md_preview_ops.rs`) | `split_previews_real_unsaved_edits_and_routes_find_by_surface`, `switching_keeps_the_reader_near_the_same_line`, `a_markdown_preview_rests_shown_and_hidden` | Native light 640x600 stacked and dark 1200x760 side by side | Split shows the same unsaved buffer in both views. Scroll positions are independent. Find follows focus. Cmd-Shift-V toggles Edit and Preview, and leaves Split for Edit |
+| The in-tab preview is a read-only rendering of the editor's text, unsaved edits included, for `.md` and `.markdown` only | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Edit, Split and Preview (`file_tabs.rs`, `md_preview_ops.rs`) | `split_previews_real_unsaved_edits_and_routes_find_by_surface`, `switching_keeps_the_reader_near_the_same_line`, `a_markdown_preview_rests_shown_and_hidden` | Native light 640x600 stacked and dark 1200x760 side by side | Split shows the same unsaved buffer in both views. Scroll positions are independent. Find follows focus. Cmd-Shift-V toggles Edit and Preview, and leaves Split for Edit |
+| A visible Markdown companion follows saved changes without reloading the editor | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Implemented (`md_preview_disk.rs`) | `a_visible_preview_follows_saved_writes_before_the_writer_exits`, `a_moved_route_keeps_painted_rows_and_rejects_its_pending_build`, `an_editor_load_and_save_fence_older_disk_observations` | None | Keeps the editor draft and save version, and keeps the last rendering on a read failure. Hidden companions stop checking |
 | A Markdown file opens as a preview from a link and in the editor any other way | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Implemented (`ev-desk/src/file_tabs.rs` `open_workspace_file_as`) | interaction: `ev-desk/tests/desk/md_preview.rs` `a_markdown_file_opens_as_a_preview_from_a_link_and_in_the_editor_otherwise` | None | Reopening an existing file in Split keeps both views. A link with a line goes to that line |
 | A document the preview cannot draw cheaply shows `Preview unavailable: <reason>. Use Edit.` | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Implemented (`md_preview_ops.rs` `page`) | interaction: `ev-desk/tests/desk/md_preview_limits.rs` `a_preview_refusal_offers_edit_and_preserves_the_draft` | `351-preview-refused-narrow-light` | Edit returns to the complete draft |
 | Document size, lines, and nesting | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | 2.5 MiB, 40,000 lines, 32 levels (`ev-live/src/row/document/limits.rs`) | unit: `ev-live/src/row/document/limits/tests.rs` `document_limits_precede_parsing_and_do_not_skip_large_metadata`; integration: `md_preview_limits.rs` `front_matter_is_not_document_nesting_with_a_bom_or_crlf` | None | Checked on the derivation worker before parsing; front matter does not count as nesting |

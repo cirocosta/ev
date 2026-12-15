@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use ev_edit::highlight::{self, Language, Span};
 use ev_live::row::document::{self, Document};
 use ev_live::row::model::BlockKind;
-use ev_live::{Hub, RowBody};
+use ev_live::{FileContent, Hub, RowBody};
 use ev_ui::surface::{Anchor, Change, RowList, Surface};
 use ev_ui::{Id, PaintCx};
 
@@ -52,6 +52,24 @@ impl FileRevision {
     fn same_load(self, other: Self) -> bool {
         self.editor == other.editor && self.generation == other.generation
     }
+}
+
+pub(crate) struct PreviewBasis {
+    pub(crate) revision: FileRevision,
+    pub(crate) route: Option<ev_live::FolderRoute>,
+}
+
+impl PreviewBasis {
+    pub(crate) fn current(&self) -> bool {
+        self.route
+            .as_ref()
+            .is_none_or(ev_live::FolderRoute::is_current)
+    }
+}
+
+pub(crate) enum PreviewText {
+    Editor(ev_edit::buffer::Snapshot),
+    Disk(Arc<FileContent>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -337,6 +355,10 @@ impl MdPreview {
         self.shown == revision
     }
 
+    pub(crate) fn shown_disk_revision(&self, serial: u64) -> Option<FileRevision> {
+        self.shown.filter(|revision| revision.editor == serial)
+    }
+
     pub(crate) fn detach_source(&mut self, saved: Option<FileRevision>) {
         if self
             .asked
@@ -375,7 +397,7 @@ impl MdPreview {
     pub(crate) fn paint(
         &mut self,
         cx: &mut PaintCx,
-        revision: FileRevision,
+        basis: Option<&PreviewBasis>,
         split: bool,
         hub: &Hub,
         retirement: &Retirement,
@@ -415,47 +437,55 @@ impl MdPreview {
             self.deferred = Some(geometry);
             return None;
         }
-        self.finalize(cx, revision, split, geometry, hub, retirement);
+        self.finalize(cx, basis, split, geometry, hub, retirement);
         Some(geometry)
     }
 
     pub(crate) fn finalize_expansion(
         &mut self,
         cx: &mut PaintCx,
-        revision: FileRevision,
+        basis: Option<&PreviewBasis>,
         split: bool,
         hub: &Hub,
         retirement: &Retirement,
     ) -> Option<Geometry> {
         let geometry = self.deferred.take()?;
-        self.finalize(cx, revision, split, geometry, hub, retirement);
+        self.finalize(cx, basis, split, geometry, hub, retirement);
         Some(geometry)
     }
 
     fn finalize(
         &mut self,
         cx: &mut PaintCx,
-        revision: FileRevision,
+        basis: Option<&PreviewBasis>,
         split: bool,
         geometry: Geometry,
         hub: &Hub,
         retirement: &Retirement,
     ) {
         if let Some(candidate) = self.candidate.take() {
-            self.accept(candidate, revision, split, geometry, hub, retirement);
-            cx.request_frame();
+            if let Some(basis) = basis {
+                self.accept(candidate, basis, split, geometry, hub, retirement);
+                cx.request_frame();
+            } else {
+                self.asked = None;
+                candidate
+                    .answer
+                    .retire_taken(Some(candidate.built), hub, retirement);
+            }
         }
     }
 
     fn accept(
         &mut self,
         candidate: Candidate,
-        revision: FileRevision,
+        basis: &PreviewBasis,
         split: bool,
         geometry: Geometry,
         hub: &Hub,
         retirement: &Retirement,
     ) {
+        let revision = basis.revision;
         let Candidate { answer, mut built } = candidate;
         let Some(asked) = self.asked.filter(|asked| asked.ticket == answer.ticket) else {
             answer.retire_taken(Some(built), hub, retirement);
@@ -479,6 +509,8 @@ impl MdPreview {
             || !Arc::ptr_eq(&built.base.doc.ids, &self.list.doc.ids)
             || !built.base.feed.same_reader_state(&self.list.feed)
             || !Arc::ptr_eq(&built.base.images, &self.list.images)
+            // the registry can invalidate the route while paint is in progress
+            || !basis.current()
         {
             answer.retire_taken(Some(built), hub, retirement);
             return;
@@ -537,7 +569,7 @@ impl MdPreview {
     pub(crate) fn sync(
         &mut self,
         hub: &Hub,
-        (snapshot, revision): (&ev_edit::buffer::Snapshot, FileRevision),
+        (source, revision): (PreviewText, FileRevision),
         geometry: Geometry,
         settings: Option<&std::path::Path>,
         post: impl FnOnce(Answer) + Send + 'static,
@@ -553,7 +585,6 @@ impl MdPreview {
             geometry,
         });
         let (generation, ticket) = (self.generation, self.ticket);
-        let snapshot = snapshot.clone();
         let base = self.list.clone();
         let image_source = self.image_source.clone();
         let limits = self.limits.clone();
@@ -575,7 +606,15 @@ impl MdPreview {
                 });
                 #[allow(unused_mut)] // the probe installs a witness before sharing
                 let mut result = limits.clone().and_then(|limits| {
-                    derive_with_limits(&text_of(&snapshot), Arc::clone(&base.doc.ids), limits)
+                    let editor_text;
+                    let text = match &source {
+                        PreviewText::Editor(snapshot) => {
+                            editor_text = text_of(snapshot);
+                            &editor_text
+                        }
+                        PreviewText::Disk(file) => &file.content,
+                    };
+                    derive_with_limits(text, Arc::clone(&base.doc.ids), limits)
                 });
                 #[cfg(feature = "probe")]
                 gate.record(&mut result);

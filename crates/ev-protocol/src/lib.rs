@@ -16,6 +16,9 @@ pub const SESSION_PAGE_CAPABILITY: &str = "session-page-v1";
 pub const DEFAULT_SESSION_PAGE_SIZE: usize = 50;
 pub const MAX_SESSION_PAGE_SIZE: usize = 100;
 
+/// The server supports conditional reads for saved-file watches.
+pub const CONDITIONAL_FILE_READ_CAPABILITY: &str = "conditional-file-read-v1";
+
 /// Largest small recent-session count clients request as an owner-side listing hint.
 pub const MAX_SESSION_LIST_LAST: usize = 64;
 

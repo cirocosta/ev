@@ -89,6 +89,7 @@ pub(super) async fn run(
     };
     let mut cursor = ev_client::FollowCursor::new(after);
     let mut jitter = Jitter::new();
+    let mut connected_once = false;
     loop {
         // state is the truth: a move that happened while no stream was
         // open (or whose wake was missed) shows here.
@@ -98,6 +99,7 @@ pub(super) async fn run(
         {
             cursor.endpoint_changed();
             (route.transport, route.generation) = (transport, generation);
+            connected_once = false;
         }
         let transport = route.transport.clone();
         let generation = route.generation;
@@ -110,18 +112,21 @@ pub(super) async fn run(
             cancel.clone(),
             |signals| {
                 let mut batch = Batch::now(signals.into_iter().map(Signal::from).collect());
-                if batch
-                    .signals
-                    .iter()
-                    .any(|signal| matches!(signal, Signal::Reset))
-                {
+                // The first connection for another session on this route
+                // shares the existing capability check. A reconnect may be
+                // talking to a replacement server at the same address.
+                let connected = matches!(batch.signals.first(), Some(Signal::Connected));
+                let reset = matches!(batch.signals.first(), Some(Signal::Reset));
+                let lost = matches!(batch.signals.first(), Some(Signal::Lost(_)));
+                if reset || (connected_once && (connected || lost)) {
                     inner
                         .registry
-                        .reset_submit_support(&session.machine, generation);
+                        .reset_capabilities(&session.machine, generation);
                 }
-                if matches!(batch.signals.first(), Some(Signal::Connected))
-                    && let Some(origin) = &origin
-                {
+                if reset || connected {
+                    connected_once = connected;
+                }
+                if connected && let Some(origin) = &origin {
                     batch.signals.push(Signal::FollowOrigin(Arc::clone(origin)));
                 }
                 let (out, cancel) = (&out, &cancel);

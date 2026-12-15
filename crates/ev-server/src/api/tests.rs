@@ -3429,6 +3429,10 @@ async fn info_advertises_route_capabilities() {
     let capabilities = info["capabilities"].as_array().unwrap();
     assert!(capabilities.contains(&json!("session-inputs-v1")), "{info}");
     assert!(capabilities.contains(&json!("session-page-v1")), "{info}");
+    assert!(
+        capabilities.contains(&json!("conditional-file-read-v1")),
+        "{info}"
+    );
     local.sessions.shutdown().unwrap();
 }
 
@@ -4931,10 +4935,24 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     assert_eq!(calls(), 0, "deferred read ran Git");
     assert_eq!(working["content"], "working");
     assert!(working.get("git_head").is_none());
-    let combined = read("path=alias").await;
+    assert!(working.get("conditional").is_none());
+    let first_check = read("path=alias&git_head=defer&known_version=").await;
+    assert_eq!(first_check["conditional"], true);
+    let changed_check = read("path=alias&git_head=defer&known_version=older").await;
+    assert_eq!(changed_check["conditional"], true);
+    let version = working["version"].as_str().unwrap();
+    let conditional = format!("{url}?path=alias&git_head=defer&known_version={version}");
+    assert_eq!(get(conditional.clone(), StatusCode::OK).await, Value::Null);
+    assert_eq!(calls(), 0, "unchanged working check ran Git");
+    let combined = get(
+        format!("{url}?path=alias&known_version={version}"),
+        StatusCode::OK,
+    )
+    .await;
     assert!(calls() > 0, "the counter must see combined reads");
     assert_eq!(working["version"], combined["version"]);
     assert!(combined.get("head_version").is_none());
+    assert!(combined.get("conditional").is_none());
     assert_eq!(combined["git_head"], "first");
     assert_eq!(
         head("alias", &working).await,
@@ -4946,6 +4964,11 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     let before = calls();
     assert_eq!(head("alias", &working).await, json!({"git_head": null}));
     assert_eq!(calls(), before, "version mismatch ran Git");
+    let changed = get(conditional, StatusCode::OK).await;
+    assert_ne!(changed["version"], working["version"]);
+    assert_eq!(changed["content"], working["content"]);
+    assert!(changed.get("git_head").is_none());
+    assert_eq!(calls(), before, "changed working check ran Git");
     let retargeted = read("path=alias").await;
     assert_eq!(retargeted["content"], working["content"]);
     assert_ne!(retargeted["version"], working["version"]);

@@ -90,7 +90,7 @@ impl Fixture {
         let (sent, received) = mpsc::channel();
         self.preview.sync(
             &self.hub,
-            (&snapshot, Self::revision(revision)),
+            (PreviewText::Editor(snapshot), Self::revision(revision)),
             self.geometry,
             None,
             move |answer| {
@@ -109,7 +109,10 @@ impl Fixture {
             .expect("post-layout candidate");
         self.preview.accept(
             candidate,
-            Self::revision(revision),
+            &PreviewBasis {
+                revision: Self::revision(revision),
+                route: None,
+            },
             false,
             self.geometry,
             &self.hub,
