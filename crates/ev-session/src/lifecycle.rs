@@ -1194,7 +1194,7 @@ impl Manager {
             self.config.provider.environment.clone(),
         );
         let mut settings = provider
-            .session_settings(&requested.provider, &requested.model, &requested.effort)
+            .volume_session_settings(&requested.provider, &requested.model, &requested.effort)
             .map_err(|error| match error {
                 ev_provider::Error::Io(_) => SessionError::unavailable(error.to_string()),
                 _ => SessionError::invalid(error.to_string()),

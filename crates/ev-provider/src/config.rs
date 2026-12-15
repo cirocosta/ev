@@ -257,19 +257,18 @@ impl Store {
         effort: &str,
     ) -> Result<Settings, Error> {
         let config = self.effective()?;
-        let catalog = catalog_for(&config, true);
-        let mut settings = work_settings(&config)?;
-        select_model(&mut settings, &catalog, provider, model)?;
-        if !effort.is_empty() {
-            effort.clone_into(&mut settings.effort);
-        }
-        validate_selection(
-            &catalog,
-            &settings.provider,
-            &settings.model,
-            &settings.effort,
-        )?;
-        Ok(settings)
+        session_settings(&config, provider, model, effort, false)
+    }
+
+    /// Preserve implicit native connection models in volume session headers.
+    pub fn volume_session_settings(
+        &self,
+        provider: &str,
+        model: &str,
+        effort: &str,
+    ) -> Result<Settings, Error> {
+        let config = self.effective()?;
+        session_settings(&config, provider, model, effort, true)
     }
 
     pub fn read(&self) -> Result<Value, Error> {
@@ -697,6 +696,59 @@ fn resolve_in<'a>(
         .ok_or_else(|| Error::Protocol("provider connection is unavailable".into()))?;
     Ok((connection, assignment))
 }
+fn session_settings(
+    config: &Config,
+    provider: &str,
+    model: &str,
+    effort: &str,
+    volume: bool,
+) -> Result<Settings, Error> {
+    let catalog = catalog_for(config, true);
+    let mut settings = work_settings(config)?;
+    let mut selected = model;
+    let mut inherit_model = false;
+    if volume && !provider.is_empty() && model.is_empty() {
+        let connection = config
+            .connections
+            .iter()
+            .find(|c| c.id == provider)
+            .filter(|c| supports(&c.adapter, "session"))
+            .ok_or_else(|| Error::Protocol(format!("unknown provider {provider:?}")))?;
+        if let Some(first) = connection.models.first() {
+            selected = first;
+        } else if let Some(effective) = crate::selected_session_model(connection, "") {
+            // Validate the model a native adapter currently resolves, then
+            // preserve the empty selection for future configuration changes.
+            selected = effective;
+            inherit_model = true;
+        }
+        if (inherit_model || !connection.models.is_empty())
+            && (selected.trim().is_empty()
+                || selected.len() > 512
+                || selected.chars().any(char::is_control)
+                || (connection.adapter == "claude" && !crate::claude::is_exact_model(selected)))
+        {
+            return Err(Error::Protocol(format!(
+                "default model {selected:?} for provider {provider:?} is invalid; specify an exact model ID"
+            )));
+        }
+    }
+    select_model(&mut settings, &catalog, provider, selected)?;
+    if !effort.is_empty() {
+        effort.clone_into(&mut settings.effort);
+    }
+    validate_selection(
+        &catalog,
+        &settings.provider,
+        &settings.model,
+        &settings.effort,
+    )?;
+    if inherit_model {
+        settings.model.clear();
+    }
+    Ok(settings)
+}
+
 fn work_settings(config: &Config) -> Result<ev_protocol::Settings, Error> {
     let a = &config.defaults.work;
     let connection = config
