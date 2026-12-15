@@ -18,6 +18,7 @@ fn catalog() -> Vec<Value> {
     rows[8]["parent"] = json!({"session": rows[7]["id"], "call": "call"});
     rows[8]["cwd"] = json!("/work/blue roads");
     rows[8]["title"] = json!("child");
+    rows[8]["incarnation"] = json!("selected");
     let mut other = rows[7].clone();
     other["id"] = json!("00000008bbbbbbbbbbbbbbbbbbbbbbbb");
     other["title"] = json!("unrelated");
@@ -33,7 +34,10 @@ fn answer(listener: &UnixListener, request: &str, response: &Value) {
             .next()
             .unwrap()
             .unwrap();
-        assert_eq!(body, json!({"type":"control.claim"}));
+        assert_eq!(
+            body,
+            json!({"type":"control.claim", "expected_incarnation":"selected"})
+        );
     }
     let body = response.to_string();
     write!(
@@ -106,7 +110,7 @@ fn observer_search_lists_only_this_server_and_resume_claims_the_displayed_target
     answer(
         &listener,
         "GET /v1/info",
-        &json!({"api": ev_protocol::API, "build": crate::BUILD}),
+        &json!({"api": ev_protocol::API, "build": crate::BUILD, "capabilities":[ev_protocol::SESSION_INPUTS_CAPABILITY]}),
     );
     answer(
         &listener,

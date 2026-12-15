@@ -4593,7 +4593,7 @@ fn guarded_input_waits_for_fresh_capabilities_after_reconnect() {
     let mut ui = test_ui(&app);
     ui.guarded_inputs = true;
     ui.input_capability_ready = false;
-    ui.input_capability_epoch = 2;
+    ui.input_capability_epoch.store(2, Ordering::Release);
     ui.draft.set("preserve this");
     ui.submit("preserve this", "queue").unwrap();
     assert_eq!(&*ui.draft, "preserve this");
@@ -4644,11 +4644,12 @@ fn guarded_fork_retry_refuses_a_replaced_target() {
     drop(fork);
     let route = format!("POST /v1/sessions/{target}/commands");
     let mut claim = crate::test_http::accept(&listener, &route);
-    let _: serde_json::Value = serde_json::Deserializer::from_reader(&mut claim)
+    let claim_body: serde_json::Value = serde_json::Deserializer::from_reader(&mut claim)
         .into_iter()
         .next()
         .unwrap()
         .unwrap();
+    assert_eq!(claim_body["expected_incarnation"], "first");
     respond(&mut claim, "200 OK", "{}");
     drop(claim);
     let mut input = crate::test_http::accept(&listener, &route);
@@ -4727,4 +4728,146 @@ fn legacy_input_omits_the_guard_on_the_wire() {
             .is_none()
     );
     worker.join().unwrap();
+}
+
+#[test]
+fn setup_commands_use_the_selected_incarnation_or_legacy_shape() {
+    for guarded in [false, true] {
+        for (line, kind, observer, models) in [
+            ("hello", "control.claim", true, false),
+            ("/plan on", "planning.set", false, false),
+            ("/model chosen", "settings.change", false, true),
+            ("/effort high", "settings.change", false, true),
+            ("/provider test model", "settings.change", false, true),
+        ] {
+            let app = test_app();
+            let (client, worker) = one_command("200 OK", "{}", models.then_some("{}"));
+            let (sender, _updates) = mpsc::sync_channel(8);
+            let info = serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"selected"})).unwrap();
+            let mut ui = Ui::new(&app, client, info, Args::default(), String::new(), sender);
+            ui.live = true;
+            ui.guarded_inputs = guarded;
+            ui.controller = if observer { "other" } else { "test-client" }.into();
+            ui.draft.set(line);
+            ui.send_line(line.into(), "queue").unwrap();
+            let body = worker.join().unwrap();
+            assert_eq!(body["type"], kind, "{line}");
+            assert_eq!(
+                body.get("expected_incarnation")
+                    .and_then(serde_json::Value::as_str),
+                guarded.then_some("selected"),
+                "{line}"
+            );
+            if observer {
+                assert_eq!(&*ui.draft, line);
+            }
+        }
+    }
+}
+
+#[test]
+fn setup_target_claims_use_the_returned_incarnation() {
+    for guarded in [false, true] {
+        let app = test_app();
+        let (client, worker) = one_command("200 OK", "{}", None);
+        let (sender, received) = mpsc::sync_channel(8);
+        let mut ui = Ui::new(&app, client, serde_json::from_value(serde_json::json!({"id":"old","cwd":"/","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"old"})).unwrap(), Args::default(), String::new(), sender);
+        ui.guarded_inputs = guarded;
+        let target: SessionInfo = serde_json::from_value(serde_json::json!({"id":"new","cwd":"/","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"target"})).unwrap();
+        ui.navigate(move |_, _| Ok(Some(target))).unwrap();
+        let body = worker.join().unwrap();
+        assert_eq!(body["type"], "control.claim");
+        assert_eq!(
+            body.get("expected_incarnation")
+                .and_then(serde_json::Value::as_str),
+            guarded.then_some("target")
+        );
+        assert!(matches!(
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .update,
+            Update::Finished(_)
+        ));
+    }
+}
+
+#[test]
+fn stale_input_guards_are_pruned_but_uncertain_inputs_remain() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.unconfirmed.push(("uncertain".into(), "text".into()));
+    ui.input_guards
+        .insert("uncertain".into(), Some("old".into()));
+    for index in 0..100 {
+        let id = format!("refused-{index}");
+        ui.input_guards.insert(id.clone(), Some("old".into()));
+        ui.failed(
+            &Error::Client(ev_client::Error::Refused {
+                status: 409,
+                code: "conflict".into(),
+                text: "refused".into(),
+                reason: None,
+            }),
+            Failure::Input(Box::new(Input {
+                id,
+                text: "text".into(),
+                ..Default::default()
+            })),
+        )
+        .unwrap();
+    }
+    assert_eq!(ui.input_guards.len(), 2);
+    assert_eq!(ui.input_guards["uncertain"].as_deref(), Some("old"));
+}
+
+#[test]
+fn queued_setup_does_not_run_after_connection_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("server.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let app = test_app();
+    let (sender, received) = mpsc::sync_channel(8);
+    let info = serde_json::from_value(
+        serde_json::json!({"id":"abc","cwd":"/","status":"idle","updated":"2026-10-23T00:00:00Z"}),
+    )
+    .unwrap();
+    let mut ui = Ui::new(
+        &app,
+        Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+        info,
+        Args::default(),
+        String::new(),
+        sender,
+    );
+    ui.live = true;
+    let (started, wait) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    assert!(
+        ui.schedule(Lane::Normal, Failure::Report, move |_, _| {
+            started.send(()).unwrap();
+            gate.recv().unwrap();
+            Ok(None)
+        })
+        .is_ok()
+    );
+    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.send_line("/plan on".into(), "queue").unwrap();
+    ui.update(Update::Follow(Signal::Lost("fixture".into())))
+        .unwrap();
+    release.send(()).unwrap();
+    let _ = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    let completion = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(
+        completion.update,
+        Update::Finished(Completion {
+            result: Err(Error::Message(_)),
+            ..
+        })
+    ));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
 }

@@ -8,8 +8,8 @@ use ev_protocol::{Answer, Decision, Input, Question};
 
 use super::requests::{Failure, Lane, PendingReply, no_session};
 use super::{
-    Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replies, submit_input,
-    supports_input_guards,
+    Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replies, session_guard,
+    submit_input, supports_input_guards,
 };
 use crate::selection::single_line;
 use crate::{Error, Result};
@@ -358,6 +358,7 @@ impl Ui<'_> {
             self.print("ev: resolve the implementation request with /plan implement before sending another message; draft kept")?;
             return Ok(false);
         }
+        self.prune_input_guards();
         let input = match self
             .retry_input
             .as_ref()
@@ -365,6 +366,7 @@ impl Ui<'_> {
         {
             Some(retry) if self.input_seen(&retry.id) => {
                 self.retry_input = None;
+                self.prune_input_guards();
                 self.print("ev: that input ID is already recorded; check the feed before sending this draft again")?;
                 return Ok(false);
             }
@@ -390,7 +392,9 @@ impl Ui<'_> {
         let request = input.clone();
         let sent = input.id.clone();
         let failure = Failure::Input(Box::new(input));
+        let fence = self.setup_fence();
         if let Err(failure) = self.schedule(Lane::Normal, failure, move |client, id| {
+            fence.check()?;
             submit_input(&client, &id, &request, guard.as_deref())
         }) {
             self.queue_full("request queue is full; draft kept", failure)?;
@@ -416,6 +420,7 @@ impl Ui<'_> {
             .cloned();
         if retry.is_none() {
             if let Some(earlier) = self.retry_input.take() {
+                self.prune_input_guards();
                 // a full queue keeps the text in the draft, out of history.
                 let place = if !earlier.text.is_empty()
                     && *self.draft == *message_spelling(&earlier.text)
@@ -446,6 +451,7 @@ impl Ui<'_> {
         };
         let report = self.reporter();
         self.implementation_pending = true;
+        let fence = self.setup_fence();
         if let Err(failure) =
             self.schedule(Lane::Normal, Failure::Implementation, move |client, id| {
                 let input = if let Some(input) = retry {
@@ -471,6 +477,7 @@ impl Ui<'_> {
                     }
                 };
                 input.check_implementation().map_err(Error::Message)?;
+                fence.check()?;
                 report(Update::ImplementationAttempt(
                     Box::new(input.clone()),
                     guard.clone(),
@@ -568,8 +575,15 @@ impl Ui<'_> {
             if text.trim().is_empty() {
                 return self.print(super::OBSERVING);
             }
+            let guard = match self.input_guard("") {
+                Ok(guard) => guard,
+                Err(error) => return self.print(&format!("ev: {error}; draft kept")),
+            };
+            let fence = self.setup_fence();
             self.action(Lane::Urgent, move |client, id| {
-                no_session(client.claim(&id))
+                fence.check()?;
+                crate::app::claim(&client, &id, guard.as_deref())?;
+                Ok(None)
             });
             return self.print("ev: taking control; press Enter again to send the draft");
         }
@@ -721,7 +735,7 @@ impl Ui<'_> {
     /// draft keeps it.
     fn configure(&mut self, words: &[&str]) -> Result<bool> {
         let settings = &self.state.session.settings;
-        let change = match words {
+        let mut change = match words {
             [command @ ("/model" | "/effort" | "/provider")] => {
                 let value = match *command {
                     "/model" => model(settings),
@@ -749,6 +763,13 @@ impl Ui<'_> {
                 return Ok(false);
             }
         };
+        change.expected_incarnation = match self.input_guard("") {
+            Ok(guard) => guard,
+            Err(error) => {
+                self.print(&format!("ev: {error}; draft kept"))?;
+                return Ok(false);
+            }
+        };
         // the stream can stay behind indefinitely. Bound the accepted notices
         // as well as requests in the worker and its reply queue.
         if self.settings_notices.len() >= 32 {
@@ -762,8 +783,10 @@ impl Ui<'_> {
             .unwrap_or_else(|| settings.provider.clone());
         let history = self.settings_history;
         let report = self.reporter();
+        let fence = self.setup_fence();
         if self
             .schedule(Lane::Normal, Failure::Report, move |client, id| {
+                fence.check()?;
                 let receipt = client.command(&id, &Command::Configure(change.clone()))?;
                 // a server that cannot list its catalog has still made the change.
                 let models = client.models().unwrap_or_default();
@@ -845,11 +868,28 @@ impl Ui<'_> {
         });
     }
 
-    fn navigate(
+    pub(super) fn navigate(
         &mut self,
         action: impl FnOnce(Client, String) -> Result<Option<SessionInfo>> + Send + 'static,
     ) -> Result<()> {
-        match self.schedule(Lane::Normal, Failure::Transition, action) {
+        let passive = self.passive;
+        let guarded = self.guarded_inputs;
+        let ready = self.input_capability_ready;
+        let fence = self.setup_fence();
+        match self.schedule(Lane::Normal, Failure::Transition, move |client, id| {
+            let session = action(client.clone(), id)?;
+            if !passive && let Some(session) = &session {
+                fence.check()?;
+                if !ready {
+                    return Err(Error::Message(
+                        "session capability is not confirmed; control not claimed".into(),
+                    ));
+                }
+                let guard = session_guard(guarded, session)?;
+                crate::app::claim(&client, &session.id, guard.as_deref())?;
+            }
+            Ok(session)
+        }) {
             Ok(()) => {
                 self.transition = true;
                 Ok(())
@@ -864,7 +904,7 @@ impl Ui<'_> {
         }
         let seq = self.last_message;
         let text = text.trim_start_matches("/fork").trim().to_owned();
-        if !text.is_empty() && !self.input_capability_ready {
+        if !self.input_capability_ready {
             if self.reconnect != Reconnect::Disconnected {
                 self.refresh_input_capabilities();
             }
@@ -878,8 +918,10 @@ impl Ui<'_> {
                     attempt.target, attempt.source
                 ));
             }
-            if !attempt.guarded && self.guarded_inputs && !attempt.input.text.is_empty() {
-                return self.print("ev: the earlier fork input has no incarnation guard; it cannot be retried safely");
+            if !attempt.guarded && self.guarded_inputs {
+                return self.print(
+                    "ev: the earlier fork has no incarnation guard; it cannot be retried safely",
+                );
             }
             attempt.clone()
         } else {
@@ -898,12 +940,14 @@ impl Ui<'_> {
             }
         };
         let guarded_inputs = self.guarded_inputs;
+        let fence = self.setup_fence();
         self.fork_attempt = Some(attempt.clone());
         self.transition = true;
         let refused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = refused.clone();
         if self
             .schedule(Lane::Normal, Failure::Fork(refused), move |client, _| {
+                fence.check()?;
                 let fork = client
                     .fork(&attempt.source, &attempt.target, attempt.seq)
                     .inspect_err(|error| {
@@ -911,29 +955,20 @@ impl Ui<'_> {
                             flag.store(true, std::sync::atomic::Ordering::Release);
                         }
                     })?;
+                let guard = session_guard(guarded_inputs, &fork)?;
+                if let Some(incarnation) = guard.as_deref() {
+                    let saved = attempt.guard.get_or_init(|| incarnation.to_owned());
+                    if saved != incarnation {
+                        return Err(Error::Message(
+                            "fork incarnation changed; input not sent".into(),
+                        ));
+                    }
+                }
+                fence.check()?;
+                crate::app::claim(&client, &fork.id, guard.as_deref())?;
                 if !attempt.input.text.is_empty() {
-                    let guard = if guarded_inputs {
-                        let incarnation = fork
-                            .incarnation
-                            .as_ref()
-                            .filter(|value| !value.trim().is_empty())
-                            .ok_or_else(|| {
-                                Error::Message(
-                                    "fork incarnation unavailable; input not sent".into(),
-                                )
-                            })?;
-                        let saved = attempt.guard.get_or_init(|| incarnation.clone());
-                        if saved != incarnation {
-                            return Err(Error::Message(
-                                "fork incarnation changed; input not sent".into(),
-                            ));
-                        }
-                        Some(saved.as_str())
-                    } else {
-                        None
-                    };
-                    client.claim(&fork.id)?;
-                    submit_input(&client, &fork.id, &attempt.input, guard)?;
+                    fence.check()?;
+                    submit_input(&client, &fork.id, &attempt.input, guard.as_deref())?;
                 }
                 Ok(Some(fork))
             })
@@ -1021,11 +1056,15 @@ impl Ui<'_> {
                 let args = self.args.clone();
                 let prefix = (*prefix).to_owned();
                 let report = self.reporter();
+                let fence = self.setup_fence();
                 self.navigate(move |_, _| {
+                    fence.check()?;
                     let (client, session, machine) = app.locate_reusing_server(&args, &prefix)?;
                     let guarded_inputs = supports_input_guards(&client)?;
                     if !args.flag("observe") {
-                        client.claim(&session.id)?;
+                        fence.check()?;
+                        let guard = session_guard(guarded_inputs, &session)?;
+                        crate::app::claim(&client, &session.id, guard.as_deref())?;
                     }
                     report(Update::Located(Box::new(((client, session, machine), guarded_inputs))));
                     Ok(None)
@@ -1041,8 +1080,19 @@ impl Ui<'_> {
             }
             ["/plan"] | ["/plan", "on" | "off"] => {
                 let enabled = words.get(1).map_or(!self.planning, |word| *word == "on");
+                let guard = match self.input_guard("") {
+                    Ok(guard) => guard,
+                    Err(error) => { self.print(&format!("ev: {error}; draft kept"))?; return Ok(()); }
+                };
+                let fence = self.setup_fence();
                 self.action(Lane::Normal, move |client, id| {
-                    no_session(client.set_planning(&id, enabled))
+                    fence.check()?;
+                    if guard.is_some() {
+                        client.command(&id, &Command::Planning(command::Planning { enabled, expected_incarnation: guard }))?;
+                    } else {
+                        client.set_planning(&id, enabled)?;
+                    }
+                    Ok(None)
                 });
             }
             ["/fork", ..] => {
@@ -1080,7 +1130,9 @@ impl Ui<'_> {
                 return;
             }
         };
+        let fence = self.setup_fence();
         self.action(Lane::Normal, move |client, id| {
+            fence.check()?;
             submit_input(&client, &id, &input, guard.as_deref())
         });
     }
